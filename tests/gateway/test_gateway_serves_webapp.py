@@ -52,6 +52,17 @@ def webapp_off(tmp_path_factory):
     return _run(tmp_path_factory.mktemp("webapp-off"), "off")
 
 
+@pytest.mark.platforms("linux")
+def test_listener_replacement_and_crash_keep_the_open_session_and_accept_new_connections(tmp_path):
+    port, report = _run(tmp_path, "isolated")
+    assert report["api_origin"] == f"http://127.0.0.1:{port}"
+    assert len(set(report["acceptors"])) == 3
+    assert report["same_session"] and report["new_connection"] == 200
+    assert report["owner_marker_live"] is True
+    assert report["old_credential_status"] != 200
+    assert not (tmp_path / "state" / ".webapp-isolated-owner.json").exists()
+
+
 def test_the_listener_binds_the_configured_port_and_native_clients_dial_it(webapp_on):
     port, report = webapp_on
     assert report["api_origin"] == f"http://127.0.0.1:{port}"

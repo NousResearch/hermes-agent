@@ -14,7 +14,7 @@ export interface RunDayWords {
 }
 
 export interface RoutinesCopy {
-  groups: { attention: string; scheduled: string; paused: string; finished: string }
+  groups: { attention: string; scheduled: string; external: string; paused: string; finished: string }
   search: string
   status: {
     failed: string
@@ -52,11 +52,13 @@ export interface RoutinesCopy {
     runNowHint: string
     viewError: string
     undo: string
+    /** Hides one failed run's alert; `dismissHint` is its tooltip. */
+    dismiss: string
+    dismissHint: string
   }
   sendResultsTo: string
   keptInRuns: string
   scriptRoutine: string
-  advanced: string
   model: string
   modelDefault: string
   runLimit: string
@@ -117,6 +119,8 @@ export interface RoutinesCopy {
   lastRan: string
   nextRunLabel: string
   notScheduled: string
+  /** Under Next run, for a routine configured to use an external scheduler. */
+  externalSchedulerHint: string
   missedRunsHint: string
   /** The accessible name of a field's info button, whose tooltip holds its description. */
   aboutField: (label: string) => string
@@ -162,7 +166,7 @@ export interface RoutinesCopy {
 const plural = (count: number, one: string, other: string) => (count === 1 ? one : other)
 
 const en: RoutinesCopy = {
-  groups: { attention: 'Needs attention', scheduled: 'Scheduled', paused: 'Paused', finished: 'Finished' },
+  groups: { attention: 'Needs attention', scheduled: 'Scheduled', external: 'External scheduler', paused: 'Paused', finished: 'Finished' },
   search: 'Search routines',
   status: {
     failed: 'Failed',
@@ -206,12 +210,13 @@ const en: RoutinesCopy = {
     runRoutine: 'Run routine',
     runNowHint: 'Run once now. Your schedule stays the same.',
     viewError: 'View error',
-    undo: 'Undo'
+    undo: 'Undo',
+    dismiss: 'Dismiss',
+    dismissHint: 'Hide this failure. The routine and its schedule stay as they are, and a new failure shows here again.'
   },
   sendResultsTo: 'Send results to',
   keptInRuns: 'Kept in Runs only',
   scriptRoutine: 'Runs a script on its own, without the agent.',
-  advanced: 'Advanced',
   model: 'Model',
   modelDefault: 'Default model',
   runLimit: 'Run limit',
@@ -272,6 +277,7 @@ const en: RoutinesCopy = {
   lastRan: 'Last ran',
   nextRunLabel: 'Next run',
   notScheduled: 'Not scheduled',
+  externalSchedulerHint: 'Configured to use an external scheduler. Hermes can’t verify this run’s status from here.',
   missedRunsHint: 'What to do with runs missed while Hermes was not running.',
   aboutField: label => `About ${label}`,
   runColumns: { when: 'When', duration: 'Duration', outcome: 'Outcome' },
@@ -311,7 +317,7 @@ const en: RoutinesCopy = {
 }
 
 const fr: RoutinesCopy = {
-  groups: { attention: 'À vérifier', scheduled: 'Planifiées', paused: 'En pause', finished: 'Terminées' },
+  groups: { attention: 'À vérifier', scheduled: 'Planifiées', external: 'Planificateur externe', paused: 'En pause', finished: 'Terminées' },
   search: 'Rechercher des routines',
   status: {
     failed: 'Échec',
@@ -355,12 +361,13 @@ const fr: RoutinesCopy = {
     runRoutine: 'Exécuter la routine',
     runNowHint: 'Exécuter une fois maintenant. L’horaire ne change pas.',
     viewError: 'Voir l’erreur',
-    undo: 'Annuler'
+    undo: 'Annuler',
+    dismiss: 'Ignorer',
+    dismissHint: 'Masquer cet échec. La routine et son horaire ne changent pas, et un nouvel échec s’affichera ici.'
   },
   sendResultsTo: 'Envoyer les résultats à',
   keptInRuns: 'Conservés dans les exécutions uniquement',
   scriptRoutine: 'Exécute un script seul, sans l’agent.',
-  advanced: 'Avancé',
   model: 'Modèle',
   modelDefault: 'Modèle par défaut',
   runLimit: 'Limite d’exécutions',
@@ -421,6 +428,7 @@ const fr: RoutinesCopy = {
   lastRan: 'Dernière exécution',
   nextRunLabel: 'Prochaine exécution',
   notScheduled: 'Non planifiée',
+  externalSchedulerHint: 'Configurée pour utiliser un planificateur externe. Hermes ne peut pas vérifier l’état de cette exécution d’ici.',
   missedRunsHint: 'Que faire des exécutions manquées pendant que Hermes ne tournait pas.',
   aboutField: label => `À propos : ${label}`,
   runColumns: { when: 'Quand', duration: 'Durée', outcome: 'Résultat' },
@@ -460,7 +468,7 @@ const fr: RoutinesCopy = {
 }
 
 const de: RoutinesCopy = {
-  groups: { attention: 'Braucht Aufmerksamkeit', scheduled: 'Geplant', paused: 'Pausiert', finished: 'Beendet' },
+  groups: { attention: 'Braucht Aufmerksamkeit', scheduled: 'Geplant', external: 'Externer Planer', paused: 'Pausiert', finished: 'Beendet' },
   search: 'Routinen suchen',
   status: {
     failed: 'Fehlgeschlagen',
@@ -504,12 +512,13 @@ const de: RoutinesCopy = {
     runRoutine: 'Routine ausführen',
     runNowHint: 'Jetzt einmal ausführen. Der Zeitplan bleibt gleich.',
     viewError: 'Fehler ansehen',
-    undo: 'Rückgängig'
+    undo: 'Rückgängig',
+    dismiss: 'Verwerfen',
+    dismissHint: 'Diesen Fehler ausblenden. Routine und Zeitplan bleiben gleich, ein neuer Fehler erscheint wieder hier.'
   },
   sendResultsTo: 'Ergebnisse senden an',
   keptInRuns: 'Nur in den Läufen gespeichert',
   scriptRoutine: 'Führt ein Skript allein aus, ohne den Agenten.',
-  advanced: 'Erweitert',
   model: 'Modell',
   modelDefault: 'Standardmodell',
   runLimit: 'Laufgrenze',
@@ -570,6 +579,7 @@ const de: RoutinesCopy = {
   lastRan: 'Zuletzt gelaufen',
   nextRunLabel: 'Nächster Lauf',
   notScheduled: 'Nicht geplant',
+  externalSchedulerHint: 'Für die Verwendung eines externen Planers konfiguriert. Hermes kann den Status dieser Ausführung von hier aus nicht prüfen.',
   missedRunsHint: 'Was mit Läufen geschieht, die verpasst wurden, während Hermes nicht lief.',
   aboutField: label => `Über „${label}“`,
   runColumns: { when: 'Wann', duration: 'Dauer', outcome: 'Ergebnis' },
@@ -609,7 +619,7 @@ const de: RoutinesCopy = {
 }
 
 const es: RoutinesCopy = {
-  groups: { attention: 'Requieren atención', scheduled: 'Programadas', paused: 'En pausa', finished: 'Terminadas' },
+  groups: { attention: 'Requieren atención', scheduled: 'Programadas', external: 'Programador externo', paused: 'En pausa', finished: 'Terminadas' },
   search: 'Buscar rutinas',
   status: {
     failed: 'Falló',
@@ -653,12 +663,13 @@ const es: RoutinesCopy = {
     runRoutine: 'Ejecutar rutina',
     runNowHint: 'Ejecutar una vez ahora. Tu horario no cambia.',
     viewError: 'Ver error',
-    undo: 'Deshacer'
+    undo: 'Deshacer',
+    dismiss: 'Descartar',
+    dismissHint: 'Ocultar este fallo. La rutina y su horario no cambian, y un nuevo fallo volverá a aparecer aquí.'
   },
   sendResultsTo: 'Enviar resultados a',
   keptInRuns: 'Solo se guardan en Ejecuciones',
   scriptRoutine: 'Ejecuta un script por su cuenta, sin el agente.',
-  advanced: 'Avanzado',
   model: 'Modelo',
   modelDefault: 'Modelo predeterminado',
   runLimit: 'Límite de ejecuciones',
@@ -719,6 +730,7 @@ const es: RoutinesCopy = {
   lastRan: 'Última ejecución',
   nextRunLabel: 'Próxima ejecución',
   notScheduled: 'Sin programar',
+  externalSchedulerHint: 'Configurada para usar un programador externo. Hermes no puede comprobar el estado de esta ejecución desde aquí.',
   missedRunsHint: 'Qué hacer con las ejecuciones perdidas mientras Hermes no estaba en marcha.',
   aboutField: label => `Acerca de «${label}»`,
   runColumns: { when: 'Cuándo', duration: 'Duración', outcome: 'Resultado' },
@@ -758,7 +770,7 @@ const es: RoutinesCopy = {
 }
 
 const ja: RoutinesCopy = {
-  groups: { attention: '要確認', scheduled: 'スケジュール済み', paused: '一時停止中', finished: '終了' },
+  groups: { attention: '要確認', scheduled: 'スケジュール済み', external: '外部スケジューラー', paused: '一時停止中', finished: '終了' },
   search: 'ルーティンを検索',
   status: {
     failed: '失敗',
@@ -802,12 +814,13 @@ const ja: RoutinesCopy = {
     runRoutine: 'ルーティンを実行',
     runNowHint: '今すぐ1回実行します。スケジュールは変わりません。',
     viewError: 'エラーを表示',
-    undo: '元に戻す'
+    undo: '元に戻す',
+    dismiss: '閉じる',
+    dismissHint: 'この失敗を非表示にします。ルーティンとスケジュールはそのままで、次に失敗すると再びここに表示されます。'
   },
   sendResultsTo: '結果の送信先',
   keptInRuns: '実行履歴にのみ保存',
   scriptRoutine: 'エージェントを使わずにスクリプトだけを実行します。',
-  advanced: '詳細',
   model: 'モデル',
   modelDefault: 'デフォルトのモデル',
   runLimit: '実行回数の上限',
@@ -868,6 +881,7 @@ const ja: RoutinesCopy = {
   lastRan: '前回の実行',
   nextRunLabel: '次回の実行',
   notScheduled: '予定なし',
+  externalSchedulerHint: '外部スケジューラーを使用する設定です。ここからはこの実行の状態を確認できません。',
   missedRunsHint: 'Hermes が起動していなかった間に実行できなかった分の扱いです。',
   aboutField: label => `${label} について`,
   runColumns: { when: '日時', duration: '所要時間', outcome: '結果' },
@@ -907,7 +921,7 @@ const ja: RoutinesCopy = {
 }
 
 const zh: RoutinesCopy = {
-  groups: { attention: '需要处理', scheduled: '已计划', paused: '已暂停', finished: '已结束' },
+  groups: { attention: '需要处理', scheduled: '已计划', external: '外部调度器', paused: '已暂停', finished: '已结束' },
   search: '搜索例行任务',
   status: {
     failed: '失败',
@@ -951,12 +965,13 @@ const zh: RoutinesCopy = {
     runRoutine: '运行例行任务',
     runNowHint: '立即运行一次。时间安排保持不变。',
     viewError: '查看错误',
-    undo: '撤销'
+    undo: '撤销',
+    dismiss: '忽略',
+    dismissHint: '隐藏这次失败。例行任务及其时间安排保持不变，再次失败时会重新显示在这里。'
   },
   sendResultsTo: '结果发送至',
   keptInRuns: '仅保存在运行记录中',
   scriptRoutine: '单独运行一个脚本，不调用智能体。',
-  advanced: '高级',
   model: '模型',
   modelDefault: '默认模型',
   runLimit: '运行次数上限',
@@ -1017,6 +1032,7 @@ const zh: RoutinesCopy = {
   lastRan: '上次运行',
   nextRunLabel: '下次运行',
   notScheduled: '未安排',
+  externalSchedulerHint: '已配置为使用外部调度器。Hermes 无法在此核实这次运行的状态。',
   missedRunsHint: 'Hermes 未运行期间错过的运行如何处理。',
   aboutField: label => `关于“${label}”`,
   runColumns: { when: '时间', duration: '耗时', outcome: '结果' },
@@ -1056,7 +1072,7 @@ const zh: RoutinesCopy = {
 }
 
 const zhHant: RoutinesCopy = {
-  groups: { attention: '需要處理', scheduled: '已排程', paused: '已暫停', finished: '已結束' },
+  groups: { attention: '需要處理', scheduled: '已排程', external: '外部排程器', paused: '已暫停', finished: '已結束' },
   search: '搜尋例行任務',
   status: {
     failed: '失敗',
@@ -1100,12 +1116,13 @@ const zhHant: RoutinesCopy = {
     runRoutine: '執行例行任務',
     runNowHint: '立即執行一次。時間安排維持不變。',
     viewError: '查看錯誤',
-    undo: '復原'
+    undo: '復原',
+    dismiss: '忽略',
+    dismissHint: '隱藏這次失敗。例行任務及其時間安排維持不變，再次失敗時會重新顯示在這裡。'
   },
   sendResultsTo: '結果傳送至',
   keptInRuns: '僅保存在執行紀錄中',
   scriptRoutine: '單獨執行一個腳本，不呼叫智慧體。',
-  advanced: '進階',
   model: '模型',
   modelDefault: '預設模型',
   runLimit: '執行次數上限',
@@ -1166,6 +1183,7 @@ const zhHant: RoutinesCopy = {
   lastRan: '上次執行',
   nextRunLabel: '下次執行',
   notScheduled: '未安排',
+  externalSchedulerHint: '已設定為使用外部排程器。Hermes 無法在此核實這次執行的狀態。',
   missedRunsHint: 'Hermes 未執行期間錯過的執行如何處理。',
   aboutField: label => `關於「${label}」`,
   runColumns: { when: '時間', duration: '耗時', outcome: '結果' },
@@ -1219,6 +1237,7 @@ const ru: RoutinesCopy = {
   groups: {
     attention: 'Требуют внимания',
     scheduled: 'По расписанию',
+    external: 'Внешний планировщик',
     paused: 'Приостановлены',
     finished: 'Завершены'
   },
@@ -1265,12 +1284,13 @@ const ru: RoutinesCopy = {
     runRoutine: 'Запустить задачу',
     runNowHint: 'Запустить один раз сейчас. Расписание не изменится.',
     viewError: 'Открыть ошибку',
-    undo: 'Отменить'
+    undo: 'Отменить',
+    dismiss: 'Скрыть',
+    dismissHint: 'Скрыть эту ошибку. Задача и её расписание не изменятся, а новая ошибка снова появится здесь.'
   },
   sendResultsTo: 'Куда отправлять результаты',
   keptInRuns: 'Только в истории запусков',
   scriptRoutine: 'Выполняет скрипт сам по себе, без агента.',
-  advanced: 'Дополнительно',
   model: 'Модель',
   modelDefault: 'Модель по умолчанию',
   runLimit: 'Лимит запусков',
@@ -1332,6 +1352,7 @@ const ru: RoutinesCopy = {
   lastRan: 'Последний запуск',
   nextRunLabel: 'Следующий запуск',
   notScheduled: 'Не запланирован',
+  externalSchedulerHint: 'Настроено использование внешнего планировщика. Hermes не может проверить состояние этого запуска отсюда.',
   missedRunsHint: 'Что делать с запусками, пропущенными, пока Hermes не работал.',
   aboutField: label => `Подробнее: ${label}`,
   runColumns: { when: 'Когда', duration: 'Длительность', outcome: 'Результат' },
@@ -1371,7 +1392,7 @@ const ru: RoutinesCopy = {
 }
 
 const ar: RoutinesCopy = {
-  groups: { attention: 'تحتاج إلى انتباه', scheduled: 'مجدولة', paused: 'متوقفة مؤقتًا', finished: 'منتهية' },
+  groups: { attention: 'تحتاج إلى انتباه', scheduled: 'مجدولة', external: 'مُجدوِل خارجي', paused: 'متوقفة مؤقتًا', finished: 'منتهية' },
   search: 'البحث في المهام الروتينية',
   status: {
     failed: 'فشلت',
@@ -1415,12 +1436,13 @@ const ar: RoutinesCopy = {
     runRoutine: 'تشغيل المهمة الروتينية',
     runNowHint: 'تشغيل مرة واحدة الآن. يبقى جدولك كما هو.',
     viewError: 'عرض الخطأ',
-    undo: 'تراجع'
+    undo: 'تراجع',
+    dismiss: 'تجاهل',
+    dismissHint: 'إخفاء هذا الفشل. تبقى المهمة الروتينية وجدولها كما هما، وسيظهر أي فشل جديد هنا مجددًا.'
   },
   sendResultsTo: 'إرسال النتائج إلى',
   keptInRuns: 'تُحفظ في سجل التشغيل فقط',
   scriptRoutine: 'تشغّل نصًا برمجيًا وحده، دون الوكيل.',
-  advanced: 'متقدم',
   model: 'النموذج',
   modelDefault: 'النموذج الافتراضي',
   runLimit: 'حد التشغيل',
@@ -1481,6 +1503,7 @@ const ar: RoutinesCopy = {
   lastRan: 'آخر تشغيل',
   nextRunLabel: 'التشغيل التالي',
   notScheduled: 'غير مجدول',
+  externalSchedulerHint: 'تم الإعداد لاستخدام مُجدوِل خارجي. لا يستطيع Hermes التحقق من حالة هذا التشغيل من هنا.',
   missedRunsHint: 'ما يحدث لمرات التشغيل الفائتة أثناء توقف Hermes.',
   aboutField: label => `حول ${label}`,
   runColumns: { when: 'الوقت', duration: 'المدة', outcome: 'النتيجة' },

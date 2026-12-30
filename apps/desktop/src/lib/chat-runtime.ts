@@ -48,6 +48,7 @@ export function createClientSessionState(
     streamId: null,
     sawAssistantPayload: false,
     adoptedRunningTurn: false,
+    deferredBatchPrompt: false,
     pendingBranchGroup: null,
     interrupted: false,
     interimBoundaryPending: false,
@@ -77,6 +78,16 @@ export function sessionTitle(session: SessionInfo): string {
 /** What a session is called before it has been sent — and before its composer
  *  has been typed into, which is the only thing that can name it earlier. */
 export const NEW_SESSION_TITLE = 'New session'
+
+/** A completion's reply text and its runtime footer: `text` ends with the footer for viewers that do
+ *  not draw it themselves; here it is drawn under the reply, as the stored row's is. */
+export function splitRuntimeFooter(text: string, footer: unknown): { footer?: string; text: string } {
+  if (typeof footer !== 'string' || !footer) {
+    return { text }
+  }
+
+  return { footer, text: text.endsWith(footer) ? text.slice(0, -footer.length).trimEnd() : text }
+}
 
 export function coerceGatewayText(value: unknown): string {
   if (typeof value === 'string') {
@@ -227,7 +238,7 @@ export function attachmentDisplayText(attachment: ComposerAttachment): string | 
   if (attachment.kind === 'audio' || attachment.kind === 'video') {
     const id = attachment.path || attachment.detail
 
-    return id ? `@file:${formatRefValue(id)}` : null
+    return id ? `@file:${formatRefValue(id, 'file')}` : null
   }
 
   return null
@@ -516,6 +527,59 @@ function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAsi
   }
 }
 
+/** The prompt row's runtime shape: its text parts, attachments, reactions and send identity. */
+function userRuntimeMessage(
+  message: ChatMessage,
+  parts: ChatMessagePart[],
+  createdAt: Date,
+  reactionMeta: { reactions?: ChatMessage['reactions']; rowId?: ChatMessage['rowId'] },
+  timelineMeta: { timelineTimestamp?: number }
+): ThreadMessage {
+  return {
+    id: message.id,
+    role: 'user',
+    content: parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
+    attachments: [],
+    createdAt,
+    metadata: {
+      custom: {
+        attachmentRefs: message.attachmentRefs ?? [],
+        ...reactionMeta,
+        ...timelineMeta,
+        ...submissionMeta(message),
+        ...(message.legacyProcessNotice ? { legacyProcessNotice: true } : {}),
+        ...(message.replyTo ? { replyTo: message.replyTo } : {})
+      }
+    }
+  } as ThreadMessage
+}
+
+/** The system row's runtime shape: its text plus the notice flags that ride custom. */
+function systemRuntimeMessage(
+  message: ChatMessage,
+  parts: ChatMessagePart[],
+  createdAt: Date,
+  timelineMeta: { timelineTimestamp?: number }
+): ThreadMessage {
+  return {
+    id: message.id,
+    role: 'system',
+    content: [textPart(partsText(parts))],
+    createdAt,
+    metadata: {
+      custom: {
+        ...timelineMeta,
+        ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
+        ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+        ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
+        ...pluginCardMeta(message),
+        ...contentRefusedMeta(message),
+        ...failedTurnRetryMeta(message)
+      }
+    }
+  } as ThreadMessage
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -540,40 +604,11 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       : {}
 
   if (role === 'user') {
-    return {
-      id: message.id,
-      role,
-      content: parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
-      attachments: [],
-      createdAt,
-      metadata: {
-        custom: {
-          attachmentRefs: message.attachmentRefs ?? [],
-          ...reactionMeta,
-          ...timelineMeta,
-          ...submissionMeta(message)
-        }
-      }
-    } as ThreadMessage
+    return userRuntimeMessage(message, parts, createdAt, reactionMeta, timelineMeta)
   }
 
   if (role === 'system') {
-    return {
-      id: message.id,
-      role,
-      content: [textPart(partsText(parts))],
-      createdAt,
-      metadata: {
-        custom: {
-          ...timelineMeta,
-          ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
-          ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
-          ...pluginCardMeta(message),
-          ...contentRefusedMeta(message),
-          ...failedTurnRetryMeta(message)
-        }
-      }
-    } as ThreadMessage
+    return systemRuntimeMessage(message, parts, createdAt, timelineMeta)
   }
 
   return {
@@ -597,6 +632,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),
+        ...(message.runtimeFooter ? { runtimeFooter: message.runtimeFooter } : {}),
         // Structured failure layer for the error card (see lib/error-surface).
         ...(message.errorSurface ? { errorSurface: message.errorSurface } : {}),
         // A failure a later reply already got past: painted as a history line, not a card.
@@ -687,7 +723,16 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
   for (const message of messages) {
     const prev = out.at(-1)
 
-    if (prev && prev.role === 'assistant' && !prev.pending && !prev.hidden && isToolOnlyAssistant(message)) {
+    // A bubble that starts another turn (afterHiddenPrompt) keeps its own row: merged, its calls
+    // read as the earlier reply's and folded under that reply's "Worked for" line.
+    if (
+      prev &&
+      prev.role === 'assistant' &&
+      !prev.pending &&
+      !prev.hidden &&
+      !message.afterHiddenPrompt &&
+      isToolOnlyAssistant(message)
+    ) {
       const cached = cache.get(message)
 
       const merged =

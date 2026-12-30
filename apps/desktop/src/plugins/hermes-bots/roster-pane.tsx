@@ -32,6 +32,10 @@ import {
   annotateBotSource,
   botRosterKey,
   botSourceStatus,
+  ROSTER_POLL_VISIBLE_MS,
+  ROSTER_SESSION_CHANGE_DEBOUNCE_MS,
+  ROSTER_SESSION_CHANGE_GAP_MS,
+  rosterWindowIsViewed,
   sourceByConnection,
   useRoster
 } from './data'
@@ -231,10 +235,108 @@ function useReconcileRosterOwner(
   }, [data, error, selectionHydrated, roster, sourceSnapshot, allMeta])
 }
 
+function useRosterWindowViewed(): boolean {
+  const [windowViewed, setWindowViewed] = useState(rosterWindowIsViewed)
+
+  useEffect(() => {
+    const sync = () => setWindowViewed(rosterWindowIsViewed())
+
+    window.addEventListener('focus', sync)
+    window.addEventListener('blur', sync)
+    document.addEventListener('visibilitychange', sync)
+    sync()
+
+    return () => {
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('blur', sync)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [])
+
+  return windowViewed
+}
+
+function useRosterSessionChangeRefetch(
+  active: boolean,
+  refetch: (options?: { cancelRefetch?: boolean }) => Promise<unknown>
+) {
+  useEffect(() => {
+    if (!active || typeof host.onEvent !== 'function') {
+      return
+    }
+
+    let lastAt = 0
+    let timer: null | ReturnType<typeof setTimeout> = null
+    const off = host.onEvent('sessions.changed', () => {
+      if (timer !== null) {
+        return
+      }
+
+      const since = Date.now() - lastAt
+      const delay =
+        since >= ROSTER_SESSION_CHANGE_GAP_MS ? ROSTER_SESSION_CHANGE_DEBOUNCE_MS : ROSTER_SESSION_CHANGE_GAP_MS - since
+
+      timer = setTimeout(() => {
+        timer = null
+        lastAt = Date.now()
+        void refetch({ cancelRefetch: false })
+      }, delay)
+    })
+
+    return () => {
+      off?.()
+
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+    }
+  }, [active, refetch])
+}
+
+function useRosterWakeAndOpenRefetch(gatewayUp: boolean, paneVisible: boolean, refetch: () => Promise<unknown>) {
+  useEffect(() => {
+    if (gatewayUp && paneVisible) {
+      void refetch()
+    }
+  }, [gatewayUp, paneVisible, refetch])
+
+  useEffect(() => {
+    if (!gatewayUp || !paneVisible || typeof window === 'undefined') {
+      return
+    }
+
+    const onFocus = () => {
+      if (rosterWindowIsViewed()) {
+        void refetch()
+      }
+    }
+
+    window.addEventListener('focus', onFocus)
+    const stopResume = window.hermesDesktop?.onPowerResume?.(() => {
+      void refetch()
+    })
+
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      stopResume?.()
+    }
+  }, [gatewayUp, paneVisible, refetch])
+}
+
+function useRosterActive(paneVisible: boolean): { active: boolean; pollMs: false | number } {
+  const windowViewed = useRosterWindowViewed()
+  const active = paneVisible && windowViewed
+
+  return { active, pollMs: active ? ROSTER_POLL_VISIBLE_MS : false }
+}
+
 export function BotsPane() {
   const { t } = useI18n()
   const b = useBots()
-  const { data, error, isLoading, refetch } = useRoster()
+  const paneVisible = useValue($botsPaneVisible)
+  const { active, pollMs } = useRosterActive(paneVisible)
+  const { data, error, isLoading, refetch } = useRoster({ pollMs })
+  useRosterSessionChangeRefetch(active, refetch)
   const gatewayState = useValue(host.state.gateway)
   const gatewayUp = gatewayState === 'open'
 
@@ -280,13 +382,9 @@ export function BotsPane() {
   const selectionHydrated = useValue($selectedRosterHydrated)
   const selectedRosterKey = useValue($selectedRosterKey)
 
-  // The socket opening (boot, SSH reconnect, sleep/wake) is the signal to
-  // retry immediately instead of waiting out the poll interval.
-  useEffect(() => {
-    if (gatewayUp) {
-      void refetch()
-    }
-  }, [gatewayUp, refetch])
+  // The socket opening (boot, SSH reconnect), opening/revealing the Bots pane,
+  // or waking from sleep refreshes immediately instead of waiting out the poll.
+  useRosterWakeAndOpenRefetch(gatewayUp, paneVisible, refetch)
   const allMeta = useValue($botMeta)
 
   // Resilience (@wesleysimplicio, #13): a failed refresh must not erase a

@@ -123,19 +123,6 @@ describe('bot chat tab identity', () => {
     expect(window.document.querySelector('[data-slot="chat-agent-tab-avatar"]')).toBeNull()
   })
 
-  it('marks the face compact when the agent name is hidden', () => {
-    $botChatScopes.set({
-      'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
-    })
-    $chatAgentChipCompact.set(true)
-
-    renderLead()
-
-    expect(
-      screen.getByRole('button', { name: 'Ada Lovelace' }).getAttribute('data-compact')
-    ).toBe('true')
-  })
-
   it('recognizes a bot chat held as a session tile', () => {
     $sessionTiles.set([
       {

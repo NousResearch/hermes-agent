@@ -105,7 +105,7 @@ export function canonicalResult(method: string, value: any, request: Record<stri
 
     return { ...rest, messages, stored_messages: stored, info: { ...value.info, stored_session_id: value.stored_session_id,
       execution_epoch: String(value.authority_epoch), execution_generation: value.execution_generation,
-      running: value.running, pending_submissions: pendingSubmissions(value.pending) } }
+      queue_held: value.queue_held, running: value.running, pending_submissions: pendingSubmissions(value.pending) } }
   }
 
   return value

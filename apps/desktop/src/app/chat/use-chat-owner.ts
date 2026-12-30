@@ -23,6 +23,8 @@ export interface ChatOwner {
   profile: string | undefined
   /** The connection that owns it (undefined: the ambient source). */
   connectionId: string | undefined
+  /** Known by profile alone; `connectionId` is then only the primary shown for it. */
+  profileOnly: boolean
 }
 
 /**
@@ -73,5 +75,5 @@ export function useChatOwner(sessionId: null | string): ChatOwner {
         ? (primary.connectionId ?? undefined)
         : (draft?.connectionId ?? undefined)
 
-  return { row, profile: ownerProfile, connectionId }
+  return { row, profile: ownerProfile, connectionId, profileOnly: typeof route === 'string' }
 }

@@ -198,11 +198,11 @@ def test_an_automatic_run_whose_record_cannot_be_written_does_not_start(tmp_path
     sid, _first = _limited_child(tmp_path, parent)
     real_write, failed = dr._write, []
 
-    def busy_once(path, fn):
+    def busy_once(path, fn, **kwargs):
         if fn.__qualname__ == 'record_start.<locals>._do' and not failed:
             failed.append(1)
             return None  # what _write returns when the busy timeout expires
-        return real_write(path, fn)
+        return real_write(path, fn, **kwargs)
 
     model = _ScriptedModel()
     with patch.object(dr, '_write', busy_once), patch('run_agent.AIAgent', side_effect=model):
@@ -241,11 +241,11 @@ def test_a_cancelled_automatic_run_never_hands_back_the_parents_own_continue(tmp
 def _busy_run_record(dr, on_busy=lambda: None):
     real_write, failed = dr._write, []
 
-    def busy_once(path, fn):
+    def busy_once(path, fn, **kwargs):
         if fn.__qualname__ == 'record_start.<locals>._do' and not failed:
             failed.append(on_busy())
             return None  # what _write returns when the busy timeout expires
-        return real_write(path, fn)
+        return real_write(path, fn, **kwargs)
     return busy_once
 
 

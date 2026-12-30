@@ -326,6 +326,8 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     vi.stubEnv('PYTHONPATH', path.join(temporary, 'wrong-checkout'))
     vi.stubEnv('PYTHONHOME', path.join(temporary, 'wrong-python'))
     vi.stubEnv('HERMES_INSTALL_ROOT', origin)
+    const sdkRoot = '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk'
+    vi.stubEnv('SDKROOT', sdkRoot)
 
     const environment: NodeJS.ProcessEnv = {
       ...process.env,
@@ -434,17 +436,22 @@ if not getattr(urllib.request, '_hermes_loopback', False):
       const handoff: (typeof spawned)[number] | undefined = spawned.pop()
       // The update ran and released its claim; the next apply starts clean.
       fs.rmSync(markerPath(home), { force: true })
-      expect(handoff?.args).toContain(script)
-      expect(handoff?.args).toContain(channel)
-      expect(handoff?.args).toContain(process.platform === 'win32' ? '-Channel' : '--channel')
-      expect(handoff?.args).not.toContain('--branch')
-      expect(handoff?.args).not.toContain('-Branch')
+      if (process.platform === 'win32') {
+        const payload = JSON.parse(handoff!.options.env!.HERMES_UPDATE_HANDOFF!)
+        expect(payload).toMatchObject({ script, parameters: { Channel: channel } })
+        expect(payload.parameters).not.toHaveProperty('Branch')
+      } else {
+        expect(handoff?.args).toEqual(expect.arrayContaining([script, '--channel', channel]))
+        expect(handoff?.args).not.toContain('--branch')
+      }
       expect(handoff?.command).not.toBe(deps.resolveUpdaterBinary())
       expect(handoff?.options.env?.HERMES_HOME).toBe(home)
       expect(handoff?.options.env?.HERMES_INSTALL_ROOT).toBe(root)
       expect(handoff?.options.env?.PYTHONPATH).toBe('')
       expect(handoff?.options.env?.PYTHONHOME).toBe('')
       expect(handoff?.options.env?.HERMES_RUNTIME_DIR).toBeUndefined()
+      expect(handoff?.options.env?.SDKROOT).toBe(process.platform === 'darwin' ? undefined : sdkRoot)
+      expect(process.env.SDKROOT).toBe(sdkRoot)
       deps.resolveUpdaterBinary = (): null => null
       expect(git(['rev-parse', 'HEAD'], root)).toBe(commits[3])
       git(['checkout', '--detach', sha], root)
@@ -480,9 +487,15 @@ if not getattr(urllib.request, '_hermes_loopback', False):
       updateAvailable: false
     })
     expect(await strategy.apply()).toMatchObject({ ok: true, handedOff: true })
-    expect(spawned.pop()?.args).toEqual(
-      expect.arrayContaining([process.platform === 'win32' ? '-Branch' : '--branch', 'feature/gui'])
-    )
+    const handoff = spawned.pop()!
+
+    if (process.platform === 'win32') {
+      const { parameters } = JSON.parse(handoff.options.env!.HERMES_UPDATE_HANDOFF!)
+      expect(parameters.Branch).toBe('feature/gui')
+      expect(parameters).not.toHaveProperty('Channel')
+    } else {
+      expect(handoff.args).toEqual(expect.arrayContaining(['--branch', 'feature/gui']))
+    }
     fs.rmSync(markerPath(home), { force: true })
     fs.rmSync(scriptDirectory, { recursive: true, force: true })
     expect(await strategy.apply()).toMatchObject({ manual: true, command: 'hermes update --branch feature/gui' })

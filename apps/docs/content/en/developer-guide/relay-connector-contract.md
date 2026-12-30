@@ -489,7 +489,11 @@ media sends degrade to their pre-media text fallbacks). Size cap 25 MB
 (connector `mediaStore.ts` MEDIA_MAX_BYTES; uploads over it are rejected 413).
 
 **Inbound media (Phase 2 media ingress).** An inbound event's `media_urls`
-carry fetchable references: platform-public URLs pass through (Discord CDN);
+carry fetchable references: platform-public URLs pass through (Discord CDN) and
+are fetched without the bearer, from public `http(s)` addresses only, redirects
+included (`security.allow_private_urls` of the profile the event is routed to lifts
+the address check). A refused URL is dropped and the turn gets a note; a public URL
+that merely failed to download stays in the event as a URL;
 auth-gated/expiring platform URLs (Telegram file API, Slack `url_private`,
 WhatsApp Graph media) are downloaded connector-side with the PLATFORM
 credential and re-hosted as `{connector}/relay/media/{id}` — the platform

@@ -8,6 +8,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { migrateInFlightTurnJournal, persistInFlightTurnState } from '@/lib/inflight-turn-journal'
 import { setMutableRef } from '@/lib/mutable-ref'
 import { adoptPendingRuntimeTabs, rekeyPreviewTabsSession } from '@/store/preview'
+import { markTranscriptReleased } from '@/store/released-transcripts'
 import {
   $activeSessionId,
   $currentFastMode,
@@ -31,6 +32,7 @@ import {
   setTurnStartedAt,
   setYoloActive
 } from '@/store/session'
+import { coldLiveSnapshot } from '@/store/session-live-source'
 import {
   $parkedTileStoredIds,
   $sessionStates,
@@ -229,7 +231,20 @@ export function useSessionStateCache({
           runtimeIdByStoredSessionIdRef.current.delete(state.storedSessionId)
         }
 
-        releaseSessionTranscript(runtimeId, state)
+        // A status poll can mark the chat running in the published store after the
+        // cache last saw it: keep that claim instead of publishing the stale idle copy.
+        // Only that direction: a stale busy copy releases as on main, so its
+        // unfinished rows never overwrite an already-settled saved tail.
+        const live = $sessionStates.get()[runtimeId]
+        const liveRunning = live && (live.busy || live.awaitingResponse) && !state.busy && !state.awaitingResponse
+
+        releaseSessionTranscript(
+          runtimeId,
+          liveRunning
+            ? { ...state, awaitingResponse: live.awaitingResponse, busy: live.busy, needsInput: live.needsInput }
+            : state
+        )
+        markTranscriptReleased(runtimeId)
       }
     })
   }
@@ -316,12 +331,24 @@ export function useSessionStateCache({
           }
 
           sessionStateCache.set(sessionId, updated)
+        } else if (storedSessionId && !runtimeIdByStoredSessionIdRef.current.has(storedSessionId)) {
+          // An explicit bind can follow a tool event on a snapshot-only runtime.
+          runtimeIdByStoredSessionIdRef.current.set(storedSessionId, sessionId)
         }
 
         return sessionStateCache.get(sessionId)!
       }
 
       const created = createClientSessionState(storedSessionId ?? null)
+      const live = coldLiveSnapshot(sessionId)
+
+      // The first tool event may have no message.start. Carry only the live
+      // projection; a poll is neither a resumed transcript nor a route binding.
+      if (live && (storedSessionId === undefined || storedSessionId === live.storedSessionId)) {
+        created.storedSessionId = live.storedSessionId
+        created.busy = live.busy
+        created.needsInput = live.needsInput
+      }
 
       if (storedSessionId) {
         runtimeIdByStoredSessionIdRef.current.set(storedSessionId, sessionId)

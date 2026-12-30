@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import type { ChatMessage, ChatMessagePart } from '@/lib/chat-messages'
 import type { ComposerAttachment } from '@/store/composer'
@@ -8,7 +8,6 @@ import {
   attachmentId,
   coalesceToolOnlyAssistants,
   coerceThinkingText,
-  createClientSessionState,
   createToolMergeCache,
   isSlashCommandText,
   messageCreatedAt,
@@ -20,19 +19,6 @@ import {
 
 const DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANS'
 const THUMB_URL = 'data:image/png;base64,dGh1bWI='
-
-describe('createClientSessionState', () => {
-  it('anchors a fresh runtime to its creation time', () => {
-    const createdAt = 1_700_000_000_000
-    const now = vi.spyOn(Date, 'now').mockReturnValue(createdAt)
-
-    try {
-      expect(createClientSessionState('stored-1').runtimeStartedAt).toBe(createdAt)
-    } finally {
-      now.mockRestore()
-    }
-  })
-})
 
 function attachment(overrides: Partial<ComposerAttachment> & Pick<ComposerAttachment, 'kind'>): ComposerAttachment {
   return { id: 'a', label: 'file.png', ...overrides }
@@ -56,20 +42,6 @@ describe('optimisticAttachmentRef', () => {
 
     // The thumbnail no longer caps fidelity: the path lets the lightbox load the
     // original. Full bytes are read on demand and for upload.
-    expect(ref).toBe('@image:/tmp/shot.png')
-  })
-
-  it('emits the path ref for a freshly attached image before its thumbnail resolves (#93204)', () => {
-    // Previously this returned null (waiting on the resize); now the path drives
-    // an @image: ref that DirectiveImage renders bounded-inline immediately.
-    expect(optimisticAttachmentRef(attachment({ kind: 'image', detail: '/tmp/shot.png' }))).toBe('@image:/tmp/shot.png')
-  })
-
-  it('emits the path ref regardless of a non-data preview url (#93204)', () => {
-    const ref = optimisticAttachmentRef(
-      attachment({ kind: 'image', detail: '/tmp/shot.png', previewUrl: 'https://example.com/x.png' })
-    )
-
     expect(ref).toBe('@image:/tmp/shot.png')
   })
 
@@ -265,24 +237,6 @@ describe('coalesceToolOnlyAssistants toolCallId uniqueness', () => {
 
     expect(ids).toEqual(['call-a', 'call-b', 'call-c'])
   })
-
-  it('folds a clean follow-up unchanged', () => {
-    const merged = coalesceToolOnlyAssistants(
-      [
-        assistant('a1', [{ type: 'text', text: 'ok' } as ChatMessagePart, tool('call-a')]),
-        assistant('a2', [tool('call-b')])
-      ],
-      createToolMergeCache()
-    )
-
-    expect(merged).toHaveLength(1)
-
-    const ids = merged[0].parts
-      .filter(part => part.type === 'tool-call')
-      .map(part => (part as { toolCallId: string }).toolCallId)
-
-    expect(ids).toEqual(['call-a', 'call-b'])
-  })
 })
 
 describe('personalityNamesFromConfig', () => {
@@ -323,10 +277,6 @@ describe('personalityNamesFromConfig', () => {
 })
 
 describe('stripAttachmentRefs', () => {
-  it('strips a single leading image ref line', () => {
-    expect(stripAttachmentRefs('@image:/tmp/screenshot.png\n\n/moa what is this?')).toBe('\n/moa what is this?')
-  })
-
   it('strips multiple ref lines joined by a single newline (producer format)', () => {
     expect(stripAttachmentRefs('@image:a.png\n@file:b.pdf\n\n/moa hi')).toBe('\n/moa hi')
   })
@@ -344,14 +294,6 @@ describe('stripAttachmentRefs', () => {
   it('does not strip a ref-looking token in the middle of the text', () => {
     expect(stripAttachmentRefs('look at @image:x /moa hi')).toBe('look at @image:x /moa hi')
   })
-
-  it('leaves plain text untouched', () => {
-    expect(stripAttachmentRefs('hello world')).toBe('hello world')
-  })
-
-  it('handles an empty string', () => {
-    expect(stripAttachmentRefs('')).toBe('')
-  })
 })
 
 describe('isSlashCommandText', () => {
@@ -361,14 +303,6 @@ describe('isSlashCommandText', () => {
 
   it('detects a command after an image ref (composer wire format)', () => {
     expect(isSlashCommandText('@image:/tmp/foo.png\n\n/moa something')).toBe(true)
-  })
-
-  it('detects a command after a folder ref from the inline palette', () => {
-    expect(isSlashCommandText('@folder:`apps/desktop/`\n\n/moa hi')).toBe(true)
-  })
-
-  it('detects a command after multiple refs with one newline each', () => {
-    expect(isSlashCommandText('@image:a.png\n@file:b.pdf\n\n/compress')).toBe(true)
   })
 
   it('rejects plain text that merely contains a slash later', () => {

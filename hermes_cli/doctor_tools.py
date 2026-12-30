@@ -92,7 +92,7 @@ def _run_ok(cmd: list[str], timeout: int, **kw) -> bool:
 
 _TERMUX_INSTALL_ALL_FALLBACK_NOTES = (
     "Termux uses the Hermes APT package: pkg install hermes-agent.",
-    "Matrix E2EE extra is excluded on Termux (python-olm currently fails to build).",
+    "Matrix E2EE extra is excluded on Termux (vodozemac ships no Android wheel; a source build needs Rust).",
     "Local faster-whisper extra is excluded on Termux (ctranslate2/av build path unavailable).",
     "STT fallback: use Groq Whisper (set GROQ_API_KEY) or OpenAI Whisper (set VOICE_TOOLS_OPENAI_KEY).",
 )
@@ -241,7 +241,8 @@ def _check_ssh_backend(issues: list[str]) -> None:
         cmd += ["-p", ssh_port]
     if ssh_key:
         cmd += ["-i", os.path.expanduser(ssh_key)]
-    cmd += [f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host, "echo ok"]
+    # ``--``: a destination starting with a dash is a (bad) host name, never an ssh option.
+    cmd += ["--", f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host, "echo ok"]
     _require(_run_ok(cmd, timeout=15, text=True, encoding='utf-8', errors='replace'),
              f"SSH connection to {ssh_host}", (f"SSH connection to {ssh_host}", ""), f"Check SSH configuration for {ssh_host}", issues)
 

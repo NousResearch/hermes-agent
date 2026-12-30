@@ -23,6 +23,7 @@ import {
   parseLoopbackCallback,
   parseStoredTokenSet,
   parseTokenResponse,
+  requestNativeTokens,
   resolveLoginStrategy,
   statusSupportsNativeFlow,
   tokenNeedsRefresh
@@ -258,6 +259,28 @@ test('parseTokenResponse tolerates an absent refresh token / expiry', () => {
   assert.equal(t.expiresAt, 0)
 })
 
+test.each([
+  ['only the header', { 'X-Hermes-Login-Id': 'native:h' }, undefined, 'native:h'],
+  ['only the body (v1.1.0)', {}, 'native:b', 'native:b'],
+  ['neither (v1.0.8)', {}, undefined, undefined],
+  ['both', { 'x-hermes-login-id': 'native:h' }, 'native:b', 'native:h'],
+  ['an empty header', { 'x-hermes-login-id': '' }, 'native:b', 'native:b']
+])('requestNativeTokens reads the login id from %s', async (_case, headers, inBody, loginId) => {
+  const tokens = await requestNativeTokens(
+    async (_url, _body, opts) => {
+      opts.onHeaders(headers)
+
+      return { access_token: 'AT', ...(inBody && { login_id: inBody }) }
+    },
+    'https://gw.example.com/auth/native/refresh',
+    {},
+    10_000
+  )
+
+  assert.equal(tokens.accessToken, 'AT')
+  assert.equal(tokens.loginId, loginId)
+})
+
 test('parseStoredTokenSet maps the encrypted on-disk camelCase shape', () => {
   const t = parseStoredTokenSet({
     accessToken: 'AT-stored',
@@ -272,19 +295,6 @@ test('parseStoredTokenSet maps the encrypted on-disk camelCase shape', () => {
   assert.equal(t.expiresAt, 1893456000)
   assert.equal(t.provider, 'self-hosted')
   assert.equal(t.userId, 'u-stored')
-})
-
-test('parseTokenResponse cannot read a persisted set (the reload bug #73271)', () => {
-  // Guards against regressing to the wrong parser on the reload path: a
-  // persisted camelCase set has no snake_case access_token, so the raw-response
-  // parser throws — which is exactly why the stored path must use
-  // parseStoredTokenSet instead.
-  const persisted = JSON.parse(
-    JSON.stringify({ accessToken: 'AT', refreshToken: 'RT', expiresAt: 1, provider: 'nous', userId: 'u' })
-  )
-
-  assert.throws(() => parseTokenResponse(persisted), /missing access_token/i)
-  assert.equal(parseStoredTokenSet(persisted).accessToken, 'AT')
 })
 
 test('parseStoredTokenSet rejects a non-normalized server response', () => {

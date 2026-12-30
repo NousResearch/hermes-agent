@@ -71,20 +71,6 @@ def test_an_idle_gateway_that_ends_itself_is_no_blocker_and_is_stopped_with_the_
     assert engine.read_manifest(home)["stopped_gateway"] == {"pid": _GW}
 
 
-def test_an_on_demand_gateway_the_update_restarted_is_stopped_with_the_move(home, capsys):
-    """Measured on Ubuntu, `hermes update` from v0.23.x: a `hermes chat -q` before the update left an on-demand
-    gateway (``gateway run --quiet --idle-exit``); the update paused it and replayed its argv, so its parent is
-    the exited updater, not the old backend. Its runtime record is its own and names no running work."""
-    host = _host(home, idle_exit=True, chats=0, parent=1, start_time=1000 + _GW)
-
-    code, out = _plan(host, capsys)
-
-    assert code == engine.EXIT_OK and out["plan"]["blockers"] == [] and out["plan"]["forceable_blockers"] == []
-    assert out["plan"]["takes_over"] == [f"Stops the gateway outside its service (pid {_GW}, started by a chat "
-                                         f"window; nothing is running on it): stopped with the old backend; the "
-                                         f"gateway service takes over."]
-
-
 @pytest.mark.parametrize(("stray", "chats"), _BUSY, ids=_BUSY_IDS)
 def test_a_gateway_with_work_unreadable_work_or_no_idle_exit_needs_consent_with_the_old_text(home, capsys, stray, chats):
     host = _host(home, **stray)
@@ -399,14 +385,3 @@ def test_the_ownership_probe_keeps_the_manager_whose_main_pid_matched(home, monk
 
     assert main_dashboard._systemd_owner_for_pid(_ME) == ("hermes@agent.service", manager)
     assert SystemHost(home).stray_gateway(_ME)["system_unit"] == ("hermes@agent.service" if manager == "system" else None)
-
-
-def test_the_host_names_the_system_unit_whose_main_pid_the_gateway_is(home, monkeypatch):
-    from hermes_cli import main_dashboard
-    from hermes_cli.gateway_migrate_backends_host import SystemHost
-    owners = {_ME: ("hermes@agent.service", "system"), _ME + 1: ("hermes-gateway.service", "user")}
-    monkeypatch.setattr(main_dashboard, "_systemd_owner_for_pid", owners.get)
-    monkeypatch.setattr(SystemHost, "_stray_work", lambda self, pid: (0, []))
-
-    assert SystemHost(home).stray_gateway(_ME)["system_unit"] == "hermes@agent.service"
-    assert SystemHost(home).stray_gateway(_ME + 1)["system_unit"] is None

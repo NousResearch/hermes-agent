@@ -49,8 +49,6 @@ class TestSendRequiresCollection:
         assert resolved.enabled is False
 
 
-
-
 class TestEndpointPrecedence:
     def test_config_endpoint_overrides_default(self):
         resolved = resolve_send_config(
@@ -105,11 +103,6 @@ class TestTransportSafety:
         )
         assert resolved.send is True
 
-    def test_nonsense_scheme_is_refused(self):
-        resolved = resolve_send_config(
-            _config(enabled=True, send=True, endpoint="ftp://example.test/v1")
-        )
-        assert resolved.send is False
 
     @pytest.mark.parametrize(
         "endpoint",

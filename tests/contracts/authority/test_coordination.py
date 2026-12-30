@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional
 
 import pytest
 
-from persistence import PermanentStoreError, SessionId, StoreContention, TransientStoreError
+from persistence import PermanentStoreError, PersistenceError, SessionId, StoreContention, TransientStoreError
 from persistence.authority.coordination import HandoffStatus, acquire_turn_lease_waiting, turn_lease_holder_pid
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind
 from tests.contracts.conftest import require_capability
@@ -386,6 +386,37 @@ def test_list_active_turn_lease_ids_tracks_live_expired_dead_and_released(backen
 
     coord_a.release_turn_lease(session_id=ROOT, holder=live_holder)
     assert coord_a.list_active_turn_lease_ids() == ()
+
+
+# ── list_unexpired_turn_lease_holders ─────────────────────────────────────────
+
+
+def test_list_unexpired_turn_lease_holders_reads_unexpired_rows_and_leaves_liveness_to_the_caller(backend, scope_a, scope_b):
+    coord_a = backend.open(scope_a).coordination
+    coord_b = backend.open(scope_b).coordination
+    assert coord_a.list_unexpired_turn_lease_holders(now=time.time()) == ()
+    gone = dead_holder()
+    assert coord_a.try_acquire_turn_lease(session_id=ROOT, holder="holder-a", ttl_seconds=60.0) is True
+    assert coord_a.try_acquire_turn_lease(session_id=OTHER, holder=gone, ttl_seconds=60.0) is True
+    assert coord_b.try_acquire_turn_lease(session_id=SessionId("other-prof"), holder="holder-b", ttl_seconds=60.0) is True
+    expires_at = coord_a.turn_lease_expires_at(session_id=ROOT, holder="holder-a")
+    # CONTRACT: every holder of this store's rows unexpired at ``now``, a dead process's included (the caller probes it).
+    assert sorted(coord_a.list_unexpired_turn_lease_holders(now=expires_at - 1)) == sorted(["holder-a", gone])
+    assert coord_b.list_unexpired_turn_lease_holders(now=expires_at - 1) == ("holder-b",)
+    # CONTRACT: a lease is live strictly before its ``expires_at``.
+    assert "holder-a" not in coord_a.list_unexpired_turn_lease_holders(now=expires_at)
+    coord_a.release_turn_lease(session_id=ROOT, holder="holder-a")
+    assert coord_a.list_unexpired_turn_lease_holders(now=expires_at - 1) == (gone,)
+
+
+def test_live_work_reads_raise_on_a_torn_down_store(backend, scope_a):
+    # CONTRACT: neither read catches a store failure, so a caller can tell a broken store from one with no work.
+    coord = backend.open(scope_a).coordination
+    backend.close()
+    with pytest.raises((PersistenceError, RuntimeError)):
+        coord.list_unexpired_turn_lease_holders(now=time.time())
+    with pytest.raises((PersistenceError, RuntimeError)):
+        coord.list_active_delegation_owners()
 
 
 # ── acquire_turn_lease_waiting: the wait loop ─────────────────────────────────

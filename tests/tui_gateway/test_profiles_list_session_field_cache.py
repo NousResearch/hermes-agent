@@ -8,7 +8,9 @@ roster silently paints a stale preview.
 from __future__ import annotations
 
 import os
+import sqlite3
 import time
+from contextlib import closing
 
 import pytest
 
@@ -103,3 +105,32 @@ def test_a_settled_store_is_served_from_the_memo(tmp_path):
 
     assert second == first
     assert len(calls) == 1
+
+
+def test_a_write_to_a_linked_store_moves_the_roster_and_sidebar_keys(tmp_path):
+    """SQLite keeps the WAL beside the real file, so a key that looks beside the link never moves."""
+    from hermes_cli.web_routers.profiles import _sidebar_db_fingerprint
+
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    home.mkdir()
+    elsewhere.mkdir()
+    link, wal = home / "state.db", elsewhere / "chats.db-wal"
+    (elsewhere / "chats.db").touch()
+    try:
+        link.symlink_to(elsewhere / "chats.db")
+    except OSError:
+        pytest.skip("this system refuses links")
+    with closing(sqlite3.connect(link, isolation_level=None)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE t (n)")
+        settled = time.time() - 60  # a fresh file is never memoised
+        for file in (elsewhere / "chats.db", wal):
+            os.utime(file, (settled, settled))
+        roster, sidebar = cache.store_signature(home), _sidebar_db_fingerprint(link)
+        assert roster is not None
+
+        writer.execute("INSERT INTO t VALUES (1)")
+        os.utime(wal, (settled + 5, settled + 5))
+
+        assert cache.store_signature(home) not in (None, roster)
+        assert _sidebar_db_fingerprint(link) != sidebar

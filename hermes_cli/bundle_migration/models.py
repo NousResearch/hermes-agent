@@ -106,6 +106,10 @@ class SourceInstallInspection:
     running_gateway_allowed_roots: tuple[tuple[int, tuple[str, ...]], ...] = ()
     # Subset of dangling_shims the stale-launcher repair is authorized to remove; empty means none.
     repairable_shims: tuple[str, ...] = ()
+    # Live `hermes dashboard` / `hermes update` processes started from the checkout (#125437 facet V).
+    running_dashboard_pids: tuple[int, ...] = ()
+    running_update_pids: tuple[int, ...] = ()
+    running_dashboard_start_times: tuple[tuple[int, float], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -116,6 +120,8 @@ class SourceInstallInspection:
             "git": self.git.to_dict() if self.git is not None else None,
             "downgrade_risk": self.downgrade_risk.to_dict(),
             "running_gateway_pids": list(self.running_gateway_pids),
+            "running_dashboard_pids": list(self.running_dashboard_pids),
+            "running_update_pids": list(self.running_update_pids),
             "live_work_units": list(self.live_work_units),
             "services": [svc.to_dict() for svc in self.services],
             "cli_shims": list(self.cli_shims),
@@ -160,6 +166,7 @@ class MigrationResult:
     live_work_units: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     error: str | None = None
+    stop_class: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -179,4 +186,5 @@ class MigrationResult:
             "live_work_units": list(self.live_work_units),
             "warnings": list(self.warnings),
             "error": self.error,
+            "stop_class": self.stop_class,
         }

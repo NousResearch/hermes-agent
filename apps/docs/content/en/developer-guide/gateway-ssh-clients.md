@@ -120,15 +120,16 @@ selects:
 |--------------|-----------|-----------|
 | Selects an agent with `?profile=<name>`, a JSON body `"profile": "<name>"`, a `/api/profiles/<name>/...` path, or `recents_profile=<name>` on `/api/profiles/sessions/sidebar` | `native-http` | `<name>` |
 | Selects none | `native-http` | omit |
-| `POST /api/profiles` (create an agent) | `native-profile-create` | omit |
+| `POST /api/profiles` (create an agent) or `POST /api/profiles/import` (create one from an archive on the host) | `native-profile-create` | omit |
 | `PATCH` or `DELETE /api/profiles/<name>` (rename or delete) | `native-profile-registry` | `<name>` |
 
 `profile` is the agent's name as `GET /api/profiles` lists it; the root agent is `default`.
 These are the tickets the Desktop app uses for the same requests on its local connection, minted
 the same way, with the same limits:
 
-- A `native-http` ticket never creates, renames or deletes an agent (`403`).
-- A `native-profile-create` ticket is accepted by `POST /api/profiles` only, and a
+- A `native-http` ticket never creates, imports, renames or deletes an agent (`403`).
+- A `native-profile-create` ticket is accepted by `POST /api/profiles` and
+  `POST /api/profiles/import` only, and a
   `native-profile-registry` ticket by `PATCH`/`DELETE` of the one agent it names only. Every
   other route answers `401` to them.
 - The agent the gateway itself runs in cannot be deleted or moved. Renaming `default` only sets

@@ -248,7 +248,6 @@ class Platform(Enum):
     MATTERMOST = "mattermost"
     MATRIX = "matrix"
     EMAIL = "email"
-    SMS = "sms"
     API_SERVER = "api_server"
     WEBHOOK = "webhook"
     MSGRAPH_WEBHOOK = "msgraph_webhook"
@@ -340,12 +339,16 @@ def platform_value(key: Any) -> str:
 # Built-in values snapshotted before any dynamic _missing_ lookup.
 _BUILTIN_PLATFORM_VALUES = frozenset(m.value for m in Platform.__members__.values())
 
+# Relay exclusivity and scale-to-zero care about inbound messaging. Push is send-only;
+# use platform values because plugin platforms need not be registered at import time.
+PLATFORMS_WITHOUT_MESSAGING_INGRESS = frozenset({"local", "api_server", "webhook", "push"})
+
 # Platforms that bind a host TCP port. In a multiplexer only the default profile binds: a SECONDARY
 # profile's port-binder is built in shared-listener mode and served at /p/<profile>/<path> on the
 # default's listener (gateway/platforms/shared_ingress.py); api_server/webhook are mirrored there.
 PORT_BINDING_PLATFORM_VALUES = frozenset({
     "webhook", "api_server", "msgraph_webhook",
-    "bluebubbles", "sms", "whatsapp_cloud", "line", "teams",
+    "bluebubbles", "whatsapp_cloud", "line", "teams",
 })
 # Port-binders whose /p/<profile>/ surface is a MIRROR served by the default's own adapter; a secondary
 # never gets an instance of these (api_server: /p/<profile>/v1/..., webhook: profile-bound routes).
@@ -992,10 +995,10 @@ def _validate_gateway_config(config: GatewayConfig) -> None:
         token = pconfig.token
         if token.strip() and not has_usable_secret(token, min_length=4):
             logger.error(
-                "%s is enabled but %s is set to a placeholder value ('%s'). "
+                "%s is enabled but %s is set to a placeholder value. "
                 "Set a real bot token before starting the gateway. "
                 "The adapter will NOT be started.",
-                platform.value, env_name, token.strip()[:6] + "...",
+                platform.value, env_name,
             )
             pconfig.enabled = False
 

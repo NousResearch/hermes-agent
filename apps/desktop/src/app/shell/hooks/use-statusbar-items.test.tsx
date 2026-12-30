@@ -74,18 +74,26 @@ vi.mock('@/store/session-focus', async () => {
   // the REAL derivation (tile focus overrides the primary selection), so the
   // mock mirrors session-focus's shape instead of stubbing a static atom.
   const TILE_PANE_PREFIX = 'session-tile:'
+  const $focusedSessionIsTile = computed($focusedTreePaneId, active => Boolean(active?.startsWith(TILE_PANE_PREFIX)))
+  const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
+    active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
+  )
 
   return {
     isApprovalContentPane: (paneId?: string) =>
       paneId === 'workspace' ||
       Boolean(paneId?.startsWith(TILE_PANE_PREFIX) || paneId?.startsWith('plugin-workspace:')),
     TILE_PANE_PREFIX,
+    $frontContentPane: $focusedTreePaneId,
     $lastApprovalContentPane: $focusedTreePaneId,
     $focusedTreePaneId,
-    $focusedSessionIsTile: computed($focusedTreePaneId, active => Boolean(active?.startsWith(TILE_PANE_PREFIX))),
-    $focusedStoredSessionId: computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
-      active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
-    )
+    $focusedSessionIsTile,
+    $focusedStoredSessionId,
+    // No pane tree is built here; the drawer follows the mocked focus alone.
+    $visibleChatSessions: computed([$focusedStoredSessionId, $focusedSessionIsTile], (sessionId, isTile) => ({
+      primaryVisible: !isTile,
+      sessionIds: [sessionId]
+    }))
   }
 })
 
@@ -620,10 +628,15 @@ describe('context meter beside an agentless breakdown', () => {
     expect(isValidElement<{ breakdown: ContextBreakdown | null }>(panel) && panel.props.breakdown).toBe(agentless)
   })
 
-  it("never borrows another session's reading from the global usage", async () => {
-    const item = await contextItem({ calls: 0, input: 0, output: 0, total: 0 })
+  it('shows only estimated prompt tokens when neither the window nor a live reading is known', async () => {
+    const item = await contextItem({ calls: 0, input: 1_900_000, output: 100_000, total: 2_000_000 })
 
-    expect(item?.label).not.toBe(usageContextLabel(measured))
+    expect(item?.label).toBe('~3.2k tok')
+    expect(item?.detail).toBeUndefined()
+    const content = item?.menuContent
+    const panel = render(typeof content === 'function' ? content(vi.fn()) : content)
+    expect(panel.container.textContent).toContain('~3.2k tok')
+    expect(panel.container.textContent).not.toContain('0% Full')
   })
 })
 

@@ -33,6 +33,8 @@ export type PreviewInputEvent =
 export interface PreviewInputHandle {
   /** Give the guest keyboard focus, so key events reach its active element. */
   focus: () => void
+  /** The page's registered handle, on a handle that only wraps it for one action. */
+  page?: PreviewInputHandle
   send: (event: PreviewInputEvent) => void
 }
 

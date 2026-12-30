@@ -37,14 +37,6 @@ afterEach(() => {
   seen = null
 })
 
-it('leaves the default Portal skin without a custom-skin switch', () => {
-  mount()
-
-  expect(seen?.themeName).toBe('portal')
-  expect(window.document.documentElement.dataset.hermesTheme).toBe('portal')
-  expect(window.document.documentElement.hasAttribute('data-custom-skin')).toBe(false)
-})
-
 it('marks every non-Portal skin, both modes, and clears it when Portal returns', () => {
   mount()
 

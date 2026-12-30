@@ -256,7 +256,7 @@ def test_each_person_request_fires_with_the_frame_id_that_answers_it(plugin, met
     assert resolve({"jsonrpc": "2.0", "id": opened["prompt_id"], "result": result})
     worker.join(5)
     assert not worker.is_alive()
-    assert out["value"] == ({"answers": {"q0": "this"}, "outcome": "submitted"} if method == "clarify"
+    assert out["value"] == (({"answers": {"q0": "this"}, "outcome": "submitted"}, "answered") if method == "clarify"
                             else "typed-answer")
     [settled] = plugin.wait(SETTLED)
     assert settled == {"session_id": "s", "kind": method, "prompt_id": opened["prompt_id"],

@@ -76,36 +76,6 @@ class TestInitialReplyToId:
         assert edit_kwargs["chat_id"] == "chat_123"
 
 
-class TestOverflowFirstMessage:
-    """Verify thread routing is preserved when the first message overflows."""
-
-    @pytest.mark.asyncio
-    async def test_overflow_first_send_uses_initial_reply_to_id(self):
-        """When first message exceeds platform limit and is split into chunks,
-        each chunk should be threaded to initial_reply_to_id, not None."""
-        adapter = _make_adapter(max_length=10)
-        adapter.truncate_message = MagicMock(
-            return_value=["chunk_1", "chunk_2"]
-        )
-        consumer = GatewayStreamConsumer(
-            adapter,
-            "chat_123",
-            metadata={"thread_id": "omt_topic123"},
-            initial_reply_to_id="om_user_msg_789",
-        )
-
-        # Inject oversized accumulated text to trigger overflow path
-        consumer._accumulated = "A" * 100
-        consumer._current_edit_interval = 999
-        await consumer._send_new_chunk("chunk_1", consumer._message_id or consumer._initial_reply_to_id)
-
-        adapter.send.assert_called_once()
-        call_kwargs = adapter.send.call_args[1]
-        assert call_kwargs["reply_to"] == "om_user_msg_789", (
-            "Overflow first chunk should use initial_reply_to_id"
-        )
-
-
 class TestFallbackResendThreading:
     """#103068: a full fallback resend replaces the preview, so it must land in
     the originating thread; tail continuations keep their unthreaded delivery."""

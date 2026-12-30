@@ -40,7 +40,11 @@ import hermes_yaml as yaml
 
 DEFAULT_CATALOG_DIR = REPO_ROOT / "plugin-catalog"
 DEFAULT_OUTPUT = REPO_ROOT / "apps" / "docs" / "public" / "api" / "plugin-stars.json"
-LIVE_URL = "https://hermes-agent.nousresearch.com/docs/api/plugin-stars.json"
+# Every published copy is read and the newest wins, so a mirror outage cannot zero the counts.
+LIVE_URLS = (
+    "https://hermes-assets.nousresearch.com/api/plugin-stars.json",
+    "https://hermes-agent.nousresearch.com/docs/api/plugin-stars.json",
+)
 _GITHUB_REPO_RE = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s#?]+?)(?:\.git)?/?$")
 
 
@@ -75,16 +79,16 @@ def _http_json(url: str, headers: dict[str, str], timeout: float = 15.0):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def load_previous(output: Path, live_url: str | None) -> dict:
-    """Newest of {live site copy, on-disk copy}; ``{}`` when neither exists."""
+def load_previous(output: Path, live_urls: tuple[str, ...]) -> dict:
+    """Newest of the published copies at *live_urls* and the on-disk copy; ``{}`` when none exists."""
     candidates: list[dict] = []
-    if live_url:
+    for live_url in live_urls:
         try:
             data = _http_json(live_url, {})
             if isinstance(data, dict) and isinstance(data.get("stars"), dict):
                 candidates.append(data)
         except (urllib.error.URLError, OSError, ValueError) as e:
-            _log(f"live cache unavailable ({e}); continuing without it")
+            _log(f"live cache {live_url} unavailable ({e}); continuing without it")
     if output.is_file():
         try:
             data = json.loads(output.read_text(encoding="utf-8"))
@@ -149,8 +153,8 @@ def probe_stars(slugs: list[str], previous: dict[str, int], token: str | None) -
 
 
 def main(catalog_dir: Path = DEFAULT_CATALOG_DIR, output: Path = DEFAULT_OUTPUT,
-         probe: bool = False, live_url: str | None = LIVE_URL, token: str | None = None) -> int:
-    previous = load_previous(output, live_url)
+         probe: bool = False, live_urls: tuple[str, ...] = LIVE_URLS, token: str | None = None) -> int:
+    previous = load_previous(output, live_urls)
     output.parent.mkdir(parents=True, exist_ok=True)
 
     if not probe:
@@ -186,4 +190,4 @@ if __name__ == "__main__":
     parser.add_argument("--no-live", action="store_true", help="do not consult the live site's cache")
     args = parser.parse_args()
     sys.exit(main(catalog_dir=args.catalog_dir, output=args.output, probe=args.probe,
-                  live_url=None if args.no_live else LIVE_URL))
+                  live_urls=() if args.no_live else LIVE_URLS))

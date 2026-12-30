@@ -2,11 +2,14 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { PROFILES_ROUTE } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import type { DesktopCloudAgent, DesktopCloudOrg } from '@/global'
 import { useI18n } from '@/i18n'
 import type { BackupTransferTranslations } from '@/i18n/types_backup_transfer'
 import { type TransferEndpoint, transferErrorMessage, TransferTargetChanged } from '@/lib/agent-transfer'
+import type { AgentsResult } from '@/lib/agent-transfer-profiles'
+import { runCloudNousSignIn } from '@/lib/cloud-signin'
 import { openExternalLink } from '@/lib/external-link'
 import {
   backup,
@@ -21,9 +24,7 @@ import { Archive, CloudUpload } from '@/lib/icons'
 import {
   $agentTransfers,
   $busyTransferTargets,
-  checkRestore,
   dismissTransfer,
-  pauseRestore,
   requiresConfirmation,
   retryTransfer,
   startTransfer,
@@ -34,16 +35,21 @@ import {
 } from '@/store/agent-transfer'
 import { $activeConnectionId } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
+import { $desktopOnboarding } from '@/store/onboarding'
 import { ensureGatewayAgent } from '@/store/profile'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { useHostSupport } from '../hooks/use-host-support'
 
-import { CLOUD_AGENT_PARAM } from './backup-palette'
-import { AgentList, ConfirmPanel, OrgPicker, Outcome, ProgressSteps } from './backup-transfer-views'
+import { useAgentPick } from './backup-agent-pick'
+import { installLogin } from './backup-install-login'
+import { BACKUP_SECTION_PARAM, CLOUD_AGENT_PARAM, TRANSFER_SECTION, TRANSFER_SECTION_ID } from './backup-palette'
+import { AgentList, AgentsPanel, OrgPicker, Outcome, PitchCard, ProgressSteps } from './backup-transfer-views'
+import { cloudMachinesBridge } from './cloud-machines-state'
 import { ListRow, SettingsContent, SettingsSection } from './primitives'
 import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from './settings-card'
+import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { WebappOauthPasteField } from './webapp-oauth-paste-field'
 
 type Copy = BackupTransferTranslations
@@ -52,6 +58,7 @@ const PROVIDER_ACCOUNTS_ROUTE = '/settings?tab=providers'
 
 type Selection =
   | { kind: 'signin' }
+  | { kind: 'consent' }
   | { kind: 'agents'; org?: string; resume?: boolean }
   | { kind: 'confirm'; agent: DesktopCloudAgent }
   | { kind: 'undone'; agent: DesktopCloudAgent }
@@ -149,7 +156,10 @@ interface DiscoveryToken {
 function useCloudAgents(
   selection: Selection | null,
   onSignedOut: () => void,
-  onError: (message: string, retry: () => void) => void
+  /** A listing failed: show *message*; Retry lists *org*'s machines again (from the list view, so a
+   *  listing that then succeeds leaves the error behind). */
+  onError: (message: string, org?: string) => void,
+  onConsent: () => void
 ) {
   const [agents, setAgents] = useState<DesktopCloudAgent[] | null>(null)
   const [org, setOrg] = useState<string | undefined>()
@@ -158,11 +168,49 @@ function useCloudAgents(
   // While confirming, a refresh may update the list underneath the panel, but never
   // replace the panel. Keep its token until a usable list arrives so Cancel can retry.
   const generation = useRef<DiscoveryToken | null>(null)
+  /** True once the install's own login settled this discovery (listed, or asked for consent); a
+   *  listing that failed is its message, for an error with Retry (never an empty account). */
+  const viaInstallLogin = useCallback(
+    async (token: DiscoveryToken): Promise<boolean | string> => {
+      const install = await installLogin(cloudMachinesBridge())
+      if (token !== generation.current || install.kind === 'none') {
+        return token !== generation.current
+      }
+      if (install.kind === 'consent') {
+        if (token.view === 'list') {
+          onConsent()
+        }
+        return true
+      }
+      if (install.kind === 'error') {
+        return install.message
+      }
+      generation.current = null
+      setOrgs(null)
+      setAgents(install.agents)
+      setOrg(undefined)
+      return true
+    },
+    [onConsent]
+  )
   const discover = useCallback(
     async (orgId?: string) => {
       const token: DiscoveryToken = { org: orgId, pending: true, view: 'list' }
       generation.current = token
       try {
+        // This Hermes's own Nous Portal login (Settings ▸ Providers) lists the machines and mints
+        // each one's pass itself: no second sign-in. Without it, the desktop's own sign-in below.
+        const install = orgId ? false : await viaInstallLogin(token)
+        if (typeof install === 'string') {
+          // A listing that failed is not an empty account: say so, and Retry lists again.
+          if (token.view === 'list') {
+            onError(install, orgId)
+          }
+          return
+        }
+        if (install) {
+          return
+        }
         const status = await cloudStatus()
         if (token !== generation.current) {
           return
@@ -195,7 +243,7 @@ function useCloudAgents(
         setOrg(nextOrg)
       } catch (error) {
         if (token === generation.current && token.view === 'list') {
-          onError(transferErrorMessage(error), () => void discover(orgId))
+          onError(transferErrorMessage(error), orgId)
         }
       } finally {
         token.pending = false
@@ -205,7 +253,7 @@ function useCloudAgents(
         }
       }
     },
-    [onError, onSignedOut]
+    [onError, onSignedOut, viaInstallLogin]
   )
 
   const invalidate = useCallback(() => {
@@ -246,57 +294,29 @@ interface TransferCardProps {
   owner: TransferEndpoint
 }
 
-/** The done line, plus which bots came over switched off and how many routines came over paused
- *  (when any did); a gateway that did not start again replaces the done line: the files arrived but
- *  the agent is not running. */
-function doneBody(
-  copy: Copy,
-  agent: string,
-  botsOff: string[],
-  routinesPaused: number,
-  gatewayDown: boolean,
-  locale: string
-): string {
-  const lines = [gatewayDown ? copy.gatewayDown(agent) : copy.doneHelp(agent)]
+/** The done lines: how many agents arrived, which bots came over switched off and how many routines
+ *  paused (when any did), which sign-ins to redo there, and any agent the cloud machine refused. */
+function doneBody(copy: Copy, cloud: string, result: AgentsResult, locale: string): string {
+  const list = (items: string[]) => new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(items)
+  const lines = [copy.doneAgents(result.created.length, cloud)]
+  const bots = [...new Set(Object.values(result.messagingOff).flat())]
+  const paused = Object.values(result.routinesPaused).reduce((sum, count) => sum + count, 0)
+  const signIns = [...new Set(Object.values(result.signIns).flat())]
 
-  if (botsOff.length) {
-    lines.push(copy.botsOff(new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(botsOff), agent))
+  if (bots.length) {
+    lines.push(copy.botsOff(list(bots), cloud))
+  }
+  if (paused > 0) {
+    lines.push(copy.routinesPaused(paused, cloud))
+  }
+  if (signIns.length) {
+    lines.push(copy.signInsAgain(list(signIns), cloud))
+  }
+  for (const failed of result.failed) {
+    lines.push(copy.notAdded(failed.name, failed.error))
   }
 
-  if (routinesPaused > 0) {
-    lines.push(copy.routinesPaused(routinesPaused, agent))
-  }
-
-  return lines.join(' ')
-}
-
-function useOrphanRestore(selected: Phase, target?: TransferEndpoint) {
-  const targets = useStore($busyTransferTargets)
-  const orphan = selected.kind === 'confirm' ? targets.orphan(selected.agent, target) : undefined
-  const key = orphan?.[0]
-  useEffect(() => () => {
-    if (key) {
-      pauseRestore(key)
-    }
-  }, [key])
-  return orphan?.[1]
-}
-
-type StoredTransfer = ReturnType<typeof $agentTransfers.get>[string]
-
-// The unknown restore this screen shows: its own, one whose source profile is gone, or another
-// profile's for the agent being confirmed. Only its own resumes the status reads closing paused.
-function usePendingRestore(selected: Phase, operation?: StoredTransfer) {
-  const targets = useStore($busyTransferTargets)
-  const orphan = useOrphanRestore(selected, operation?.target)
-  const shared = selected.kind === 'confirm' && !orphan ? targets.unknown(selected.agent, operation?.target) : undefined
-  const pending = orphan ?? shared ?? operation
-  useEffect(() => {
-    if (!shared && pending?.status.kind === 'unknown' && pending.polling.signal.aborted) {
-      void checkRestore(pending)
-    }
-  }, [pending, shared])
-  return { detached: Boolean(orphan || shared), pending }
+  return lines.join('\n\n')
 }
 
 function TransferCard({ copy, hint, owner }: TransferCardProps) {
@@ -304,18 +324,36 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const { locale, t } = useI18n()
   const redesign = usePortalShell()
   const key = transferKey(transferOwner(owner))
-  useEffect(() => () => pauseRestore(key), [key])
   const operation = useStore($agentTransfers, { keys: [key] })[key]
   const [selection, setSelection] = useState<Selection>({ kind: 'agents' })
   const signedOut = useCallback(() => setSelection({ kind: 'signin' }), [])
   const failed = useCallback(
-    (message: string, retry: () => void) => setSelection({ kind: 'error', message, retry }),
-    []
+    (message: string, org?: string) =>
+      setSelection({
+        kind: 'error',
+        message: message || copy.machinesNotListed,
+        retry: () => setSelection({ kind: 'agents', org })
+      }),
+    [copy.machinesNotListed]
   )
-  const cloud = useCloudAgents(operation ? null : selection, signedOut, failed)
+  const consent = useCallback(() => setSelection({ kind: 'consent' }), [])
+  const cloud = useCloudAgents(operation ? null : selection, signedOut, failed, consent)
+  useEffect(() => {
+    if (selection.kind !== 'consent') {
+      return
+    }
+    // The re-consent is the install's Nous sign-in; once it lands, list the machines.
+    return $desktopOnboarding.listen(({ flow }) => {
+      if (flow.status === 'success' && flow.provider.id === 'nous') {
+        setSelection({ kind: 'agents' })
+      }
+    })
+  }, [selection.kind])
   const openPortal = () => openExternalLink(PORTAL_AGENTS_URL)
 
+  const [openFailed, setOpenFailed] = useState<null | string>(null)
   const backToAgents = () => {
+    setOpenFailed(null)
     setSelection({ kind: 'agents', org: operation?.org ?? cloud.org })
     if (operation) {
       dismissTransfer(operation)
@@ -331,9 +369,8 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   }
 
   const targets = useStore($busyTransferTargets)
-  const selected: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
-  const { detached, pending } = usePendingRestore(selected, operation)
-  const phase: Phase = pending?.status.kind === 'unknown' ? { ...pending.status, agent: pending.agent } : selected
+  // A copy's recovery is its run ledger (request keys, run ids): its status is the phase.
+  const phase: Phase = operation ? { ...operation.status, agent: operation.agent } : selection
   const target = 'agent' in phase ? phase.agent : undefined
   const activity = target && targets.activity(target, operation?.target, operation?.controller)
   const busy = activity && target && {
@@ -343,10 +380,23 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
     upload: copy.stepUpload
   }[activity]
 
+  const pickFailed = useCallback(
+    (message: string) => setSelection({ kind: 'error', message, retry: () => setSelection({ kind: 'agents' }) }),
+    []
+  )
+  const pick = useAgentPick(phase.kind === 'confirm' ? phase.agent : undefined, operation?.org ?? cloud.org, owner, pickFailed)
+
   const signIn = () =>
     hostHas('cloudPortalLogin') ? void cloudLogin().then(backToAgents) : navigate(PROVIDER_ACCOUNTS_ROUTE)
 
   const views: Record<Phase['kind'], () => React.ReactNode> = {
+    consent: () => (
+      <ListRow
+        action={<Button onClick={runCloudNousSignIn}>{copy.allowAccess}</Button>}
+        description={copy.allowAccessHelp}
+        title={copy.allowAccessTitle}
+      />
+    ),
     signin: () =>
       redesign ? (
         <ListRow
@@ -377,25 +427,16 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       ),
     confirm: () =>
       phase.kind === 'confirm' && (
-        <ConfirmPanel
-          agent={phase.agent.name}
+        <AgentsPanel
           busy={busy}
+          cloud={phase.agent.name}
           copy={copy}
           onCancel={operation ? backToAgents : () => setSelection({ kind: 'agents', org: cloud.org, resume: true })}
-          onReplace={() => operation ? retryTransfer(operation) : startTransfer(owner, phase.agent, cloud.org)}
-        />
-      ),
-    unknown: () =>
-      pending && phase.kind === 'unknown' && (
-        <Outcome
-          actions={[
-            ...(detached ? [{ label: copy.cancel, onClick: backToAgents }] : []),
-            { label: t.shell.gatewayMenu.checkAgain, onClick: () => void checkRestore(pending), primary: true }
-          ]}
-          body={phase.error.cause instanceof TransferTargetChanged
-            ? `${copy.restoreUnknown}\n\n${t.prompts.reconnect}: ${phase.agent.name}`
-            : copy.restoreUnknown}
-          title={t.shell.gatewayMenu.machineStatus(phase.agent.name, t.shell.statusbar.unknown)}
+          onChange={pick.change}
+          onCopy={() =>
+            operation ? retryTransfer(operation, pick.choices) : startTransfer(owner, phase.agent, pick.choices, cloud.org)
+          }
+          rows={pick.rows}
         />
       ),
     working: () =>
@@ -423,20 +464,24 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
               onClick: revert
             },
             {
-              label: copy.openAgent,
-              onClick: () =>
-                void ensureGatewayAgent(phase.target.connectionId, phase.target.profile).then(() => navigate('/')),
+              // A failed activation stays here, with why and a Retry: it never opens the wrong agent.
+              label: openFailed ? copy.retry : copy.openAgent,
+              // One agent copied: open it. Several: the machine's agents, where they now sit together.
+              onClick: () => {
+                const [only, ...more] = phase.result.created
+                const single = only !== undefined && more.length === 0
+                setOpenFailed(null)
+                ensureGatewayAgent(phase.target.connectionId, single ? only : phase.target.profile, {
+                  rejectIfNotActivated: true
+                }).then(
+                  () => navigate(single ? '/' : PROFILES_ROUTE),
+                  error => setOpenFailed(transferErrorMessage(error))
+                )
+              },
               primary: true
             }
           ]}
-          body={doneBody(
-            copy,
-            phase.agent.name,
-            phase.result.messagingOff,
-            phase.result.routinesPaused,
-            phase.result.gatewayDown,
-            locale
-          )}
+          body={[doneBody(copy, phase.agent.name, phase.result, locale), openFailed].filter(Boolean).join('\n\n')}
           busy={busy}
           title={copy.doneTitle}
         />
@@ -493,17 +538,20 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       )
   }
 
-  if (redesign) {
-    const description =
-      phase.kind === 'agents' && !cloud.orgs && cloud.agents && cloud.agents.length > 0
-        ? `${copy.transferHelp} ${copy.chooseAgent}`
-        : copy.transferHelp
+  const signingIn = phase.kind === 'working' || phase.kind === 'confirm'
 
+  if (redesign) {
+    // "Choose the cloud machine" is the machine list's own heading, not the help's last sentence.
+    // The pick step connects to the machine already (to read its agents' names): a Webapp sign-in
+    // it starts must be finishable there too, not only while copying.
     return (
-      <SettingsGroup description={description} title={copy.transferTitle}>
+      <SettingsGroup description={copy.transferHelp} id={TRANSFER_SECTION_ID} title={copy.transferTitle}>
+        <SettingsCard>
+          <PitchCard copy={copy} />
+        </SettingsCard>
         <SettingsCard>
           {views[phase.kind]()}
-          {phase.kind === 'working' && (
+          {signingIn && (
             <div className="global-settings-card-body pt-3">
               <WebappOauthPasteField />
             </div>
@@ -516,11 +564,14 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   return (
     <SettingsSection icon={CloudUpload} title={copy.transferTitle}>
       <p className="mb-3 text-xs text-muted-foreground">{copy.transferHelp}</p>
+      <PitchCard copy={copy} />
       {views[phase.kind]()}
-      {phase.kind === 'working' && <WebappOauthPasteField />}
+      {signingIn && <WebappOauthPasteField />}
     </SettingsSection>
   )
 }
+
+const transferSectionId = () => TRANSFER_SECTION_ID
 
 /**
  * Settings ▸ Backup & Transfer. Acts on the profile Settings is editing on the active connection;
@@ -541,11 +592,20 @@ export function BackupSettings() {
   const support = useHostSupport(profile)
   const unavailable = !support.configFile
 
+  // `?section=transfer` (the tray's Hermes Mobile offer): scroll to the transfer section and focus it
+  // once it renders. Its machine step is that section's first control.
+  useDeepLinkHighlight({
+    block: 'start',
+    elementId: transferSectionId,
+    param: BACKUP_SECTION_PARAM,
+    ready: useCallback((target: string) => target === TRANSFER_SECTION && transfer && !support.pending, [support.pending, transfer])
+  })
+
   const transferSection = transfer
     ? unavailable
       ? redesign
         ? (
-            <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
+            <SettingsGroup description={copy.transferHelp} id={TRANSFER_SECTION_ID} title={copy.transferTitle}>
               <SettingsCard>
                 <div className="global-settings-card-body py-1">
                   <UnavailableNote copy={copy} />

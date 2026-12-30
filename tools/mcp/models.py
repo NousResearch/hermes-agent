@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -42,9 +43,18 @@ class MCPRuntimeStore:
     lazy_tool_names: dict[ServerKey, list[str]] = field(default_factory=dict)
     connect_retry_after: dict[ServerKey, float] = field(default_factory=dict)
     connect_failures: dict[ServerKey, int] = field(default_factory=dict)
+    # Endpoint a Retry-After-extended cooldown belongs to: a different endpoint is not held by it.
+    connect_retry_identity: dict[ServerKey, TransportIdentity] = field(default_factory=dict)
     error_counts: dict[ServerKey, int] = field(default_factory=dict)
     breaker_opened_at: dict[ServerKey, float] = field(default_factory=dict)
     errors_all_application: dict[ServerKey, bool] = field(default_factory=dict)
+    # While the breaker is open on application strikes only, every tool that struck in the current
+    # streak. The open state then short-circuits THOSE tools, not the whole server: the transport is
+    # healthy, so the model's recovery route via the server's other tools must stay open (#47851);
+    # #10447's protection against retry storms on the failing calls themselves is preserved. A set, not
+    # the most recent striker: scoping to one tool lets a model alternating between two broken tools
+    # un-block each with the other's strikes; every struck tool stays blocked instead.
+    breaker_application_tool: dict[ServerKey, set[str]] = field(default_factory=dict)
     trust_levels: dict[ServerKey, str] = field(default_factory=dict)
     tool_read_only_hints: dict[ServerKey, dict[str, bool]] = field(default_factory=dict)
     cost_policies: dict[ServerKey, CostPolicy] = field(default_factory=dict)
@@ -53,6 +63,7 @@ class MCPRuntimeStore:
     lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None
+    loop_borrowers: int = 0  # one-off connections (tests, single reads) running on the loop unregistered
 
 
 _RUNTIME_STORE = MCPRuntimeStore()
@@ -80,7 +91,6 @@ _MAX_BACKOFF_SECONDS = 60
 _RECYCLED_RECONNECT_TIMEOUT = 15.0
 _PARKED_RETRY_INTERVAL = 300
 _PARKED_PROBE_BACKOFF_MAX = 3600
-_STDIO_RESPAWN_WAIT_SEC = 15.0
 _DEFAULT_KEEPALIVE_INTERVAL = 180
 _MIN_KEEPALIVE_INTERVAL = 5
 _MCP_LOOP_DRAIN_TIMEOUT = 3.0
@@ -98,12 +108,21 @@ _connect_server_claim: contextvars.ContextVar[Optional[Callable[[Any], None]]] =
 )
 
 
-def _bump_server_error(server_name: str, *, application: bool = False) -> None:
+def _bump_server_error(server_name: str, *, application: bool = False, tool_name: Optional[str] = None) -> None:
+    """Count a failure; at the threshold (re)stamp the breaker-open time.
+    *application*: the call completed and the payload was an error (transport is fine); *tool_name*
+    (application strikes only) scopes the resulting open state to the rejected tools (#47851) —
+    collected across the streak, since only tools that actually struck deserve blocking."""
     with _store.lock:
         key = _resolve_server_key(server_name)
         n = _store.error_counts.get(key, 0) + 1
         _store.error_counts[key] = n
-        _store.errors_all_application[key] = application and (n == 1 or _store.errors_all_application.get(key, False))
+        all_application = application and (n == 1 or _store.errors_all_application.get(key, False))
+        _store.errors_all_application[key] = all_application
+        if not all_application:
+            _store.breaker_application_tool.pop(key, None)
+        if application and tool_name:
+            _store.breaker_application_tool.setdefault(key, set()).add(tool_name)
         if n >= _CIRCUIT_BREAKER_THRESHOLD:
             _store.breaker_opened_at[key] = time.monotonic()
 
@@ -114,6 +133,7 @@ def _reset_server_error(server_name: str) -> None:
         _store.error_counts[key] = 0
         _store.breaker_opened_at.pop(key, None)
         _store.errors_all_application.pop(key, None)
+        _store.breaker_application_tool.pop(key, None)
 
 
 def _mcp_registry_scope() -> Optional[str]:
@@ -131,6 +151,33 @@ def _mcp_registry_scope() -> Optional[str]:
     return registry.current_scope_key()
 
 
+def _profile_scope() -> Optional[str]:
+    """Registry scope of the profile serving the current task, ignoring any bound session
+    tool scope: the profile overlay key under a multiplexer, else None."""
+    from agent.secret_scope import serves_routed_profile  # health: allow PLC0415 -- lazy runtime scope
+
+    if not serves_routed_profile():
+        return None
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    return registry.current_scope_key()
+
+
+def _is_session_tool_scope(scope: Optional[str]) -> bool:
+    """True when *scope* is the currently bound ephemeral session tool scope."""
+    if scope is None:
+        return False
+    from tools.registry import current_session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    return scope == current_session_tool_scope()
+
+
+def _effective_caller_scope() -> Optional[str]:
+    """Profile-level caller scope: maps a bound session tool scope to the serving profile."""
+    scope = _mcp_registry_scope()
+    return _profile_scope() if _is_session_tool_scope(scope) else scope
+
+
 def _server_registry_scope(key) -> Optional[str]:
     if key in _store.scope_keys:
         return _store.scope_keys[key]
@@ -140,7 +187,15 @@ def _server_registry_scope(key) -> Optional[str]:
 def _server_visible_in_scope(key, scope: Optional[str]) -> bool:
     if scope is None:
         return True
-    return _store.scope_keys.get(key) == scope or scope in _store.tool_scopes.get(key, ())
+    owner = _store.scope_keys.get(key, _key_scope(key))
+    if owner == scope or scope in _store.tool_scopes.get(key, ()):
+        return True
+    if _is_session_tool_scope(scope):
+        profile = _profile_scope()
+        return owner == profile or (
+            profile is not None and profile in _store.tool_scopes.get(key, ())
+        )
+    return False
 
 
 _MISSING = object()
@@ -305,7 +360,14 @@ def _key_scope(key: ServerKey) -> Optional[str]:
 def _key_visible_in_scope(key: ServerKey, scope: Optional[str]) -> bool:
     if scope is None:
         return True
-    return _key_scope(key) == scope or scope in _store.tool_scopes.get(key, ())
+    if _key_scope(key) == scope or scope in _store.tool_scopes.get(key, ()):
+        return True
+    if _is_session_tool_scope(scope):
+        profile = _profile_scope()
+        return _key_scope(key) == profile or (
+            profile is not None and profile in _store.tool_scopes.get(key, ())
+        )
+    return False
 
 
 def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool = True) -> ServerKey:
@@ -317,20 +379,79 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     for key, scopes in _store.tool_scopes.items():
         if scope in scopes and _key_name(key) == name and key in _store.servers:
             return key
+    # An ACP session that borrows editor MCP servers runs under its own session tool scope; its
+    # profile's config servers live under the profile's key (bare outside a multiplexer). Only
+    # the bound session scope falls back, and only to the profile serving this turn (#143502):
+    # a profile overlay scope never reaches another profile's connection (#106005).
+    if _is_session_tool_scope(scope):
+        profile = _profile_scope()
+        if profile != scope:
+            if profile is not None:
+                candidate = _resolve_server_key(name, profile, current=False)
+                if candidate in _store.servers or candidate in _store.lazy_configs:
+                    return candidate
+            elif name in _store.servers or name in _store.lazy_configs:
+                return name
     return own
+
+
+def _caller_policy_key(name: str) -> ServerKey:
+    """Consuming caller's policy-ledger key for *name* (``trust_levels``, ``cost_policies``,
+    ``parallel_safe``). Chosen by connection ownership, never by which ledger happens to hold an
+    entry: a server the bound session tool scope owns (live, lazy or connecting under its own key)
+    keeps ``(session_scope, name)``; any other server inherits the serving profile's own policy
+    key (#143502, #133722), so a stray session-keyed ledger entry cannot shadow the profile's
+    spend limit."""
+    scope = _mcp_registry_scope()
+    own = _server_key(name, scope, current=False)
+    if not _is_session_tool_scope(scope) or own in _store.servers or own in _store.lazy_configs \
+            or own in _store.connecting:
+        return own
+    profile = _profile_scope()
+    return own if profile == scope else _server_key(name, profile, current=False)
+
+
+# Set only while a session registers its OWN (editor) servers; every other registration inside a
+# session tool scope is the profile's and runs under the profile (``profile_registration_scope``).
+_session_registration: contextvars.ContextVar = contextvars.ContextVar("mcp_session_registration", default=False)
+
+
+@contextlib.contextmanager
+def session_owned_registration():
+    """Mark a registration pass as the bound session's own servers (editor MCP)."""
+    token = _session_registration.set(True)
+    try:
+        yield
+    finally:
+        _session_registration.reset(token)
+
+
+def profile_registration_scope():
+    """Context for a registration or config-readiness pass: the profile's, unless the bound
+    session tool scope is registering its own servers. Config servers belong to the profile; one
+    connected under a session scope would vanish with the session (#143502)."""
+    from tools.registry import current_session_tool_scope, session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    if current_session_tool_scope() is None or _session_registration.get():
+        return contextlib.nullcontext()
+    return session_tool_scope(None)
 
 
 def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None:
     scope = _mcp_registry_scope()
     if scope is None:
         return None
+    effective_scope = _profile_scope() if _is_session_tool_scope(scope) else scope
     with _store.lock:
         key = next((k for k, live in _store.servers.items() if live is server), None)
         if key is None:
             key = _resolve_server_key(name, scope, current=False)
-        if _key_scope(key) == scope or _store.scope_keys.get(key) == scope:
+        owner = _store.scope_keys.get(key, _key_scope(key))
+        if owner == scope or owner == effective_scope:
             return None
-        return key, _store.adopted_identities.get(key, {}).get(scope)
+        if effective_scope is None:
+            return key, None
+        return key, _store.adopted_identities.get(key, {}).get(effective_scope)
 
 
 class _AdmissionLapsed(Exception):
@@ -339,6 +460,10 @@ class _AdmissionLapsed(Exception):
 
 _UNGUARDED = object()
 _call_admission: contextvars.ContextVar = contextvars.ContextVar("mcp_call_admission", default=_UNGUARDED)
+
+# Set in a tool call's captured context when that call ended without a result (``handlers._tool_call_scope``).
+call_ended_without_result: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mcp_call_ended_without_result", default=False)
 
 
 def _check_call_admission(server) -> None:
@@ -349,9 +474,9 @@ def _check_call_admission(server) -> None:
 
 _KEYED_LEDGERS = (
     "servers", "scope_keys", "tool_scopes", "adopted_identities",
-    "connect_errors",
+    "connect_errors", "breaker_application_tool",
     "lazy_configs", "lazy_fingerprints", "lazy_tool_names",
-    "connect_retry_after", "connect_failures", "error_counts",
+    "connect_retry_after", "connect_failures", "connect_retry_identity", "error_counts",
     "breaker_opened_at", "errors_all_application", "trust_levels",
     "tool_read_only_hints", "cost_policies",
 )

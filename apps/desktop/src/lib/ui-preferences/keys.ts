@@ -67,6 +67,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // Shell, panes and behaviour.
   'hermes.desktop.alwaysExternalLinks.v1',
   'hermes.desktop.capabilities.catalogCardView',
+  'hermes.desktop.composerAutopredict.v1',
   'hermes.desktop.composerPopout.enabled',
   'hermes.desktop.composerPopout.gesturesEnabled',
   'hermes.desktop.files.showIgnored',
@@ -85,6 +86,8 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.tips.rotation.v1',
   'hermes.desktop.tips.shownAt.v1',
   'hermes.desktop.tours.v1',
+  // Failed routine runs the user dismissed (machine, agent and run are in each entry).
+  'hermes.desktop.routines.dismissedRuns.v1',
   // Sound and media.
   'hermes.desktop.autoSpeakReplies',
   'hermes.desktop.completionSoundVariantId',

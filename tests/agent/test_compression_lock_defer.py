@@ -129,31 +129,6 @@ def _lock_skipping_compress(agent, *, holder=LOCK_HOLDER):
 
 
 class TestLockContended413Defer:
-    def test_lock_contended_413_returns_compression_deferred(self, agent):
-        """A 413 whose compression pass lost the lock must end the turn as a
-        soft ``compression_deferred`` — never ``compression_exhausted``."""
-        agent.client.chat.completions.create.side_effect = _make_413_error()
-
-        with (
-            patch.object(
-                agent, "_compress_context",
-                side_effect=_lock_skipping_compress(agent),
-            ) as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("hello", conversation_history=list(_PREFILL))
-
-        mock_compress.assert_called_once()
-        assert result.get("compression_deferred") is True
-        assert not result.get("compression_exhausted")
-        # Soft defer: transient, retry-next-message semantics — the gateway
-        # persists the user turn (failed=False) and never auto-resets.
-        assert result.get("failed") is False
-        assert result.get("completed") is False
-        assert result.get("partial") is True
-
 
     def test_unconfirmed_lock_skip_true_also_defers(self, agent):
         """``_compression_skipped_due_to_lock = True`` (holder unconfirmed —

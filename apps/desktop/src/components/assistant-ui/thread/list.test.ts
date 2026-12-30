@@ -172,6 +172,16 @@ describe('buildGroups', () => {
 
     expect(groups).toEqual([{ id: 'a', index: 0, kind: 'standalone', weight: 1 }])
   })
+
+  it('starts a standalone group when an assistant reply carries afterHiddenPrompt', () => {
+    const groups = buildGroups('0:u1:user:1:0\n1:a1:assistant:2:0\n2:sched:assistant:3:1\n3:sched2:assistant:1:0')
+
+    expect(groups).toEqual([
+      { id: 'u1', ids: ['u1', 'a1'], indices: [0, 1], kind: 'turn', weight: 3 },
+      { id: 'sched', index: 2, kind: 'standalone', weight: 3 },
+      { id: 'sched2', index: 3, kind: 'standalone', weight: 1 }
+    ])
+  })
 })
 
 describe('resolveThreadScrollTarget', () => {

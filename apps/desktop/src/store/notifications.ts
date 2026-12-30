@@ -350,6 +350,13 @@ const GATEWAY_FAILURE_COPY = {
   unreachable: 'gatewayUnreachable'
 } as const satisfies Record<GatewayFailureKind, string>
 
+/** A person's sentence for a gateway that is busy, gone or restarting; null for any other failure. */
+export function gatewayFailureText(error: unknown): null | string {
+  const kind = gatewayFailureKind(error)
+
+  return kind && translateNow(`notifications.errors.${GATEWAY_FAILURE_COPY[kind]}`)
+}
+
 function summarizeErrorMessage(message: string, fallback: string) {
   const rule = ERROR_SUMMARIES.find(r => r.test(message))
 
@@ -503,14 +510,14 @@ export function readableError(
 
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
-  const transport = gatewayFailureKind(error)
+  const transport = gatewayFailureText(error)
 
   if (transport) {
     return {
-      message: translateNow(`notifications.errors.${GATEWAY_FAILURE_COPY[transport]}`),
+      message: transport,
       detail: cleaned,
       askHermes: false,
-      category: transport === 'no_reply' ? 'timeout' : 'other'
+      category: gatewayFailureKind(error) === 'no_reply' ? 'timeout' : 'other'
     }
   }
 

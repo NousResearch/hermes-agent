@@ -50,6 +50,9 @@ _DESTRUCTIVE = (
     "ls; mv {h}/sessions /tmp/s",
     "echo x | tee -a {h}/state.db",
     'sqlite3 {h}/state.db "vacuum"',
+    'sqlite3 /tmp/empty.db ".backup {h}/state.db"',
+    'sqlite3 /tmp/empty.db ".save \'{h}/state.db\'"',
+    'sqlite3 /tmp/empty.db ".backup --async main {h}/state.db"',
     'sqlite3 {h}/state.db "update or replace messages set content=0"',
     'sqlite3 {h}/state.db "update messages as m set content=0"',
     "sqlite3 {h}/state.db <<'EOF'\ndelete from messages where 1=1;\nEOF",
@@ -90,6 +93,8 @@ _BENIGN = (
     "mv /tmp/skill ~/.hermes",
     'sqlite3 {h}/state.db "VACUUM INTO \'/tmp/b.db\'"',
     'sqlite3 {h}/state.db "vacuum main into \'/tmp/b.db\'"',
+    'sqlite3 {h}/state.db ".backup /tmp/copy.db"',
+    'sqlite3 {h}/state.db ".backup main {h}/state.db.bak"',
     'sqlite3 {h}/state.db <<< "select count(*) from messages"',
 )
 

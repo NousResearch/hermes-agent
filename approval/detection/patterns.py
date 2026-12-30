@@ -27,7 +27,8 @@ from approval.detection.fetch_exec import (
     heredoc_scan_sources,
 )
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
-from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
+from approval.detection.hermes_store import (
+    _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT, _SQLITE3_COPY_ONTO_STORE)
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home, with_unquoted_home_variables
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.shell_tokens import _shell_tokens_with_spans
@@ -832,7 +833,7 @@ DANGEROUS_PATTERNS = [
     # deletes the same rows), and any heredoc into a store prompts (its SQL sits past the newline).
     (_CMDPOS + rf'sqlite3\b(?=[^\n]*{_HERMES_STORE_FILE})(?=[^\n]*(?:\b(?:delete\s+from|drop\s+\w+'
      r'|update\s+(?:or\s+\w+\s+)?\S+\s+(?:as\s+\S+\s+)?set|insert\s+(?:or\s+\w+\s+)?into|replace\s+into'
-     r'|alter\s+table|vacuum(?!\s+(?:\w+\s+)?into))\b|\.restore\b|(?<!<)<<(?!<)))',
+     rf'|alter\s+table|vacuum(?!\s+(?:\w+\s+)?into))\b|\.restore\b|{_SQLITE3_COPY_ONTO_STORE}|(?<!<)<<(?!<)))',
      "modify Hermes session store via sqlite3"),
     # In-place edits mutate the file directly, bypassing redirection/tee/cp coverage; gate the same
     # startup/credential files.

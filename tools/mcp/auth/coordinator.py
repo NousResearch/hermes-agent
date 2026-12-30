@@ -56,6 +56,9 @@ _DISCOVERY_CONTEXT_LEAD = "Could not read authorization-server metadata"
 _SET_ASIDE_RECHECK_MARGIN_SECONDS = 60.0
 # Longest a token endpoint's Retry-After is honored: a bogus one must not disable refresh for a day.
 _MAX_REFRESH_WAIT_SECONDS = 3600.0
+# Longest one phase (connect, read, write, waiting for a connection) of a sign-in request may take: the
+# MCP SDK's own default for a request.
+_OAUTH_REQUEST_TIMEOUT_SECONDS = 30.0
 
 # A concrete Entra tenant endpoint as it appears in an RFC 9207 ``iss``: same front door and ``/v2.0``
 # path shape as the ``{tenantid}`` template, with the tenant spelled out (a GUID on the tenant-specific
@@ -1615,6 +1618,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                             thrown = exc
                             continue
                         stamp_default_user_agent(out)
+                        # httpx applies a client's timeout only to the request handed to ``send()``, not to
+                        # the ones an auth flow yields: a sign-in server that accepts the connection and
+                        # then says nothing held this flow, and every call behind its lock, without limit.
+                        out.extensions.setdefault("timeout", dict.fromkeys(
+                            ("connect", "read", "write", "pool"), _OAUTH_REQUEST_TIMEOUT_SECONDS))
                     try:
                         sent = yield out
                     except GeneratorExit:
@@ -1714,9 +1722,12 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         except StopAsyncIteration:
             self._persist_oauth_metadata_if_changed()
         finally:
-            if resource_lock_released:
-                with anyio.CancelScope(shield=True):
+            with anyio.CancelScope(shield=True):
+                if resource_lock_released:
                     await self.context.lock.acquire()
+                # httpx closes this flow when a yielded request fails (a timeout). Close the inner one here, in
+                # the task that holds the SDK's lock and the refresh fence, not whenever it is collected.
+                await inner.aclose()
         if retry_after_concurrent_auth:
             yield request
             self._persist_oauth_metadata_if_changed()

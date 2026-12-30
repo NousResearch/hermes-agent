@@ -498,7 +498,7 @@ import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
-import { PreviewReachRegistry } from './preview-reach'
+import { PreviewReachPool } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
 import { previewHttpUrlTarget } from './preview-url-target'
 import { FirstRunSetupResetError, runPrimaryBackendStartup } from './primary-backend-startup'
@@ -664,7 +664,7 @@ import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
 import { createSyncReceiptReader } from './sync-receipt'
 import { installSystemCaTrust } from './system-ca'
-import { terminalGatewayTarget } from './terminal-gateway-target'
+import { requestedTerminalGateway, type TerminalGatewayOwner, terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
 import { applyTitleBarOverlay, isHexColor, nativeOverlayWidth, titleBarOverlayOptions } from './titlebar-overlay-width'
 import { requireTransferRoute } from './transfer-destination'
@@ -8225,6 +8225,11 @@ function activeSshTerminalTarget(webContentsId?: number) {
   return state && state.ssh ? { ssh: state.ssh, scope } : 'pending'
 }
 
+const ensureGatewayBackend = (owner: TerminalGatewayOwner) =>
+  backendDialClaims.run(backendDialKey(owner.connectionId, owner.profile), () =>
+    ensureRegistryBackend(owner.connectionId, owner.profile)
+  )
+
 async function ensureTerminalBackend(webContentsId: number) {
   const windowRoute = windowConnectionRoutes.get(webContentsId)
 
@@ -8246,29 +8251,7 @@ async function ensureTerminalBackend(webContentsId: number) {
   )
 }
 
-// Loopback reach for the browser pane. Scoped to the SSH connection that
-// authorized it: a different host (or none) must never inherit live forwards
-// into somebody else's machine.
-const previewReachByWebContents = new Map<number, { registry: PreviewReachRegistry; scope: string }>()
-
-async function resetPreviewReach(webContentsId?: number) {
-  if (typeof webContentsId === 'number') {
-    const current = previewReachByWebContents.get(webContentsId)
-
-    previewReachByWebContents.delete(webContentsId)
-
-    if (current) {
-      await current.registry.closeAll()
-    }
-
-    return
-  }
-
-  const open = [...previewReachByWebContents.values()]
-
-  previewReachByWebContents.clear()
-  await Promise.allSettled(open.map(entry => entry.registry.closeAll()))
-}
+const previewReach = new PreviewReachPool()
 
 /**
  * Rewrite a gateway-loopback URL into one this machine can actually load.
@@ -8278,32 +8261,36 @@ async function resetPreviewReach(webContentsId?: number) {
  * remote with no tunnel to borrow. Callers must not treat an unchanged URL as
  * failure; the pane explains an unreachable one on its own.
  */
-async function reachablePreviewUrl(webContentsId: number, rawUrl: string): Promise<string> {
-  let target = activeSshTerminalTarget(webContentsId)
+async function reachablePreviewUrl(
+  webContentsId: number,
+  rawUrl: string,
+  from: null | TerminalGatewayOwner = null
+): Promise<string> {
+  // `from`: the gateway the address was written on; the window's own takes the window's route.
+  const route = windowConnectionRoutes.get(webContentsId)
+  const owner = from && (from.connectionId !== route?.connectionId || (from.profile && from.profile !== route?.profile)) ? from : null
+
+  const currentTarget = () =>
+    owner
+      ? terminalGatewayTarget(owner, readDesktopConnectionsRegistry(), sshConnections)
+      : activeSshTerminalTarget(webContentsId)
+
+  let target = currentTarget()
 
   if (target === 'pending') {
-    await ensureTerminalBackend(webContentsId).catch(() => undefined)
-    target = activeSshTerminalTarget(webContentsId)
+    await (owner ? ensureGatewayBackend(owner) : ensureTerminalBackend(webContentsId)).catch(() => undefined)
+    target = currentTarget()
   }
 
-  if (!target || target === 'pending') {
-    // No SSH transport behind this renderer's gateway. Another window's forward must never be reused for this preview.
-    await resetPreviewReach(webContentsId)
-
+  if (!target || typeof target === 'string') {
+    // No SSH transport behind that gateway. Forwards already open serve other chats' pages.
     return rawUrl
   }
 
   const { scope, ssh } = target as { scope: string; ssh: any }
-  let reach = previewReachByWebContents.get(webContentsId)
-
-  if (!reach || reach.scope !== scope) {
-    await resetPreviewReach(webContentsId)
-    reach = { registry: new PreviewReachRegistry(), scope }
-    previewReachByWebContents.set(webContentsId, reach)
-  }
 
   try {
-    const rewritten = await reach.registry.resolve(rawUrl, {
+    const rewritten = await previewReach.registry(webContentsId, scope).resolve(rawUrl, {
       cancel: (localPort, remotePort) => ssh.cancelForward(localPort, remotePort),
       forward: (localPort, remotePort, remoteHost) => ssh.forward(localPort, remotePort, remoteHost),
       isCurrent: () => sshConnections.get(scope)?.ssh === ssh,
@@ -12727,7 +12714,7 @@ function recordWindowConnectionRoute(sender: Electron.WebContents, route: unknow
     previous?.profile !== next?.profile ||
     previous?.registryScoped !== next?.registryScoped
   ) {
-    void resetPreviewReach(id)
+    void previewReach.close(id)
   }
 
   if (!windowConnectionRouteOwners.has(id)) {
@@ -12735,7 +12722,7 @@ function recordWindowConnectionRoute(sender: Electron.WebContents, route: unknow
     sender.once('destroyed', () => {
       windowConnectionRoutes.delete(id)
       windowConnectionRouteOwners.delete(id)
-      void resetPreviewReach(id)
+      void previewReach.close(id)
     })
   }
 }
@@ -15449,7 +15436,9 @@ ipcMain.handle('hermes:stop-find-in-page', event => {
 
 // The renderer can't know whether a loopback URL is reachable — only main
 // knows which transport backs this gateway. Ask before loading one.
-ipcMain.handle('hermes:preview:reach', async (event, url) => reachablePreviewUrl(event.sender.id, String(url || '')))
+ipcMain.handle('hermes:preview:reach', async (event, url, owner) =>
+  reachablePreviewUrl(event.sender.id, String(url || ''), requestedTerminalGateway(owner))
+)
 
 ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
   if (!(await openPreviewInBrowser(url))) {
@@ -15617,10 +15606,7 @@ const terminalIpc = registerTerminalIpc({
   ensureBackend: webContentsId => ensureTerminalBackend(webContentsId),
   getSshConnectionState: scope => sshConnections.get(scope),
   gatewayTarget: owner => terminalGatewayTarget(owner, readDesktopConnectionsRegistry(), sshConnections),
-  ensureGatewayBackend: owner =>
-    backendDialClaims.run(backendDialKey(owner.connectionId, owner.profile), () =>
-      ensureRegistryBackend(owner.connectionId, owner.profile)
-    )
+  ensureGatewayBackend
 })
 
 const disposeTerminalSession = terminalIpc.disposeTerminalSession

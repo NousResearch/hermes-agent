@@ -649,7 +649,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     cancel: id => ipcRenderer.invoke('hermes:mcp-oauth:cancel', id)
   },
   openPreviewInBrowser: url => ipcRenderer.invoke('hermes:openPreviewInBrowser', url),
-  reachPreviewUrl: url => ipcRenderer.invoke('hermes:preview:reach', url),
+  reachPreviewUrl: (url, owner) => ipcRenderer.invoke('hermes:preview:reach', url, owner),
   getConnectionTarget: profile => ipcRenderer.invoke('hermes:connection:target', profile),
   setActiveConnectionRoute: route => ipcRenderer.send('hermes:connection:active-route', route),
   fetchLinkTitle: url => ipcRenderer.invoke('hermes:fetchLinkTitle', url),

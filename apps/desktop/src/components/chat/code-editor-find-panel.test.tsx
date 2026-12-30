@@ -101,6 +101,20 @@ describe('find in the file editor', () => {
     expect(onChange).toHaveBeenLastCalledWith('a_1 = 1\r\nkeep\na_2 = 2\r\n')
   })
 
+  it('leaves a group that matched nothing empty, for one match and for all', () => {
+    const view = mount('old_name\nold_name2\nold_name')
+
+    press('h', ctrl)
+    fireEvent.click(screen.getByRole('button', { name: 'Regular expression' }))
+    find('old_name(\\d)?')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Replace with' }), { target: { value: '$&:new$1$$\\t' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
+    expect(view.state.doc.line(1).text).toBe('old_name:new$\t')
+    view.dispatch({ changes: { from: 0, insert: 'old_name', to: view.state.doc.line(1).to } })
+    fireEvent.click(screen.getByRole('button', { name: 'Replace all' }))
+    expect(view.state.doc.toString()).toBe('old_name:new$\t\nold_name2:new2$\t\nold_name:new$\t')
+  })
+
   it('treats plain text and its replacement literally', () => {
     const view = mount('cost $& (x) cost')
 

@@ -1,7 +1,6 @@
 import {
   closeSearchPanel,
   openSearchPanel,
-  replaceAll,
   search,
   searchPanelOpen,
   selectNextOccurrence,
@@ -36,6 +35,7 @@ import {
   matchLabel,
   parseLineTarget,
   replaceMatch,
+  replaceMatches,
   showNearestMatch,
   stepMatch,
   toSearchQuery
@@ -286,9 +286,9 @@ export function useCodeEditorSearch(
               matches={matches}
               onChange={change}
               onClose={withView(closeSearchPanel)}
-              onReplace={withView(view => replaceMatch(view, fieldsRef.current))}
+              onReplace={withView(view => replaceMatch(view, toSearchQuery(fieldsRef.current)))}
               onReplaceAll={withView(view => {
-                replaceAll(view)
+                replaceMatches(view, toSearchQuery(fieldsRef.current))
                 // The next undo belongs to the file, not to the field.
                 view.focus()
               })}

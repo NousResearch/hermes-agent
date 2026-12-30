@@ -1,4 +1,4 @@
-import { getSearchQuery, replaceAll, SearchQuery, setSearchQuery } from '@codemirror/search'
+import { getSearchQuery, SearchQuery } from '@codemirror/search'
 import type { EditorState, Text } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
@@ -118,10 +118,68 @@ export function showNearestMatch(view: EditorView, query: SearchQuery): void {
   }
 }
 
-/** Replace the selected match and go to the next one. With no match selected it only goes to one. */
-export function replaceMatch(view: EditorView, fields: FindFields): void {
-  const query = toSearchQuery(fields)
+const ESCAPED: Record<string, string> = { '\\': '\\', n: '\n', r: '\r', t: '\t' }
 
+/** The text one match becomes: `$&`, `$1`, `$$`, and `\n` in an expression. */
+function replacementFor(query: SearchQuery, match: RegExpExecArray): string {
+  const template = query.literal ? query.replace : query.replace.replace(/\\([nrt\\])/g, (_, char) => ESCAPED[char])
+
+  return template.replace(/\$([$&]|\d+)/g, (whole, name: string) => {
+    if (name === '$') {
+      return '$'
+    }
+
+    if (name === '&') {
+      return match[0]
+    }
+
+    // `$12` is group 12, or group 1 and a "2" when there are fewer groups.
+    for (let length = name.length; length > 0; length--) {
+      const group = Number(name.slice(0, length))
+
+      if (group > 0 && group < match.length) {
+        return (match[group] ?? '') + name.slice(length)
+      }
+    }
+
+    return whole
+  })
+}
+
+/** Replace every match, or only the one at `only`, as one undo step. The package's own command writes
+ *  "undefined" into the file for a group that took no part in the match. False when nothing matched. */
+export function replaceMatches(view: EditorView, query: SearchQuery, only?: Span): boolean {
+  const { state } = view
+
+  if (!query.valid || state.readOnly) {
+    return false
+  }
+
+  const changes: { from: number; insert: string; to: number }[] = []
+  // Every query here is an expression, whose cursor also carries the match itself.
+  const cursor = query.getCursor(state) as Iterator<Span & { match: RegExpExecArray }>
+
+  for (let next = cursor.next(); !next.done; next = cursor.next()) {
+    if (!only || isSpan(next.value, only)) {
+      changes.push({ from: next.value.from, insert: replacementFor(query, next.value.match), to: next.value.to })
+    }
+  }
+
+  if (changes.length === 0) {
+    return false
+  }
+
+  view.dispatch({
+    changes,
+    effects: EditorView.announce.of(`${state.phrase('replaced $ matches', changes.length)}.`),
+    userEvent: 'input.replace.all'
+  })
+
+  return true
+}
+
+/** Replace the selected match and go to the next one. With no match selected it only goes to one. */
+export function replaceMatch(view: EditorView, query: SearchQuery): void {
   if (!query.valid || view.state.readOnly) {
     return
   }
@@ -129,23 +187,7 @@ export function replaceMatch(view: EditorView, fields: FindFields): void {
   const { from, to } = view.state.selection.main
   const length = view.state.doc.length
 
-  // Replace all, narrowed to this one match: the package's own "replace next" searches from the
-  // match on, so an expression that looks behind it would not find it again.
-  const only = new SearchQuery({
-    caseSensitive: query.caseSensitive,
-    literal: query.literal,
-    regexp: true,
-    replace: query.replace,
-    search: query.search,
-    test: (_match, _state, start, end) => start === from && end === to,
-    wholeWord: query.wholeWord
-  })
-
-  view.dispatch({ effects: setSearchQuery.of(only) })
-  const replaced = replaceAll(view)
-  view.dispatch({ effects: setSearchQuery.of(query) })
-
-  if (!replaced) {
+  if (!replaceMatches(view, query, { from, to })) {
     stepMatch(view, query, 1)
 
     return

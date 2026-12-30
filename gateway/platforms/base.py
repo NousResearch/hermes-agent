@@ -767,7 +767,7 @@ _MEDIA_DELIVERY_DENIED_PREFIXES = (
 
 # Credential / config dirs denied under $HOME (Library/Keychains = macOS), resolved at check time.
 _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS = (
-    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config", ".azure", ".gcloud",
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config", ".config/gh", ".config/gcloud", ".azure", ".gcloud",
     ".claude", ".claude.json", ".codex", "Library/Keychains", *HOME_CREDENTIAL_FILES)
 
 def _sqlite_files(name: str) -> tuple[str, ...]:
@@ -859,16 +859,17 @@ def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> 
         return None
 
 
-def _path_under_denied_prefix(resolved: Path, homes: Optional[list[Path]] = None) -> bool:
+def _path_under_denied_prefix(resolved: Path, homes: Optional[list[Path]] = None, listed: Optional[Path] = None) -> bool:
     """True if ``resolved`` lives under a deny-listed system path — except a denied prefix that
     IS the running user's own home: ``/root`` is listed so a non-root gateway can't deliver
     another user's home, but a root-run gateway's own deliverables live under ``$HOME=/root``.
-    Credential sub-dirs (``~/.ssh``, ``~/.hermes/.env``) stay blocked (more-specific entries). ``homes`` (an allowed folder holds them): only their entries."""
+    Credential sub-dirs (``~/.ssh``, ``~/.hermes/.env``) stay blocked (more-specific entries). ``homes``, ``listed``: see ``_store_homes_in``."""
     home = _resolve_path(Path(os.path.expanduser("~")))
     for denied in _media_delivery_denied_paths():
         resolved_denied = _resolve_path(denied, expand=True)
         if (resolved_denied and deny_path_under(resolved, resolved_denied) and resolved_denied != home
-                and (homes is None or (str(denied) not in _MEDIA_DELIVERY_DENIED_PREFIXES and any(h in (p, *p.parents) for p in (denied, resolved_denied) for h in homes)))):
+                and (homes is None or (str(denied) not in _MEDIA_DELIVERY_DENIED_PREFIXES and any(h in (p, *p.parents) for p in (denied, resolved_denied) for h in homes)
+                                       and not (listed and any(deny_path_under(listed.parent, p) for p in (denied, resolved_denied)))))):
             return True
     return False
 
@@ -1043,7 +1044,7 @@ def _delivery_verdict(resolved: Path) -> Optional[bool]:
     own = _in_own_cache(resolved)
     for root in _media_delivery_allowed_roots():
         if (at := _resolve_path(root, expand=True)) and _path_is_within(resolved, at) and (
-                own or not ((homes := _store_homes_in(root, at)) and _path_under_denied_prefix(resolved, homes))):
+                own or not ((stores := _store_homes_in(root, at))[0] and _path_under_denied_prefix(resolved, *stores))):
             return True
     return False if _path_under_denied_prefix(resolved) else None
 

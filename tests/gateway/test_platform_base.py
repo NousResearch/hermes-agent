@@ -748,9 +748,10 @@ class TestMediaDeliveryDefaultMode:
 
     @pytest.mark.parametrize("moved", [True, False])
     @pytest.mark.parametrize("allowed", ["{boxes}/docker/t", "{boxes}/docker/t/home", "{kanban}/kanban/boards", "{kanban}/kanban/boards/team",
-                                         "home/.hermes/profiles/beta/sandboxes/docker/t"])
-    def test_a_folder_listed_inside_the_boards_or_sandboxes_shares_their_files_only(self, tmp_path, monkeypatch, moved, allowed):
-        """Listing one sandbox or the boards shares the output and attachments there, not sign-in files and databases."""
+                                         "home/.hermes/profiles/beta/sandboxes/docker/t", "home/.hermes/home", "home/.hermes/profiles/beta/home"])
+    def test_a_folder_listed_inside_the_boards_or_an_agent_home_shares_their_files_only(self, tmp_path, monkeypatch, moved, allowed):
+        """Listing one sandbox, an agent's subprocess home or the boards shares the output and attachments there,
+        not sign-in files and databases."""
         self._homes(tmp_path, monkeypatch)
         if moved:
             monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "home/shared"))
@@ -761,11 +762,35 @@ class TestMediaDeliveryDefaultMode:
         monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "1")  # only the listed folder can admit a file
         stores, ordinary = {
             "t": (["home/.codex/auth.json", "home/.claude.json", "home/.ssh/id_rsa"], ["home/out.pdf", "workspace/out.pdf"]),
-            "home": ([".codex/auth.json", ".claude.json", ".ssh/id_rsa"], ["out.pdf"]),
+            "home": ([".codex/auth.json", ".claude.json", ".ssh/id_rsa", ".config/gh/hosts.yml"], ["out.pdf"]),
             "boards": (["team/kanban.db", "team/kanban.db-wal", "_archived/old-1/kanban.db"], ["team/attachments/a.pdf", "team/notes.pdf"]),
             "team": (["kanban.db", "kanban.db-wal"], ["attachments/a.pdf", "notes.pdf"]),
         }[folder.name]
         assert self._delivered(folder, stores + ordinary) == ordinary
+
+    @pytest.mark.parametrize("agent_home", ["sandboxes/docker/t/home", "home", "profiles/beta/home"])
+    def test_an_output_folder_listed_below_a_denied_folder_delivers_its_files(self, tmp_path, monkeypatch, agent_home):
+        """``.config`` and ``.codex`` are denied whole. A folder listed below one is the operator's choice; the denied
+        folder itself and the sign-in folders in it are not shared by listing them."""
+        home = self._homes(tmp_path, monkeypatch) / agent_home
+        monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "1")
+        files = [".config/app/exports/a.pdf", ".codex/generated_images/t/b.png", ".config/gh/hosts.yml", ".config/gcloud/creds.db",
+                 ".codex/auth.json", ".ssh/id_rsa"]
+        for name in files:
+            monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str((home / name).parent))
+            attached = self._delivered(home, [name])
+            assert bool(BasePlatformAdapter.extract_local_files(f"see {home / name} now")[0]) == bool(attached)
+            assert attached == ([name] if name in files[:2] else [])
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(home / ".config"))
+        assert self._delivered(home, files[:1]) == []
+
+    @pytest.mark.parametrize("listed", [True, False])
+    def test_a_board_attachments_folder_set_below_a_denied_folder_still_delivers(self, tmp_path, monkeypatch, listed):
+        folder = self._homes(tmp_path, monkeypatch) / "profiles/beta/home/.config/kanban/attachments"
+        monkeypatch.setenv("HERMES_KANBAN_ATTACHMENTS_ROOT", str(folder))
+        if listed:
+            monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(folder))
+        assert self._delivered(folder, ["report.pdf"]) == ["report.pdf"]
 
     def test_a_credential_file_linked_into_a_cache_is_not_delivered(self, tmp_path, monkeypatch):
         """A sign-in file may be a link. Its target stays refused in Hermes' own cache, under both names."""
@@ -795,7 +820,7 @@ class TestMediaDeliveryDefaultMode:
         monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", strict)
         beta, disk = hermes_dir / "profiles" / "beta", tmp_path / "disk"
         for link, target in ((hermes_dir / "cache/images", hermes_dir / "sessions"), (beta / "cache/images", beta / "sessions"),
-                             (hermes_dir / "kanban/attachments", hermes_dir / "sessions"), (hermes_dir / "cache/videos", disk)):
+                             (hermes_dir / "kanban/attachments", hermes_dir / "sessions/old"), (hermes_dir / "cache/videos", disk)):
             target.mkdir(parents=True, exist_ok=True)
             link.parent.mkdir(parents=True, exist_ok=True)
             try:

@@ -65,17 +65,22 @@ def _sandbox_dirs() -> list[Path]:
     return list(dict.fromkeys([*dirs, *(home / "sandboxes" for home in base._credential_home_roots())]))
 
 
-def _store_homes_in(root: Path, resolved_root: Path) -> list[Path]:
+def _store_homes_in(root: Path, resolved_root: Path) -> tuple[list[Path], Path]:
     """The places with denied entries that the allowed *root* contains, as configured and as resolved: every Hermes
-    home, the boards and the Docker sandboxes, which settings can move out of the home. The boards and sandboxes
-    also count when *root* lies inside them: listing one shares its files, not its database or sign-in files. For a
-    root that no operator listed it is all of them: when such a folder links into a store, nobody chose to send it."""
+    home, the boards and the Docker sandboxes, which settings can move out of the home. The boards, the sandboxes and
+    the agents' subprocess homes also count when *root* lies inside them: listing one shares its files, not its
+    database or sign-in files. For a root that no operator listed it is all of them: when such a folder links into a
+    store, nobody chose to send it.
+
+    Also the folder that was chosen: a denied entry above it (``.config`` for ``.config/app/exports``) does not
+    count. For a root that no operator listed that is the folder as spelled, never the place it links to."""
     from gateway.platforms import base
     automatic = root in (*_automatic_media_roots(), *_kanban_attachment_roots())
     # Not the Kanban root or the sandbox folder itself: either may be the user's own home.
-    trees = [_kanban_root() / "kanban", *(d / "docker" for d in _sandbox_dirs())]
+    trees = [_kanban_root() / "kanban", *(d / "docker" for d in _sandbox_dirs()), *(h / "home" for h in base._credential_home_roots())]
     stores = [*base._credential_home_roots(), *(_kanban_root() / name for name in base._sqlite_files("kanban.db"))]
-    return [path for home in (*stores, *trees)
-            if (at := base._resolve_path(home, expand=True)) and (
-                automatic or base.deny_path_under(at, resolved_root) or (home in trees and base.deny_path_under(resolved_root, at)))
-            for path in (home, at)]
+    homes = [path for home in (*stores, *trees)
+             if (at := base._resolve_path(home, expand=True)) and (
+                 automatic or base.deny_path_under(at, resolved_root) or (home in trees and base.deny_path_under(resolved_root, at)))
+             for path in (home, at)]
+    return homes, root if automatic else resolved_root

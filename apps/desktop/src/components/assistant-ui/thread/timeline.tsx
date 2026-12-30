@@ -311,7 +311,7 @@ const ActiveThreadTimeline: FC = () => {
         nextIndex =
           viewport.dataset.following === 'true' && !history.isHistorical
             ? Math.max(0, railEntries.length - 1)
-            : position.read(geometry.rect.top)
+            : position.read(geometry.rect.top, -1, geometry.readRect)
       },
       write: () => {
         const index = nextIndex

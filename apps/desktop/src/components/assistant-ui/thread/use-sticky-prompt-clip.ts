@@ -220,6 +220,7 @@ interface ClipPlan {
 function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, edge: HTMLElement | null) {
   const observed = new Set<HTMLElement>()
   const visible = new Set<HTMLElement>()
+  const pendingIntersectionTargets = new Set<HTMLElement>()
   const clipped = new Set<HTMLElement>()
   const stickyTopCache = new WeakMap<HTMLElement, number>()
   const promptCache = new WeakMap<HTMLElement, HTMLElement | null>()
@@ -447,13 +448,20 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
       const entries = intersections.takeRecords?.() ?? []
 
       if (entries.length > 0) {
-        applyIntersectionEntries(entries)
+        for (const entry of entries) {
+          pendingIntersectionTargets.add(entry.target as HTMLElement)
+        }
+
         stale = true
       }
 
       if (needsReconcile) {
         needsReconcile = false
+        pendingIntersectionTargets.clear()
         syncGroups(geometry.rect, geometry.readRect)
+        stale = true
+      } else if (pendingIntersectionTargets.size > 0) {
+        refreshIntersectionTargets(geometry.rect, geometry.readRect)
         stale = true
       } else {
         refreshVisibleGroupRects(geometry.readRect)
@@ -487,6 +495,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
   const reconcile = () => {
     needsReconcile = false
+    intersections.takeRecords?.()
+    pendingIntersectionTargets.clear()
     syncGroups(viewport.getBoundingClientRect())
     measure()
   }
@@ -509,14 +519,20 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     schedule()
   })
 
-  const applyIntersectionEntries = (entries: IntersectionObserverEntry[]) => {
-    for (const entry of entries) {
-      const group = entry.target as HTMLElement
+  const refreshIntersectionTargets = (viewportRect: DOMRect, readRect: (element: HTMLElement) => DOMRect) => {
+    for (const group of pendingIntersectionTargets) {
+      pendingIntersectionTargets.delete(group)
 
-      if (entry.isIntersecting) {
+      if (!observed.has(group)) {
+        continue
+      }
+
+      const rect = readRect(group)
+      knownGroupRects.set(group, rect)
+
+      if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
         visible.add(group)
         sizes.observe(group)
-        knownGroupRects.set(group, entry.boundingClientRect)
       } else {
         visible.delete(group)
         sizes.unobserve(group)
@@ -527,7 +543,9 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
   const intersections = new IntersectionObserver(
     entries => {
-      applyIntersectionEntries(entries)
+      for (const entry of entries) {
+        pendingIntersectionTargets.add(entry.target as HTMLElement)
+      }
 
       schedule()
     },

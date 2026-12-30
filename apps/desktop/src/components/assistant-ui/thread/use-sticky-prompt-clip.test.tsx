@@ -373,6 +373,121 @@ it('keeps current geometry after a deferred reconcile drains a stale observer re
   }
 })
 
+it('rechecks live geometry when a stale observer callback says a group is visible', () => {
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  viewport.append(content)
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
+
+  const group = window.document.createElement('div')
+  group.dataset.slot = 'aui_message-group'
+  const prompt = window.document.createElement('div')
+  prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.top = '0px'
+  const reply = window.document.createElement('div')
+  group.append(prompt, reply)
+  content.append(group)
+
+  const groupRect = vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
+  vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(0, 40))
+  vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(-10, 100))
+
+  let intersection: IntersectionObserverCallback
+  let frame: FrameRequestCallback | undefined
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        intersection = callback
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords() {
+        return []
+      }
+    }
+  )
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frame = callback
+
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {
+    frame = undefined
+  })
+
+  const flush = () =>
+    act(() => {
+      const run = frame
+      frame = undefined
+      run?.(0)
+    })
+
+  const options = {
+    scrollRef: { current: viewport },
+    contentRef: { current: content },
+    paneVisible: true,
+    rows: 'initial'
+  }
+
+  const { rerender } = renderHook(props => useStickyPromptClip(props), { initialProps: options })
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+
+  rerender({ ...options, rows: 'reconciled' })
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+
+  groupRect.mockReturnValue(rect(1_000, 500))
+
+  act(() =>
+    intersection(
+      [
+        {
+          target: group,
+          isIntersecting: true,
+          intersectionRatio: 1,
+          boundingClientRect: rect(0, 500),
+          intersectionRect: rect(0, 500),
+          rootBounds: rect(0, 500),
+          time: 0
+        }
+      ],
+      {} as IntersectionObserver
+    )
+  )
+  flush()
+
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(false)
+
+  act(() =>
+    intersection(
+      [
+        {
+          target: group,
+          isIntersecting: true,
+          intersectionRatio: 1,
+          boundingClientRect: rect(0, 500),
+          intersectionRect: rect(0, 500),
+          rootBounds: rect(0, 500),
+          time: 1
+        }
+      ],
+      {} as IntersectionObserver
+    )
+  )
+  flush()
+
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(false)
+})
+
 it('refreshes group rectangles on scroll before activating a group that moved into range', () => {
   const viewport = window.document.createElement('div')
   const content = window.document.createElement('div')

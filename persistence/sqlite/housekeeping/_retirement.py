@@ -4,6 +4,7 @@ open connection. The deletion fence itself is the conversation store's (``conver
 from __future__ import annotations
 
 import json
+import logging
 import time
 
 from ..conversation._store.retirement import RETIRED_PREFIX
@@ -11,6 +12,8 @@ from ..conversation._store.terminal import ADMISSION_PREFIX, RESULT_PREFIX, WORK
 from ..gateway._routes import _EXPIRED, RETRY_HORIZON_S, ROUTE_FENCE_PREFIX, _reclaim_expired
 
 __all__ = ["prune_retired_tombstones"]
+
+_log = logging.getLogger(__name__)
 
 
 def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
@@ -35,3 +38,29 @@ def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
     conn.execute(f'DELETE FROM state_meta WHERE key GLOB ? AND {_EXPIRED}', (WORKER_PREFIX + '*', cutoff))
     for prefix in (RETIRED_PREFIX, ROUTE_FENCE_PREFIX):
         _reclaim_expired(conn, prefix, cutoff)
+    reclaimed = _reclaim_orphan_results(conn)
+    if reclaimed:
+        _log.info('prune_retired_tombstones reclaimed %d orphaned terminal-result row(s) '
+                  '(no session_admissions row and no admission tombstone)', reclaimed)
+
+
+def _reclaim_orphan_results(conn):
+    """Reclaim terminal-result rows whose owning admission is UNREACHABLE: neither a live
+    `session_admissions` row nor an `ADMISSION_PREFIX` tombstone still inside the retry horizon
+    exists for the row's id. The owner-iterating reclaim above reaches a result ONLY THROUGH its
+    admission tombstone, so a result whose admission row was removed without a tombstone (a release
+    that predates the runtime fence) is never visited and accrues in `state_meta` without bound.
+
+    The owner test is PER ROW, negated against BOTH owners; it is never the owner table's aggregate
+    emptiness, which is non-empty whenever any live admission exists. A row whose admission is
+    retired-but-within-horizon keeps its tombstone and is spared, preserving the byte-exact retry
+    reply the horizon exists to hold; a row whose admission is LIVE is spared too."""
+    # `state_meta AS m`: without the alias the subqueries' unqualified `key` binds to the
+    # INNER `state_meta adm`, so the tombstone guard compares each row against ITSELF and reports
+    # every row an orphan. The outer key MUST be qualified (`m.key`).
+    cur = conn.execute(
+        'DELETE FROM state_meta AS m WHERE m.key GLOB ? '
+        'AND NOT EXISTS (SELECT 1 FROM session_admissions a WHERE a.admission_id = substr(m.key, ?)) '
+        'AND NOT EXISTS (SELECT 1 FROM state_meta adm WHERE adm.key = ? || substr(m.key, ?))',
+        (RESULT_PREFIX + '*', len(RESULT_PREFIX) + 1, ADMISSION_PREFIX, len(RESULT_PREFIX) + 1))
+    return cur.rowcount

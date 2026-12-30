@@ -268,7 +268,11 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
       }
 
       await soul.refetch()
-      setDraft(current => ({ ...current, base: text, text: current.revision === submittedRevision ? null : current.text }))
+      setDraft(current => ({
+        ...current,
+        base: text,
+        text: current.revision === submittedRevision ? null : current.text
+      }))
     } catch (err) {
       setDraft(current => ({ ...current, error: err instanceof Error ? err.message : t.profiles.failedSaveSoul }))
     } finally {

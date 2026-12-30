@@ -209,10 +209,12 @@ export default {
 
             const remote = isRemoteMention(profile, live.connectionId)
             // A bare tag that is also the chat's own agent's name means that agent, not this row.
-            const shared = (tagCounts.get(tag.toLowerCase()) || 0) > 1 || (remote && ownForms.includes(tag.toLowerCase()))
+            const shared =
+              (tagCounts.get(tag.toLowerCase()) || 0) > 1 || (remote && ownForms.includes(tag.toLowerCase()))
             const qualified = shared && profile.connectionId
             const insert = qualified ? `@${tag}@${profile.connectionId}` : `@${tag}`
-            const source = profile.connectionLabel && display !== profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
+            const source =
+              profile.connectionLabel && display !== profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
             items.push({
               insert,
               display: insert,
@@ -675,11 +677,7 @@ export default {
           // a selected row too orphaned to route (setBotsWorkspaceOwner's
           // blocked target).
           if (group) {
-            setBotsWorkspaceOwner(
-              groupWorkspaceOwnerKey(group),
-              null,
-              botsText().group.startInComposer()
-            )
+            setBotsWorkspaceOwner(groupWorkspaceOwnerKey(group), null, botsText().group.startInComposer())
           } else if (selected) {
             setBotsWorkspaceOwner(botWorkspaceOwnerKey(selected), selected)
           }

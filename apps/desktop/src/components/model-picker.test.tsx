@@ -125,7 +125,9 @@ it('shows the selected route when the last response used a fallback', async () =
 })
 
 it('offers sign-in for a model-less expired provider on the dialog owner', async () => {
-  vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ name: 'Example', reauth_required: true, slug: 'example' }] })
+  vi.mocked(requestModelOptions).mockResolvedValue({
+    providers: [{ name: 'Example', reauth_required: true, slug: 'example' }]
+  })
   const onOpenChange = vi.fn()
   renderPicker({ onOpenChange, ownerConnectionId: 'remote', profile: 'target', setupProfile: 'alias' })
   fireEvent.click(await screen.findByText('Sign in again'))
@@ -142,9 +144,9 @@ describe('persistent pooled usage in the dialog', () => {
   })
 
   const portal = () =>
-    screen.queryByLabelText('Close', { selector: '[data-model-picker-portal="true"] button' })?.closest<HTMLElement>(
-      '[data-model-picker-portal="true"]'
-    ) ?? null
+    screen
+      .queryByLabelText('Close', { selector: '[data-model-picker-portal="true"] button' })
+      ?.closest<HTMLElement>('[data-model-picker-portal="true"]') ?? null
 
   it('keeps the Codex chip, tooltip, rounding and a single request', async () => {
     const windows = [
@@ -240,29 +242,34 @@ describe('persistent pooled usage in the dialog', () => {
     [89.9, 0, '10% remaining', 'text-ds-warning'],
     [90, 0, '10% remaining', 'text-ds-danger'],
     [100, 1, '0.0% remaining', 'text-ds-danger']
-  ] as const)('uses the declared thresholds and precision at %s%% used', async (used_percent, precision, label, tone) => {
-    vi.mocked(requestModelOptions).mockResolvedValue({
-      providers: [
-        row({
-          danger_used_percent: 90,
-          model_shares: [{ model_id: 'acme-model-a', percent: 100 }],
-          precision,
-          warn_used_percent: 70,
-          windows: [{ label: 'Pooled', used_percent }]
-        })
-      ]
-    })
-    renderPicker()
-    const chip = await screen.findByText(label)
-    expect(chip.classList.contains(tone)).toBe(true)
-    fireEvent.click(chip)
-    await waitFor(() => expect(portal()).toBeTruthy())
-    // Zero used: no share breakdown (there is nothing to divide).
-    expect(Boolean(within(portal()!).queryByText('Share of usage by model'))).toBe(used_percent > 0)
-  })
+  ] as const)(
+    'uses the declared thresholds and precision at %s%% used',
+    async (used_percent, precision, label, tone) => {
+      vi.mocked(requestModelOptions).mockResolvedValue({
+        providers: [
+          row({
+            danger_used_percent: 90,
+            model_shares: [{ model_id: 'acme-model-a', percent: 100 }],
+            precision,
+            warn_used_percent: 70,
+            windows: [{ label: 'Pooled', used_percent }]
+          })
+        ]
+      })
+      renderPicker()
+      const chip = await screen.findByText(label)
+      expect(chip.classList.contains(tone)).toBe(true)
+      fireEvent.click(chip)
+      await waitFor(() => expect(portal()).toBeTruthy())
+      // Zero used: no share breakdown (there is nothing to divide).
+      expect(Boolean(within(portal()!).queryByText('Share of usage by model'))).toBe(used_percent > 0)
+    }
+  )
 
   it('hides an unavailable allowance when the policy says so, shows it otherwise', async () => {
-    vi.mocked(requestModelOptions).mockResolvedValue({ providers: [row({ show_unavailable: false, unavailable: true })] })
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [row({ show_unavailable: false, unavailable: true })]
+    })
     const { unmount } = renderPicker()
     expect(await screen.findByText('acme-pooled · 1')).toBeTruthy()
     expect(screen.queryByText('Usage temporarily unavailable')).toBeNull()
@@ -794,7 +801,12 @@ describe('ModelPickerDialog search ranking', () => {
   // The ranker took each query letter at its first occurrence, so `opus` and
   // `opus55` were scattered over `anthropic`/`claude` and Sonnet came first.
   it.each(['opus', 'opus55'])('puts the model named by %s first', async query => {
-    const catalog = ['qwen/qwen3-coder-plus', 'cohere/command-a-plus', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5']
+    const catalog = [
+      'qwen/qwen3-coder-plus',
+      'cohere/command-a-plus',
+      'anthropic/claude-sonnet-5.5',
+      'anthropic/claude-opus-5.5'
+    ]
 
     vi.mocked(requestModelOptions).mockResolvedValue({
       providers: [{ slug: 'openrouter', name: 'OpenRouter', models: catalog, authenticated: true }]
@@ -867,7 +879,9 @@ describe('opening on a long catalog', () => {
     const catalog = Array.from({ length: 40 }, (_, i) => `model-${i}`)
 
     // jsdom has no layout: the current row sits at 900 (20 tall), everything else at the top (400 tall).
-    const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
       const current = this.getAttribute('role') === 'option' && this.textContent === 'model-33'
 
       return new DOMRect(0, current ? 900 : 0, 100, current ? 20 : 400)

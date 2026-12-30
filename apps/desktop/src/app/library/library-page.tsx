@@ -435,9 +435,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   )
 
   const body = (
-    <CachedLinkTitlesOnly.Provider
-      value={bulkBrowse(filters)}
-    >
+    <CachedLinkTitlesOnly.Provider value={bulkBrowse(filters)}>
       <LibraryBody
         chats={chats}
         images={images}

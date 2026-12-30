@@ -116,7 +116,15 @@ async function liveCall(beginSpokenLine: () => null | ((text: string) => void)) 
       await vi.advanceTimersByTimeAsync(ms)
     })
 
-  return { handlers: transport.handlers.at(-1)!, hook, onSteer, onSubmit, session: transport.sessions.at(-1)!, turn, wait }
+  return {
+    handlers: transport.handlers.at(-1)!,
+    hook,
+    onSteer,
+    onSubmit,
+    session: transport.sessions.at(-1)!,
+    turn,
+    wait
+  }
 }
 
 const REQUEST = [{ endMs: 1, speaker: 'user' as const, startMs: 0, text: 'Which is warmer today, Rome or Lisbon?' }]
@@ -141,7 +149,13 @@ describe('live voice spoken lines', () => {
     expect(show.mock.calls).toEqual([["On it, I'll compare the forecasts."]])
 
     // Hermes answers; the voice reads that answer out.
-    turn.reply = { bubbles: [{ correction: 0, id: 'a1', text: ANSWER }], corrections: 0, id: 'a1', pending: false, text: ANSWER }
+    turn.reply = {
+      bubbles: [{ correction: 0, id: 'a1', text: ANSWER }],
+      corrections: 0,
+      id: 'a1',
+      pending: false,
+      text: ANSWER
+    }
     hook.rerender({ busy: false })
     await wait(2_500)
     expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)
@@ -201,7 +215,13 @@ describe('live voice spoken lines', () => {
     })
     hook.rerender({ busy: true })
     await wait(1_000)
-    turn.reply = { bubbles: [{ correction: 0, id: 'a1', text: ANSWER }], corrections: 0, id: 'a1', pending: false, text: ANSWER }
+    turn.reply = {
+      bubbles: [{ correction: 0, id: 'a1', text: ANSWER }],
+      corrections: 0,
+      id: 'a1',
+      pending: false,
+      text: ANSWER
+    }
     hook.rerender({ busy: false })
     await wait(250)
     act(() => handlers.onSpeakingChange?.(false))
@@ -232,7 +252,13 @@ describe('live voice spoken lines', () => {
     })
     hook.rerender({ busy: true })
     await wait(2_000)
-    turn.reply = { bubbles: [{ correction: 0, id: 'a1', text: ANSWER }], corrections: 0, id: 'a1', pending: false, text: ANSWER }
+    turn.reply = {
+      bubbles: [{ correction: 0, id: 'a1', text: ANSWER }],
+      corrections: 0,
+      id: 'a1',
+      pending: false,
+      text: ANSWER
+    }
     hook.rerender({ busy: false })
     await wait(4_000)
     expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)
@@ -281,7 +307,13 @@ describe('live voice spoken lines', () => {
     })
     hook.rerender({ busy: true })
     await wait(2_000)
-    turn.reply = { bubbles: [{ correction: 0, id: 'a1', text: answer }], corrections: 0, id: 'a1', pending: false, text: answer }
+    turn.reply = {
+      bubbles: [{ correction: 0, id: 'a1', text: answer }],
+      corrections: 0,
+      id: 'a1',
+      pending: false,
+      text: answer
+    }
     hook.rerender({ busy: false })
     await wait(4_000)
     expect(session.speak).toHaveBeenCalledWith('d1', answer)
@@ -312,13 +344,10 @@ describe('live voice spoken lines', () => {
     act(() => handlers.onTranscript?.(heard('.', 1, 1_000)))
     await wait(20_000)
 
-    expect(show.mock.calls).toEqual([
-      ['How far along are you?', 'user'],
-      ["I'm still on it."]
-    ])
+    expect(show.mock.calls).toEqual([['How far along are you?', 'user'], ["I'm still on it."]])
   })
 
-  it("a backchannel while the user is still talking is no caption, and their words stay one row", async () => {
+  it('a backchannel while the user is still talking is no caption, and their words stay one row', async () => {
     const show = vi.fn()
     const { handlers, wait } = await liveCall(() => show)
 
@@ -336,10 +365,7 @@ describe('live voice spoken lines', () => {
     act(() => handlers.onTranscript?.(said("You're welcome, enjoy the hike!", { startMs: 14_500 })))
     await wait(20_000)
 
-    expect(show.mock.calls).toEqual([
-      ['Perfect, Sunday it is. Thanks!', 'user'],
-      ["You're welcome, enjoy the hike!"]
-    ])
+    expect(show.mock.calls).toEqual([['Perfect, Sunday it is. Thanks!', 'user'], ["You're welcome, enjoy the hike!"]])
   })
 })
 
@@ -511,4 +537,3 @@ describe('Review: a filed exchange never drops request words', () => {
     expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Look up the weather in Tokyo right now'])
   })
 })
-

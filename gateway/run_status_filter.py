@@ -57,6 +57,18 @@ def status_chat_type(source: Any) -> Any:
     return "group" if getattr(source, "shared_session", False) else getattr(source, "chat_type", None)
 
 
+def _outside_dm(chat_type: Any) -> bool:
+    return str(getattr(chat_type, "value", chat_type) or "").strip().lower() not in _DM_CHAT_TYPES
+
+
+def hold_owner_notices(source: Any) -> bool:
+    """True when a turn from ``source`` must leave the home's kept startup notices for a later one (#173348):
+    they name CLI commands and local state for the owner, and other people read a shared chat. A bot peer
+    is never sent a notice, so claiming one on its turn would lose it."""
+    from gateway.bot_peer_notices import automatic_notices_allowed
+    return _outside_dm(status_chat_type(source)) or not automatic_notices_allowed(source)
+
+
 def is_terminal_failure_status(message: Any) -> bool:
     from gateway.warning_notifications import TerminalFailureText
     return isinstance(message, TerminalFailureText)
@@ -64,7 +76,4 @@ def is_terminal_failure_status(message: Any) -> bool:
 
 def hidden_outside_dm(chat_type: Any, message: str) -> bool:
     """True when ``message`` is a DM-only status and ``chat_type`` is not a DM."""
-    kind = str(getattr(chat_type, "value", chat_type) or "").strip().lower()
-    if kind in _DM_CHAT_TYPES:
-        return False
-    return any(pattern.fullmatch(message) for pattern in _DM_ONLY_STATUS_RES)
+    return _outside_dm(chat_type) and any(pattern.fullmatch(message) for pattern in _DM_ONLY_STATUS_RES)

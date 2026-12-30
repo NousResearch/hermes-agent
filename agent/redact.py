@@ -1574,7 +1574,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
             return f"{m.group(1)}={m.group(2)}{m.group(3)}:***{m.group(2)}"
         text = _BASIC_PAIR_ASSIGN_RE.sub(_basic_pair, text)
 
-    text = redact_authorization_headers(text, _mask_token)
+    text = redact_authorization_headers(
+        text, _mask_token, lambda word: _looks_like_opaque_credential(word) and not _is_flag_path_reference("", word))
 
     if ":" in text:
         text = redact_header_credentials(text, folded)

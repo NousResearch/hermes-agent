@@ -8,13 +8,26 @@ import type { ArtifactFilter } from '../artifacts/artifact-utils'
  *  renders them; classic keeps the catalog's `artifacts` strings. The page title is the redesign
  *  overlay's `simplifiedAgents.library`. */
 export interface LibraryCopy {
+  browse: {
+    grouped: string
+    list: string
+    grid: string
+    oldest: string
+    anyDate: string
+    day: string
+    week: string
+    month: string
+    agents: string
+    machines: string
+    chats: string
+  }
   summary: (items: number, time: null | string) => string
   tabs: Record<ArtifactFilter, string>
   search: Record<ArtifactFilter, string>
   refresh: string
   refreshing: string
   viewAll: string
-  columns: { name: string; location: string; path: string; url: string; chat: string }
+  columns: { name: string; location: string; path: string; url: string; chat: string; actions: string }
   range: (start: number, end: number, total: number, tab: ArtifactFilter) => string
   pages: string
   page: (page: number) => string
@@ -25,6 +38,10 @@ export interface LibraryCopy {
   nextImage: string
   meta: { chat: string; created: string; path: string }
   copyPath: string
+  copyUrl: string
+  openFile: string
+  openLink: string
+  itemActions: (name: string) => string
   download: string
   openChat: string
   close: string
@@ -46,13 +63,26 @@ export interface LibraryCopy {
 }
 
 const en: LibraryCopy = {
+  browse: {
+    grouped: 'Grouped',
+    list: 'List',
+    grid: 'Grid',
+    oldest: 'Oldest',
+    anyDate: 'Any date',
+    day: 'Past 24 hours',
+    week: 'Past 7 days',
+    month: 'Past 30 days',
+    agents: 'All agents',
+    machines: 'All machines',
+    chats: 'All chats'
+  },
   summary: (items, time) => `${items} ${items === 1 ? 'item' : 'items'}${time ? ` · Updated ${time}` : ''}`,
   tabs: { all: 'All', image: 'Images', file: 'Files', link: 'Links' },
   search: { all: 'Search library', image: 'Search images', file: 'Search files', link: 'Search links' },
   refresh: 'Refresh',
   refreshing: 'Refreshing',
   viewAll: 'View all',
-  columns: { name: 'Name', location: 'Location', path: 'Path', url: 'URL', chat: 'Chat' },
+  columns: { name: 'Name', location: 'Location', path: 'Path', url: 'URL', chat: 'Chat', actions: 'Actions' },
   range: (start, end, total, tab) =>
     `${start}–${end} of ${total} ${{ all: 'items', image: 'images', file: 'files', link: 'links' }[tab]}`,
   pages: 'Pages',
@@ -64,6 +94,10 @@ const en: LibraryCopy = {
   nextImage: 'Next image',
   meta: { chat: 'Chat', created: 'Created', path: 'Path' },
   copyPath: 'Copy path',
+  copyUrl: 'Copy URL',
+  openFile: 'Open file',
+  openLink: 'Open link',
+  itemActions: name => `Actions for ${name}`,
   download: 'Download',
   openChat: 'Open chat',
   close: 'Close',
@@ -85,6 +119,19 @@ const en: LibraryCopy = {
 }
 
 const fr: LibraryCopy = {
+  browse: {
+    grouped: 'Par type',
+    list: 'Liste',
+    grid: 'Grille',
+    oldest: 'Plus anciens',
+    anyDate: 'Toutes les dates',
+    day: 'Dernières 24 h',
+    week: '7 derniers jours',
+    month: '30 derniers jours',
+    agents: 'Tous les agents',
+    machines: 'Toutes les machines',
+    chats: 'Toutes les discussions'
+  },
   summary: (items, time) => `${items} ${items === 1 ? 'élément' : 'éléments'}${time ? ` · Mis à jour à ${time}` : ''}`,
   tabs: { all: 'Tout', image: 'Images', file: 'Fichiers', link: 'Liens' },
   search: {
@@ -96,7 +143,7 @@ const fr: LibraryCopy = {
   refresh: 'Actualiser',
   refreshing: 'Actualisation',
   viewAll: 'Tout voir',
-  columns: { name: 'Nom', location: 'Emplacement', path: 'Chemin', url: 'URL', chat: 'Discussion' },
+  columns: { name: 'Nom', location: 'Emplacement', path: 'Chemin', url: 'URL', chat: 'Discussion', actions: 'Actions' },
   range: (start, end, total, tab) =>
     `${start}–${end} sur ${total} ${{ all: 'éléments', image: 'images', file: 'fichiers', link: 'liens' }[tab]}`,
   pages: 'Pages',
@@ -108,6 +155,10 @@ const fr: LibraryCopy = {
   nextImage: 'Image suivante',
   meta: { chat: 'Discussion', created: 'Créé', path: 'Chemin' },
   copyPath: 'Copier le chemin',
+  copyUrl: 'Copier l’URL',
+  openFile: 'Ouvrir le fichier',
+  openLink: 'Ouvrir le lien',
+  itemActions: name => `Actions pour ${name}`,
   download: 'Télécharger',
   openChat: 'Ouvrir la discussion',
   close: 'Fermer',
@@ -129,6 +180,19 @@ const fr: LibraryCopy = {
 }
 
 const de: LibraryCopy = {
+  browse: {
+    grouped: 'Gruppiert',
+    list: 'Liste',
+    grid: 'Raster',
+    oldest: 'Älteste',
+    anyDate: 'Alle Zeiträume',
+    day: 'Letzte 24 Stunden',
+    week: 'Letzte 7 Tage',
+    month: 'Letzte 30 Tage',
+    agents: 'Alle Agenten',
+    machines: 'Alle Geräte',
+    chats: 'Alle Chats'
+  },
   summary: (items, time) => `${items} ${items === 1 ? 'Eintrag' : 'Einträge'}${time ? ` · Aktualisiert ${time}` : ''}`,
   tabs: { all: 'Alle', image: 'Bilder', file: 'Dateien', link: 'Links' },
   search: {
@@ -140,7 +204,7 @@ const de: LibraryCopy = {
   refresh: 'Aktualisieren',
   refreshing: 'Wird aktualisiert',
   viewAll: 'Alle anzeigen',
-  columns: { name: 'Name', location: 'Ort', path: 'Pfad', url: 'URL', chat: 'Chat' },
+  columns: { name: 'Name', location: 'Ort', path: 'Pfad', url: 'URL', chat: 'Chat', actions: 'Aktionen' },
   range: (start, end, total, tab) =>
     `${start}–${end} von ${total} ${{ all: 'Einträgen', image: 'Bildern', file: 'Dateien', link: 'Links' }[tab]}`,
   pages: 'Seiten',
@@ -152,6 +216,10 @@ const de: LibraryCopy = {
   nextImage: 'Nächstes Bild',
   meta: { chat: 'Chat', created: 'Erstellt', path: 'Pfad' },
   copyPath: 'Pfad kopieren',
+  copyUrl: 'URL kopieren',
+  openFile: 'Datei öffnen',
+  openLink: 'Link öffnen',
+  itemActions: name => `Aktionen für ${name}`,
   download: 'Herunterladen',
   openChat: 'Chat öffnen',
   close: 'Schließen',
@@ -173,6 +241,19 @@ const de: LibraryCopy = {
 }
 
 const es: LibraryCopy = {
+  browse: {
+    grouped: 'Por tipo',
+    list: 'Lista',
+    grid: 'Cuadrícula',
+    oldest: 'Más antiguos',
+    anyDate: 'Cualquier fecha',
+    day: 'Últimas 24 horas',
+    week: 'Últimos 7 días',
+    month: 'Últimos 30 días',
+    agents: 'Todos los agentes',
+    machines: 'Todos los equipos',
+    chats: 'Todos los chats'
+  },
   summary: (items, time) => `${items} ${items === 1 ? 'elemento' : 'elementos'}${time ? ` · Actualizado ${time}` : ''}`,
   tabs: { all: 'Todo', image: 'Imágenes', file: 'Archivos', link: 'Enlaces' },
   search: {
@@ -184,7 +265,7 @@ const es: LibraryCopy = {
   refresh: 'Actualizar',
   refreshing: 'Actualizando',
   viewAll: 'Ver todo',
-  columns: { name: 'Nombre', location: 'Ubicación', path: 'Ruta', url: 'URL', chat: 'Chat' },
+  columns: { name: 'Nombre', location: 'Ubicación', path: 'Ruta', url: 'URL', chat: 'Chat', actions: 'Acciones' },
   range: (start, end, total, tab) =>
     `${start}–${end} de ${total} ${{ all: 'elementos', image: 'imágenes', file: 'archivos', link: 'enlaces' }[tab]}`,
   pages: 'Páginas',
@@ -196,6 +277,10 @@ const es: LibraryCopy = {
   nextImage: 'Imagen siguiente',
   meta: { chat: 'Chat', created: 'Creado', path: 'Ruta' },
   copyPath: 'Copiar ruta',
+  copyUrl: 'Copiar URL',
+  openFile: 'Abrir archivo',
+  openLink: 'Abrir enlace',
+  itemActions: name => `Acciones para ${name}`,
   download: 'Descargar',
   openChat: 'Abrir chat',
   close: 'Cerrar',
@@ -217,13 +302,26 @@ const es: LibraryCopy = {
 }
 
 const ja: LibraryCopy = {
+  browse: {
+    grouped: '種類別',
+    list: 'リスト',
+    grid: 'グリッド',
+    oldest: '古い順',
+    anyDate: 'すべての期間',
+    day: '過去24時間',
+    week: '過去7日間',
+    month: '過去30日間',
+    agents: 'すべてのエージェント',
+    machines: 'すべてのマシン',
+    chats: 'すべてのチャット'
+  },
   summary: (items, time) => `${items} 件${time ? ` · ${time} に更新` : ''}`,
   tabs: { all: 'すべて', image: '画像', file: 'ファイル', link: 'リンク' },
   search: { all: 'ライブラリを検索', image: '画像を検索', file: 'ファイルを検索', link: 'リンクを検索' },
   refresh: '更新',
   refreshing: '更新中',
   viewAll: 'すべて表示',
-  columns: { name: '名前', location: '場所', path: 'パス', url: 'URL', chat: 'チャット' },
+  columns: { name: '名前', location: '場所', path: 'パス', url: 'URL', chat: 'チャット', actions: '操作' },
   range: (start, end, total) => `${total} 件中 ${start}–${end} 件`,
   pages: 'ページ',
   page: page => `${page} ページ`,
@@ -234,6 +332,10 @@ const ja: LibraryCopy = {
   nextImage: '次の画像',
   meta: { chat: 'チャット', created: '作成日時', path: 'パス' },
   copyPath: 'パスをコピー',
+  copyUrl: 'URL をコピー',
+  openFile: 'ファイルを開く',
+  openLink: 'リンクを開く',
+  itemActions: name => `${name} の操作`,
   download: 'ダウンロード',
   openChat: 'チャットを開く',
   close: '閉じる',
@@ -255,13 +357,26 @@ const ja: LibraryCopy = {
 }
 
 const zh: LibraryCopy = {
+  browse: {
+    grouped: '按类型',
+    list: '列表',
+    grid: '网格',
+    oldest: '最早',
+    anyDate: '不限日期',
+    day: '过去 24 小时',
+    week: '过去 7 天',
+    month: '过去 30 天',
+    agents: '所有智能体',
+    machines: '所有机器',
+    chats: '所有对话'
+  },
   summary: (items, time) => `${items} 项${time ? ` · 更新于 ${time}` : ''}`,
   tabs: { all: '全部', image: '图片', file: '文件', link: '链接' },
   search: { all: '搜索资料库', image: '搜索图片', file: '搜索文件', link: '搜索链接' },
   refresh: '刷新',
   refreshing: '正在刷新',
   viewAll: '查看全部',
-  columns: { name: '名称', location: '位置', path: '路径', url: 'URL', chat: '对话' },
+  columns: { name: '名称', location: '位置', path: '路径', url: 'URL', chat: '对话', actions: '操作' },
   range: (start, end, total) => `第 ${start}–${end} 项，共 ${total} 项`,
   pages: '页码',
   page: page => `第 ${page} 页`,
@@ -272,6 +387,10 @@ const zh: LibraryCopy = {
   nextImage: '下一张',
   meta: { chat: '对话', created: '创建时间', path: '路径' },
   copyPath: '复制路径',
+  copyUrl: '复制 URL',
+  openFile: '打开文件',
+  openLink: '打开链接',
+  itemActions: name => `${name} 的操作`,
   download: '下载',
   openChat: '打开对话',
   close: '关闭',
@@ -293,13 +412,26 @@ const zh: LibraryCopy = {
 }
 
 const zhHant: LibraryCopy = {
+  browse: {
+    grouped: '依類型',
+    list: '清單',
+    grid: '格狀',
+    oldest: '最早',
+    anyDate: '不限日期',
+    day: '過去 24 小時',
+    week: '過去 7 天',
+    month: '過去 30 天',
+    agents: '所有代理程式',
+    machines: '所有電腦',
+    chats: '所有對話'
+  },
   summary: (items, time) => `${items} 項${time ? ` · 更新於 ${time}` : ''}`,
   tabs: { all: '全部', image: '圖片', file: '檔案', link: '連結' },
   search: { all: '搜尋資料庫', image: '搜尋圖片', file: '搜尋檔案', link: '搜尋連結' },
   refresh: '重新整理',
   refreshing: '正在重新整理',
   viewAll: '查看全部',
-  columns: { name: '名稱', location: '位置', path: '路徑', url: 'URL', chat: '對話' },
+  columns: { name: '名稱', location: '位置', path: '路徑', url: 'URL', chat: '對話', actions: '操作' },
   range: (start, end, total) => `第 ${start}–${end} 項，共 ${total} 項`,
   pages: '頁碼',
   page: page => `第 ${page} 頁`,
@@ -310,6 +442,10 @@ const zhHant: LibraryCopy = {
   nextImage: '下一張',
   meta: { chat: '對話', created: '建立時間', path: '路徑' },
   copyPath: '複製路徑',
+  copyUrl: '複製 URL',
+  openFile: '開啟檔案',
+  openLink: '開啟連結',
+  itemActions: name => `${name} 的操作`,
   download: '下載',
   openChat: '開啟對話',
   close: '關閉',
@@ -331,6 +467,19 @@ const zhHant: LibraryCopy = {
 }
 
 const ru: LibraryCopy = {
+  browse: {
+    grouped: 'По типу',
+    list: 'Список',
+    grid: 'Сетка',
+    oldest: 'Сначала старые',
+    anyDate: 'Любая дата',
+    day: 'За 24 часа',
+    week: 'За 7 дней',
+    month: 'За 30 дней',
+    agents: 'Все агенты',
+    machines: 'Все устройства',
+    chats: 'Все чаты'
+  },
   summary: (items, time) => `Элементов: ${items}${time ? ` · Обновлено в ${time}` : ''}`,
   tabs: { all: 'Все', image: 'Изображения', file: 'Файлы', link: 'Ссылки' },
   search: {
@@ -342,7 +491,7 @@ const ru: LibraryCopy = {
   refresh: 'Обновить',
   refreshing: 'Обновление',
   viewAll: 'Показать все',
-  columns: { name: 'Название', location: 'Расположение', path: 'Путь', url: 'URL', chat: 'Чат' },
+  columns: { name: 'Название', location: 'Расположение', path: 'Путь', url: 'URL', chat: 'Чат', actions: 'Действия' },
   range: (start, end, total) => `${start}–${end} из ${total}`,
   pages: 'Страницы',
   page: page => `Страница ${page}`,
@@ -353,6 +502,10 @@ const ru: LibraryCopy = {
   nextImage: 'Следующее изображение',
   meta: { chat: 'Чат', created: 'Создано', path: 'Путь' },
   copyPath: 'Копировать путь',
+  copyUrl: 'Копировать URL',
+  openFile: 'Открыть файл',
+  openLink: 'Открыть ссылку',
+  itemActions: name => `Действия: ${name}`,
   download: 'Скачать',
   openChat: 'Открыть чат',
   close: 'Закрыть',
@@ -374,13 +527,26 @@ const ru: LibraryCopy = {
 }
 
 const ar: LibraryCopy = {
+  browse: {
+    grouped: 'حسب النوع',
+    list: 'قائمة',
+    grid: 'شبكة',
+    oldest: 'الأقدم',
+    anyDate: 'كل التواريخ',
+    day: 'آخر 24 ساعة',
+    week: 'آخر 7 أيام',
+    month: 'آخر 30 يومًا',
+    agents: 'كل الوكلاء',
+    machines: 'كل الأجهزة',
+    chats: 'كل المحادثات'
+  },
   summary: (items, time) => `العناصر: ${items}${time ? ` · آخر تحديث ${time}` : ''}`,
   tabs: { all: 'الكل', image: 'الصور', file: 'الملفات', link: 'الروابط' },
   search: { all: 'البحث في المكتبة', image: 'البحث في الصور', file: 'البحث في الملفات', link: 'البحث في الروابط' },
   refresh: 'تحديث',
   refreshing: 'جارٍ التحديث',
   viewAll: 'عرض الكل',
-  columns: { name: 'الاسم', location: 'الموقع', path: 'المسار', url: 'الرابط', chat: 'المحادثة' },
+  columns: { name: 'الاسم', location: 'الموقع', path: 'المسار', url: 'الرابط', chat: 'المحادثة', actions: 'الإجراءات' },
   range: (start, end, total) => `${start}–${end} من ${total}`,
   pages: 'الصفحات',
   page: page => `الصفحة ${page}`,
@@ -391,6 +557,10 @@ const ar: LibraryCopy = {
   nextImage: 'الصورة التالية',
   meta: { chat: 'المحادثة', created: 'تاريخ الإنشاء', path: 'المسار' },
   copyPath: 'نسخ المسار',
+  copyUrl: 'نسخ الرابط',
+  openFile: 'فتح الملف',
+  openLink: 'فتح الرابط',
+  itemActions: name => `إجراءات ${name}`,
   download: 'تنزيل',
   openChat: 'فتح المحادثة',
   close: 'إغلاق',

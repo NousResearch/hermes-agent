@@ -104,7 +104,7 @@ Build on the methods the gateway serves. The methods answered by an older handle
 
 <!-- gateway-methods:end -->
 
-Plugins add `plugin.<plugin_id>.<name>` methods (`ctx.register_rpc`) and session events of type `plugin.<plugin_id>.<event>` (`ctx.emit_to_session`); an owner serving them lists `plugin-rpc-v1` in `runtime.describe`'s `capabilities`. See [plugin RPC methods and session events](./plugins/index.md#talk-to-your-own-frontend-plugin-rpc-methods-and-session-events).
+Plugins add `plugin.<plugin_id>.<name>` methods with [`@plugin.rpc(name)`](./plugins/sdk/plugin.md#plugin-rpc) (start with the [Python SDK guide](./plugins/sdk-guide.md)) and session events of type `plugin.<plugin_id>.<event>` with the legacy `ctx.emit_to_session`, which the SDK [does not cover yet](./plugins/sdk-guide.md#outside-the-current-sdk); an owner serving them lists `plugin-rpc-v1` in `runtime.describe`'s `capabilities`. See [plugin RPC methods and session events (legacy)](./plugins/index.md#talk-to-your-own-frontend-plugin-rpc-methods-and-session-events).
 
 `session.active_list`, `session.activate`, and `session.close` are the live-session controls of a standalone `tui_gateway` process (stdio or its own WebSocket). On the shared gateway, `session.activate` and `session.close` are refused: use `session.resume` and `session.detach`. Use `session.list` for saved conversations.
 

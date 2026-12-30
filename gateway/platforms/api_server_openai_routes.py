@@ -150,6 +150,15 @@ def _hermes_extras(outcome: TurnOutcome, is_partial, is_failed, err_msg, finish_
             "error_code": error_code}
 
 
+def _fallback_answer_meta(result: dict, text: str) -> dict[str, int]:
+    """Identify just the model prefix already on the wire, never send a second copy of it."""
+    answer = result.get("answer_text")
+    if isinstance(answer, str) and text.startswith(answer):
+        return {"answer_prefix_chars": len(answer)}
+    runtime_text = result.get("answer_kept") is False or result.get("runtime_reply")
+    return {"answer_prefix_chars": 0} if runtime_text else {}
+
+
 def _transformed_notice() -> str:
     return t("platform.api_server.transformed_notice")
 
@@ -1335,8 +1344,10 @@ class OpenAICompatRoutesMixin:
             # content) can return a final_response without firing any content delta; emit it
             # once so the client does not see an empty stream (#31449). Mirrors
             # _ResponsesStream.collect_result for /v1/responses.
+            fallback_meta = {}
             if not content_sent and not presentation_muted and isinstance(result, dict):
                 fallback_text = _resolve_media_to_data_urls(result.get("final_response") or "")
+                fallback_meta = _fallback_answer_meta(result, fallback_text)
                 if fallback_text:
                     await response.write(_sse_frame(_chunk({"content": fallback_text})))
             elif not presentation_muted:
@@ -1350,6 +1361,9 @@ class OpenAICompatRoutesMixin:
                     finish_chunk["error"] = error
                 finish_chunk["hermes"] = _hermes_extras(
                     outcome, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason)
+                # Distinguish a single streamed answer from the one-frame fallback above.
+                finish_chunk["hermes"]["content_streamed"] = content_sent
+                finish_chunk["hermes"].update(fallback_meta)
             await response.write(_sse_frame(finish_chunk))
             await response.write(b"data: [DONE]\n\n")
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):

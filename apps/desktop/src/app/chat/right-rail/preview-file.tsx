@@ -22,7 +22,7 @@ import { SOURCE_VIEW_THEME as SHIKI_THEME } from '@/components/chat/shiki-config
 import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
-import { Tip, TipHintLabel } from '@/components/ui/tooltip'
+import { Tip, TipHintLabel, TipKeybindLabel } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
@@ -70,7 +70,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { EditorSelectionToChat } from './editor-selection-to-chat'
 import { DiskConflictNotice, type DiskText, fileEditScopeKey, lostBytes, useDiskConflict } from './preview-disk-conflict'
-import { usePreviewEditKey } from './preview-edit-key'
+import { usePreviewEditShortcut } from './preview-edit-shortcut'
 import { previewFileIsWatched, resolveBinaryPreviewDataUrl } from './preview-file-watch'
 import { useLeaveEdit } from './preview-leave-edit'
 import { type LineSelection, useLineSelection } from './preview-line-selection'
@@ -254,7 +254,7 @@ function looksBinaryBytes(bytes: Uint8Array) {
   return suspicious / Math.min(bytes.length, 4096) > 0.12
 }
 
-function dataUrlToBlob(dataUrl: string) {
+export function pdfDataUrlToBlob(dataUrl: string) {
   const comma = dataUrl.indexOf(',')
 
   if (comma < 0 || !dataUrl.startsWith('data:')) {
@@ -977,7 +977,7 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
       <PreviewFileActions filePath={filePath} sessionId={sessionId} />
       {exportable && <ReportExportMenu filePath={filePath} sessionId={sessionId} text={text} />}
       {canEdit && (
-        <Tip label={`${t.preview.edit} (e)`}>
+        <Tip label={<TipKeybindLabel actionId="view.editPreview" text={t.preview.edit} />}>
           <button
             className="flex items-center gap-1 text-[0.625rem] font-bold text-muted-foreground underline-offset-4 transition-colors hover:text-foreground"
             onClick={onEdit}
@@ -1296,7 +1296,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     let objectUrl: string
 
     try {
-      objectUrl = URL.createObjectURL(dataUrlToBlob(state.dataUrl))
+      objectUrl = URL.createObjectURL(pdfDataUrlToBlob(state.dataUrl))
       setPdfUrl(objectUrl)
     } catch (error) {
       setPdfError(error instanceof Error ? error.message : String(error))
@@ -1358,7 +1358,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setEditing(true)
   }
 
-  const hoverProps = usePreviewEditKey({ canEdit, editing }, readViewRef, beginEdit)
+  usePreviewEditShortcut(readViewRef, canEdit, beginEdit)
 
   // Drops the loaded text together with the editor: it is older than the file now, and an Edit
   // pressed before the reload starts would open on it.
@@ -1629,11 +1629,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
 
     return (
-      <div
-        className="flex h-full flex-col overflow-hidden bg-transparent"
-        ref={readViewRef}
-        {...hoverProps}
-      >
+      <div className="flex h-full flex-col overflow-hidden bg-transparent" ref={readViewRef}>
         <PreviewNotice lossy={state.lossy} truncated={state.truncated} />
         <PreviewModeSwitcher
           active={mode}

@@ -104,6 +104,8 @@ export type ToolTitleKey =
 
 interface ToolTitleCopy {
   done: string
+  /** The row's title when its own status is an error (never the completed wording). */
+  failed?: string
   pending: string
   pendingAction: string
 }

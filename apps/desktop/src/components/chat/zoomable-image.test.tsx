@@ -467,6 +467,153 @@ describe('ZoomableImage zoomSrc', () => {
     })
   })
 
+  // #175935: the open flag used to be keyed by source alone, so every copy of
+  // the same picture drew its own dialog on top of the others.
+  it('opens exactly one viewer when the same source is shown twice', async () => {
+    await renderWithI18n(
+      <>
+        <ZoomableImage alt="first copy" src={SRC} />
+        <ZoomableImage alt="second copy" src={SRC} />
+      </>
+    )
+
+    fireEvent.click(screen.getByAltText('second copy').closest('button')!)
+
+    await waitFor(() => {
+      const dialogs = screen.getAllByRole('dialog', { hidden: true })
+      expect(dialogs).toHaveLength(1)
+      expect((within(dialogs[0]!).getByRole('img') as HTMLImageElement).getAttribute('src')).toBe(SRC)
+    })
+  })
+
+  it('zooms and closes one viewer with no copy left behind', async () => {
+    await renderWithI18n(
+      <>
+        <ZoomableImage alt="first copy" src={SRC} />
+        <ZoomableImage alt="second copy" src={SRC} />
+      </>
+    )
+
+    fireEvent.click(screen.getByAltText('second copy').closest('button')!)
+    const dialog = await screen.findByRole('dialog')
+    const img = within(dialog).getByRole('img') as HTMLImageElement
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /zoom out/i }))
+    expect(scaleOf(img)).toBeLessThan(1)
+    expect(screen.getAllByRole('dialog', { hidden: true })).toHaveLength(1)
+
+    fireEvent.keyDown(globalThis.document, { key: 'Escape' })
+
+    await waitFor(() => {
+      expect(screen.queryAllByRole('dialog', { hidden: true })).toHaveLength(0)
+    })
+  })
+
+  // #175935 with #123018's remount: two copies of one picture, but the viewer
+  // stays with the copy that was clicked instead of every copy reopening.
+  it('re-presents the clicked copy after a remount instead of every copy', async () => {
+    const copies = () => (
+      <div data-chat-surface="" data-composer-surface-id="pane">
+        <ZoomableImage alt="earlier copy" src={THUMB} zoomSrc={FULL} />
+        <ZoomableImage alt="clicked copy" src={THUMB} zoomSrc={FULL} />
+      </div>
+    )
+    const { unmount } = await renderWithI18n(copies())
+
+    fireEvent.click(screen.getByAltText('clicked copy').closest('button')!)
+
+    const expectClickedViewer = () => {
+      const dialogs = screen.getAllByRole('dialog', { hidden: true })
+      expect(dialogs).toHaveLength(1)
+      expect(within(dialogs[0]!).getByAltText('clicked copy')).toBeTruthy()
+    }
+    await waitFor(expectClickedViewer)
+
+    // The row recycles while a turn streams: every instance is replaced.
+    unmount()
+    const { container } = await renderWithI18n(copies())
+
+    await waitFor(expectClickedViewer)
+
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+
+    await waitFor(() => {
+      expect(screen.queryAllByRole('dialog', { hidden: true })).toHaveLength(0)
+      expect(globalThis.document.activeElement).toBe(within(container).getByAltText('clicked copy').closest('button'))
+    })
+  })
+
+  it('keeps the clicked copy when another pane drops an earlier copy before remount', async () => {
+    const view = (withOtherPane: boolean) => (
+      <>
+        {withOtherPane && (
+          <div data-chat-surface="" data-composer-surface-id="other">
+            <ZoomableImage alt="other pane copy" src={THUMB} zoomSrc={FULL} />
+          </div>
+        )}
+        <div data-chat-surface="" data-composer-surface-id="pane">
+          <ZoomableImage alt="clicked copy" src={THUMB} zoomSrc={FULL} />
+        </div>
+      </>
+    )
+
+    const { unmount } = await renderWithI18n(view(true))
+    fireEvent.click(screen.getByAltText('clicked copy').closest('button')!)
+
+    const expectClickedViewer = () => {
+      const dialogs = screen.getAllByRole('dialog', { hidden: true })
+      expect(dialogs).toHaveLength(1)
+      expect(within(dialogs[0]!).getByAltText('clicked copy')).toBeTruthy()
+    }
+    await waitFor(expectClickedViewer)
+
+    // The other pane's copy is trimmed while the owner's row recycles. A
+    // document-wide copy count would have shifted the owner's position.
+    unmount()
+    await renderWithI18n(view(false))
+
+    await waitFor(expectClickedViewer)
+  })
+
+  it('keeps the second message owning the viewer when two messages share one image', async () => {
+    const view = () => (
+      <div data-chat-surface="" data-composer-surface-id="pane">
+        <div data-message-id="first-message">
+          <ZoomableImage alt="first message copy" src={THUMB} zoomSrc={FULL} />
+        </div>
+        <div data-message-id="second-message">
+          <ZoomableImage alt="second message copy" src={THUMB} zoomSrc={FULL} />
+        </div>
+      </div>
+    )
+
+    const { unmount } = await renderWithI18n(view())
+    fireEvent.click(screen.getByAltText('second message copy').closest('button')!)
+
+    const expectSecondViewer = () => {
+      const dialogs = screen.getAllByRole('dialog', { hidden: true })
+      expect(dialogs).toHaveLength(1)
+      expect(within(dialogs[0]!).getByAltText('second message copy')).toBeTruthy()
+    }
+    await waitFor(expectSecondViewer)
+
+    // Both messages start their own copy count at 0; only the message id keeps
+    // the second one's ownership intact across a streaming remount.
+    unmount()
+    const { container } = await renderWithI18n(view())
+
+    await waitFor(expectSecondViewer)
+
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+
+    await waitFor(() => {
+      expect(screen.queryAllByRole('dialog', { hidden: true })).toHaveLength(0)
+      expect(globalThis.document.activeElement).toBe(
+        within(container).getByAltText('second message copy').closest('button')
+      )
+    })
+  })
+
   it('keeps only one preview open at a time and only the owning row can close it', async () => {
     await renderWithI18n(
       <>

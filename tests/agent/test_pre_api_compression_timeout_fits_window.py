@@ -4,6 +4,13 @@ Regression for a slow local summariser: ~270K tokens on a 360K window hit the 60
 ceiling, the pre-API gate ended the turn as ``compression_exhausted`` with zero provider calls,
 and the messaging gateway auto-reset a session that still fit. The turn-start preflight already
 sends a fitting request after a timeout (#113646, #114594); the pre-API gate must agree.
+
+The fall-through itself and the provider-proven overflow that still fails closed are zero-mock properties in
+``tests/agent/compaction/test_overflow_413_feasibility_timeout_properties.py`` and
+``tests/agent/compaction/test_compaction_r2_agent_properties/test_overflow_and_timeout_terminal_properties.py``.
+This case stays for the bookkeeping the timed-out pass gives back (attempt, pressure baseline, prepared MoA
+request): in a real turn the timeout arms the summary cooldown, so no second pass in the same turn can observe
+the refunded attempt; deleting the refund in ``preflight_flow.py`` is caught here and by no zero-mock suite.
 """
 
 from __future__ import annotations
@@ -22,11 +29,10 @@ def _no_compression_sleep(monkeypatch):
     monkeypatch.setattr("agent.retry_utils.jittered_backoff", lambda *a, **k: 0.0)
 
 
-@pytest.mark.parametrize("provider_overflow_preflight", [False, True], ids=["proactive", "provider_overflow"])
-def test_timed_out_pre_api_pass_on_a_fitting_request(provider_overflow_preflight):
+def test_timed_out_proactive_pre_api_pass_gives_back_its_bookkeeping():
     """A proactive pass falls through to the API call and undoes the pass's bookkeeping
-    (attempt, progress baseline, prepared MoA request); a provider-proven overflow still
-    fails closed."""
+    (attempt, progress baseline, prepared MoA request)."""
+    provider_overflow_preflight = False
     from agent.compaction.conversation_compression import (
         mark_context_compression_timed_out, reset_context_compression_timeout_outcome,
     )
@@ -66,11 +72,6 @@ def test_timed_out_pre_api_pass_on_a_fitting_request(provider_overflow_preflight
         turn_compaction_guard=TurnCompactionGuard(),
     )
 
-    if provider_overflow_preflight:
-        assert v.action == "break"
-        assert v._turn_exit_reason == "context_compression_timeout"
-        assert v._compression_timeout_exhausted is True
-    else:
-        assert v.action == "fallthrough"
-        assert (v.compression_attempts, v._last_preflight_pressure) == (0, None)
-        assert v.pending_moa_prepared_request is None
+    assert v.action == "fallthrough"
+    assert (v.compression_attempts, v._last_preflight_pressure) == (0, None)
+    assert v.pending_moa_prepared_request is None

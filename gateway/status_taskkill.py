@@ -26,7 +26,11 @@ def taskkill_tree(pid: int) -> None:
     """Force-kill *pid* and its descendants; raise ``OSError`` unless the held target signals."""
     # Hide flags: a bare taskkill spawn from windowless pythonw.exe would flash a conhost window.
     from hermes_cli._subprocess_compat import windows_hide_flags
-    from hermes_platform.resolver.windows_system import system_tool
+    try:
+        from hermes_platform.resolver.windows_system import system_tool
+        taskkill = system_tool("taskkill")
+    except ImportError:  # partly updated install without the resolver: run it by name
+        taskkill = None
 
     kernel32 = ctypes.windll.kernel32  # ty: ignore[missing-attribute] -- Windows-only caller
     kernel32.OpenProcess.restype = ctypes.c_void_p
@@ -35,7 +39,7 @@ def taskkill_tree(pid: int) -> None:
     try:
         try:
             result = subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"], executable=system_tool("taskkill"), capture_output=True, text=True,
+                ["taskkill", "/PID", str(pid), "/T", "/F"], executable=taskkill, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=10, creationflags=windows_hide_flags(),
                 check=False,
             )

@@ -31,7 +31,7 @@ import {
 } from '@/lib/preview-annotate'
 import { handoffPreviewAnnotateStack } from '@/lib/preview-annotate/handoff'
 import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview-external'
-import { needsForward, reachablePreviewUrl, startGuestAt } from '@/lib/preview-reach'
+import { needsForward, reachablePreviewUrl, startGuestAt, tabAddressSource } from '@/lib/preview-reach'
 import { noteTabOpened, noteUserTouch } from '@/lib/preview-touch'
 import { cn } from '@/lib/utils'
 import { noteBrowserPage } from '@/store/browser-pages'
@@ -561,6 +561,9 @@ export function PreviewPane({
   // the live address through this mirror instead of a stale closure.
   const targetUrlRef = useRef(target.url)
   targetUrlRef.current = target.url
+  // The same localhost address on another machine is another page.
+  const targetMachine = target.machine?.connectionId
+  const shownMachineRef = useRef(targetMachine)
   // Read by the guest effect and `navigateTo` for the same reason: a language
   // change hands over new copy, and as a dependency it would rebuild the page
   // or send it back to the address its tab was opened with.
@@ -943,9 +946,13 @@ export function PreviewPane({
         noteUserTouch(tabId)
       }
 
+      const tab = $previewTabs.get().find(item => item.id === tabId)
+      const from = tabAddressSource(tab)
+      shownMachineRef.current = tab?.target.machine?.connectionId
+
       // A target is loadable as it is, unless it was saved: then it needs its forward again.
-      if (source === 'address' || needsForward(url)) {
-        void reachablePreviewUrl(url).then(load, onError)
+      if (source === 'address' || needsForward(url, from)) {
+        void reachablePreviewUrl(url, from).then(load, onError)
       } else {
         load(url)
       }
@@ -1174,7 +1181,7 @@ export function PreviewPane({
     // Per-profile cookie jar so one profile's in-app sign-ins never land in another's jar (#150283 P1-3).
     webview.setAttribute('partition', previewPartitionForTab(ownerSessionIdRef.current, tabId))
     firstLoadRef.current = new AbortController()
-    startGuestAt(webview, initialUrl, $previewTabs.get().find(tab => tab.id === tabId)?.connectionId, firstLoadRef.current.signal)
+    startGuestAt(webview, initialUrl, tabAddressSource($previewTabs.get().find(tab => tab.id === tabId)), firstLoadRef.current.signal)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
     // Without it `window.open` is null before anyone is asked. What actually opens is decided in the
     // main process, per real click (electron/preview-guest-popups.ts).
@@ -1478,7 +1485,9 @@ export function PreviewPane({
 
     const nextUrl = targetUrlRef.current
 
-    if (!navigationRef.current?.loadURL || liveUrlRef.current === nextUrl) {
+    const samePage = liveUrlRef.current === nextUrl && shownMachineRef.current === targetMachine
+
+    if (!navigationRef.current?.loadURL || samePage) {
       steerRef.current?.abort()
       return
     }
@@ -1495,7 +1504,7 @@ export function PreviewPane({
     }
 
     navigateTo(nextUrl, 'target')
-  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, tabId, target.url, targetRetries])
+  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, tabId, target.url, targetMachine, targetRetries])
 
   return (
     <aside

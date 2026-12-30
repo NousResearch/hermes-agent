@@ -113,7 +113,7 @@ vi.mock('@xterm/addon-webgl', () => ({
     dispose() {}
   }
 }))
-vi.mock('./links', () => ({ terminalLinkHandler: {}, terminalWebLinksAddon: () => ({}) }))
+vi.mock('./links', () => ({ terminalLinkHandler: () => ({}), terminalWebLinksAddon: () => ({}) }))
 vi.mock('./buffer', () => ({ makeTerminalReader: () => () => '', registerTerminalReader: () => () => {} }))
 vi.mock('./terminal-context-menu', () => ({ registerTerminalContextMenu: () => () => {} }))
 vi.mock('./terminal-font', () => ({

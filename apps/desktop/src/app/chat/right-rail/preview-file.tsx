@@ -546,6 +546,7 @@ export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: stri
     <PreviewNoteContext.Provider value={note}>
       <div
         className="preview-markdown mx-auto max-w-3xl px-4 py-3 text-sm text-foreground"
+        data-link-chat={sessionId}
         data-preview-markdown=""
         data-selectable-text="true"
       >

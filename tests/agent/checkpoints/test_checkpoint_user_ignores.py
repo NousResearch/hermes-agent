@@ -46,3 +46,25 @@ def test_rollback_keeps_files_the_users_git_config_ignores(tmp_path, monkeypatch
     # Asked for by name, the file is still restorable.
     assert mgr.restore(str(proj), commit, file_path="notes.local")["success"]
     assert (proj / "notes.local").read_text() == "old"
+
+
+@pytest.mark.parametrize("ledger", [False, True], ids=["all", "safe"])
+@pytest.mark.parametrize("rule, expected", [("/scratch/", "old"), ("*.*", "new")], ids=["folder", "every-file"])
+def test_rollback_works_inside_a_repository_that_ignores_the_project(tmp_path, monkeypatch, ledger, rule, expected):
+    """An outer repository that ignores the project's folder has no say over the files in it, and ignoring
+    every file leaves nothing to restore, which is not an error."""
+    proj = tmp_path / "outer" / "scratch"
+    proj.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    subprocess.run(["git", "init", "-q", str(proj.parent)], check=True)
+    (proj.parent / ".git" / "info" / "exclude").write_text(f"{rule}\n")
+    (proj / "app.py").write_text("old")
+    mgr = CheckpointManager(enabled=True)
+    mgr.new_turn()
+    assert mgr.ensure_checkpoint(str(proj))
+    (proj / "app.py").write_text("new")
+    if ledger:
+        mgr.record_agent_write(str(proj / "app.py"))
+    result = mgr.restore(str(proj), mgr.list_checkpoints(str(proj))[0]["hash"], safe=ledger)
+    assert result["success"], result
+    assert (proj / "app.py").read_text() == expected

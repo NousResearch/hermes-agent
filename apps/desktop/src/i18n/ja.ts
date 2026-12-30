@@ -1070,7 +1070,9 @@ export const jaOverrides = {
       },
       memory: {
         memoryEnabled: '将来のセッションに役立つ永続メモリを保存します。',
-        userProfileEnabled: 'ユーザーの好みをまとめた簡潔なプロファイルを維持します。'
+        userProfileEnabled: 'ユーザーの好みをまとめた簡潔なプロファイルを維持します。',
+        memoryCharLimit: 'Hermes が作業や環境について残すメモ。文字数で数えます。',
+        userCharLimit: 'Hermes が把握しているあなたの情報。文字数で数えます。'
       },
       context: {
         engine: '長い会話がコンテキスト上限に近づいたときの管理戦略です。'
@@ -2908,7 +2910,7 @@ export const jaOverrides = {
       '/hatch': '新しいペットを生成',
       '/learn': 'ディレクトリ、URL、会話、メモから再利用可能なスキルを学ぶ',
       '/init': 'リポジトリを調べて AGENTS.md の指示を作成または更新',
-      '/suggestions': '提案された自動化を確認し、採用または却下',
+      '/suggestions': '提案された自動化を確認',
       '/blueprint': 'ブループリントから自動化を設定',
       '/browser': 'エージェントのブラウザーを管理 [connect|disconnect|status]',
       '/palette': 'コマンドパレットを開く',

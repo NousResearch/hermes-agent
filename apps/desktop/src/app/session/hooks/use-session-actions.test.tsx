@@ -26,6 +26,8 @@ import {
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $clarifyRequests, clearClarifyRequest, setClarifyRequest } from '@/store/clarify'
 import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import { setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { $backgroundStatusBySession, type ComposerStatusItem } from '@/store/composer-status'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
@@ -81,12 +83,10 @@ import {
   setConnection,
   setCronSessions,
   setCurrentCwd,
-  setCurrentFastMode,
   setCurrentModel,
   setCurrentModelSource,
   setCurrentProvider,
   setCurrentReasoningEffort,
-  setCurrentServiceTier,
   setGatewayState,
   setMessages,
   setMessagingSessions,
@@ -1460,6 +1460,7 @@ describe('createBackendSessionForSend profile routing', () => {
   })
 
   afterEach(() => {
+    setComposerReasoningEffort('')
     cleanup()
     $newChatProfile.set(null)
     $newChatRoute.set(null)
@@ -1539,7 +1540,7 @@ describe('createBackendSessionForSend profile routing', () => {
       setCurrentModel('openai/gpt-5.6-sol')
       setCurrentProvider('openai-codex')
       setCurrentModelSource('default')
-      setCurrentReasoningEffort('high')
+      setComposerReasoningEffort('high')
     })
 
     expect(params).not.toHaveProperty('model')
@@ -1601,14 +1602,11 @@ describe('createBackendSessionForSend profile routing', () => {
 
     setCurrentModel('anthropic/claude-sonnet-4.6')
     setCurrentProvider('anthropic')
-    // A real composer pick marks the selection manual; this test drives the
-    // atoms directly, so set the source explicitly. Only a manual selection
-    // rides along as a per-session override.
+    // Only a manual model selection rides as a per-session override.
     setCurrentModelSource('manual')
-    setCurrentReasoningEffort('high')
-    setCurrentFastMode(true)
+    setComposerReasoningEffort('high')
     // Priority rides as `fast` alone: a pre-Ultrafast backend rejects `service_tier`.
-    setCurrentServiceTier('priority')
+    composerSpeed.set('priority')
 
     let createParams: Record<string, unknown> | undefined
 
@@ -1637,8 +1635,7 @@ describe('createBackendSessionForSend profile routing', () => {
     setCurrentModel('openai/gpt-5.5')
     setCurrentProvider('openai-codex')
     setCurrentReasoningEffort('low')
-    setCurrentFastMode(false)
-    setCurrentServiceTier('ultrafast')
+    composerSpeed.set('ultrafast')
     profileReady.resolve()
 
     await act(async () => {
@@ -1652,6 +1649,7 @@ describe('createBackendSessionForSend profile routing', () => {
       reasoning_effort: 'high'
     })
     expect(createParams).not.toHaveProperty('service_tier')
+    composerSpeed.set('')
   })
 
   it('starts detached in Home when the current cwd is blank even if a project scope is persisted', async () => {
@@ -6146,8 +6144,8 @@ describe('openNewSessionTile workspace target', () => {
     setCurrentModel('ambient-model')
     setCurrentProvider('ambient-provider')
     setCurrentModelSource('manual')
-    setCurrentReasoningEffort('high')
-    setCurrentFastMode(true)
+    setComposerReasoningEffort('high')
+    composerSpeed.set('priority')
 
     let createParams: Record<string, unknown> | undefined
 
@@ -6184,8 +6182,8 @@ describe('openNewSessionTile workspace target', () => {
       setCurrentModelSource('')
       setCurrentModel('')
       setCurrentProvider('')
-      setCurrentReasoningEffort('')
-      setCurrentFastMode(false)
+      setComposerReasoningEffort('')
+      composerSpeed.set('')
       // The hoisted agent-route mock keeps its call log across tests (restoreAllMocks only
       // restores spies); the next test asserts it was never called.
       vi.mocked(requestGatewayForAgent).mockReset()

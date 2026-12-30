@@ -1879,12 +1879,12 @@ def cmd_approvals(args):
 def cmd_config(args):
     """Configuration management."""
     from hermes_cli.config import config_command
-
+    from hermes_cli.config_key_notices import print_chat_setting_notice
     try:
         config_command(args)
+        print_chat_setting_notice(args)
     except RuntimeError as exc:
-        # Fail-closed config write guard (require_readable_config_before_write);
-        # covers migrate and future write subcommands so none end in a traceback.
+        # Fail-closed write guard (require_readable_config_before_write): no write subcommand ends in a traceback.
         print(f"✗ {exc}", file=sys.stderr)
         sys.exit(1)
 

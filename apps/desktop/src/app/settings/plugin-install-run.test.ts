@@ -32,9 +32,7 @@ const plan = (repo: string, profile = 'default'): InstallPlan => ({
 /** Install `repo` with `missingEnv` still unset, then click the "Set it up" notice it leaves behind. */
 async function setItUp(repo: string, missingEnv: string[], profile = 'default'): Promise<void> {
   requestGateway.mockImplementation(async (_method: string, params?: Record<string, unknown>) =>
-    params?.action === 'install'
-      ? { missing_env: missingEnv, ok: true, plugin_name: 'homeassistant' }
-      : { plugins: [] }
+    params?.action === 'install' ? { missing_env: missingEnv, ok: true, plugin_name: 'homeassistant' } : { plugins: [] }
   )
 
   expect(

@@ -18,7 +18,13 @@ type RelayWindow = Window & {
 
 const win = window as unknown as RelayWindow
 
-const LOCAL: DesktopRegistryConnection = { id: 'local', kind: 'local', label: 'Hub', tokenPreview: null, tokenSet: false }
+const LOCAL: DesktopRegistryConnection = {
+  id: 'local',
+  kind: 'local',
+  label: 'Hub',
+  tokenPreview: null,
+  tokenSet: false
+}
 
 const MINI: DesktopRegistryConnection = {
   authMode: 'token',
@@ -69,7 +75,13 @@ afterEach(() => {
 })
 
 it('asks a re-pointed connection again in the background after its old target refused the Nous login', async () => {
-  let row: DesktopRegistryConnection = { ...MINI, cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'owl-edit', kind: 'cloud' }
+  let row: DesktopRegistryConnection = {
+    ...MINI,
+    cloudAccountId: 'acct',
+    cloudMachineId: 'm1',
+    id: 'owl-edit',
+    kind: 'cloud'
+  }
   let refuses = true
   const polls: string[] = []
 

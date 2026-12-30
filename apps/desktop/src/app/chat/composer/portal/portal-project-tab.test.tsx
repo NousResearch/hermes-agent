@@ -4,7 +4,10 @@ import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { SessionViewProvider } from '@/app/chat/session-view'
-import { applyFreshDraftWorkspace, settledFreshDraftCwd } from '@/app/session/hooks/use-session-actions/fresh-draft-workspace'
+import {
+  applyFreshDraftWorkspace,
+  settledFreshDraftCwd
+} from '@/app/session/hooks/use-session-actions/fresh-draft-workspace'
 import {
   buildSendSessionCreate,
   newChatProject,
@@ -89,17 +92,35 @@ beforeEach(() => {
   $portalAgentProjects.set({
     [KEY]: { projects: ROWS, sessionProject: {} }
   })
-  gateway.request.mockReset().mockImplementation((_c, _p, method: string, params: { cwd?: string; name?: string; primary_path?: string }) =>
-    Promise.resolve(
-      method === 'config.get'
-        ? { cwd: params.cwd, branch: 'main' }
-        : method === 'projects.create'
-          ? { project: { id: 'p_new', name: params.name, primary_path: params.primary_path, folders: [{ path: params.primary_path }], created_at: 1 } }
-          : method === 'projects.list'
-            ? { projects: ROWS.map(row => ({ id: row.id, name: row.name, primary_path: row.path, folders: [{ path: row.path }], created_at: 1 })) }
-            : {}
+  gateway.request
+    .mockReset()
+    .mockImplementation((_c, _p, method: string, params: { cwd?: string; name?: string; primary_path?: string }) =>
+      Promise.resolve(
+        method === 'config.get'
+          ? { cwd: params.cwd, branch: 'main' }
+          : method === 'projects.create'
+            ? {
+                project: {
+                  id: 'p_new',
+                  name: params.name,
+                  primary_path: params.primary_path,
+                  folders: [{ path: params.primary_path }],
+                  created_at: 1
+                }
+              }
+            : method === 'projects.list'
+              ? {
+                  projects: ROWS.map(row => ({
+                    id: row.id,
+                    name: row.name,
+                    primary_path: row.path,
+                    folders: [{ path: row.path }],
+                    created_at: 1
+                  }))
+                }
+              : {}
+      )
     )
-  )
   gateway.pick.mockReset()
   gateway.file.mockReset().mockResolvedValue({ project_id: '' })
 })
@@ -180,8 +201,13 @@ it('opens a folder as its existing project, and makes one only when none holds i
   await waitFor(() => expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('p_new'))
   // A second "docs" says which one it is.
   expect(gateway.request).toHaveBeenCalledWith(
-    null, 'default', 'projects.create', expect.objectContaining({ name: 'docs (else)', primary_path: '/else/docs' }),
-    expect.anything(), undefined, expect.anything()
+    null,
+    'default',
+    'projects.create',
+    expect.objectContaining({ name: 'docs (else)', primary_path: '/else/docs' }),
+    expect.anything(),
+    undefined,
+    expect.anything()
   )
 })
 
@@ -232,7 +258,14 @@ const mountTab = (storedId: string) =>
   render(
     <I18nProvider configClient={null} initialLocale="en">
       <SessionViewProvider
-        value={{ $cwd: atom('/home/me'), $messagesEmpty: atom(true), $runtimeId: atom('rt'), $storedId: atom(storedId) } as never}
+        value={
+          {
+            $cwd: atom('/home/me'),
+            $messagesEmpty: atom(true),
+            $runtimeId: atom('rt'),
+            $storedId: atom(storedId)
+          } as never
+        }
       >
         <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, profile: 'default', target: `tile:${storedId}` }}>
           <PortalProjectTab busy={false} disabled={false} guidedChat={false} loading={false} portal />

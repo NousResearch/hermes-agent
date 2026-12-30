@@ -109,7 +109,7 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
                 return
             session["running"] = True
             # The exception release below frees only this claim.
-            session["_turn_claim"] = claim = InterruptScope()  # ty: ignore[unresolved-reference]  # server globals
+            session["_turn_claim"] = claim = TurnClaim(session)  # ty: ignore[unresolved-reference]  # server globals
             session["last_active"] = time.time()
         # Ownership admission BEFORE message.start: a sibling backend sharing this HERMES_HOME may have written the
         # marker and still be mid-turn. Leave the marker so a later resume retries.
@@ -121,10 +121,9 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
                 session["running"] = False
                 session["_auto_continue_scheduled"] = False
             return
-        with session["history_lock"]:
-            # Marker inputs read back by _run_prompt_submit: attempt count (crash breaker) and the ORIGINAL prompt (no
-            # nested notes). Set here, not at schedule time, so a bail above leaves nothing for a racing user turn.
-            session["_auto_continue_attempt"], session["_auto_continue_prompt"] = attempt, marker["prompt"]
+        # Marker inputs read back by _run_prompt_submit: attempt count (crash breaker) and the ORIGINAL prompt (no
+        # nested notes). On this turn's claim, so neither a bail above nor a Stop leaves them for another turn.
+        claim.auto_continue = (attempt, marker["prompt"])
         try:
             from gateway.warning_notifications import render_notification
             diagnostic = marker.get("notification_category") == "diagnostic"
@@ -617,7 +616,7 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
         batch = _ac_claim_batch(session)
         session["running"] = True
         # The exception release below frees only this claim.
-        session["_turn_claim"] = claim = InterruptScope()  # ty: ignore[unresolved-reference]  # server globals
+        session["_turn_claim"] = claim = TurnClaim(session)  # ty: ignore[unresolved-reference]  # server globals
         # Each queuer's transport is pinned so the drained turn reaches every client that sent part of it — but
         # ATTACHED, not rebound: a mid-turn prompt from a second client used to silence the first for the
         # whole drained turn. A peer that disconnected while its prompt sat in the queue is skipped: the
@@ -687,11 +686,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     try:
         if not use_compute_host:
             if notes is not None:
-                session["_start_user_text"] = human_text
-            try:
-                accepted = _run_prompt_submit(rid, sid, session, text, user_prompt=True, **kwargs, **author_kwargs)
-            finally:
-                session.pop("_start_user_text", None)
+                claim.start_text = human_text  # message.start shows the user's words, not the notes
+            accepted = _run_prompt_submit(rid, sid, session, text, user_prompt=True, **kwargs, **author_kwargs)
         elif (resp := _submit_prompt_to_compute_host(
                 rid, sid, session, text, queued_prompt_generation=queue_generation, **kwargs)).get("error"):
             with session["history_lock"]:

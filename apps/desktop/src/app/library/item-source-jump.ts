@@ -1,23 +1,37 @@
 import { TIMELINE_REVEAL_EVENT, type TimelineRevealRequest } from '@/components/assistant-ui/thread/timeline-data'
+import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
 import { jumpToReplyTarget } from '@/lib/reply-jump'
-import { $selectedStoredSessionId } from '@/store/session'
+import { $selectedStoredSessionId, $sessions, idsShareLineage } from '@/store/session'
 
 import type { ItemSource } from './item-source'
 
 const GIVE_UP_MS = 20_000
 const RETRY_MS = 250
+/** How long one dispatch waits for a transcript to take it. A transcript whose reveal listener is
+ *  mounted takes it at once, so an unanswered dispatch means nobody is listening yet: retry. */
+const TAKE_MS = 500
 /** A chat that just opened restores its own scroll position; the jump has held once it outlasts that. */
 const SETTLE_MS = 700
 const EDGE_PX = 32
 
 const pause = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms))
 
-/** The on-screen transcript of exactly this chat, once it has painted a message. */
+/** The on-screen transcript of this chat, once it has painted a message. */
 function openTranscript(sessionId: string): HTMLElement | null {
-  for (const surface of document.querySelectorAll<HTMLElement>('[data-chat-surface]')) {
+  // Compression rotates a conversation's tip: the item's chat may now be stored under any of its ids.
+  const rows = $sessions.get()
+  const selected = $selectedStoredSessionId.get()
+  const tilePrefix = 'session-tile:'
+
+  // Only visible surfaces count: an inactive keep-alive tab stays mounted with the same layout box
+  // (see pane-visibility.ts), so its rect cannot tell it apart from the transcript being read.
+  for (const surface of queryAllVisible<HTMLElement>('[data-chat-surface]')) {
     const anchor = surface.dataset.sessionAnchor
+    const tileId = anchor?.startsWith(tilePrefix) ? anchor.slice(tilePrefix.length) : null
     const shows =
-      anchor === `session-tile:${sessionId}` || (anchor === 'workspace' && $selectedStoredSessionId.get() === sessionId)
+      anchor === 'workspace'
+        ? selected !== null && idsShareLineage(selected, sessionId, rows)
+        : tileId !== null && idsShareLineage(tileId, sessionId, rows)
     const viewport = shows ? surface.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]') : null
 
     if (viewport?.getClientRects().length && viewport.querySelector('[data-message-id]')) {
@@ -28,16 +42,55 @@ function openTranscript(sessionId: string): HTMLElement | null {
   return null
 }
 
-/** Ask the transcript for the request's row, as its timeline does: it loads the page around it. */
-const reveal = (viewport: HTMLElement, rowId: number, signal: AbortSignal) =>
-  new Promise<false | string>(resolve => {
-    signal.addEventListener('abort', () => resolve(false), { once: true })
-    viewport.dispatchEvent(
-      new CustomEvent<TimelineRevealRequest>(TIMELINE_REVEAL_EVENT, {
-        detail: { complete: resolve, id: `history:${rowId}`, rowId, signal }
-      })
-    )
-  })
+/** Ask the transcript for the request's row, as its timeline does: it loads the page around it.
+ *  Resolves false for an attempt the transcript did not take (its listener is not mounted yet), so
+ *  the caller can retry rather than wait out the whole jump. */
+const reveal = (viewport: HTMLElement, rowId: number, signal: AbortSignal): Promise<false | string> => {
+  const { promise, resolve } = Promise.withResolvers<false | string>()
+  let settled = false
+  let taken = false
+
+  const finish = (result: false | string) => {
+    if (settled) {
+      return
+    }
+
+    settled = true
+    window.clearTimeout(untaken)
+    signal.removeEventListener('abort', cancel)
+    resolve(result)
+  }
+  const cancel = () => finish(false)
+  const untaken = window.setTimeout(() => {
+    if (!taken) {
+      finish(false)
+    }
+  }, TAKE_MS)
+
+  if (signal.aborted) {
+    finish(false)
+
+    return promise
+  }
+
+  signal.addEventListener('abort', cancel, { once: true })
+  viewport.dispatchEvent(
+    new CustomEvent<TimelineRevealRequest>(TIMELINE_REVEAL_EVENT, {
+      detail: {
+        accept: () => {
+          taken = true
+          window.clearTimeout(untaken)
+        },
+        complete: finish,
+        id: `history:${rowId}`,
+        rowId,
+        signal
+      }
+    })
+  )
+
+  return promise
+}
 
 function inView(viewport: HTMLElement, element: Element | null): boolean {
   if (!element) {
@@ -72,14 +125,20 @@ export async function jumpToItemSource(sessionId: string, source: ItemSource): P
   const replyRow = source.reply?.rowId
   const controller = new AbortController()
   const { signal } = controller
-  const stop = () => controller.abort()
-  const deadline = Date.now() + GIVE_UP_MS
+  let interrupted = false
+  const stop = () => {
+    interrupted = true
+    controller.abort()
+  }
+  // The deadline aborts in place too: nothing the jump awaits may outlive it, and the gesture
+  // listeners must come off whether the transcript ever answered or not.
+  const expiry = window.setTimeout(() => controller.abort(), GIVE_UP_MS)
   const gestures = ['wheel', 'pointerdown', 'keydown'] as const
 
   gestures.forEach(name => window.addEventListener(name, stop, { capture: true, passive: true }))
 
   try {
-    while (!signal.aborted && Date.now() < deadline) {
+    while (!signal.aborted) {
       const viewport = openTranscript(sessionId)
       const revealed = viewport && requestRow !== undefined ? await reveal(viewport, requestRow, signal) : false
 
@@ -105,8 +164,10 @@ export async function jumpToItemSource(sessionId: string, source: ItemSource): P
       await pause(RETRY_MS)
     }
 
-    return signal.aborted
+    // A gesture is the user taking over; the deadline is a jump that failed and must say so.
+    return interrupted
   } finally {
+    window.clearTimeout(expiry)
     gestures.forEach(name => window.removeEventListener(name, stop, { capture: true }))
   }
 }

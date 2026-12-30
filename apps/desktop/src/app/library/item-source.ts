@@ -14,8 +14,6 @@ import { getSessionMessages } from '@/hermes'
 import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
-import { itemOwner } from './library-actions'
-
 export interface ItemSource {
   /** What the user asked; null when nothing the user wrote started the turn (a scheduled run). */
   request: null | { hasAttachments: boolean; rowId?: number; text: string }
@@ -93,7 +91,10 @@ export async function loadItemSource(
   signal: AbortSignal
 ): Promise<ItemSource | null> {
   const profile = chat?.profile ?? item.profile ?? 'default'
-  const scope = itemOwner(chat) ?? profile
+  // Read the chat on the machine that owns it. An explicit `local` must stay on this computer: an
+  // unnamed scope would follow whichever gateway is active. Only a chat the index no longer has
+  // leaves the owner unknown.
+  const scope = chat ? { connectionId: chat.connectionId, profile } : profile
   const session = { id: item.sessionId, profile: item.profile, title: chat?.title ?? item.sessionTitle } as SessionInfo
   let turn: SessionMessage[] = []
   let producer = -1

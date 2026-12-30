@@ -36,8 +36,12 @@ const MESSAGES = [
   { content: 'MEDIA:/out/later.png', id: 8, role: 'assistant' }
 ].map((message, index) => ({ ...message, timestamp: 1000 + index }))
 
+/** The chats the stubbed session list returns; a test may re-own one. */
+let chats = [CHAT]
+
 beforeEach(() => {
   $shellChoice.set(true)
+  chats = [CHAT]
   paths.length = 0
   vi.stubGlobal('hermesDesktop', {
     api: vi.fn(async (request: (typeof paths)[number]) => {
@@ -54,7 +58,7 @@ beforeEach(() => {
         }
       }
 
-      return request.path.includes('/sessions') ? { sessions: [CHAT], total: 1 } : {}
+      return request.path.includes('/sessions') ? { sessions: chats, total: chats.length } : {}
     })
   })
 })
@@ -97,6 +101,18 @@ it('shows an item’s own request and reply, and only what that request made', a
   const reads = paths.filter(request => request.path.includes('/messages'))
   expect(reads.length).toBeGreaterThan(0)
   expect(reads.every(read => read.connectionId === 'studio' && read.profile === 'design')).toBe(true)
+})
+
+it('keeps a local chat’s transcript read on this computer', async () => {
+  chats = [{ ...CHAT, connection_id: 'local' }]
+  const dialog = await openDetails('file', 'brief.md')
+
+  expect(await within(dialog).findByText('Draw a harbor poster and write the brief')).toBeTruthy()
+  // A read without the owning connection follows whichever backend is active; this chat belongs to
+  // the local one.
+  const reads = paths.filter(request => request.path.includes('/messages'))
+  expect(reads.length).toBeGreaterThan(0)
+  expect(reads.every(read => read.connectionId === 'local' && read.profile === 'design')).toBe(true)
 })
 
 it('reuses the request as an unsent draft for the agent that made the item', async () => {

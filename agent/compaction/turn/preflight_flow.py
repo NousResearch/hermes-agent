@@ -1335,7 +1335,7 @@ def compress_after_tool_results(
     active_system_prompt: Any, conversation_history: Any, compression_attempts: int,
     max_compression_attempts: int, effective_task_id: Any, final_response: Any,
     turn_exit_reason: Any, current_turn_user_idx: int, turn_compaction_guard: TurnCompactionGuard,
-    plugin_user_context: Any = "", ext_prefetch_cache: Any = "",
+    plugin_user_context: Any = "", ext_prefetch_cache: Any = "", recall_state: Any = None,
 ) -> PostToolCompressionVerdict:
     """Post-tool-call compression decision. Pressure comes from API-reported
     ``prompt_tokens`` (a tight lower bound; thinking models inflate completion tokens),
@@ -1411,6 +1411,7 @@ def compress_after_tool_results(
             current_pressure_tokens=_real_tokens,
             request_context=_unstamped_request_context(
                 messages, current_turn_user_idx, ext_prefetch_cache or "", plugin_user_context or "",
+                agent=agent, recall_state=recall_state,
             ))
         if _projected is not messages:
             messages = _projected
@@ -1598,10 +1599,14 @@ def _commit_projected_sizes(agent: Any, compressor: Any, anchor: Any, usage: Opt
 
 def _unstamped_request_context(
     messages: list[dict[str, Any]], current_turn_user_idx: int,
-    ext_prefetch_cache: str, plugin_user_context: str,
+    ext_prefetch_cache: str, plugin_user_context: str, *, agent: Any = None, recall_state: Any = None,
 ) -> str:
-    """Return turn-injected context only when not already stamped onto the measured user row."""
-    from agent.turn_context import compose_multimodal_context_part
+    """Return turn-injected context only when not already stamped onto the measured user row. A stamp that is not the full
+    composition (recall the model can already see left out of it) is still what the next request sends: with the turn's
+    ``recall_state`` the measured row adds exactly ``request_context_increment`` (the recall a stamped string row still lacks,
+    else nothing); when that is undecidable (an unstamped row that composes live) or without the state, the whole composition
+    is counted as before."""
+    from agent.memory_context import compose_multimodal_context_part, request_context_increment
     ctx = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context) or ""
     if not ctx or not (0 <= current_turn_user_idx < len(messages)):
         return ctx
@@ -1617,6 +1622,11 @@ def _unstamped_request_context(
         for part in content
     ):
         return ""
+    if agent is not None and recall_state is not None:
+        increment = request_context_increment(agent, recall_state, messages, current_turn_user_idx, ext_prefetch_cache,
+                                              plugin_user_context)
+        if increment is not None:
+            return increment
     return ctx
 
 

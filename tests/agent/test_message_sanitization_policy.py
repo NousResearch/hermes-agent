@@ -310,10 +310,10 @@ class TestPerProviderReasoningEcho:
         is stripped (no HTTP 400)."""
         agent = self._make_agent(reasoning_echo_flag=True)  # primary opt-in
         # Simulate fallback to a strict provider
-        agent.provider = "mistral"
-        agent.model = "mistral-large"
-        agent.base_url = "https://api.mistral.ai/v1"
-        agent._base_url_lower = "https://api.mistral.ai/v1"
+        agent.provider = "groq"
+        agent.model = "llama-3.3-70b-versatile"
+        agent.base_url = "https://api.groq.com/openai/v1"
+        agent._base_url_lower = "https://api.groq.com/openai/v1"
         agent._thinking_pad_cache = None  # invalidate per-provider cache
         agent._reasoning_echo_flag = False  # fallback entry has no opt-in
         assert agent._needs_thinking_reasoning_pad() is False

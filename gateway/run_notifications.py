@@ -828,21 +828,23 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         (the default profile's HTTP self-post). Blocking: reads served ``state.db`` files.
 
         A served profile's ``api_server`` turn binds the RAW session id as its session key, so its
-        completion event names no profile: the only ownership proof is the served profile's own
-        store, exactly the rung the Kanban notifier applies. An event whose source DOES name a
+        event names no profile: the process's own record decides, else the served profile's own store,
+        exactly the rung the Kanban notifier applies. An event whose source DOES name a
         served profile (structured key / persisted origin) must be owned by that profile or it
         raises ``LookupError`` — never a wake in the default profile's store.
         """
         if not getattr(self.config, "multiplex_profiles", False):
             return None
         from gateway.run import _multiplex_profile_homes
-        from gateway.wake import session_owned_by_profile
+        from gateway.wake import profile_that_started, session_owned_by_profile
         primary = getattr(self, "_primary_profile_name", None) or "default"
         hinted = str(getattr(self._build_process_event_source(evt), "profile", None) or "").strip()
         if hinted and hinted != primary:
             if session_owned_by_profile(self.config, hinted, raw_sid):
                 return hinted
             raise LookupError(f"session is not in served profile {hinted!r}'s own store")
+        if owner := profile_that_started(self.config, evt):  # ty: ignore[missing-attribute]
+            return owner if owner != primary else None
         return next((name for name, _home in _multiplex_profile_homes(self.config)
                      if name != primary and session_owned_by_profile(self.config, name, raw_sid)), None)
 

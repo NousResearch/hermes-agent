@@ -17,13 +17,19 @@ def _session_process_keys(session: dict) -> frozenset:
     return _compression_lineage(live[2] if live else None, key) | {key}
 
 
+def _session_profile_record(session: dict) -> str:
+    """The profile whose processes are this session's (``process_owner``): its own home, not the RPC's scope."""
+    from hermes_constants import get_process_hermes_home
+    from terminal_backends.process_owner import profile_record
+    return profile_record(session.get("profile_home") or get_process_hermes_home())
+
+
 def _owns_process(session: dict, proc, keys: frozenset) -> bool:
     """Whether *proc* is this session's: one of its *keys*, started in its profile (a session an API client
-    named can exist in two profiles). Compared with the session's own home, not the RPC's scope."""
-    from hermes_constants import get_process_hermes_home
-    from terminal_backends.process_owner import profile_record, started_in_profile
+    named can exist in two profiles)."""
+    from terminal_backends.process_owner import started_in_profile
     return str(getattr(proc, "session_key", "") or "") in keys and started_in_profile(
-        proc, profile_record(session.get("profile_home") or get_process_hermes_home()))
+        proc, _session_profile_record(session))
 
 
 def _session_processes(session: dict) -> list:

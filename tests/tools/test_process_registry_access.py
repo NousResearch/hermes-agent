@@ -709,6 +709,35 @@ def test_turn_abandoned_before_its_agent_ran_stops_only_its_profiles_jobs(reg, m
             reg.kill_process(sess.id)
 
 
+def test_a_pending_notice_counts_for_its_own_profiles_session_only(reg, two_profiles):
+    """Running, queued and taken off the queue: ``main`` of another profile has nothing to wait for."""
+    from agent.completion_notices.awaiting import awaits_notification, release, take_ready
+    from terminal_backends.process_owner import conversation_home
+
+    def awaited():
+        found = []
+        for name in ("alice", "bob"):
+            with two_profiles(name):
+                found.append(awaits_notification(reg, ["main"], conversation_home()))
+        return found
+
+    with two_profiles("alice"):
+        sess = reg.spawn_local(_WAITS, task_id="main", session_key="main")
+        reg.arm_completion_notice(sess)
+    try:
+        assert awaited() == [True, False]
+    finally:
+        reg.kill_process(sess.id)
+    assert sess._completion_event.wait(30)
+    if reg.completion_queue.empty():
+        reg._queue_completion(sess)
+    assert awaited() == [True, False]
+    taken = take_ready(reg.completion_queue, 0)
+    assert len(taken) == 1 and awaited() == [True, False]
+    release(taken)
+    assert awaited() == [False, False]
+
+
 def test_finite_turn_takes_only_its_own_profiles_completions(reg, two_profiles):
     """A one-shot or API turn waits for and reads its own jobs, not those of ``main`` in another profile."""
     from agent import turn_finite_completions as finite

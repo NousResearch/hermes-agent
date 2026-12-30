@@ -15,6 +15,8 @@ own the session never gets a wake in anyone's store.
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from gateway.config import Platform
 from gateway.run import GatewayRunner
 from tests.gateway.test_kanban_notifier_served_apiserver_wake import (
@@ -77,6 +79,33 @@ def test_served_profile_completion_wakes_in_process_only_for_the_session_it_owns
     assert adapter.turns == []
     assert [c["headers"]["X-Hermes-Session-Id"] for c in _FakeHttpSession.calls] == ["default-owned"]
     assert _FakeHttpSession.calls[0]["url"].endswith("/v1/chat/completions")
+
+
+@pytest.mark.parametrize("recorded_on", ["event", "process"])
+@pytest.mark.parametrize("starter", ["root", "atlas"])
+def test_event_wakes_the_session_of_the_profile_that_started_the_process(
+        served, monkeypatch, starter, recorded_on):  # health: allow F811 -- pytest injects the imported served fixture by parameter name
+    """An API client names its session, so ``main`` can exist in every profile: the store that holds it proves nothing."""
+    import aiohttp
+
+    from terminal_backends.process_owner import profile_record
+    from terminal_backends.process_registry import ProcessSession, process_registry
+
+    for home, profile in ((served.root, "default"), (served.builder, "builder"), (served.atlas, "atlas")):
+        _own_session(home, "main", profile)
+    _FakeHttpSession.calls = []
+    monkeypatch.setattr(aiohttp, "ClientSession", _FakeHttpSession)
+    adapter = RecordingApiServerAdapter()
+    adapter._api_key, adapter._host, adapter._port, adapter._model_name = "k" * 20, "127.0.0.1", 8642, "hermes"
+    evt, record = _completion_event("main"), profile_record(getattr(served, starter))
+    if recorded_on == "event":
+        evt["owner_home"] = record
+    else:  # a gateway watcher's event names the process only
+        monkeypatch.setitem(process_registry._finished, "proc_1", ProcessSession(
+            id="proc_1", command="make build", owner_home=record, exited=True))
+    assert _wake(_make_runner(adapter=adapter), evt) is True
+    assert adapter.profiles == ([] if starter == "root" else ["atlas"])
+    assert len(_FakeHttpSession.calls) == (1 if starter == "root" else 0)
 
 
 def test_single_profile_gateway_keeps_the_http_self_post(served, monkeypatch):

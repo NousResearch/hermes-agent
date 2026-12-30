@@ -23,21 +23,22 @@ import collections
 import contextlib
 import threading
 
-# Owner task id → number of dequeued-but-unrouted events. take_ready increments it under the queue's mutex in the same
+# (Owner task id, profile record) → number of dequeued-but-unrouted events. take_ready increments it under the queue's mutex in the same
 # critical section as the dequeue, and awaits_notification reads queue and counter under that mutex too, so a reader
 # sees each event either queued or held, never neither. Decrements (release) happen only after any requeue.
 _in_flight: collections.Counter = collections.Counter()
 _in_flight_lock = threading.Lock()  # always taken after the queue mutex, never before
 
 
-def _owner(evt) -> str:
-    return str(evt.get("owner_task_id") or "") if isinstance(evt, dict) else ""
+def _owner(evt) -> tuple[str, str]:
+    evt = evt if isinstance(evt, dict) else {}
+    return str(evt.get("owner_task_id") or ""), str(evt.get("owner_home") or "")
 
 
 def _adjust(owners, delta: int) -> None:
     with _in_flight_lock:
         for owner in owners:
-            if not owner:
+            if not owner[0]:
                 continue
             _in_flight[owner] += delta
             if _in_flight[owner] <= 0:
@@ -115,25 +116,33 @@ def _notifies(s) -> bool:
     return bool(s.notify_on_complete or (s.watch_patterns and not s._watch_disabled))
 
 
-def awaits_notification(registry, owner_task_ids) -> bool:
-    """Whether a process spawned by one of ``owner_task_ids`` still has a notice on its way. Keyed on the RAW
-    spawning owner, the same field agent close kills by, so it survives compression rotating the session key."""
+def awaits_notification(registry, owner_task_ids, home: str = "") -> bool:
+    """Whether a process spawned by one of ``owner_task_ids`` in profile ``home`` (a ``process_owner`` record;
+    "" = any) still has a notice on its way. Keyed on the RAW spawning owner, the same field agent close kills by,
+    so it survives compression rotating the session key."""
+    from terminal_backends.process_owner import same_profile  # health: allow PLC0415 -- the package loads the tool environments
     owners = {o for o in owner_task_ids if o}
     if not owners:
         return False
+
+    def mine(owner: str, started_in: str) -> bool:
+        return owner in owners and same_profile(started_in, home)
+
+    def spawned(s) -> bool:
+        return mine(s.owner_task_id, getattr(s, "owner_home", ""))
     # (1) Running. _any_running refreshes checkpoint-recovered entries (outside the registry lock) first, so a
     # recovered PID that died unobserved reads as gone instead of pinning its owner.
-    if registry._any_running(lambda s: s.owner_task_id in owners and _notifies(s)):
+    if registry._any_running(lambda s: spawned(s) and _notifies(s)):
         return True
     with registry._lock:
         # (2) Exit recorded, completion not yet published. Entries closed without a collected exit (recovered PID
         # gone or reused) set _completion_event too, so they never count.
-        if any(s.owner_task_id in owners and s.notify_on_complete and s.exited and not s._completion_event.is_set()
+        if any(spawned(s) and s.notify_on_complete and s.exited and not s._completion_event.is_set()
                for store in (registry._running, registry._finished) for s in store.values()):
             return True
     queue = registry.completion_queue
     with queue.mutex:  # (3) queued and (4) in flight, read together: take_ready moves events between them here
         with _in_flight_lock:
-            if any(_in_flight.get(o) for o in owners):
+            if any(mine(*owner) for owner in _in_flight):
                 return True
-        return any(_owner(evt) in owners for evt in queue.queue)
+        return any(mine(*_owner(evt)) for evt in queue.queue)

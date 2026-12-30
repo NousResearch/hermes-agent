@@ -108,10 +108,11 @@ def finite_completion_note(agent: Any, owner: Optional[str]) -> Optional[str]:
         return None
     from agent.completion_notices.awaiting import awaits_notification
     from agent.tool_executor import _run_with_activity_heartbeat
+    from terminal_backends.process_owner import conversation_home
     from terminal_backends.process_registry import process_registry
 
     _hold_owned_processes(process_registry, owner)
-    if not awaits_notification(process_registry, [owner]):
+    if not awaits_notification(process_registry, [owner], conversation_home()):
         return None
     agent._finite_completion_rounds = rounds + 1
     # Deliver already-queued completions immediately instead of blocking behind a slow running sibling.

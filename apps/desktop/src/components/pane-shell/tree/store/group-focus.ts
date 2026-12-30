@@ -36,7 +36,24 @@ const treeGroupOfEvent = (event: Event): null | string => {
  *  zone's tab to close even when nothing is DOM-focused, and the one under the
  *  pointer so the tab verbs follow the mouse. */
 export function trackActiveTreeGroup(): () => void {
+  // Focusing a page can hide the chat sidebar and move a different item under the
+  // pointer before Chromium decides what to drag. Let an opted-in drag source
+  // take the zone on click instead. Keyboard focus still follows immediately.
+  let pressed: Element | null = null
+  const release = () => {
+    pressed = null
+  }
   const trackActive = (event: Event) => {
+    const source = event.target instanceof Element ? event.target.closest('[data-tree-focus-on-click]') : null
+
+    if (event.type === 'pointerdown') {
+      pressed = event instanceof MouseEvent && event.button === 0 ? source : null
+    }
+
+    if (event.type === 'click' ? !source : source && pressed === source) {
+      return
+    }
+
     const groupId = treeGroupOfEvent(event)
 
     if (groupId) {
@@ -51,6 +68,9 @@ export function trackActiveTreeGroup(): () => void {
   const clearHover = () => noteHoveredTreeGroup(null)
 
   window.addEventListener('pointerdown', trackActive, true)
+  window.addEventListener('pointerup', release, true)
+  window.addEventListener('pointercancel', release, true)
+  window.addEventListener('click', trackActive, true)
   window.addEventListener('focusin', trackActive, true)
   window.addEventListener('pointerover', trackHover, true)
   document.documentElement.addEventListener('pointerleave', clearHover)
@@ -58,6 +78,9 @@ export function trackActiveTreeGroup(): () => void {
 
   return () => {
     window.removeEventListener('pointerdown', trackActive, true)
+    window.removeEventListener('pointerup', release, true)
+    window.removeEventListener('pointercancel', release, true)
+    window.removeEventListener('click', trackActive, true)
     window.removeEventListener('focusin', trackActive, true)
     window.removeEventListener('pointerover', trackHover, true)
     document.documentElement.removeEventListener('pointerleave', clearHover)

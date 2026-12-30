@@ -103,6 +103,7 @@ export function useLibraryDrag(item: ArtifactRecord, chat: IndexedChat | undefin
 
   return canSelect(item)
     ? {
+        'data-tree-focus-on-click': '',
         draggable: true,
         onDragEnd: endLibraryDrag,
         onDragStart: (event: ReactDragEvent<HTMLElement>) =>

@@ -81,7 +81,7 @@ The first command updates `provides_tools`, `provides_hooks` and `provides_middl
 
 `--require-sdk` accepts Hermes imports only from `hermes_sdk` and its [public SDK modules](./sdk/index.md). Use relative imports for your own files. The rule covers helpers, type-only imports and fallback branches. The [legacy import list](./public-api.md) still applies to ordinary `register(ctx)` validation. A standalone `dashboard/plugin_api.py` runs separately. If the SDK package imports that entry point, it must follow the same SDK rule. Shared Python helpers always count.
 
-Install the directory using the [plugin installation guide](./index.md). Ask Hermes to call `attach_note` with `text` set to `draft`. Test with `plugins.isolation` set to `in_process` and `host` in separate disposable profiles. A passing validator does not prove your provider can connect or your hook can deliver a message.
+Install the directory using the [plugin installation guide](../../user-guide/features/plugins.md#managing-plugins). Ask Hermes to call `attach_note` with `text` set to `draft`. Test with `plugins.isolation` set to `in_process` and `host` in separate disposable profiles. A passing validator does not prove your provider can connect or your hook can deliver a message.
 
 ## Add optional capabilities
 

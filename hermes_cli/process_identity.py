@@ -18,6 +18,8 @@ import json
 import logging
 import os
 import signal
+import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -26,7 +28,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterator, Optional, Sequence
+from typing import Iterator, Literal, Optional, Sequence
 
 from utils import atomic_json_write
 
@@ -133,6 +135,89 @@ def boot_start(proc) -> Optional[float]:
     if getattr(psutil, "LINUX", False):
         return float(proc._proc.create_time(monotonic=True))
     return None
+
+
+# Keys of the auxiliary vector, the record Linux makes when it starts a program (getauxval(3)).
+_AT_PHENT, _AT_SECURE = 4, 23
+# Its entries are as wide as the program's own words, not the reader's. ``AT_PHENT``, the size of an ELF
+# program header, tells a 64-bit record from a 32-bit one.
+_START_RECORD_LAYOUTS = (("=QQ", 56), ("=II", 32))
+
+
+def _started_set_id(record: bytes) -> bool | None:
+    """Whether the start *record* says that the program got permissions its caller did not have
+    (``AT_SECURE``); ``None`` when the record is incomplete."""
+    for layout, header_size in _START_RECORD_LAYOUTS:
+        fields: dict[int, int] = {}
+        for key, value in struct.iter_unpack(layout, record[:len(record) - len(record) % struct.calcsize(layout)]):
+            if key == 0:  # AT_NULL ends the record
+                if fields.get(_AT_PHENT) == header_size and _AT_SECURE in fields:
+                    return fields[_AT_SECURE] != 0
+                break
+            fields[key] = value
+    return None
+
+
+def _program_start(pid: int) -> tuple[bytes | tuple[int, int], bool] | None:
+    """``(identity, set_id)`` of the program *pid* runs, ``None`` when unreadable; *set_id*: it was
+    started with set-user-ID permissions or similar (set-group-ID, file capabilities).
+
+    Linux asks the kernel's record of the start, which stays as it is while the program runs. The mode of
+    the program file does not: replacing a package changes it. Elsewhere the file psutil reports is the
+    best there is.
+    """
+    import psutil
+    try:
+        if psutil.LINUX:
+            record = Path(f"/proc/{pid}/auxv").read_bytes()
+            set_id = _started_set_id(record)
+            return None if set_id is None else (record, set_id)
+        found = os.stat(psutil.Process(pid).exe())
+    except (psutil.AccessDenied, OSError):
+        return None
+    return (found.st_dev, found.st_ino), bool(found.st_mode & (stat.S_ISUID | stat.S_ISGID))
+
+
+def process_account(pid: int) -> Literal["own", "other", "set_id", "unknown", "gone"]:
+    """Whose process *pid* is, for a caller that starts it again from its recorded command line.
+
+    ``own``: its real, effective and saved user id are all this process's effective one, and its program
+    was started in the ordinary way. ``set_id``: the ids match, but a program started with set-user-ID
+    permissions (or similar, see :func:`_program_start`) is not restarted from its recorded command line.
+    Always ``own`` on Windows.
+
+    The start is read before and after the ids, so that both describe the same program. The ids in the
+    Linux record are not compared: they are in the process's own user namespace, and a service may have
+    changed to its account after its start.
+
+    The kernel guards the record with the permission it also guards the environment with. Root can read
+    both for its own ordinary processes, in a container too, so for root an unreadable or incomplete
+    record is ``unknown``. Another account cannot read them for its own process started under a different
+    primary group or by a Python with file capabilities; its ids decide there.
+    """
+    if not hasattr(os, "geteuid"):
+        return "own"
+    me = os.geteuid()  # windows-footgun: ok — returned above
+    try:
+        import psutil
+    except ImportError:
+        return "unknown"
+    try:
+        proc = psutil.Process(pid)
+        before = _program_start(pid)
+        uids = proc.uids()
+        after = _program_start(pid)
+        if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+            return "gone"
+    except psutil.NoSuchProcess:
+        return "gone"
+    except (psutil.Error, OSError, ValueError):
+        return "unknown"
+    if {uids.real, uids.effective, uids.saved} != {me}:
+        return "other"
+    if before != after or (before is None and me == 0):
+        return "unknown"
+    return "set_id" if before is not None and before[1] else "own"
 
 
 def _process_create_time(pid: Optional[int] = None) -> Optional[float]:

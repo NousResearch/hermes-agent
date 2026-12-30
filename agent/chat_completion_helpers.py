@@ -2114,8 +2114,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     from agent.codex_headers import replays_arguments_as_written
     from agent.conversation_loop import _canonicalize_api_tool_calls, _clone_message_for_send
     _canonicalize_api_tool_calls(api_messages, as_written=replays_arguments_as_written(agent))
-    # Closing passes of the main path: lone surrogates (they crash the SDK's utf-8 encode), then self-hosted template
-    # tokens. Both work in place on dicts shared with history, so clone first like the main path.
+    # Main path's closing passes (surrogates crash the SDK's encode). In place on history's dicts, so clone first.
     api_messages = [_clone_message_for_send(m) for m in api_messages]
     _sanitize_messages_surrogates(api_messages)
     neutralize_local_template_tokens(api_messages, agent)

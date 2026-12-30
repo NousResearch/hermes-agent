@@ -5130,7 +5130,10 @@ export const frOverrides = {
       offDescription: "Exécuter sans invites d'approbation",
       unread: 'Inconnu',
       unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu.",
-      managedDescription: 'Géré par votre administrateur et non modifiable ici.',
+      managedDescription: 'Défini par votre administrateur ou par le gestionnaire de paquets qui a installé Hermes : impossible de le modifier ici.',
+      notSaved: "Le nouveau mode n'a pas pu être enregistré dans les réglages de cet agent.",
+      yoloDescription:
+        "YOLO est activé pour cette discussion : elle s'exécute sans demande d'approbation. Tapez /yolo dans la discussion pour le désactiver. Le mode ci-dessous concerne les autres discussions de cet agent.",
       unchangedTitle: "Mode d'approbation inchangé",
       unchangedMessage: mode => `Le mode d'approbation reste ${mode} ; la modification demandée n'a pas été appliquée.`,
       updateFailed: mode => `Le mode d'approbation reste ${mode}`

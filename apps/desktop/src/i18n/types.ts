@@ -4024,6 +4024,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       unread: string
       unreadDescription: string
       managedDescription: string
+      notSaved: string
+      yoloDescription: string
       unchangedTitle: string
       unchangedMessage: (mode: string) => string
       updateFailed: (mode: string) => string

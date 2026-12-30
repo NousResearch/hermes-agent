@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { $approvalModes, $approvalModesManaged, type ApprovalMode } from '@/store/approval-mode'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
-import { $currentCwd, $gatewayState } from '@/store/session'
+import { $activeSessionId, $currentCwd, $gatewayState } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 const setApprovalModeForOwner = vi.hoisted(() =>
   vi.fn(async (_req: unknown, _owner: unknown, mode: ApprovalMode) => mode)
 )
@@ -120,6 +122,30 @@ describe('ComposerWorkspaceControls', () => {
     )
   })
 
+  it("names YOLO on that chat's composer only, and never over an Off or unread mode", () => {
+    $sessionStates.set({ a: { ...createClientSessionState('one'), yolo: true }, b: createClientSessionState('two') })
+    $activeSessionId.set('a')
+
+    try {
+      render(<ComposerWorkspaceControls busy={false} disabled={false} />)
+      const pill = screen.getByTestId('composer-approval-pill')
+      expect(pill.textContent).toBe('YOLO')
+      act(() => $activeSessionId.set('b'))
+      expect(pill.textContent).toBe('Smart')
+      act(() => {
+        $activeSessionId.set('a')
+        $approvalModes.set({ 'local::default': 'off' })
+      })
+      expect(pill.textContent).toBe('Off')
+      act(() => $approvalModes.set({}))
+      expect(pill.textContent).toBe('Unknown')
+    } finally {
+      cleanup()
+      $activeSessionId.set(null)
+      $sessionStates.set({})
+    }
+  })
+
   it('labels an agent whose mode has not been read Unknown, never Smart', () => {
     // Nothing read for this agent, or its gateway went away and the read was dropped.
     $approvalModes.set({})
@@ -136,9 +162,9 @@ describe('ComposerWorkspaceControls', () => {
     render(<ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} profile="ops" />)
 
     const trigger = screen.getByTestId('composer-approval-pill')
-    expect(trigger.getAttribute('aria-label')).toContain('Managed by your administrator')
+    expect(trigger.getAttribute('aria-label')).toContain('Set by your administrator')
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
-    expect(await screen.findByText('Managed by your administrator and cannot be changed here.')).toBeTruthy()
+    expect(await screen.findByText(/^Set by your administrator/)).toBeTruthy()
     const smart = await screen.findByRole('menuitemradio', { name: /Smart/i })
     expect(smart.getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(smart)

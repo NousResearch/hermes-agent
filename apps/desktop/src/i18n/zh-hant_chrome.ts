@@ -420,7 +420,10 @@ export const zhHantChrome = {
       offDescription: '不顯示核准提示，直接執行',
       unread: '未知',
       unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。',
-      managedDescription: '由管理員託管，無法在此處變更。',
+      managedDescription: '由管理員或安裝 Hermes 的套件管理員設定，無法在此處變更。',
+      notSaved: '無法將新模式儲存到此代理的設定中。',
+      yoloDescription:
+        '此對話已開啟 YOLO，執行時不會要求核准。在對話中輸入 /yolo 即可關閉。下方的模式適用於此代理的其他對話。',
       unchangedTitle: '核准模式未變更',
       unchangedMessage: mode => `核准模式仍為${mode}，所請求的變更未生效。`,
       updateFailed: mode => `核准模式仍為${mode}`

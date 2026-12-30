@@ -85,7 +85,7 @@ async def config_get(connection, ref, params):
         from hermes_cli.config_effective import load_user_config_effective
         from hermes_constants import DEFAULT_INDICATOR_STYLE
         from approval.context import _get_approval_mode
-        from hermes_cli.managed_scope import is_key_managed
+        from hermes_cli.config_store import locked_config_keys
         home = Path(connection.authority.profile_id)
         with _profile_runtime_scope(home):
             cfg = load_config()
@@ -93,7 +93,7 @@ async def config_get(connection, ref, params):
 
             def _approval_mode_payload():
                 payload = {'value': _get_approval_mode()}
-                if is_key_managed('approvals.mode'):
+                if 'approvals.mode' in locked_config_keys(home, ('approvals.mode',)):  # a write here is refused
                     payload['managed'] = True
                 return payload
 

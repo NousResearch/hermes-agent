@@ -1,3 +1,5 @@
+import { computed } from 'nanostores'
+
 import { $gateway } from '@/store/gateway'
 import { $activeSessionId, $yoloActive, setYoloActive } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
@@ -47,9 +49,14 @@ export async function setSessionYolo(
   return active
 }
 
-/** The bypass state of the chat in front, which is what the ⌘K row shows and flips. */
-export const frontChatYolo = (): boolean =>
-  $focusedSessionIsTile.get() ? ($focusedSessionState.get()?.yolo ?? false) : $yoloActive.get()
+/** The bypass state of the chat in front, which the status bar shows and the ⌘K row flips. A draft
+ *  has no state of its own yet: `$yoloActive` is what its first message will run with. */
+export const $frontChatYolo = computed(
+  [$focusedSessionState, $focusedSessionIsTile, $yoloActive],
+  (state, tile, armed): boolean => state?.yolo ?? (tile ? false : armed)
+)
+
+export const frontChatYolo = (): boolean => $frontChatYolo.get()
 
 /**
  * Toggle GLOBAL YOLO (approval bypass) via gateway `config.set` with

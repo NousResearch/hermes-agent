@@ -1,6 +1,8 @@
+import { jsonRpcErrorReason, type JsonRpcGatewayError } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect } from 'react'
 
+import { gatewayRefusalDetail } from '@/lib/gateway-rpc'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import {
   $approvalModes,
@@ -9,7 +11,6 @@ import {
   approvalModeKey,
   approvalModeRead,
   type ApprovalModeRequester,
-  approvalModeRevision,
   type ApprovalOwner,
   forgetApprovalModeForOwner,
   setApprovalModeForOwner,
@@ -79,72 +80,83 @@ export function useFocusedApprovalOwner(): ApprovalOwner {
   return focused && targetProfile ? { ...owner, targetProfile } : owner
 }
 
-/** Write `mode` for `owner` and surface rejections or unchanged effective values unless superseded. */
-export function selectApprovalModeForOwner(
+export interface ApprovalSaveCopy {
+  managedDescription: string
+  notSaved: string
+  unchangedMessage: (mode: string) => string
+  unchangedTitle: string
+  updateFailed: (mode: string) => string
+}
+
+/** The user's latest pick per agent: an earlier one that fails late has nothing left to say. */
+const latestPick = new Map<string, symbol>()
+
+/** Why the gateway refused the save, in words: its own message can be a bare reason code. */
+function refusalMessage(error: unknown, copy: ApprovalSaveCopy): string | undefined {
+  const reason = jsonRpcErrorReason(error)
+
+  if (!reason) {
+    return undefined
+  }
+
+  // SAFETY: a refusal that carries a reason carries the gateway's own `data` object.
+  const { field } = (error as JsonRpcGatewayError).data as { field?: unknown }
+
+  // The same code without the key is a missing right to change settings, not a pinned mode.
+  return reason === 'permission_denied' && field === 'approvals.mode' ? copy.managedDescription : copy.notSaved
+}
+
+/** Write `mode` for `owner`; one that did not take effect says so, naming the mode still in force. */
+export async function selectApprovalModeForOwner(
   requestGateway: ApprovalModeRequester,
   owner: ApprovalOwner,
   mode: ApprovalMode,
   labels: Record<ApprovalMode, string>,
-  copy: {
-    title: string
-    unchangedMessage: (mode: string) => string
-    unchangedTitle: string
-    updateFailed: (mode: string) => string
-  }
+  copy: ApprovalSaveCopy
 ): Promise<void> {
-  const noticeId = `approval-mode:${approvalModeKey(owner)}`
-  dismissNotification(noticeId)
-  const write = setApprovalModeForOwner(requestGateway, owner, mode)
-  const writeRevision = approvalModeRevision(owner)
+  const id = `approval-mode:${approvalModeKey(owner)}`
+  const pick = Symbol(id)
+  latestPick.set(id, pick)
+  dismissNotification(id)
 
-  return write.then(
-    async authoritative => {
-      if (approvalModeRevision(owner) !== writeRevision) {
-        return
-      }
-
-      if (authoritative === mode) {
-        return
-      }
-
-      const refresh = syncApprovalModeForOwner(requestGateway, owner)
-      const refreshRevision = approvalModeRevision(owner)
-      const refreshed = await refresh.catch(() => undefined)
-
-      if (approvalModeRevision(owner) !== refreshRevision) {
-        return
-      }
-
-      notify({
-        id: noticeId,
-        kind: 'warning',
-        message: copy.unchangedMessage(labels[refreshed ?? authoritative]),
-        title: copy.unchangedTitle
-      })
-    },
-    async error => {
-      if (approvalModeRevision(owner) !== writeRevision) {
-        return
-      }
-
-      const refresh = syncApprovalModeForOwner(requestGateway, owner)
-      const refreshRevision = approvalModeRevision(owner)
-      const refreshed = await refresh.catch(() => undefined)
-
-      if (approvalModeRevision(owner) !== refreshRevision) {
-        return
-      }
-
-      const effective =
-        refreshed !== undefined
-          ? labels[refreshed]
-          : approvalModeRead($approvalModes.get(), owner)
-            ? labels[approvalModeForOwner(owner)]
-            : undefined
-
-      notifyError(error, effective ? copy.updateFailed(effective) : copy.title, { id: noticeId })
-    }
+  const failure = await setApprovalModeForOwner(requestGateway, owner, mode).then(
+    saved => (saved === mode ? null : { error: undefined }),
+    (error: unknown) => ({ error })
   )
+
+  if (!failure || latestPick.get(id) !== pick) {
+    return
+  }
+
+  // The refusal may be news (a policy pinned since the last read), so read what is in force now.
+  await syncApprovalModeForOwner(requestGateway, owner).catch(() => undefined)
+
+  if (latestPick.get(id) !== pick) {
+    return
+  }
+
+  const read = approvalModeRead($approvalModes.get(), owner)
+  const effective = approvalModeForOwner(owner)
+
+  if (read && effective === mode) {
+    return // It landed after all: only the reply was lost.
+  }
+
+  const title = read ? copy.updateFailed(labels[effective]) : copy.unchangedTitle
+
+  if (failure.error === undefined) {
+    notify({ id, kind: 'warning', message: copy.unchangedMessage(labels[effective]), title: copy.unchangedTitle })
+
+    return
+  }
+
+  const message = refusalMessage(failure.error, copy)
+
+  if (message) {
+    notify({ detail: gatewayRefusalDetail(failure.error) || undefined, id, kind: 'error', message, title })
+  } else {
+    notifyError(failure.error, title, { id })
+  }
 }
 
 /** Reads and writes `owner`'s `approvals.mode` on `owner`'s own gateway. */

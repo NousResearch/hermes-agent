@@ -46,10 +46,6 @@ export function approvalModeManagedIn(managed: Readonly<Record<string, boolean>>
   return Boolean(managed[approvalModeKey(owner)])
 }
 
-export function approvalModeRevision(owner: ApprovalOwner): number {
-  return revisions.get(approvalModeKey(owner)) ?? 0
-}
-
 /** The cached mode for `owner` in a `$approvalModes` snapshot; an unread agent reads Smart. */
 export function approvalModeIn(modes: Readonly<Record<string, ApprovalMode>>, owner: ApprovalOwner): ApprovalMode {
   return modes[approvalModeKey(owner)] ?? 'smart'

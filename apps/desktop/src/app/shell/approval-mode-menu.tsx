@@ -13,7 +13,7 @@ import { $registryVersion, registry } from '@/contrib/registry'
 import type { PluginWorkspaceOptions } from '@/contrib/types'
 import { useI18n } from '@/i18n'
 import { Shield, ShieldOff, Zap } from '@/lib/icons'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { $frontChatYolo } from '@/lib/yolo-session'
 import {
   $approvalModes,
   $approvalModesManaged,
@@ -24,7 +24,6 @@ import {
   type ApprovalOwner
 } from '@/store/approval-mode'
 import { $frontContentPane } from '@/store/session-focus'
-import { $focusedSessionState } from '@/store/session-states'
 
 import { selectApprovalModeForOwner, useApprovalOwnerRequester, useApprovalOwnerSync } from './approval-owner'
 
@@ -51,7 +50,7 @@ export function useApprovalModeStatusbarItem(
   const modes = useStore($approvalModes)
   const managedModes = useStore($approvalModesManaged)
   const mode = approvalModeIn(modes, owner)
-  const yolo = useStoreSelector($focusedSessionState, state => Boolean(state?.yolo))
+  const yolo = useStore($frontChatYolo)
   const requestGateway = useApprovalOwnerRequester(owner)
   const hasProfileTarget = !useStore($showsPerProfileWorkspace)
 
@@ -78,6 +77,8 @@ export function useApprovalModeStatusbarItem(
   // before its first read lands, it says so instead of a cached or assumed mode.
   const read = ownerOpen && approvalModeRead(modes, owner)
   const managed = read && approvalModeManagedIn(managedModes, owner)
+  // A sidecar's session info also reports yolo for profile-wide Off, which names itself.
+  const showYolo = read && yolo && mode !== 'off'
 
   if (!hasProfileTarget) {
     return {
@@ -100,7 +101,12 @@ export function useApprovalModeStatusbarItem(
           {copy.unreadDescription}
         </DropdownMenuLabel>
       )}
-      {read && managed && (
+      {showYolo && (
+        <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
+          {copy.yoloDescription}
+        </DropdownMenuLabel>
+      )}
+      {managed && (
         <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
           {copy.managedDescription}
         </DropdownMenuLabel>
@@ -108,10 +114,6 @@ export function useApprovalModeStatusbarItem(
       <DropdownMenuSeparator />
       <DropdownMenuRadioGroup
         onValueChange={value => {
-          if (managed) {
-            return
-          }
-
           void selectApprovalModeForOwner(requestGateway, owner, value as ApprovalMode, labels, copy)
         }}
         value={read ? mode : ''}
@@ -141,9 +143,7 @@ export function useApprovalModeStatusbarItem(
     }
   }
 
-  // Session info also reports yolo=true for profile-wide Off. Keep the menu
-  // bound to the profile even when the focused chat overrides its label.
-  const showYolo = yolo && mode !== 'off'
+  // The menu stays bound to the profile's mode even when the chat in front overrides the label.
   const bypass = mode === 'off' || showYolo
   const BypassIcon = showYolo ? Zap : ShieldOff
   const title = managed ? `${copy.ariaLabel(labels[mode])} — ${copy.managedDescription}` : copy.ariaLabel(labels[mode])

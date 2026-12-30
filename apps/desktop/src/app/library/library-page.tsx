@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useCallback,
   useDeferredValue,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -32,6 +33,7 @@ import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-secti
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
 import { ImageGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
+import { forgetImageReads } from './library-image-reads'
 import { ImageLightbox, ImagePreview } from './library-image-view'
 import { MarkdownPreviewView } from './library-markdown-view'
 import { useItemIndex } from './use-item-index'
@@ -249,7 +251,16 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const returnTo = useRef<{ id: string; top: number } | null>(null)
   const { chats, items } = index
 
-  useRefreshHotkey(() => void index.refresh())
+  const { refresh: checkIndex } = index
+
+  const refreshItems = useCallback(() => {
+    forgetImageReads()
+
+    return checkIndex()
+  }, [checkIndex])
+
+  useEffect(() => forgetImageReads, [])
+  useRefreshHotkey(() => void refreshItems())
 
   const query = normalize(useDeferredValue(searchText))
   const { images, rows, counts } = useMemo(() => {
@@ -358,7 +369,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         className="library-refresh"
         data-busy={index.refreshing || undefined}
         disabled={index.refreshing}
-        onClick={() => void index.refresh()}
+        onClick={() => void refreshItems()}
         size="icon"
         variant="secondary"
       >
@@ -458,7 +469,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               error={index.error}
               loading={loading}
               noMatches={query ? searchText : ''}
-              onRetry={() => void index.refresh()}
+              onRetry={() => void refreshItems()}
               shown={images.length + rows.length}
             />
           </>

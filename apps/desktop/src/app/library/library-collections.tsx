@@ -1,9 +1,11 @@
 import { useStore } from '@nanostores/react'
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 
 import { CopyButton } from '@/components/ui/copy-button'
 import { PathText } from '@/components/ui/path-text'
 import { PixelIcon } from '@/components/ui/pixel-icon'
+import { useSeenOnce } from '@/hooks/use-seen-once'
+import { desktopFsCacheKey } from '@/lib/desktop-fs'
 import { ExternalLink, hostPathLabel, urlSlugTitleLabel, useLinkTitle } from '@/lib/external-link'
 import { type MediaReadIntent, resolveMediaDisplaySrc } from '@/lib/media'
 import { fmtDayTime } from '@/lib/time'
@@ -15,6 +17,7 @@ import { PageCard } from '../redesign/page-section'
 
 import { chatOfItem, itemOwner } from './library-actions'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
+import { readImageOnce } from './library-image-reads'
 import { LibraryRowMenu } from './library-row-menu'
 import { ShowItemInFolder } from './show-item-in-folder'
 
@@ -36,17 +39,28 @@ export function itemTypeTag(item: ArtifactRecord): string {
 export function useItemImageSrc(
   item: ArtifactRecord,
   chat: IndexedChat | undefined,
-  intent: MediaReadIntent = 'automatic'
+  intent: MediaReadIntent = 'automatic',
+  /** False holds the read back (a thumbnail that is not near the visible list yet). */
+  wanted = true
 ): { failed: boolean; src: string } {
   const [state, setState] = useState({ failed: false, src: '' })
   const connectionId = itemOwner(chat)?.connectionId
   const profile = chat?.profile ?? item.profile
 
   useEffect(() => {
+    if (!wanted) {
+      return
+    }
+
     let live = true
+    const read = () => resolveMediaDisplaySrc(item.value, { connectionId, profile }, item.sessionId, intent, true)
+
+    // The same path in another chat, profile or machine is another file.
+    const key = JSON.stringify([desktopFsCacheKey(), connectionId, profile, item.sessionId, item.value])
+    const source = intent === 'automatic' ? readImageOnce(key, read) : read()
 
     setState({ failed: false, src: '' })
-    resolveMediaDisplaySrc(item.value, { connectionId, profile }, item.sessionId, intent, true).then(
+    source.then(
       src => live && setState({ failed: !src, src }),
       () => live && setState({ failed: true, src: '' })
     )
@@ -54,10 +68,13 @@ export function useItemImageSrc(
     return () => {
       live = false
     }
-  }, [connectionId, intent, item.sessionId, item.value, profile])
+  }, [connectionId, intent, item.sessionId, item.value, profile, wanted])
 
   return state
 }
+
+/** About two rows of cards ahead, so an image is there by the time it is scrolled to. */
+const THUMB_SEEN = { rootMargin: '320px', rootSelector: '.library-filmstrip, .library-stage' }
 
 interface ThumbProps {
   item: ArtifactRecord
@@ -67,12 +84,15 @@ interface ThumbProps {
 
 /** An image as a cover-cropped thumbnail; a source that cannot be shown says so in place. */
 export const ItemThumb = memo(function ItemThumb({ chat, className, item }: ThumbProps) {
-  const { failed, src } = useItemImageSrc(item, chat)
+  const ref = useRef<HTMLSpanElement>(null)
+  // A page holds up to 24 whole images: each is read when it nears the visible part of its scroller.
+  const near = useSeenOnce(ref, true, THUMB_SEEN)
+  const { failed, src } = useItemImageSrc(item, chat, 'automatic', near)
   const [broken, setBroken] = useState(false)
   const copy = useLibraryCopy()
 
   return (
-    <span className={className} data-slot="library-thumb">
+    <span className={className} data-slot="library-thumb" ref={ref}>
       {failed || broken ? (
         <span className="library-thumb-missing">
           <PixelIcon name="image" />

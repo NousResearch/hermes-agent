@@ -115,6 +115,23 @@ describe('find in the file editor', () => {
     expect(view.state.doc.toString()).toBe('old_name:new$\t\nold_name2:new2$\t\nold_name:new$\t')
   })
 
+  it('moves on after replacing an empty match, and steps only to matches it counts', () => {
+    const view = mount('a\na\na\na\na')
+
+    press('h', ctrl)
+    fireEvent.click(screen.getByRole('button', { name: 'Regular expression' }))
+    find('a\\na')
+    press('Enter')
+    expect(count()).toBe('2/2')
+
+    find('$')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Replace with' }), { target: { value: ';' } })
+    act(() => view.dispatch({ selection: { anchor: 1 } }))
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
+    expect(view.state.doc.toString()).toBe('a;\na;\na\na\na')
+  })
+
   it('treats plain text and its replacement literally', () => {
     const view = mount('cost $& (x) cost')
 

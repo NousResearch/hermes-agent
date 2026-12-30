@@ -27,7 +27,6 @@ interface Span {
 }
 
 const MATCH_CAP = 10_000
-const PREVIOUS_CHUNK = 10_000
 
 export function escapeForRegExp(text: string): string {
   return text.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')
@@ -50,10 +49,10 @@ export function toSearchQuery(fields: FindFields): SearchQuery {
 
 const isSpan = (match: Span, span: Span) => match.from === span.from && match.to === span.to
 
-// Both searches start on a line boundary, never mid-line: the package runs an expression with `\s` or
-// `[^` over a slice of the text, and `^` would match wherever that slice begins.
+// Every scan starts at the top of the file, as the counter and Replace do. One that starts nearer by can
+// begin inside a match that spans lines, and then finds matches the others do not have.
 function firstFrom(state: EditorState, query: SearchQuery, from: number, skip?: Span): null | Span {
-  const cursor = query.getCursor(state, state.doc.lineAt(from).from)
+  const cursor = query.getCursor(state)
 
   for (let next = cursor.next(); !next.done; next = cursor.next()) {
     if (next.value.from >= from && !(skip && isSpan(next.value, skip))) {
@@ -65,19 +64,14 @@ function firstFrom(state: EditorState, query: SearchQuery, from: number, skip?: 
 }
 
 function lastBefore(state: EditorState, query: SearchQuery, before: number): null | Span {
-  for (let size = PREVIOUS_CHUNK; ; size *= 8) {
-    const start = state.doc.lineAt(Math.max(0, before - size)).from
-    const cursor = query.getCursor(state, start)
-    let last: null | Span = null
+  const cursor = query.getCursor(state)
+  let last: null | Span = null
 
-    for (let next = cursor.next(); !next.done && next.value.from < before; next = cursor.next()) {
-      last = { from: next.value.from, to: next.value.to }
-    }
-
-    if (last || start === 0) {
-      return last
-    }
+  for (let next = cursor.next(); !next.done && next.value.from < before; next = cursor.next()) {
+    last = { from: next.value.from, to: next.value.to }
   }
+
+  return last
 }
 
 function select(view: EditorView, match: Span) {
@@ -194,7 +188,9 @@ export function replaceMatch(view: EditorView, query: SearchQuery): void {
   }
 
   const end = to + view.state.doc.length - length
-  const next = firstFrom(view.state, query, end) ?? firstFrom(view.state, query, 0)
+  // An empty match (`$`) is still there after its replacement: go on to the next one.
+  const skip = from === to ? { from: end, to: end } : undefined
+  const next = firstFrom(view.state, query, end, skip) ?? firstFrom(view.state, query, 0)
 
   if (next) {
     select(view, next)

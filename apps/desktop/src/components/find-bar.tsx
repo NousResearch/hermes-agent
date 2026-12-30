@@ -7,6 +7,7 @@ import { appViewForPath, isOverlayView } from '@/app/routes'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { findBarKeyAction, formatMatchLabel } from '@/lib/find-in-page'
+import { codeEditorClaimsCombo, comboFromEvent } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import {
   $findInPage,
@@ -228,7 +229,8 @@ export function FindBar() {
     const onKeyDown = (event: KeyboardEvent) => {
       const action = findBarKeyAction(event)
 
-      if (!action) {
+      // With the caret in a file editor whose own find bar is open, the key is that bar's.
+      if (!action || codeEditorClaimsCombo(event.target, comboFromEvent(event) ?? '')) {
         return
       }
 

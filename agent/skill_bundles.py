@@ -18,7 +18,8 @@ import hermes_yaml as yaml
 
 from hermes_constants import get_hermes_home
 from utils import atomic_write_text
-from agent.skill_commands import command_snapshot, diff_command_snapshots, resolve_slash_key, slugify_skill_name as _slugify
+from agent.skill_commands import (
+    command_snapshot, core_command_slug, diff_command_snapshots, resolve_slash_key, slugify_skill_name as _slugify)
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,8 @@ def _load_bundle_file(path: Path) -> Optional[dict[str, Any]]:
     slug = _slugify(name)
     if not slug:
         return _skip("yielded empty slug")
+    if core_command_slug(name) is not None:
+        return _skip(f"is named /{slug}, which is a built-in command and always runs instead")
     return {
         "name": name, "slug": slug, "skills": skills, "path": str(path),
         "description": str(data.get("description") or "").strip() or f"Load {len(skills)} skills as a bundle",
@@ -179,13 +182,16 @@ def bundle_path_for(name: str) -> Path:
 
 def save_bundle(name: str, skills: list[str], description: str = "", instruction: str = "", overwrite: bool = False) -> Path:
     """Write a bundle to disk and refresh the cache. Raises ``FileExistsError``
-    if the target exists and not ``overwrite``; ``ValueError`` for unusable inputs."""
+    if the target exists and not ``overwrite``; ``ValueError`` for unusable inputs,
+    including a name whose slug a built-in command owns."""
     name = (name or "").strip()
     if not name:
         raise ValueError("Bundle name is required")
     cleaned_skills = [str(s).strip() for s in skills if str(s).strip()]
     if not cleaned_skills:
         raise ValueError("Bundle must reference at least one skill")
+    if (taken := core_command_slug(name)) is not None:
+        raise ValueError(f"/{taken} is a built-in command, so a bundle with that name could never run. Pick another name.")
     path = bundle_path_for(name)
     if path.exists() and not overwrite:
         raise FileExistsError(f"Bundle already exists at {path}")

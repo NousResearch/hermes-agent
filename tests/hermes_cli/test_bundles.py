@@ -41,6 +41,16 @@ class TestBundlesCli:
         assert "already exists" in out.lower() or "--force" in out.lower()
 
 
+    @pytest.mark.parametrize("name", ["review", "Debug", "reset"])
+    def test_create_refuses_a_builtin_command_name(self, bundles_env, capsys, name):
+        with pytest.raises(SystemExit) as ei:
+            bundles_command(_parse(["create", name, "--skill", "s1"]))
+        assert ei.value.code == 1
+        out = capsys.readouterr().out
+        assert f"/{name.lower()} is a built-in command" in out
+        assert "Invoke with" not in out
+        assert not bundles_env.exists() or not any(bundles_env.iterdir())
+
     def test_create_requires_skills(self, bundles_env, capsys, monkeypatch):
         # Simulate user pressing Ctrl-D immediately at the interactive prompt.
         monkeypatch.setattr("builtins.input", lambda *_a, **_kw: (_ for _ in ()).throw(EOFError()))

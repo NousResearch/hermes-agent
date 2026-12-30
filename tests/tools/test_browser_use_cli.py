@@ -138,6 +138,89 @@ class TestSubprocessEnvironment:
         assert positions == sorted(positions)
 
 
+class TestDaemonLifecycleEnv:
+    """Native browser-harness lifecycle ownership for daemons and privately managed browsers.
+
+    ``BH_OWNER_PID`` binds the detached daemon to the long-lived Hermes process (never a
+    transient per-turn worker). ``BH_OWNS_BROWSER`` arms the daemon's idle browser close only
+    when this session exclusively owns a Hermes-launched local CDP browser.
+    """
+
+    def _base_env(self, monkeypatch, *, worker=False, inherited=None):
+        monkeypatch.setattr(bs, "build_browser_env", lambda: dict(inherited or {}))
+        monkeypatch.setattr(bu_cli, "_harness_site_dir", lambda: None)
+        monkeypatch.setattr("agent.runtime_session_store.is_worker_process", lambda: worker)
+        return bu_cli._base_subprocess_env()
+
+    def test_owner_pid_is_the_long_lived_process(self, monkeypatch):
+        env = self._base_env(monkeypatch)
+        assert env["BH_OWNER_PID"] == str(os.getpid())
+
+    def test_owner_pid_is_absent_from_a_managed_worker(self, monkeypatch):
+        """A killed per-turn worker must not take the browser the next turn's worker drives."""
+        env = self._base_env(monkeypatch, worker=True, inherited={"BH_OWNER_PID": "not-ours"})
+        assert "BH_OWNER_PID" not in env
+
+    def _run_echo_cli(self, tmp_path, monkeypatch, names):
+        script = tmp_path / "harness_env_echo.py"
+        script.write_text(
+            "import os, sys\n"
+            "sys.stdin.read()\n"
+            f"print(' '.join(f'{{name}}={{os.environ.get(name, \"unset\")}}' for name in {list(names)!r}))\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, str(script)])
+        result = json.loads(bu_cli.browser_exec("print(1)", session="r7k2", timeout_s=30))
+        assert result["success"] is True, result
+        return dict(part.split("=", 1) for part in result["output"].split() if "=" in part)
+
+    def _owns_browser(self, tmp_path, monkeypatch):
+        env = self._run_echo_cli(tmp_path, monkeypatch, ["BH_OWNS_BROWSER"])
+        return env["BH_OWNS_BROWSER"]
+
+    def test_owns_browser_armed_for_exclusive_local_private(self, tmp_path, monkeypatch):
+        """A fresh local Chromium belongs only to this session: its daemon may close it idle."""
+        assert self._owns_browser(tmp_path, monkeypatch) == "1"
+
+    def test_owns_browser_not_armed_for_shared_profile(self, tmp_path, monkeypatch):
+        """A persistent profile shared across sessions must outlive this daemon."""
+        monkeypatch.setattr(bs, "get_session_info", lambda key: {
+            "cdp_url": f"ws://127.0.0.1:47000/devtools/browser/{key}",
+            "features": {"local": True}, "shared_profile": True,
+        })
+        assert self._owns_browser(tmp_path, monkeypatch) == "unset"
+
+    def test_owns_browser_not_armed_for_lightpanda(self, tmp_path, monkeypatch):
+        """Lightpanda's lifecycle belongs to the session layer, not a daemon idle clock."""
+        monkeypatch.setattr(bs, "get_session_info", lambda key: {
+            "cdp_url": "http://127.0.0.1:43111",
+            "features": {"local": True, "lightpanda": True},
+        })
+        assert self._owns_browser(tmp_path, monkeypatch) == "unset"
+
+    def test_owns_browser_not_armed_for_cloud_provider(self, tmp_path, monkeypatch):
+        """A provider-owned browser is never armed for local-daemon shutdown."""
+        monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
+        monkeypatch.setattr(bs, "get_session_info", lambda key: {
+            "cdp_url": f"wss://browser.example/cdp/{key}",
+        })
+        assert self._owns_browser(tmp_path, monkeypatch) == "unset"
+
+    def test_external_browser_is_never_armed_even_if_the_environment_has_the_flag(self, tmp_path, monkeypatch):
+        """An operator-owned CDP browser must never inherit an armed ownership flag."""
+        monkeypatch.setattr(bs, "build_browser_env", lambda: {"BH_OWNS_BROWSER": "1"})
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "http://127.0.0.1:9222")
+        assert self._owns_browser(tmp_path, monkeypatch) == "unset"
+
+    def test_owner_sentinels_never_reach_the_cli(self, tmp_path, monkeypatch):
+        """Internal route sentinels stay out of the harness process environment."""
+        env = self._run_echo_cli(tmp_path, monkeypatch, [
+            bu_cli._BOT_DESKTOP_BROWSER_SENTINEL, bu_cli._PRIVATE_BROWSER_SENTINEL,
+        ])
+        assert env[bu_cli._BOT_DESKTOP_BROWSER_SENTINEL] == "unset"
+        assert env[bu_cli._PRIVATE_BROWSER_SENTINEL] == "unset"
+
+
 
 class TestToolSurfaceSwap:
     def test_browser_exec_stripped_without_terminal(self, monkeypatch):

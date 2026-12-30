@@ -61,6 +61,7 @@ def dash(_isolate_hermes_home):
     from starlette.testclient import TestClient
 
     from hermes_cli.web_server_dashboard import _invalidate_plugins_hub_cache, _mount_plugin_api_routes
+    from hermes_cli.web_server_plugin_remount import plugin_route_owner
     from hermes_constants import get_hermes_home
 
     home = get_hermes_home()
@@ -70,12 +71,12 @@ def dash(_isolate_hermes_home):
 
     def start():
         # A fresh startup: plugin routers mounted when the app module loaded are not this home's.
-        web_server.app.router.routes[:] = [r for r in routes if not getattr(r, "path", "").startswith("/api/plugins/")]
+        web_server.app.router.routes[:] = [r for r in routes if plugin_route_owner(r) is None]
         web_server._dashboard_plugins_cache = None
         _invalidate_plugins_hub_cache()
         _mount_plugin_api_routes()
         # Mounted after the SPA catch-all here (at real startup it comes later): match them first.
-        fresh = [r for r in web_server.app.router.routes if getattr(r, "path", "").startswith("/api/plugins/")]
+        fresh = [r for r in web_server.app.router.routes if plugin_route_owner(r) is not None]
         web_server.app.router.routes[:] = fresh + [r for r in web_server.app.router.routes if r not in fresh]
 
     def listed():

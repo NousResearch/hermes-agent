@@ -190,7 +190,10 @@ def test_an_updated_plugin_serves_its_new_dashboard_api_without_a_restart(backen
     monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda: {
         "reloaded": True, "activations": [], "platforms_restarted": ["push"]})
     steady_module = sys.modules["hermes_dashboard_plugin_steady"]
-    steady_routes = [r for r in web_server.app.router.routes if getattr(r, "path", "").startswith("/api/plugins/steady")]
+    owned = lambda name: [r for r in web_server.app.router.routes
+                          if web_server_plugin_remount.plugin_route_owner(r) == name]
+    steady_routes, old_routes = owned("steady"), owned("connector")
+    assert steady_routes and old_routes
     old_sibling = sys.modules["hermes_dashboard_plugin_connector_push"]
     assert client.get("/api/plugins/connector/push/devices").status_code == 404
 
@@ -203,12 +206,11 @@ def test_an_updated_plugin_serves_its_new_dashboard_api_without_a_restart(backen
     assert result["activation"]["live_now"]["dashboard_apis"] == ["connector"], result
     # The plugin nobody updated keeps its routes, its module and that module's state.
     assert sys.modules["hermes_dashboard_plugin_steady"] is steady_module
-    assert [r for r in web_server.app.router.routes
-            if getattr(r, "path", "").startswith("/api/plugins/steady")] == steady_routes
+    assert owned("steady") == steady_routes
     assert client.get("/api/plugins/steady/count").json() == {"calls": 2}
     # One generation of the updated plugin's routes, still ahead of the SPA catch-all.
-    paths = [getattr(r, "path", "") for r in web_server.app.router.routes]
-    assert paths.count("/api/plugins/connector/push/version") == 1
+    assert owned("connector") and not {id(r) for r in owned("connector")} & {id(r) for r in old_routes}
+    assert "/api/plugins/connector/push/devices" in web_server.app.openapi()["paths"]
     if update is not _update_through_the_cli:
         # Hooks reloaded, the adapter rebuilt, the routes remounted: nothing is left for a restart.
         assert result["restart_required"] is False and result["gateway_reloaded"] is True, result
@@ -302,7 +304,7 @@ def test_the_plugin_host_reloads_a_hosted_api_when_its_revision_changes(tmp_path
     params = {"plugin": "hosted-connector", "dashboard_dir": str(dashboard), "api_file": "plugin_api.py"}
 
     def paths(app) -> list:
-        return sorted(getattr(r, "path", "") for r in app.router.routes if "/push/" in getattr(r, "path", ""))
+        return sorted(path for path in app.openapi()["paths"] if "/push/" in path)
 
     try:
         first = runtime._asgi_app({**params, "revision": source_digest(dashboard)})

@@ -458,6 +458,8 @@
   height: 26rem;
   max-height: 60vh;
   overflow: auto;
+  /* Media is sized by its stage, here and below: an auto row would grow to a tall image's own height. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   padding: 0.75rem;
   border: 0;
@@ -469,7 +471,9 @@
   display: grid;
   width: 100%;
   height: 100%;
-  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  /* `safe`: a zoomed image starts at the edge, where scrolling can reach it. */
+  place-items: safe center;
   cursor: zoom-in;
 }
 
@@ -873,6 +877,7 @@
 
 .library-media-stage {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   padding: 0.75rem;
   place-items: center;
 }
@@ -911,6 +916,7 @@
 
 .library-compare-pane {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   height: 60vh;
   min-height: 14rem;
   overflow: auto;

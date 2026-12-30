@@ -450,44 +450,46 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         }
       }}
     >
-      <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
-        {previewView && !beside ? (
-          previewView
-        ) : (
-          <>
-            <PageHeader description={t.pageDescriptions.library} title={t.simplifiedAgents.library} />
-            <PageHeaderSentinel ref={setSentinelNode} />
-            <PageStickyBar
-              showTitle={stickyPinned}
-              tabs={
-                <PageTabs
-                  label={t.simplifiedAgents.library}
-                  onChange={id => selectTab(id as ArtifactFilter)}
-                  tabs={tabItems}
-                  value={tab}
-                />
-              }
-              title={t.simplifiedAgents.library}
-            >
-              {search}
-              {refresh}
-            </PageStickyBar>
-            <LibraryState
-              body={body}
-              error={index.error}
-              loading={loading}
-              noMatches={query ? searchText : ''}
-              onRetry={() => void refreshItems()}
-              shown={images.length + rows.length}
-            />
-          </>
-        )}
-      </div>
+      {(!previewView || beside) && (
+        <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
+          <PageHeader description={t.pageDescriptions.library} title={t.simplifiedAgents.library} />
+          <PageHeaderSentinel ref={setSentinelNode} />
+          <PageStickyBar
+            showTitle={stickyPinned}
+            tabs={
+              <PageTabs
+                label={t.simplifiedAgents.library}
+                onChange={id => selectTab(id as ArtifactFilter)}
+                tabs={tabItems}
+                value={tab}
+              />
+            }
+            title={t.simplifiedAgents.library}
+          >
+            {search}
+            {refresh}
+          </PageStickyBar>
+          <LibraryState
+            body={body}
+            error={index.error}
+            loading={loading}
+            noMatches={query ? searchText : ''}
+            onRetry={() => void refreshItems()}
+            shown={images.length + rows.length}
+          />
+        </div>
+      )}
 
-      {beside && (
-        <aside aria-label={previewCopy.pane} className="library-pane">
+      {/* One element in both places: moving the preview would reload its document and restart its clip. */}
+      {previewView && (
+        <div
+          aria-label={beside ? previewCopy.pane : undefined}
+          className={beside ? 'library-pane' : 'library-stage page-stage'}
+          data-scrolls={beside ? undefined : ''}
+          role={beside ? 'complementary' : undefined}
+        >
           {previewView}
-        </aside>
+        </div>
       )}
     </section>
   )

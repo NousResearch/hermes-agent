@@ -491,7 +491,13 @@ export function rememberMediaImageFailure(key: string): void {
 // Audio/video need a seekable source instead of a whole-file data URL. Keep
 // remote URLs untouched. The Webapp supplies an authenticated HTTP source;
 // Electron's media protocol reads local files or proxies remote gateways.
-export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, sessionId?: string): Promise<string> {
+export async function resolveMediaPlaybackSrc(
+  path: string,
+  owner?: OwnerScope,
+  sessionId?: string,
+  /** As in `resolveMediaDisplaySrc`: `owner` is known to own `sessionId`, even when no chat list here has it. */
+  ownsSession = false
+): Promise<string> {
   if (isInlineMediaSrc(path)) {
     return path
   }
@@ -499,7 +505,8 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
   if (window.hermesDesktop && ['audio', 'video'].includes(mediaKind(path))) {
     // A Docker agent's /workspace is its session's own sandbox. The session id goes only with
     // the profile that owns it; with no known owner the clip names no session.
-    const session = sessionId ? sessionFileOwnerScope(sessionId) : null
+    const indexed = ownsSession && owner?.profile ? owner : null
+    const session = sessionId ? (sessionFileOwnerScope(sessionId) ?? indexed) : null
     const inheritOwnerConnection = Boolean(
       session &&
         !session.connectionId &&
@@ -538,7 +545,7 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
       : mediaStreamUrl(path, via, ownedSessionId)
   }
 
-  return resolveMediaDisplaySrc(path, owner, sessionId)
+  return resolveMediaDisplaySrc(path, owner, sessionId, 'automatic', ownsSession)
 }
 
 // Resolve a media path to a URL the shell can open. Remote mode rewrites

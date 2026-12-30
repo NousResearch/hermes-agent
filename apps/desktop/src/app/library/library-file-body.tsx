@@ -4,22 +4,24 @@ import { MarkdownPreview, pdfDataUrlToBlob, PreviewSelectAllScroller, SourceView
 import { Button } from '@/components/ui/button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Skeleton } from '@/components/ui/skeleton'
-import type { HermesReadFileTextResult } from '@/global'
+import type { HermesReadFileErrorResult, HermesReadFileTextResult } from '@/global'
 import { resolveAgentHostPath } from '@/lib/agent-path'
 import {
   DesktopFileMissingError,
   type DesktopFsSessionScope,
+  isReadFileErrorResult,
   readDesktopFileDataUrl,
   readDesktopFileText
 } from '@/lib/desktop-fs'
+import { type FileOrigin, userDevicePath } from '@/lib/local-file'
 import { composeRemotePreview } from '@/lib/local-preview'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
-import { filePathFromMediaPath, resolveMediaPlaybackSrc } from '@/lib/media'
+import { filePathFromMediaPath, mediaStreamUrl, resolveMediaPlaybackSrc } from '@/lib/media'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
-import { itemOwner } from './library-actions'
+import { itemOrigin, itemOwner } from './library-actions'
 import { useLibraryCopy } from './library-copy'
 import { parseDelimited } from './library-delimited'
 import type { FilePreviewKind } from './library-file-kind'
@@ -42,10 +44,36 @@ interface FileRead<T> {
   value: null | T
 }
 
-type FileReader<T> = (path: string, scope: DesktopFsSessionScope) => Promise<T>
+interface FileReader<T> {
+  /** This computer's disk, whichever machine the window or the chat is on. */
+  disk: (path: string) => Promise<T>
+  /** The machine and profile that own the chat. */
+  owner: (path: string, scope: DesktopFsSessionScope) => Promise<T>
+}
+
+async function fromDisk<T>(read: Promise<HermesReadFileErrorResult | T>): Promise<T> {
+  const result = await read
+
+  if (isReadFileErrorResult(result)) {
+    throw new DesktopFileMissingError(result)
+  }
+
+  return result
+}
+
+/** The item's origin, the same object until what it says changes: an index refresh rebuilds items and
+ *  chats, and must not read an open file again. */
+function useItemOrigin({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>): FileOrigin {
+  const { connectionId, onUserDevice, sessionId } = itemOrigin(item, chat)
+
+  return useMemo(() => ({ connectionId, onUserDevice, sessionId }), [connectionId, onUserDevice, sessionId])
+}
+
+/** Where this computer has the item's file when an agent on another machine made it here, else null. */
+const pathHere = async (path: string, origin: FileOrigin) => (origin.onUserDevice ? userDevicePath(path, origin) : null)
 
 /** An agent in Docker names a path only its sandbox has; this computer reads it at its host path. */
-async function readItemFile<T>(path: string, scope: DesktopFsSessionScope, read: FileReader<T>): Promise<T> {
+async function readItemFile<T>(path: string, scope: DesktopFsSessionScope, read: FileReader<T>['owner']): Promise<T> {
   try {
     return await read(path, scope)
   } catch (error) {
@@ -59,35 +87,53 @@ async function readItemFile<T>(path: string, scope: DesktopFsSessionScope, read:
   }
 }
 
-/** One read of the item's file, on the machine and profile that own its chat. `read` must be stable. */
-function useItemFile<T>({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>, read: FileReader<T>) {
+/** One read of the item's file: from this computer when the chat's agent, on another machine, made it
+ *  here, else on the machine and profile that own the chat. `reader` must be stable. */
+function useItemFile<T>({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>, reader: FileReader<T>) {
   const [state, setState] = useState<FileRead<T>>({ error: null, value: null })
   const [attempt, setAttempt] = useState(0)
+  const origin = useItemOrigin({ chat, item })
   const connectionId = itemOwner(chat)?.connectionId
   const profile = chat?.profile ?? item.profile
 
   useEffect(() => {
     let live = true
+    const path = filePathFromMediaPath(item.value)
     const owner = connectionId || profile ? { connectionId, profile } : undefined
 
     setState({ error: null, value: null })
-    readItemFile(filePathFromMediaPath(item.value), { owner, sessionId: item.sessionId }, read).then(
-      value => live && setState({ error: null, value }),
-      error => live && setState({ error: error instanceof Error ? error.message : String(error), value: null })
-    )
+    pathHere(path, origin)
+      .then(here =>
+        here ? reader.disk(here) : readItemFile(path, { owner, sessionId: item.sessionId }, reader.owner)
+      )
+      .then(
+        value => live && setState({ error: null, value }),
+        error => live && setState({ error: error instanceof Error ? error.message : String(error), value: null })
+      )
 
     return () => {
       live = false
     }
-  }, [attempt, connectionId, item.sessionId, item.value, profile, read])
+  }, [attempt, connectionId, item.sessionId, item.value, origin, profile, reader])
 
   return { ...state, retry: () => setAttempt(count => count + 1) }
 }
 
-const readText: FileReader<HermesReadFileTextResult> = (path, scope) => readDesktopFileText(path, scope)
+const readText: FileReader<HermesReadFileTextResult> = {
+  disk: path => fromDisk(window.hermesDesktop.readFileText(path)),
+  owner: (path, scope) => readDesktopFileText(path, scope)
+}
+
 /** The whole document, not its first part: half a page renders as a broken one. */
-const readHtml: FileReader<HermesReadFileTextResult> = (path, scope) => readDesktopFileText(path, scope, true)
-const readPdf: FileReader<Blob> = async (path, scope) => pdfDataUrlToBlob(await readDesktopFileDataUrl(path, scope))
+const readHtml: FileReader<HermesReadFileTextResult> = {
+  disk: path => fromDisk(window.hermesDesktop.readFileText(path, { full: true })),
+  owner: (path, scope) => readDesktopFileText(path, scope, true)
+}
+
+const readPdf: FileReader<Blob> = {
+  disk: async path => pdfDataUrlToBlob(await fromDisk(window.hermesDesktop.readFileDataUrl(path))),
+  owner: async (path, scope) => pdfDataUrlToBlob(await readDesktopFileDataUrl(path, scope))
+}
 
 function LoadingBody() {
   return (
@@ -272,21 +318,26 @@ function MediaBody({ chat, item, kind, onOpenExternal }: FileBodyProps) {
   const [attempt, setAttempt] = useState(0)
   const loaded = useRef(false)
   const resumeAt = useRef(0)
+  const origin = useItemOrigin({ chat, item })
   const connectionId = itemOwner(chat)?.connectionId
   const profile = chat?.profile ?? item.profile
 
   useEffect(() => {
     let live = true
 
-    resolveMediaPlaybackSrc(item.value, { connectionId, profile }, item.sessionId).then(
-      src => live && setMedia({ failed: !src, src }),
-      () => live && setMedia({ failed: true, src: '' })
-    )
+    pathHere(item.value, origin)
+      .then(here =>
+        here ? mediaStreamUrl(here) : resolveMediaPlaybackSrc(item.value, { connectionId, profile }, item.sessionId, true)
+      )
+      .then(
+        src => live && setMedia({ failed: !src, src }),
+        () => live && setMedia({ failed: true, src: '' })
+      )
 
     return () => {
       live = false
     }
-  }, [attempt, connectionId, item.sessionId, item.value, profile])
+  }, [attempt, connectionId, item.sessionId, item.value, origin, profile])
 
   if (media.failed) {
     return <FailedBody item={item} message={copy.cannotPlay} onOpenExternal={onOpenExternal} />

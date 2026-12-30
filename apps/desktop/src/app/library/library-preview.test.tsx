@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { $widthClass } from '@/app/redesign/breakpoints'
 import { _resetItemIndexForTests } from '@/store/item-index'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { parseDelimited } from './library-delimited'
@@ -58,6 +60,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $shellChoice.set(null)
+  $connection.set(null)
+  $widthClass.set('wide')
   vi.clearAllMocks()
   vi.unstubAllGlobals()
   window.localStorage.clear()
@@ -172,6 +176,91 @@ it('compares two images, stepping and swapping the second one, and Escape leaves
   fireEvent.keyDown(title, { key: 'Escape' })
   expect(screen.queryByText(/compared with/)).toBeNull()
   expect(screen.getByRole('heading', { name: 'b.png' })).toBeTruthy()
+})
+
+it('keeps one live preview when it moves beside the list and when the window narrows', async () => {
+  mount()
+  await open('page.html')
+  const frame = await screen.findByTitle<HTMLIFrameElement>('page.html')
+
+  // A frame taken out of the document, even for a moment, loads its page again.
+  const removed: Node[] = []
+  const observer = new MutationObserver(changes => removed.push(...changes.flatMap(change => [...change.removedNodes])))
+  observer.observe(window.document.body, { childList: true, subtree: true })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show beside the list' }))
+  expect(within(screen.getByRole('complementary', { name: 'Preview' })).getByTitle('page.html')).toBe(frame)
+  act(() => $widthClass.set('compact'))
+  expect(screen.queryByRole('complementary')).toBeNull()
+  expect(screen.getByTitle('page.html')).toBe(frame)
+  act(() => $widthClass.set('wide'))
+  expect(within(screen.getByRole('complementary', { name: 'Preview' })).getByTitle('page.html')).toBe(frame)
+
+  removed.push(...observer.takeRecords().flatMap(change => [...change.removedNodes]))
+  observer.disconnect()
+  expect(removed.some(node => node.contains(frame))).toBe(false)
+  expect(requests()).toHaveLength(1)
+})
+
+it.each(['local', 'remote'] as const)(
+  'reads what a remote agent made on this computer from this computer (%s window)',
+  async mode => {
+    const calls = ['/out/sales.csv', '/out/tour.mp4'].map((path, index) => ({
+      id: `call-${index}`,
+      function: { arguments: JSON.stringify({ device: 'user', path }), name: 'write_file' }
+    }))
+
+    getSessionMessages.mockResolvedValue({
+      session_id: 'art',
+      messages: [
+        { role: 'assistant', timestamp: 1000, content: '', tool_calls: calls },
+        ...calls.map(call => ({
+          role: 'tool',
+          timestamp: 1001,
+          tool_call_id: call.id,
+          tool_name: 'write_file',
+          content: '{"success":true}'
+        })),
+        { role: 'assistant', timestamp: 1002, content: 'MEDIA:/out/sales.csv\nMEDIA:/out/tour.mp4\nMEDIA:/out/run.py' }
+      ]
+    })
+    $connection.set({ connectionId: mode === 'local' ? 'local' : 'studio', mode } as never)
+    Object.assign(window.hermesDesktop, {
+      normalizePreviewTarget: vi.fn(async (path: string) => ({ kind: 'file', path, previewKind: 'text' })),
+      readFileText: vi.fn(async (path: string) => ({ path, text: 'Region\nHere' }))
+    })
+    const { container } = mount()
+
+    await open('sales.csv')
+    expect(await screen.findByRole('cell', { name: 'Here' })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('heading', { name: 'sales.csv' }), { key: 'Escape' })
+    await open('tour.mp4')
+    await waitFor(() =>
+      expect(container.querySelector('video')?.getAttribute('src')).toBe('hermes-media://stream/%2Fout%2Ftour.mp4')
+    )
+    expect(requests()).toEqual([])
+
+    // Its other files are still its own.
+    fireEvent.keyDown(screen.getByRole('heading', { name: 'tour.mp4' }), { key: 'Escape' })
+    await open('run.py')
+    expect(await screen.findByText(/print\("hello"\)/)).toBeTruthy()
+    expect(requests()).toEqual([expect.objectContaining({ connectionId: 'studio', profile: 'design' })])
+  }
+)
+
+it('plays a clip from the sandbox of a chat no list here has', async () => {
+  getSessionMessages.mockResolvedValue({
+    session_id: 'art',
+    messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/workspace/tour.mp4' }]
+  })
+  const { container } = mount()
+
+  await open('tour.mp4')
+  await waitFor(() =>
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(
+      'hermes-media://remote/%2Fworkspace%2Ftour.mp4?connectionId=studio&profile=design&sessionId=art'
+    )
+  )
 })
 
 it('reads quoted fields, line breaks inside them, and says when rows are left out', () => {

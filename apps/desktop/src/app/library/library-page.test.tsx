@@ -268,7 +268,8 @@ it('previews markdown files inline in Library with Rendered/Source toggle and Es
 
   fireEvent.keyDown(preview.closest('[data-slot="library-markdown-preview"]')!, { key: 'Escape' })
   await waitFor(() => expect(window.document.querySelector('[data-slot="library-markdown-preview"]')).toBeNull())
-  expect(stage.scrollTop).toBe(450)
+  // The list comes back where it was, and the file that opened the preview has the focus again.
+  expect(container.querySelector('.library-stage')!.scrollTop).toBe(450)
   expect(window.document.activeElement).toBe(screen.getByRole('button', { name: 'brief.md' }))
 })
 

@@ -10,7 +10,6 @@ import { useVoiceCallSpoken } from '@/components/assistant-ui/thread/voice-spoke
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
-import { MessageSquareText } from '@/lib/icons'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
@@ -109,6 +108,17 @@ function useDraftAgent() {
   return { connectionId, hiddenByState, local, profile, remoteAgent, sameMachine }
 }
 
+const STARTER_CLASS = [
+  'min-h-9 max-w-full cursor-pointer rounded-(--portal-radius-surface) bg-(--portal-surface-control) px-3 py-1.5 text-start wrap-anywhere',
+  '[font-family:var(--portal-font-body)] text-(length:--portal-type-compact-size) font-(--portal-weight-medium) text-(--portal-text-primary)',
+  'hover:not-disabled:bg-(--portal-surface-control-hover) disabled:cursor-default disabled:opacity-(--portal-opacity-disabled)',
+  'focus-visible:outline-(length:--portal-focus-ring-width) focus-visible:outline-offset-(--portal-focus-ring-outset) focus-visible:outline-(--portal-focus-ring-color)',
+  '[@media(hover:none),(pointer:coarse)]:min-h-(--portal-touch-target)'
+].join(' ')
+
+/** Starters only fill an empty composer, even when typed text has not reached the runtime yet. */
+const EMPTY_DRAFT_ONLY: ReadonlySet<string> = new Set()
+
 /** A draft's pinned route can differ from both the socket and a focused split pane. */
 function DraftGreeting({ target }: { target: ComposerTarget }) {
   const { connectionId, hiddenByState, local, profile, remoteAgent } = useDraftAgent()
@@ -164,39 +174,40 @@ function AgentLandingStarters({ gatewayOpen, target }: { gatewayOpen: boolean; t
     )
   }, [connectionId, gatewayOpen, isCatalogCandidate, profile, starters])
 
-  const prompts = useMemo(
-    () => (starters ?? []).map(starter => sanitizeComposerInput(starter.prompt).trim()),
-    [starters]
-  )
-  const allowed = useMemo(() => new Set(prompts), [prompts])
   const composerRuntime = useComposerRuntime()
   const subscribeDraft = useCallback(
     (onStoreChange: () => void) => composerRuntime.subscribe(onStoreChange),
     [composerRuntime]
   )
-  const draftText = useSyncExternalStore(subscribeDraft, () => composerRuntime.getState().text)
-  const trimmed = sanitizeComposerInput(draftText).trim()
-  const activeIndex = trimmed ? prompts.indexOf(trimmed) : -1
+  const hasDraft = useSyncExternalStore(subscribeDraft, () =>
+    Boolean(sanitizeComposerInput(composerRuntime.getState().text).trim())
+  )
 
-  if (hiddenByState || !starters?.length || (trimmed && activeIndex === -1)) {
+  if (hiddenByState || !starters?.length || hasDraft) {
     return null
   }
 
   return (
-    <div aria-label={copy.starters} className="chat-landing-starters" data-slot="chat-landing-starters" role="group">
+    <div
+      aria-label={copy.starters}
+      className="chat-landing-starters pb-4"
+      data-slot="chat-landing-starters"
+      role="group"
+    >
       {starters.map((starter, index) => (
         <button
-          aria-pressed={activeIndex === index}
-          className="chat-landing-starter"
+          className={STARTER_CLASS}
           disabled={!gatewayOpen}
           key={`${starter.label}:${index}`}
           onClick={() => {
-            requestComposerReplaceDraft(prompts[index], { allowedCurrent: allowed, target })
+            requestComposerReplaceDraft(sanitizeComposerInput(starter.prompt), {
+              allowedCurrent: EMPTY_DRAFT_ONLY,
+              target
+            })
           }}
           type="button"
         >
-          <MessageSquareText aria-hidden className="chat-landing-starter-icon" />
-          <span>{starter.label}</span>
+          {starter.label}
         </button>
       ))}
     </div>
@@ -204,9 +215,9 @@ function AgentLandingStarters({ gatewayOpen, target }: { gatewayOpen: boolean; t
 }
 
 interface ComposerLanding {
-  /** What the landing lays around the composer: the draft's agent or newcomer greeting above, and
-   *  optional starter prompt pills below. */
-  around?: { above: ReactNode; below?: ReactNode }
+  /** What the landing lays above the composer: the draft's agent or newcomer greeting, then the
+   *  agent's starter prompts. */
+  around?: { above: ReactNode }
   /** The composer waits for a connection, except a visitor's who must sign up: what they send is
    *  held, never sent. */
   disabled: boolean
@@ -226,8 +237,12 @@ export function useComposerLanding(
     () =>
       landing
         ? {
-            above: <DraftGreeting target={target} />,
-            below: <AgentLandingStarters gatewayOpen={gatewayOpen} target={target} />
+            above: (
+              <>
+                <DraftGreeting target={target} />
+                <AgentLandingStarters gatewayOpen={gatewayOpen} target={target} />
+              </>
+            )
           }
         : undefined,
     [gatewayOpen, landing, target]

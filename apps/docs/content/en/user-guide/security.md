@@ -289,6 +289,7 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `gateway run` with `&`/`disown`/`nohup`/`setsid` | Prevents starting gateway outside service manager |
 | `docker stop/kill/restart`, `docker compose down/stop/kill/restart` | Container lifecycle (also catches global flags and `docker-compose`) |
 | `docker`/`podman` `rm`, `container rm/remove`, `volume rm/remove/prune`, `container/system prune`; `podman system reset`; `docker compose rm` / `docker-compose rm` | Container and volume destruction (`image rm`/`rmi`/`network rm` stay ungated: a pull or recreate restores them) |
+| `pct`/`qm` `destroy`, `virsh undefine`/`vol-delete`, `lxc`/`incus` `delete`/`rm`/`remove`, `lxc-destroy`, `zfs`/`zpool` `destroy` | VM, container and dataset destruction (`zfs destroy` of a snapshot too), also inside `ssh host '...'` (`virsh destroy` only powers a guest off and stays ungated) |
 | `docker -H`/`--host`/`--context`, `DOCKER_HOST=`/`DOCKER_CONTEXT=` | Docker daemon redirect — the command targets a different (often remote) daemon |
 | `docker context use` | Switches the default daemon for all future docker commands |
 | `podman --remote`/`-r`/`--url`/`--connection`/`--identity`, `CONTAINER_HOST=` | Podman remote daemon redirect |

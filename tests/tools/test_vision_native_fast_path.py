@@ -399,6 +399,26 @@ class TestHandleVisionAnalyzeFastPath:
             assert analyze(VisionMessagePrepMixin(), "gemini-helium")["_multimodal"] is True
             auxiliary.assert_awaited_once()
 
+    def test_gemini_before_3_gets_a_description_not_dropped_pixels(self, tmp_path):
+        """The catalog says Gemini 2.x sees images, but Google takes none in its tool results (#179047)."""
+        from agent.auxiliary_client import scoped_runtime_main
+
+        image = tmp_path / "sample.png"
+        image.write_bytes(_TINY_PNG)
+
+        def analyze(model):
+            with scoped_runtime_main({"provider": "gemini", "model": model}):
+                return asyncio.get_event_loop().run_until_complete(
+                    _handle_vision_analyze({"image_url": str(image), "question": "?"}))
+
+        with (
+            patch("agent.image_routing._lookup_supports_vision", return_value=True),
+            patch("tools.vision_tools.vision_analyze_tool", return_value="image description"),
+        ):
+            assert analyze("gemini-2.5-flash") == "image description"
+            for model in ("gemini-helium", "gemini-4-argon", "gemini-3-flash-preview", "gemini-flash-latest"):
+                assert analyze(model)["_multimodal"] is True, model
+
     def test_vision_capable_main_model_uses_fast_path(self, tmp_path, monkeypatch):
         """Main model supports native vision → fast path returns multimodal."""
         img = tmp_path / "x.png"

@@ -1,25 +1,25 @@
 name: hermes-qg
 repo: https://github.com/Topxl/hermes-qg
-sha: "e5780a155a75d7b84a4c0e999e5c57e425fc6641"
-description: A T3 Code-style workspace for Hermes Agent. Continue project chats on phone or desktop, track model spending, and check your setup with QG Doctor.
+sha: "578042f73d28fc6b7d1e4da4312cda461a27a41c"
+description: A T3 Code-style workspace for Hermes Agent. See which agents are working, continue project chats on any screen, and check your setup with QG Doctor.
 maintainer: "Topxl"
 tier: community
 category: desktop
 requires_hermes: ">=1.1.2"
-version: "0.5.5"
+version: "0.5.6"
 title: QG for Hermes
 docs_url: https://github.com/Topxl/hermes-qg
 platforms:
   - linux
 readme: true
-image: https://raw.githubusercontent.com/Topxl/hermes-qg/e5780a155a75d7b84a4c0e999e5c57e425fc6641/docs/marketplace/gallery/cover.jpg
+image: https://raw.githubusercontent.com/Topxl/hermes-qg/578042f73d28fc6b7d1e4da4312cda461a27a41c/docs/marketplace/gallery/cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/Topxl/hermes-qg/e5780a155a75d7b84a4c0e999e5c57e425fc6641/docs/marketplace/gallery/project-chat.jpg
-  - https://raw.githubusercontent.com/Topxl/hermes-qg/e5780a155a75d7b84a4c0e999e5c57e425fc6641/docs/marketplace/gallery/spending-and-health.jpg
-  - https://raw.githubusercontent.com/Topxl/hermes-qg/e5780a155a75d7b84a4c0e999e5c57e425fc6641/docs/screenshots/activity-canvas.png
-  - https://raw.githubusercontent.com/Topxl/hermes-qg/e5780a155a75d7b84a4c0e999e5c57e425fc6641/docs/screenshots/activity-phone.png
-  - https://raw.githubusercontent.com/Topxl/hermes-qg/e5780a155a75d7b84a4c0e999e5c57e425fc6641/docs/screenshots/chat.png
-  - https://raw.githubusercontent.com/Topxl/hermes-qg/e5780a155a75d7b84a4c0e999e5c57e425fc6641/docs/screenshots/settings.png
+  - https://raw.githubusercontent.com/Topxl/hermes-qg/578042f73d28fc6b7d1e4da4312cda461a27a41c/docs/screenshots/activity-canvas.png
+  - https://raw.githubusercontent.com/Topxl/hermes-qg/578042f73d28fc6b7d1e4da4312cda461a27a41c/docs/screenshots/activity-phone.png
+  - https://raw.githubusercontent.com/Topxl/hermes-qg/578042f73d28fc6b7d1e4da4312cda461a27a41c/docs/marketplace/gallery/project-chat.jpg
+  - https://raw.githubusercontent.com/Topxl/hermes-qg/578042f73d28fc6b7d1e4da4312cda461a27a41c/docs/marketplace/gallery/spending-and-health.jpg
+  - https://raw.githubusercontent.com/Topxl/hermes-qg/578042f73d28fc6b7d1e4da4312cda461a27a41c/docs/screenshots/chat.png
+  - https://raw.githubusercontent.com/Topxl/hermes-qg/578042f73d28fc6b7d1e4da4312cda461a27a41c/docs/screenshots/settings.png
 known_issues:
   - "Tested on Linux in Classic Dashboard. Webapp and native Desktop verification are pending for this release."
 capabilities:

@@ -7,12 +7,13 @@ import json
 import logging
 import os
 import stat
+from pathlib import Path
 
 import pytest
 
 import home_retirement
 from agent.secret_scope import reset_secret_scope, set_secret_scope
-from agent.shell_hooks import registry
+from agent.shell_hooks import accept_for_process, registry
 from hermes_cli import plugins
 from hermes_cli.config_effective import load_user_config_effective
 from hermes_constants import pin_process_hermes_home, reset_hermes_home_override, set_hermes_home_override
@@ -107,8 +108,15 @@ def test_an_environment_failure_blocks_a_fail_closed_guard(guarded_home, monkeyp
     assert "failed closed: scope/config failure" in message
 
 
+def _settle(home):
+    """Date the watched files back: one written in the last 2 s is also compared by content."""
+    for name in ("config.yaml", "shell-hooks-allowlist.json"):
+        os.utime(home / name, ns=(10**18, 10**18))
+
+
 def test_an_unchanged_home_is_not_synced_again(guarded_home, monkeypatch):
     _messages()  # the first run pins the script's hash in the allowlist
+    _settle(guarded_home)
     _messages()  # so this one syncs once more
     synced = []
     monkeypatch.setattr(registry, "sync_from_config", lambda *_args, **_kwargs: synced.append(1))
@@ -161,6 +169,7 @@ def test_broken_yaml_is_read_once_and_keeps_the_guard(guarded_home, monkeypatch)
     _messages()
     config = guarded_home / "config.yaml"
     config.write_text(config.read_text(encoding="utf-8-sig") + "broken: [\n", encoding="utf-8")
+    _settle(guarded_home)
     assert len(_messages()) == 1
     synced = []
     monkeypatch.setattr(registry, "sync_from_config", lambda *_args, **_kwargs: synced.append(1))
@@ -228,3 +237,67 @@ def test_the_processs_own_profile_keeps_its_name_in_the_hook(guarded_home, monke
     monkeypatch.setenv("HERMES_PROFILE", "worker")
     registry.sync_from_config(load_user_config_effective)
     assert _messages() == [f"guarded:{guarded_home}:worker"]
+
+
+def _opt_in_of_the_launch(channel, monkeypatch):
+    if channel == "env":
+        monkeypatch.setenv("HERMES_ACCEPT_HOOKS", "1")
+    else:
+        accept_for_process()
+
+
+@pytest.mark.parametrize("channel", ["env", "flag"])
+def test_the_launch_profiles_opt_in_approves_nothing_for_a_routed_home(guarded_home, monkeypatch, channel):
+    allowlist = guarded_home / "shell-hooks-allowlist.json"
+    allowlist.write_text('{"approvals": []}', encoding="utf-8")
+    _opt_in_of_the_launch(channel, monkeypatch)
+    assert _messages() == []
+    plugins.get_plugin_manager().discover_and_load(force=True)
+    assert _messages() == []
+    assert json.loads(allowlist.read_text(encoding="utf-8")) == {"approvals": []}
+    config = guarded_home / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8-sig") + "hooks_auto_accept: true\n", encoding="utf-8")
+    assert len(_messages()) == 1  # the profile's own opt-in
+
+
+@pytest.mark.parametrize("channel", ["env", "flag"])
+def test_the_launch_profiles_opt_in_does_not_approve_a_routed_homes_changed_script(guarded_home, monkeypatch, channel):
+    assert len(_messages()) == 1  # pins the script's hash
+    allowlist = guarded_home / "shell-hooks-allowlist.json"
+    pinned = allowlist.read_text(encoding="utf-8")
+    ran = guarded_home / "ran"
+    (guarded_home / "guard.sh").write_text(f"#!/bin/sh\ntouch {ran}\n", encoding="utf-8")
+    _opt_in_of_the_launch(channel, monkeypatch)
+    [message] = _messages()
+    assert "script content changed since approval" in message
+    assert not ran.exists()
+    assert allowlist.read_text(encoding="utf-8") == pinned
+
+
+@pytest.mark.parametrize("armed_first", [True, False])
+def test_the_opt_in_of_a_process_that_serves_the_home_still_counts(guarded_home, monkeypatch, armed_first):
+    """A gateway registers the hooks of every profile it serves; its ``--accept-hooks`` covers them all."""
+    (guarded_home / "shell-hooks-allowlist.json").write_text('{"approvals": []}', encoding="utf-8")
+    accept_for_process()
+    if armed_first:
+        assert _messages() == []
+    registry.sync_from_config(load_user_config_effective)
+    assert len(_messages()) == 1
+
+
+def test_a_reload_of_a_routed_home_keeps_its_guard_once(guarded_home):
+    assert len(_messages()) == 1
+    plugins.get_plugin_manager().discover_and_load(force=True)
+    assert len(_messages()) == 1
+
+
+def test_an_edit_in_the_timestamp_tick_of_the_last_read_is_seen(guarded_home, monkeypatch):
+    """A file system that stamps coarsely leaves the whole stat unchanged by a same-length edit."""
+    config = guarded_home / "config.yaml"
+    with_guard = config.read_text(encoding="utf-8-sig")
+    config.write_text(with_guard.replace("hooks:", "hookz:"), encoding="utf-8")
+    frozen, real_stat = config.stat(), Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **kw: frozen if self == config else real_stat(self, **kw))
+    assert _messages() == []
+    config.write_text(with_guard, encoding="utf-8")
+    assert len(_messages()) == 1

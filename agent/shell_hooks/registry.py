@@ -13,12 +13,13 @@ from home_retirement import on_retire
 
 from hermes_cli.managed_scope import get_managed_dir
 from hermes_cli.profile_env import is_process_home
-from utils import file_signature
+from utils import file_cache_version
 
 from agent.secret_scope import current_secret_scope
 from agent.shell_hooks import consent, rewake
 from agent.shell_hooks.consent import (
-    _approved_pairs, _consented, _read_allowlist, _resolve_effective_accept, allowlist_path, allowlisted_pairs,
+    _accept_in_force, _approved_pairs, _consented, _read_allowlist, _resolve_effective_accept, allowlist_path,
+    allowlisted_pairs,
 )
 from agent.shell_hooks.runner import _make_callback
 from agent.shell_hooks.spec import ShellHookSpec, _parse_hooks
@@ -66,6 +67,7 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
     and managed workers, tui_gateway, force-reload re-registration) never prompts: ``isatty()``
     cannot tell a hidden console or ``NUL`` from a person, and a prompt there blocks the event loop
     until the liveness watchdog kills the gateway (#120356, #127822)."""
+    consent._process_consent_homes.add(hermes_home_key())
     specs, _complete = _hook_specs(cfg)
     if not specs:
         return []
@@ -97,9 +99,12 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
     (a loader that failed open), a malformed ``hooks:`` entry or an unreadable allowlist must never
     disarm a ``fail_closed`` guard, so each adds but never removes. Config and allowlist are read
     under the same lock as the apply, so the last sync to run always applies the newest state.
-    ``remove=False`` only adds. False when the allowlist could not be read."""
+    ``remove=False`` (``arm_routed_home``) only adds, and does not extend this process's own opt-ins to the
+    home. False when the allowlist could not be read."""
     from hermes_cli.plugins import get_plugin_manager  # lazy: avoids import cycle
     with _sync_lock:
+        if remove:
+            consent._process_consent_homes.add(hermes_home_key())
         cfg = load_cfg()
         specs, complete = _hook_specs(cfg)
         if specs is None or not cfg:
@@ -110,7 +115,7 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]], *, remove: bool = T
         # A launch approval the allowlist now holds is the allowlist's to keep (or revoke).
         _launch_consent.difference_update({(home_key, *pair) for pair in allowed})
         allowed |= {(event, command) for home, event, command in _launch_consent if home == home_key}
-        accept = _resolve_effective_accept(cfg, False)
+        accept = _accept_in_force(cfg)
         wanted = []
         for spec in specs:
             if accept or (spec.event, spec.command) in allowed:
@@ -193,11 +198,12 @@ def _forget_retired_home(key: str) -> None:
     with _registered_lock:
         _registered.difference_update({k for k in _registered if hermes_home_key(k[0]) == key})
     _armed_homes.pop(key, None)
+    consent._process_consent_homes.discard(key)
 
 
-def _file_state(path: Optional[Path]) -> Optional[tuple[int, int, int, int]]:
+def _file_state(path: Optional[Path]) -> Optional[tuple[Any, ...]]:
     try:
-        return file_signature(path.stat()) if path else None
+        return file_cache_version(path) if path else None
     except OSError:
         return None
 
@@ -280,6 +286,11 @@ def re_register_config_hooks() -> None:
     B's next registration call (#92682 review).
     """
     _forget_home_registrations(_registered, _registered_lock)
+    home = get_hermes_home()
+    if not (is_process_home(home) or hermes_home_key(home) in consent._process_consent_homes):
+        _armed_homes.pop(hermes_home_key(home), None)  # only ever armed on delivery: a reload is no wider consent
+        arm_routed_home()
+        return
     from hermes_cli.config import load_config
     register_from_config(load_config())
 
@@ -294,3 +305,4 @@ def reset_for_tests() -> None:
     consent._change_logged.clear()
     _armed_homes.clear()
     consent._process_accept = False
+    consent._process_consent_homes.clear()

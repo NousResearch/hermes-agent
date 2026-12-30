@@ -1,6 +1,10 @@
 """Tests for terminal_backends.env_passthrough — skill and config env var passthrough."""
 
 import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 import hermes_yaml as yaml
 
@@ -219,6 +223,22 @@ class TestConfigPassthrough:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr(_ep_mod, "_config_passthrough", ClearedAtOnce())
         assert is_env_passthrough("KEPT_KEY")
+
+    def test_loads_beside_the_config_module_of_an_older_release(self, tmp_path):
+        """During ``hermes update`` the running process keeps its old ``hermes_cli.config``, which has no
+        ``expand_config_refs``, and loads these modules from the new files."""
+        (tmp_path / "config.yaml").write_text("terminal: {env_passthrough: [KEPT_KEY]}\n", encoding="utf-8")
+        code = ("import sys, hermes_cli.config\n"
+                "assert 'terminal_backends.config_list' not in sys.modules\n"
+                "del hermes_cli.config.expand_config_refs\n"
+                "from terminal_backends import credential_files, env_passthrough\n"
+                "print(credential_files.get_credential_file_mounts(), env_passthrough.is_env_passthrough('OTHER_KEY'))\n")
+        done = subprocess.run(
+            [sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2],
+            env={**os.environ, "HERMES_HOME": str(tmp_path)}, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.splitlines()[-1] == "[] False"
 
 
 class TestProfileScopedResolution:

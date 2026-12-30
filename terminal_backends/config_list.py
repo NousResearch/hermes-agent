@@ -6,8 +6,7 @@ from typing import Any, Callable, TypeVar
 from hermes_cli import managed_scope
 # Only names a gateway started before an update already holds: it may load this module after the
 # files on disk moved on.
-from hermes_cli.config import _load_config_cache_sig, cfg_get, expand_config_refs, get_config_path
-from hermes_cli.config_effective import load_user_config_effective
+from hermes_cli.config import _load_config_cache_sig, cfg_get, get_config_path
 
 T = TypeVar("T")
 
@@ -24,6 +23,7 @@ def config_list(memo: dict[str, tuple[Any, T]], home_key: str, setting: str, bui
     The signature covers both files; a bare (mtime, size) of config.yaml missed managed edits and
     mtime-preserving replacements. An unreadable managed file changes nothing: without it the user's own
     list would replace the administrator's. For the user's file the loader's last good copy answers."""
+    from hermes_cli.config_effective import expand_config_refs, load_user_config_effective  # health: allow PLC0415 -- an older process cannot import it; the callers go on without the list
     sig = _load_config_cache_sig(get_config_path())[1]
     cached = memo.get(home_key)
     if cached is not None and cached[0] == sig:

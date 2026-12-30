@@ -273,6 +273,14 @@ def _reserve_callback_port() -> int:
         raise OSError("failed to bind an ephemeral OAuth callback port")
     return port
 
+def _listen_before_redirect(port: int) -> None:
+    """Accept connections on the callback port before the user sees the authorization URL. A provider that
+    needs no click redirects at once, and the waiter only starts listening after the browser call returned.
+    Early callbacks queue on the socket the waiter adopts. A port already taken is reported by the waiter."""
+    if port and (port in _reserved_sockets or _bind_reserved(port) is not None):
+        _reserved_sockets[port].listen()
+
+
 def _stdin_is_console() -> bool:
     """A human can type on stdin. ``isatty()`` alone is wrong on Windows: the CRT reports True for
     a DEVNULL / detached / CREATE_NO_WINDOW stdin (the gateway's), so a background process looked
@@ -593,11 +601,13 @@ def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_
             state_sink["expected"] = _parse_redirect_query(urlparse(authorization_url).query)["state"]
         dashboard_flow = get_dashboard_oauth_flow()
         if dashboard_flow is not None:
+            _listen_before_redirect(port)
             await dashboard_flow.publish_authorization_url(authorization_url)
             return
         _raise_if_non_interactive(
             "MCP OAuth requires browser authorization but no interactive session is available (non-interactive/background context)."
         )
+        _listen_before_redirect(port)
         _announce_authorization_url(authorization_url, port, redirect_uri, redirect_host)
 
     return _redirect_handler

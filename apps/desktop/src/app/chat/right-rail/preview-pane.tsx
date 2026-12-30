@@ -56,6 +56,7 @@ import { $selectedStoredSessionId, knownSessionProfile, ownerLookupSessionRows }
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
+import { isCertificateError, mayOpenUntrustedCertificate } from '../../../../electron/preview-certificate-policy'
 import { previewPartitionForProfile } from '../../../../electron/preview-guest-throttle'
 
 import { placeAnnotateCard, PreviewAnnotateCard } from './preview-annotate-card'
@@ -84,11 +85,12 @@ import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
 import { LocalFilePreview, PreviewEmptyState, PreviewFileActions, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
-import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
+import { guestId, usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
+import { PreviewSignIn } from './preview-sign-in'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
 
 type PreviewWebview = HTMLElement &
@@ -222,6 +224,10 @@ interface PreviewLoadErrorState {
 const SERVER_RESTART_TIMEOUT_MS = 45_000
 
 function loadErrorTitle(error: PreviewLoadErrorState, copy: Translations['preview']['web']): string {
+  if (isCertificateError(error.description)) {
+    return copy.certificateTitle
+  }
+
   const description = error.description.toLowerCase()
 
   if (description.includes('module script') || description.includes('mime type')) {
@@ -271,6 +277,7 @@ export function PreviewLoadError({
   consoleOpen,
   consoleState,
   error,
+  onOpenAnyway,
   onRestartServer,
   onRetry,
   restarting
@@ -278,6 +285,8 @@ export function PreviewLoadError({
   consoleOpen: boolean
   consoleState: PreviewConsoleState
   error: PreviewLoadErrorState
+  /** Trusts the certificate this page failed on; offered for local addresses only. */
+  onOpenAnyway?: () => void
   onRestartServer?: () => void
   onRetry: () => void
   restarting?: boolean
@@ -289,6 +298,20 @@ export function PreviewLoadError({
   // frame while dragging the console splitter. This state is only needed by the
   // error layout.
   const consoleHeight = useStore(consoleState.$height)
+  const certificate = isCertificateError(error.description)
+  const canOpenAnyway = Boolean(onOpenAnyway) && mayOpenUntrustedCertificate(error.url, error.description)
+
+  const restartAction = onRestartServer && {
+    disabled: restarting,
+    label: restarting ? copy.restarting : copy.askRestart,
+    onClick: onRestartServer
+  }
+
+  const openAnywayAction =
+    canOpenAnyway && onOpenAnyway ? { label: copy.certificateOpenAnyway, onClick: onOpenAnyway } : undefined
+
+  // Restarting the server does not change what certificate it has.
+  const secondaryAction = certificate ? openAnywayAction : restartAction
 
   return (
     <PreviewEmptyState
@@ -306,6 +329,9 @@ export function PreviewLoadError({
             {error.code ? ` (${error.code})` : ''}
           </a>
           <div className="mt-1 text-[0.6875rem] text-muted-foreground/70">{error.description}</div>
+          {certificate && (
+            <div className="mt-2">{canOpenAnyway ? copy.certificateLocalBody : copy.certificateBody}</div>
+          )}
           {isRemoteLoopbackUrl(error.url) && (
             <div className="mt-2 text-[0.6875rem] leading-relaxed text-muted-foreground/70">{copy.remoteLoopback}</div>
           )}
@@ -313,15 +339,7 @@ export function PreviewLoadError({
       }
       consoleHeight={consoleOpen ? consoleHeight : 0}
       primaryAction={{ label: copy.tryAgain, onClick: onRetry }}
-      secondaryAction={
-        onRestartServer
-          ? {
-              disabled: restarting,
-              label: restarting ? copy.restarting : copy.askRestart,
-              onClick: onRestartServer
-            }
-          : undefined
-      }
+      secondaryAction={secondaryAction}
       title={loadErrorTitle(error, copy)}
     />
   )
@@ -528,6 +546,14 @@ export function PreviewPane({
   const remoteHtml = useRemoteHtmlPreviewData(target, isRemoteHtml, sessionId)
   const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
   const reloadPreview = reloads.reloadPreview
+
+  const openAnyway = async () => {
+    const id = guestId(webviewRef.current)
+
+    if (id !== null && (await window.hermesDesktop?.acceptPreviewCertificate?.(id))) {
+      reloadPreview()
+    }
+  }
 
   const currentLabel = compactUrl(currentUrl)
 
@@ -1569,11 +1595,13 @@ export function PreviewPane({
               consoleOpen={consoleOpen}
               consoleState={consoleState}
               error={loadError}
+              onOpenAnyway={usesWebview ? () => void openAnyway() : undefined}
               onRestartServer={target.kind === 'url' && onRestartServer ? () => void restartServer() : undefined}
               onRetry={reloadPreview}
               restarting={restartingServer}
             />
           )}
+          {usesWebview && <PreviewSignIn webviewRef={webviewRef} />}
 
           <PreviewAnnotateAndConsoleOverlays
             advanced={advanced}

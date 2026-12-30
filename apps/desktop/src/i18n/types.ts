@@ -4216,6 +4216,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       embeddedPreviewHint: string
       appFailedToBoot: string
       serverNotFound: string
+      siteSignInTitle: string
+      siteSignInBody: string
+      siteSignInUser: string
+      siteSignInPassword: string
+      siteSignInRetry: string
+      siteSignInSubmit: string
+      certificateTitle: string
+      certificateBody: string
+      certificateLocalBody: string
+      certificateOpenAnyway: string
       remoteLoopback: string
       failedToLoad: string
       tryAgain: string

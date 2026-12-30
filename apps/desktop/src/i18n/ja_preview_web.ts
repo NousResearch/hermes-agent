@@ -7,6 +7,17 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   embeddedPreviewHint: '埋め込みプレビューを許可しないサイトもあります。元のページをブラウザーのタブで開いてください。',
   appFailedToBoot: 'プレビューアプリの起動に失敗しました',
   serverNotFound: 'サーバーが見つかりません',
+  siteSignInTitle: 'このサイトにサインイン',
+  siteSignInBody: 'このサイトがユーザー名とパスワードを求めています。この要求はサイトからのもので、Hermes からのものではありません。',
+  siteSignInUser: 'ユーザー名',
+  siteSignInPassword: 'パスワード',
+  siteSignInRetry: 'サイトがこのユーザー名とパスワードを受け付けませんでした。もう一度お試しください。',
+  siteSignInSubmit: 'サインイン',
+  certificateTitle: 'このサイトの証明書は信頼されていません',
+  certificateBody: 'このサイトの身元を保証するものがこのコンピューターにないため、ページを開きませんでした。',
+  certificateLocalBody:
+    'この証明書を保証するものがこのコンピューターにありません。自分のマシンやネットワーク上のサーバーではよくあることです。サーバーに心当たりがある場合だけ開いてください。アプリを終了するまで有効です。',
+  certificateOpenAnyway: 'それでも開く',
   remoteLoopback:
     'このアドレスはエージェントを実行しているマシンを指しており、このマシンではありません。ブラウザペインはページをローカルで読み込むため、リモートの開発サーバーにはポート転送か到達可能なホスト名が必要です。',
   failedToLoad: 'プレビューの読み込みに失敗しました',

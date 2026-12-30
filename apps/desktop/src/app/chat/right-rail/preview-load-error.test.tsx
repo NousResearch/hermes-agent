@@ -1,5 +1,5 @@
-import { cleanup, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
@@ -36,5 +36,36 @@ describe('preview load-error console inset', () => {
 
   it('reserves the console height while the console is open', () => {
     expect(renderError(true)).toBe('240px')
+  })
+})
+
+describe('preview certificate error', () => {
+  const renderCertificateError = (url: string) => {
+    const onOpenAnyway = vi.fn()
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <PreviewLoadError
+          consoleOpen={false}
+          consoleState={createPreviewConsoleState()}
+          error={{ code: -202, description: 'ERR_CERT_AUTHORITY_INVALID', url }}
+          onOpenAnyway={onOpenAnyway}
+          onRetry={() => {}}
+        />
+      </I18nProvider>
+    )
+    expect(screen.getByText("This site's certificate is not trusted")).toBeTruthy()
+
+    return onOpenAnyway
+  }
+
+  it('offers a way past an untrusted certificate on a local address', () => {
+    const onOpenAnyway = renderCertificateError('https://192.168.1.1:8443/')
+    fireEvent.click(screen.getByRole('button', { name: 'Open anyway' }))
+    expect(onOpenAnyway).toHaveBeenCalledOnce()
+  })
+
+  it('offers none on a public address', () => {
+    renderCertificateError('https://example.com/')
+    expect(screen.queryByRole('button', { name: 'Open anyway' })).toBeNull()
   })
 })

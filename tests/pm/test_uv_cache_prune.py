@@ -232,16 +232,19 @@ def test_prune_drops_superseded_versions_of_locked_dists(tmp_path):
         '[[package]]\nname = "native-dep"\nversion = "0.2.5"\n'
         '[[package]]\nname = "shared"\nversion = "2.0"\n'
         '[[package]]\nname = "backend"\nversion = "2.0"\n'
+        '[[package]]\nname = "pinned-backend"\nversion = "84.2"\n'
         '[[package]]\nname = "unmatched"\nversion = "3.0"\n', encoding="utf-8")
-    (repo / "pm" / "uv.lock").write_text('[[package]]\nname = "shared"\nversion = "1.0"\n', encoding="utf-8")
-    (repo / "pyproject.toml").write_text('[build-system]\nrequires = ["backend>=1"]\n', encoding="utf-8")
+    (repo / "pm" / "uv.lock").write_text('[[package]]\nname = "shared"\nversion = "1.0rc1"\n', encoding="utf-8")
+    (repo / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["backend>=1", "pinned-backend==84.2"]\n', encoding="utf-8")
     cache = tmp_path / "cache"
     cached = {
         # A dist-info may pad a version that the lock spells without zeros.
         ("app_dep", "2026.04.0"): True, ("app_dep", "2026.3"): False,
         ("native_dep", "0.2.5"): True, ("native_dep", "0.2.4"): False,
-        ("shared", "2.0"): True, ("shared", "1.0"): True, ("shared", "0.9"): False,  # pm/uv.lock pins 1.0
-        ("backend", "2.0"): True, ("backend", "1.0"): True,  # a build requirement can be a range
+        ("shared", "2.0"): True, ("shared", "1.0.0rc1"): True, ("shared", "1.0"): False,  # pm/uv.lock pins 1.0rc1
+        ("backend", "2.0"): True, ("backend", "1.0"): True,  # the build requirement is a range
+        ("pinned_backend", "84.2"): True, ("pinned_backend", "84.2+vendor"): True, ("pinned_backend", "84.1"): False,
         ("unmatched", "1.0"): True,  # no cached version is the locked one
     }
     paths = {}
@@ -252,10 +255,14 @@ def test_prune_drops_superseded_versions_of_locked_dists(tmp_path):
         if name == "native_dep":
             entry = cache / "sdists-v10" / "pypi" / dist / version / "rev" / f"{name}-{version}-cp314-win_arm64.whl"
         else:
-            entry = cache / "wheels-v7" / "pypi" / dist / f"{version}-py3-none-any.http"
+            index = "index/0a1b2c" if name == "shared" else "pypi"  # a named index is a hash deeper
+            entry = cache / "wheels-v7" / index / dist / f"{version}-py3-none-any.http"
         entry.parent.mkdir(parents=True, exist_ok=True)
         entry.write_text("x", encoding="utf-8")
         paths[bucket], paths[entry] = kept, kept
+    for unknown in ("2026.3.metadata", "1234-cache"):
+        (cache / "wheels-v7" / "pypi" / "app-dep" / unknown).write_text("x", encoding="utf-8")
+        paths[cache / "wheels-v7" / "pypi" / "app-dep" / unknown] = True
 
     prune_uv_cache_to_lock(cache, repo)
 

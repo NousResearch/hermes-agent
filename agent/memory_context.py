@@ -19,6 +19,7 @@ from typing import Any, Callable, Optional
 from session_rules.turns import sanitize_context
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.message_metadata import RECALL_SPANS
+from agent.quoted_memory_block import QUOTED_NOTE_LEAD, relabel_imitated_memory_block
 
 logger = logging.getLogger(__name__)
 
@@ -271,6 +272,11 @@ _RECALL_NOTE = (
 # A recall block exactly as ``build_memory_context_block`` writes it into a user row.
 _RECALL_BLOCK_RE = re.compile(
     r"<memory-context>\n" + re.escape(_RECALL_NOTE) + r"\n\n(.*?)\n</memory-context>", re.DOTALL)
+_NOTE_LEAD = "[System note: "
+# Any fence of that shape in the text a row sends, also one ``relabel_imitated_memory_block`` marked as quoted.
+_SENT_BLOCK_RE = re.compile(
+    r"<(|quoted-)memory-context>\n(?:" + re.escape(_NOTE_LEAD) + "|" + re.escape(QUOTED_NOTE_LEAD) + ")"
+    + re.escape(_RECALL_NOTE.removeprefix(_NOTE_LEAD)) + r"\n\n(.*?)\n</\1memory-context>", re.DOTALL)
 
 
 def _keyed_recall_lines(text: str, paths: _PathIds) -> set[_RecallKey]:
@@ -334,10 +340,10 @@ def _wire_recall_bodies(message: Mapping[str, Any]) -> list[tuple[str, bool]]:
     """``(body, attested)`` for every recall fence in the text a user row sends (its sidecar, else its
     content or text parts): ``attested`` when the row's ``RECALL_ORIGIN`` stamp lists the body, i.e. Hermes
     injected it there. A fence the user typed or pasted, live or after the SQLite reader sanitized the
-    content, or one a pre-stamp Hermes wrote, is not attested."""
+    content, one marked as quoted, or one a pre-stamp Hermes wrote, is not attested."""
     digests = recall_origin_digests(message)
-    return [(body, _recall_digest(body) in digests) for text in sent_user_texts(message)
-            for body in _RECALL_BLOCK_RE.findall(text)]
+    return [(body, not quoted and _recall_digest(body) in digests) for text in sent_user_texts(message)
+            for quoted, body in _SENT_BLOCK_RE.findall(text)]
 
 
 def _wire_recall_blocks(sent_history: Iterable[Any], paths: _PathIds) -> list[tuple[bool, set[_RecallKey]]]:
@@ -555,14 +561,16 @@ def extend_owned_recall(message: Mapping[str, Any], api_content: str, recall: st
     carries. Nothing before the suffix changes. A stamped fact this recall no longer carries keeps its block and the
     missing facts follow it."""
     owned = _owned_suffix(api_content, recall_origin_digests(message))
+    # Appended as is: composing again would mark the blocks already in the stamp, Hermes' own too, as quoted.
+    appended = "\n\n".join(filter(None, (api_content, build_memory_context_block(missing))))
     if owned is None:
-        return compose_user_api_content(api_content, missing, "") or api_content, missing
+        return appended, missing
     paths = _PathIds()
     full = _recall_block_body(recall)
     keep = _keyed_recall_lines(owned.group(1), paths) | _keyed_recall_lines(_recall_block_body(missing), paths)
     merged = _drop_repeated_recall_lines(full, frozenset(_keyed_recall_lines(full, paths) - keep), paths)
     if not keep <= _keyed_recall_lines(merged, paths):  # the stamp shows a fact this recall lacks: keep both blocks
-        return compose_user_api_content(api_content, missing, "") or api_content, missing
+        return appended, missing
     return api_content[:owned.start()] + build_memory_context_block(merged), merged
 
 
@@ -587,6 +595,8 @@ def owned_recall_tail(content: Any, sent: Any, digests: Iterable[str]) -> Option
         lead = 0
     else:
         text = sent
+        if isinstance(content, str) and isinstance(text, str) and not text.startswith(content + "\n\n"):
+            content = relabel_imitated_memory_block(content)  # as composition sends it
         lead = len(content) + 2 if isinstance(content, str) and isinstance(text, str) and text.startswith(content + "\n\n") else -1
     if not isinstance(text, str) or lead < 0:
         return None
@@ -783,26 +793,6 @@ def clear_row_recall_origin(agent: Any, msg: dict[str, Any]) -> None:
         row_id, store = msg.get("_row_id"), agent_interface(agent)
         if isinstance(row_id, int) and store is not None:
             persist_recall_origin(agent, store.messages, row_id, None)
-
-
-_TAG_RE = re.compile(r"<\s{0,8}(/?)\s{0,8}memory-context\s{0,8}>", re.IGNORECASE)
-_TAG_LINE_RE = re.compile(rf"(?:^|[\r\n])[ \t>]*{_TAG_RE.pattern}", re.IGNORECASE)
-_NOTE_LEAD_RE = re.compile(r"\[System note:\s*(?=The following is recalled memory context\b)", re.IGNORECASE)
-
-
-def relabel_imitated_memory_block(text: str) -> str:
-    """``text`` of a user message with a block shaped like the recalled-memory one marked as quoted.
-
-    Recalled memory rides inside the user turn, so the model cannot tell the real block from one that arrived in
-    the message (a webhook payload, a paste). Only the tag names and the note's lead change; no word is dropped.
-    A message that only mentions a tag inside a line stays as typed. An open/close pair, the note, or a tag that
-    starts a line (also in a ``>`` quote, also with text after it) counts as a block, and then every tag is
-    renamed, so none is left to pair with the real block that follows."""
-    text, notes = _NOTE_LEAD_RE.subn("[Quoted in the message, not recalled by Hermes: ", text)
-    slashes = "".join(m[1] or "<" for m in _TAG_RE.finditer(text))
-    if notes or "</" in slashes or _TAG_LINE_RE.search(text):
-        text = _TAG_RE.sub(r"<\1quoted-memory-context>", text)
-    return text
 
 
 def build_memory_context_block(raw_context: str) -> str:

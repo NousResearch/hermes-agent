@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from agent.memory_context import relabel_imitated_memory_block
+from agent.quoted_memory_block import relabel_imitated_memory_block
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS
 from agent.turn_surface_tools import request_tools
 from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY

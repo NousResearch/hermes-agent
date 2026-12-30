@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.agent_init_session import agent_interface
-from agent.memory_context import relabel_imitated_memory_block
+from agent.quoted_memory_block import relabel_imitated_memory_block
 from persistence.core.errors import STORE_FAILURES
 from process_identity import holder_namespace_token
 

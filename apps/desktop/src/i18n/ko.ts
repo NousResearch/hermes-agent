@@ -992,7 +992,9 @@ export const koOverrides = {
       scheduleEditTitle: 'Hermes가 작업 변경을 요청합니다',
       scheduleEditTitleNamed: session => `Hermes가 작업 변경을 요청합니다 — ${session}`,
       scheduleTitle: 'Hermes가 작업 예약을 요청합니다',
-      scheduleTitleNamed: session => `Hermes가 작업 예약을 요청합니다 — ${session}`
+      scheduleTitleNamed: session => `Hermes가 작업 예약을 요청합니다 — ${session}`,
+      spendTitle: 'Hermes가 유료 동영상을 시작하려고 합니다',
+      spendTitleNamed: session => `Hermes가 유료 동영상을 시작하려고 합니다 — ${session}`
     },
     configIssues: {
       title: 'config.yaml 문제',
@@ -2115,7 +2117,9 @@ export const koOverrides = {
       },
       memory: {
         memoryEnabled: '이후 세션에 도움이 될 영구 기억을 저장합니다.',
-        userProfileEnabled: '사용자 선호를 요약한 간결한 프로필을 유지합니다.'
+        userProfileEnabled: '사용자 선호를 요약한 간결한 프로필을 유지합니다.',
+        memoryCharLimit: 'Hermes가 작업과 사용 환경에 대해 남기는 메모입니다. 글자 수로 셉니다.',
+        userCharLimit: 'Hermes가 사용자에 대해 알고 있는 내용입니다. 글자 수로 셉니다.'
       },
       context: {
         engine: '컨텍스트 한계에 가까워진 긴 대화를 관리하는 전략입니다.'
@@ -2483,6 +2487,7 @@ export const koOverrides = {
       updateAllDone: '업데이트를 전달했습니다',
       updateAllFailed: '업데이트 전파 실패',
       updateSkippedCloud: 'Hermes Cloud가 관리함',
+      updateSkippedRunningWork: '아직 업데이트하지 않음: 여기서 작업이 실행 중입니다',
       kindLocal: '로컬',
       kindRemote: '원격 게이트웨이',
       kindCloud: 'Hermes Cloud',
@@ -3992,6 +3997,15 @@ export const koOverrides = {
           `${name}은(는) 그 폴더를 쓸 수 없습니다. Hermes 설정, 키 또는 플러그인 데이터가 들어 있는 폴더입니다. 이런 데이터가 없는 폴더를 선택하세요.`,
         loadFailed: name => `${name}과(와) 공유한 폴더를 불러오지 못했습니다.`
       },
+      leftoverAccess: {
+        title: '저장된 접근 권한이 남아 있습니다',
+        message: (name, ids) =>
+          `${name} 플러그인은 제거됐지만 다음 항목의 폴더 또는 페이지 접근 권한이 아직 저장되어 있습니다: ${ids}. 설치된 플러그인 중 이 권한을 쓰는 것으로 확인된 플러그인은 없습니다.`,
+        uncertain: '다른 플러그인의 권한일 수 있습니다.',
+        clear: '접근 권한 지우기',
+        cleared: '저장된 접근 권한을 지웠습니다.',
+        clearFailed: '저장된 접근 권한을 지우지 못했습니다'
+      },
       updateToPin: (sha: string) => `${sha}(으)로 업데이트`,
       updateFailed: (name: string) => `${name}을(를) 업데이트하지 못했습니다`,
       updateDesktopHalfFailed: (name: string, reason: string) =>
@@ -4204,6 +4218,11 @@ export const koOverrides = {
     steerQueued: '다음 체크포인트에 반영 대기 중',
     stopRequested: '중지 요청됨',
     requestRejected: '서브에이전트가 요청을 받지 않았습니다',
+    requestUnconfirmed: '전달 여부를 확인하지 못했습니다. 다시 보내기 전에 서브에이전트의 진행 상황을 확인하세요.',
+    steerUnavailable:
+      '이 채팅을 실행하는 Hermes는 서브에이전트 개입을 지원하지 않습니다. 이 채팅이 실행되는 곳에서 업데이트하세요.',
+    stopUnavailable:
+      '이 채팅을 실행하는 Hermes는 서브에이전트 하나만 중지할 수 없습니다. 이 채팅이 실행되는 곳에서 업데이트하거나 턴 전체를 중지하세요.',
     delegation: index => `위임 ${index}`,
     workers: count => `작업자 ${count}명`,
     workersActive: count => `${count}개 활동 중`,
@@ -4311,7 +4330,7 @@ export const koOverrides = {
     sectionEntries: {
       sessions: { title: '세션 패널', detail: '세션 검색, 고정, 관리' },
       system: { title: '시스템 패널', detail: '게이트웨이 상태, 로그, 재시작/업데이트' },
-      usage: { title: '사용량 패널', detail: '토큰, 비용, 스킬 활동' }
+      usage: { title: '사용량 패널', detail: '토큰과 스킬 활동' }
     },
     providerNavigate: '이동',
     providerSessions: '세션',
@@ -4347,8 +4366,6 @@ export const koOverrides = {
     statSessions: '세션',
     statApiCalls: 'API 호출',
     statTokens: '입출력 토큰',
-    statCost: '예상 비용',
-    actualCost: cost => `실제 ${cost}`,
     loadingUsage: '사용량을 불러오는 중...',
     noUsage: period => `최근 ${period}일간 사용량이 없습니다.`,
     retry: '재시도',
@@ -5166,7 +5183,6 @@ export const koOverrides = {
       updated: '수정일',
       created: '생성일',
       tokens: '토큰',
-      cost: '비용',
       manual: '수동',
       preview: '미리보기',
       pr: 'PR',
@@ -5351,6 +5367,8 @@ export const koOverrides = {
     row: {
       pin: '고정',
       unpin: '고정 해제',
+      pinFailed: '세션을 고정하지 못했습니다',
+      unpinFailed: '세션 고정을 해제하지 못했습니다',
       markUnread: '읽지 않음으로 표시',
       markRead: '읽음으로 표시',
       unreadFailed: '읽음 상태를 바꾸지 못했습니다',
@@ -5559,7 +5577,7 @@ export const koOverrides = {
       '/hatch': '새 펫 생성(펫 생성기 열기)',
       '/learn': '설명한 무엇이든(디렉터리, URL, 이 대화, 메모)에서 재사용 가능한 스킬 학습',
       '/init': '저장소를 훑어 AGENTS.md 프로젝트 지시문 생성 또는 갱신',
-      '/suggestions': '제안된 자동화 검토(수락/거절)',
+      '/suggestions': '제안된 자동화 검토',
       '/blueprint': '블루프린트 템플릿으로 자동화 설정',
       '/browser': '에이전트 브라우저 관리 [connect|disconnect|status]',
       '/palette': '퍼지 명령 팔레트 열기(Ctrl+P도 가능)',
@@ -5784,6 +5802,7 @@ export const koOverrides = {
     queuedAutomatic: count => `자동 ${count}개`
   },
   statusStack: {
+    rosterDelayed: seconds => `서브에이전트 업데이트 지연 · ${seconds}초`,
     hideStack: '상태 스택 숨기기',
     showStack: '상태 스택 보기',
     agents: '에이전트',
@@ -6136,6 +6155,8 @@ export const koOverrides = {
       updateWhenIdle: '유휴 상태일 때 업데이트',
       waitingTitle: '진행 중인 작업이 끝나기를 기다리는 중',
       waitingBody: '진행 중인 작업은 중단되지 않습니다. 작업이 끝나면 업데이트가 자동으로 이어집니다.',
+      windowsAppBody:
+        'Hermes를 닫고 작업이 끝나기를 최대 10분 동안 기다린 뒤 업데이트하고 다시 엽니다. 그 후에도 실행 중인 작업은 중지됩니다.',
       waitingCountdown: remaining => `대기 시간: ${remaining} 남음`,
       waitingForAnswer: '답변이 필요합니다',
       openChat: '채팅 열기',
@@ -6155,6 +6176,13 @@ export const koOverrides = {
       kindRoutine: '예약 작업',
       kindSubagent: '서브에이전트',
       kindProcess: '백그라운드 명령',
+      kindApi: 'API 요청',
+      kindDeferred: '이전 턴에서 남은 작업',
+      kindMutation: '채팅 변경',
+      kindNotice: '전달할 서브에이전트 결과',
+      kindBackgroundPrompt: '백그라운드 프롬프트',
+      kindSideQuestion: '곁가지 질문',
+      kindPreviewRestart: '미리보기 재시작',
       kindWork: '진행 중인 작업'
     },
     restartToUpdate: '다시 시작하여 업데이트',
@@ -7124,10 +7152,10 @@ export const koOverrides = {
       processingPrompt: '프롬프트를 처리하는 중',
       waitingForModel: model => `${model}의 응답을 기다리는 중`,
       waitingForResponse: '응답을 기다리는 중',
-      waitingFirstToken: model => `${model}의 응답을 기다리는 중 · 첫 토큰`,
       waitingSlowModel: model => `${model}의 응답을 기다리는 중 · 평소보다 오래 걸림`,
       waitingSlowResponse: '평소보다 오래 걸리는 중',
       stillThinking: '아직 생각하는 중',
+      finishingUp: '마무리하는 중',
       reviewingToolOutput: '도구 출력을 검토하는 중',
       continuingWithModel: model => `${model}(으)로 이어가는 중`,
       resumeWhenBackgroundDone: count =>
@@ -7615,6 +7643,11 @@ export const koOverrides = {
         undo: '실행 취소',
         undoFailed: '제거하지 못했습니다',
         undone: '제거됨'
+      },
+      spend: {
+        title: '이 유료 동영상을 시작할까요?',
+        timedOutSystemLine:
+          '승인 시간이 초과되어 동영상을 시작하지 않았고 요금도 청구되지 않았습니다. 아직 필요하면 Hermes에게 다시 시도하라고 요청하세요.'
       }
     },
     clarify: {
@@ -7715,6 +7748,49 @@ export const koOverrides = {
       launchRemote: target => `연결 대상: ${target}`
     },
     tool: {
+      drafting: {
+        browser: '브라우저 작업을 준비하는 중…',
+        command: '명령을 작성하는 중…',
+        delegate: '작업을 준비하는 중…',
+        edit: '편집을 준비하는 중…',
+        lookup: '파일 조회를 준비하는 중…',
+        other: '도구 호출을 준비하는 중…',
+        page: '페이지 열기를 준비하는 중…',
+        search: '검색을 준비하는 중…'
+      },
+      inputLabel: '입력',
+      outputLabel: '출력',
+      noOutput: '출력이 없습니다.',
+      copyInput: '입력 복사',
+      inputTruncated: (shown, total) => `… (전체 ${total}자 중 ${shown}자 표시 — 전체 내용은 입력 복사를 사용하세요)`,
+      usingIntegration: service => `${service} 사용 중`,
+      usedIntegration: service => `${service} 사용함`,
+      usedIntegrationsTwo: (first, second) => `${first}, ${second} 사용함`,
+      usedIntegrationsMore: (first, second, extra) => `${first}, ${second} 외 ${extra}개 사용함`,
+      nativeTitles: {
+        delegate_task: { done: '작업을 위임함', pending: '작업을 위임하는 중' },
+        desktop_project: { done: '작업 공간을 갱신함', pending: '작업 공간을 갱신하는 중' },
+        kanban_attach: { done: '작업에 파일을 첨부함', pending: '작업에 파일을 첨부하는 중' },
+        kanban_attach_url: { done: '작업에 링크를 첨부함', pending: '작업에 링크를 첨부하는 중' },
+        kanban_attachments: { done: '작업 첨부 파일을 확인함', pending: '작업 첨부 파일을 확인하는 중' },
+        kanban_block: { done: '작업을 차단 상태로 바꿈', pending: '작업을 차단 상태로 바꾸는 중' },
+        kanban_comment: { done: '작업에 댓글을 남김', pending: '작업에 댓글을 남기는 중' },
+        kanban_complete: { done: '작업을 완료함', pending: '작업을 완료하는 중' },
+        kanban_create: { done: '작업을 만듦', pending: '작업을 만드는 중' },
+        kanban_heartbeat: { done: '작업 진행 상황을 갱신함', pending: '작업 진행 상황을 갱신하는 중' },
+        kanban_link: { done: '작업을 서로 연결함', pending: '작업을 서로 연결하는 중' },
+        kanban_list: { done: '작업 목록을 확인함', pending: '작업 목록을 확인하는 중' },
+        kanban_request_changes: { done: '작업 수정을 요청함', pending: '작업 수정을 요청하는 중' },
+        kanban_request_review: { done: '작업 검토를 요청함', pending: '작업 검토를 요청하는 중' },
+        kanban_schedule: { done: '작업을 예약함', pending: '작업을 예약하는 중' },
+        kanban_show: { done: '작업을 열었음', pending: '작업을 여는 중' },
+        kanban_unblock: { done: '작업 차단을 해제함', pending: '작업 차단을 해제하는 중' },
+        manage_connections: { done: '연결을 확인함', pending: '연결을 확인하는 중' },
+        session_search: { done: '지난 채팅을 검색함', pending: '지난 채팅을 검색하는 중' },
+        skill_manage: { done: '스킬을 업데이트함', pending: '스킬을 업데이트하는 중' },
+        skill_view: { done: '스킬을 불러옴', pending: '스킬을 불러오는 중' },
+        skills_list: { done: '스킬을 확인함', pending: '스킬을 확인하는 중' }
+      },
       copyCode: '코드 복사',
       renderingImage: '이미지를 그리는 중',
       copyOutput: '출력 복사',
@@ -7763,7 +7839,8 @@ export const koOverrides = {
         ran: '실행함',
         running: '실행 중',
         ranCode: '코드 실행함',
-        runningCode: '코드 작성 중'
+        runningCode: '코드 작성 중',
+        blocked: '차단됨'
       },
       prefixes: {
         browser: '브라우저',
@@ -8115,7 +8192,7 @@ export const koOverrides = {
     loadFailed: '수신함을 불러오지 못했습니다',
     emptyTitle: '아직 결과가 없습니다',
     emptyDesc:
-      '이 수신함에는 이 프로필의 예약 작업이 보낸 결과가 표시됩니다. 예약 작업에서 작업의 전달 설정과 최근 실행 내역을 확인하세요.',
+      '이 수신함에는 예약 작업이 보낸 결과가 표시됩니다. 예약 작업에서 작업의 전달 설정과 최근 실행 내역을 확인하세요.',
     running: '실행 중',
     unread: '읽지 않음',
     noPreview: '응답 없이 완료되었습니다.',

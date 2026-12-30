@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const koRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      '이 받은 편지함에는 이 에이전트의 루틴이 보낸 결과가 표시됩니다. 루틴의 전달 설정과 최근 실행 내역은 루틴에서 확인하세요.',
+      '이 받은 편지함에는 루틴이 보낸 결과가 표시됩니다. 루틴의 전달 설정과 최근 실행 내역은 루틴에서 확인하세요.',
     newResultsTitle: (count: number) => `새 루틴 결과 ${count}개`
   },
   gatewayAutostart: {
@@ -722,6 +722,8 @@ export const koRedesign: RedesignOverlay = {
     row: {
       ownedByProfile: profile => `에이전트: ${profile}`,
       copyIdFailed: '채팅 ID를 복사하지 못했습니다',
+      pinFailed: '채팅을 고정하지 못했습니다',
+      unpinFailed: '채팅 고정을 해제하지 못했습니다',
       sessionActions: '채팅 작업',
       sessionRunning: '채팅 실행 중',
       renameTitle: '채팅 이름 변경',

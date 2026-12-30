@@ -42,6 +42,14 @@ const copy = {
     onlyThisChat: '変わるのはこのチャットだけです。',
     openInSettings: '設定で開く'
   },
+  ko: {
+    chooseModel: '이 채팅에 사용할 모델 선택',
+    locked: '관리자가 설정한 항목이라 여기서 변경할 수 없습니다.',
+    notKept: '해당 머신에 변경 사항이 저장되지 않았습니다. 지금 표시된 값이 현재 값입니다.',
+    newChatsDefault: '새 채팅의 기본값 변경',
+    onlyThisChat: '이 채팅에만 적용됩니다.',
+    openInSettings: '설정에서 열기'
+  },
   zh: {
     chooseModel: '为此对话选择模型',
     locked: '由管理员设定，无法在此更改。',

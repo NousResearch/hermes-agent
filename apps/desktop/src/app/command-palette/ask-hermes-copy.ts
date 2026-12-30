@@ -50,6 +50,12 @@ const copy: Record<BundledLocale, AskHermesCopy> = {
     notSent: 'Вопрос не отправлен.',
     keptInChat: 'Вопрос не отправлен. Он остался в поле сообщения.'
   },
+  ko: {
+    row: text => `Hermes에게 질문: “${text}”`,
+    waiting: 'Hermes가 아직 연결 중입니다. 준비되는 대로 질문을 보냅니다.',
+    notSent: '질문을 보내지 못했습니다.',
+    keptInChat: '질문을 보내지 못했습니다. 메시지 입력란에 남아 있습니다.'
+  },
   zh: {
     row: text => `询问 Hermes：“${text}”`,
     waiting: 'Hermes 仍在连接。准备就绪后会立即发送你的问题。',

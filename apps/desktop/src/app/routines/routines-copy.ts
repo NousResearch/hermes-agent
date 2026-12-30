@@ -815,7 +815,9 @@ const ko: RoutinesCopy = {
     runRoutine: '예약 작업 실행',
     runNowHint: '지금 한 번 실행합니다. 일정은 그대로 유지됩니다.',
     viewError: '오류 보기',
-    undo: '실행 취소'
+    undo: '실행 취소',
+    dismiss: '닫기',
+    dismissHint: '이 실패를 숨깁니다. 예약 작업과 일정은 그대로 유지되며, 새로 실패하면 여기에 다시 표시됩니다.'
   },
   sendResultsTo: '결과 보낼 곳',
   keptInRuns: '실행 기록에만 보관',

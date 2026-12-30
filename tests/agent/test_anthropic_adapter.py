@@ -1950,3 +1950,40 @@ def test_tool_result_whose_only_image_is_rejected_keeps_the_placeholder_for_anth
     assert [b["type"] for b in tool_result["content"]] == ["text", "text"]
     assert "image/bmp" in tool_result["content"][1]["text"]
     assert bmp not in json.dumps(tool_result)
+
+
+def test_copilot_anthropic_messages_client_and_thinking_block_binding():
+    from agent.anthropic_adapter import (
+        _THINKING_BINDING_BETA,
+        _common_betas_for_base_url,
+        build_anthropic_kwargs,
+    )
+    from agent.anthropic_endpoints import (
+        _is_claude_platform_endpoint,
+        _is_copilot_endpoint,
+        _requires_bearer_auth,
+    )
+
+    base_url = "https://api.business.githubcopilot.com"
+    assert _is_copilot_endpoint(base_url)
+    assert _is_copilot_endpoint("https://copilot-api.acme.ghe.com")
+    assert _requires_bearer_auth(base_url)
+    assert _is_claude_platform_endpoint(base_url)
+    assert _THINKING_BINDING_BETA in _common_betas_for_base_url(base_url)
+    assert _THINKING_BINDING_BETA not in _common_betas_for_base_url("https://api.anthropic.com")
+
+    kwargs = build_anthropic_kwargs(
+        model="claude-sonnet-5.6",
+        messages=[{"role": "user", "content": "hi"}],
+        tools=None,
+        max_tokens=1024,
+        reasoning_config={"effort": "high"},
+        base_url=base_url,
+    )
+    assert kwargs["thinking"] == {
+        "type": "adaptive",
+        "display": "summarized",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
+    assert kwargs["output_config"] == {"effort": "high"}
+

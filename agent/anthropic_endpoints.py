@@ -152,13 +152,22 @@ def keeps_model_dots(provider: str | None, base_url: str | None) -> bool:
     )
 
 
+def _is_copilot_endpoint(base_url: str | None) -> bool:
+    """GitHub Copilot API hosts (``*.githubcopilot.com`` and GHEC ``copilot-api.<enterprise>.ghe.com``)."""
+    host = base_url_hostname(base_url or "")
+    if host.startswith("copilot-api.") and host.endswith(".ghe.com"):
+        return True
+    return base_url_host_matches(base_url or "", "githubcopilot.com")
+
+
 def _requires_bearer_auth(base_url: str | None) -> bool:
     """Providers needing ``Authorization: Bearer`` instead of ``x-api-key``: MiniMax, Azure AI
-    Foundry, Palantir Foundry's LLM proxy, CommandCode, Nous Portal. Palantir/CommandCode use
+    Foundry, Palantir Foundry's LLM proxy, CommandCode, Nous Portal, GitHub Copilot. Palantir/CommandCode use
     hostname matching (not substring) so ``evil.com/palantirfoundry`` paths don't trigger it."""
     normalized = _normalized_lower(base_url)
     return (
         _is_nous_portal_endpoint(base_url)
+        or _is_copilot_endpoint(base_url)
         or normalized.startswith(_MINIMAX_ANTHROPIC_PREFIXES)
         or "azure.com" in normalized
         or base_url_host_matches(normalized, "palantirfoundry.com")
@@ -207,11 +216,13 @@ def _is_vertex_ai_endpoint(base_url: str | None) -> bool:
 
 
 def _is_claude_platform_endpoint(base_url: str | None) -> bool:
-    """Cloud platforms serving Claude under Anthropic's own thinking signatures: Bedrock, Vertex AI and
-    Azure AI Foundry ``/anthropic``. Anthropic documents ``signature`` values as compatible across the
-    Claude API, Bedrock and Google Cloud, so these replay signed thinking like the direct API."""
+    """Cloud platforms serving Claude under Anthropic's own thinking signatures: Bedrock, Vertex AI,
+    Azure AI Foundry ``/anthropic``, and GitHub Copilot ``/v1/messages``. Anthropic documents ``signature``
+    values as compatible across the Claude API, Bedrock and Google Cloud, so these replay signed
+    thinking like the direct API."""
     return (
         _is_bedrock_runtime_endpoint(base_url)
         or _is_vertex_ai_endpoint(base_url)
         or _is_azure_anthropic_endpoint(base_url)
+        or _is_copilot_endpoint(base_url)
     )

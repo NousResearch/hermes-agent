@@ -56,10 +56,30 @@ def tracks_rejected_thinking(agent: Any) -> bool:
 
 
 def _sealed_details(message: Any) -> set[str]:
-    """Fingerprints of a message's encrypted or signed ``reasoning_details`` entries. Hashed apart from
-    ``_fingerprint``: a refusal here says nothing about replaying the same block to Anthropic itself."""
-    details = message.get("reasoning_details") if isinstance(message, dict) else None
-    sealed = (d.get("data") or d.get("signature") for d in details if isinstance(d, dict)) if isinstance(details, list) else ()
+    """Fingerprints of a message's encrypted or signed ``reasoning_details`` entries and declared
+    opaque message carriers (e.g. Copilot's ``reasoning_opaque`` top-level or inside a
+    ``hermes.native_assistant`` record). Hashed apart from ``_fingerprint``: a refusal here says
+    nothing about replaying the same block to Anthropic itself."""
+    if not isinstance(message, dict):
+        return set()
+    from agent.reasoning_carriers import CARRIER_TYPE, declared_carrier_keys
+
+    opaque_keys, _ = declared_carrier_keys()
+    sealed: list[str] = []
+    details = message.get("reasoning_details")
+    if isinstance(details, list):
+        for entry in details:
+            if not isinstance(entry, dict):
+                continue
+            if value := (entry.get("data") or entry.get("signature")):
+                sealed.append(value)
+            if entry.get("type") == CARRIER_TYPE:
+                for key in opaque_keys:
+                    if isinstance(val := entry.get(key), str) and val:
+                        sealed.append(val)
+    for key in opaque_keys:
+        if isinstance(val := message.get(key), str) and val:
+            sealed.append(val)
     return {hashlib.sha256(f"chat\0{v}".encode("utf-8", "replace")).hexdigest() for v in sealed if v}
 
 
@@ -181,6 +201,17 @@ def strip_rejected_thinking(message: Any, rejected: set[str] | None) -> int:
     return removed
 
 
+def _strip_chat_carriers(message: Any, carrier_keys: tuple[str, ...]) -> bool:
+    if not isinstance(message, dict):
+        return False
+    hit = False
+    for key in carrier_keys:
+        if key in message:
+            message.pop(key, None)
+            hit = True
+    return hit
+
+
 def apply_rejected_thinking_suppression(agent: Any, messages: Any) -> int:
     """Filter rejected thinking from a request copy rebuilt from canonical history."""
     chat = getattr(agent, "api_mode", None) == "chat_completions"
@@ -192,8 +223,11 @@ def apply_rejected_thinking_suppression(agent: Any, messages: Any) -> int:
     if not rejected:
         return 0
     if chat:
-        # The whole list goes, exactly as the repair sent it.
-        return sum(message.pop("reasoning_details", None) is not None
+        from agent.reasoning_carriers import declared_carrier_keys
+
+        opaque_keys, text_keys = declared_carrier_keys()
+        carrier_keys = ("reasoning_details", *opaque_keys, *text_keys)
+        return sum(_strip_chat_carriers(message, carrier_keys)
                    for message in messages if _sealed_details(message) & rejected)
     return sum(strip_rejected_thinking(message, rejected) for message in messages)
 
@@ -231,7 +265,8 @@ def remember_rejected_thinking(agent: Any, api_messages: Any) -> int:
 
 
 def thinking_retired_by_compaction(kept: list) -> set[str]:
-    """The fingerprints a committed compaction retires: every signed block in the rows it kept.
+    """The fingerprints a committed compaction retires: every signed block and sealed chat carrier
+    in the rows it kept.
 
     A signature binds the system prompt, the tools and every message before its block. Compaction
     summarizes the head and rebuilds the system prompt, so each block in the rows it kept was signed
@@ -242,7 +277,10 @@ def thinking_retired_by_compaction(kept: list) -> set[str]:
     switches back to a signed route would otherwise replay them, and the suppression itself stays
     gated by the route each request is built for (``apply_rejected_thinking_suppression``). Both commit
     paths use it: the agent's ``compress_context`` and the gateway's ``session.mutate compress`` receipt."""
-    return _signed_fingerprints(kept)
+    retired = _signed_fingerprints(kept)
+    for message in kept:
+        retired.update(_sealed_details(message))
+    return retired
 
 
 def retire_thinking_at_compaction(agent: Any, kept: list) -> int:
@@ -268,7 +306,11 @@ def drop_rejected_details(agent: Any, api_messages: Any) -> int:
             rejected = _rejected(agent)
             rejected.update(current)
             _persist(agent, rejected)
-    return sum(message.pop("reasoning_details", None) is not None for message in api_messages if isinstance(message, dict))
+    from agent.reasoning_carriers import declared_carrier_keys
+
+    opaque_keys, text_keys = declared_carrier_keys()
+    carrier_keys = ("reasoning_details", *opaque_keys, *text_keys)
+    return sum(_strip_chat_carriers(message, carrier_keys) for message in api_messages)
 
 
 def inherit_rejected_thinking(fork: Any, parent: Any) -> None:

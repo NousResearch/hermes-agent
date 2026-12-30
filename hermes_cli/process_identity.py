@@ -1057,8 +1057,10 @@ def release_process_groups(pgids) -> None:
 def _pid_taken_by_a_stranger(pid: int) -> bool:
     """Does a process this one did not start have ``pid``? False when nothing has it or psutil can't
     say, and for our own children: they may have registered their group under the same number since."""
-    import psutil
-
+    try:
+        import psutil
+    except ImportError:
+        return False
     try:
         return psutil.Process(pid).ppid() != os.getpid() and not spawned_by_this_process(pid)
     except (psutil.Error, OSError):

@@ -53,6 +53,25 @@ def test_a_member_left_by_a_reaped_leader_stays_covered(released):
 
 
 @pytest.mark.platforms("posix")
+def test_without_psutil_only_an_empty_group_is_released(released, monkeypatch):
+    """Nobody can say who has the number then, so the group itself decides."""
+    def release(timeout: float) -> bool:
+        with monkeypatch.context() as patch:
+            patch.setitem(sys.modules, "psutil", None)
+            return process_identity.release_process_group_once_empty(leader.pid, proc=leader, timeout=timeout)
+
+    leader = _leader("sleep 60 & exit 0")
+    leader.wait(timeout=10)
+    try:
+        assert not release(0)
+        assert released == []
+    finally:
+        os.killpg(leader.pid, signal.SIGKILL)  # windows-footgun: ok — posix-marked test
+    assert release(5)
+    assert released == [[leader.pid]]
+
+
+@pytest.mark.platforms("posix")
 @pytest.mark.live_system_guard_bypass  # the cleanup stops a process that is not our child
 def test_a_running_daemon_released_without_its_leader_handle_stays_covered(released):
     """A caller that only knows the number (a daemon started through a CLI) says nothing about reuse."""

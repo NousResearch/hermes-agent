@@ -96,7 +96,7 @@ _GRAPHQL_OPAQUE_QUERY = (
 # when the word `mutation` follows.
 _GRAPHQL_SHELL_READ_QUERY = (
     r'''\s["']?(?:-i*f(?:["']?\s++|=|(?=["']?query["']?=))|--(?:raw-)?field(?:["']?\s++|=))'''
-    r'''(?:"?query"?|'query')="?(?:\$\(|`)\s*+(?:<(?!<)|(?:[\w.~-]*+/)*+cat\b(?:(?!\s*+(?:-\s*+)?<<)|[\s\S]*?\bmutation\b))'''
+    r'''(?:"?query"?|'query')="?(?:\$\(|`)\s*+(?:<(?!<)|(?:[\w.~-]*+/)*+cat\b(?:(?!\s*+(?:--?\s++|-)*+<<)|[\s\S]*?\bmutation\b))'''
 )
 
 REMOTE_WRITE_PATTERNS = [

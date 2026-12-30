@@ -50,6 +50,13 @@ REMOTE_WRITES = [
     "gh api graphql --raw-field=query=\"$(cat reply.graphql)\"",
     "cd r && gh api graphql -f query=`cat reply.graphql`",
     "gh api graphql -f query=\"$(cat <<'EOF'\nmutation($id: ID!) { a(id: $id) { b } }\nEOF\n)\"",
+    # The same here-document behind a wrapper, an assignment or a carried command string.
+    *(f"{prefix} gh api graphql -f query=\"$(cat <<'EOF'\nmutation {{ a {{ b }} }}\nEOF\n)\""
+      for prefix in ("timeout 30", "GH_TOKEN=x", "nice", "command", "cd r && timeout 30")),
+    *(f"{carrier} \"{prefix}gh api graphql -f query=\\\"\\$(cat <<'EOF'\nmutation {{ a {{ b }} }}\nEOF\n)\\\"\""
+      for carrier, prefix in (("su bob -c", ""), ("runuser -u bob -c", ""), ("bash -lc", "timeout 5 "))),
+    "timeout 30 gh api graphql -fquery=\"$(cat <<'EOF'\nmutation { a { b } }\nEOF\n)\"",
+    "timeout 30 gh api graphql -f query=\"$(\n  cat <<'EOF'\nmutation { a { b } }\nEOF\n)\"",
     # `-i` (print the headers) and a field flag in one word.
     "gh api repos/o/r/issues -iF title=x", "gh api repos/o/r/issues -if title=x",
     "gh api /graphql -iF query=@reply.graphql", "gh api -H 'GraphQL-Features: x' graphql -iF query=@reply.graphql",
@@ -76,6 +83,14 @@ NOT_REMOTE_WRITES = [
     "gh api graphql -f query='$(cat reply.graphql)'", "gh api graphql -f 'query=$(cat reply.graphql)'",
     "gh api graphql -f query=\"$(cat <<'EOF'\nquery { viewer { login } }\nEOF\n)\"",
     "gh api graphql -f query=\"$(cat - <<'EOF'\nquery { viewer { login } }\nEOF\n)\"",
+    "gh api graphql -f query=\"$(cat -- <<'EOF'\nquery { viewer { login } }\nEOF\n)\"",
+    "timeout 30 gh api graphql -f query=\"$(cat <<'EOF'\nquery { viewer { login } }\nEOF\n)\"",
+    "bash -lc \"timeout 5 gh api graphql -f query=\\\"\\$(cat <<'EOF'\nquery { viewer { login } }\nEOF\n)\\\"\"",
+    # The word in a here-document that is not the query: a comment or a note after an inline read.
+    "timeout 30 gh api graphql -f query='query { a }' && gh pr comment 5 --body \"$(cat <<'EOF'\na mutation (new)\nEOF\n)\"",
+    "su bob -c \"gh api graphql -f query='query { a }' && gh pr comment 5 --body \\\"\\$(cat <<'EOF'\na mutation\nEOF\n)\\\"\"",
+    "timeout 30 gh api graphql -f query='query { a }' && curl -G x.io --data-urlencode query=\"$(cat q.txt)\" && "
+    "gh pr comment 5 --body \"$(cat <<'EOF'\na mutation (new)\nEOF\n)\"",
     "gh api graphql -f query=\"$(cat <<<'query { viewer { login } }')\"",
     "gh api graphql -f query=\"$(printf 'query { viewer { login } }')\"",
     "gh api graphql -f query='query { viewer { login } }' -f body=\"$(cat notes.md)\"",

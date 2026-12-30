@@ -19,7 +19,8 @@ import {
   isCompressionBusyError,
   isSessionBusyError,
   isTargetSessionBusy,
-  type SubmitTextOptions
+  type SubmitTextOptions,
+  visibleUserMessageIndices
 } from './utils'
 
 // Typed /undo, /retry, /steer and /queue: one behaviour per command on every surface, mirroring the
@@ -126,8 +127,9 @@ export function userTurnFromEnd(rows: readonly SnapshotRow[], turnsBack: number)
 
 /** Drop the rewound rows from the rendered transcript: everything from the first message bound to a
  *  durable row at or after the target. A view bound to durable rows that holds none of them already
- *  shows the cut (a refresh after reconnect): only unbound live bubbles after it fall back to the Nth
- *  newest user bubble, and a wholly unbound view falls back by position. */
+ *  shows the cut (the owner's event, or a refresh after reconnect): only unbound live bubbles after it fall
+ *  back to the Nth newest user bubble, and a wholly unbound view falls back by position. A prompt that never
+ *  reached the owner is no turn to count. */
 export function truncateRewoundMessages(messages: ChatMessage[], rowId: number, turnsBack: number): ChatMessage[] {
   const bound = (message: ChatMessage) =>
     message.rowId !== undefined || message.parts.some(part => part.sourceRowId !== undefined)
@@ -140,9 +142,7 @@ export function truncateRewoundMessages(messages: ChatMessage[], rowId: number, 
     const tail = messages.length - [...messages].reverse().findIndex(bound)
     const after = tail > messages.length ? 0 : tail
 
-    const users = messages.flatMap((message, index) =>
-      index >= after && message.role === 'user' && !message.hidden ? [index] : []
-    )
+    const users = visibleUserMessageIndices(messages).filter(index => index >= after)
 
     cut = users[users.length - turnsBack] ?? -1
   }

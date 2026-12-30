@@ -642,16 +642,24 @@ def test_doctor_keeps_another_homes_login_item_and_clears_a_dead_leftover(monkey
     assert bool(f.manual_issues) is kept
 
 
-def test_doctor_keeps_a_login_item_windows_does_not_let_it_read(monkeypatch, tmp_path):
+@pytest.mark.parametrize("denied_suffix", [".lnk", ".launcher.json"])
+def test_doctor_keeps_a_login_item_windows_does_not_let_it_read(monkeypatch, tmp_path, denied_suffix):
     import sys
     from hermes_cli import doctor_platform, gateway_runtime_service_identity as identity
     from hermes_cli.doctor_report import Finding
+    from tests.hermes_cli.test_gateway_migrate_backends_windows import _lnk
 
     startup, _script = _startup_with_fallback_and_legacy_entries(monkeypatch, tmp_path)
+    for entry in startup.iterdir():
+        entry.unlink()
+    (startup / "Hermes_Gateway_alice.lnk").write_bytes(_lnk(r"C:\hermes\pythonw.exe", r'--startup "C:\svc\alice.launcher.json"'))
     before = sorted(p.name for p in startup.iterdir())
+    read = identity.read_definition
 
     def denied(path):
-        raise PermissionError(13, "Access is denied", str(path))
+        if str(path).endswith(denied_suffix):
+            raise PermissionError(13, "Access is denied", str(path))
+        return read(path)
 
     monkeypatch.setattr(identity, "read_definition", denied)
     monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)

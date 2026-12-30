@@ -10,6 +10,7 @@ from hermes_cli import gateway_runtime_service as service
 from hermes_cli import gateway_runtime_service_identity as identity
 from hermes_cli.gateway_runtime_service_identity import launcher_spec_identity
 from tests.hermes_cli.gateway_windows_store.packaged import (
+    ALIASES,
     PER_PACKAGE,
     PER_PACKAGE_GATEWAY,
     PYTHON,
@@ -167,7 +168,8 @@ def test_one_packages_repair_leaves_another_packages_working_task_alone(store, m
     assert bool(drifted) is not alias_on
 
 
-@pytest.mark.parametrize("program, kept", [(r"C:\hermes\venv\Scripts\python.exe", True), (PYTHON, False)])
+@pytest.mark.parametrize("program, kept", [
+    (r"C:\hermes\venv\Scripts\python.exe", True), (rf"{ALIASES}\python.exe", True), (PYTHON, False), (PER_PACKAGE, False)])
 def test_a_store_repair_keeps_a_script_installs_cmd_task(store, monkeypatch, drifted, program, kept):
     """The oldest script installs registered the ``.cmd`` itself, so rewriting it changes what sign-in starts
     even when Windows then refuses the new task."""

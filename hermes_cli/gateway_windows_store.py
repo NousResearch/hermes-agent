@@ -378,7 +378,8 @@ def _runs_script_install_cmd(home: Path, task_name: str) -> bool:
     if command is None or not command.lower().endswith(".cmd"):
         return False
     try:
-        return "\\windowsapps\\" not in launcher_text(read_definition(Path(command))).lower()
+        programs = re.findall(r'[A-Za-z]:\\[^"\r\n]*?\.exe', launcher_text(read_definition(Path(command))), re.IGNORECASE)
+        return not any(is_packaged_program(program) or is_own_alias(program) for program in programs)
     except FileNotFoundError:
         return False
     except (OSError, ValueError):  # it may work: not provably ours to replace

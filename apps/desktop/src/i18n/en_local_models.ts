@@ -56,7 +56,7 @@ export const enLocalModels: Translations['settings']['localModels'] = {
   quickstartDetailReady: model =>
     `One click makes ${model} your default for new chats. Everything runs on this machine.`,
   quickstartAction: 'Set up for me',
-  quickstartConfigure: 'Let me choose',
+  quickstartConfigure: 'See more options',
   quickstartDoneToast: model => `${model} is set up — new chats run on this machine.`,
   quickstartFailed: 'Local model setup failed',
   quickstartStageEngine: 'Engine',

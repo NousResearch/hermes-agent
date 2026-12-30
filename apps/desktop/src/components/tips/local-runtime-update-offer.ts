@@ -82,6 +82,36 @@ export function localRuntimeUpdateNextCheckMs(minMs: number, now = Date.now()): 
   return Math.max(minMs, remaining + 50)
 }
 
+function runtimeTipContent(status: LocalModelsStatus | null, copy: Translations['tips']) {
+  if (
+    !status ||
+    (!status.hyperflare_available && (!status.enabled || !status.runtime_installed || !status.update_available))
+  ) {
+    return null
+  }
+
+  const hyperflare = status.hyperflare_available
+  const current = status.active_model_id
+  if (hyperflare && current?.endsWith('-fast')) {
+    return null
+  }
+  const standard = current?.toLowerCase().startsWith('qwen4-35b-a3b')
+  const tipId = hyperflare
+    ? `local-runtime-update:hyperflare-${standard ? 'fast' : current ? 'switch' : 'setup'}`
+    : `local-runtime-update:${status.configured_tag}`
+
+  const text = hyperflare
+    ? {
+        title: standard ? 'Try Fast Mode (Beta)' : current ? 'Try Qwen4' : 'Run models locally',
+        text: standard
+          ? 'Run Qwen4 35B with HyperFlare. Switch back anytime.'
+          : 'Choose Qwen4 35B with the standard engine or Fast Mode.',
+        action: standard ? 'Try Fast Mode' : 'Set up'
+      }
+    : copy.items['local-runtime-update']
+  return { hyperflare, tipId, text }
+}
+
 export function offerLocalRuntimeUpdateTip(copy: Translations['tips'], openLocalModels: () => void): boolean {
   if (
     !$localModelsEnabled.get() ||
@@ -130,17 +160,16 @@ export function offerLocalRuntimeUpdateTip(copy: Translations['tips'], openLocal
     return false
   }
 
-  if (!status || !status.enabled || !status.runtime_installed || !status.update_available) {
+  const content = runtimeTipContent(status, copy)
+  if (!content) {
     return false
   }
-
-  const tipId = `local-runtime-update:${status.configured_tag}`
+  const { hyperflare, tipId, text } = content
 
   if ($retiredTips.get().includes(tipId) || !localTipDue(Date.now(), $tipShownAt.get()[tipId])) {
     return false
   }
 
-  const text = copy.items['local-runtime-update']
   const offeredIn = generation
   showTip({
     tipId,
@@ -166,7 +195,9 @@ export function offerLocalRuntimeUpdateTip(copy: Translations['tips'], openLocal
 
         dismissTip()
         openLocalModels()
-        void startLocalRuntimeInstall()
+        if (!hyperflare) {
+          void startLocalRuntimeInstall()
+        }
       }
     }
   })

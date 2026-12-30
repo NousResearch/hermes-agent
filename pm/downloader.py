@@ -380,6 +380,7 @@ class Download:
         connections: int = CONNECTIONS,
         partials_dir: Optional[Path] = None,
         pause_event: Optional[threading.Event] = None,
+        authorize: Optional[Callable[[urllib.request.Request], None]] = None,
     ):
         self.sources = [Source(s.url, Path(s.dest), s.sha256, tuple(s.fallbacks), s.http_mirror) for s in sources]
         self.resume = resume
@@ -393,6 +394,12 @@ class Download:
         self._owns_pause_event = pause_event is None
         self._paused = pause_event if pause_event is not None else threading.Event()
         self._durable_done = 0
+        self._authorize = authorize
+
+    def _open(self, request, timeout):
+        if self._authorize:
+            self._authorize(request)
+        return _OPENER.open(request, timeout=timeout)
 
     def pause(self) -> None:
         """Request a stop between chunks; run() raises DownloadPaused."""
@@ -542,7 +549,7 @@ class Download:
         def request():
             self._check_pause()
             req = urllib.request.Request(url, headers={**_UA, "Range": "bytes=0-0"})
-            with _OPENER.open(req, timeout=60) as response:
+            with self._open(req, timeout=60) as response:
                 etag = _strong_etag(response)
                 if response.status == 206:
                     total = _validate_range(response, 0, 1)
@@ -650,7 +657,7 @@ class Download:
         if remote.etag:
             headers["If-Range"] = remote.etag
         request = urllib.request.Request(source.url, headers=headers)
-        with _OPENER.open(request, timeout=120) as response, part.open("r+b") as stream:
+        with self._open(request, timeout=120) as response, part.open("r+b") as stream:
             _validate_range(response, start, end, remote.total)
             if remote.etag and _strong_etag(response) != remote.etag:
                 raise _RangeError("remote representation changed during download")
@@ -763,7 +770,7 @@ class Download:
         covered: _Ranges = []
         request = urllib.request.Request(source.url, headers=_UA)
         try:
-            with _OPENER.open(request, timeout=120) as response, part.open("wb") as stream:
+            with self._open(request, timeout=120) as response, part.open("wb") as stream:
                 if response.status != 200:
                     raise DownloadError(f"unexpected download status: {response.status}")
                 if remote.etag and _strong_etag(response) != remote.etag:

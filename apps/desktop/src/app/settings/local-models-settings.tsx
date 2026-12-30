@@ -97,10 +97,12 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   // a staged model may need only Install runtime, never a new recommendation.
   const qJob = runningQuickstart ?? null
 
-  const needsSetup = status.models.length === 0
+  const needsSetup = status.models.length === 0 && !catalog.some(m => m.hyperflare_fast && m.downloaded)
   // The setup hero is reserved for an automatic recommendation. A
   // spilled model remains visible below, but setup must not silently choose it.
-  const heroModel = catalog.find(c => c.recommended && c.fits) ?? null
+  const recommendations = catalog
+    .filter(c => c.recommended && c.fits)
+    .sort((a, b) => Number(!!a.hyperflare_fast) - Number(!!b.hyperflare_fast))
 
   // An active runtime install/update or model download needs the FULL pane
   // (its row lives there with its controls) — the setup hero must not hide
@@ -113,14 +115,15 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
     (job: LocalRuntimeJob): boolean => job.kind === 'runtime-install' && job.status === 'error'
   )
 
-  if ((qJob || (needsSetup && !configure && heroModel)) && !otherActiveJob && !installStarting && !failedInstall) {
+  if ((qJob || (needsSetup && !configure && recommendations.length > 0)) && !otherActiveJob && !installStarting && !failedInstall) {
     return (
       <LocalModelsQuickstart
         header={header}
-        heroModel={heroModel}
         job={qJob}
+        jobModel={qJob ? catalog.find(m => m.id === qJob.model_id) : undefined}
         lastError={lastError}
         onConfigure={() => setConfigure(true)}
+        recommendations={recommendations}
       />
     )
   }

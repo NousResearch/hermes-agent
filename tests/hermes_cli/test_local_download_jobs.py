@@ -58,6 +58,27 @@ def poll(client, job_id, until=("done", "error", "paused")):
     raise AssertionError(f"job did not settle: {job}")
 
 
+@pytest.mark.parametrize("resumable", [False, True])
+def test_stock_engine_install_during_activation_or_download(client, monkeypatch, resumable):
+    from hermes_cli.web_routers import local_models as lm
+
+    # Switching from Fast can require the first stock install in a non-resumable job.
+    job = lm._job("runtime-install" if resumable else "model-activate", "stock")
+    pause = threading.Event() if resumable else None
+    if resumable:
+        lm._RUNNING[job["job_id"]] = {"pause": pause}
+    calls = []
+
+    def install(backend, **kwargs):
+        calls.append((backend, kwargs["pause_event"]))
+        kwargs["download_progress"](1, 2, {})
+
+    monkeypatch.setattr(lm.binaries, "ensure_engine", install)
+    lm._install_engine_job(job, "cuda")
+    assert calls == [("cuda", pause)]
+    assert job["done_bytes"] == 1
+
+
 def test_browsed_download_can_pause_and_resume_pm_transfer(client, monkeypatch, dl_server):
     from hermes_cli.web_routers import local_models as lm
 

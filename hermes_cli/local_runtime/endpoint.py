@@ -146,11 +146,18 @@ def _kick_managed_boot(config: dict | None) -> None:
 
 
 def _boot_in_flight(config: dict | None) -> bool:
-    """True when the managed runtime is enabled and PM holds an installed engine."""
+    """Wait for the engine selected by this profile, including Fast-only installs."""
     with suppress(Exception):
-        section = (_load_config_if_none(config) or {}).get("local_runtime") or {}
+        config = _load_config_if_none(config) or {}
+        section = config.get("local_runtime") or {}
         if not section.get("enabled"):
             return False
+        from hermes_cli.local_runtime import hyperflare, hyperflare_assets
+
+        if model := hyperflare.selected(config):
+            server = hyperflare.directory() / "llama-server.exe"
+            return server.is_file() and hyperflare_assets.ready(*hyperflare.assets(model))
+
         from hermes_cli.local_runtime.binaries import installed_engine
 
         return installed_engine(section.get("backend") or "auto") is not None

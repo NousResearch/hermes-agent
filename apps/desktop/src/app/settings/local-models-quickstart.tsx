@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react'
+import { type ReactElement, type ReactNode, useId, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { CheckCircle2, Cpu, Loader2, Pause, Zap } from '@/lib/icons'
@@ -7,13 +7,14 @@ import type { LocalCatalogModel, LocalRuntimeJob } from '@/types/hermes'
 
 import { downloadStatusText, LocalModelDownloadActions, ProgressBar } from './local-model-download-progress'
 import { type LocalModelsActionScope, runQuickstart, useLocalModelsActionScope } from './local-models-actions'
-import { SettingsContent } from './primitives'
+import { Pill, SettingsContent } from './primitives'
 
 export interface LocalModelsQuickstartProps {
   /** The standalone Providers page's sub-view switcher (Portal only). */
   header?: ReactNode
   job: LocalRuntimeJob | null
-  heroModel: LocalCatalogModel | null
+  recommendations: LocalCatalogModel[]
+  jobModel: LocalCatalogModel | undefined
   lastError: LocalRuntimeJob | undefined
   onConfigure: () => void
 }
@@ -21,16 +22,23 @@ export interface LocalModelsQuickstartProps {
 // ── Quickstart: the dummy-proof front door ──
 // Until something is servable (runtime + at least one model), the pane
 // leads with a hero that does everything in one click; the full pane
-// stays one 'Let me choose' click away.
+// stays one 'See more options' click away.
 export function LocalModelsQuickstart({
   header,
   job: qJob,
-  heroModel,
+  recommendations,
+  jobModel,
   lastError,
   onConfigure
 }: LocalModelsQuickstartProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { copy, owner } = scope
+  const group = useId()
+  const [selectedId, setSelectedId] = useState<string>()
+  const hasChoice = recommendations.length > 1
+  const heroModel = qJob
+    ? jobModel
+    : (recommendations.find(m => m.id === selectedId) ?? recommendations[0])
   // Stage rail derived from the job phase: engine -> model -> finish.
   const phase = qJob?.phase ?? ''
 
@@ -55,8 +63,9 @@ export function LocalModelsQuickstart({
             )}
           </div>
 
-          <h2 className="text-lg font-semibold text-foreground">
+          <h2 className="flex flex-wrap items-center justify-center gap-2 text-lg font-semibold text-foreground">
             {qJob ? qJob.target : (heroModel?.display_name ?? '')}
+            {(qJob || !hasChoice) && heroModel?.hyperflare_fast && <Pill tone="primary">Beta</Pill>}
           </h2>
 
           {qJob ? (
@@ -113,13 +122,38 @@ export function LocalModelsQuickstart({
                   : copy.quickstartDetail(heroModel.display_name, heroModel.size_label)}
               </p>
 
-              <div className="mt-6 flex items-center justify-center gap-3">
-                <Button onClick={onConfigure} size="sm" variant="outline">
-                  {copy.quickstartConfigure}
-                </Button>
-                <Button onClick={() => void runQuickstart(scope)} size="default">
+              {hasChoice && (
+                <fieldset aria-label="Inference engine" className="mx-auto mt-5 w-fit space-y-3 text-left text-[0.8rem] leading-5">
+                  {recommendations.map(model => (
+                    <label className="flex cursor-pointer items-start gap-2" key={model.id}>
+                      <input
+                        checked={heroModel.id === model.id}
+                        className="mt-1 accent-primary"
+                        name={group}
+                        onChange={() => setSelectedId(model.id)}
+                        type="radio"
+                      />
+                      <span>
+                        <strong className="font-semibold">{model.display_name}</strong>{' '}
+                        <span className="text-muted-foreground">
+                          {model.hyperflare_fast ? '\u2014 Beta engine for faster responses' : '\u2014 Standard llama.cpp'}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+
+              <div className="mt-6 flex flex-col items-center gap-3">
+                <Button
+                  onClick={() => void runQuickstart(scope, hasChoice || heroModel.hyperflare_fast ? heroModel.id : undefined)}
+                  size="default"
+                >
                   <Zap />
                   {copy.quickstartAction}
+                </Button>
+                <Button onClick={onConfigure} size="sm" variant="outline">
+                  {copy.quickstartConfigure}
                 </Button>
               </div>
             </>

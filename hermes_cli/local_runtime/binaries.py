@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 import pm
+import pm.paths
 from pm.downloader import ProgressFn
 
 logger = logging.getLogger(__name__)

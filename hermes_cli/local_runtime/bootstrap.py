@@ -13,6 +13,7 @@ import os
 import time
 from pathlib import Path
 
+from hermes_cli.local_runtime import hyperflare, hyperflare_assets
 from hermes_cli.local_runtime.binaries import runtimes_root
 from hermes_cli.local_runtime.gguf import SPLIT_PART_RE, model_id_from_stem
 
@@ -144,6 +145,8 @@ def staged_models() -> list[Path]:
 
 
 def staged_model_ids() -> list[str]:
+    if model := hyperflare.selected():
+        return [model]
     return [model_id_from_stem(p.stem) for p in staged_models()]
 
 
@@ -432,7 +435,9 @@ def ensure_local_runtime(config: dict, force: bool = False) -> object | None:
         logger.warning("legacy model adoption failed: %s", exc)
     # Residency: no staged models means nothing to serve — don't boot an empty server (delete
     # your last model and boots stop). force boots as ever.
-    if not force and not staged_models():
+    selected = hyperflare.selected(config)
+    hyperflare_dir = hyperflare.directory() if selected else None
+    if not force and not (selected or staged_models()):
         logger.info("local runtime enabled but no models staged; not booting")
         return None
 
@@ -450,7 +455,7 @@ def ensure_local_runtime(config: dict, force: bool = False) -> object | None:
     with _cross_process_boot_lock():
         state = _state_endpoint()
         if state is not None:
-            if not _presets_stale():
+            if hyperflare_dir or not _presets_stale():
                 logger.info("managed llama-server already running (another process)")
                 return None
             logger.info("running server's presets predate the staged models; "
@@ -461,21 +466,30 @@ def ensure_local_runtime(config: dict, force: bool = False) -> object | None:
             from hermes_cli.local_runtime.binaries import installed_engine
             from hermes_cli.local_runtime.supervisor import LlamaServerSupervisor
 
-            engine = installed_engine(section.get("backend", "auto"))
+            if hyperflare_dir:
+                from hermes_cli.local_runtime.binaries import Engine
+                engine = Engine("cuda", hyperflare.BUILD, hyperflare_dir / "llama-server.exe")
+            else:
+                engine = installed_engine(section.get("backend", "auto"))
             if engine is None:
                 logger.info("local runtime enabled but no PM engine installed; use the Local Models pane")
                 return None
             _SERVING_ENGINE = engine
 
-            mdir = models_dir()
+            mdir = hyperflare_assets.runtime_root() / "models" if hyperflare_dir else models_dir()
             mdir.mkdir(parents=True, exist_ok=True)
-            models_max = _admitted_models_max(mdir, int(section.get("models_max", 4)), engine.tag)
-            preset_path = _generate_presets(mdir, runtimes_root() / "presets.ini", models_max,
-                                            engine_tag=engine.tag)
+            models_max = 1 if hyperflare_dir else _admitted_models_max(mdir, int(section.get("models_max", 4)), engine.tag)
+            preset_path = None if hyperflare_dir else _generate_presets(
+                mdir, runtimes_root() / "presets.ini", models_max, engine_tag=engine.tag)
 
             sup = LlamaServerSupervisor(engine.binary, mdir, preset_path=preset_path,
                                         models_max=models_max,
                                         port=int(section.get("port", 0)) or None)
+            if hyperflare_dir:
+                sup.hyperflare_model = selected
+                sup.skip_initial_restore = hyperflare.switching()
+                local = hyperflare.runtime_catalog(mdir.parent, selected)
+                sup.extra_args.extend(["--models-catalog", str(local), "--allowed-root", str(mdir.parent / "assets")])
             try:
                 sup.start()
             except Exception:
@@ -487,7 +501,8 @@ def ensure_local_runtime(config: dict, force: bool = False) -> object | None:
             _SUPERVISOR = sup
             _stop_at_exit()
             logger.info("managed llama-server up at %s (backend=%s tag=%s)", sup.base_url, engine.backend, engine.tag)
-            _start_idle_sweeper(sup)
+            if not hyperflare_dir:
+                _start_idle_sweeper(sup)
             return sup
         except Exception as exc:
             _SERVING_ENGINE = None

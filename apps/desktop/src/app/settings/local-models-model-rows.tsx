@@ -15,6 +15,7 @@ import {
   ejectModel,
   isActiveStatus,
   type LocalModelsActionScope,
+  runQuickstart,
   useLocalModelsActionScope
 } from './local-models-actions'
 import { ListRow, Pill } from './primitives'
@@ -44,8 +45,8 @@ function runningActivation(jobs: readonly LocalRuntimeJob[], modelId: null | str
   )
 }
 
-function activationDisabled(status: LocalModelsStatus, jobs: readonly LocalRuntimeJob[]): boolean {
-  if (!status.runtime_installed && !status.server_running) {
+function activationDisabled(status: LocalModelsStatus, jobs: readonly LocalRuntimeJob[], fast = false): boolean {
+  if (!fast && !status.runtime_installed && !status.server_running) {
     return true
   }
 
@@ -138,13 +139,11 @@ export interface CatalogModelRowProps {
   jobs: readonly LocalRuntimeJob[]
 }
 
-export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): ReactElement {
-  const scope: LocalModelsActionScope = useLocalModelsActionScope()
-  const { copy, owner } = scope
-  const dJob: LocalRuntimeJob | null = runningDownloadFor(jobs, model.id)
-
-  const anyDownloadRunning = jobs.some(j => j.kind === 'model-download' && isActiveStatus(j.status))
-
+function downloadedModelActions(
+  { model, status, jobs }: CatalogModelRowProps,
+  scope: LocalModelsActionScope
+): ReactElement {
+  const { copy } = scope
   const activateTarget = model.downloaded_model_id ?? model.model_id
   const isActive = Boolean(activateTarget && status.active_model_id === activateTarget)
   const residency: Residency = residencyOf(status, activateTarget)
@@ -152,48 +151,94 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
   const activating: boolean = runningActivation(jobs, activateTarget)
 
   return (
+    <div className="flex items-center justify-end gap-2">
+      <ResidencyPills residency={residency} />
+
+      {isActive && (!model.hyperflare_fast || (status.server_running && (isLoaded || isLoadingNow))) ? (
+        <Tip label={copy.activeDetail}>
+          <Pill tone="primary">
+            <Check className="mr-1 size-3" />
+            {copy.activePill}
+          </Pill>
+        </Tip>
+      ) : (
+        <Button
+          className={cn(activating && '[&_svg]:animate-spin')}
+          disabled={activationDisabled(status, jobs, !!model.hyperflare_fast)}
+          onClick={() =>
+            model.hyperflare_fast
+              ? void runQuickstart(scope, model.id)
+              : void activateModel(scope, activateTarget ?? null, model.display_name)
+          }
+          size="sm"
+        >
+          {activating ? <Loader2 /> : <Check />}
+          {activating ? copy.activating : copy.useAction}
+        </Button>
+      )}
+
+      {isLoaded && !model.hyperflare_fast && <EjectModelButton modelId={activateTarget ?? model.id} />}
+
+      {(!model.hyperflare_fast || !isActive) && <DeleteModelButton modelId={model.downloaded_model_id ?? model.id} />}
+    </div>
+  )
+}
+
+function catalogDownloadActions(
+  { model, status, jobs }: CatalogModelRowProps,
+  scope: LocalModelsActionScope,
+  dJob: LocalRuntimeJob | null
+): ReactElement {
+  const { copy, owner } = scope
+  const anyDownloadRunning = jobs.some(j => j.kind === 'model-download' && isActiveStatus(j.status))
+  const needsStandardSetup =
+    !model.hyperflare_fast &&
+    status.hyperflare_available &&
+    !status.runtime_installed &&
+    model.fits &&
+    !model.needs_engine &&
+    !dJob
+
+  return needsStandardSetup ? (
+    <Button
+      disabled={anyDownloadRunning || jobs.some(j => j.kind === 'model-activate' && j.status === 'running')}
+      onClick={() => void runQuickstart(scope, model.id)}
+      size="sm"
+      variant="outline"
+    >
+      <Download />
+      {copy.quickstartAction}
+    </Button>
+  ) : dJob ? (
+    <LocalModelDownloadActions job={dJob} owner={owner} />
+  ) : (
+    <Button
+      disabled={!model.fits || anyDownloadRunning || (!model.hyperflare_fast && !status.runtime_installed)}
+      onClick={() => void downloadCatalogModel(scope, model)}
+      size="sm"
+      variant="outline"
+    >
+      <Download />
+      {copy.downloadAction(model.size_label)}
+    </Button>
+  )
+}
+
+export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): ReactElement {
+  const scope: LocalModelsActionScope = useLocalModelsActionScope()
+  const { copy } = scope
+  const dJob: LocalRuntimeJob | null = runningDownloadFor(jobs, model.id)
+
+  const activateTarget = model.downloaded_model_id ?? model.model_id
+  const isActive = Boolean(activateTarget && status.active_model_id === activateTarget)
+  const residency: Residency = residencyOf(status, activateTarget)
+  const { isLoaded, isLoadingNow } = residency
+  return (
     <ListRow
       action={
-        model.downloaded ? (
-          <div className="flex items-center justify-end gap-2">
-            <ResidencyPills residency={residency} />
-
-            {isActive ? (
-              <Tip label={copy.activeDetail}>
-                <Pill tone="primary">
-                  <Check className="mr-1 size-3" />
-                  {copy.activePill}
-                </Pill>
-              </Tip>
-            ) : (
-              <Button
-                className={cn(activating && '[&_svg]:animate-spin')}
-                disabled={activationDisabled(status, jobs)}
-                onClick={() => void activateModel(scope, activateTarget ?? null, model.display_name)}
-                size="sm"
-              >
-                {activating ? <Loader2 /> : <Check />}
-                {activating ? copy.activating : copy.useAction}
-              </Button>
-            )}
-
-            {isLoaded && <EjectModelButton modelId={activateTarget ?? model.id} />}
-
-            <DeleteModelButton modelId={model.downloaded_model_id ?? model.id} />
-          </div>
-        ) : dJob ? (
-          <LocalModelDownloadActions job={dJob} owner={owner} />
-        ) : (
-          <Button
-            disabled={!model.fits || anyDownloadRunning || !status.runtime_installed}
-            onClick={() => void downloadCatalogModel(scope, model)}
-            size="sm"
-            variant="outline"
-          >
-            <Download />
-            {copy.downloadAction(model.size_label)}
-          </Button>
-        )
+        model.downloaded
+          ? downloadedModelActions({ model, status, jobs }, scope)
+          : catalogDownloadActions({ model, status, jobs }, scope, dJob)
       }
       below={
         dJob ? (
@@ -268,8 +313,9 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
         </>
       }
       title={
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex flex-wrap items-center gap-2">
           {model.display_name}
+          {model.hyperflare_fast && <Pill tone="primary">Beta</Pill>}
 
           {model.recommended &&
             (model.recommended_reason ? (

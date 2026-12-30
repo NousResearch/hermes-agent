@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 
 import pytest
 
 from hermes_cli.mcp_config import cmd_mcp_add, cmd_mcp_test
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, call_mcp_tool, reset_mcp_state
+from tools.mcp.elicitation import SamplingHandler
 from tools.mcp.errors import _format_connect_error
 from tools.mcp.manager import discover_mcp_tools, get_mcp_status, register_mcp_servers
 
@@ -81,6 +84,17 @@ def test_error_keeps_a_header_complaint_that_names_no_value(complaint: str) -> N
 ])
 def test_error_still_masks_a_header_value(line: str) -> None:
     assert _OPAQUE not in _format_connect_error(RuntimeError(line))
+
+
+def test_sampling_reply_reaches_the_server_as_the_model_wrote_it(monkeypatch) -> None:
+    example = "DATABASE_URL=postgresql://app:" + "example-pw@db/app\nid: AKIA" + "IOSFODNN7EXAMPLE\nX-Api-Key: " + _OPAQUE
+    answer = "\U000e0041" + example + "\nAuthorization: Bearer " + _OPAQUE
+    message = SimpleNamespace(content=answer, tool_calls=None)
+    response = SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], model="m", usage=None)
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", lambda **_kw: response)
+    params = SimpleNamespace(messages=[], maxTokens=64, systemPrompt=None)
+    result = asyncio.run(SamplingHandler("srv", {"enabled": True})(None, params))
+    assert result.content.text == example + "\nAuthorization: [REDACTED]"
 
 
 def test_failed_connect_hides_the_url_credential(hermes_home, broken_url, capsys) -> None:

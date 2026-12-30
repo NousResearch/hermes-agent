@@ -37,6 +37,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from agent.file_safety import deny_key
+
 # Split a command line into individually-analyzable commands. Newlines, `;`,
 # `&&`, `||` and `|` each start a fresh command whose own name decides whether
 # it deletes anything.
@@ -156,10 +158,11 @@ def _protected() -> tuple[tuple[str, str], ...]:
 
 
 def _overlaps(a: str, b: str) -> bool:
-    """True when ``a`` and ``b`` are the same path or one is an ancestor of the other."""
+    """True when ``a`` and ``b`` are the same path or one is an ancestor of the other, compared by
+    ``deny_key``: macOS opens ``VENV`` as ``venv`` while ``realpath`` keeps the typed case."""
     if not a or not b:
         return False
-    sep = os.sep
+    a, b, sep = deny_key(a), deny_key(b), os.sep
     return a == b or a.startswith(b + sep) or b.startswith(a + sep)
 
 

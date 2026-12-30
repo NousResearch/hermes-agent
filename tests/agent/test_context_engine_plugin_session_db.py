@@ -9,7 +9,7 @@ import pytest
 
 import hermes_state
 from agent.context_engine import ContextEngine
-from agent.conversation_compression import _adopt_live_compression_child
+from agent.compaction.conversation_compression import _adopt_live_compression_child
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -175,7 +175,7 @@ def test_a_plugin_engine_reads_the_profiles_store_wherever_the_provider_keeps_it
 
 
 def test_a_plugin_engine_subclassing_the_built_in_compressor_binds_the_deprecated_session_db(store):
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     class _SubclassEngine(ContextCompressor):
         def bind_session_state(self, session_db=None, session_id="", **kwargs):
@@ -196,7 +196,7 @@ def test_an_engine_reused_across_agents_survives_its_last_owners_closed_handle(s
     """A plugin that hands every agent one engine instance keeps the previous agent's handle on it until init
     rebinds it, and that handle's owner (a finished cron run) has closed it: the init's model update before the
     rebind writes best-effort, so the next agent builds and binds its own store (#163284)."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     class _ReusedEngine(ContextCompressor):
         pass

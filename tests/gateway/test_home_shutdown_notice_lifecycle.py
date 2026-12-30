@@ -131,10 +131,13 @@ class _KilledDuringDrain(Exception):
 
 
 @pytest.mark.asyncio
-async def test_a_process_killed_during_drain_still_owes_hello_and_spends_its_slot(runner, monkeypatch):
-    """The goodbye is out before the drain; a lifetime that ends there must already have recorded it."""
+@pytest.mark.parametrize("restart", [False, True], ids=["stop", "manual-restart"])
+async def test_a_process_killed_during_drain_still_owes_hello_and_spends_its_slot(runner, monkeypatch, restart):
+    """The goodbye is out before the drain; a lifetime that ends there must already have recorded it.
+    ``hermes gateway restart`` without a service manager kills a drain that outlasts its wait."""
     from gateway.run import GatewayRunner
     runner, adapter = runner
+    runner._restart_requested = restart
 
     async def _killed(*_a, **_k):
         raise _KilledDuringDrain

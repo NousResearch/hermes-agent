@@ -1,8 +1,16 @@
 import { useStore } from '@nanostores/react'
 import type { ComponentProps, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { FadeScroll } from '@/components/ui/fade-scroll'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
@@ -11,6 +19,7 @@ import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape
 import { Eye, EyeOff } from '@/lib/icons'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import {
+  $portalPinnedByActivity,
   $portalPinnedSectionHeight,
   $portalPinnedSectionOpen,
   $portalPinnedShowDetails
@@ -18,6 +27,7 @@ import {
 import { recordIaAction } from '@/store/ia-metrics'
 
 import { FocusedSessionList } from './focused-session-list'
+import { byChatActivity, type TurnActivity } from './portal/agent-chat-order'
 import { PortalSectionHeader } from './portal/portal-section-header'
 
 const KEY_STEP_PX = 16
@@ -317,10 +327,53 @@ function PinnedDetailsToggle({ hideLabel, showLabel }: DetailsToggleProps) {
   )
 }
 
+function PinnedOrderMenu({ updated }: { updated: boolean }) {
+  const { t } = useI18n()
+  const f = t.sidebar.filter
+
+  return (
+    <DropdownMenu>
+      <Tip label={f.ordering}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            aria-label={f.ordering}
+            className="portal-section-action"
+            size="icon-xs"
+            type="button"
+            variant="ghost"
+          >
+            <Codicon aria-hidden name={updated ? 'clock' : 'list-ordered'} size="0.875rem" />
+          </Button>
+        </DropdownMenuTrigger>
+      </Tip>
+      <DropdownMenuContent align="end">
+        <DropdownMenuRadioGroup
+          onValueChange={value => $portalPinnedByActivity.set(value === 'updated')}
+          value={updated ? 'updated' : 'manual'}
+        >
+          <DropdownMenuRadioItem value="manual">{f.manual}</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="updated">{f.updated}</DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+interface PinnedSessionsProps extends ComponentProps<typeof FocusedSessionList> {
+  turnActivity?: TurnActivity
+}
+
 /** Pinned is drawn only while it holds rows (HADESK-132); an empty one is the sidebar's own drop
  *  shelf (see PortalPinnedShelf). */
-export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSessionList>) {
+export function SimplifiedPinnedSessions({ turnActivity, ...props }: PinnedSessionsProps) {
   const { t } = useI18n()
+  const byActivity = useStore($portalPinnedByActivity)
+  // Explicit sidebar sorts supply already ranked rows, without a manual reorder callback.
+  const updated = Boolean(props.onReorder && byActivity)
+  const sessions = useMemo(
+    () => (updated ? [...props.sessions].sort(byChatActivity(turnActivity)) : props.sessions),
+    [props.sessions, turnActivity, updated]
+  )
   const pinsOpen = useStore($portalPinnedSectionOpen)
   const height = useStore($portalPinnedSectionHeight)
   const showDetails = useStore($portalPinnedShowDetails)
@@ -345,9 +398,11 @@ export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSes
     >
       <PortalSectionHeader
         action={
-          // The eye governs rows; a collapsed Pinned has none on screen.
           pinsOpen && (
-            <PinnedDetailsToggle hideLabel={t.sidebar.hidePinnedDetails} showLabel={t.sidebar.showPinnedDetails} />
+            <>
+              {props.onReorder && sessions.length > 1 && <PinnedOrderMenu updated={updated} />}
+              <PinnedDetailsToggle hideLabel={t.sidebar.hidePinnedDetails} showLabel={t.sidebar.showPinnedDetails} />
+            </>
           )
         }
         label={t.sidebar.pinned}
@@ -359,7 +414,14 @@ export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSes
       />
       {pinsOpen && (
         <FadeScroll className="portal-section-scroll" maxHeight="none">
-          <FocusedSessionList {...props} agentDetails={showDetails} showAgent />
+          <FocusedSessionList
+            {...props}
+            agentDetails={showDetails}
+            onReorder={updated ? undefined : props.onReorder}
+            preserveRootOrder={!updated}
+            sessions={sessions}
+            showAgent
+          />
         </FadeScroll>
       )}
       {pinsOpen && <PinnedResizeHandle label={t.sidebar.resizePinned} sectionId={sectionId} sectionRef={sectionRef} />}

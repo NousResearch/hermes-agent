@@ -38,5 +38,5 @@ export function createNotificationRegistry({ ttlMs = NOTIFICATION_RETENTION_TTL_
     timer.unref()
   }
 
-  return { retain, has: (notification: RetainedNotification) => live.has(notification) }
+  return { retain, has: (notification: EventEmitter) => live.has(notification as RetainedNotification) }
 }

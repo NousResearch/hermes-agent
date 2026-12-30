@@ -39,12 +39,14 @@ import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enPromptCache } from './en_prompt_cache'
 import { enReportExport } from './en_report_export'
+import { enReviewContext } from './en_review_context'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
 import { enUpdateWait } from './en_update_wait'
+import { enVersionHistory } from './en_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
@@ -131,7 +133,7 @@ export const en: Translations = {
       reason: {
         finishSignIn: 'Finish the sign-in in your browser.',
         reconnect: 'Reconnect to keep this app working.',
-        serverError: 'The server refused the connection.',
+        serverError: 'Hermes could not connect to this server.',
         serverNeedsAuth: 'Sign in to let this server answer.'
       }
     },
@@ -381,8 +383,8 @@ export const en: Translations = {
   },
 
   fileMenu: {
-    revealFinder: 'Reveal in Finder',
-    revealExplorer: 'Reveal in File Explorer',
+    revealFinder: 'Show in Finder',
+    revealExplorer: 'Show in Explorer',
     revealFileManager: 'Open containing folder',
     revealInSidebar: 'Reveal in filetree',
     copyPath: 'Copy path',
@@ -549,6 +551,8 @@ export const en: Translations = {
       scheduleTitleNamed: session => `Hermes wants to schedule a job — ${session}`,
       scheduleEditTitle: 'Hermes wants to change a job',
       scheduleEditTitleNamed: session => `Hermes wants to change a job — ${session}`,
+      spendTitle: 'Hermes wants to start a paid video',
+      spendTitleNamed: session => `Hermes wants to start a paid video — ${session}`,
       allowAction: 'Allow',
       denyAction: 'Deny',
       inputTitle: 'Input needed',
@@ -627,7 +631,8 @@ export const en: Translations = {
       profiles: 'Profiles',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'View'
+      view: 'View',
+      editor: 'File editor (fixed keys)'
     },
     actions: {
       'keybinds.openPanel': 'Open keyboard shortcuts',
@@ -696,6 +701,7 @@ export const en: Translations = {
       'view.findInPage': 'Find in page',
       'view.findNext': 'Find next match',
       'view.findPrevious': 'Find previous match',
+      'view.editPreview': 'Edit previewed file',
       'view.tabSlot.1': 'Switch to tab 1',
       'view.tabSlot.2': 'Switch to tab 2',
       'view.tabSlot.3': 'Switch to tab 3',
@@ -739,7 +745,16 @@ export const en: Translations = {
       'composer.slash': 'Slash command palette',
       'composer.help': 'Quick help',
       'composer.history': 'Cycle popover / history',
-      'composer.cancel': 'Close popover · cancel run'
+      'composer.cancel': 'Close popover · cancel run',
+      'editor.save': 'Save file',
+      'editor.comment': 'Comment or uncomment lines',
+      'editor.indent': 'Indent lines',
+      'editor.outdent': 'Outdent lines',
+      'editor.moveLine': 'Move line up / down',
+      'editor.deleteLine': 'Delete line',
+      'editor.undo': 'Undo',
+      'editor.redo': 'Redo',
+      'editor.cancel': 'Cancel editing'
     }
   },
 
@@ -1445,6 +1460,7 @@ export const en: Translations = {
       updateAllConfirmDesc:
         'Hermes updates and restarts on each of these. Turns running on them stop until it is back.',
       updateSkippedCloud: 'Managed by Hermes Cloud',
+      updateSkippedRunningWork: 'Not updated yet: work is still running here',
       updateSkippedTargetChanged: 'Not updated: it now points at a different address than the one you confirmed',
       updateUpToDate: 'Up to date',
       updateAvailableShort: 'Update available',
@@ -1674,6 +1690,9 @@ export const en: Translations = {
       authenticatedTitle: 'Authenticated',
       authenticatedMessage: (server, count) => `${server}: ${count} ${count === 1 ? 'tool' : 'tools'}`,
       authenticate: 'Authenticate',
+      signInKept: server => `Your previous sign-in to ${server} is still in use.`,
+      keepSignIn: 'Keep',
+      signedOut: server => `Signed out of ${server}.`,
       noOutput: 'No output yet.',
       deepLinkTitle: 'Add MCP server?',
       deepLinkDescription:
@@ -1995,6 +2014,7 @@ export const en: Translations = {
     },
     providers: {
       connectAccount: 'Connect an account',
+      signInCheckFailed: "Couldn't check this sign-in",
       haveApiKey: 'Have an API key instead?',
       intro:
         'Sign in with a subscription — no API key to copy. Hermes runs the browser sign-in for you, right here in the app.',
@@ -2495,6 +2515,9 @@ export const en: Translations = {
     steerQueued: 'Queued for the next checkpoint',
     stopRequested: 'Stop requested',
     requestRejected: 'The subagent did not accept the request',
+    requestUnconfirmed: 'Delivery unconfirmed. Check the subagent’s progress before sending again.',
+    steerUnavailable: 'The Hermes running this chat cannot steer subagents. Update it where this chat runs.',
+    stopUnavailable: 'The Hermes running this chat cannot stop one subagent. Update it where this chat runs, or stop the whole turn.',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} workers`,
     workersActive: count => `${count} active`,
@@ -2613,7 +2636,7 @@ export const en: Translations = {
     sectionEntries: {
       sessions: { title: 'Sessions panel', detail: 'Search, pin, and manage sessions' },
       system: { title: 'System panel', detail: 'Gateway status, logs, and diagnostics' },
-      usage: { title: 'Usage panel', detail: 'Token, cost, and skill activity' }
+      usage: { title: 'Usage panel', detail: 'Token and skill activity' }
     },
     providerNavigate: 'Navigate',
     providerSessions: 'Sessions',
@@ -2649,8 +2672,6 @@ export const en: Translations = {
     statSessions: 'Sessions',
     statApiCalls: 'API calls',
     statTokens: 'Tokens in/out',
-    statCost: 'Est. cost',
-    actualCost: cost => `actual ${cost}`,
     loadingUsage: 'Loading usage...',
     noUsage: period => `No usage in the last ${period} days.`,
     retry: 'Retry',
@@ -3441,7 +3462,6 @@ export const en: Translations = {
       updated: 'Updated',
       created: 'Created',
       tokens: 'Tokens',
-      cost: 'Cost',
       manual: 'Manual',
       preview: 'Preview',
       pr: 'PR',
@@ -3522,6 +3542,8 @@ export const en: Translations = {
     row: {
       pin: 'Pin',
       unpin: 'Unpin',
+      pinFailed: "Couldn't pin session",
+      unpinFailed: "Couldn't unpin session",
       markUnread: 'Mark as unread',
       markRead: 'Mark as read',
       unreadFailed: 'Could not update unread state',
@@ -3606,6 +3628,7 @@ export const en: Translations = {
     switchProfileFailed: profile => `Couldn’t switch to ${profile}`,
     willSendTo: profile => `Will send to ${profile}`,
     placeholderStarting: 'Starting Hermes...',
+    placeholderPreparingPlugins: 'Preparing plugins after an update (a few minutes)…',
     placeholderReconnecting: 'Reconnecting to Hermes…',
     placeholderFollowUp: 'Send follow-up',
     useSuggestion: 'Use suggestion',
@@ -3771,7 +3794,7 @@ export const en: Translations = {
       '/hatch': 'Generate a new pet (opens the pet generator)',
       '/learn': 'Learn a reusable skill from anything you describe (dirs, URLs, this chat, notes)',
       '/init': 'Generate or update AGENTS.md project instructions from a repo scan',
-      '/suggestions': 'Review suggested automations (accept/dismiss)',
+      '/suggestions': 'Review suggested automations',
       '/blueprint': 'Set up an automation from a blueprint template',
       '/browser': 'Manage the agent browser [connect|disconnect|status]',
       '/palette': 'Open the fuzzy command palette (also Ctrl+P)',
@@ -3844,6 +3867,9 @@ export const en: Translations = {
     queueResumeTip: 'Paused by Stop — resume sending the queued turns',
     queueStuckTitle: 'Queued message not sent',
     queueStuckBody: 'A queued turn kept failing to send. It is still in the queue — try sending it again.',
+    queueUnsavedTitle: 'Queued message not saved',
+    queueUnsavedBody:
+      "Hermes couldn't save your queued message on this device. It will still be sent, but keep Hermes open until then or the message will be lost.",
     queueDroppedTitle: 'Queued prompt dropped',
     queueDroppedBody:
       'This background queue entry was dropped because its session could not be resumed after repeated attempts. Nothing else in the queue was affected.',
@@ -3931,6 +3957,7 @@ export const en: Translations = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `Subagent updates delayed · ${seconds}s`,
     hideStack: 'Hide status stack',
     showStack: 'Show status stack',
     agents: 'Agents',
@@ -4068,7 +4095,12 @@ export const en: Translations = {
       revert: 'Revert',
       revertAll: 'Revert all',
       revertConfirm: 'Discard changes to this file and restore it to the committed state? This cannot be undone.',
+      revertFolderConfirm: 'This whole folder is new. Delete it and everything inside? This cannot be undone.',
       revertAllConfirm: 'Discard every change and restore files to the committed state? This cannot be undone.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Discards ${count} change${count === 1 ? '' : 's'}${newFolders > 0 ? `, including ${newFolders} new folder${newFolders === 1 ? '' : 's'} and everything inside` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Showing ${shown} of ${total} changes. Stage all, Revert all and Commit also reach the ones not shown.`,
       staged: 'Staged',
       noChanges: 'No changes',
       notRepo: 'Not a git repository',
@@ -4079,6 +4111,7 @@ export const en: Translations = {
       pinnedTo: title => `Pinned to ${title}`,
       pinnedToOtherChat: 'Pinned to another chat',
       readOnlyScope: 'Read-only view — stage, revert, and commit apply to Uncommitted',
+      ...enReviewContext,
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Message (${shortcut} to commit)`,
@@ -4798,6 +4831,9 @@ export const en: Translations = {
     diskChangedTitle: 'File changed on disk',
     diskChangedBody:
       'This file changed since you opened it. Overwrite it with your version, or discard your edits and reload?',
+    diskChangedKeepBoth:
+      'Hermes or another program changed this file while you were editing. Your changes are in different places, so both can be kept.',
+    keepBoth: 'Keep both',
     overwrite: 'Overwrite',
     discardReload: 'Discard & reload',
     console: {
@@ -4821,7 +4857,8 @@ export const en: Translations = {
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
     web: enPreviewWeb,
-    reportExport: enReportExport
+    reportExport: enReportExport,
+    versionHistory: enVersionHistory
   },
 
   interfaceMode: {
@@ -4931,12 +4968,12 @@ export const en: Translations = {
       processingPrompt: 'Processing prompt',
       waitingForModel: model => `Waiting for ${model}`,
       waitingForResponse: 'Waiting for response',
-      waitingFirstToken: model => `Waiting for ${model} · first token`,
       waitingSlowModel: model => `Waiting for ${model} · taking longer than usual`,
       waitingSlowResponse: 'Taking longer than usual',
       stillThinking: 'Still thinking',
       reviewingToolOutput: 'Reviewing tool output',
       continuingWithModel: model => `Continuing with ${model}`,
+      finishingUp: 'Finishing up',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Will resume when the background task finishes'
@@ -5039,6 +5076,11 @@ export const en: Translations = {
       errorUpdateApiKey: 'Update API key',
       errorSignInAgain: provider => `Sign in to ${provider} again`,
       errorSignInFreeTier: 'Sign in or sign up for Nous Portal',
+      errorProviderMissing: {
+        title: 'No AI provider is connected yet',
+        body: 'Connect one, then send your message again.',
+        action: 'Connect a provider'
+      },
       errorConnectProvider: 'Use a different provider',
       errorOauthExpired: provider => `Your ${provider} sign-in expired or was revoked. Sign in again to keep chatting.`,
       errorOpenLogs: 'Open logs',
@@ -5121,6 +5163,16 @@ export const en: Translations = {
       copyPath: 'Copy path',
       failedCalls: (count: number) => `${count} tool call${count === 1 ? '' : 's'} failed`,
       notRecordedCalls: (count: number) => `${count} more tool call${count === 1 ? '' : 's'} not recorded`,
+      drafting: {
+        browser: 'Preparing browser action…',
+        command: 'Writing command…',
+        delegate: 'Preparing task…',
+        edit: 'Preparing edit…',
+        lookup: 'Preparing file lookup…',
+        other: 'Preparing tool call…',
+        page: 'Preparing to open page…',
+        search: 'Preparing search…'
+      },
       skillActivity: {
         loading: 'Loading skill',
         loaded: 'Loaded skill',
@@ -5161,6 +5213,39 @@ export const en: Translations = {
       loadingFullOutput: 'Loading…',
       loadFullOutputFailed: 'Could not load full output',
       retryLoadFullOutput: 'Try again',
+      inputLabel: 'Input',
+      outputLabel: 'Output',
+      noOutput: 'No output.',
+      copyInput: 'Copy input',
+      inputTruncated: (shown, total) => `… (${shown} of ${total} chars shown — use Copy input for full value)`,
+      usingIntegration: service => `Using ${service}`,
+      usedIntegration: service => `Used ${service}`,
+      usedIntegrationsTwo: (first, second) => `Used ${first} and ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `Used ${first}, ${second}, and ${extra} more`,
+      nativeTitles: {
+        delegate_task: { done: 'Delegated a task', pending: 'Delegating a task' },
+        desktop_project: { done: 'Updated workspace', pending: 'Updating workspace' },
+        kanban_attach: { done: 'Attached a file to a task', pending: 'Attaching a file to a task' },
+        kanban_attach_url: { done: 'Attached a link to a task', pending: 'Attaching a link to a task' },
+        kanban_attachments: { done: 'Checked task attachments', pending: 'Checking task attachments' },
+        kanban_block: { done: 'Blocked a task', pending: 'Blocking a task' },
+        kanban_comment: { done: 'Commented on a task', pending: 'Commenting on a task' },
+        kanban_complete: { done: 'Completed a task', pending: 'Completing a task' },
+        kanban_create: { done: 'Created a task', pending: 'Creating a task' },
+        kanban_heartbeat: { done: 'Updated task progress', pending: 'Updating task progress' },
+        kanban_link: { done: 'Linked tasks', pending: 'Linking tasks' },
+        kanban_list: { done: 'Checked tasks', pending: 'Checking tasks' },
+        kanban_request_changes: { done: 'Requested task changes', pending: 'Requesting task changes' },
+        kanban_request_review: { done: 'Requested task review', pending: 'Requesting task review' },
+        kanban_schedule: { done: 'Scheduled a task', pending: 'Scheduling a task' },
+        kanban_show: { done: 'Opened a task', pending: 'Opening a task' },
+        kanban_unblock: { done: 'Unblocked a task', pending: 'Unblocking a task' },
+        manage_connections: { done: 'Checked connections', pending: 'Checking connections' },
+        session_search: { done: 'Searched past chats', pending: 'Searching past chats' },
+        skill_manage: { done: 'Updated a skill', pending: 'Updating a skill' },
+        skill_view: { done: 'Loaded a skill', pending: 'Loading a skill' },
+        skills_list: { done: 'Checked skills', pending: 'Checking skills' }
+      },
       actions: {
         read: 'Read',
         reading: 'Reading',
@@ -5172,7 +5257,8 @@ export const en: Translations = {
         ran: 'Ran',
         running: 'Running',
         ranCode: 'Ran code',
-        runningCode: 'Scripting'
+        runningCode: 'Scripting',
+        blocked: 'Blocked'
       },
       prefixes: {
         browser: 'Browser',

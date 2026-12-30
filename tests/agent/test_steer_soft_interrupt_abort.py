@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.interrupt_compat import request_hard_interrupt
 from hermes_state import SessionDB
 from run_agent import AIAgent
 
@@ -115,3 +116,53 @@ def test_backoff_interrupt_follows_the_same_rule(tmp_path, kind):
         assert agent._pending_steer is None
     finally:
         db.close()
+
+
+SYSTEM_STOPS = {
+    "gateway-shutdown": (lambda a: request_hard_interrupt(a, "Gateway shutting down", tool_reason="gateway shutdown"),
+                         "interrupted_by_system(gateway_shutdown)"),
+    "liveness-watchdog": (INTERRUPTS["liveness-watchdog"], "interrupted_by_system(turn_liveness_watchdog)"),
+}
+
+
+@pytest.mark.parametrize("kind", [*SYSTEM_STOPS, "user-stop", "incoming-message"])
+def test_backoff_interrupt_names_its_system_issuer(tmp_path, kind):
+    """The abort exit reads the issuer before settling clears it, so a system stop during the retry
+    backoff is attributed to its producer; a human stop keeps the bare interrupted result."""
+    from agent.turn_interrupt_exit import interruptible_backoff_sleep
+    from hermes_cli.observability.shared_metrics_contract import task_terminal_state
+
+    db = SessionDB(tmp_path / "state.db")
+    try:
+        agent = _agent(db)
+        (SYSTEM_STOPS[kind][0] if kind in SYSTEM_STOPS else INTERRUPTS[kind])(agent)
+        result = interruptible_backoff_sleep(
+            agent, 5.0, None, messages=[{"role": "user", "content": "do the task"}],
+            conversation_history=[], api_call_count=1, abort_message="Interrupted during backoff.",
+            interrupt_text="Operation interrupted: retrying API call.", activity_label="backoff",
+        )
+        assert result is not None and result["interrupted"] is True
+        assert agent._interrupt_requested is False
+        if kind in SYSTEM_STOPS:
+            assert result["turn_exit_reason"] == SYSTEM_STOPS[kind][1]
+            assert task_terminal_state(result) == ("cancelled", "system_aborted", "system_aborted")
+        else:
+            assert "turn_exit_reason" not in result
+            assert task_terminal_state(result) == ("cancelled", "user_cancelled", "user_cancelled")
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("kind", ["liveness-watchdog", "user-stop"])
+def test_provider_error_abort_reports_issuer_to_turn_end_observers(tmp_path, kind):
+    """Downstream: the provider-error early return reaches ``on_session_end`` with the issuer intact."""
+    from hermes_cli.observability.shared_metrics_contract import task_terminal_state
+
+    ends: list[dict] = []
+    with patch("hermes_cli.lifecycle.invoke_hook",
+               side_effect=lambda name, **kw: ends.append(kw) if name == "on_session_end" else None):
+        _agent_obj, result = _run_error_turn_interrupted(tmp_path, kind)
+    assert result["interrupted"] is True
+    assert len(ends) == 1
+    expected = "system_aborted" if kind == "liveness-watchdog" else "user_cancelled"
+    assert task_terminal_state(ends[0]) == ("cancelled", expected, expected)

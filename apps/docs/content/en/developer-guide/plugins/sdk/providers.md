@@ -196,7 +196,7 @@ ContextEngine.on_session_end(session_id: str, messages: list[dict[str, Any]]) ->
 
 ### ContextEngine.compaction_session [#context-engine-compaction-session]
 
-Host-owned `CompactionSession` for this engine: its window follows `context_length` and `threshold_tokens` (`agent.compaction.turn.session_host.engine_policy`); the host reads it for provider-stated window clamping and resets it at session boundaries. Engines need not touch it.
+Host-owned `CompactionSession` for this engine: its window follows `context_length` and `threshold_tokens` (`agent.compaction.turn.runtime_bridge.engine_policy`); the host reads it for provider-stated window clamping and resets it at session boundaries. Engines need not touch it.
 
 ```python
 ContextEngine.compaction_session: CompactionSession
@@ -1945,7 +1945,7 @@ resolve_output_format(value: Optional[str]) -> str
 
 ## save_b64_image [#save_b64_image]
 
-Decode base64 image data into `$HERMES_HOME/cache/generated/images/`; return the path.
+Decode base64 image data into `$HERMES_HOME/cache/generated/images/`; return the path. Raises `ValueError` when the data is empty or decodes to more than 100 MB.
 
 `from hermes_sdk.providers import save_b64_image`
 

@@ -2,7 +2,8 @@
 minimal. Config: ``display.runtime_footer: {enabled: bool, fields: [model, context_pct, cwd]}``
 (order shown; drop any to hide), per-platform override ``display.platforms.<p>.runtime_footer``,
 toggled by ``/footer on|off``. Fields: ``model`` (vendor prefix dropped), ``context_pct`` (last-call
-occupancy), ``tokens`` (opt-in, local turn usage), ``latency`` (opt-in, turn wall-clock), ``served_model`` (opt-in, ``alias → served``: the deployment a routing
+occupancy), ``tokens`` (opt-in, local usage booked during the turn), ``latency`` (opt-in, turn wall-clock),
+``served_model`` (opt-in, ``alias → served``: the deployment a routing
 proxy reported via ``x-litellm-model-id`` / ``x-litellm-model-api-base``, or Hermes' own fallback
 route; skipped when the served model is the requested one), ``cwd`` (home-relative). ``gateway/run.py`` appends the footer to the
 final response only (never to tool-progress or streaming partials); when streaming already
@@ -74,7 +75,7 @@ def resolve_footer_config(user_config: dict[str, Any] | None, platform_key: str 
 
 @dataclasses.dataclass(frozen=True)
 class FooterTokens:
-    """Agent counters at a turn boundary. Prompt includes cache reads, output includes reasoning."""
+    """Local usage booked between the two snapshots includes any cache keep-alives in that window."""
 
     prompt: int
     output: int

@@ -30,6 +30,8 @@ _EPHEMERAL_EVENT_TYPES = event_replay.STREAMING_EVENT_TYPES | frozenset({
     'agent.print',
     'reaction',
     'reasoning.available',
+    'reasoning.started',
+    'turn.finishing',
     'moa.reference',
     'moa.progress',
     'moa.phase',

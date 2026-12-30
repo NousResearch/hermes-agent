@@ -1,4 +1,4 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type * as RadixUi from 'radix-ui'
 import { cloneElement, createElement, forwardRef, type ReactElement, type ReactNode, type Ref } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -52,6 +52,9 @@ function renderActionRow() {
       <TooltipIconButton tooltip="Refresh">↻</TooltipIconButton>
     </div>
   )
+
+  // The tips attach on the first hover.
+  screen.getAllByRole('button').forEach(button => fireEvent.pointerMove(button))
 }
 
 describe('CopyButton tooltip side', () => {

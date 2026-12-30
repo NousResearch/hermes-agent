@@ -258,7 +258,9 @@ const ActiveThreadTimeline: FC = () => {
             return
           }
 
-          const progress = duration ? Math.min(1, (now - began) / duration) : 1
+          // A frame that began before the click carries an earlier time. Unclamped, the first step goes
+          // the wrong way, and near the end of a chat that reaches the bottom and resumes following it.
+          const progress = duration ? Math.min(1, Math.max(0, (now - began) / duration)) : 1
           viewport.scrollTop = start + (destination - start) * (1 - (1 - progress) ** 3)
 
           if (progress < 1) {

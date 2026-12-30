@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import conversation_compression as cc
+from agent.compaction import conversation_compression as cc
 from gateway.run import _seed_hygiene_system_prompt
 
 STORED = "You are Hermes.\n\n## Skills (mandatory)\n<available_skills>\n- a: b\n</available_skills>"
@@ -27,7 +27,8 @@ def _agent(**over):
     def _invalidate():
         agent._cached_system_prompt = None
 
-    fields = dict(_cached_system_prompt=None, session_id="sess-1",
+    fields = dict(_cached_system_prompt=None, session_id="sess-1", _retain_seeded_system_prompt=False,
+                  _compaction_prompt_drift_logged=False,
                   _build_system_prompt=_build, _invalidate_system_prompt=_invalidate)
     fields.update(over)
     agent = SimpleNamespace(**fields)

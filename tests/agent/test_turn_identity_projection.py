@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compaction.turn.facade import _CommitFenceRegistration, _run_under_progress_timeout
-from agent.conversation_compression import CompressionCommitFence
+from agent.compaction.turn.runtime_bridge import _CommitFenceRegistration, _run_under_progress_timeout
+from agent.compaction.conversation_compression import CompressionCommitFence
 from agent.message_metadata import begin_turn_token, turn_token_scope
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate
 
@@ -78,7 +78,7 @@ def test_pool_distinguishes_in_place_commit_from_unchanged_snapshot(commit):
             fence.finish_commit()
 
     result, _ = _run_under_progress_timeout(
-        SimpleNamespace(), run, live, "sys", active_fence=fence, registration=_CommitFenceRegistration(fence),
+        SimpleNamespace(context_compressor=None), run, live, "sys", active_fence=fence, registration=_CommitFenceRegistration(fence),
         fence_registration_lock=threading.RLock(), idle_timeout=5, total_ceiling=10)
     assert live == [{"role": "user", "content": "old"}]
     assert (result == summary and result is not live) if commit else result is live

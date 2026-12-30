@@ -54,7 +54,8 @@ export const CLOSED_TAB_LIMIT = 50
 
 let seq = 0
 let paneStack: StampedPane[] = []
-const tileStacks: Record<string, Stamped[]> = {}
+// No prototype: a scope is a profile name, and one named `constructor` must miss (#170894).
+const tileStacks: Record<string, Stamped[]> = Object.create(null)
 let currentScope = (): string => ''
 
 const sameEntry = (a: ClosedTab, b: ClosedTab) =>
@@ -74,9 +75,20 @@ export function pushClosedTab(entry: ClosedTab): void {
   }
 }
 
-/** A removed profile's chats go; the shared pane history stays. */
-export function dropClosedTabs(scope: string): void {
+/** A removed profile's chats go, from its own scope and from a shared one; the pane history stays. */
+export function dropClosedTabs(scope: string, owned: (tile: SessionTile) => boolean = () => false): void {
   delete tileStacks[scope]
+
+  for (const [key, stack] of Object.entries(tileStacks)) {
+    tileStacks[key] = stack.filter(entry => entry.kind !== 'tile' || !owned(entry.tile))
+  }
+}
+
+/** A renamed profile's closed chats reopen under the new name. */
+export function renameClosedTabs(rename: (tile: SessionTile) => SessionTile): void {
+  for (const [key, stack] of Object.entries(tileStacks)) {
+    tileStacks[key] = stack.map(entry => (entry.kind === 'tile' ? { ...entry, tile: rename(entry.tile) } : entry))
+  }
 }
 
 const paneData = (paneId: string) =>

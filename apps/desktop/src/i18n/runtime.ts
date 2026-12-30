@@ -60,6 +60,9 @@ export function translateFrom(
 export function setRuntimeI18nLocale(locale: Locale) {
   $runtimeLocale.set(locale)
 }
+export function currentRuntimeLocale(): Locale {
+  return $runtimeLocale.get()
+}
 
 /** Observe changes to the locale used by non-React plugin contributions. */
 export const subscribeRuntimeI18nLocale = $runtimeLocale.listen

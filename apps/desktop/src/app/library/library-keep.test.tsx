@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { chatKey, encodeSnapshot, type IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import { announceAgentChange } from '@/store/agent-change'
 import { _resetItemIndexForTests } from '@/store/item-index'
 import { $libraryKeep, _resetLibraryKeepForTests } from '@/store/library-keep'
 import { $notifications, clearNotifications } from '@/store/notifications'
@@ -152,10 +153,13 @@ it('makes a collection from an item and shows only what is in it', async () => {
   // Deleting it shows everything again; its Undo stays on the page and brings back what was in it.
   fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
   expect(file('brief.txt')).toBeTruthy()
+  // Its agent is renamed while the Undo waits: what comes back names the agent as it is now.
+  act(() => announceAgentChange('local', 'default', 'studio'))
   fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
   expect(screen.getByRole('heading', { name: 'Launch' })).toBeTruthy()
   expect(file('notes.txt')).toBeTruthy()
   expect(file('brief.txt')).toBeNull()
+  expect(Object.values($libraryKeep.get().local.records).map(record => record.item.profile)).toEqual(['studio'])
 })
 
 it('runs a saved search over what the Library holds now', async () => {

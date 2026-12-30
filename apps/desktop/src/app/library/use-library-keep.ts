@@ -34,11 +34,11 @@ export interface CollectionDraft {
   item?: ArtifactRecord
 }
 
-/** The collection just deleted, with the lists as they were, until its Undo is used or dismissed. */
+/** The collection just deleted, with the change that brings it back, until its Undo is used or dismissed. */
 export interface DeletedCollection {
-  before: LibraryKeep
   id: string
   name: string
+  restore: (keep: LibraryKeep) => LibraryKeep
 }
 
 export interface LibraryKeepView {
@@ -151,14 +151,18 @@ export function useLibraryKeep(
   const deleteCollection = useCallback(
     (id: string) => {
       if (apply(removeCollection(id))) {
-        setDeleted({ before: keep, id, name: keep.collections.find(entry => entry.id === id)?.name ?? '' })
+        setDeleted({
+          id,
+          name: keep.collections.find(entry => entry.id === id)?.name ?? '',
+          restore: restoreCollection(id, keep)
+        })
       }
     },
     [apply, keep]
   )
 
   const undoDelete = useCallback(() => {
-    if (deleted && apply(restoreCollection(deleted.id, deleted.before))) {
+    if (deleted && apply(deleted.restore)) {
       setDeleted(null)
       setView(`collection:${deleted.id}`)
     }

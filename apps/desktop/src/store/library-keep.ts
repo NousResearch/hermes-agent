@@ -10,6 +10,7 @@
  *   only leaves it out of the lists.
  * - Deleting a chat takes its records with it (`forgetDeletedChat`), once the delete succeeded. An
  *   archived chat, or one that merely left the recent window, keeps them.
+ * - Renaming an agent moves its items to the new name; deleting it drops them (`onAgentChange`).
  * - Windows: every change is applied to what storage holds now, then written at once, so two windows
  *   never overwrite each other's changes; a `storage` event adopts the other window's write.
  */
@@ -24,7 +25,9 @@ import {
 import { chatKey, type IndexedChat, MAX_STORED_VALUE_CHARS } from '@/app/artifacts/item-index-snapshot'
 import { readKey, writeKey } from '@/lib/storage'
 
+import { type AgentChange, onAgentChange } from './agent-change'
 import { peekOwnerIndex } from './item-index'
+import { normalizeProfileKey } from './profile'
 
 const KEY_PREFIX = 'hermes:library-keep:v1:'
 
@@ -206,6 +209,13 @@ function listen(): void {
   }
 
   listening = true
+  agentChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('hermes:library-agents')
+  // The other window already changed storage; only an Undo waiting in this one still needs telling.
+  agentChannel?.addEventListener('message', ({ data }: MessageEvent<unknown>) => {
+    if (isRaw(data) && isText(data.connectionId) && isText(data.from) && (data.to === null || isText(data.to))) {
+      agentChanges.push({ connectionId: data.connectionId, from: data.from, to: data.to })
+    }
+  })
   window.addEventListener('storage', event => {
     const owner = event.key?.startsWith(KEY_PREFIX) ? event.key.slice(KEY_PREFIX.length) : null
 
@@ -312,6 +322,78 @@ export function forgetDeletedChat(
   }
 }
 
+// ── An agent renamed or deleted ────────────────────────────────────────────
+
+/** The changes since this window started. An Undo applies those made after its lists were read; they
+ *  never apply to anything saved later, which may belong to a new agent of the old name. */
+const agentChanges: AgentChange[] = []
+
+let agentChannel: BroadcastChannel | null = null
+
+/** The key after the change, or null when its agent is gone. Read from the key itself, because an
+ *  inline image has no record. */
+function changedKey(key: string, { connectionId, from, to }: AgentChange): null | string {
+  const [connection, profile, ...rest] = key.split('\u0000')
+
+  if (connection !== connectionId || normalizeProfileKey(profile) !== from) {
+    return key
+  }
+
+  return to === null ? null : chatKey(connection, to, rest.join('\u0000'))
+}
+
+function applyAgentChange(keep: LibraryKeep, change: AgentChange): LibraryKeep {
+  const moved = (list: KeepList): KeepList => {
+    const next: KeepList = {}
+
+    for (const [key, at] of Object.entries(list)) {
+      const target = changedKey(key, change)
+
+      if (target !== null) {
+        next[target] = Math.max(at, next[target] ?? at)
+      }
+    }
+
+    return next
+  }
+
+  const records: Record<string, KeptRecord> = {}
+
+  for (const [key, record] of Object.entries(keep.records)) {
+    const target = changedKey(key, change)
+
+    if (target !== null) {
+      records[target] =
+        target === key ? record : { ...record, item: { ...record.item, profile: change.to ?? undefined } }
+    }
+  }
+
+  return {
+    ...keep,
+    collections: keep.collections.map(entry => ({ ...entry, items: moved(entry.items) })),
+    favorites: moved(keep.favorites),
+    hidden: moved(keep.hidden),
+    recent: moved(keep.recent),
+    records
+  }
+}
+
+// The agent's items follow it in every stored list; a same-named agent of another connection keeps its own.
+onAgentChange(change => {
+  listen()
+  agentChanges.push(change)
+
+  for (const owner of storedOwners()) {
+    const lists = listsOf(decodeLibraryKeep(readKey(storageKey(owner))))
+
+    if (lists.some(list => Object.keys(list).some(key => changedKey(key, change) !== key))) {
+      updateLibraryKeep(owner, keep => applyAgentChange(keep, change))
+    }
+  }
+
+  agentChannel?.postMessage(change)
+})
+
 /** Apply a change to what is stored now and write it. False when this browser could not store it;
  *  the lists then stay as they were instead of showing something the next start would lose. */
 export function updateLibraryKeep(owner: string, change: (keep: LibraryKeep) => LibraryKeep): boolean {
@@ -415,20 +497,25 @@ export function removeCollection(id: string) {
   })
 }
 
-/** Undo {@link removeCollection}, from the lists as they were before it. */
+/** Undo {@link removeCollection}, from the lists as they were before it. Make it when the collection
+ *  is removed: an agent renamed or deleted from then on is followed when the Undo runs. */
 export function restoreCollection(id: string, before: LibraryKeep) {
-  const back = before.collections.filter(entry => entry.id === id)
-  const searches = before.searches.filter(entry => entry.view === `collection:${id}`)
+  const seen = agentChanges.length
 
-  return (keep: LibraryKeep): LibraryKeep =>
-    keep.collections.some(entry => entry.id === id)
-      ? keep
-      : {
-          ...keep,
-          collections: [...keep.collections, ...back],
-          records: { ...before.records, ...keep.records },
-          searches: [...keep.searches, ...searches]
-        }
+  return (keep: LibraryKeep): LibraryKeep => {
+    if (keep.collections.some(entry => entry.id === id)) {
+      return keep
+    }
+
+    const then = agentChanges.slice(seen).reduce(applyAgentChange, before)
+
+    return {
+      ...keep,
+      collections: [...keep.collections, ...then.collections.filter(entry => entry.id === id)],
+      records: { ...then.records, ...keep.records },
+      searches: [...keep.searches, ...then.searches.filter(entry => entry.view === `collection:${id}`)]
+    }
+  }
 }
 
 /** Whether another collection already has this name. */
@@ -520,6 +607,7 @@ export function itemsInView(
 }
 
 export function _resetLibraryKeepForTests(): void {
+  agentChanges.length = 0
   deletedChats.length = 0
   $libraryKeep.set({})
 }

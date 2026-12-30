@@ -117,6 +117,7 @@ def test_compression_attempt_telemetry_is_metadata_only(caplog):
     assert payload["chunk_count"] in {0, 1}
     assert payload["commit_status"] == "committed"
     assert payload["split_status"] == "not_applicable"
+    assert payload["result_estimated_tokens"] == compressor.last_compression_rough_tokens
     assert payload["fallback_used"] is False
     assert isinstance(payload["total_duration_ms"], int)
     assert isinstance(payload["commit_ms"], int)
@@ -130,6 +131,52 @@ def test_compression_attempt_telemetry_is_metadata_only(caplog):
     assert "SANITIZED SUMMARY" not in raw_log
     assert "user message" not in raw_log
     assert "assistant reply" not in raw_log
+
+
+@pytest.mark.parametrize(
+    "first_route, status_code, expected_aux",
+    [
+        ({"provider": "aux-provider", "model": "aux-summary"}, None, ("aux-provider", "aux-summary")),
+        ({"provider": "test-provider", "model": "test/main-model"}, 504, (None, None)),
+        ({}, 504, (None, None)),
+    ],
+    ids=["auxiliary", "main", "unknown"],
+)
+def test_summary_failure_telemetry_keeps_the_first_call(caplog, first_route, status_code, expected_aux):
+    compressor = ContextCompressor(
+        model="test/main-model",
+        provider="test-provider",
+        summary_model_override="aux-summary",
+        quiet_mode=True,
+        config_context_length=100_000,
+    )
+    compressor.tail_token_budget = 10
+    calls = []
+
+    def _fail_summary(**kwargs):
+        calls.append(kwargs["model"])
+        if len(calls) == 1:
+            kwargs["route_info"].update(first_route)
+            error = TimeoutError("timed out: private-provider-message")
+            if status_code is not None:
+                error.status_code = status_code
+        else:
+            kwargs["route_info"].update(provider="test-provider", model="test/main-model")
+            error = RuntimeError("retry rejected")
+            error.status_code = 400
+        raise error
+
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_fail_summary):
+        with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
+            compress_context(_Agent(compressor), _messages(), "system prompt", approx_tokens=75_000, force=True)
+
+    assert calls == ["aux-summary", "test/main-model"]
+    payload = _extract_telemetry(caplog)
+    assert (payload["failed_aux_provider"], payload["failed_aux_model"]) == expected_aux
+    assert payload["failure_reason"] == "closed stream prematurely"
+    assert payload["failure_error_type"] == "TimeoutError"
+    assert payload["failure_status_code"] == status_code
+    assert "private-provider-message" not in json.dumps(payload)
 
 
 def test_aux_call_telemetry_records_durations_without_content(caplog, fake_llm):

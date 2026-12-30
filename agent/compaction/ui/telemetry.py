@@ -72,6 +72,8 @@ class CompressionTelemetryMixin:
             "total_duration_ms": None, "aux_call_duration_ms": None, "queue_wait_ms": None, "prompt_build_ms": None,
             "time_to_first_progress_ms": None, "summary_generation_ms": None, "commit_ms": None,
             "fallback_used": False, "commit_status": "unknown", "split_status": "unknown", "failure_class": None,
+            "failed_aux_provider": None, "failed_aux_model": None, "failure_reason": None,
+            "failure_error_type": None, "failure_status_code": None, "result_estimated_tokens": None,
             # Lean-sampling coverage (filled by _record_summary_input_coverage; None on the legacy path).
             "summary_input_chars": None, "summary_input_sampled_chars": None, "summary_input_omitted_chars": None,
             "summary_input_record_count": None, "summary_input_sampled_record_count": None,
@@ -137,6 +139,22 @@ class CompressionTelemetryMixin:
             # Wait and generation phases accumulate across retries; the rest are point readings.
             accumulate = key in {"queue_wait_ms", "summary_generation_ms"} and value is not None
             telemetry[key] = (telemetry.get(key) or 0) + value if accumulate else value
+
+    def _record_summary_failure_telemetry(
+        self, *, route_info: dict[str, str], reason: str, error_type: str, status_code: Any,
+    ) -> None:
+        """Keep the first failure's diagnostics together across retries."""
+        telemetry = self._active_compression_telemetry
+        if telemetry is None or telemetry.get("failure_error_type") is not None:
+            return
+        provider = (route_info.get("provider") or "").strip() or None
+        model = (route_info.get("model") or "").strip() or None
+        if provider in (None, telemetry.get("main_provider")) and model in (None, telemetry.get("main_model")):
+            provider = model = None
+        telemetry.update(
+            failed_aux_provider=provider, failed_aux_model=model, failure_reason=reason,
+            failure_error_type=error_type, failure_status_code=_safe_int(status_code),
+        )
 
     def _note_aux_route_fallback(self, route: dict[str, str]) -> None:
         """``call_llm`` answered the summary from a fallback route after the configured one failed (dead
@@ -274,13 +292,17 @@ def _log_attempt_record(payload: dict[str, Any]) -> None:
 
 
 # Fields describing the rewritten transcript; the input-side counts (messages_before, tokens_before) stay.
-_CANDIDATE_EFFECT_FIELDS = ("messages_after", "tokens_after", "tokens_reclaimed", "items_dropped", "summary_output_chars")
+_CANDIDATE_EFFECT_FIELDS = (
+    "messages_after", "tokens_after", "tokens_reclaimed", "items_dropped", "summary_output_chars",
+    "result_estimated_tokens",
+)
 
 
 def _emit_compression_attempt_telemetry(
     agent: Any, *, started_at: float, commit_status: str, split_status: str, failure_class: str | None = None,
     commit_started_at: float | None = None, include_last_telemetry: bool = True,
     attempt_seed: dict[str, Any] | None = None, history_rewritten: bool | None = None,
+    result_estimated_tokens: int | None = None,
 ) -> None:
     """Emit one content-free JSON log line for a compression attempt.
 
@@ -314,6 +336,8 @@ def _emit_compression_attempt_telemetry(
         )
         if history_rewritten is not None:
             payload["history_rewritten"] = history_rewritten
+        if result_estimated_tokens is not None:
+            payload["result_estimated_tokens"] = result_estimated_tokens
         if commit_status != "committed" and not history_rewritten:
             # A refused or rolled-back candidate never reached the transcript: report no effect it did not have.
             for key in _CANDIDATE_EFFECT_FIELDS:

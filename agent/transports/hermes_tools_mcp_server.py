@@ -158,23 +158,28 @@ def main(argv: Optional[list[str]] = None) -> int:
     # Keep Hermes' own banners off stdout (the MCP wire).
     os.environ.setdefault("HERMES_QUIET", "1")
     os.environ.setdefault("HERMES_REDACT_SECRETS", "true")
-    from agent.redact import RedactingFormatter  # reads HERMES_REDACT_SECRETS when it is imported
+    # Imported here: agent.redact reads HERMES_REDACT_SECRETS when it is imported.
+    from agent.redact import RedactingFormatter, redact_log_urls, redact_sensitive_text
     stderr_handler = logging.StreamHandler(sys.stderr)  # MCP uses stdio for protocol — logs MUST go to stderr
     stderr_handler.setFormatter(RedactingFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
     logging.basicConfig(level=logging.INFO if verbose else logging.WARNING, handlers=[stderr_handler])
 
+    def _say(what: str, exc: Exception) -> None:
+        # Not a log record, so the handler's formatter does not mask it.
+        sys.stderr.write(f"hermes-tools MCP server {what}: {redact_log_urls(redact_sensitive_text(str(exc)))}\n")
+
     try:
-        server = _build_server()
-    except ImportError as exc:
-        sys.stderr.write(f"hermes-tools MCP server cannot start: {exc}\n")
-        return 2
-    try:
+        try:
+            server = _build_server()
+        except ImportError as exc:
+            _say("cannot start", exc)
+            return 2
         server.run()  # defaults to stdio transport, which codex spawns us on
     except KeyboardInterrupt:
         pass
     except Exception as exc:
         logger.exception("hermes-tools MCP server crashed")
-        sys.stderr.write(f"hermes-tools MCP server error: {exc}\n")
+        _say("error", exc)
         return 1
     return 0
 

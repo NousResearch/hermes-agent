@@ -4,6 +4,7 @@ import contextlib
 import io
 import logging
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -61,10 +62,30 @@ def test_the_tools_mcp_server(monkeypatch):
     stderr = io.StringIO()
     monkeypatch.setattr(sys, "stderr", stderr)
     monkeypatch.setattr(server, "_build_server", lambda: (server.logger.warning("tool failed: %s", KEY), _boom())[1])
-    with _bare_root_logger(), pytest.raises(RuntimeError):
-        server.main([])
+    with _bare_root_logger():
+        assert server.main([]) == 1  # a failed start is reported here, not by the interpreter's own traceback
     assert "tool failed" in stderr.getvalue()
+    assert "hermes-tools MCP server error: clone of https://" in stderr.getvalue()
     assert KEY not in stderr.getvalue()
+
+
+@pytest.mark.parametrize("error, code, line", [
+    (RuntimeError, 1, "hermes-tools MCP server error: "),
+    (ImportError, 2, "hermes-tools MCP server cannot start: "),
+])
+def test_the_tools_mcp_server_last_words(monkeypatch, error, code, line):
+    from agent.transports import hermes_tools_mcp_server as server
+
+    def fail():
+        raise error(f"{KEY} refused by https://example.com/x?token=hunter2pass")
+
+    stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setattr(server, "_build_server", fail if error is ImportError else lambda: SimpleNamespace(run=fail))
+    with _bare_root_logger():
+        assert server.main([]) == code
+    assert line in stderr.getvalue() and "example.com/x" in stderr.getvalue()
+    assert KEY not in stderr.getvalue() and "hunter2pass" not in stderr.getvalue()
 
 
 def test_the_plugin_debug_output(monkeypatch):

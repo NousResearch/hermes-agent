@@ -15,10 +15,11 @@ EXACT_KEY_SPELLINGS = ["secretValue", "SecretValue", "secretInput", "keyMaterial
 JSON_KEY_SPELLINGS = ["secretInput", "keyMaterial", "KeyMaterial", "keymaterial", "secret.input"]
 BEARER_SUFFIXED = ["x_bearer", "authBearer", "X_BEARER", "session_bearer"]
 GLUED_KEY_NAMES = ["privatekey", "ssl_privatekey", "secretkey", "aws_secretaccesskey", "masterkey", "signingkey",
-                   "encryptionkey", "hmackey", "PRIVATEKEY"]
+                   "encryptionkey", "hmackey", "PRIVATEKEY", "aws_secret_accesskey", "secret_accesskey",
+                   "privateAccesskey"]
 NOT_CREDENTIALS = ["secretName", "secretComment", "secretary", "tokenCount", "secretInputHint", "key_material_id",
                    "keyMaterialType", "bearerFormat", "bearer_scheme", "valueSecretRef",
-                   "hotkey", "monkey", "secret_hotkey", "publickey", "sort_key"]
+                   "hotkey", "monkey", "secret_hotkey", "secret_monkey", "publickey", "sort_key"]
 
 
 @pytest.mark.parametrize("key", [*EXACT_KEY_SPELLINGS, "secret-value", "secret.input", "Key-Material", *BEARER_SUFFIXED,
@@ -36,6 +37,8 @@ def test_field_about_a_credential_is_not_one(key):
 
 def test_html_accesskey_attribute_name_is_not_a_credential_field():
     assert not is_secret_field_name("accesskey")
+    assert not is_secret_field_name("button_accesskey")
+    assert not is_secret_field_name("secretary_accesskey")
     assert redact_sensitive_text("{'accesskey': 's', 'label': 'Save'}", force=True) == "{'accesskey': 's', 'label': 'Save'}"
 
 
@@ -59,4 +62,3 @@ def test_json_field_inside_a_json_encoded_string_is_masked(key):
     result = redact_sensitive_text(json.dumps({"output": json.dumps({"secretName": "DEMO", key: VALUE})}), force=True)
     assert VALUE not in result
     assert json.loads(json.loads(result)["output"])["secretName"] == "DEMO"
-

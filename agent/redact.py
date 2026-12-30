@@ -1058,8 +1058,9 @@ def _is_qualified_key_name(key: str) -> bool:
     never a value safe to print in a chat approval card.
     """
     words = _key_name_words(key)
-    if words and words[-1] != "key":  # glued: ``privatekey``, ``aws_secretaccesskey``; ``accesskey`` is an HTML attribute
-        return words[-1].endswith("key") and any(q in words[-1] for q in _KEY_SECRET_QUALIFIERS if q != "access")
+    if words and words[-1] != "key":  # glued: ``privatekey``, ``secret_accesskey``; a bare ``accesskey`` is an HTML attribute
+        return words[-1].endswith("key") and any(
+            q in words[-1] or (words[-1] == "accesskey" and q in words) for q in _KEY_SECRET_QUALIFIERS if q != "access")
     return any(w in _KEY_SECRET_QUALIFIERS for w in words[:-1])
 
 

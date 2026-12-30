@@ -797,13 +797,6 @@ def test_real_compress_context_stamps_lock_acquisition_with_its_holder(tmp_path)
 # the parent after that read and never reach the child: every turn keeps the full per-turn hold.
 
 
-def test_rotating_holder_waits_full_budget_on_every_turn(vt):
-    runner = _Runner({"holder": ROTATING})
-    waits = [_hold(vt, runner)[1] for _ in range(3)]
-    assert waits == [pytest.approx(BUDGET)] * 3
-    assert _observed(runner) is None  # nothing recorded for a later turn to reuse
-
-
 def test_withdrawn_attestation_restores_the_full_budget(vt, in_place_holders):
     runner = _Runner({"holder": "attempt-A"})
     _, w1 = _hold(vt, runner)

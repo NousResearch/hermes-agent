@@ -12,6 +12,8 @@ import {
   KEYBOARD_STEP_PX,
   resizeSessionsSeam,
   type SeamHeights,
+  type SeamRange,
+  seamRange,
   SIDEBAR_BOTTOM_SECTION_ID,
   SIDEBAR_PINNED_SECTION_ID,
   SIDEBAR_SESSIONS_SECTION_ID
@@ -19,7 +21,7 @@ import {
 
 export const PINNED_H_VAR = '--sidebar-pinned-h'
 export const BOTTOM_H_VAR = '--sidebar-bottom-h'
-export const SESSIONS_MIN_H_VAR = '--sidebar-sessions-min-h'
+export const SESSIONS_H_VAR = '--sidebar-sessions-h'
 
 export type SectionSashEdge = 'bottom-seam' | 'pinned-seam'
 
@@ -54,6 +56,14 @@ interface SectionSashProps {
   label: string
 }
 
+// Each target is a height for the section above the seam (see seamRange).
+const KEY_TARGETS: Partial<Record<string, (range: SeamRange) => number>> = {
+  ArrowDown: range => range.now + KEYBOARD_STEP_PX,
+  ArrowUp: range => range.now - KEYBOARD_STEP_PX,
+  End: range => range.max,
+  Home: range => range.min
+}
+
 const px = (value: number | undefined) => (value === undefined ? '' : `${value}px`)
 
 function measure(container: HTMLElement, seam: SeamSpec) {
@@ -83,7 +93,17 @@ function commit(seam: SeamSpec, heights: SeamHeights) {
  */
 export function SectionSash({ containerRef, edge, label }: SectionSashProps) {
   const [dragging, setDragging] = useState(false)
+  // The separator's value for assistive tech, read from layout on focus and
+  // after every commit; never per pointer frame.
+  const [range, setRange] = useState<null | SeamRange>(null)
   const seam = SEAMS[edge]
+
+  const refreshRange = () => {
+    const container = containerRef.current
+    const start = container && measure(container, seam)
+
+    setRange(start ? seamRange(start, seam.direction) : null)
+  }
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const container = containerRef.current
@@ -96,7 +116,7 @@ export function SectionSash({ containerRef, edge, label }: SectionSashProps) {
     event.preventDefault()
     const startY = event.clientY
     // What the store last rendered, to put back if the OS cancels the gesture.
-    const before = [seam.cssVar, SESSIONS_MIN_H_VAR].map(name => [name, container.style.getPropertyValue(name)])
+    const before = [seam.cssVar, SESSIONS_H_VAR].map(name => [name, container.style.getPropertyValue(name)])
     let latest: SeamHeights | null = null
     setDragging(true)
     document.body.style.cursor = 'row-resize'
@@ -108,7 +128,7 @@ export function SectionSash({ containerRef, edge, label }: SectionSashProps) {
 
       latest = resizeSessionsSeam(start, seam.direction * (move.clientY - startY))
       container.style.setProperty(seam.cssVar, px(latest.neighbour))
-      container.style.setProperty(SESSIONS_MIN_H_VAR, px(latest.sessions))
+      container.style.setProperty(SESSIONS_H_VAR, px(latest.sessions))
     }
 
     const finish = (end: PointerEvent) => {
@@ -127,6 +147,7 @@ export function SectionSash({ containerRef, edge, label }: SectionSashProps) {
         // half of a double-click) must not freeze today's natural heights
         // into fixed overrides.
         commit(seam, latest)
+        requestAnimationFrame(refreshRange)
       }
     }
 
@@ -136,22 +157,27 @@ export function SectionSash({ containerRef, edge, label }: SectionSashProps) {
   }
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const step = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0
+    const toTarget = KEY_TARGETS[event.key]
     const container = containerRef.current
     const start = container && measure(container, seam)
 
-    if (!step || !start) {
+    if (!toTarget || !start) {
       return
     }
 
     event.preventDefault()
-    commit(seam, resizeSessionsSeam(start, seam.direction * step * KEYBOARD_STEP_PX))
+    const now = seamRange(start, seam.direction)
+    // Both values are the section above the seam, so the move is their gap.
+    commit(seam, resizeSessionsSeam(start, seam.direction * (toTarget(now) - now.now)))
+    requestAnimationFrame(refreshRange)
   }
 
   const reset = () => {
     for (const id of [SIDEBAR_PINNED_SECTION_ID, SIDEBAR_BOTTOM_SECTION_ID, SIDEBAR_SESSIONS_SECTION_ID]) {
       setPaneHeightOverride(id, undefined)
     }
+
+    requestAnimationFrame(refreshRange)
   }
 
   return (
@@ -162,8 +188,12 @@ export function SectionSash({ containerRef, edge, label }: SectionSashProps) {
       <div
         aria-label={label}
         aria-orientation="horizontal"
+        aria-valuemax={range ? Math.round(range.max) : undefined}
+        aria-valuemin={range ? Math.round(range.min) : undefined}
+        aria-valuenow={range ? Math.round(range.now) : undefined}
         className="group/sash absolute inset-x-0 top-0 z-10 h-2 -translate-y-1/2 cursor-row-resize outline-none"
         onDoubleClick={reset}
+        onFocus={refreshRange}
         onKeyDown={onKeyDown}
         onPointerDown={startDrag}
         role="separator"

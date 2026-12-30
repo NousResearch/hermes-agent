@@ -51,3 +51,23 @@ export function resizeSessionsSeam(start: SeamStart, delta: number): SeamHeights
 
   return { neighbour, sessions }
 }
+
+export interface SeamRange {
+  min: number
+  max: number
+  now: number
+}
+
+/**
+ * The seam's position as a separator value: the height of the section ABOVE
+ * it (Pinned for its seam, Sessions for the bottom one), so ArrowDown always
+ * raises it. Its bounds are the splitter's own clamps, evaluated at the
+ * extremes, never a second copy of the floors.
+ */
+export function seamRange(start: SeamStart, direction: 1 | -1): SeamRange {
+  const above = (heights: SeamHeights) => (direction === 1 ? heights.neighbour : heights.sessions)
+  const shrunk = above(resizeSessionsSeam(start, -direction * Infinity))
+  const grown = above(resizeSessionsSeam(start, direction * Infinity))
+
+  return { min: Math.min(shrunk, grown), max: Math.max(shrunk, grown), now: above(start) }
+}

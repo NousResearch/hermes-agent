@@ -26,7 +26,7 @@ import { makeSessionInfo } from '@/test/session-info'
 import type { CronJob } from '@/types/hermes'
 
 import { SIDEBAR_BOTTOM_SECTION_ID, SIDEBAR_PINNED_SECTION_ID, SIDEBAR_SESSIONS_SECTION_ID } from './section-resize'
-import { BOTTOM_H_VAR, PINNED_H_VAR, SESSIONS_MIN_H_VAR } from './section-sash'
+import { BOTTOM_H_VAR, PINNED_H_VAR, SESSIONS_H_VAR } from './section-sash'
 
 import { ChatSidebar } from './index'
 
@@ -208,7 +208,7 @@ describe('ChatSidebar section resizing', () => {
   it('paints saved heights from the pane store, follows later changes, and clears on reset', () => {
     const saved = {
       [SIDEBAR_PINNED_SECTION_ID]: [PINNED_H_VAR, 64],
-      [SIDEBAR_SESSIONS_SECTION_ID]: [SESSIONS_MIN_H_VAR, 300],
+      [SIDEBAR_SESSIONS_SECTION_ID]: [SESSIONS_H_VAR, 300],
       [SIDEBAR_BOTTOM_SECTION_ID]: [BOTTOM_H_VAR, 90]
     } as const
 

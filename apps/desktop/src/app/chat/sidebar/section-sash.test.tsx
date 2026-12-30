@@ -10,7 +10,7 @@ import {
   SIDEBAR_PINNED_SECTION_ID,
   SIDEBAR_SESSIONS_SECTION_ID
 } from './section-resize'
-import { BOTTOM_H_VAR, PINNED_H_VAR, SectionSash, type SectionSashEdge, SESSIONS_MIN_H_VAR } from './section-sash'
+import { BOTTOM_H_VAR, PINNED_H_VAR, SectionSash, type SectionSashEdge, SESSIONS_H_VAR } from './section-sash'
 
 const PINNED_LABEL = 'Resize Pinned and Sessions'
 const BOTTOM_LABEL = 'Resize Sessions'
@@ -63,6 +63,9 @@ function release(type: 'pointerCancel' | 'pointerUp' = 'pointerUp') {
 }
 
 interface SeamCase {
+  /** The section above the seam, whose height is the separator's value. */
+  above: keyof typeof HEIGHTS
+  aboveStoreId: string
   edge: SectionSashEdge
   label: string
   neighbour: keyof typeof HEIGHTS
@@ -74,6 +77,8 @@ interface SeamCase {
 
 const SEAMS: SeamCase[] = [
   {
+    above: 'pinned',
+    aboveStoreId: SIDEBAR_PINNED_SECTION_ID,
     direction: 1,
     edge: 'pinned-seam',
     label: PINNED_LABEL,
@@ -82,6 +87,8 @@ const SEAMS: SeamCase[] = [
     storeId: SIDEBAR_PINNED_SECTION_ID
   },
   {
+    above: 'sessions',
+    aboveStoreId: SIDEBAR_SESSIONS_SECTION_ID,
     direction: -1,
     edge: 'bottom-seam',
     label: BOTTOM_LABEL,
@@ -113,13 +120,13 @@ describe.each(SEAMS)('SectionSash $edge', seam => {
     // Mid-drag the list repaints from CSS variables alone; the store (and the
     // big sidebar tree subscribed to it) must not churn per pointer frame.
     expect(cssPx(list, seam.neighbourVar)).toBe(HEIGHTS[seam.neighbour] + seam.direction * dy)
-    expect(cssPx(list, seam.neighbourVar) + cssPx(list, SESSIONS_MIN_H_VAR)).toBe(total)
+    expect(cssPx(list, seam.neighbourVar) + cssPx(list, SESSIONS_H_VAR)).toBe(total)
     expect(override(seam.storeId)).toBeUndefined()
 
     release()
 
     expect(override(seam.storeId)).toBe(cssPx(list, seam.neighbourVar))
-    expect(override(SIDEBAR_SESSIONS_SECTION_ID)).toBe(cssPx(list, SESSIONS_MIN_H_VAR))
+    expect(override(SIDEBAR_SESSIONS_SECTION_ID)).toBe(cssPx(list, SESSIONS_H_VAR))
   })
 
   it('moves the seam one keyboard step per arrow key, by the same rules as a drag', () => {
@@ -131,6 +138,26 @@ describe.each(SEAMS)('SectionSash $edge', seam => {
     expect(override(seam.storeId)! + override(SIDEBAR_SESSIONS_SECTION_ID)!).toBe(
       HEIGHTS[seam.neighbour] + HEIGHTS.sessions
     )
+  })
+
+  it.each([
+    ['Home', 'aria-valuemin'],
+    ['End', 'aria-valuemax']
+  ])('announces the section above as its value, and %s lands exactly on its %s', (key, bound) => {
+    renderList()
+    const sash = screen.getByRole('separator', { name: seam.label })
+
+    fireEvent.focus(sash)
+
+    const value = (name: string) => Number(sash.getAttribute(name))
+
+    expect(value('aria-valuenow')).toBe(HEIGHTS[seam.above])
+    expect(value('aria-valuemin')).toBeLessThan(value('aria-valuenow'))
+    expect(value('aria-valuemax')).toBeGreaterThan(value('aria-valuenow'))
+
+    fireEvent.keyDown(sash, { key })
+
+    expect(override(seam.aboveStoreId)).toBe(value(bound))
   })
 })
 
@@ -161,7 +188,7 @@ describe('SectionSash gestures that must not resize', () => {
     release('pointerCancel')
 
     expect(list.style.getPropertyValue(BOTTOM_H_VAR)).toBe('90px')
-    expect(list.style.getPropertyValue(SESSIONS_MIN_H_VAR)).toBe('')
+    expect(list.style.getPropertyValue(SESSIONS_H_VAR)).toBe('')
     expect($paneStates.get()).toEqual({})
     // The gesture is over: later pointer movement no longer resizes anything.
     moveTo(700)

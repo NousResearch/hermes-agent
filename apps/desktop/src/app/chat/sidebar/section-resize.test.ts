@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { NEIGHBOUR_MIN_PX, resizeSessionsSeam, SESSIONS_MIN_PX } from './section-resize'
+import { NEIGHBOUR_MIN_PX, resizeSessionsSeam, seamRange, SESSIONS_MIN_PX } from './section-resize'
 
 describe('resizeSessionsSeam', () => {
   const start = { neighbour: 150, sessions: 300 }
@@ -46,5 +46,25 @@ describe('resizeSessionsSeam', () => {
 
     expect(resizeSessionsSeam(start, 40).neighbour).toBe(start.neighbour)
     expect(resizeSessionsSeam(start, 0).neighbour).toBe(start.neighbour)
+  })
+})
+
+describe('seamRange', () => {
+  const start = { neighbour: 150, sessions: 300 }
+
+  it('reports the section above each seam, bounded by where the drag itself stops', () => {
+    // Pinned sits above its seam; Sessions sits above the bottom block's.
+    for (const [direction, above] of [
+      [1, (h: typeof start) => h.neighbour],
+      [-1, (h: typeof start) => h.sessions]
+    ] as const) {
+      const range = seamRange(start, direction)
+      const reachable = [-1000, 1000].map(dy => above(resizeSessionsSeam(start, direction * dy)))
+
+      expect(range.now).toBe(above(start))
+      expect([range.min, range.max]).toEqual([Math.min(...reachable), Math.max(...reachable)])
+      expect(range.min).toBeLessThan(range.now)
+      expect(range.max).toBeGreaterThan(range.now)
+    }
   })
 })

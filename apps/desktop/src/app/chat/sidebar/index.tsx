@@ -180,7 +180,7 @@ import type { NewSessionOwner } from './projects/gateway-project-rows'
 import { WorktreeDialog } from './projects/worktree-dialog'
 import { searchResultToSession } from './search-result-to-session'
 import { SIDEBAR_BOTTOM_SECTION_ID, SIDEBAR_PINNED_SECTION_ID, SIDEBAR_SESSIONS_SECTION_ID } from './section-resize'
-import { BOTTOM_H_VAR, PINNED_H_VAR, SectionSash, SESSIONS_MIN_H_VAR } from './section-sash'
+import { BOTTOM_H_VAR, PINNED_H_VAR, SectionSash, SESSIONS_H_VAR } from './section-sash'
 import {
   hasSessionArea,
   SidebarBlankState,
@@ -228,6 +228,12 @@ const SCROLL_GUTTER = '[scrollbar-gutter:stable]'
 
 // A non-session group's scroll body: own scroller when tall, flattened when compact.
 const GROUP_BODY = cn(SCROLL_Y, COMPACT_FLAT)
+
+// A section holding a drag-saved height may shrink toward one row when the
+// window gets shorter. Safe from the overlap trap above only because it is a
+// scroller (pair it with one): its rows scroll inside instead of bleeding onto
+// the next section. Compact restores shrink-0 with the flat list.
+const SHRINK_TO_FIT = 'shrink min-h-8 compact:shrink-0 compact:min-h-0'
 
 // Section-header action icons stay hidden until the whole header row is hovered
 // (group/section lives on SidebarSectionHeader), mirroring the artifacts/file
@@ -410,7 +416,7 @@ export function ChatSidebar({
   // the list directly mid-drag; the store only changes on release.
   const sectionListRef = useRef<HTMLDivElement>(null)
   const pinnedHeight = useStore($paneHeightOverride(SIDEBAR_PINNED_SECTION_ID))
-  const sessionsMinHeight = useStore($paneHeightOverride(SIDEBAR_SESSIONS_SECTION_ID))
+  const sessionsHeight = useStore($paneHeightOverride(SIDEBAR_SESSIONS_SECTION_ID))
   const bottomHeight = useStore($paneHeightOverride(SIDEBAR_BOTTOM_SECTION_ID))
   // The sidebar highlight tracks the FOCUSED session — the interacted tile's
   // tab, else the main selection — so it stays 1:1 with whatever tab is active.
@@ -1657,7 +1663,7 @@ export function ChatSidebar({
             style={
               {
                 [PINNED_H_VAR]: pinnedHeight === undefined ? undefined : `${pinnedHeight}px`,
-                [SESSIONS_MIN_H_VAR]: sessionsMinHeight === undefined ? undefined : `${sessionsMinHeight}px`,
+                [SESSIONS_H_VAR]: sessionsHeight === undefined ? undefined : `${sessionsHeight}px`,
                 [BOTTOM_H_VAR]: bottomHeight === undefined ? undefined : `${bottomHeight}px`
               } as React.CSSProperties
             }
@@ -1703,8 +1709,9 @@ export function ChatSidebar({
                   'flex flex-col gap-px rounded-lg pb-2 pt-1',
                   GROUP_BODY,
                   // The empty state renders in this same body; a saved height
-                  // belongs to the rows, not to the placeholder.
-                  pinnedSessions.length > 0 && 'h-(--sidebar-pinned-h)'
+                  // belongs to the rows, not to the placeholder. Compact
+                  // scrolls the whole list as one, so it keeps natural height.
+                  pinnedSessions.length > 0 && 'h-(--sidebar-pinned-h) min-h-8 compact:h-auto compact:min-h-0'
                 )}
                 dndSensors={dndSensors}
                 emptyState={<SidebarPinnedEmptyState archived={showArchived} filtered={filtersNarrow} />}
@@ -1721,7 +1728,15 @@ export function ChatSidebar({
                 onToggleUnread={toggleUnread}
                 open={pinsOpen}
                 pinned
-                rootClassName="shrink-0 p-0 pb-1"
+                rootClassName={cn(
+                  'shrink-0 p-0 pb-1',
+                  // A saved height is a preference, not a floor: when the
+                  // window gets shorter Pinned gives way (its body scrolls)
+                  // instead of pushing the list into an outer scroll.
+                  pinnedHeight !== undefined &&
+                    pinnedSessions.length > 0 &&
+                    cn(SHRINK_TO_FIT, 'overflow-hidden compact:overflow-visible')
+                )}
                 sectionId="pinned"
                 sessions={pinnedSessions}
                 showProfileTags={showAllProfiles}
@@ -1915,11 +1930,15 @@ export function ChatSidebar({
                 projectsLoading={worktreeGroupingActive ? projectTreeLoading : false}
                 removedSessionIds={inProject ? removedSessionIds : undefined}
                 rootClassName={cn(
-                  'flex-1 overflow-hidden p-0',
-                  // A dragged height is a floor, not a fixed size: Sessions
-                  // still grows into any spare room. Collapsed, it keeps the
-                  // plain floor so a saved height can't leave a blank gap.
-                  sessionsOpen ? 'min-h-[max(8rem,var(--sidebar-sessions-min-h,0px))]' : 'min-h-32',
+                  'min-h-32 overflow-hidden p-0',
+                  // A dragged height is where Sessions starts, not a floor: it
+                  // still grows into spare room, and in a shorter window it
+                  // shrinks back to min-h-32 before the list would scroll.
+                  // Collapsed, it keeps the plain flex-1 so a saved height
+                  // can't leave a blank gap; compact ignores it.
+                  sessionsOpen
+                    ? cn('grow basis-[max(8rem,var(--sidebar-sessions-h,0px))]', recentsVirtualizes && 'compact:basis-0')
+                    : 'flex-1',
                   !recentsVirtualizes && 'compact:min-h-0 compact:flex-none compact:overflow-visible'
                 )}
                 sectionId="sessions"
@@ -1936,7 +1955,11 @@ export function ChatSidebar({
 
             {hasBottomBlock && (
               <div
-                className={cn('flex h-(--sidebar-bottom-h) shrink-0 flex-col', GROUP_BODY)}
+                className={cn(
+                  'flex h-(--sidebar-bottom-h) shrink-0 flex-col compact:h-auto',
+                  GROUP_BODY,
+                  bottomHeight !== undefined && SHRINK_TO_FIT
+                )}
                 data-sidebar-section="bottom"
               >
                 {messagingGroups.map(group => {

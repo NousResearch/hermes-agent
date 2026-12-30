@@ -72,6 +72,18 @@ def plain_output(session, text: str) -> str:
     return strip_codes(text, secret_hider(getattr(session, "command", "")))
 
 
+def completion_size(session) -> int:
+    """How many of the buffer's last characters a completion reports: all of them, except for a payload
+    job with a heartbeat (a bot DM's live runner). Its "still working" line is the heartbeat's, and
+    beside the answer it would tell the sender to keep waiting; the outcome is its last line."""
+    text = session.output_buffer
+    if getattr(session, "completion_output_chars", 0) and getattr(session, "heartbeat_seconds", 0):
+        last = text.rstrip().rfind("\n") + 1
+        if text.startswith("{", last):  # not a crash's traceback
+            return len(text) - last
+    return len(text)
+
+
 def _completion_output(session) -> dict:
     """``output`` sized by the session's ``completion_output_chars`` plus ``output_cut`` when trimmed.
 
@@ -79,8 +91,9 @@ def _completion_output(session) -> dict:
     or one-shot session cannot receive notifications and polls instead, so the polled result must
     carry the same whole reply and the same cut marker (#115334)."""
     limit = session.completion_output_chars or COMPLETION_OUTPUT_CHARS
-    output = raw_output_tail(session, limit)
-    cut = len(session.output_buffer) - len(output) if len(session.output_buffer) > limit else 0
+    size = completion_size(session)
+    output = raw_output_tail(session, min(size, limit))
+    cut = size - len(output) if size > limit else 0
     return {"output": plain_output(session, output), **({"output_cut": cut} if cut > 0 else {})}
 
 

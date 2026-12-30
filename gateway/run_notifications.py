@@ -1772,9 +1772,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         from gateway.run import _redact_gateway_user_facing_secrets
         from agent.redact import redact_terminal_output
         from terminal_backends.process_registry import COMPLETION_OUTPUT_CHARS, transform_process_output
-        from terminal_backends.process_registry_results import chat_hider, output_tail
+        from terminal_backends.process_registry_results import chat_hider, completion_size, output_tail
         _command = getattr(session, "command", "") or ""
-        _raw = output_tail(session, len(session.output_buffer),
+        _raw = output_tail(session, completion_size(session),
                            chat_hider(session, _redact_gateway_user_facing_secrets))
         _raw = transform_process_output(_raw, command=_command, returncode=session.exit_code,
                                         task_id=getattr(session, "task_id", "") or "") if _raw else _raw

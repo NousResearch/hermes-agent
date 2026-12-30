@@ -921,6 +921,31 @@ def test_a_teammate_still_working_past_the_bound_is_reported_once_and_its_reply_
     assert len(set(asked)) == 1 and not dm_file.exists()
 
 
+def test_the_final_wake_carries_only_the_answer_not_the_earlier_still_working_report(tmp_path):
+    """The heartbeat already told the sender to wait. Repeated beside the answer it contradicts it, also
+    when the answer lands before that heartbeat was due."""
+    from gateway.run import GatewayRunner
+    from terminal_backends.process_registry import ProcessRegistry
+
+    home = str(tmp_path / "profiles" / "researcher")
+    waiting, answer = (bot_mode_dm._live_report(home, payload) for payload in (
+        dict(status="claimed", target_state="working", delivery_id="d", reply_will_wake_you=True),
+        dict(status="settled", delivery_id="d", reply="line one\nPONG")))
+    lines = tmp_path / "lines.txt"
+    lines.write_text(f"{waiting}\n{answer}\n", encoding="utf-8")
+    registry = ProcessRegistry()
+    runner = registry.spawn_local(f"sleep 0.5; cat {shlex.quote(str(lines))}", cwd=str(tmp_path), task_id="t")
+    runner.completion_output_chars = bot_mode_dm.REPLY_COMPLETION_CHARS
+    registry.arm_heartbeat(runner, bot_mode_dm._LIVE_WAIT_MAX_SECONDS + 60)
+    registry.arm_completion_notice(runner)
+
+    queued = registry.completion_queue.get(timeout=20)
+    watched = GatewayRunner._build_process_completion_event({}, runner, runner.id)
+    for event in (queued, watched):
+        assert "has not answered yet" not in event["output"]
+        assert json.loads(event["output"]) == json.loads(answer)
+
+
 # ── plaintext tempfile lifecycle (peer stdin transport) ─────────────────────
 
 

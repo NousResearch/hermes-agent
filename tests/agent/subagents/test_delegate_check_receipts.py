@@ -5,11 +5,13 @@ only when nothing was edited after it. Anything else (a pipe or ``|| true`` hidi
 that can no longer be read) must reach the parent as failed, unverified or stale, never as a pass to rely on.
 """
 import json
+import ntpath
 from types import SimpleNamespace
 
 import pytest
 
 from agent.completion_notices.rendering import _format_async_delegation
+from agent.subagents import receipts
 from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
 from agent.subagents.receipts import build_receipts, mark_shared_workspace
 
@@ -127,3 +129,19 @@ def test_no_way_of_joining_a_red_check_to_a_harmless_command_reads_as_a_pass():
     # An earlier run replayed by action='continue' judged files someone else may have changed since.
     replayed = _transcript(GREEN) + [{"role": "user", "content": "one more thing"}]
     assert [r["current"] for r in build_receipts(replayed, since=len(replayed) - 1)["runs"]] == [False]
+
+
+def test_edits_on_two_windows_drives_keep_the_failed_check(monkeypatch):
+    # ntpath has no common path for two drives; the receipt must still reach the parent, with full paths.
+    monkeypatch.setattr(receipts, "os", SimpleNamespace(path=ntpath, sep="\\"))
+    files = ["D:\\repo\\a.py", "C:\\Temp\\probe.py"]
+    edits = [("write_file", {"path": f}, {"success": True, "files_modified": [f]}) for f in files]
+    result = {"final_response": "All tests pass.", "completed": True, "api_calls": 3,
+              "messages": _transcript(*edits, _term("pytest tests/a -q", 1, "1 failed in 0.3s"))}
+    child = SimpleNamespace(model="m", session_estimated_cost_usd=0.0, session_cost_status="unknown",
+                            session_prompt_tokens=1, session_completion_tokens=1, _delegate_role="leaf")
+
+    checks = _build_result_entry(child, result, 0, 1.0, _SchemaOutcome(None, None, [], 0))["checks"]
+
+    assert [(r["passed"], r["current"]) for r in checks["runs"]] == [(False, True)]
+    assert checks["files_changed"] == files

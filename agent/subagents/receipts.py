@@ -257,7 +257,10 @@ def build_receipts(messages: Any, since: int = 0) -> dict[str, Any] | None:
     kept = [run for run in every if run["current"]][-_MAX_RUNS:] or every[-1:]
     out: dict[str, Any] = {"runs": kept, "files_changed": [f[-_MAX_PATH:] for f in files[:_MAX_FILES]]}
     if len(files) > 1 and all(os.path.isabs(f) for f in files):
-        root = os.path.commonpath(files)
+        try:
+            root = os.path.commonpath(files)
+        except ValueError:  # Windows: files on two drives share no root, so they keep their full paths
+            root = ""
         if root not in ("", os.sep):
             out.update(root=root[-_MAX_PATH:], files_changed=[os.path.relpath(f, root)[-_MAX_PATH:] for f in files[:_MAX_FILES]])
     if len(files) > _MAX_FILES:

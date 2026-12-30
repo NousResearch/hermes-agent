@@ -263,9 +263,8 @@ def _announce_finishing(agent, final_response, interrupted, failed) -> None:
     """Tell viewers the answer is settled: no model request follows, only cleanup, saving and hooks. An interrupted
     turn, or one that ends without an answer, announces nothing."""
     answer, _ = _recover_final_from_stream(agent, final_response, interrupted, failed)
-    announce = getattr(agent, "_fire_turn_finishing", None)
-    if answer and not interrupted and callable(announce):
-        announce()
+    if answer and not interrupted:
+        agent._fire_turn_finishing()
 
 
 def _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream) -> None:

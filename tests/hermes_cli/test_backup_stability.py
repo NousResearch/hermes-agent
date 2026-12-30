@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import stat
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from hermes_cli.backup import (
     _atomic_output_path,
     _backup_operation_lock,
     _write_full_zip_backup,
+    create_pre_update_backup,
     create_quick_snapshot,
     list_quick_snapshots,
 )
@@ -192,6 +194,31 @@ def test_failed_automatic_backup_preserves_previous_archive(tmp_path, monkeypatc
 
 
 @pytest.mark.platforms("posix")  # directory fsync is a no-op on Windows
+def test_pre_update_backup_keeps_salvage_when_one_db_snapshot_fails(tmp_path, monkeypatch) -> None:
+    # A locked browser-profile db (e.g. Chromium under HERMES_HOME) must not throw away the rest.
+    import hermes_cli.backup as backup_mod
+
+    hermes_home = tmp_path / ".hermes"
+    (hermes_home / "pin" / "Default").mkdir(parents=True)
+    (hermes_home / "config.yaml").write_bytes(b"model: test\n")
+    locked = hermes_home / "pin" / "Default" / "History.db"
+    sqlite3.connect(locked).close()
+
+    real_copy = backup_mod._safe_copy_db
+    monkeypatch.setattr(
+        backup_mod, "_safe_copy_db",
+        lambda src, dst, *a, **kw: False if Path(src) == locked else real_copy(src, dst, *a, **kw))
+
+    assert create_pre_update_backup(hermes_home=hermes_home) is None
+
+    salvages = list((hermes_home / "backups").glob("pre-update-*.incomplete.zip"))
+    assert len(salvages) == 1
+    with zipfile.ZipFile(salvages[0]) as zf:
+        assert zf.read("config.yaml") == b"model: test\n"
+        assert "pin/Default/History.db" not in zf.namelist()
+        assert zf.testzip() is None
+
+
 def test_quick_snapshot_files_are_synced_before_publish(tmp_path, monkeypatch) -> None:
     """Update auto-restore trusts a published snapshot: its files must be durable before it appears."""
     home = tmp_path / ".hermes"

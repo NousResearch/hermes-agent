@@ -18,6 +18,10 @@ async def test_the_agent_receives_a_labelled_link_with_its_url():
     msg["text"] = msg["argumentText"] = "/title AIG-1646"
     msg["formattedText"] = "/title <https://jira.example/AIG-1646|AIG-1646>"
     assert (await GoogleChatAdapter(_base_config())._build_message_event(msg, env)).text == "/title AIG-1646"
+    msg["text"] = msg["argumentText"] = "/var/log/app.log is full, see Docs"  # a file path is no command
+    msg["formattedText"] = "/var/log/app.log is full, see <https://docs.example/a|Docs>"
+    event = await GoogleChatAdapter(_base_config())._build_message_event(msg, env)
+    assert event.text == "/var/log/app.log is full, see [Docs](https://docs.example/a)"
 
 
 def test_a_link_lands_on_the_linked_words_only():
@@ -34,6 +38,10 @@ def test_a_link_lands_on_the_linked_words_only():
     assert restore_link_urls(
         "@Docs Team see Docs", "<users/77> see <https://docs.example/a|Docs>",
     ) == "@Docs Team see Docs\n[Docs](https://docs.example/a)"
+    # Overlapping matches count, and two links never end up inside each other.
+    assert restore_link_urls(
+        "See Python 3.3.3", "See <https://a.example|Python 3>.<https://b.example|3.3>",
+    ) == "See [Python 3](https://a.example).[3.3](https://b.example)"
     # A label the plain text lost still leaves its URL; bare links and plain messages are untouched.
     assert restore_link_urls("hi", "hi <https://x.example/a|there>") == "hi\n[there](https://x.example/a)"
     assert restore_link_urls("https://x.example", "<https://x.example|https://x.example>") == "https://x.example"

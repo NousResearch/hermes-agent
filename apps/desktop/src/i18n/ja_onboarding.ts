@@ -61,7 +61,8 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   signInWith: provider => `${provider} でサインイン`,
   openedBrowser: provider => `${provider} をブラウザーで開きました。`,
   authorizeThere: 'そこで Hermes を承認してください。',
-  copyAuthCode: 'ブラウザが自動的に戻らない場合は、ブラウザのアドレスバーから認証コードまたはコールバック URL 全体をコピーして以下に貼り付けてください。',
+  copyAuthCode:
+    'ブラウザが自動的に戻らない場合は、ブラウザのアドレスバーから認証コードまたはコールバック URL 全体をコピーして以下に貼り付けてください。',
   pasteAuthCode: '認証コードまたはコールバック URL を貼り付け',
   reopenAuthPage: '認証ページを再度開く',
   waitingAuthorize: '承認を待っています...',

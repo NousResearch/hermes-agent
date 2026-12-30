@@ -114,7 +114,9 @@ describe('WindowControls', () => {
   it('declares the cluster and its buttons as no-drag in global CSS', () => {
     const css = readFileSync(resolve(process.cwd(), 'src', 'styles.css'), 'utf8')
 
-    expect(css).toMatch(/\[data-window-controls\],\s*\[data-window-controls\] button\s*\{\s*-webkit-app-region: no-drag;/)
+    expect(css).toMatch(
+      /\[data-window-controls\],\s*\[data-window-controls\] button\s*\{\s*-webkit-app-region: no-drag;/
+    )
   })
 
   it('returns nothing where the desktop bridge is absent (browser/webapp host)', () => {

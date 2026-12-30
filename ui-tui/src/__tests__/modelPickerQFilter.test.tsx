@@ -25,30 +25,30 @@ function harness(requestImpl?: (method: string) => Promise<unknown>) {
   const request = vi.fn(
     requestImpl ??
       (async (method: string) => {
-    if (method !== 'model.options') {
-      throw new Error('invalid_params')
-    }
-
-    return {
-      model: 'qwen/qwen3-max',
-      providers: [
-        {
-          authenticated: true,
-          is_current: true,
-          models: ['qwen/qwen3-max', 'qwen/qwen3-coder', 'claude-sonnet-4'],
-          name: 'Nous Portal',
-          slug: 'nous',
-          total_models: 3
-        },
-        {
-          authenticated: true,
-          models: ['gpt-5.6'],
-          name: 'OpenAI',
-          slug: 'openai',
-          total_models: 1
+        if (method !== 'model.options') {
+          throw new Error('invalid_params')
         }
-      ]
-    }
+
+        return {
+          model: 'qwen/qwen3-max',
+          providers: [
+            {
+              authenticated: true,
+              is_current: true,
+              models: ['qwen/qwen3-max', 'qwen/qwen3-coder', 'claude-sonnet-4'],
+              name: 'Nous Portal',
+              slug: 'nous',
+              total_models: 3
+            },
+            {
+              authenticated: true,
+              models: ['gpt-5.6'],
+              name: 'OpenAI',
+              slug: 'openai',
+              total_models: 1
+            }
+          ]
+        }
       })
   )
 

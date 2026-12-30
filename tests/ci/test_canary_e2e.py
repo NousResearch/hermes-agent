@@ -230,9 +230,9 @@ def _post_discord_status(tmp_path, complete: str, *, provisioned: bool = True, r
 
 
 @pytest.mark.parametrize(("complete", "status"), [
-    ("success", "✅ Canary build succeeded"),
-    ("failure", "❌ Canary build failed"),
-    ("cancelled", "❌ Canary build failed"),  # complete itself timed out
+    ("success", "✅ Canary checks succeeded"),
+    ("failure", "❌ Canary checks failed"),
+    ("cancelled", "❌ Canary checks failed"),  # complete itself timed out
 ])
 @pytest.mark.parametrize("provisioned", [True, False])
 def test_the_discord_status_is_one_line_linking_the_build(tmp_path, complete, status, provisioned):

@@ -1498,7 +1498,7 @@ jobs:
           COMPLETE_RESULT: ${{ needs.complete.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ "$COMPLETE_RESULT" = success ]; then status='✅ Canary build succeeded'; else status='❌ Canary build failed'; fi
+          if [ "$COMPLETE_RESULT" = success ]; then status='✅ Canary checks succeeded'; else status='❌ Canary checks failed'; fi
           line="$status: [$CANARY_TAG]($RUN_URL)"
           echo "$line" >> "$GITHUB_STEP_SUMMARY"
           if [ -z "$DISCORD_WEBHOOK_URL" ]; then

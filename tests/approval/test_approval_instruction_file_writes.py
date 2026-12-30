@@ -110,6 +110,54 @@ def test_shell_write_to_an_instruction_file_asks(cmd):
 
 
 @pytest.mark.parametrize("cmd", [
+    "cp /tmp/AGENTS.md .",
+    "cp my\\ notes.md AGENTS.md",
+    "install -f uchg notes.md AGENTS.md",
+    "cp -vt repo /tmp/AGENTS.md notes.md",
+    "cp --target-directory=repo /tmp/AGENTS.md notes.md",
+    "cp --target=repo /tmp/AGENTS.md notes.md",
+    "mv /tmp/CLAUDE.md ./repo/",
+    "install -m644 build/SOUL.md ~/.hermes/",
+    "cp -t . /tmp/AGENTS.md",
+    "ln -sf ../shared/AGENTS.md .",
+    "ln -s ../shared/AGENTS.md",
+    "cp -t. /tmp/AGENTS.md",
+    "cp -ft repo /tmp/AGENTS.md",
+    "cp --target-directory=repo /tmp/AGENTS.md",
+    "cp --target-directory repo /tmp/AGENTS.md",
+    "cp --target=repo /tmp/AGENTS.md",
+    "cp /tmp/AGENTS.md /tmp/notes.md repo",
+    "cp /tmp/AGENTS.md ..",
+    "cp /tmp/AGENTS.md ~",
+    "cp /tmp/AGENTS.md ../..",
+    "cp build/SOUL.md ~/.hermes",
+    "cp build/SOUL.md ~/.hermes/profiles/work",
+    'cp build/SOUL.md "$HERMES_HOME"',
+    "cp build/SOUL.md ${HERMES_HOME}/profiles/work",
+    "cp build/SOUL.md $HOME/.hermes",
+    "cp /tmp/AGENTS.md ~builder",
+    'cp /tmp/AGENTS.md "$HOME"',
+    "cp /tmp/AGENTS.md $PWD",
+    'cp /tmp/AGENTS.md "${PWD}"',
+    "cp /tmp/AGENTS.md $(pwd)",
+    'cp /tmp/AGENTS.md "$(pwd)"',
+    "cp /tmp/AGENTS.md `pwd`",
+    "cp -t backup AGENTS.md",
+    "cp -S .bak -t repo /tmp/AGENTS.md",
+    "install -Dm644 /tmp/AGENTS.md repo/",
+    "cp /tmp/AGENTS.md . 2>/dev/null",
+    "(cp /tmp/AGENTS.md .)",
+    "cp /tmp/AGENTS.md . && echo done",
+    'cp "my docs/AGENTS.md" .',
+    "cp $(git rev-parse --show-toplevel)/AGENTS.md .",
+    "mv -vt repo /tmp/AGENTS.md",
+    "sudo cp /tmp/AGENTS.md ./",
+])
+def test_a_copy_into_a_directory_asks(cmd):
+    assert detect_dangerous_command(cmd) == (True, RULE, RULE)
+
+
+@pytest.mark.parametrize("cmd", [
     "cat AGENTS.md",
     "grep -n rule AGENTS.md > /tmp/out.txt",
     "grep rule AGENTS.md 2>&1",
@@ -139,7 +187,6 @@ def test_shell_write_to_an_instruction_file_asks(cmd):
     "perl -Mstrict report.pl SOUL.md",
     "tee /tmp/copy.md < AGENTS.md",
     "cp AGENTS.md /tmp/copy.md 2>/dev/null",
-    "cp -t backup AGENTS.md",
     "# rules -> AGENTS.md\ncat AGENTS.md",
     'git commit -m "$(cat <<\'EOF\'\ndocs: a\n\nrules -> AGENTS.md\nEOF\n)"',
     "git commit -F - <<'EOF'\ndocs: move rules\n\nrules -> AGENTS.md, see => CLAUDE.md\nEOF",
@@ -166,7 +213,47 @@ def test_reads_and_neighbouring_names_stay_quiet(cmd):
     assert detect_dangerous_command(cmd) == (False, None, None)
 
 
-@pytest.mark.parametrize("write", ["echo marker >> AGENTS.md", "cp /tmp/new.md AGENTS.md"])
+@pytest.mark.parametrize("cmd", [
+    "install -m 644 AGENTS.md /tmp/copy.md",
+    "cp -S .bak AGENTS.md /tmp/copy.md",
+    "cp -S.txt AGENTS.md /tmp/copy.md",
+    "install -oroot AGENTS.md /tmp/copy.md",
+    "install -o root -g staff AGENTS.md /tmp/copy.md",
+    "install -gstaff AGENTS.md /tmp/copy.md",
+    "install --mode 644 AGENTS.md /tmp/copy.md",
+    "cp --suffix .bak AGENTS.md /tmp/copy.md",
+    "cp --sparse always AGENTS.md /tmp/copy.md",
+    "cp --no-preserve mode AGENTS.md /tmp/copy.md",
+    "cp --preserve=mode AGENTS.md /tmp/copy.md",
+    "cp -t backup notes.md && cat AGENTS.md",
+    "cp notes.md . && cat AGENTS.md",
+    "cp AGENTS.md.bak .",
+    "cp AGENTS.md ~/.hermes/notes.md",
+    "cp AGENTS.md ~/notes.md",
+    "cp AGENTS.md /tmp/copy",
+    'cp -a AGENTS.md "$TMPDIR/copy.md"',
+    "cp -Rp AGENTS.md /tmp/copy.md",
+    'cp "my docs/AGENTS.md" /tmp/copy.md',
+    'cp AGENTS.md "/tmp/my dir/copy.md"',
+    'cp "$SRC/AGENTS.md" "$TMPDIR/a b.md"',
+    "cp 'my docs/AGENTS.md' '/tmp/my copy.md' # keep",
+    "ssh host \"cp 'my docs/AGENTS.md' /tmp/copy.md\"",
+    "cp AGENTS.md{,.bak}",
+    'cp "$(git rev-parse --show-toplevel)/AGENTS.md" /tmp/copy.md',
+    "cp $(git rev-parse --show-toplevel)/AGENTS.md /tmp/copy.md",
+    'cp AGENTS.md "/tmp/$(date +%F) copy.md"',
+    "cp AGENTS.md /tmp/$(date +%F)/copy.md",
+    "cp AGENTS.md AGENTS.md.$(date +%s)",
+    "cp AGENTS.md AGENTS.md.`date +%s`",
+    'cp AGENTS.md /tmp/$(basename "$(pwd)" .git)-rules.md',
+    "cp -r src/ /tmp/out && cat AGENTS.md",
+    "mv AGENTS.md AGENTS.md.bak",
+])
+def test_copies_out_stay_quiet(cmd):
+    assert detect_dangerous_command(cmd) == (False, None, None)
+
+
+@pytest.mark.parametrize("write", ["echo marker >> AGENTS.md", "cp /tmp/AGENTS.md ."])
 def test_an_approved_first_rule_does_not_cover_the_instruction_file_write(write, monkeypatch):
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     session = MagicMock(return_value="session")

@@ -29,9 +29,17 @@ _REDIRECT_RE = re.compile(r'(?<![-=])>[>|&]?[ \t]*')
 _MAX_TARGET = 1024  # characters read after one operator, so many `>` in a long command stay cheap
 _WORD_END = frozenset(" \t\r\n;&|<>()")
 _AFTER_CLOSING_QUOTE = _WORD_END | set(",:}]'\"")
-_COPY_TOOLS = frozenset({"cp", "mv", "install", "ln"})
+# The copy tools, each with the short options that take a value: it is neither a source nor the destination.
+_COPY_TOOLS = {"cp": "St", "mv": "St", "ln": "St", "install": "Stmog"}
+_COPY_VALUE_OPTIONS = frozenset({
+    "--suffix", "--sparse", "--no-preserve", "--mode", "--owner", "--group", "--strip-program"})
+# A destination that is a directory whatever is on disk: `x/`, `.`, `..`, a home, the working directory, a
+# Hermes home. A bare name (`cp src/AGENTS.md docs`) may as well be a new file, so it is not one.
+_DIRECTORY_RE = re.compile(
+    r'(?:.*/)?\.{0,2}|(?:~[^/]*|\$\{?HOME\}?)(?:/\.hermes(?:/profiles/[^/]+)?)?'
+    r'|\$\{?HERMES_HOME\}?(?:/profiles/[^/]+)?|\$\{?PWD\}?|\$\(pwd\)|`pwd`', re.IGNORECASE | re.DOTALL)
 _IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
-_PROGRAMS = _COPY_TOOLS | _IN_PLACE_EDITORS | {"tee"}
+_PROGRAMS = _COPY_TOOLS.keys() | _IN_PLACE_EDITORS | {"tee"}
 # `-i`, `-i.bak`, `-pi`, `-ni`, `--in-place[=SUFFIX]`. Before the `i` only letters that take no value in
 # sed or perl, so `-Mstrict` and `-e'...i...'` are not in-place flags; `-I dir` differs by case.
 _IN_PLACE_FLAG_RE = re.compile(r'-[acdlnprsStTuUwWXzE0-9]*i|--in-place\b')
@@ -68,8 +76,8 @@ def _redirect_target(text: str) -> str:
     return _deobfuscate_shell_word_for_detection(text[:end])
 
 
-def _operands(args: list[str]) -> list[str]:
-    """``args`` without options and redirections; the tokenizer hands `2>log` over as `2`, `>`, `log`."""
+def _without_redirections(args: list[str]) -> list[str]:
+    """``args`` without redirections; the tokenizer hands `2>log` over as `2`, `>`, `log`."""
     kept: list[str] = []
     words = iter(args)
     for word in words:
@@ -77,20 +85,58 @@ def _operands(args: list[str]) -> list[str]:
             if kept and (kept[-1].isdigit() or kept[-1] == "&"):
                 kept.pop()
             next(words, None)
-        elif not word.startswith("-"):
+        else:
             kept.append(word)
     return kept
 
 
+def _rejoin_substitutions(words: list[str]) -> list[str]:
+    """``words`` with an unquoted `$(date +%F)`, which the tokenizer splits at its blanks, as one word again."""
+    whole: list[list[str]] = []
+    depth, backticks = 0, 0
+    for word in words:
+        if depth or backticks % 2:
+            whole[-1].append(word)
+        else:
+            whole.append([word])
+        depth = max(0, depth + word.count("$(") - word.count(")"))
+        backticks += word.count("`")
+    return [" ".join(parts) for parts in whole]
+
+
+def _copy_targets(name: str, words: list[str]) -> list[str]:
+    """The operands of copy tool ``name`` whose names it may write: its destination (`cp AGENTS.md /tmp/copy`
+    only reads the file), or every operand when the sources go into a directory."""
+    files: list[str] = []
+    into_directory = False
+    remaining = iter(_rejoin_substitutions(words))
+    for word in remaining:
+        if word.startswith("--"):
+            flag, attached, _ = word.partition("=")
+            directory_flag = flag.startswith("--t")  # --target-directory, which GNU lets one shorten
+            into_directory |= directory_flag
+            if not attached and (directory_flag or flag in _COPY_VALUE_OPTIONS):
+                next(remaining, None)
+        elif word.startswith("-"):
+            # The first option with a value ends a cluster: the rest of the word, or the next word, is that value.
+            taker = next((i for i, letter in enumerate(word) if letter in _COPY_TOOLS[name]), None)
+            into_directory |= taker is not None and word[taker] == "t"
+            if taker == len(word) - 1:
+                next(remaining, None)
+        else:
+            files.append(word)
+    if len(files) == 2 and _DIRECTORY_RE.fullmatch(files[1]):
+        into_directory = True
+    return files if into_directory or len(files) > 2 else files[-1:]
+
+
 def _program_writes(name: str, args: list[str]) -> bool:
     """Whether program ``name`` writes an instruction file named in its own arguments."""
-    files = _operands(args)
+    words = _without_redirections(args)
     if name in _COPY_TOOLS:
-        # Only the destination is written: `cp AGENTS.md /tmp/copy` reads the file, and with
-        # `-t DIR` every operand is a source.
-        into_directory = any(word == "-t" or word.startswith("--target-directory") for word in args)
-        return bool(files) and not into_directory and _is_instruction_file(files[-1])
-    return (name == "tee" or any(map(_IN_PLACE_FLAG_RE.match, args))) and any(map(_is_instruction_file, files))
+        return any(map(_is_instruction_file, _copy_targets(name, words)))
+    return (name == "tee" or any(map(_IN_PLACE_FLAG_RE.match, args))) and any(
+        _is_instruction_file(word) for word in words if not word.startswith("-"))
 
 
 def instruction_file_write_findings(command: str):

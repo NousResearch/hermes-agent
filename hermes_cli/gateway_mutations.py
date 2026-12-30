@@ -16,6 +16,7 @@ class PreparedMutations:
     def __init__(self, timeouts=None):
         """``timeouts``: operation -> answer budget (seconds) where this surface's default is too short."""
         self.pending = {}
+        self.latest_pick = {}  # (session, setting) -> the newest (operation, payload) that writes it
         # A compression answers after its summary + commit; the default budget would report
         # a timeout while the owner (which shields the mutation) still commits it.
         self.timeouts = {'compress': COMPRESS_RPC_TIMEOUT, **(timeouts or {})}
@@ -27,13 +28,20 @@ class PreparedMutations:
         read and its write (``revision_conflict`` / ``stale_generation``) wrote nothing, and setting the
         same value again is harmless, unlike a CAS edit of shared metadata: re-read the fences and send
         it again, as Desktop and the gateway's own setting commands do. An editor sending its model and
-        effort back to back otherwise had the first one refused every time."""
+        effort back to back otherwise had the first one refused every time. A pick the user has since replaced
+        (low, then high) keeps its refusal, or it would land over the newer one."""
+        # Only here, not per attempt: a retry must not drop what a newer control has pending since.
+        self.retire(session_id, keep=_key(session_id, operation, payload))
+        pick = (operation, payload)
+        slots = [(session_id, setting) for setting in _VALUE_PICKS
+                 if setting == operation or operation in _VALUE_PICKS and setting in payload]
+        self.latest_pick.update(dict.fromkeys(slots, pick))
         for attempt in range(_FENCE_ATTEMPTS):
             try:
                 return await self._apply_once(client, session_id, operation, payload, confirm=confirm)
             except GatewayClientError as exc:
                 if (operation not in _VALUE_PICKS or str(exc) not in _FENCE_REFUSALS
-                        or attempt == _FENCE_ATTEMPTS - 1):
+                        or attempt == _FENCE_ATTEMPTS - 1 or any(self.latest_pick[slot] != pick for slot in slots)):
                     raise
 
     async def _apply_once(self, client, session_id, operation, payload, *, confirm=None):
@@ -52,7 +60,6 @@ class PreparedMutations:
         retry re-presents the original target instead of re-deriving one from an already-rewound
         transcript. Metadata edits (``rename``) carry no generation fence, as on Ink/Desktop."""
         key = _key(session_id, operation, payload)
-        self.retire(session_id, keep=key)
         if key not in self.pending:
             snapshot = await client.rpc('session.resume', session_id=session_id)
             body = payload(snapshot) if callable(payload) else json.loads(key[2])
@@ -70,7 +77,7 @@ class PreparedMutations:
                 # A disconnect is not a definitive authority refusal. Preserve
                 # the tuple; never refresh its preconditions behind the user.
                 if str(exc) in DEFINITIVE_REFUSALS:
-                    self.pending.pop(key)
+                    self._forget(key, entry)
                 raise
             refusal = entry['result']
             if refusal.get('status') != 'confirmation_required':
@@ -78,19 +85,25 @@ class PreparedMutations:
             # The owner wrote nothing (no receipt): the same tuple may be re-sent with the token.
             del entry['result']
             if confirm is None or 'confirm' in entry['params']['payload']:
-                self.pending.pop(key)
+                self._forget(key, entry)
                 raise GatewayClientError(model_refusal_text(refusal, confirmed=confirm is not None))
             try:
                 accepted = await confirm(refusal)
             except BaseException:
-                self.pending.pop(key)
+                self._forget(key, entry)
                 raise
             if not accepted:
-                self.pending.pop(key)
+                self._forget(key, entry)
                 return {'status': 'cancelled', 'session_id': session_id, 'operation': operation}
             entry['params'] = {**entry['params'], 'request_id': uuid.uuid4().hex,
                                'payload': {**entry['params']['payload'], 'confirm': refusal['confirm']}}
         return entry['result']
+
+    def _forget(self, key, entry):
+        """Drop *entry* unless another control on this session already retired or replaced it: an
+        editor's model and effort picks overlap on one ``PreparedMutations``."""
+        if self.pending.get(key) is entry:
+            del self.pending[key]
 
     def acknowledge(self, session_id, operation, payload):
         self.pending.pop(_key(session_id, operation, payload), None)

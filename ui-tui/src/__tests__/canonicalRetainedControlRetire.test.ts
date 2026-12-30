@@ -85,4 +85,34 @@ describe('retained canonical controls', () => {
     await (sends === 2 ? expect(outcome).resolves.toBeTruthy() : expect(outcome).rejects.toThrow('revision_conflict'))
     expect(mutations.map(m => m.expected_revision)).toEqual(sends === 2 ? [7, 8] : [7])
   })
+
+  it.each<['model' | 'reasoning', Record<string, unknown>, 'model' | 'reasoning', Record<string, unknown>]>([
+    ['reasoning', { effort: 'low' }, 'reasoning', { effort: 'high' }],
+    ['reasoning', { effort: 'low' }, 'model', { model: 'B', reasoning: 'high' }],
+    ['model', { model: 'A', reasoning: 'low' }, 'reasoning', { effort: 'high' }]
+  ])('a refused %s %o is not sent again over a newer %s %o', async (first, old, second, newer) => {
+    const sent: unknown[] = []
+
+    const gw = {
+      request: async (method: string, params?: Record<string, unknown>) => {
+        if (method === 'session.resume') {
+          return { revision: 7, execution_generation: 3 }
+        }
+
+        sent.push(params!.payload)
+
+        if (sent.length === 1) {
+          // Picked and landed meanwhile, through another wrapper of the same connection.
+          await mutateCanonical({ request: gw.request }, 's', second, newer)
+
+          throw Object.assign(new Error('revision_conflict'), { data: { reason: 'revision_conflict' } })
+        }
+
+        return { revision: 8, execution_generation: 3 }
+      }
+    }
+
+    await expect(mutateCanonical(gw, 's', first, old)).rejects.toThrow('revision_conflict')
+    expect(sent).toEqual([old, newer])
+  })
 })

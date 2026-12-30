@@ -23,6 +23,25 @@ const KNOWN_SCHEME = /^(?:about|blob|chrome|data|devtools|file|ftp|https?|javasc
 // navigation's clothes, and no browser's address bar honors it either.
 const REFUSED = /^(?:view-source:)*(?:data|javascript):/i
 
+// Links another app opens. With `//` any scheme is one (`postgresql://`).
+const APP_SCHEME =
+  /^(?:bitcoin|callto|cid|ethereum|facetime|geo|intent|jdbc|ldap|lightning|magnet|mailto|mid|otpauth|sftp|sips?|skype|sms|ssh|tel|urn|vbscript|webcal|xmpp):\S/i
+
+/**
+ * Addresses, paths and sign-ins in any state of repair. When such text cannot
+ * be opened it is refused: only words may reach the search site.
+ */
+const NOT_WORDS = [
+  /:\/\//,
+  // `//host/path`, and files: `/home/me/x`, `~/x`, `\\nas\share`, `C:\x`.
+  /^(?:~?\/\S|\\\\|[a-z]:[\\/])/i,
+  // `name:password@host`, `name@host:port`.
+  /^[^\s:/?#@]+:\S[^@]*@\S|\S:\S+@|\S@[^\s/]+:\S/,
+  // `host:port/path`, but not `4:3/16:9`.
+  /^[^\s/?#]*[\p{L}.\]][^\s/?#]*:\d{1,5}[/?#]/u,
+  /^\S*\?[^\s=]+=/
+]
+
 // Typed names of files, not hosts. None of these is a top-level domain.
 const FILE_NAME = /\.(?:css|csv|exe|gif|html?|jpe?g|jsx?|json|log|pdf|png|svg|toml|tsx?|txt|ya?ml)$/i
 
@@ -53,15 +72,23 @@ function hostParts(text: string): HostParts | null {
   return host ? { host: host.toLowerCase(), port, rest } : null
 }
 
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/
+
 function ipv4(host: string): null | number[] {
-  const parts = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ? host.split('.').map(Number) : []
+  const parts = IPV4.test(host) ? host.split('.').map(Number) : []
 
   return parts.length && parts.every(part => part < 256) ? parts : null
 }
 
+/** `127.1` is `127.0.0.1`, written short. */
+function fullHost(host: string): string {
+  return /^\d+(?:\.\d+){1,2}$/.test(host) && parsed(`http://${host}`) ? new URL(`http://${host}`).hostname : host
+}
+
 /** A host only a private network can answer: nothing public issues it a
  *  certificate, so without a typed scheme it opens as plain `http`. */
-function isPrivateHost(host: string): boolean {
+function isPrivateHost(typed: string): boolean {
+  const host = fullHost(typed)
   const ip = ipv4(host)
 
   if (ip) {
@@ -100,25 +127,27 @@ function isPlausibleHost(host: string): boolean {
 }
 
 /** No scheme was typed. Does the text name a place anyway? */
-function looksLikeAddress(text: string, parts: HostParts): boolean {
-  const { host, port, rest } = parts
+function looksLikeAddress(text: string, { host, port, rest }: HostParts): boolean {
+  const authority = text.slice(0, text.length - rest.length)
+  // `?name=value` is never words.
+  const located = Boolean(port) || /\?[^\s=]+=/.test(rest)
 
-  if (/\s|\?$/.test(text) || !isPlausibleHost(host)) {
+  // `127.1:5173` is a host, `3.14` a number.
+  if (/\s/.test(authority) || !isPlausibleHost(located ? fullHost(host) : host)) {
     return false
   }
 
-  // `me@example.com` is a mail address. `name:password@host` is a sign-in and
-  // must reach its host, never a search site.
-  if (/^[^/?#]*@/.test(text)) {
-    return /^(?!mailto:)[^/?#@]+:[^/?#]*@/i.test(text)
+  // `me@example.com` is a mail address; with a password, port or path it is a sign-in.
+  if (authority.includes('@')) {
+    return located || authority.includes(':') || !/^\??$/.test(rest)
   }
 
-  // `tcp/ip` is words; `router/` and `example.com/a` are places.
-  if (port || rest === '/' || (rest.startsWith('/') && host.includes('.')) || host.startsWith('[') || ipv4(host) || /^(?:.+\.)?localhost$/.test(host)) {
+  if (located || rest === '/' || host.startsWith('[') || ipv4(host) || /^(?:.+\.)?(?:localhost|local)\.?$/.test(host)) {
     return true
   }
 
-  return host.includes('.') && !FILE_NAME.test(host)
+  // `tcp/ip`, `example.com?` and `example.com/a or b` are words; `example.com/a` is a place.
+  return host.includes('.') && !/\s|^\?$/.test(rest) && (rest !== '' || !FILE_NAME.test(host))
 }
 
 function withGuessedScheme(text: string, parts: HostParts, openedOrigin?: OpenedOrigin): null | string {
@@ -145,10 +174,21 @@ export function normalizePreviewAddress(value: string, openedOrigin?: OpenedOrig
     return parsed(text)
   }
 
-  const parts = hostParts(text)
+  if (APP_SCHEME.test(text) && !/^(?!tel:|sms:)[a-z]+:\d{1,5}(?:[/?#]|$)/i.test(text)) {
+    return null
+  }
+
+  // `//host/path` leaves only the scheme open.
+  const relative = text.startsWith('//')
+  const place = relative ? text.slice(2) : text
+  const parts = hostParts(place)
 
   if (!parts) {
     return null
+  }
+
+  if (relative) {
+    return isPlausibleHost(fullHost(parts.host)) ? withGuessedScheme(place, parts, openedOrigin) : null
   }
 
   const openedBefore = !parts.port && /^(?:\/\S*)?$/.test(parts.rest) && Boolean(openedOrigin?.(parts.host))
@@ -165,8 +205,9 @@ export function resolveTypedAddress(value: string, openedOrigin?: OpenedOrigin):
     return { search: false, url: address }
   }
 
-  // A half-typed `http://` is neither an address nor words.
-  if (!text || refused(text) || (KNOWN_SCHEME.test(text) && !/\s/.test(text))) {
+  const words = !KNOWN_SCHEME.test(text) && !APP_SCHEME.test(text) && !NOT_WORDS.some(shape => shape.test(text))
+
+  if (!text || refused(text) || !words) {
     return null
   }
 

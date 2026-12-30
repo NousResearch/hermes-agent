@@ -67,8 +67,8 @@ interface PreviewBrowserBarProps {
   onToggleAnnotate?: () => void
   onToggleConsole: () => void
   onToggleDevTools: () => void
-  /** The profile whose recent pages the address field offers. */
-  profile?: string
+  /** Whose recent pages the address field offers (`recentPagesOwner`). */
+  pagesOwner?: string
   /** The Browser tab this bar drives; set = offer the saved-login key button. */
   tabId?: string
   /** The page's CURRENT address (it moves as the user navigates), not the
@@ -110,7 +110,7 @@ export function PreviewBrowserBar({
   onToggleAnnotate,
   onToggleConsole,
   onToggleDevTools,
-  profile = 'default',
+  pagesOwner = 'default',
   tabId,
   url
 }: PreviewBrowserBarProps) {
@@ -153,7 +153,7 @@ export function PreviewBrowserBar({
         nativeControls={nativeControls}
         onNavigate={onNavigate}
         onStop={stop}
-        profile={profile}
+        owner={pagesOwner}
         stopped={stopped}
         url={url}
       />

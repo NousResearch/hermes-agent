@@ -123,7 +123,7 @@ describe('empty page', () => {
     const onOpen = vi.fn()
     act(() => void recordRecentPage('default', 'https://b.test/', 'Bread'))
     act(() => void recordRecentPage('default', 'https://c.test/', 'Cake'))
-    render(<PreviewStartPage onOpen={onOpen} profile="default" />)
+    render(<PreviewStartPage onOpen={onOpen} owner="default" />)
 
     fireEvent.click(screen.getByText('Garden plan'))
     expect(onOpen).toHaveBeenCalledWith('https://garden.test/plan')

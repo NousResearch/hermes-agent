@@ -1,15 +1,19 @@
+import { backendScopeKey, backendScopePrefix } from '@hermes/shared'
 import { useMemo, useSyncExternalStore } from 'react'
 
-import { migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { recentPageUrl } from '@/lib/recent-page-url'
 import { readKey, writeKey } from '@/lib/storage'
 
+import { previewTabInAnyProfile, previewTabOwnerProfile } from './preview'
+import { currentSessionId } from './preview-ownership'
 import { normalizeProfileKey } from './profile'
+import { $connection, knownSessionOwner, ownerLookupSessionRows } from './session'
 
 /**
- * The pages the user visited in the in-app Browser, on this device, one list
- * per profile (the same split as its cookies). Every change re-reads storage
- * first: two windows share it, and neither may write back a stale copy.
+ * The pages the user visited in the in-app Browser, kept on this device, one
+ * list per agent: a profile on one machine (`recentPagesOwner`). Every change
+ * re-reads storage first: two windows share it, and neither may write back a
+ * stale copy.
  */
 export interface RecentPage {
   at: number
@@ -25,7 +29,28 @@ const DAY_MS = 86_400_000
 
 const listeners = new Set<() => void>()
 
-const keyFor = (profile: string) => `${STORAGE_KEY}.${encodeURIComponent(normalizeProfileKey(profile))}`
+const keyFor = (owner: string) => `${STORAGE_KEY}.${encodeURIComponent(owner)}`
+
+/** The machine this window is on; a saved address without a registry id is named by that address. */
+function windowConnection(): string {
+  const connection = $connection.get()
+
+  return connection?.connectionId?.trim() || (connection?.mode === 'remote' ? `url:${connection.baseUrl}` : '')
+}
+
+/** The key of one agent's list. Without a machine, the one this window is on. */
+export const recentPagesOwner = (profile: string, connectionId: null | string = null): string =>
+  backendScopeKey(connectionId?.trim() || windowConnection(), normalizeProfileKey(profile))
+
+/** Whose list a Browser tab uses: its chat's agent, else the agent and machine it was opened under. */
+export function recentPagesOwnerOfTab(sessionId: null | string | undefined, tabId?: null | string): string {
+  const owner = knownSessionOwner(ownerLookupSessionRows(), currentSessionId(sessionId))
+  const route = typeof owner === 'object' ? owner : undefined
+  const profile = typeof owner === 'string' ? owner : (route?.targetProfile ?? route?.profile)
+  const tab = tabId ? previewTabInAnyProfile(tabId) : undefined
+
+  return recentPagesOwner(profile?.trim() || previewTabOwnerProfile(tabId), route?.connectionId || tab?.connectionId)
+}
 
 function isRecentPage(value: unknown): value is RecentPage {
   const page = value as null | Partial<RecentPage>
@@ -48,7 +73,7 @@ function parse(raw: null | string): RecentPage[] {
   }
 }
 
-const read = (profile: string) => parse(readKey(keyFor(profile)))
+const read = (owner: string) => parse(readKey(keyFor(owner)))
 
 const changed = () => listeners.forEach(listener => listener())
 
@@ -57,8 +82,8 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', changed)
 }
 
-function write(profile: string, pages: RecentPage[]) {
-  writeKey(keyFor(profile), pages.length ? JSON.stringify(pages) : null)
+function write(owner: string, pages: RecentPage[]) {
+  writeKey(keyFor(owner), pages.length ? JSON.stringify(pages) : null)
   changed()
 }
 
@@ -76,7 +101,7 @@ function byUse(now: number) {
 }
 
 /** Keep one visit. Returns the address it is kept under, or null when it is not kept. */
-export function recordRecentPage(profile: string, rawUrl: string, title = ''): null | string {
+export function recordRecentPage(owner: string, rawUrl: string, title = ''): null | string {
   const url = recentPageUrl(rawUrl)
 
   if (!url) {
@@ -84,56 +109,62 @@ export function recordRecentPage(profile: string, rawUrl: string, title = ''): n
   }
 
   const now = Date.now()
-  const pages = read(profile)
+  const pages = read(owner)
   const seen = pages.find(page => page.url === url)
   const page = { at: now, title: title.slice(0, MAX_TITLE) || seen?.title || '', url, visits: (seen?.visits ?? 0) + 1 }
   const others = pages.filter(item => item !== seen).sort(byUse(now))
 
   // The page just opened always stays, however busy the others are.
-  write(profile, [page, ...others.slice(0, MAX_PAGES - 1)])
+  write(owner, [page, ...others.slice(0, MAX_PAGES - 1)])
 
   return url
 }
 
-export function titleRecentPage(profile: string, url: string, title: string): void {
-  const pages = read(profile)
+export function titleRecentPage(owner: string, url: string, title: string): void {
+  const pages = read(owner)
   const next = title.trim().slice(0, MAX_TITLE)
 
   if (next && pages.some(page => page.url === url && page.title !== next)) {
     write(
-      profile,
+      owner,
       pages.map(page => (page.url === url ? { ...page, title: next } : page))
     )
   }
 }
 
-export function removeRecentPage(profile: string, url: string): void {
+export function removeRecentPage(owner: string, url: string): void {
   write(
-    profile,
-    read(profile).filter(page => page.url !== url)
+    owner,
+    read(owner).filter(page => page.url !== url)
   )
 }
 
-export function clearRecentPages(profile: string): void {
-  write(profile, [])
+export function clearRecentPages(owner: string): void {
+  write(owner, [])
 }
 
-/** A renamed profile keeps its in-app Browser preferences and recent pages. */
-export function migrateBrowserDataForProfile(oldProfile: string, newProfile: string): void {
-  migrateBrowserProfilePrefs(oldProfile, newProfile)
+/** A renamed agent keeps its list. */
+export function moveRecentPages(from: string, to: string): void {
+  const moved = read(from)
 
-  const moved = read(oldProfile)
-
-  if (moved.length && keyFor(oldProfile) !== keyFor(newProfile)) {
-    const kept = read(newProfile).filter(page => !moved.some(item => item.url === page.url))
-    write(newProfile, [...moved, ...kept].sort(byUse(Date.now())).slice(0, MAX_PAGES))
-    write(oldProfile, [])
+  if (moved.length && from !== to) {
+    write(to, moved)
+    write(from, [])
   }
 }
 
+/** The machine is gone from this app, and with it every agent on it. */
+export function clearRecentPagesForConnection(connectionId: string): void {
+  const prefix = keyFor(backendScopePrefix(connectionId))
+  const keys = Array.from({ length: window.localStorage.length }, (_, index) => window.localStorage.key(index) ?? '')
+
+  keys.filter(key => key.startsWith(prefix)).forEach(key => writeKey(key, null))
+  changed()
+}
+
 /** The origin `host` was last opened with, so a bare word can mean that host again. */
-export function openedOrigin(profile: string, host: string): null | string {
-  const page = read(profile)
+export function openedOrigin(owner: string, host: string): null | string {
+  const page = read(owner)
     .sort((a, b) => b.at - a.at)
     .find(item => new URL(item.url).host === host)
 
@@ -158,9 +189,9 @@ export function matchRecentPages(pages: readonly RecentPage[], typed: string, li
     .slice(0, limit)
 }
 
-/** This profile's list, newest first; follows every window's changes. */
-export function useRecentPages(profile: string): RecentPage[] {
-  const raw = useSyncExternalStore(subscribe, () => readKey(keyFor(profile)))
+/** This agent's list, newest first; follows every window's changes. */
+export function useRecentPages(owner: string): RecentPage[] {
+  const raw = useSyncExternalStore(subscribe, () => readKey(keyFor(owner)))
 
   return useMemo(() => parse(raw).sort((a, b) => b.at - a.at), [raw])
 }

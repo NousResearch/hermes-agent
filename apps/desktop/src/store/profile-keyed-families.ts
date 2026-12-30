@@ -2,7 +2,7 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 
-import { clearRecentPages } from './browser-recents'
+import { clearRecentPages, recentPagesOwner } from './browser-recents'
 import { dropQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { dropComposerReasoningForProfile } from './composer-reasoning-effort'
 import { composerSpeed } from './composer-speed'
@@ -20,14 +20,8 @@ export function dropProfileKeyedFamilies(
   const target = normalizeProfileKey(route?.targetProfile || route?.profile || name)
 
   // F4: the cookie jar lives in LOCAL userData — clear it only for a LOCAL delete, never a remote one.
-  const local = (connection || LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID
-
-  dropPreviewTabsForProfile(name, local)
-
-  if (local) {
-    clearRecentPages(name)
-  }
-
+  dropPreviewTabsForProfile(name, (connection || LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID)
+  clearRecentPages(recentPagesOwner(target, route ? connection || LOCAL_CONNECTION_ID : null))
   dropBrowserProfilePrefs(name, connection || undefined)
   dropQueuedLaunchPicksForProfile(name, route ? (route.connectionId ?? '') : undefined)
   dropComposerReasoningForProfile(name, route ? (route.connectionId ?? '') : undefined)

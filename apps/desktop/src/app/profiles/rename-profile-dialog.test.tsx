@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { renameProfile } from '@/hermes'
 import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
+import { openedOrigin, recentPagesOwner, recordRecentPage } from '@/store/browser-recents'
 import { gatewayRouteState, requestGatewayForAgent, retireLocalProfileGateways } from '@/store/gateway'
 import {
   $portalNonExplicitShelfSessions,
@@ -81,6 +82,26 @@ it.each([undefined, { connectionId: 'local', profile: 'selena' }])(
     expect(migrateTilesForProfile).toHaveBeenCalledWith('selena', 'renamed')
   }
 )
+
+it("moves a remote agent's visited pages and leaves the same-named local agent's", async () => {
+  recordRecentPage(recentPagesOwner('selena', 'studio'), 'http://there/')
+  recordRecentPage(recentPagesOwner('selena', 'local'), 'http://here/')
+
+  render(
+    <RenameProfileDialog
+      currentName="selena"
+      onClose={vi.fn()}
+      open
+      owner={{ connectionId: 'studio', profile: 'selena' }}
+    />
+  )
+  fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
+  fireEvent.click(screen.getByRole('button', { name: /rename/i }))
+
+  await waitFor(() => expect(openedOrigin(recentPagesOwner('renamed', 'studio'), 'there')).toBe('http://there'))
+  expect(openedOrigin(recentPagesOwner('selena', 'studio'), 'there')).toBeNull()
+  expect(openedOrigin(recentPagesOwner('selena', 'local'), 'here')).toBe('http://here')
+})
 
 it('does not retire gateways when validation rejects the submit', async () => {
   render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open />)

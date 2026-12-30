@@ -1664,11 +1664,13 @@ export function toggleBrowserTab() {
 /** Another Browser, always — the strip's "+". */
 export function newBrowserTab() {
   const id = mintBrowserTabId()
+  const sessionId = currentSessionId($focusedStoredSessionId.get()) ?? undefined
+  const connectionId = sessionConnectionId(sessionId) ?? $connection.get()?.connectionId?.trim()
 
   recordFeatureUse('browser_pane')
   $previewTabs.set([
     ...$previewTabs.get(),
-    { id, pinned: false, sessionId: currentSessionId($focusedStoredSessionId.get()) ?? undefined, target: blankPage() }
+    { ...(connectionId && { connectionId }), id, pinned: false, sessionId, target: blankPage() }
   ])
   noteExplicitPreviewOpen(id)
   selectRightRailTab(id)

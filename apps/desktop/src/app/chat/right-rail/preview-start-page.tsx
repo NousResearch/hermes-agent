@@ -12,10 +12,10 @@ import { recentPageText } from './preview-address-field'
 const MAX_SHOWN = 20
 
 /** The empty Browser page: the latest pages the user visited, or how to begin. */
-export function PreviewStartPage({ onOpen, profile }: { onOpen: (url: string) => void; profile: string }) {
+export function PreviewStartPage({ onOpen, owner }: { onOpen: (url: string) => void; owner: string }) {
   const { t } = useI18n()
   const copy = t.preview.web
-  const recent = useRecentPages(profile)
+  const recent = useRecentPages(owner)
   const portal = usePortalShell()
 
   if (!portal || recent.length === 0) {
@@ -31,7 +31,7 @@ export function PreviewStartPage({ onOpen, profile }: { onOpen: (url: string) =>
       <div className="mx-auto max-w-xl">
         <div className="flex items-center justify-between gap-2 pb-1 pl-2">
           <h2 className="text-sm font-medium text-foreground">{copy.recentPages}</h2>
-          <Button onClick={() => clearRecentPages(profile)} size="xs" type="button" variant="ghost">
+          <Button onClick={() => clearRecentPages(owner)} size="xs" type="button" variant="ghost">
             {copy.clearRecentPages}
           </Button>
         </div>
@@ -52,7 +52,7 @@ export function PreviewStartPage({ onOpen, profile }: { onOpen: (url: string) =>
                   <Button
                     aria-label={copy.removeRecentPage(title)}
                     data-slot="browser-recent-remove"
-                    onClick={() => removeRecentPage(profile, page.url)}
+                    onClick={() => removeRecentPage(owner, page.url)}
                     size="icon-xs"
                     type="button"
                     variant="ghost"

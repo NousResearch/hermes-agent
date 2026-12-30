@@ -38,6 +38,7 @@ import { noteTabOpened, noteUserTouch } from '@/lib/preview-touch'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
 import { $browserPages, noteBrowserPage } from '@/store/browser-pages'
+import { recentPagesOwnerOfTab } from '@/store/browser-recents'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import {
@@ -368,14 +369,9 @@ function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
  *  workspace bucket (#150283 F2) — never the shared default jar, which would expose the default
  *  profile's sign-ins to a named profile's draft workspace. */
 function previewPartitionForTab(sessionId: null | string | undefined, tabId?: null | string): string {
-  return previewPartitionForProfile(previewProfileForTab(sessionId, tabId))
-}
-
-/** The profile whose cookies and recent pages the tab uses. */
-function previewProfileForTab(sessionId: null | string | undefined, tabId?: null | string): string {
   const sessionProfile = knownSessionProfile(ownerLookupSessionRows(), currentSessionId(sessionId))
 
-  return sessionProfile ?? previewTabOwnerProfile(tabId)
+  return previewPartitionForProfile(sessionProfile ?? previewTabOwnerProfile(tabId))
 }
 
 /** Figma L4's floating comment pill: over the page (not in the bar), so the
@@ -1144,7 +1140,7 @@ export function PreviewPane({
       return
     }
 
-    const profile = () => previewProfileForTab(ownerSessionIdRef.current, tabId)
+    const pagesOwner = () => recentPagesOwnerOfTab(ownerSessionIdRef.current, tabId)
 
     if (tabId) {
       noteTabOpened(tabId, initialUrl)
@@ -1157,7 +1153,7 @@ export function PreviewPane({
         host,
         navigationRef,
         onError: url => setLoadError({ description: copyRef.current.unreachableDescription, url }),
-        onLoaded: tabId ? visitRecorder(tabId, profile).land : undefined,
+        onLoaded: tabId ? visitRecorder(tabId, pagesOwner).land : undefined,
         setCurrentUrl,
         setLoading,
         url: initialUrl
@@ -1400,7 +1396,7 @@ export function PreviewPane({
     webview.addEventListener('devtools-opened', onDevToolsOpened)
     webview.addEventListener('did-fail-load', onFail)
     const stopWatchingDocument = watchPreviewDocumentLifecycle(webview, tabId)
-    const stopWatchingVisits = watchVisitedPages(webview, tabId, profile)
+    const stopWatchingVisits = watchVisitedPages(webview, tabId, pagesOwner)
     webview.addEventListener('did-navigate', onNavigate)
     webview.addEventListener('did-navigate-in-page', onNavigate)
     webview.addEventListener('did-start-loading', onStart)
@@ -1572,7 +1568,7 @@ export function PreviewPane({
             onToggleAnnotate={toggleAnnotate}
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
-            profile={previewProfileForTab(sessionId, tabId)}
+            pagesOwner={recentPagesOwnerOfTab(sessionId, tabId)}
             tabId={tabId}
             url={currentUrl}
           />
@@ -1606,7 +1602,7 @@ export function PreviewPane({
               target={target}
             />
           )}
-          {isBlankPage && <PreviewStartPage onOpen={navigateTo} profile={previewProfileForTab(sessionId, tabId)} />}
+          {isBlankPage && <PreviewStartPage onOpen={navigateTo} owner={recentPagesOwnerOfTab(sessionId, tabId)} />}
           {isWebPreview && loadError && (
             <PreviewLoadError
               consoleOpen={consoleOpen}

@@ -29,8 +29,8 @@ interface PreviewAddressFieldProps {
   nativeControls: boolean
   onNavigate: (url: string) => void
   onStop: () => void
-  /** Whose recent pages to offer. */
-  profile: string
+  /** Whose recent pages to offer (`recentPagesOwner`). */
+  owner: string
   /** Changes when a load was stopped: the address asked for is no longer coming. */
   stopped: number
   url: string
@@ -41,7 +41,7 @@ export function PreviewAddressField({
   nativeControls,
   onNavigate,
   onStop,
-  profile,
+  owner,
   stopped,
   url
 }: PreviewAddressFieldProps) {
@@ -62,7 +62,7 @@ export function PreviewAddressField({
   const listId = useId()
   const portal = usePortalShell()
 
-  const resolve = (value: string) => resolveTypedAddress(value, host => openedOrigin(profile, host))
+  const resolve = (value: string) => resolveTypedAddress(value, host => openedOrigin(owner, host))
   const target = draft === null ? null : resolve(draft)
   // Only while the user is typing: a page that navigates itself is never the
   // user's mistake to flag.
@@ -70,7 +70,7 @@ export function PreviewAddressField({
   // An empty tab has no address: show the hint instead of `about:blank`.
   const shown = draft ?? pending ?? (/^about:blank\/?$/i.test(url) ? '' : url)
 
-  const suggestions = useSuggestions(profile, portal && open && typed ? draft : null, target)
+  const suggestions = useSuggestions(owner, portal && open && typed ? draft : null, target)
   const expanded = suggestions.length > 0
   const chosen = expanded ? suggestions[active - 1] : undefined
 
@@ -202,8 +202,8 @@ export function PreviewAddressField({
 }
 
 /** Visited pages that match `text`; none when it is null or would not open. */
-function useSuggestions(profile: string, text: null | string, target: null | TypedAddress): RecentPage[] {
-  const recent = useRecentPages(profile)
+function useSuggestions(owner: string, text: null | string, target: null | TypedAddress): RecentPage[] {
+  const recent = useRecentPages(owner)
 
   if (text === null || !target) {
     return []

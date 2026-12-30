@@ -1638,6 +1638,9 @@ class CLITuiMixin:
                 buf.insert_text(prefix + placeholder)
             else:
                 buf.insert_text(pasted_text)
+                first_line, newline, _ = pasted_text.strip().partition("\n")
+                if newline and first_line.startswith(("!", "/")):
+                    self._pasted_command_lines |= {first_line.rstrip()}  # ty: ignore[missing-attribute]  # CLILoopsMixin
         _paste_handler_elapsed_ms = (time.perf_counter() - _paste_handler_start) * 1000.0
         if _paste_handler_elapsed_ms > 500.0:
             logger.warning(

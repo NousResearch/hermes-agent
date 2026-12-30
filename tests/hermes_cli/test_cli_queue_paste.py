@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+from prompt_toolkit.buffer import Buffer
 
 from cli import HermesCLI
 
@@ -25,9 +26,10 @@ def test_queue_expands_collapsed_paste_reference(tmp_path):
     assert cli_obj._pending_input.get_nowait() == pasted
 
 
-@pytest.mark.parametrize("command", ["/queue {}", "/queue add {}", "/queue edit 1 {}"])
+@pytest.mark.parametrize("folded", [True, False], ids=["paste-then-command", "command-then-paste"])
+@pytest.mark.parametrize("command", ["/queue {}", "/queue add {}", "/queue edit 1 {}", "/steer {}"])
 @pytest.mark.parametrize("first_line", ["!touch pwned", "/new now"])
-def test_a_queued_paste_is_a_message_never_a_command(tmp_path, command, first_line):
+def test_a_queued_paste_is_a_message_never_a_command(tmp_path, command, first_line, folded):
     """The user typed ``/queue`` and pasted a document: its first characters pick neither the shell nor a command."""
     pasted = f"{first_line}\nmiddle\nlast"
     (tmp_path / "paste.txt").write_text(pasted, encoding="utf-8")
@@ -42,7 +44,15 @@ def test_a_queued_paste_is_a_message_never_a_command(tmp_path, command, first_li
     with patch("cli._cprint"):
         if "edit" in command:
             cli_obj.process_command("/queue placeholder")
-        cli_obj.process_command(command.format(f"[Pasted text #1: 3 lines → {tmp_path / 'paste.txt'}]"))
+        text = command.format(f"[Pasted text #1: 3 lines → {tmp_path / 'paste.txt'}]")
+        if not folded:  # the composer already starts with "/", so the paste goes in as plain text
+            buf = Buffer()
+            buf.insert_text(command.format(""))
+            cli_obj.config = {}
+            cli_obj._tui_handle_paste(SimpleNamespace(data=pasted, current_buffer=buf, app=cli_obj._app))
+            text = buf.text
+            assert text == command.format(pasted)
+        cli_obj.process_command(text)
         cli_obj._tui_process_one_input(cli_obj._pending_input.get_nowait())
         assert cli_obj.chat.call_args.args[0] == pasted
         cli_obj.handle_bang_shell.assert_not_called()

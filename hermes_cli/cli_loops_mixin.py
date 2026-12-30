@@ -467,11 +467,16 @@ class CLILoopsMixin:
             items = list(gateway_queue.queued_rows(self, store))
         return items + [(None, item) for item in self._pending_input_items()]
 
+    # First lines of multi-line pastes that stayed unfolded in the composer and look like a command.
+    _pasted_command_lines: frozenset[str] = frozenset()
+
     def _queued_paste(self, text: str, source=None):
         """Queue entry with pastes expanded. One that opens with a paste is a message for the model: its
         first characters are pasted, so the input loop must not read them as ``!`` shell or ``/command``."""
         item = queued_text(self._expand_paste_references(text), source)  # ty: ignore[missing-attribute]  # CLIStreamMixin
-        item.opens_with_paste = text.lstrip().startswith("[Pasted text #") and item != text
+        first_line, newline, _ = text.lstrip().partition("\n")
+        item.opens_with_paste = (first_line.startswith("[Pasted text #") and item != text) or (
+            bool(newline) and first_line.rstrip() in self._pasted_command_lines)
         return item
 
     def _queue_enqueue(self, text: str) -> None:
@@ -669,7 +674,7 @@ class CLILoopsMixin:
                 else:  # provably not taken (the turn is past its last tool call): runs as the next message
                     self._queue_enqueue(payload)
         else:
-            self._pending_input.put(queued_text(payload))
+            self._pending_input.put(self._queued_paste(payload))
             _cprint(f"  {t('cli.steer.no_agent_queued', preview=_preview(payload))}")
 
     # ────────────────────────────────────────────────────────────────

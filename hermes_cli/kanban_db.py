@@ -238,7 +238,7 @@ def notify_task_updated(
 # DispatchResult counters whose non-zero value means the tick did something.
 _TICK_ACTIVITY_FIELDS = (
     "spawned", "reclaimed", "promoted", "reconciled_orphans", "reaped_terminal_workers", "crashed", "stale",
-    "timed_out", "auto_blocked", "rate_limited", "compression_deferred", "auto_assigned_default",
+    "timed_out", "auto_blocked", "rate_limited", "auto_assigned_default",
     "respawn_guarded", "skipped_per_profile_capped", "skipped_unassigned",
     "skipped_nonspawnable",
 )
@@ -311,18 +311,10 @@ DEFAULT_CRASH_GRACE_SECONDS = 30
 # breaker must never trip on a throttle). 75 == BSD EX_TEMPFAIL.
 KANBAN_RATE_LIMIT_EXIT_CODE = 75
 
-# Worker exit "provider rejected the configuration": credential revoked (401/403), model gone
-# (404), TLS chain broken — a retry cannot fix it, so the dispatcher parks the card blocked on
-# the FIRST occurrence instead of spending ``failure_limit`` identical spawns. 78 == BSD EX_CONFIG.
+KANBAN_COMPRESSION_DEFERRED_EXIT_CODE = 69  # EX_UNAVAILABLE: chat still being summarized; uncounted too
+# Worker exit "provider rejected the configuration" (401/403, model gone, TLS chain broken): a retry cannot fix
+# it, so the card is parked blocked on the FIRST occurrence. 78 == BSD EX_CONFIG.
 KANBAN_TERMINAL_PROVIDER_EXIT_CODE = 78
-
-# Worker exit "compression transiently deferred": the turn ended as the agent's soft
-# ``compression_deferred`` result (the compression lease is held by a concurrent path and
-# the turn persisted, failed=False). An interactive session simply receives the next
-# message; a one-shot kanban worker has none, so it exits with this sentinel and the
-# dispatcher releases the task WITHOUT counting a failure — same contract as the
-# rate-limit wall. 69 == BSD EX_UNAVAILABLE.
-KANBAN_COMPRESSION_DEFERRED_EXIT_CODE = 69
 
 
 def _resolve_crash_grace_seconds() -> int:

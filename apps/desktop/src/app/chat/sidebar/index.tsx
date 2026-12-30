@@ -1144,8 +1144,8 @@ export function ChatSidebar({
       }
     }
 
-    return { isHidden, counts }
-  }, [sessions, projects, projectOwners, isHiddenFromProjects, removedSessionIds])
+    return { isHidden, counts, ownerKey }
+  }, [sessions, projects, projectOwners, isHiddenFromProjects, removedSessionIds, ownerKey])
 
   const onEnterProject = useCallback(
     (id: string) => {

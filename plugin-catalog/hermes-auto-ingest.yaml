@@ -1,0 +1,18 @@
+name: hermes-auto-ingest
+title: Auto Ingest (Attachments to Memory)
+repo: https://github.com/realaaz/hermes-auto-ingest
+sha: 56a3be1f18353700b841ca9ed9c1f792e23f65ca
+version: "0.1.0"
+description: "Durable attachment auto-ingest for Hermes profiles. A file dropped into any chat (Telegram, Desktop, TUI, dashboard 9119, CLI) is queued in a profile-local SQLite database, processed page by page in a background worker, and stored chunk by chunk as Holographic facts with source headers (doc id, file, page, type), so it is searchable and recallable in every later chat of that profile. Formats: PDF (text, tables as markdown, embedded images and scanned pages via OCR, links preserved), DOCX, XLSX, PPTX, Markdown, TXT, CSV. Queue: leases with owner-token fencing, heartbeat, per-page checkpoints with resume after crash, retry backoff and dead-lettering, backpressure, resource guards that pause ingestion under memory/load/disk pressure. One editable status message per document in the originating chat; /ingest shows queue state. Concurrency is configurable 1-4 (default 1; measured fastest at 1-2 on a 2-core VPS). Validated on Hermes 1.0.2: hermes plugins validate passes; 12 unit tests pass; soak-tested with 50 mixed files and a 1000-page PDF with crash-resume. Disclosure: in-process plugin; reads only attached files named by gateway attachment notes inside the profile home; writes facts to the profile memory store and a queue DB under the profile plugins dir; OCR shells out to system tesseract (eng); no network, no telemetry, no model calls."
+maintainer: realaaz
+tier: community
+category: memory
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/realaaz/hermes-auto-ingest#readme
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - post_llm_call
+  provides_middleware: []
+  requires_env: []

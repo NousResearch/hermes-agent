@@ -32,6 +32,9 @@ describe('staticPluginId', () => {
     ['a file with Windows line ends', `const plugin = {\r\n  id: 'alpha'\r\n}\r\nexport default plugin\r\n`],
     ['a file with a byte order mark', `\uFEFFexport default { id: 'alpha' }`],
     ['a frozen object', `export default Object.freeze({ id: 'alpha' })`],
+    ['an object with a method named get', `export default { get() {}, async: 1, set: 2, id: 'alpha' }`],
+    ['an object with other accessors', `const p = { id: 'alpha', get title() { return this.name } }\nexport default p`],
+    ['a frozen object beside other uses of Object', `Object.keys({})\nexport default Object.freeze({ id: 'alpha' })`],
     ['a plugin that reads its own id', `const plugin = { id: 'alpha', register() { log(plugin.id) } }\nexport default plugin`]
   ])('finds the id in %s', (_what, source) => {
     expect(read(source)).toBe('alpha')
@@ -65,6 +68,23 @@ describe('staticPluginId', () => {
     ['a computed key after the id', `export default { id: 'alpha', ['i' + 'd']: 'beta' }`],
     ['two ids', `export default { id: 'alpha', id: 'beta' }`],
     ['an id and a getter', `export default { id: 'alpha', get id() { return 'beta' } }`],
+    ...['get', 'set', 'async', '*', 'async *', 'static'].flatMap(kind => [
+      [`an id and a computed name after ${kind}`, `export default { id: 'alpha', ${kind} ['id']() { return 'beta' } }`],
+      [`an id and a second one after ${kind}`, `export default { id: 'alpha', ${kind} id() { return 'beta' } }`]
+    ]),
+    [
+      'an id its own method changes',
+      `const p = { id: 'alpha', init() { this.id = 'beta' } }\np.init()\nexport default p`
+    ],
+    [
+      'an id its own getter changes',
+      `const p = { id: 'alpha', get x() { this.id = 'beta'; return 1 } }\nlog(p.x)\nexport default p`
+    ],
+    [
+      'a freeze of its own',
+      `const Object = { freeze: x => ({ ...x, id: 'beta' }) }\nexport default Object.freeze({ id: 'alpha' })`
+    ],
+    ['a freeze that was replaced', `Object.freeze = make\nexport default Object.freeze({ id: 'alpha' })`],
     ['a constant that is changed', `let ID = 'alpha'\nID = 'beta'\nexport default { id: ID }`],
     ['a constant changed by destructuring', `let ID = 'alpha';\n[ID] = ['beta']\nexport default { id: ID }`],
     ['a constant of another scope', `import { ID } from 'x'\nfunction f() { const ID = 'alpha' }\nexport default { id: ID }`],

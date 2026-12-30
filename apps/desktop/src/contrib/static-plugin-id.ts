@@ -233,12 +233,20 @@ export function staticPluginId(source: string, ranges: Ranges): null | string {
     return writes.length === 1 && is(writes[0] + 1, '=') && declares(writes[0]) ? writes[0] + 2 : -1
   }
 
+  /** Whether the property at *at* is called as a method. */
+  const called = (at: number) =>
+    is(at + 1, '(') ||
+    (is(at + 1, '?.') && is(at + 2, '(')) ||
+    is(at + 1, '`') ||
+    all[at + 1]?.kind === 'text' ||
+    (is(at + 1, ')') && is(at + 2, '('))
+
   /** Whether the object in the variable *name* is only exported (*via*: the use that led here), or has its
-   *  properties read. */
+   *  properties read. A method that is called on it can change it. */
   const unchanged = (name: string, via: number) =>
     uses(name).every(at => {
       if (is(at + 1, '.')) {
-        return !written(at + 2) && !is(at - 1, 'delete') && !is(at - 1, '++') && !is(at - 1, '--')
+        return !written(at + 2) && !called(at + 2) && !is(at - 1, 'delete') && !is(at - 1, '++') && !is(at - 1, '--')
       }
 
       const exported = at === via || (parent[at] >= 0 && is(parent[at] - 1, 'export'))
@@ -246,6 +254,16 @@ export function staticPluginId(source: string, ranges: Ranges): null | string {
 
       return exported || key || is(at + 1, '=')
     })
+
+  /** Whether the object at *open* has a getter that may do more than read properties of it. */
+  const changesItself = (open: number) =>
+    all.some((_, at) => parent[at] === open && is(at, 'get') && !/^[:(,}]$/.test(all[at + 1]?.value ?? '')) &&
+    uses('this').some(
+      at => at > open && at < close.get(open)! && (!is(at + 1, '.') || written(at + 2) || called(at + 2))
+    )
+
+  /** Whether `Object.freeze` is the built-in one: `Object` is only ever used for its properties. */
+  const builtInFreeze = () => uses('Object').every(at => is(at + 1, '.') && !(is(at + 2, 'freeze') && written(at + 2)))
 
   /** Where the default export's value starts, or -1. */
   const defaultExport = (): number => {
@@ -296,7 +314,12 @@ export function staticPluginId(source: string, ranges: Ranges): null | string {
     const frozen = ['Object', '.', 'freeze', '('].every((value, offset) => is(start + offset, value))
     const open = frozen ? start + 4 : start
 
-    if (!is(open, '{')) {
+    if (!is(open, '{') || (frozen && !builtInFreeze())) {
+      return -1
+    }
+
+    // A named object can be used before it is exported: reading a getter then can change it.
+    if (start !== at && changesItself(open)) {
       return -1
     }
 
@@ -323,13 +346,28 @@ export function staticPluginId(source: string, ranges: Ranges): null | string {
   /** What `id` the property that starts at *key* gives the object: undefined when it gives none, null when that
    *  cannot be told. */
   const idFrom = (key: number): null | string | undefined => {
+    let name = key
+
+    // `get`, `async *` and the like, unless that is the property's own name.
+    while (
+      MODIFIES.test(all[name].value) &&
+      all[name].kind !== 'text' &&
+      !/^[:(,}=]$/.test(all[name + 1]?.value ?? '')
+    ) {
+      name += 1
+    }
+
     // A spread, a computed key, or one with an escape in it can be `id` too.
-    if (is(key, '...') || is(key, '[') || (all[key].kind === 'other' && !/^\d/.test(all[key].value))) {
+    if (is(name, '...') || is(name, '[') || (all[name].kind === 'other' && !/^\d/.test(all[name].value))) {
       return null
     }
 
-    if (all[key].value !== 'id') {
-      return MODIFIES.test(all[key].value) && all[key + 1]?.value === 'id' ? null : undefined
+    if (all[name].value !== 'id') {
+      return undefined
+    }
+
+    if (name !== key) {
+      return null
     }
 
     if (is(key + 1, ':')) {

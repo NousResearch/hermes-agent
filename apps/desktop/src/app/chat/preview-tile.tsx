@@ -63,6 +63,7 @@ import {
   type PreviewTarget,
   setPreviewTabPinned
 } from '@/store/preview'
+import { watchPreviewDraftScope } from '@/store/preview-draft-scope'
 import { $dirtyPreviewUrls, $pendingPreviewDiscards, dequeuePreviewDiscard } from '@/store/preview-edit'
 import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { pageTabOpener } from '@/store/preview-ownership'
@@ -73,6 +74,7 @@ import { canOpenBrowserWindow } from '@/store/windows'
 import { paneMirror } from './pane-mirror'
 import { PreviewTilePane } from './right-rail/preview'
 import { forgetPreviewConsole } from './right-rail/preview-console-store'
+import { previewPageHeld } from './right-rail/preview-page-hold'
 
 /** The target behind a tile id, or null once its tab is gone. */
 function targetFor(tabId: string): PreviewTarget | null {
@@ -326,6 +328,7 @@ function existingPreviewAnchor(tabId: string): string | undefined {
  *  and the tree's active pane agreeing, and front a tile when its tab is
  *  selected. Call once from the root. */
 export function watchPreviewTiles(): void {
+  watchPreviewDraftScope()
   watchPreviewTileMirror()
 
   window.hermesDesktop?.onBrowserPopoutClosed?.(tabId => {
@@ -475,8 +478,10 @@ export function watchPreviewTiles(): void {
  *  running while its session is off screen. Eight covers flipping between
  *  the handful of chats a user is actually working in; past that the
  *  longest-hidden one is unmounted and reloads from its saved address when
- *  its session returns (the tab itself is never closed). */
+ *  its session returns (the tab itself is never closed). A page in use
+ *  (`previewPageHeld`) is passed over, up to the held limit. */
 const HIDDEN_LIVE_PREVIEW_LIMIT = 8
+const HIDDEN_HELD_PREVIEW_LIMIT = 16
 
 /** A page (live Browser guest or rendered HTML) whose body must survive
  *  being out of view; a text peek is cheap to re-render. Looked up in every
@@ -503,6 +508,8 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   retain: retainHiddenPreview,
   offscreenOpen: $offscreenPreviewOpen,
   retainLimit: HIDDEN_LIVE_PREVIEW_LIMIT,
+  held: previewPageHeld,
+  heldLimit: HIDDEN_HELD_PREVIEW_LIMIT,
   key: tab => tab.id,
   prefix: PREVIEW_TILE_PREFIX,
   // The FIRST preview still opens its own zone docked beside main (identical

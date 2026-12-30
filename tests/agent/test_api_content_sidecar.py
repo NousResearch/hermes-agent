@@ -29,12 +29,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.message_metadata import TYPED_ASK
-from agent.turn_context import (
-    _memory_query_text,
-    build_turn_context,
-    compose_multimodal_context_part,
-    compose_user_api_content,
-)
+from agent.memory_context import compose_multimodal_context_part, compose_user_api_content
+from agent.turn_context import _memory_query_text, build_turn_context
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation, session_row, transcript_rows
@@ -246,7 +242,6 @@ def _build(agent, **overrides):
         summarize_user_message_for_log=lambda s: s,
         set_session_context=lambda _sid: None,
         set_current_write_origin=lambda _o: None,
-        ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *a, **k: None),
     )
     kwargs.update(overrides)
     return build_turn_context(**kwargs)

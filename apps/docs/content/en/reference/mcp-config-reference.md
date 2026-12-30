@@ -356,7 +356,7 @@ Behavior:
 
 ### Persisted OAuth state
 
-OAuth JSON state is stored in the active profile's `$HERMES_HOME/mcp-tokens/` directory (`~/.hermes/mcp-tokens/` for the default profile): `<server>.json` stores tokens, `<server>.client.json` stores client registration, and `<server>.meta.json` stores discovered authorization-server metadata, including the token endpoint. A server configured with `oauth.client_id` also gets `<server>.client-binding.json`, which records the authorization server that client first signed in with so its secret is never presented to a different one. Here `<server>` is the sanitized server name used for filenames. Files are created as needed; internal lock, marker, or backup files may also be present.
+OAuth JSON state is stored in the active profile's `$HERMES_HOME/mcp-tokens/` directory (`~/.hermes/mcp-tokens/` for the default profile): `<server>.json` stores tokens, `<server>.client.json` stores client registration, and `<server>.meta.json` stores discovered authorization-server metadata, including the token endpoint and the host that provided it. A server configured with `oauth.client_id` also gets `<server>.client-binding.json`, which records the authorization server that client first signed in with so its secret is never presented to a different one. Here `<server>` is the sanitized server name used for filenames. Files are created as needed; internal lock, marker, or backup files may also be present.
 
 Hermes restores cached metadata on startup. If it is missing and stored tokens exist, Hermes attempts metadata discovery before refresh; keeping the metadata file avoids that extra discovery step and preserves the discovered token endpoint. Missing metadata does not by itself require a new login, but failed discovery or refresh can still require re-authorization.
 
@@ -381,6 +381,14 @@ URL and that offers the `device_code` grant (a browser-only server listed first 
 the only accepted difference is the path-scoped shape described under "OAuth-authenticated HTTP servers"
 in the MCP feature guide (a server advertised as `https://host/path` whose document at
 `/.well-known/oauth-authorization-server/path` names `https://host`).
+
+Without protected-resource metadata, device login reads the authorization-server metadata from the
+MCP host. When that document names an issuer on another host and its token, registration or device
+endpoint is somewhere else, Hermes reads the issuer's own metadata and uses the endpoints listed
+there. It tries each well-known location of the issuer until one serves usable metadata; if none
+does, login stops with `Authorization server metadata issuer mismatch` and the last reason. An MCP
+server on `https` must name an `https` issuer. A browser sign-in page on another host does not
+matter to device login, and is not saved for a later browser sign-in.
 
 Set `oauth.flow: device` on the server to make `hermes mcp login` and `hermes mcp reauth`
 (including `reauth --all`) use device authorization. `login --flow browser` overrides that

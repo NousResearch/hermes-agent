@@ -194,3 +194,29 @@ def test_astra63_reaches_shared_model_options_payload(monkeypatch):
 
     row = next(row for row in payload["providers"] if row["slug"] == "openai-api")
     assert row["models"] == ["gpt-4o", model]
+
+
+@pytest.mark.parametrize("provider", ["openai", "openai-api"])
+@pytest.mark.parametrize("route,where,shown", [
+    ("https://proxy.example.test/v1", "row", True),
+    ("https://proxy.example.test/v1", "named", True),
+    ("https://proxy.example.test/v1", "session", True),
+    ("https://api.openai.com/v1", "session", False),
+    ("", "row", False),  # no route known: the official discovery endpoint decides
+])
+def test_saved_astra63_follows_the_selected_route(monkeypatch, provider, route, where, shown):
+    """A saved gpt-6.3-astra stays in the picker on an OpenAI-compatible proxy, while an official
+    host without a verified listing hides it, for both the live row and the no-credentials row."""
+    from hermes_cli.inventory import ConfigContext, _append_unconfigured_rows
+    from hermes_cli.model_switch_providers import _finalize_picker_rows
+
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    model = "gpt-6.3-astra"
+    row = {"slug": provider, "is_current": True, "models": ["gpt-4o"], "total_models": 1,
+           "api_url": route if where == "row" else None}
+    named = {provider: {"base_url": route}} if where == "named" else {}
+    session = route if where == "session" else ""
+    assert (model in _finalize_picker_rows([row], named, model, session)[0]["models"]) is shown
+    if where != "row" and provider == "openai-api":  # legacy "openai" has no canonical skeleton row
+        ctx = ConfigContext(provider, model, session, named, [])
+        assert (_append_unconfigured_rows([], ctx, current_only=True)[0]["models"] == [model]) is shown

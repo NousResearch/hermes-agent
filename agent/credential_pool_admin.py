@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any, Optional, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from agent.credential_pool import PooledCredential
+    from agent.credential_pool import CredentialPool, PooledCredential
 
 
 def _cleared_status_copy(entry: PooledCredential) -> PooledCredential:
@@ -34,6 +34,18 @@ class CredentialPoolAdminMixin:
             self._replace_entry(entry, cleared)
             self._persist(status_cleared_ids=[cleared.id])
             return cleared
+
+    def set_extra(self: CredentialPool, credential_id: str, **values: Any) -> Optional[PooledCredential]:
+        """Merge ``values`` into the target's ``extra`` and persist; None when no row has that id."""
+        with self._lock:
+            entry = self._find(lambda e: e.id == credential_id)
+            if entry is None:
+                return None
+            updated = replace(entry, extra={**entry.extra, **values})
+            self._replace_entry(entry, updated)
+            self._persist()
+            return updated
+
     def reset_statuses(self) -> int:
         """Clear exhaustion state on every entry. Returns how many were cleared.
 
@@ -64,7 +76,7 @@ class CredentialPoolAdminMixin:
                 return None
             removed = self._entries.pop(index - 1)
             self._entries = [replace(e, priority=p) for p, e in enumerate(self._entries)]
-            self._persist(removed_ids=[removed.id])
+            self._persist(removed_ids=[removed.id], preserve_disk_order=False)
             if self._current_id == removed.id:
                 self._current_id = None
             return removed
@@ -83,7 +95,7 @@ class CredentialPoolAdminMixin:
             # Apply load-time ordering now so the reported position survives reload.
             _normalize_pool_priorities(self.provider, entries)
             self._entries = sorted(entries, key=lambda e: e.priority)
-            self._persist()
+            self._persist(preserve_disk_order=False)
             return self._find(lambda e: e.id == credential_id)
 
     def resolve_target(self, target: Any) -> tuple[Optional[int], Optional[PooledCredential], Optional[str]]:

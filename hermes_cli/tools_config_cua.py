@@ -12,6 +12,7 @@ from typing import Optional
 
 from hermes_cli.cli_output import (
     print_info as _print_info, print_success as _print_success, print_warning as _print_warning)
+from hermes_platform.resolver.windows_system import system_tool
 
 
 def _run_text(cmd: list, *, timeout, capture_output: bool = True,
@@ -180,7 +181,7 @@ def _cua_driver_autostart_registered_windows(binary: Optional[str] = None) -> bo
         return False
     try:
         result = subprocess.run(
-            ["schtasks.exe", "/Query", "/TN", "cua-driver-serve", "/XML"],
+            ["schtasks.exe", "/Query", "/TN", "cua-driver-serve", "/XML"], executable=system_tool("schtasks"),
             capture_output=True, timeout=10, creationflags=_post_setup_no_window_flags(), check=False)
         if result.returncode:
             return False
@@ -267,5 +268,6 @@ def _print_cua_platform_notes(is_windows: bool, is_linux: bool, *, fresh_install
         _print_info("    IMPORTANT — grant macOS permissions now:" if fresh_install
                     else "    Grant macOS permissions if not done yet:")
         _print_info("      System Settings > Privacy & Security > Accessibility")
-        _print_info("      System Settings > Privacy & Security > Screen Recording")
+        _print_info("      System Settings > Privacy & Security > Screen & System Audio Recording")
+        _print_info("        (called Screen Recording on macOS 14 and earlier)")
         _print_info("    Allow CuaDriver.app; run `hermes computer-use permissions grant` for guidance.")

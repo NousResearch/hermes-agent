@@ -15,7 +15,7 @@ import os
 import subprocess
 from typing import Dict, Optional
 
-from hermes_cli._subprocess_compat import harden_git_argv, noninteractive_repo_git_env
+from hermes_cli._subprocess_compat import harden_git_argv, workspace_git
 
 TAIL_LINES = 20
 TAIL_CHARS = 2_000
@@ -49,13 +49,14 @@ def git_state_hint(cwd: Optional[str]) -> Optional[str]:
 
     # noninteractive_repo_git_env (GHSA-7x36-8jrh-v4pw): runs unattended in the owner's repo and
     # ``status`` refreshes the index, which executes a repo-configured ``core.fsmonitor`` and clean filters.
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+    guarded = workspace_git(cwd)
+    if guarded is None:
         return None
+    git, env = guarded
 
     def run(*args: str) -> Optional[str]:
         try:
-            out = subprocess.run(["git", "-C", cwd, *harden_git_argv(args)], capture_output=True,
+            out = subprocess.run([git, "-C", cwd, *harden_git_argv(args)], capture_output=True,
                                  text=True, encoding="utf-8", errors="replace",
                                  stdin=subprocess.DEVNULL, timeout=_GIT_TIMEOUT_S, env=env, check=False)
         except (OSError, subprocess.SubprocessError):

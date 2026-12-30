@@ -23,8 +23,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 from hermes_constants import get_hermes_home
+from hermes_scope import carry
 from utils import atomic_write_text, normalize_proxy_url
 from agent.deadline import clamp_timeout
+from agent.redact import _redact_enabled, _redact_private_key_blocks, redact_log_urls, redact_sensitive_text
+from agent.redaction.cut import hidden_tail
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
 from tools.mcp.errors import (
@@ -32,6 +35,7 @@ from tools.mcp.errors import (
     NonMcpEndpointError,
     _apply_identity_header,
     _build_http_ssl_verify,
+    _clear_prior_rpc_status,
     _make_http_rejection_recorder,
     _make_mcp_body_cap_transport,
     _make_redirect_header_stripper,
@@ -45,6 +49,7 @@ from tools.mcp.runtime import (
     _leader_start_time,
 )
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
+from tools.mcp.config_values import config_text, configured_headers
 from tools.mcp.models import _resolve_tool_timeout, get_runtime_store
 
 logger = logging.getLogger("tools.mcp.client")
@@ -134,7 +139,9 @@ def _build_mcp_http_client(
     server_name: str = "",
 ):
     """Build a caller-owned httpx/httpx2 AsyncClient with body-cap, unified SSLContext mTLS,
-    proxy mounts, redirect-header boundary, and optional rejection recorder."""
+    proxy mounts, redirect-header boundary, and optional rejection recorder. It never follows a
+    redirect on its own: the SDK transports follow the same-origin ones themselves, and any other
+    target is a server-chosen address (loopback, cloud metadata) that must not get this server's headers."""
     effective_verify = _build_http_ssl_verify(ssl_verify, client_cert)
     inner_transport = httpx_mod.AsyncHTTPTransport(verify=effective_verify)
     mounts = _mcp_proxy_mounts(httpx_mod, url, effective_verify, None, server_name)
@@ -145,13 +152,16 @@ def _build_mcp_http_client(
         configured_header_names=configured_header_names or set(),
     )
     kwargs: dict = {
-        "follow_redirects": True,
+        "follow_redirects": False,
         "timeout": timeout,
         "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
         **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
     }
     if rejection_sink is not None:
-        kwargs["event_hooks"] = {"response": [_make_http_rejection_recorder(rejection_sink)]}
+        kwargs["event_hooks"] = {
+            "request": [_clear_prior_rpc_status],
+            "response": [_make_http_rejection_recorder(rejection_sink)],
+        }
     return build_client(**kwargs)
 
 
@@ -193,7 +203,7 @@ def _live_endpoint(server_name: str) -> Optional[tuple[str, dict]]:
 
 def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
     """URL + configured headers, overlaid by a ``server_json`` live endpoint's URL and bearer."""
-    url, headers = config["url"], dict(config.get("headers") or {})
+    url, headers = config["url"], configured_headers(config)
     live = _live_endpoint(server_name)
     if live is not None:
         url, live_headers = live
@@ -207,6 +217,8 @@ def _stdio_launch(config: dict) -> tuple:
     cwd = config.get("cwd")
     if cwd is None:
         cwd = _runtime_cwd.resolve_context_cwd() or None
+    elif isinstance(cwd, str):
+        cwd = os.path.expanduser(cwd)  # like `command:`; the spawn never runs a shell to expand `~`
     return command, env, cwd
 
 
@@ -809,7 +821,10 @@ def _close_mcp_stderr_logs(*, scope: Optional[str] = None) -> None:
 class _StderrTee:
     """A stdio child's stderr, copied into the shared log one stamped line at a time while the last few KB
     stay readable (raw), so a server that dies at startup can say why on the MCP status surfaces instead of
-    only in the log (#124264). ``sink`` is handed to the child; ``close()`` returns the captured tail."""
+    only in the log (#124264). ``sink`` is handed to the child; ``close()`` returns the captured tail.
+
+    The log gets the same masking as ``agent.log``; the raw tail stays in memory. The reader runs in the
+    spawner's context, so a served profile's own ``security.redact_secrets`` and vault values apply."""
 
     _TAIL_BYTES = 16384
 
@@ -817,7 +832,7 @@ class _StderrTee:
         read_fd, write_fd = os.pipe()
         self.sink = os.fdopen(write_fd, "wb", buffering=0)
         self._log, self._tail = log_fh, bytearray()
-        self._reader = threading.Thread(target=self._pump, args=(read_fd,), name="mcp-stderr", daemon=True)
+        self._reader = threading.Thread(target=carry(self._pump), args=(read_fd,), name="mcp-stderr", daemon=True)
         self._reader.start()
 
     def _pump(self, read_fd: int) -> None:
@@ -835,7 +850,11 @@ class _StderrTee:
         if not lines:
             return
         try:
-            self._log.write("".join(stamp_line(line) for line in lines))
+            if _redact_enabled():
+                # Only a private key block spans lines. The other rules get one line at a time: over joined
+                # lines an empty ``NAME=`` would take the start of the next, unrelated line as its value.
+                lines = _redact_private_key_blocks("\n".join(lines)).split("\n")
+            self._log.write("".join(stamp_line(redact_log_urls(redact_sensitive_text(line))) for line in lines))
             self._log.flush()
         except (OSError, ValueError):
             pass
@@ -846,6 +865,14 @@ class _StderrTee:
         self.sink.close()
         self._reader.join(timeout)
         return self._tail.decode("utf-8", errors="replace")
+
+    def tail(self) -> str:
+        """What to quote of the output so far (raw): a line cut by the size limit is left out, since a secret
+        cut in half is no longer recognised."""
+        text = bytes(self._tail).decode("utf-8", errors="replace")
+        if len(self._tail) < self._TAIL_BYTES:
+            return text
+        return text.partition("\n")[2] or "(one very long line, see logs/mcp-stderr.log)"
 
 
 def _write_stderr_log_header(server_name: str) -> None:
@@ -894,7 +921,9 @@ _SAFE_ENV_KEYS_CASE_INSENSITIVE = frozenset({
     "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "OS", "PATHEXT", "PROCESSOR_ARCHITECTURE",
     "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PUBLIC",
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME",
-    "USERPROFILE", "WINDIR"})
+    "USERPROFILE", "WINDIR",
+    # hermes_bootstrap's switch: without it a server's own bare-name spawns search its cwd first.
+    "NODEFAULTCURRENTDIRECTORYINEXEPATH"})
 
 _ENV_VAR_PATTERN = re.compile(r"\$\{([^}]+)\}")
 
@@ -970,7 +999,7 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
         # (PATH, HOME, TERM, ...) at spawn anyway, so popping here would not unset it.
         for key, value in user_env.items():
             if not getattr(value, "unset_ref", False):
-                env[key] = value
+                env[key] = "" if value is None else config_text(value)
     from agent.delegation_context import delegated_child_subprocess_env
     return delegated_child_subprocess_env(env)
 
@@ -991,9 +1020,14 @@ def _which_with_config_pathext(command: str, path_arg, env: dict):
     if not candidates or any(command.lower().endswith(ext.lower()) for ext in exts):
         candidates = [command]
     directories = str(path_arg or "").split(os.pathsep)
-    if sys.platform == "win32" and os.curdir not in directories:
-        directories.insert(0, os.curdir)  # Windows resolves from the cwd first
+    # Resolver policy (it cannot change the parent's own CreateProcess lookup): search the cwd first
+    # unless the child env carries ``NoDefaultCurrentDirectoryInExePath`` (only the name counts).
+    no_cwd = any(key.upper() == "NODEFAULTCURRENTDIRECTORYINEXEPATH" for key in env)
+    if sys.platform == "win32" and not no_cwd and os.curdir not in directories:
+        directories.insert(0, os.curdir)
     for raw in directories:
+        if not raw and no_cwd:
+            continue  # resolver policy: with the switch an empty component is not the cwd; "." still is
         directory = raw or os.curdir  # POSIX: an empty PATH component means the cwd
         if not os.path.isdir(directory):
             continue
@@ -1273,8 +1307,9 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
         except (subprocess.SubprocessError, OSError) as exc:
             result = subprocess.CompletedProcess(install, 1, "", str(exc))
         if result.returncode != 0 or not manifest.is_file():
+            from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- lazy redactor on error path
             logger.warning("npm install of %s with the packaged node failed: %s", spec,
-                           (result.stderr or result.stdout).strip()[-500:])
+                           hidden_tail((result.stderr or result.stdout).strip(), 500, redact_sensitive_text))
             if not manifest.is_file():
                 return None
     try:

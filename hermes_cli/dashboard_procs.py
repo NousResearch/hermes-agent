@@ -43,8 +43,9 @@ def _iter_process_table() -> list[tuple[int, str]]:
         # pythonw.exe desktop/gateway backend during an update, where a bare wmic spawn would pop a console
         # window.
         from hermes_cli._subprocess_compat import bounded_probe_run
+        from hermes_platform.resolver.windows_system import system_tool
         result = bounded_probe_run(
-            ["wmic", "process", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
+            [system_tool("wmic"), "process", "get", "ProcessId,CommandLine", "/FORMAT:LIST"],
             timeout=10, errors="ignore")
         if result is None or result.returncode != 0 or result.stdout is None:
             return rows
@@ -189,6 +190,7 @@ def _hermes_home_for_pid(pid: int, *, require_launch_identity: bool = False, arg
     if env is None:
         return None
     from hermes_cli.profiles import get_active_profile, normalize_profile_name, profile_root_for_env_home
+    from hermes_constants import profile_layout_root
     argv = argv_reader(pid)
     if require_launch_identity and argv is None:
         # The dashboard argv reader has no Windows implementation; psutil does.
@@ -206,7 +208,7 @@ def _hermes_home_for_pid(pid: int, *, require_launch_identity: bool = False, arg
         if not env_home and (not anchor or not Path(anchor).is_absolute()):
             return None
     if profile is None and env_home and (
-        Path(env_home).parent.name == "profiles" or env.get("HERMES_UPDATE_POST_SWAP") == "1"
+        profile_layout_root(Path(env_home)) != Path(env_home) or env.get("HERMES_UPDATE_POST_SWAP") == "1"
     ):
         return env_home
     if sys.platform == "win32":
@@ -464,6 +466,7 @@ def _kill_pids_windows(pids: list[int], killed: list[int], failed: list[tuple[in
     """``taskkill /F`` each PID after re-verifying its identity."""
     from gateway.status import get_process_start_time
     from hermes_cli._subprocess_compat import pid_is_hermes, windows_hide_flags
+    from hermes_platform.resolver.windows_system import system_tool
     # Identity captured right after discovery: a PID reused before the kill fails the check.
     pid_start_times = {pid: get_process_start_time(pid) for pid in pids}
     for pid in pids:
@@ -475,7 +478,7 @@ def _kill_pids_windows(pids: list[int], killed: list[int], failed: list[tuple[in
                 failed.append((pid, "not hermes-owned or process identity changed"))
             else:
                 result = subprocess.run(
-                    ["taskkill", "/PID", str(pid), "/F"], capture_output=True,
+                    ["taskkill", "/PID", str(pid), "/F"], executable=system_tool("taskkill"), capture_output=True,
                     stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
                     errors="replace", timeout=10, creationflags=windows_hide_flags(), check=False)
                 if result.returncode == 0:

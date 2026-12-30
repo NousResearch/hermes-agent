@@ -21,7 +21,9 @@ import time as _time_mod
 
 from pathlib import Path
 from typing import Callable, Optional
-from hermes_cli.desktop_console import desktop_console_output, desktop_launch_notice
+from hermes_cli.desktop_console import (
+    desktop_console_output, desktop_launch_notice, run_attached, tell_after_ctrl_c,
+)
 from hermes_platform.host import facts
 
 # Log-record parity with the origin module.
@@ -517,10 +519,37 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
     point passes ``also_posix=True``. Never raises; returns the PIDs asked to stop."""
     if sys.platform != "win32" and not also_posix:
         return []
+    victims = _desktop_processes_from_build(desktop_dir)
+    stopped: list[int] = []
+    for proc in victims:
+        try:
+            proc.terminate()
+            stopped.append(int(proc.pid))
+        except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
+            continue
+    if stopped:
+        # Wait for the handles (and thus the file locks) to actually release.
+        with contextlib.suppress(Exception):
+            import psutil
+            _, alive = psutil.wait_procs(victims, timeout=5)
+            killed = []
+            for proc in alive:
+                try:
+                    proc.kill()
+                    killed.append(proc)
+                except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
+                    continue
+            if killed:
+                psutil.wait_procs(killed, timeout=5)
+    return stopped
+
+
+def _desktop_processes_from_build(desktop_dir: Path) -> list:
+    """Processes running from this build's ``release`` tree, without the Desktop driving us. Never raises."""
     try:
         import psutil
         release_dir = (desktop_dir / "release").resolve()
-    except Exception:
+    except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
         return []
     if not release_dir.is_dir():
         return []
@@ -547,7 +576,7 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
     spared: set[int] = set()
     try:
         ancestors = list(psutil.Process(me).parents())
-    except Exception:
+    except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
         ancestors = []
     for parent in ancestors:
         spared.add(parent.pid)
@@ -560,7 +589,7 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
     victims = []
     try:
         proc_iter = psutil.process_iter(["pid", "exe"])
-    except Exception:
+    except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
         return []
     for proc in proc_iter:
         try:
@@ -570,32 +599,11 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
             if not exe or pid is None or pid == me or pid in spared:
                 continue
             exe_path = Path(exe).resolve()
-        except Exception:
+        except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
             continue
         if release_dir in exe_path.parents:
             victims.append(proc)
-
-    stopped: list[int] = []
-    for proc in victims:
-        try:
-            proc.terminate()
-            stopped.append(int(proc.pid))
-        except Exception:
-            continue
-    if stopped:
-        # Wait for the handles (and thus the file locks) to actually release.
-        with contextlib.suppress(Exception):
-            _, alive = psutil.wait_procs(victims, timeout=5)
-            killed = []
-            for proc in alive:
-                try:
-                    proc.kill()
-                    killed.append(proc)
-                except Exception:
-                    continue
-            if killed:
-                psutil.wait_procs(killed, timeout=5)
-    return stopped
+    return victims
 
 
 def _desktop_macos_bundle_id(bundle: Path) -> Optional[str]:
@@ -1407,8 +1415,9 @@ def _register_linux_desktop_entry(defer: bool = False):
 def _promote_staged_desktop_app(
     desktop_dir: Path, staging_dir: Path, *,
     integrity_check: Optional[Callable[[Path], Optional[str]]] = None,
-) -> Path:
-    """Sign and verify before swapping; the default integrity check is Windows PE validation."""
+) -> Optional[Path]:
+    """Sign and verify before swapping; the default integrity check is Windows PE validation.
+    None: a running Desktop was left alone and the pack waits for it to quit."""
     staged_executable = _desktop_packaged_executable_in(staging_dir)
     # Locally-built apps are ad-hoc signed; make them relaunchable after an
     # in-place self-update. Signs the STAGED bundle so the live app is never
@@ -1439,6 +1448,9 @@ def _promote_staged_desktop_app(
             print(f"✗ The built {staged_executable.name} failed its integrity check: {error}\n"
                   f"    at: {staged_executable}")
         raise RuntimeError(f"Desktop build produced no launchable app. {_PREVIOUS_APP_KEPT}")
+    from hermes_cli.desktop_parked_update import park_while_desktop_runs
+    if park_while_desktop_runs(desktop_dir, staging_dir):
+        return None
     held_by: list = []
     packaged_executable = _swap_staged_desktop_app(desktop_dir, staging_dir, held_by=held_by)
     if packaged_executable is None and held_by:
@@ -1556,8 +1568,8 @@ def _desktop_launch_env(args: argparse.Namespace) -> tuple[dict, list[str]]:
     """Electron child env + config-supplied extra flags. ``desktop.*`` config is bridged to env vars
     Electron already reads; an explicit env var wins over config (and over keychain detection)."""
     from hermes_constants import socket_safe_tmpdir, with_hermes_node_path
-    # with_hermes_node_path() copies os.environ when called with no arg.
-    env = with_hermes_node_path()
+    from hermes_cli.bundled_app import desktop_app_env
+    env = desktop_app_env(with_hermes_node_path())
     tmpdir = env.get("TMPDIR", "")
     if sys.platform == "linux" and len(os.fsencode(tmpdir)) > _ELECTRON_TMPDIR_MAX_BYTES:
         # A longer TMPDIR hangs requestSingleInstanceLock(). Only Chromium's socket dir moves:
@@ -1739,20 +1751,19 @@ def cmd_gui(args: argparse.Namespace):
     if bundled:
         _launch_bundled_desktop(args, env, config_electron_flags)
 
-    packaged_executable = _desktop_packaged_executable(desktop_dir)
-
     # The mutable preflight (freshness check → pnpm install → pack) mutates
     # checkout-scoped node_modules and apps/desktop/release. Serialize it
     # across processes so a manual `hermes desktop` racing `hermes update`'s
     # rebuild cannot corrupt either (#93940). The lock lives outside the
     # checkout, keyed by the resolved checkout path.
     from hermes_cli.desktop_build_lock import DesktopBuildLock
+    from hermes_cli.desktop_parked_update import acquire_build_lock, install_before_launch, settle_parked_update
 
     build_lock: DesktopBuildLock | None = None
     if not bundled and not skip_build:
         build_lock = DesktopBuildLock(PROJECT_ROOT)
         try:
-            acquired = build_lock.acquire()
+            acquired = acquire_build_lock(build_lock, desktop_dir)
         except OSError as exc:
             print(f"✗ Could not create the desktop build lock: {exc}")
             print("  Refusing to run pnpm without serialization; check the checkout permissions and retry.")
@@ -1762,9 +1773,12 @@ def cmd_gui(args: argparse.Namespace):
             print("  Wait for it to finish, then retry.")
             sys.exit(2)
 
+    install_before_launch(desktop_dir, builds_nothing=skip_build and not source_mode)
     needs_build = not skip_build and (
-        force_build or _desktop_build_needed(desktop_dir, PROJECT_ROOT, source_mode=source_mode)
+        force_build or not (not source_mode and settle_parked_update(desktop_dir))
+        and _desktop_build_needed(desktop_dir, PROJECT_ROOT, source_mode=source_mode)
     )
+    packaged_executable = _desktop_packaged_executable(desktop_dir)  # after a parked update was installed
     pnpm = None
     try:
         if needs_build:
@@ -1777,10 +1791,10 @@ def cmd_gui(args: argparse.Namespace):
             )
         elif needs_build:
             prepare_source_dependencies(PROJECT_ROOT, ("ui-tui", "web", "apps/desktop"), env=build_env,
-                                        explicit=force_build or getattr(args, "build_only", False))
+                                        explicit=force_build or getattr(args, "build_only", False), reinstall=force_build)
             built = build_prepared_desktop(desktop_dir, source_mode=source_mode, pnpm=pnpm, env=build_env)
             if not source_mode:
-                # None only when the build was skipped under its own Desktop: reopen the app it kept.
+                # None: a running Desktop kept its app (skipped or parked build): open that one.
                 packaged_executable = built or packaged_executable
         else:
             build_label = "source build" if source_mode else "packaged app"
@@ -1884,19 +1898,16 @@ def cmd_gui(args: argparse.Namespace):
         sys.exit(0)
     with desktop_console_output(source_mode=source_mode) as streams:
         try:
-            launch_result = subprocess.run(
-                launch_command, cwd=desktop_dir, env=env, check=False, pass_fds=pass_fds, **streams
-            )
+            returncode = run_attached(launch_command, cwd=desktop_dir, env=env, pass_fds=pass_fds, **streams)
         except KeyboardInterrupt:
             # Ctrl-C in the terminal the launcher is attached to is the user
             # closing the Desktop, not a launcher crash. Exit cleanly instead
-            # of dumping a KeyboardInterrupt traceback from subprocess.run
-            # (#59848).
-            print("\n✓ Hermes Desktop closed.")
+            # of dumping a KeyboardInterrupt traceback (#59848).
+            tell_after_ctrl_c("\n✓ Hermes Desktop closed.")
             sys.exit(0)
     if deferred_entry is not None:
         deferred_entry.finish()
-    sys.exit(launch_result.returncode)
+    sys.exit(returncode)
 
 
 def _explicit_profile_args() -> list[str]:
@@ -1953,14 +1964,26 @@ def _launch_bundled_desktop(
         sys.exit(1)
 
     if layout.launcher is None:
+        if layout.problem:
+            print(f"✗ Cannot start Hermes Desktop: {layout.problem}.")
+            print("  Launch the Hermes AppImage directly, or reinstall Hermes from the website.")
+            sys.exit(1)
         print(f"✗ Found no Hermes Desktop launcher in {layout.app_root}.")
         print("  The install is damaged — reinstall Hermes from the website.")
         sys.exit(1)
 
-    launch_command = _packaged_desktop_launch_command(layout.launcher)
+    # An AppImage is started exactly as a double-click would start it: its own
+    # runtime mounts the image and its sandbox helper lives inside that mount,
+    # so the unpacked-tree sandbox fixup has nothing beside the file to check.
+    if layout.appimage:
+        launch_command = [str(layout.launcher)]
+    else:
+        launch_command = _packaged_desktop_launch_command(layout.launcher)
     launch_command.extend(electron_flags)
     launch_command.extend(_explicit_profile_args())
-    pid = launch_detached(launch_command, env=env, cwd=layout.app_root)
+    # An AppImage runs from beside its own file, never from the shared store.
+    launch_cwd = layout.launcher.parent if layout.appimage else layout.app_root
+    pid = launch_detached(launch_command, env=env, cwd=launch_cwd)
     print(f"→ Launched Hermes Desktop: {' '.join(launch_command)} (pid {pid})")
     sys.exit(0)
 

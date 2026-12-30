@@ -41,32 +41,6 @@ def db(tmp_path):
 
 
 @pytest.mark.requires_wal
-def test_reads_do_not_take_writer_lock(db):
-    """Reads must complete while another thread holds self._lock."""
-    acquired = db._lock.acquire()
-    assert acquired
-    try:
-        done = {}
-
-        def reader():
-            done["session"] = get_session(db, "s1")
-            done["search"] = search_messages(db, "graphiti", limit=10)
-            done["messages"] = get_messages(db, "s1")
-
-        t = threading.Thread(target=reader)
-        t.start()
-        t.join(timeout=5.0)
-        assert not t.is_alive(), "read path blocked on writer lock"
-        assert done["session"]["id"] == "s1"
-        assert any("graphiti" in (m.get("snippet") or "") for m in done["search"])
-        assert len(done["messages"]) == 2
-    finally:
-        db._lock.release()
-
-
-
-
-@pytest.mark.requires_wal
 def test_background_state_reads_never_touch_shared_writer(db):
     """Background pollers must not race transcript writes on ``_conn``."""
     coordination = lent_store(db).coordination

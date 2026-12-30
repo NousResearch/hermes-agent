@@ -14,7 +14,9 @@ Invariants (each red on base):
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
+import sys
 import textwrap
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -22,7 +24,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gateway.config import PlatformConfig, Platform
-from gateway.run_plugin_rewire import GatewayPluginRewireMixin
+from gateway.platforms import base
+from gateway.run_plugin_rewire import GatewayPluginRewireMixin, reload_plugins_verb
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest, discover_plugins, get_plugin_manager
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
@@ -265,3 +268,230 @@ def test_on_plugin_loaded_schedules_loop_callbacks_in_clean_context(tmp_path, mo
 
     assert seen_rewire_entry == [(None, launch)]
     assert seen_reconcile == [("x", "plugin-loaded", None, launch)]
+
+
+def test_discovery_between_snapshot_and_wire_does_not_skip_fresh_factory():
+    """#166360: a sweep finishing after the factories are read must not pair the old factory with the new
+    module in ``_plugin_handlers_wired``; the follow-up rewire installs the fresh generation exactly once."""
+    home = Path(os.environ["HERMES_HOME"])
+    _write_state_capture_plugin(home)
+    discover_plugins(force=True)
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={}))
+    app = _PtbApp()
+    wire = base.wire_platform_handlers
+
+    def reload_before_wire(*args):
+        discover_plugins(force=True)
+        wire(*args)
+
+    with patch.object(base, "wire_platform_handlers", reload_before_wire):
+        adapter._wire_plugin_handlers(app)
+    fresh = sys.modules["hermes_plugins.capture_demo"]
+    adapter.rewire_plugin_handlers()
+    adapter.rewire_plugin_handlers()
+    assert fresh._state["calls"] == 1
+    assert len(app.handlers[0]) == 1 and app.handlers[0][0]() is fresh.__dict__
+
+
+class _MautrixClient:
+    """mautrix 0.21.1 ``Syncer`` handler storage: ``event_handlers`` is ``dict[EventType, dict[handler,
+    props]]`` and ``EventType.ALL`` handlers live in the flat ``global_event_handlers`` dict."""
+
+    def __init__(self):
+        self.global_event_handlers: dict = {}
+        self.event_handlers: dict = {}
+
+    def add_event_handler(self, event_type, handler, wait_sync=False, sync_stream=None):
+        target = self.global_event_handlers if event_type == "ALL" else self.event_handlers.setdefault(event_type, {})
+        target[handler] = (wait_sync, sync_stream)
+
+
+def test_matrix_reload_retires_prior_mautrix_event_handlers():
+    """#166360: Matrix connect() hands plugins a mautrix Client; repeated reloads must leave exactly one
+    plugin callback per event type (the newest module's) beside core's, never stacked generations."""
+    from plugins.platforms.matrix.adapter import MatrixAdapter
+
+    home = Path(os.environ["HERMES_HOME"])
+    d = home / "plugins" / "matrix_demo"
+    d.mkdir(parents=True)
+    (d / "plugin.yaml").write_text("name: matrix_demo\nversion: '0.1'\ndescription: t\n")
+    (d / "__init__.py").write_text(textwrap.dedent('''
+        async def _on_reaction(evt):
+            return globals()
+        async def _on_any(evt):
+            return globals()
+        def register(ctx):
+            ctx.register_platform_handler("matrix", lambda client, adapter: (
+                client.add_event_handler("m.reaction", _on_reaction), client.add_event_handler("ALL", _on_any)))
+    '''))
+    (home / "config.yaml").write_text("plugins:\n  enabled: [matrix_demo]\n")
+    discover_plugins(force=True)
+    client = _MautrixClient()
+    adapter = MatrixAdapter(PlatformConfig(enabled=True, token="syt_test_token", extra={
+        "homeserver": "https://matrix.example.org", "user_id": "@bot:example.org"}))
+    adapter._wire_plugin_handlers(client)
+    core = object()
+    client.add_event_handler("m.reaction", core)
+    for _ in range(2):
+        discover_plugins(force=True)
+        adapter.rewire_plugin_handlers()
+    mod = sys.modules["hermes_plugins.matrix_demo"]
+    assert list(client.event_handlers["m.reaction"]) == [core, mod._on_reaction]
+    assert list(client.global_event_handlers) == [mod._on_any]
+
+
+def _write_state_capture_plugin(home: Path, name: str = "capture_demo") -> None:
+    d = home / "plugins" / name
+    d.mkdir(parents=True)
+    (d / "plugin.yaml").write_text(f"name: {name}\nversion: '0.1'\ndescription: t\nprovides_tools: [{name}_tool]\n")
+    (d / "__init__.py").write_text(textwrap.dedent(f'''
+        _state = {{"bot": None, "calls": 0}}
+        def _dispatch():
+            return globals()
+        def _capture(native, _adapter):
+            _state["bot"] = native
+            _state["calls"] += 1
+            if hasattr(native, "add_handler"):
+                native.add_handler(_dispatch)
+        def _available():
+            return _state["bot"] is not None
+        def register(ctx):
+            ctx.register_platform_handler("telegram", _capture)
+            ctx.register_tool(
+                name="{name}_tool",
+                toolset="{name}",
+                schema={{"name": "{name}_tool", "description": "t", "parameters": {{"type": "object", "properties": {{}}}}}},
+                handler=lambda args, **kw: "ok",
+                check_fn=_available,
+            )
+    '''))
+    (home / "config.yaml").write_text(f"plugins:\n  enabled: [{name}]\n")
+
+
+def test_reloaded_directory_plugin_rewires_factory_into_fresh_module_state():
+    """#166360: a forced reload evicts and re-imports directory plugins with fresh globals; re-wiring
+    must invoke the re-imported factory once against the live native client so captured state survives."""
+    from tools.registry import registry as tool_registry
+
+    home = Path(os.environ["HERMES_HOME"])
+    _write_state_capture_plugin(home)
+    discover_plugins(force=True)
+    mod_v1 = sys.modules["hermes_plugins.capture_demo"]
+
+    native_bot = object()
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={}))
+    adapter._wire_plugin_handlers(native_bot)
+    assert mod_v1._state == {"bot": native_bot, "calls": 1}
+    assert tool_registry.is_toolset_available("capture_demo") is True
+
+    # Release strong references to v1 before reload so GC / address reuse is exercised too.
+    del mod_v1
+    gc.collect()
+
+    discover_plugins(force=True)
+    mod_v2 = sys.modules["hermes_plugins.capture_demo"]
+    adapter.rewire_plugin_handlers()
+    adapter.rewire_plugin_handlers()  # idempotent for the newly loaded module instance
+
+    assert mod_v2._state == {"bot": native_bot, "calls": 1}
+    assert tool_registry.is_toolset_available("capture_demo") is True
+
+
+def test_reload_plugins_verb_rewires_existing_directory_plugin_without_new_plugins():
+    """#166360: ``reload-plugins`` with no brand-new plugin still re-imports directory plugins, so it
+    must re-wire live adapters even though ``on_plugin_loaded`` only fires for newcomers."""
+    home = Path(os.environ["HERMES_HOME"])
+    _write_state_capture_plugin(home)
+    discover_plugins(force=True)
+    mod_v1 = sys.modules["hermes_plugins.capture_demo"]
+
+    native_bot = object()
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={}))
+    adapter._wire_plugin_handlers(native_bot)
+    assert mod_v1._state == {"bot": native_bot, "calls": 1}
+
+    class Runner(GatewayPluginRewireMixin):
+        adapters = {Platform.TELEGRAM: adapter}
+
+    async def scenario():
+        runner = Runner()
+        runner._subscribe_plugin_rewire(get_plugin_manager())
+        loop = asyncio.get_running_loop()
+        return await asyncio.to_thread(reload_plugins_verb(runner, loop))
+
+    answer = asyncio.run(scenario())
+    mod_v2 = sys.modules["hermes_plugins.capture_demo"]
+
+    assert answer["reloaded"] is True
+    assert answer["adapters_rewired"] == 1
+    assert mod_v2 is not mod_v1
+    assert mod_v2._state == {"bot": native_bot, "calls": 1}
+
+
+def test_reloaded_directory_plugin_replaces_prior_native_handler_without_duplicates():
+    """#166360: reloading a directory plugin must retire its prior native handler before installing the
+    new generation's handler, keeping one handler ahead of core catch-alls and dispatching to the new module."""
+    home = Path(os.environ["HERMES_HOME"])
+    _write_state_capture_plugin(home)
+    discover_plugins(force=True)
+    mod_v1 = sys.modules["hermes_plugins.capture_demo"]
+
+    app = _PtbApp()
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={}))
+    adapter._wire_plugin_handlers(app)
+    adapter._register_handlers(app)
+    core = list(app.handlers[0][1:])
+    assert app.handlers[0][0]() is mod_v1.__dict__
+
+    discover_plugins(force=True)
+    mod_v2 = sys.modules["hermes_plugins.capture_demo"]
+    adapter.rewire_plugin_handlers()
+    adapter.rewire_plugin_handlers()  # idempotent for the newly loaded generation
+
+    assert mod_v2 is not mod_v1
+    assert len(app.handlers[0]) == 1 + len(core)
+    assert app.handlers[0][1:] == core
+    assert app.handlers[0][0]() is mod_v2.__dict__
+
+
+def test_load_and_go_live_rewires_live_adapter_without_new_plugins():
+    """#166360: unattended auto-update (``load_and_go_live`` -> ``discover_and_load(force=True)``)
+    bypasses ``reload_plugins_verb``; ``on_plugins_reloaded`` must still re-wire live adapters while
+    keeping ``on_plugin_loaded`` strictly newcomer-only."""
+    from hermes_cli.plugins_activation import load_and_go_live
+
+    home = Path(os.environ["HERMES_HOME"])
+    _write_state_capture_plugin(home)
+    discover_plugins(force=True)
+    mod_v1 = sys.modules["hermes_plugins.capture_demo"]
+
+    app = _PtbApp()
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={}))
+    adapter._wire_plugin_handlers(app)
+    assert mod_v1._state == {"bot": app, "calls": 1}
+    assert len(app.handlers[0]) == 1
+
+    class Runner(GatewayPluginRewireMixin):
+        adapters = {Platform.TELEGRAM: adapter}
+
+    loaded_events: list = []
+
+    async def scenario():
+        runner = Runner()
+        mgr = get_plugin_manager()
+        unsub = mgr.on_plugin_loaded(loaded_events.append)
+        try:
+            runner._subscribe_plugin_rewire(mgr)
+            await asyncio.to_thread(load_and_go_live, "capture_demo")
+            await asyncio.sleep(0)
+        finally:
+            unsub()
+
+    asyncio.run(scenario())
+    mod_v2 = sys.modules["hermes_plugins.capture_demo"]
+
+    assert loaded_events == []
+    assert mod_v2 is not mod_v1
+    assert mod_v2._state == {"bot": app, "calls": 1}
+    assert len(app.handlers[0]) == 1
+    assert app.handlers[0][0]() is mod_v2.__dict__

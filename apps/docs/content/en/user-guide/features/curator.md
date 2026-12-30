@@ -96,6 +96,9 @@ Earlier releases used a one-off `curator.auxiliary.{provider,model}` block. That
 
 ```bash
 hermes curator status         # last run, counts, pinned list, LRU top 5
+hermes curator usage          # usage counts for every skill, with where each came from
+hermes curator usage --provenance plugin  # only skills of one origin: agent, bundled, hub, external or plugin
+hermes curator usage --sort recent --json # sort by activity (default), recent or name; --json for the full report
 hermes curator run            # trigger a run now (blocks until done). Prune-only unless curator.consolidate: true
 hermes curator run --consolidate # force the LLM consolidation pass on for this run, overriding the config default
 hermes curator run --background  # fire-and-forget: start the run in a background thread
@@ -168,6 +171,8 @@ hermes curator ledger --skill my-skill --limit 50
 hermes curator rollback <entry-id>     # restore that one mutation's before-state
 ```
 
+After a successful single-entry rollback, use the printed `hermes curator rollback <entry-id>` command to undo it while that entry is retained. It points to the rollback itself, not the earlier safety snapshot: only the rollback records which files were brought back and need to be removed again. This reverses file changes, not folder creation. Empty subfolders may still prevent reusing the skill name. Check for newer edits first. Rolling back an entry replaces or removes affected files, including any later edits to them.
+
 Single-entry rollback restores exactly the files that mutation touched (and removes files it created) from the blob store — nothing else in the skills tree moves. Like whole-tree rollback, it takes a safety ledger entry of the current state first and **fails closed**: if the safety capture can't be written, nothing is changed. Because foreground deletes are ledgered too, `hermes curator rollback <entry-id>` can resurrect a hard-deleted skill.
 
 The ledger is telemetry, never a gate — if writing an entry fails, the mutation still goes through. Disable it with:
@@ -186,7 +191,7 @@ skills:
 
 ## Archive TTL purge
 
-Archived skills are kept forever by default. If you want `~/.hermes/skills/.archive/` bounded, set a TTL and purge explicitly — purging never runs automatically, and every purged skill is captured into the ledger (with blobs) first, so even a purge leaves an auditable, recoverable trail:
+Archived skills are kept forever by default. If you want `~/.hermes/skills/.archive/` bounded, set a TTL and purge explicitly — purging never runs automatically, and every purged skill is captured into the ledger (with blobs) first. If that undo entry cannot be saved or kept, the archive stays in place and the command exits nonzero. `hermes curator rollback <entry-id>` puts back the files the archive held. With `skills.ledger: false`, purge deletes without undo:
 
 ```yaml
 curator:
@@ -399,6 +404,8 @@ Counters increment when:
 - `patch_count`: `skill_manage patch/edit/write_file/remove_file` runs on the skill.
 
 Bundled and hub-installed skills are explicitly excluded from telemetry writes.
+
+To read the counters, run `hermes curator usage`. It lists every skill the agent can see, including bundled, hub-installed, external and plugin-provided skills, with its provenance, so you can tell which skills are actually used. Narrow it with `--provenance agent|bundled|hub|external|plugin`, change the order with `--sort activity|recent|name`, or print the full report with `--json`.
 
 ## Per-run reports
 

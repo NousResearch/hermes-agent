@@ -89,12 +89,6 @@ def test_another_address_on_the_gateways_port_held_by_something_else_keeps_the_o
     ], out
 
 
-def test_the_old_command_points_a_windows_user_at_task_scheduler_and_the_startup_folder():
-    from hermes_cli.web_server_port_holder import launcher_examples
-    assert launcher_examples("win32") == "Task Scheduler task or Startup-folder entry"
-    assert launcher_examples("linux") == launcher_examples("darwin") == "systemd unit or launchd job"
-
-
 @pytest.mark.parametrize("state, drain_reason, counts", [
     ("draining", "restart_wait", False), ("draining", "idle_exit", False), ("ready", None, True)])
 def test_only_a_ready_gateway_is_named_as_the_ports_holder(tmp_path, state, drain_reason, counts):

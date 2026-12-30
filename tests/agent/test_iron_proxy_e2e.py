@@ -13,7 +13,6 @@ and `curl` to be present.
 from __future__ import annotations
 
 import os
-import socket
 import subprocess
 import threading
 import time
@@ -24,6 +23,7 @@ from typing import Optional
 import pytest
 
 from agent.proxy_sources import iron_proxy as ip
+from tests.loopback_ports import listen_port as _free_port
 
 
 pytestmark = pytest.mark.skipif(
@@ -38,12 +38,6 @@ def hermes_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     return home
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class _CaptureHandler(BaseHTTPRequestHandler):

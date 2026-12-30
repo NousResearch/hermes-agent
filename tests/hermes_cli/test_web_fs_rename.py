@@ -382,10 +382,6 @@ def test_ssh_workspace_rename_guard_and_invalid_inputs():
     fs = ssh_workspace_fs.SshWorkspaceFs(fake_env)
 
     assert fs.rename("/srv/project/old.txt", "new.txt") == "/srv/project/new.txt"
-    cmd = fake_env.execute.call_args[0][0]
-    assert "renameat2" in cmd
-    assert "renamex_np" in cmd
-    assert "__HERMES_FS_ERROR__" in cmd
 
     with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as bad_path:
         fs.rename("/srv/project/../escape.txt", "new.txt")

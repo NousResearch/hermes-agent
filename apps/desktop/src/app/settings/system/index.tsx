@@ -100,7 +100,7 @@ function RecentActivity() {
   }, [connectionId, profile])
 
   return (
-    <section>
+    <section className="mt-3">
       <div className="mb-1.5 text-[length:var(--portal-type-caption-size)] font-medium uppercase tracking-[var(--portal-tracking-caption)] text-(--portal-text-brand)">
         {copy.recentActivity}
       </div>
@@ -166,13 +166,8 @@ function SystemStatusSection() {
       <SettingsCard>
         <div className="space-y-3 global-settings-card-body py-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[length:var(--portal-type-micro-size)] uppercase tracking-[var(--portal-tracking-caption)] text-(--ui-text-tertiary)">
-                {cc.thisDevice}
-              </div>
-              <div className="mt-0.5 truncate text-[length:var(--conversation-text-font-size)] font-semibold text-foreground">
-                {machineName}
-              </div>
+            <div className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-semibold text-foreground">
+              {machineName}
             </div>
             <Button disabled={restarting} onClick={restart} size="xs" type="button" variant="outline">
               {cc.restartGateway}
@@ -236,7 +231,14 @@ function SystemStatusSection() {
           )}
 
           <RecentActivity />
-          {statusItems && <div className="border-t border-(--portal-stroke-hairline) pt-3">{statusItems}</div>}
+          {statusItems && (
+            <div
+              className="system-status-rows border-t border-(--portal-stroke-hairline) pt-3"
+              data-slot="system-status-rows"
+            >
+              {statusItems}
+            </div>
+          )}
         </div>
       </SettingsCard>
     </SettingsGroup>

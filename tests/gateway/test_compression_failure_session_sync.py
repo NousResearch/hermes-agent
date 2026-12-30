@@ -159,7 +159,7 @@ def _run_compression_failure_turn(runner, source, *, run_generation=None):
                 session_key=SESSION_KEY,
                 run_generation=run_generation,
             ),
-            timeout=2,
+            timeout=30,  # a hang guard: the first turn in a cold worker pays the runner's imports
         )
     )
 
@@ -185,22 +185,6 @@ def test_failed_turn_still_syncs_compression_session_split(monkeypatch):
     runner._sync_telegram_topic_binding.assert_called_once_with(
         source, session_store.entry, reason="agent-run-compression"
     )
-
-
-class _RateLimitFailureAgent(_CompressionThenFailureAgent):
-    def run_conversation(self, user_message, conversation_history=None, task_id=None, **_kwargs):
-        return {
-            "final_response": "API call failed after 3 retries: 429 Too Many Requests",
-            "failed": True,
-            "completed": False,
-            "error": "429 Too Many Requests",
-            "failure_reason": "rate_limit",
-            "messages": [
-                *(conversation_history or []),
-                {"role": "user", "content": user_message},
-            ],
-            "api_calls": 3,
-        }
 
 
 class _EmptyRateLimitFailureAgent(_CompressionThenFailureAgent):
@@ -240,52 +224,3 @@ def test_empty_rate_limit_response_preserves_failure_metadata(monkeypatch):
     assert result["failed"] is True
     assert result["failure_reason"] == "rate_limit"
     assert result["completed"] is False
-
-class _ProviderSwitchAgent(_CompressionThenFailureAgent):
-    created_providers = []
-    second_turn_history = None
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.provider = kwargs.get("provider")
-        self.base_url = kwargs.get("base_url")
-        self.api_key = kwargs.get("api_key")
-        self.api_mode = kwargs.get("api_mode")
-        type(self).created_providers.append(self.provider)
-
-    def run_conversation(
-        self, user_message, conversation_history=None, task_id=None, **_kwargs
-    ):
-        history = list(conversation_history or [])
-
-        if self.provider == "provider-a":
-            return {
-                "final_response": (
-                    "API call failed after 3 retries: 429 Too Many Requests"
-                ),
-                "failed": True,
-                "completed": False,
-                "error": "429 Too Many Requests",
-                "failure_reason": "rate_limit",
-                "messages": [
-                    *history,
-                    {"role": "user", "content": user_message},
-                ],
-                "api_calls": 3,
-            }
-
-        type(self).second_turn_history = history
-        response = "Provider B completed the next turn"
-        return {
-            "final_response": response,
-            "failed": False,
-            "completed": True,
-            "messages": [
-                *history,
-                {"role": "user", "content": user_message},
-                {"role": "assistant", "content": response},
-            ],
-            "api_calls": 1,
-        }
-
-

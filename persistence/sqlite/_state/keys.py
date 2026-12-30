@@ -1,24 +1,30 @@
-"""Pure identity derivations the canonical store and the gateway both need.
+"""Key derivations the canonical store needs, over the contract's identity functions.
 
-stdlib-only on purpose: the store must not import ``gateway/`` to compute a digest or parse a key
-(the gateway imports the store, so the reverse edge is a latent cycle).
+The cron, local-session and admission identities are defined once, in ``persistence.authority``, and served from
+here under the store's names. Nothing here imports ``gateway/`` (the gateway imports the store, so the reverse
+edge is a latent cycle).
 """
-import hashlib
-import json
-import re
+# A cron fire's request id is the pre-image of its run's ``local-*`` session id, so its admission row is the run's
+# durable job/execution association. The id splits alone only at a single ``:``; an older id holding more splits
+# by the job its stored policy names. Runs from before the unified runtime are ``cron_{job}_{date}_{time}``.
+from persistence.authority.bindings import (
+    cron_request_id, cron_run_from_request, legacy_cron_run_job, local_session_id as local_identity,
+)
+from persistence.authority.vocabulary import CRON_PRINCIPAL_ID, CRON_REQUEST_PREFIX, admission_fingerprint
 
-# The profile scheduler's principal admits every cron fire under ``cron:<job>:<execution>``
-# (``gateway/session_cron.py``). That request id is the pre-image of the run's ``local-*`` session
-# id, so its admission row is the run's durable job/execution association. Runs from before the
-# unified runtime were named ``cron_{job_id}_{YYYYmmdd_HHMMSS}`` (``cron/scheduler.py::run_job``).
-CRON_PRINCIPAL_ID = 'cron-owner'
-CRON_REQUEST_PREFIX = 'cron:'
-_LEGACY_CRON_RUN_ID = re.compile(r'^cron_(.+)_\d{8}_\d{6}$')
-
-
-def cron_request_id(job_id, execution_id):
-    """The admission request id of one cron fire (``execution_id`` is its ledger row id)."""
-    return f'{CRON_REQUEST_PREFIX}{job_id}:{execution_id}'
+__all__ = [
+    "CRON_PRINCIPAL_ID",
+    "CRON_REQUEST_PREFIX",
+    "admission_fingerprint",
+    "cron_request_id",
+    "cron_request_range",
+    "cron_run_from_request",
+    "legacy_cron_run_job",
+    "local_identity",
+    "prefix_range",
+    "profile_from_session_key",
+    "profile_from_session_key_namespace",
+]
 
 
 def prefix_range(prefix):
@@ -30,47 +36,6 @@ def prefix_range(prefix):
 def cron_request_range(job_id):
     """Half-open ``[lo, hi)`` bounds of *job_id*'s cron request ids, for an index range scan."""
     return prefix_range(cron_request_id(job_id, ''))
-
-
-def cron_run_from_request(request_id, job_id=None):
-    """``(job_id, execution_id)`` of a cron fire's request id, else None.
-
-    A fresh fire's execution id never holds ``:``, so a request id with exactly one after the
-    prefix splits there. More than one is ambiguous (a job id holding ``:``, or an execution id
-    admitted with one before that was refused): only the *job_id* its stored policy names splits
-    it, and must prefix it."""
-    if not isinstance(request_id, str) or not request_id.startswith(CRON_REQUEST_PREFIX):
-        return None
-    if job_id is None:
-        rest = request_id[len(CRON_REQUEST_PREFIX):]
-        if rest.count(':') != 1:
-            return None
-        job_id, _, execution_id = rest.partition(':')
-    else:
-        prefix = cron_request_id(job_id, '')
-        execution_id = request_id[len(prefix):] if request_id.startswith(prefix) else ''
-    return (job_id, execution_id) if job_id and execution_id else None
-
-
-def legacy_cron_run_job(session_id):
-    """The job id a pre-unified ``cron_{job_id}_{YYYYmmdd_HHMMSS}`` run session names, else None."""
-    match = _LEGACY_CRON_RUN_ID.match(str(session_id or ''))
-    return match.group(1) if match else None
-
-
-def admission_fingerprint(*, canonical_target: str, payload: dict) -> str:
-    """Canonical payload identity after authorization and immutable media capture."""
-    encoded = json.dumps(
-        {'target': canonical_target, 'payload': payload}, ensure_ascii=False,
-        sort_keys=True, separators=(',', ':'), allow_nan=False,
-    ).encode('utf-8', errors='surrogatepass')
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def local_identity(profile_id, principal_id, request_id):
-    """The deterministic session id of a LOCAL creation receipt."""
-    identity = json.dumps([profile_id, principal_id, request_id], separators=(',', ':'))
-    return 'local-' + hashlib.sha256(identity.encode()).hexdigest()
 
 
 def profile_from_session_key_namespace(namespace: str) -> str:

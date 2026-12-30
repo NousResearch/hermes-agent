@@ -24,6 +24,13 @@ def shell_path(text: str, *, windows: bool) -> str:
     return text.replace("\\", "/")
 
 
+def native_path(text: str, *, windows: bool) -> str:
+    """A shell-form path as a program on that computer opens it: ``/c/Users/a`` is ``C:/Users/a`` on Windows."""
+    if windows and (match := re.match(r"^/([A-Za-z])(?:/|$)", text)):
+        return f"{match.group(1).upper()}:/" + text[3:]
+    return text
+
+
 def device_path(filepath: str, descriptor: Mapping[str, Any], cwd: Optional[str]) -> PurePosixPath:
     """*filepath* resolved on the user's computer: ``~`` against its home, a relative path against *cwd*
     (the device task's working directory), normalized without touching this host. ``~user`` stays as given."""

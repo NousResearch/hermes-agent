@@ -763,7 +763,7 @@ skills:
 
 ```bash
 # 在源机器上
-hermes profile export work ./work-backup.tar.gz
+hermes profile export work -o ./work-backup.tar.gz
 
 # 将文件复制到目标机器，然后：
 hermes profile import ./work-backup.tar.gz work

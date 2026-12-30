@@ -375,6 +375,57 @@ def service_path_prefix_entries() -> list[str]:
     return list(dict.fromkeys(entries))
 
 
+def _installed_materialize_dataless_files() -> bool | None:
+    """Explicit ``MaterializeDatalessFiles`` in the installed plist, else ``None`` when unset or unreadable."""
+    import plistlib
+
+    plist_path = _gw().get_launchd_plist_path()
+    # Best-effort: a malformed or unreadable installed plist must not block regeneration (plistlib
+    # raises xml.parsers.expat.ExpatError — not a ValueError — on malformed XML).
+    with contextlib.suppress(Exception):
+        if not plist_path.exists():
+            return None
+        with plist_path.open("rb") as handle:
+            parsed = plistlib.load(handle)
+        value = parsed.get("MaterializeDatalessFiles") if isinstance(parsed, dict) else None
+        return value if isinstance(value, bool) else None
+    return None
+
+
+def configured_materialize_dataless_files(config: dict | None = None) -> bool | None:
+    """Resolve ``MaterializeDatalessFiles`` for the generated plist, or ``None`` to omit the key.
+
+    ``launchd.plist(5)``: *"This optional key specifies the dataless file materialization policy…
+    See setiopolicy_np(3)"*. It is the service-definition form of the same policy the job needs in
+    order to read an online-only file on a FileProvider-backed folder (iCloud Drive, Synology or
+    Dropbox sync): without it the job inherits the system policy and such a read fails instantly
+    with ``EDEADLK`` ("Resource deadlock avoided") rather than fetching the file.
+
+    ``runtime.materialize_dataless_files`` wins when it is set to a bool. Otherwise an explicit value
+    already in the installed plist is **preserved**, because the generator rewrites that plist on
+    every gateway start/restart: an operator-set key would otherwise survive exactly one spawn and be
+    stripped — the same self-revert the RLIMIT_NOFILE floor exists to prevent. When neither is set
+    the key is omitted, leaving the platform policy in charge (and macOS users who hit ``EDEADLK``
+    can opt in with ``runtime.materialize_dataless_files: true``).
+    """
+    try:
+        if config is None:
+            from hermes_cli.config import load_config_readonly
+
+            config = load_config_readonly()
+        runtime = config.get("runtime") if isinstance(config, dict) else None
+        if isinstance(runtime, dict):
+            from hermes_cli.config_schema import RuntimeSection
+
+            parsed = RuntimeSection.parse(runtime).materialize_dataless_files
+            if isinstance(parsed, bool):
+                return parsed
+    except Exception:
+        # Fail open: a config read must never block plist generation.
+        pass
+    return _installed_materialize_dataless_files()
+
+
 def generate_launchd_plist() -> str:
     from html import escape
     # Stable cwd anchor — never the volatile source checkout (same rot risk as systemd's WorkingDirectory).
@@ -419,6 +470,16 @@ def generate_launchd_plist() -> str:
         <integer>{nofile_target}</integer>
     </dict>
 """
+
+    # MaterializeDatalessFiles (launchd.plist(5)): the service-definition form of the dataless-file
+    # policy. Omitted unless configured — see configured_materialize_dataless_files().
+    dataless_value = configured_materialize_dataless_files()
+    dataless_block = ""
+    if dataless_value is not None:
+        dataless_block = (
+            "\n    <key>MaterializeDatalessFiles</key>\n"
+            f"    <{str(dataless_value).lower()}/>\n"
+        )
 
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -478,7 +539,7 @@ def generate_launchd_plist() -> str:
 
     <key>ExitTimeOut</key>
     <integer>60</integer>
-{nofile_block}
+{nofile_block}{dataless_block}
     <key>StandardOutPath</key>
     <string>{stdout_log}</string>
     

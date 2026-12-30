@@ -2,7 +2,15 @@
 
 import pytest
 
+from approval.detection.patterns import _hardline_fallback
+from approval.floors import _match_user_deny_rule
 from approval.gate import detect_dangerous_command, detect_hardline_command
+
+REFUSED = (True, "recursive delete of home directory")
+HOME_DELETES = [
+    "rm -rf {home}", 'rm -rf "{home}"', "rm -rf '{home}'", "rm -rf {home}/", "rm -rf {home}/*", 'rm -rf "{home}"/*',
+    "sudo rm -rf {home}", "cd /tmp && rm -rf {home}; ls", 'bash -c "rm -rf {home}"', "xargs su -c 'rm -rf {home}'",
+]
 
 
 @pytest.fixture
@@ -14,19 +22,63 @@ def home(tmp_path, monkeypatch):
     return str(path)
 
 
-@pytest.mark.parametrize("command", [
-    "rm -rf {home}", 'rm -rf "{home}"', "rm -rf '{home}'", "rm -rf {home}/", "rm -rf {home}/*",
-    "sudo rm -rf {home}", "cd /tmp && rm -rf {home}; ls",
-])
+@pytest.mark.parametrize("command", HOME_DELETES)
 def test_deleting_the_absolute_home_is_refused(home, command):
-    assert detect_hardline_command(command.format(home=home)) == (True, "recursive delete of home directory")
+    assert detect_hardline_command(command.format(home=home)) == REFUSED
+    assert _hardline_fallback(command.format(home=home)) == REFUSED[1]
+
+
+@pytest.mark.parametrize("hermes_home", ["{home}", "{parent}"])
+@pytest.mark.parametrize("command", HOME_DELETES)
+def test_a_home_at_or_below_the_hermes_home_is_refused(home, tmp_path, monkeypatch, command, hermes_home):
+    """The Docker image runs with HOME and HERMES_HOME both /opt/data."""
+    monkeypatch.setenv("HERMES_HOME", hermes_home.format(home=home, parent=tmp_path))
+    assert detect_hardline_command(command.format(home=home)) == REFUSED
+    assert _hardline_fallback(command.format(home=home)) == REFUSED[1]
+
+
+def test_the_hermes_home_rules_still_apply_when_it_is_the_home(home, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", home)
+    assert detect_hardline_command("rm -rf ~/.hermes")[0] is False
+    for command in (f"mv {home} /tmp/x", f"echo x > {home}/config.yaml"):
+        assert detect_dangerous_command(command)[0] is True
+
+
+def test_a_single_component_home_is_refused(home, monkeypatch):
+    monkeypatch.setenv("HOME", "/alice")
+    for command in ("rm -rf /alice", 'rm -rf "/alice"', "rm -rf /alice/"):
+        assert detect_hardline_command(command) == REFUSED
+    for command in ("rm -rf alice", "rm -rf /srv/alice", "rm -rf /alice2"):
+        assert detect_hardline_command(command)[0] is False
 
 
 @pytest.mark.parametrize("command", [
     "rm -rf {home}/project/build", "rm -rf {home}2", "rm -rf {home}-old", "rm -rf /srv{home}", "rm -rf {home}.bak",
+    'rm -rf "{home} backup"', "rm -rf '{home} (old)'", "rm -rf {home}\\ backup", 'rm -rf "{home}"-old',
+    'rm -rf "{home}"/build', 'rm -rf {home}" backup"', 'rm -rf {home}" (old)"',
 ])
 def test_other_folders_are_not_refused(home, command):
     assert detect_hardline_command(command.format(home=home))[0] is False
+    assert _hardline_fallback(command.format(home=home)) is None
+
+
+def test_a_relative_folder_spelled_like_the_home_is_not_refused(home, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", home)
+    for tail in ("", "/", "/*"):
+        assert detect_hardline_command(f"rm -rf {home.lstrip('/')}{tail}")[0] is False
+
+
+@pytest.mark.parametrize("command", [
+    "rm -f {home}*", 'rm "{home}"*', 'rm -f "{home}".bak', 'rm "{home}"-old', "rm -f {home}",
+])
+def test_deletes_next_to_the_home_still_ask(home, command):
+    assert detect_dangerous_command(command.format(home=home))[2] == "delete in root path"
+
+
+def test_a_deny_rule_with_the_absolute_home_still_matches(home, monkeypatch):
+    rule = f"chmod -R 700 {home}"
+    monkeypatch.setattr("approval.context._get_approval_config", lambda: {"deny": [rule]})
+    assert _match_user_deny_rule(rule) == rule
 
 
 @pytest.mark.parametrize("command", ["ls -la {home}", "cd {home}", "du -sh {home}", "git -C {home} status"])

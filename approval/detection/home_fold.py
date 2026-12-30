@@ -150,18 +150,47 @@ def _home_spellings(paths, command: str) -> list[str]:
     return absolute + list(dict.fromkeys(relative))
 
 
-def _rewrite_resolved_user_home(command: str) -> str:
-    """User home (expanduser / realpath / $HOME) -> ``~/``; no-op when unset, degenerate, or unresolvable."""
+def _user_home_paths() -> list[str]:
+    """The user home as expanduser, realpath and an explicit HOME spell it (Windows expanduser uses
+    USERPROFILE, not HOME), longest first; empty when unresolvable."""
     try:
-        # expanduser, realpath, and an explicit HOME — Windows expanduser uses USERPROFILE, not HOME.
         home = os.path.expanduser("~")
         paths = [home, os.path.realpath(home), os.environ.get("HOME", "")]
         paths += [spelling for path in list(paths) if path for spelling in _msys_drive_spellings(path)]
-    except Exception:
-        return command
-    command = _fold_home_prefixes(command, paths, "~")
-    # The bare home too: `rm -rf /home/me` is `rm -rf ~`, which the hardline floor refuses.
-    return _fold_bare_homes(command, paths, "~")
+    except (OSError, ValueError):
+        return []
+    return list(dict.fromkeys(sorted((p for p in paths if p), key=len, reverse=True)))
+
+
+def _rewrite_resolved_user_home(command: str) -> str:
+    """User home (expanduser / realpath / $HOME) -> ``~/``; no-op when unset, degenerate, or unresolvable."""
+    return _fold_home_prefixes(command, _user_home_paths(), "~")
+
+
+def fold_home_for_refusal(command: str) -> str:
+    """The absolute user home -> ``~`` for the hardline rules, which then refuse ``rm -rf /home/me`` as
+    ``rm -rf ~``. Theirs alone: the approval rules match the leading ``/`` it removes (``rm -f /home/me``).
+    Runs before the Hermes-home fold, since in Docker both homes are ``/opt/data``."""
+    for path in _user_home_paths():
+        pattern = _user_home_word_regex(path)
+        if pattern is not None:
+            command = pattern.sub("~", command)
+    return command
+
+
+@functools.lru_cache(maxsize=64)
+def _user_home_word_regex(path: str):
+    """*path* where a shell word starts with it and ends there or goes on with ``/``; ``None`` for a root, a
+    bare drive or a relative path. The quotes around it must not hide more of the name, or the budget fallback,
+    which drops quotes, reads a neighbour (``"/home/me backup"``, ``/home/me" backup"``) as the home."""
+    if not re.match(r"(?:[A-Za-z]:)?[/\\]+[^/\\]", path):
+        return None
+    lead = r"(?:\\?/)+" if path.startswith("/") else r"[/\\]+" if path.startswith("\\") else ""
+    home = lead + r"[/\\]+".join(_spell_component(c) for c in re.split(r"[/\\]+", path) if c)
+    stop = r"[`;|&<>)]|$"
+    return re.compile(
+        rf"(?<=[\"']){home}(?=/|[\"']+(?:/\*?)?(?:\s|{stop}))"  # quoted: "/home/me", "/home/me"/*
+        rf"|(?<![^\s`=;|&<>(]){home}(?=/|\s|{stop}|[\"']+\s*(?:{stop}))")  # bare, maybe last in a quoted script
 
 
 def _rewrite_resolved_hermes_home(command: str) -> str:
@@ -177,15 +206,10 @@ def _rewrite_resolved_hermes_home(command: str) -> str:
     command = _fold_home_prefixes(command, paths, "~/.hermes")
     # The prefix fold needs a child tail; fold the bare home word too (`mv /opt/data /tmp/x`) so the
     # Hermes-home rules see it.
-    return _fold_bare_homes(command, paths, "~/.hermes")
-
-
-def _fold_bare_homes(command: str, paths, replacement: str) -> str:
-    """Fold each of *paths* standing alone as a shell word to *replacement*, longest first."""
     for path in dict.fromkeys(sorted((p for p in paths if p), key=len, reverse=True)):
         pattern = _bare_home_fold_regex(path)
         if pattern is not None:
-            command = _fold_matches(pattern, command, lambda _m: replacement)
+            command = _fold_matches(pattern, command, lambda _m: "~/.hermes")
     return command
 
 

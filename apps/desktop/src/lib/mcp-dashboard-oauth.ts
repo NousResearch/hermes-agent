@@ -4,7 +4,16 @@ import { type McpOAuthFlow, mcpOAuthRpc } from '@/api/mcp'
 import { isMissingRpcMethod } from './gateway-rpc'
 import { hostHas } from './host-capabilities'
 
+/** A chat card's sign-in: the card's open operation mints the link and owns the attempt. */
+export interface CardSignIn {
+  /** `flowId` null: the card's own link still works from here; the gateway watches it by itself. */
+  start: (clientRedirectUri?: string) => Promise<{ authUrl: null | string; flowId: null | string }>
+}
+
 export interface CompleteOptions {
+  /** Set when a chat card starts the sign-in. Ending early then leaves the attempt to the card, whose
+   *  Skip and next click end it, so the row stays open for another try. */
+  card?: CardSignIn
   serverName: string
   profile?: ProfileScope
   cancelled?: () => boolean
@@ -44,7 +53,7 @@ export function pinnedCallbackOnBackendHost(serverName: string, redirectUri: str
  *  loopback callback is reachable from this machine only when the profile's own connection
  *  mode is local too. An unreadable config counts as remote: the caller then explains instead
  *  of opening a browser whose redirect may land on the wrong machine. */
-async function backendOnThisMachine(scope: { connectionId?: string; profile?: string }): Promise<boolean> {
+export async function backendOnThisMachine(scope: { connectionId?: string; profile?: string }): Promise<boolean> {
   if (scope.connectionId !== 'local') {
     return false
   }
@@ -100,9 +109,27 @@ function missingMcpBridgeMessage(): string {
     : 'Update Hermes Desktop to support MCP OAuth callbacks.'
 }
 
+/** The link and flow id: from the chat card's open operation, or from a sign-in of its own. */
+async function startSignIn(
+  card: CardSignIn | undefined,
+  request: (action: 'start', params: Record<string, unknown>) => Promise<OAuthResult>,
+  redirectUri?: string
+): Promise<{ authUrl?: string; sessionId?: string }> {
+  if (card) {
+    const started = await card.start(redirectUri)
+
+    return { authUrl: started.authUrl ?? undefined, sessionId: started.flowId ?? undefined }
+  }
+
+  const started = await request('start', redirectUri ? { client_redirect_uri: redirectUri } : {})
+
+  return { authUrl: started.auth_url, sessionId: started.session_id }
+}
+
 /** Remote gateways require the Desktop callback bridge. An explicitly local
  *  gateway can host its own loopback listener when that capability is absent. */
 export async function completeMcpDesktopOAuth({
+  card,
   serverName,
   profile,
   cancelled,
@@ -150,9 +177,10 @@ export async function completeMcpDesktopOAuth({
       checkCancelled()
     }
 
-    const started = await request('start', listener ? { client_redirect_uri: listener.redirectUri } : {})
-    sessionId = started.session_id
-    authUrl = started.auth_url
+    const started = await startSignIn(card, request, listener?.redirectUri)
+    sessionId = started.sessionId
+    authUrl = started.authUrl
+
     // Start may have created a flow while the user cancelled. Keep its id so
     // finally can release it, but do not launch a browser after cancellation.
     checkCancelled()
@@ -287,7 +315,7 @@ export async function completeMcpDesktopOAuth({
       await bridge.cancel(listener.id).catch(() => {})
     }
 
-    if (sessionId && !approved) {
+    if (sessionId && !approved && !card) {
       try {
         await request('cancel', { session_id: sessionId })
       } catch (error) {

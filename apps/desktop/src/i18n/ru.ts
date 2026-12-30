@@ -4280,6 +4280,10 @@ export const ruOverrides = {
       credentialsHeading: 'Учётные данные'
     },
     mcpSetup: {
+      signInGatewayOld: 'Hermes на другом компьютере слишком старый, чтобы завершить этот вход отсюда. Обновите его и попробуйте снова.',
+      signInNoAddress: 'У компьютера, на котором работает Hermes, нет публичного веб-адреса, поэтому страница входа не может вернуться в этот браузер. Задайте на нём webapp.public_url или войдите через Hermes Desktop.',
+      signInDeclined: 'Вход был отклонён в браузере.',
+      signInTimedOut: 'Вход не был завершён вовремя.',
       installTitle: 'Добавить MCP-серверы',
       enableTitle: 'Включить MCP-серверы',
       authorizeTitle: 'Авторизовать MCP-серверы',

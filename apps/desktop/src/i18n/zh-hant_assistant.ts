@@ -4,6 +4,10 @@ import { zhHantThemePicker } from './zh-hant_theme_picker'
 export const zhHantAssistant = {
   assistant: {
     mcpSetup: {
+      signInGatewayOld: '另一台機器上的 Hermes 版本過舊，無法從這裡完成登入。請更新後再試一次。',
+      signInNoAddress: '執行 Hermes 的機器沒有公開網址，登入頁面無法返回此瀏覽器。請在該機器上設定 webapp.public_url，或從 Hermes Desktop 登入。',
+      signInDeclined: '登入在瀏覽器中遭到拒絕。',
+      signInTimedOut: '登入未在時限內完成。',
       launchCommand: target => `將執行：${target}`,
       launchRemote: target => `將連線：${target}`,
       updateTitle: '更新 MCP 伺服器',

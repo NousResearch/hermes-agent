@@ -4659,6 +4659,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     themePicker: ThemePickerCopy
     catalogInstall: CatalogInstallTranslations
     mcpSetup: {
+      signInGatewayOld: string
+      signInNoAddress: string
+      signInDeclined: string
+      signInTimedOut: string
       installTitle: string
       updateTitle: string
       enableTitle: string

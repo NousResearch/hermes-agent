@@ -5078,6 +5078,10 @@ export const zhOverrides = {
       credentialsHeading: '凭据'
     },
     mcpSetup: {
+      signInGatewayOld: '另一台机器上的 Hermes 版本过旧，无法从这里完成登录。请更新后重试。',
+      signInNoAddress: '运行 Hermes 的机器没有公开网址，登录页面无法返回到此浏览器。请在该机器上设置 webapp.public_url，或从 Hermes Desktop 登录。',
+      signInDeclined: '登录在浏览器中被拒绝。',
+      signInTimedOut: '登录未在规定时间内完成。',
       installTitle: '添加 MCP 服务器',
       enableTitle: '启用 MCP 服务器',
       authorizeTitle: '授权 MCP 服务器',

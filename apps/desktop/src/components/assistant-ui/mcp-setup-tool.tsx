@@ -22,6 +22,7 @@ import { SetupFormDialog } from '@/components/ui/setup-form-dialog'
 import { useI18n } from '@/i18n'
 import { connectorText, type McpTarget, mcpTargets } from '@/lib/connector-tools'
 import { Loader2 } from '@/lib/icons'
+import { signInFailureText, signInFromCard } from '@/lib/mcp-card-sign-in'
 import { prettyName } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import {
@@ -110,11 +111,24 @@ function readSetupAction(args: unknown): SetupAction {
 
 interface SettledTarget {
   name: string
+  /** Why it did not connect; empty when nothing failed. */
+  reason: string
   state: string
   tools: number
   toolsUnavailable: boolean
   update?: boolean
 }
+
+/** One quiet line under a row that did not connect. */
+const SignInReason = ({ text }: { text: string }) => (
+  <p
+    className="break-words pl-6 text-[0.6875rem] leading-4 text-(--ui-text-tertiary)"
+    data-slot="mcp-sign-in-reason"
+    role="status"
+  >
+    {text}
+  </p>
+)
 
 /** A settled operation is a scaffold row per server: its state in words, then any detail it earned. */
 function McpSetupSummary({ action, rows }: { action: SetupAction; rows: SettledTarget[] }) {
@@ -145,14 +159,18 @@ function McpSetupSummary({ action, rows }: { action: SetupAction; rows: SettledT
               : undefined
           : undefined
 
+        const reason = row.state === 'not_connected' || row.state === 'failed' ? signInFailureText(row.reason) : ''
+
         return (
-          <ConnectorSummary
-            connector={{ name: row.name, title }}
-            detail={detail}
-            key={row.name}
-            status={status}
-            tone={connected ? 'ok' : undefined}
-          />
+          <div className="min-w-0" key={row.name}>
+            <ConnectorSummary
+              connector={{ name: row.name, title }}
+              detail={detail}
+              status={status}
+              tone={connected ? 'ok' : undefined}
+            />
+            {reason ? <SignInReason text={reason} /> : null}
+          </div>
         )
       })}
     </div>
@@ -170,6 +188,7 @@ function readSetupResult(result: unknown): SettledTarget[] {
       ? [
           {
             name,
+            reason: connectorText(target.detail) ?? '',
             state: connectorText(target.state) ?? '',
             tools: Number.isInteger(target.tool_count)
               ? Number(target.tool_count)
@@ -262,6 +281,7 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
 
   const settledRows = request.targets.map(target => ({
     name: target.name,
+    reason: target.detail,
     state: target.state,
     tools: target.tools.length,
     toolsUnavailable: Boolean(target.discoveryError),
@@ -314,6 +334,7 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
             action={action}
             key={target.name}
             onReissue={() => void reissue(target.name)}
+            owner={owner}
             reissueBlocked={!owner || reissuing.size > 0}
             reissuing={reissuing.has(target.name)}
             request={request}
@@ -340,6 +361,7 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
 interface McpSetupRowProps {
   action: SetupAction
   onReissue: () => void
+  owner: ConnectionOwner | null
   /** The owner has not resolved, or another row's Try again is in flight. */
   reissueBlocked: boolean
   reissuing: boolean
@@ -347,12 +369,40 @@ interface McpSetupRowProps {
   target: ConnectionTarget
 }
 
-function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, target }: McpSetupRowProps) {
+/** The row's sign-in from this window, and the one line that says why the row is not connected. */
+function useRowSignIn(owner: ConnectionOwner | null, request: ConnectionRequest, target: ConnectionTarget) {
+  const { t } = useI18n()
+  // While this window's own link is being made; not while the user is in the browser.
+  const [signingIn, setSigningIn] = useState(false)
+  // Why this window's own attempt could not work; the row itself is still open for another try.
+  const [problem, setProblem] = useState('')
+
+  const signIn = async () => {
+    setProblem('')
+    setSigningIn(true)
+
+    try {
+      setProblem((await signInFromCard(owner, request, target, () => setSigningIn(false))) ?? '')
+    } catch (error) {
+      notifyError(error, t.assistant.mcpSetup.failed(prettyName(target.name)))
+    } finally {
+      setSigningIn(false)
+    }
+  }
+
+  const reason =
+    target.state === 'failed' ? signInFailureText(target.detail) : target.state === 'initiated' ? problem : ''
+
+  return { reason, signIn, signingIn }
+}
+
+function McpSetupRow({ action, onReissue, owner, reissueBlocked, reissuing, request, target }: McpSetupRowProps) {
   const { t } = useI18n()
   const copy = t.assistant.mcpSetup
   const [setupOpen, setSetupOpen] = useState(false)
   // The operation's seq when the consent was sent; null when nothing is in flight.
   const [sentAtSeq, setSentAtSeq] = useState<null | number>(null)
+  const { reason, signIn, signingIn } = useRowSignIn(owner, request, target)
   const server = target.name
   const phase = CONNECTOR_CARD_PHASES[target.state]
   const verb = rowVerb(target, action)
@@ -412,14 +462,11 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
       onClick: () => (fields.length > 0 ? setSetupOpen(true) : void approve())
     },
     open: {
-      disabled: target.connectUrl === null,
+      busy: signingIn,
+      disabled: target.connectUrl === null || signingIn,
       // An install reaches this step too, so the action's verb would read "Install" twice.
       label: action === 'authorize' ? label : t.connectors.openInBrowser,
-      onClick: () => {
-        if (target.connectUrl) {
-          void window.hermesDesktop?.openExternal?.(target.connectUrl)
-        }
-      }
+      onClick: () => void signIn()
     },
     reissue: { busy: reissuing, disabled: reissueBlocked && !reissuing, label: t.connectors.retry, onClick: onReissue },
     working: { busy: true, label, onClick: () => {} }
@@ -459,6 +506,7 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
             {launch.env?.length ? <span className="block">{copy.launchEnv(launch.env.join(', '))}</span> : null}
           </p>
         ) : null}
+        {reason ? <SignInReason text={reason} /> : null}
       </ConnectorRow>
       <SetupFormDialog
         copy={{
@@ -472,11 +520,7 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
         instructions={target.instructions}
         onCancel={() => void cancelSetup()}
         onConnect={env => void approve(env)}
-        onOpenBrowser={() => {
-          if (target.connectUrl) {
-            void window.hermesDesktop?.openExternal?.(target.connectUrl)
-          }
-        }}
+        onOpenBrowser={() => void signIn()}
         open={setupOpen}
         pending={sending || target.state === 'initiated'}
         server={displayServer}

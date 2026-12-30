@@ -5131,6 +5131,10 @@ export const en: Translations = {
     themePicker: enThemePicker,
     catalogInstall: enCatalogInstall,
     mcpSetup: {
+      signInGatewayOld: 'Hermes on the other computer is too old to finish this sign-in from here. Update it, then try again.',
+      signInNoAddress: 'The computer that runs Hermes has no public web address, so the sign-in page cannot return to this browser. Set webapp.public_url there, or sign in from Hermes Desktop.',
+      signInDeclined: 'The sign-in was declined in the browser.',
+      signInTimedOut: 'The sign-in was not finished in time.',
       installTitle: 'Add MCP servers',
       updateTitle: 'Update MCP servers',
       enableTitle: 'Enable MCP servers',

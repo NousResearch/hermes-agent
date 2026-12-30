@@ -22,7 +22,8 @@ import {
   releaseWakeUtteranceOffer,
   resumeWakeAfterVoice,
   stopClientCapture,
-  wakeListenerConnectionId
+  wakeListenerConnectionId,
+  wakeUtteranceHandoffPhase
 } from '@/store/wake-word'
 
 /** The `wake.detected` event payload: which enrolled agent the phrase belongs to. */
@@ -52,6 +53,13 @@ function abandonWakeRoute(): void {
  * backend's agent.
  */
 export function routeWakeDetection(payload: undefined | WakeDetectedPayload, connectionId: null | string = null): void {
+  // Duplicate detection while this surface's client handoff is offered, claimed
+  // or recording is not a new wake: never stop the stream it owns, chime, or
+  // re-route the user. Only a genuinely absent client handoff falls back.
+  if (wakeUtteranceHandoffPhase() !== 'absent') {
+    return
+  }
+
   const targetProfile = payload?.profile?.trim() || null
   const targetOwner = {
     connectionId,

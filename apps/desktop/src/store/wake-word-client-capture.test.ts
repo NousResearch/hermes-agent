@@ -66,6 +66,7 @@ import {
   takeWakeUtteranceOffer,
   toggleWakeWord,
   wakeListenerConnectionId,
+  wakeUtteranceHandoffPhase,
   wakeWordProblem,
   wakeWordUnheard
 } from './wake-word'
@@ -1012,6 +1013,25 @@ describe('wake handoff offer orchestration (#131518)', () => {
 
     expect(capture.stop).toHaveBeenCalledTimes(1)
     expect($wakeWord.get()).toMatchObject({ listening: true, notice: '' })
+  })
+
+  it('reports absent/offered/claimed/recording handoff phases for duplicate detection', async () => {
+    expect(wakeUtteranceHandoffPhase()).toBe('absent')
+    await arm()
+    expect(wakeUtteranceHandoffPhase()).toBe('absent')
+
+    const offer = offerWakeUtterance()
+    expect(offer).not.toBeNull()
+    expect(wakeUtteranceHandoffPhase()).toBe('offered')
+
+    expect(takeWakeUtteranceOffer()).toBe(offer)
+    expect(wakeUtteranceHandoffPhase()).toBe('claimed')
+
+    expect(offer!.lease.begin()).not.toBeNull()
+    expect(wakeUtteranceHandoffPhase()).toBe('recording')
+
+    offer!.lease.finish()
+    expect(wakeUtteranceHandoffPhase()).toBe('absent')
   })
 
   it('carries the wake route as the offer owner and resolves its scope key', async () => {

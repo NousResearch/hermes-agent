@@ -137,6 +137,25 @@ export interface WakeUtteranceOffer {
   request: WakeRequester
 }
 
+/** Lifecycle of the active client wake handoff, for duplicate-detection and
+ *  owner gating. `absent`: no client handoff (server-local capture or none). */
+export type WakeUtteranceHandoffPhase = 'absent' | 'claimed' | 'offered' | 'recording'
+
+/** The current handoff phase: absent → offered → claimed → recording → absent. */
+export function wakeUtteranceHandoffPhase(): WakeUtteranceHandoffPhase {
+  const offer = activeOffer
+
+  if (!offer) {
+    return 'absent'
+  }
+
+  if (offer.lease.state === 'offered') {
+    return offerHandled ? 'claimed' : 'offered'
+  }
+
+  return offer.lease.state === 'recording-first-utterance' ? 'recording' : 'absent'
+}
+
 /**
  * A valid wake detected: keep the mic stream alive (stop feeding the detector
  * only) and lease the retained PCM to the first voice utterance. Returns null

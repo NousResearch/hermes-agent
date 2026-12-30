@@ -2,6 +2,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { playWakeSound } from '@/lib/wake-sound'
 import { $voiceConversationStartRequest } from '@/store/composer'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import type * as ProfileStore from '@/store/profile'
@@ -19,7 +20,9 @@ import { routeWakeDetection, useWakeWordAutoArm } from './wake-routing'
 
 const wakeMocks = vi.hoisted(() => ({
   releaseWakeUtteranceOffer: vi.fn(() => true),
-  resumeWakeAfterVoice: vi.fn(async () => undefined)
+  resumeWakeAfterVoice: vi.fn(async () => undefined),
+  stopClientCapture: vi.fn(),
+  wakeUtteranceHandoffPhase: vi.fn((): 'absent' | 'claimed' | 'offered' | 'recording' => 'absent')
 }))
 
 // The chime needs WebAudio; jsdom has none. Its own module owns that guard.
@@ -30,7 +33,9 @@ vi.mock('@/store/wake-word', async importOriginal => ({
   armWakeWord: vi.fn(async () => undefined),
   releaseWakeForConnectionSwitch: vi.fn(),
   releaseWakeUtteranceOffer: wakeMocks.releaseWakeUtteranceOffer,
-  resumeWakeAfterVoice: wakeMocks.resumeWakeAfterVoice
+  resumeWakeAfterVoice: wakeMocks.resumeWakeAfterVoice,
+  stopClientCapture: wakeMocks.stopClientCapture,
+  wakeUtteranceHandoffPhase: wakeMocks.wakeUtteranceHandoffPhase
 }))
 
 // The connection the agent on screen is served by.
@@ -70,6 +75,10 @@ describe('routeWakeDetection', () => {
     wakeMocks.releaseWakeUtteranceOffer.mockReset()
     wakeMocks.releaseWakeUtteranceOffer.mockReturnValue(true)
     wakeMocks.resumeWakeAfterVoice.mockClear()
+    wakeMocks.stopClientCapture.mockClear()
+    wakeMocks.wakeUtteranceHandoffPhase.mockReset()
+    wakeMocks.wakeUtteranceHandoffPhase.mockReturnValue('absent')
+    vi.mocked(playWakeSound).mockClear()
   })
 
   it("starts voice only once the woken agent's new chat is open", async () => {
@@ -183,6 +192,24 @@ describe('routeWakeDetection', () => {
     expect($voiceConversationStartRequest.get()).toBe(before)
     expect(wakeMocks.releaseWakeUtteranceOffer).toHaveBeenCalledOnce()
   })
+
+  it.each(['offered', 'claimed', 'recording'] as const)(
+    'ignores a duplicate wake while the handoff is %s',
+    async phase => {
+      wakeMocks.wakeUtteranceHandoffPhase.mockReturnValue(phase)
+      const before = $voiceConversationStartRequest.get()
+
+      routeWakeDetection({ profile: 'work' })
+      await flush()
+
+      expect($voiceConversationStartRequest.get()).toBe(before)
+      expect(newSessionInProfile).not.toHaveBeenCalled()
+      expect(newSessionInAgent).not.toHaveBeenCalled()
+      expect(wakeMocks.stopClientCapture).not.toHaveBeenCalled()
+      expect(playWakeSound).not.toHaveBeenCalled()
+      expect(wakeMocks.releaseWakeUtteranceOffer).not.toHaveBeenCalled()
+    }
+  )
 })
 
 describe('useWakeWordAutoArm', () => {

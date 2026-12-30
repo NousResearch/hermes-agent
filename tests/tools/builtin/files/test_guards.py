@@ -1102,6 +1102,17 @@ def test_write_approval_gate_judges_dotdot_where_the_write_lands(tmp_path, monke
     assert (tmp_path / "dev" / "notes.txt").read_text(encoding="utf-8") == "fine\n"
 
 
+@pytest.mark.parametrize("backend", ["ssh", "docker"])
+def test_write_approval_gate_on_a_remote_backend_judges_skills_only(tmp_path, monkeypatch, backend):
+    """Skill files are synced to a backend and back; a memory file at the same path there is another install's."""
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=True, memory=True)
+    assert "memory.write_approval is on" in (_check_sensitive_path(str(home / "memories/USER.md"), "tremote") or "")
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    assert _check_sensitive_path(str(home / "memories/USER.md"), "tremote") is None
+    assert "skills.write_approval is on" in (_check_sensitive_path(str(home / "skills/demo/SKILL.md"), "tremote") or "")
+
+
 def test_write_approval_gate_never_anchors_a_remote_path_on_this_host(tmp_path, monkeypatch):
     """A relative SSH path starts in the remote directory, not in this process's (here the Hermes home)."""
     _bind_local(monkeypatch, tmp_path)

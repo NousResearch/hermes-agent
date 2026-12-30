@@ -188,7 +188,8 @@ def _write_approval_store(filepath: str, candidates: tuple[str, ...], task_id: s
         reached = paths | _directories_on_the_way(filepath, task_id) if on_host else paths
         if any(deny_path_under(path, os.path.realpath(root)) for root in roots for path in reached):
             return SKILLS
-    if MEMORY in gated:
+    # Memory files are never synced: the same path on a remote backend is an unrelated file.
+    if MEMORY in gated and on_host:
         memory_files = {deny_key(os.path.realpath(get_hermes_home() / "memories" / name)) for name in _MEMORY_FILES}
         if any(deny_key(path) in memory_files for path in paths):
             return MEMORY

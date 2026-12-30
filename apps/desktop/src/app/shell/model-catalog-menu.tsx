@@ -217,6 +217,8 @@ export interface ModelMenuController {
    *  can verify no newer pick started on the same surface while it was in flight. */
   beginSelect?: () => number
   current: ModelChoice
+  /** Offers nothing another chat reads: no options on another model's row, no profile-wide switch. */
+  chatOnly?: boolean
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
   /** Commit a model row. Return false to abort (a failed session switch). */
   select: (model: string, provider: string, pickToken?: number) => Promise<boolean | void> | void
@@ -1127,7 +1129,7 @@ function ModelFamilyRow({
       ? { kind: 'none' }
       : resolveFastControl(activeId ?? family.id, provider.models ?? [], caps?.fast ?? false, effFast)
 
-  const daybreak = caps?.daybreak ? controller.daybreak : undefined
+  const daybreak = caps?.daybreak && !controller.chatOnly ? controller.daybreak : undefined
   const contextControl = resolveContextControl(family, activeId, provider.capabilities)
 
   // Identity on the left, settings on the right. The name and its variant tag
@@ -1184,6 +1186,8 @@ function ModelFamilyRow({
   }
 
   const favoriteLabel = favorite ? copy.removeFavorite : copy.addFavorite
+  const editable = isCurrent || !controller.chatOnly
+  const RowItem = editable ? DropdownMenuSubTrigger : DropdownMenuItem
 
   return (
     <DropdownMenuSub
@@ -1193,8 +1197,8 @@ function ModelFamilyRow({
       }}
       open={optionsOpen}
     >
-      <DropdownMenuSubTrigger
-        hideChevron
+      <RowItem
+        {...(editable ? { hideChevron: true } : {})}
         onClick={event => {
           // Shift-click stars, the same gesture that pins a chat row in the
           // sidebar. Nothing is picked and the menu stays open, so a second
@@ -1209,7 +1213,8 @@ function ModelFamilyRow({
           activate()
         }}
         onKeyDown={event => {
-          if (event.key === 'Enter' || event.key === ' ') {
+          // A plain item turns these keys into the click above by itself.
+          if (editable && (event.key === 'Enter' || event.key === ' ')) {
             activate()
           }
         }}
@@ -1286,30 +1291,32 @@ function ModelFamilyRow({
           </span>
         ) : null}
         {isCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
-        <Button
-          aria-expanded={optionsOpen}
-          aria-label={`${t.shell.modelOptions.options}: ${name}`}
-          className="ml-auto"
-          onClick={event => {
-            event.preventDefault()
-            event.stopPropagation()
-            setOptionsOpen(!optionsOpen)
-            onSubOpenChange?.(!optionsOpen, rowKey)
-          }}
-          onKeyDown={event => {
-            if (event.key === 'Enter' || event.key === ' ') {
+        {editable ? (
+          <Button
+            aria-expanded={optionsOpen}
+            aria-label={`${t.shell.modelOptions.options}: ${name}`}
+            className="ml-auto"
+            onClick={event => {
+              event.preventDefault()
               event.stopPropagation()
-            }
-          }}
-          size="icon-xs"
-          tabIndex={-1}
-          type="button"
-          variant="ghost"
-        >
-          <Codicon name="chevron-right" size="1rem" />
-        </Button>
-      </DropdownMenuSubTrigger>
-      {(!touchPointer || optionsOpen) && (
+              setOptionsOpen(!optionsOpen)
+              onSubOpenChange?.(!optionsOpen, rowKey)
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.stopPropagation()
+              }
+            }}
+            size="icon-xs"
+            tabIndex={-1}
+            type="button"
+            variant="ghost"
+          >
+            <Codicon name="chevron-right" size="1rem" />
+          </Button>
+        ) : null}
+      </RowItem>
+      {editable && (!touchPointer || optionsOpen) && (
         <OptionsContent
           canDisableReasoning={caps?.can_disable_reasoning ?? undefined}
           contextControl={contextControl}

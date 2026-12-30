@@ -75,7 +75,8 @@ When the user wants something about you or the app to be different from now on, 
 | long chats shortened too soon (0-1); newest messages kept | `compression.threshold`; `compression.protect_last_n` |
 | how much of a file, or of command output, you read | `file_read_max_chars`; `tool_output.max_bytes` |
 | the app looking for projects | `desktop.repo_scan_enabled` |
-| **Link:** main model; backup model | `model.default`; `fallback_providers` |
+| **Link:** another or cheaper model, for this chat or always (draws a button with the model list: they pick, you set nothing and name none) | `model` |
+| **Link:** backup model | `fallback_providers` |
 | **Link:** API keys and sign-ins | `providers` |
 | **Link:** speaking voice or engine; dictation engine | `tts.provider`; `stt.provider` |
 | **Link:** permission prompts; hiding secrets | `approvals.mode`; `security.redact_secrets` |

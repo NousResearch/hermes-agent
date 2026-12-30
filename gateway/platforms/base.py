@@ -3558,8 +3558,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return result
 
     def _can_merge_text_debounce_events(self, existing: MessageEvent, event: MessageEvent) -> bool:
-        """Same sender, and not replies to different messages (a merged event keeps one reply)."""
-        return existing.same_burst_sender(event) and not existing.reply_context_conflicts(event)
+        """Same sender, not replies to different messages (a merged event keeps one reply), and no command: that runs alone."""
+        return (existing.same_burst_sender(event) and not existing.reply_context_conflicts(event)
+                and not event.get_command())
 
     def _pending_takes_text(self, pending: MessageEvent, event: MessageEvent) -> bool:
         """The slot can absorb debounced text: ``merge_pending_message_event`` joins it into a TEXT
@@ -3898,16 +3899,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             merge_pending_message_event(self._pending_messages, session_key, event)
             event._gateway_accepted = True
             return
-        if self._is_queue_text_debounce_candidate(event):
-            logger.debug("[%s] New text message while session %s is active — "
-                         "debouncing follow-up (busy_text_mode=queue, window=%.2fs)", self.name,
-                         session_key, self._busy_text_debounce_seconds)
+        waiting = self._pending_messages.get(session_key)  # text never joins a wake (a /loop tick): that runs as its own sender
+        if self._is_queue_text_debounce_candidate(event) or (waiting is not None and waiting.internal):
+            logger.debug("[%s] New text message while session %s is active — debouncing follow-up "
+                         "(busy_text_mode=queue, window=%.2fs)", self.name, session_key, self._busy_text_debounce_seconds)
             await self._queue_text_debounce(session_key, event)
         else:
             logger.debug("[%s] New message while session %s is active — queuing follow-up "
                          "(no interrupt, will cascade after current turn)", self.name, session_key)
-            merge_pending_message_event(self._pending_messages, session_key, event,
-                                        merge_text=event.message_type == MessageType.TEXT)
+            merge_pending_message_event(self._pending_messages, session_key, event, merge_text=event.message_type == MessageType.TEXT)
             event._gateway_accepted = True
 
     def _get_human_delay(self) -> float:

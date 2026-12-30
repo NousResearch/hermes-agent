@@ -358,6 +358,59 @@ class GatewayInboundHooksMixin:
             return False, None, command
         return await self._hm_dispatch_plugin_command(event, source, command)
 
+    def _hm_skill_slash_denied(self, event: MessageEvent, source: SessionSource, *keys: str) -> Optional[str]:
+        """The slash-access refusal for the resolved ``/slug`` keys of a bundle or of every skill a message
+        stacks, else None. Skill and bundle commands are never in the registry either, so the early gate
+        never fires for them: under ``allow_admin_from`` a non-admin needs each one in
+        ``user_allowed_commands``, in any ``-``/``_`` spelling (Telegram shows ``_``). Without an admin list
+        nobody does, bots included."""
+        from gateway.slash_access import admin_only_reply, policy_for_runner_source
+        if event._operator_loop:
+            return None
+        policy = policy_for_runner_source(self, source)
+        if policy.bots_only or policy.is_admin(source.user_id):
+            return None
+        for name in (key.lstrip("/") for key in keys):
+            if name.lower().replace("_", "-") not in policy.listed_names:
+                logger.info(
+                    "Skill command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
+                    name, source.platform.value if source.platform else "?", source.user_id,
+                )
+                return admin_only_reply(policy, name)
+        return None
+
+    def _hm_bundle_slash_rewrite(
+        self, event: MessageEvent, source: SessionSource, _quick_key: str, command: str
+    ) -> tuple[bool, Optional[str]]:
+        """Rewrite ``/<bundle>`` to the bundle invocation message → ``(handled, refusal)``.
+        Skill bundles take precedence over individual skill commands (mirrors CLI dispatch)."""
+        try:
+            from agent.skill_bundles import (
+                build_bundle_invocation_message, resolve_bundle_command_key
+            )
+            bundle_key = resolve_bundle_command_key(command)
+            if bundle_key is None:
+                return False, None
+            if (denied := self._hm_skill_slash_denied(event, source, bundle_key)) is not None:
+                return True, denied
+            # Pass the platform explicitly: bundle skill loading bypasses get_skill_commands()'
+            # scan-time disabled filter, and one gateway process serves several platforms, so
+            # env-var platform resolution can't be trusted here.
+            # Mirrors the stacked-skill gate (#58888).
+            bundle_result = build_bundle_invocation_message(
+                bundle_key, event.get_command_args().strip(), task_id=_quick_key,
+                platform=source.platform.value if source.platform else None,
+            )
+            if not bundle_result:
+                return False, None
+            event.text, _loaded, missing = bundle_result
+            if missing:
+                logger.info("Bundle %s skipped missing skills: %s", bundle_key, ", ".join(missing))
+            return True, None  # Fall through to normal message processing with bundle content
+        except Exception as exc:
+            logger.warning("Bundle dispatch failed: %s", exc, exc_info=True)
+            return False, None
+
     async def _hm_busy_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: Optional[str]
     ) -> tuple[bool, Optional[str]]:

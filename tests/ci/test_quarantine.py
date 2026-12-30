@@ -405,13 +405,16 @@ def _build_mini_runner_repo(tmp_path: Path) -> Path:
     return root
 
 
-@pytest.mark.parametrize("broken, content, missing", [
-    ("tests/test_broken.py", "def test_hangs():\n    __import__('time').sleep(90)\n", 1),
-    ("tests/sub/conftest.py", "raise ImportError('build failed with 1 error')\n", 1),
-    ("tests/test_broken.py", "def test_dies():\n    __import__('os')._exit(23)\n", 1),
-    ("tests/test_broken.py", "def test_fails():\n    assert False\n", 0),
-], ids=["hangs", "unloadable-conftest", "dies-silently", "reports-its-failure"])
-def test_a_file_that_never_finished_is_missing_telemetry(tmp_path, broken, content, missing):
+@pytest.mark.parametrize("broken, content, missing, mode", [
+    ("tests/test_broken.py", "def test_hangs():\n    __import__('time').sleep(90)\n", 1, "--no-pooled"),
+    ("tests/sub/conftest.py", "raise ImportError('build failed with 1 error')\n", 1, "--no-pooled"),
+    ("tests/sub/conftest.py", "raise ImportError('build failed with 1 error')\n", 1, "--pooled"),
+    ("tests/test_broken.py", "def test_dies():\n    __import__('os')._exit(23)\n", 1, "--no-pooled"),
+    ("tests/test_broken.py", "def test_fails():\n    assert False\n", 0, "--no-pooled"),
+    ("tests/test_broken.py", "def test_fails():\n    assert False\n", 0, "--pooled"),
+], ids=["hangs", "unloadable-conftest", "unloadable-conftest-pooled", "dies-silently", "reports-its-failure",
+        "reports-its-failure-pooled"])
+def test_a_file_that_never_finished_is_missing_telemetry(tmp_path, broken, content, missing, mode):
     """Its healthy sibling's results must not make the merged report look complete."""
     root = _build_mini_runner_repo(tmp_path)
     (root / "tests/sub").mkdir()
@@ -421,11 +424,12 @@ def test_a_file_that_never_finished_is_missing_telemetry(tmp_path, broken, conte
     report = tmp_path / "report.xml"
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_TEST_")} | {
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
-    subprocess.run(
+    run = subprocess.run(
         [sys.executable, str(root / "scripts/run_tests_parallel.py"), "-j", "2", "--file-retries", "0",
-         "--file-timeout", "8", "--no-pooled", "--junit-xml", str(report), "tests/", "--", "-qq"],
+         "--file-timeout", "8", mode, "--junit-xml", str(report), "tests/", "--", "-qq"],
         cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
     )
+    assert run.returncode == 1, run.stdout + run.stderr
     collected = parse_artifact_zip_result(_zip(report), run_id="1")
     assert (collected.reports_parsed, collected.failures) == (1, missing)
     assert "tests/test_healthy.py::test_healthy" in {o.test_id for o in collected.observations}

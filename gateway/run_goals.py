@@ -753,10 +753,13 @@ class GatewayGoalsMixin:
         # The alternate id is the opener's, so it goes too.
         return replace_source(source, is_bot=is_bot, user_id=setter, user_name=route.get("user_name"), user_id_alt=None)
 
-    def _loop_tick_event(self, source: Any, wakeup: str, claim: Optional[str], sid: str, quiet: bool) -> Any:
+    def _loop_tick_event(
+        self, source: Any, wakeup: str, claim: Optional[str], sid: str, quiet: bool, operator: bool = False,
+    ) -> Any:
         """The adapter-path tick turn: internal, carrying its claim token, and heartbeat-quiet when asked.
         A slash tick (completed at dispatch) carries ``""``: no claim to guard, and never another tick's."""
         event = self._synthetic_prompt_event(source, wakeup, internal=True)
+        event._operator_loop = operator
         if claim is not None:
             event.metadata = {**(event.metadata or {}), LOOP_TICK_METADATA: claim}
         if claim:
@@ -764,6 +767,17 @@ class GatewayGoalsMixin:
         if quiet:
             event._heartbeat_session_id = sid  # heartbeat's quiet delivery (no typing, chrome or notices)
         return event
+
+    @staticmethod
+    def _fire_scanned_loop(mgr: Any, route: dict) -> Optional[str]:
+        """``mgr.fire_tick()`` for the loop the scan read with *route*. None too when it was replaced since, maybe
+        from another chat on this session: the scan's chat, adapter and setter are the old loop's. Nothing ran,
+        so the new loop stays due and the next scan reads all of them afresh."""
+        wakeup = mgr.fire_tick()
+        if wakeup and mgr.state and (mgr.state.route or {}) != route:
+            mgr.abandon_tick(keep_due=True)
+            return None
+        return wakeup
 
     async def _loop_wakeup_fire_one(
         self, sid: str, state: Any, now: float, warned_no_route: set, profile: Optional[str] = None,
@@ -830,7 +844,7 @@ class GatewayGoalsMixin:
         # fire_tick()/complete_tick() are writes (BEGIN IMMEDIATE) taking the SessionDB writer lock; a slow
         # writer elsewhere holding it while the loop thread blocked froze the gateway until the watchdog
         # fired. The context-preserving executor keeps the profile HERMES_HOME override under multiplex.
-        wakeup = await self._run_in_executor_with_context(mgr.fire_tick)
+        wakeup = await self._run_in_executor_with_context(self._fire_scanned_loop, mgr, route)
         if not wakeup:
             return
         # The claim token fire_tick wrote (one compare-and-set write with the claim) names the tick's turn:
@@ -867,7 +881,8 @@ class GatewayGoalsMixin:
                 # released by then, so the turn carries the empty one (the guard passes it, and its own
                 # post-turn hook never completes a later tick's claim).
                 tick_source = self._slash_tick_source(source, route) if slash else source
-                await adapter.handle_message(self._loop_tick_event(tick_source, wakeup, "" if slash else claim, sid, quiet))
+                await adapter.handle_message(self._loop_tick_event(
+                    tick_source, wakeup, "" if slash else claim, sid, quiet, operator=not route))
             # A slash tick is completed here, at dispatch (caps + scheduling): a pure command never reaches
             # the post-turn completion hook, and a skill's spawned turn reaches it with the empty claim.
             if slash:

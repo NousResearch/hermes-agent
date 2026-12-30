@@ -21,6 +21,7 @@ import { $touchPointer } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
+import { $unansweredChanges, unansweredKey } from '@/store/unanswered-changes'
 
 import { useComposerModelPillLabel } from './contrib'
 import { type ComposerTarget, onComposerModelMenuRequest } from './focus'
@@ -113,7 +114,8 @@ export function ModelPill({
   const modelSource = useStore($currentModelSource)
   const runtimeId = useStore(view.$runtimeId)
   const scope = useComposerScope()
-  const menu = usePaneGatedMenu({ keepsKeyboard: true })
+  const waiting = useStore($unansweredChanges).includes(unansweredKey('reply', runtimeId))
+  const menu = usePaneGatedMenu({ keepsKeyboard: true, shut: waiting })
   const { paneVisible, setOpen } = menu
 
   // Every transition goes through here — Radix's onOpenChange and the hotkey alike — so this composer's claim can

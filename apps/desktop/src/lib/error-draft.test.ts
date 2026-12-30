@@ -46,6 +46,21 @@ it.each([
   ['JSON inside JSON', '{"body":"{\\"APP_SECRET\\":\\"private tail\\"}"}', /private|tail/],
   ['a JSON assignment', '"X-Key": "q9Zk27LmP0"', 'q9Zk27LmP0'],
   ['a cut-off JSON snippet', `Unexpected token 'q', ..."n": q9Zk27LmP"... is not valid JSON`, 'q9Zk27LmP'],
+  ['a private key', '-----BEGIN RSA PRIVATE KEY-----\nMIIEow99\n-----END RSA PRIVATE KEY----- refused', 'MIIEow99'],
+  ['a PGP key', '-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQVYBG99\n-----END PGP PRIVATE KEY BLOCK-----', 'lQVYBG99'],
+  ['a cut-off private key', 'bad -----BEGIN PRIVATE KEY-----\\nMIIEow99\nQmFzZQ', /MIIEow99|QmFzZQ/],
+  ['a camelCase name', '{"apiToken":"tok123456"}', 'tok123456'],
+  ['more camelCase names', 'secretAccessKey=wJalrXUt authPassword: hunter2', /wJalrXUt|hunter2/],
+  ['a URL password with a slash', 'postgres://alice:pa/ss@db.local/app', /alice|pa\/|ss@/],
+  ['a URL password that ends with a slash', 'redis://:hunter2/@db.local/0', 'hunter2'],
+  ['a URL login in JSON', '"https:\\/\\/omar:hunter2@db.local\\/x"', /omar|hunter2/],
+  ['an opaque address part', 'open https://x.dev/r?a81Kd02mZq71Lp93Xv55Tn20Bw', 'a81Kd02mZq71Lp93Xv55Tn20Bw'],
+  ['a shared Windows home', 'cannot open \\\\server\\Users\\Jane\\file.txt', 'Jane'],
+  ['a Windows home on an admin share', 'cannot open \\\\server\\c$\\Users\\Jane Doe', /Jane|Doe/],
+  ['a Linux home on Windows', 'open \\\\wsl$\\Ubuntu\\home\\omar\\a and \\\\wsl.localhost\\Ubuntu\\home\\omar', 'omar'],
+  ['a share in JSON', '"\\\\\\\\server\\\\Users\\\\Jane\\\\a.txt"', 'Jane'],
+  ['homes in JSON', '{"a":"\\/home\\/omar\\/x","b":"\\/Users\\/jane","c":"\\/root\\/x"}', /omar|jane|root/],
+  ['a home after a written-out line break', 'failed\\n/home/omar/x', 'omar'],
   ['a GitLab token', 'remote: glpat-Zq81Lm20Xv77 expired', 'Zq81Lm20Xv77'],
   ['a Telegram bot URL', 'GET https://api.telegram.org/bot123456789:ABCDefghijABCDEFGHIJK/getMe', /123456789|ABCDef/],
   ['a Slack webhook', 'POST https://hooks.slack.com/services/T1234/B7890/abcdef1234', /T1234|B7890|abcdef/],
@@ -73,11 +88,64 @@ it('keeps the rest of a path, and a key cut by the length limit stays hidden', (
   expect(long.length).toBeLessThan(1700)
 })
 
-it('leaves ordinary words, addresses and codes readable', () => {
-  const text = 'code=ENOENT at https://docs.example.com/guide/setup?tab=1 keyboard: none, /Users/jane is missing'
-  expect(draft(text)).toContain(
-    '> code=ENOENT at https://docs.example.com/guide/setup?[REDACTED] keyboard: none, ~ is missing'
+it.each([
+  ['code=ENOENT keyboard: none, monkey: x', undefined],
+  ['see https://medium.com/@alice/post', undefined],
+  ['see https://example.com:8080/@user', undefined],
+  ['max_tokens: 4096, maxTokens=128000 is too many', undefined],
+  ['see https://docs.example.com/guide#setup-notes', undefined],
+  ['https://docs.example.com/guide?tab=1 is gone', 'https://docs.example.com/guide?[REDACTED] is gone'],
+  ['/Users/jane is missing', '~ is missing'],
+  ['{"apiToken":"tok123456","kind":"x"}', '{"apiToken":[REDACTED],"kind":"x"}'],
+  ['postgres://alice:pa/ss@db.local/app', 'postgres://[REDACTED]@db.local/app']
+])('keeps the ordinary part of %s', (text, shown = text) => {
+  expect(draft(text)).toContain(`> ${shown}`)
+})
+
+it('keeps the detail after a private key cut off in the message', () => {
+  expect(draft('bad -----BEGIN PRIVATE KEY-----\nMIIEow99', 'The file is read-only')).toContain(
+    '> bad [REDACTED]\n> The file is read-only'
   )
+})
+
+it('keeps the title and the page name short', () => {
+  const text = errorDraft({ message: 'x', page: 'p '.repeat(9000), title: 't '.repeat(9000) }, copy)
+  expect(text.length).toBeLessThan(600)
+})
+
+it.each([
+  'a',
+  'A ',
+  'a-',
+  'a_',
+  'a.',
+  ' ',
+  '/',
+  '\\',
+  '"',
+  "'",
+  '@',
+  ':',
+  '=',
+  'a://',
+  'a:',
+  '-----BEGIN PRIVATE KEY-----',
+  '/Users/a',
+  '\\\\a',
+  '/home/',
+  'a_key',
+  'aKey=',
+  '" is not valid JSON',
+  '...',
+  '?a',
+  '\n'
+])('stays quick on 20,000 characters of %j', unit => {
+  const text = unit.repeat(Math.ceil(20_000 / unit.length)).slice(0, 20_000)
+  draft(text)
+  const start = performance.now()
+  draft(text)
+  const took = performance.now() - start
+  expect(took).toBeLessThan(50)
 })
 
 it('cannot attach a file or run a command', () => {

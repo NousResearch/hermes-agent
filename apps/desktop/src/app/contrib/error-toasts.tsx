@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useEffect } from 'react'
@@ -6,6 +7,7 @@ import { NotificationStack, ToastAskButton, type ToastAskButtonProps } from '@/c
 import { Button } from '@/components/ui/button'
 import { type Translations, useI18n } from '@/i18n'
 import { errorDraft } from '@/lib/error-draft'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $onlyAgent, type AskOwner, draftForHermes } from '@/store/ask-hermes'
 import { $billingBlock } from '@/store/billing-block'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -13,8 +15,9 @@ import { agentBackendProfile } from '@/store/fleet-roster'
 import { useMachineLinkOpen } from '@/store/machine-status'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { $profiles } from '@/store/profile'
+import { $profileRemoteOverrides } from '@/store/profile-remote-override'
 import { $providerAuthHealth } from '@/store/provider-auth-health'
-import { $currentProvider } from '@/store/session'
+import { $connection, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { $signUpRequired } from '@/store/visitor-access'
 
@@ -74,11 +77,28 @@ export function errorPageName(path: string, t: Translations, locale: string): st
     : (PAGE_NAMES[pathname]?.(t) ?? contributedRoutes().find(route => route.path === pathname)?.title)
 }
 
-/** The agent of an app with one saved machine and one agent on it, both lists loaded. */
-const $soleAgent = computed([$connectionsRegistry, $profiles], (registry, profiles): AskOwner | null =>
-  registry?.connections.length === 1 && profiles.length === 1
-    ? { connectionId: registry.connections[0]!.id, profile: profiles[0]!.name }
-    : null
+/** The agent of an app with one saved machine and one agent on it, both lists loaded, while this window is on
+ *  that machine. A remote set through the environment or for one profile is another machine, not a saved one. */
+const $soleAgent = computed(
+  [$connectionsRegistry, $profiles, $connection, $profileRemoteOverrides],
+  (registry, profiles, connection, overrides): AskOwner | null => {
+    const [machine, ...machines] = registry?.connections ?? []
+    const [agent, ...agents] = profiles
+
+    if (!machine || !agent || !connection || machines.length || agents.length) {
+      return null
+    }
+
+    // A browser page calls the gateway that serves it remote, and is always on it.
+    const browser = isBrowserHostedDesktop()
+    const elsewhere =
+      connection.source === 'env' || connection.source === 'profile' || Object.keys(overrides).length > 0
+    const unsaved = connection.mode === 'remote' && !connection.connectionId
+
+    return (browser || (!elsewhere && !unsaved)) && (connection.connectionId ?? LOCAL_CONNECTION_ID) === machine.id
+      ? { connectionId: machine.id, profile: agent.name }
+      : null
+  }
 )
 
 /** An error's own agent carries no name for the profile an SSH machine serves it under. */

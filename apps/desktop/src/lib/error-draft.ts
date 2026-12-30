@@ -2,22 +2,40 @@ import { redactBrowserLogText } from './browser-client-log-redaction'
 
 /** Enough for any error a person can act on; a longer one is a log. */
 const MAX_QUOTED = 1500
+/** What failed, or a page's name: one short line. */
+const MAX_FACT = 200
 /** Read before the clean-up: far more than is quoted, so a word cut here never reaches the draft. */
 const MAX_READ = 20_000
 
-// The whole login of any URL scheme (`postgres://me:pw@db`, `https://token@host`), not only the password.
-const URL_LOGIN_RE = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/"'<>]+@/gi
-
 const HIDDEN = '[REDACTED]'
 
+const PRIVATE_KEY = String.raw`[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----`
+const SECRET_WORDS = 'key|token|secret|password|passwd|passphrase|pass|pwd|credential'
+const CAPITAL_WORDS = SECRET_WORDS.replace(/\b[a-z]/g, letter => letter.toUpperCase())
+// `API_KEY`, `x-key`, `apiToken`; never `keyboard` or `monkey`.
+const SECRET_NAME = String.raw`(?<![\w-])[\w-]+(?<=[_-](?:${SECRET_WORDS}|${SECRET_WORDS.toUpperCase()}|${CAPITAL_WORDS})[sS]?|[a-z0-9](?:${CAPITAL_WORDS})s?)`
+const SECRET_VALUE = String.raw`\\+"[^\r\n]*?(?:\\+"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*\\?"?|'(?:\\[^\r\n]|[^'\\\r\n])*\\?'?|[^\s,;}&"'][^\s,;}&]*`
+
 // Shapes the shared log rules leave alone. They stay here: those rules also decide what the logs keep and which
-// sent messages the message box offers again.
+// sent messages the message box offers again. Each starts at one certain place, so a long text stays quick.
 const SECRET_RES: [RegExp, string][] = [
-  // V8 quotes the text it could not read, which can start in the middle of a key.
-  [/(?:\.\.\.)?"(?:[^\r\n])*"(?:\.\.\.)?(?= is not valid JSON)/g, HIDDEN],
-  // `GITLAB_TOKEN=…`, `"X-Key": …`, quoted or not, with escaped quotes inside or around the value.
+  // Cut off before its end, a key runs to the end of its text.
+  [new RegExp(String.raw`-----BEGIN ${PRIVATE_KEY}[\s\S]*?(?:-----END ${PRIVATE_KEY}|$)`, 'g'), HIDDEN],
+  // The whole login of any URL scheme (`postgres://me:pw@db`, `https://token@host`). A password may hold a slash;
+  // `host:8080/@user` is an address.
   [
-    /((?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*[_-](?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL)S?\\?["']?[ \t]*[:=][ \t]*)(?:\\"[^\r\n]*?(?:\\"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*\\?"?|'(?:\\[^\r\n]|[^'\\\r\n])*\\?'?|[^\s,;}&"']+)/gim,
+    /(?<![a-z0-9+.-])([a-z0-9+.-]+:(?:\\?\/){2})(?:[^\s/\\"'<>]+@|[^\s/:@"'<>]*:(?:(?!\d+\/)[^\s"'<>]{0,1000}|[^\s"'<>]{0,1000}[^\s/"'<>])@)/gi,
+    `$1${HIDDEN}@`
+  ],
+  // V8 quotes the text it could not read, which can start in the middle of a key.
+  [/^([^"\r\n]*?)(?:\.\.\.)?"[^\r\n]*"(?:\.\.\.)?(?= is not valid JSON)/gm, `$1${HIDDEN}`],
+  // `GITLAB_TOKEN=…`, `"apiToken": …`, quoted or not, with escaped quotes inside or around the value. A count
+  // (`max_tokens: 4096`) is no secret.
+  [
+    new RegExp(
+      String.raw`(${SECRET_NAME}\\*["']?[ \t]*[:=][ \t]*)(?!(?<=(?:[Tt]okens|TOKENS)\W*)\d+(?![^\s,;}]))(?:${SECRET_VALUE})`,
+      'gm'
+    ),
     `$1${HIDDEN}`
   ],
   [/\bgl(?:pat|oas|dt|rt|cbt|ptt|ft|imt|agent|soat|ffct)-[\w.-]+/g, HIDDEN],
@@ -27,7 +45,7 @@ const SECRET_RES: [RegExp, string][] = [
   [/([?&#](?:state|code|login_hint)=)[^\s&"'<>]+/gi, `$1${HIDDEN}`]
 ]
 
-const URL_RE = /\b([a-z][a-z0-9+.-]*:\/\/[^\s"'<>/?#]*)([^\s"'<>?#]*)([^\s"'<>]*)/gi
+const URL_RE = /(?<![a-z0-9+.-])([a-z0-9+.-]+:\/\/[^\s"'<>/?#]*)([^\s"'<>?#]*)([^\s"'<>]*)/gi
 const WEBHOOK_HOST_RE = /\/\/hooks\.slack(?:-gov)?\.com$/i
 const WEBHOOK_PATH_RE = /^(\/api\/webhooks\/).+/i
 // The part after one of these is the sign-in itself; a long mix of letters and digits is one anywhere.
@@ -51,18 +69,27 @@ function plainUrl(_match: string, host: string, path: string, rest: string): str
         .join('/')
         .replace(WEBHOOK_PATH_RE, `$1${HIDDEN}`)
 
-  return `${host}${shown}${rest.includes('=') ? `${rest[0]}${HIDDEN}` : rest}`
+  const secret = rest.includes('=') || rest.split(/[?#&]/).some(part => OPAQUE_RE.test(part))
+
+  return `${host}${shown}${secret ? `${rest[0]}${HIDDEN}` : rest}`
 }
 
 // A home folder names the person, and macOS and Windows names may hold spaces: in quotes or before another
 // folder the name's end is certain, else capitalised words after it are taken as part of it.
 const NAME = String.raw`(?:[^\\/:*?"'\x60<>|\s]+(?: [^\\/:*?"'\x60<>|\s]+){0,3}(?=[\\/"'\x60])|[^\\/:*?"'\x60<>|,;)\]\s]+(?: [A-Z][^\\/:*?"'\x60<>|,;)\]\s]*)*)`
 
+// Slashes may be escaped, as in JSON. A path starts after a break, or after a written-out `\n`.
+const SLASH = String.raw`\\{0,4}\/`
+const PATH_START = String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))`
+const USERS = '(?:[Uu]sers|USERS)'
+
 const HOME_RES = [
-  new RegExp(String.raw`(?<![\w.-])[a-zA-Z]:[\\/]+[Uu]sers[\\/]+${NAME}`, 'g'),
-  new RegExp(String.raw`(?<![\w.-])(?:\/mnt)?(?:\/[a-z])?\/Users\/+${NAME}`, 'g'),
-  /(?<![\w.-])\/home\/[^\s/\\:"'`<>,;)\]]+/g,
-  /(?<![\w.-])\/root(?=\/|[\s:"'`<>,;)\]]|$)/g
+  // A network share or a Linux on Windows: `\\server\c$\Users\name`, `\\wsl$\Ubuntu\home\name`.
+  new RegExp(String.raw`(?<!\\)\\{2,}[^\\/\s"'<>|]+(?:[\\/]+[^\\/\s"'<>|]+)?[\\/]+(?:${USERS}|home)[\\/]+${NAME}`, 'g'),
+  new RegExp(String.raw`${PATH_START}[a-zA-Z]:[\\/]+${USERS}[\\/]+${NAME}`, 'g'),
+  new RegExp(String.raw`${PATH_START}(?:${SLASH}mnt)?(?:${SLASH}[a-z])?${SLASH}Users[\\/]*\/${NAME}`, 'g'),
+  new RegExp(String.raw`${PATH_START}${SLASH}home${SLASH}[^\s/\\:"'\x60<>,;)\]]+`, 'g'),
+  new RegExp(String.raw`${PATH_START}${SLASH}root(?=[\\/\s:"'\x60<>,;)\]]|$)`, 'g')
 ]
 
 // What the message box or the gateway would act on: `@file:secrets.txt` attaches a file, a lone `/name` runs
@@ -74,17 +101,21 @@ const COMMAND_RE = /(^|\s)(\/[a-z][\w-]*)(?=\s|$)/gim
 
 /** `text` with credentials, sign-ins, email addresses and home folders taken out. */
 export function withoutPrivateData(text: string): string {
-  const urls = text.replace(URL_LOGIN_RE, `$1${HIDDEN}@`).replace(URL_RE, plainUrl)
-  const hidden = redactBrowserLogText(
-    SECRET_RES.reduce((result, [secret, shown]) => result.replace(secret, shown), urls)
-  )
+  const known = SECRET_RES.reduce((result, [secret, shown]) => result.replace(secret, shown), text)
+  const hidden = redactBrowserLogText(known.replace(URL_RE, plainUrl))
 
   return HOME_RES.reduce((result, home) => result.replace(home, '~'), hidden)
 }
 
 const inert = (text: string) => text.replace(REFERENCE_RE, '@ ').replace(COMMAND_RE, '$1"$2"')
 
-const oneLine = (text: string) => inert(withoutPrivateData(text)).replace(/\s+/g, ' ').trim()
+/** Cleaned before the final cut: half a key no longer looks like one. */
+const clean = (text: string) =>
+  inert(withoutPrivateData(text.length > MAX_READ ? text.slice(0, MAX_READ).replace(/\S{1,200}$/, '') : text)).trim()
+
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max).trimEnd()}…` : text)
+
+const oneLine = (text: string) => cut(clean(text).replace(/\s+/g, ' '), MAX_FACT)
 
 export interface ErrorDraftCopy {
   intro: string
@@ -105,11 +136,9 @@ export interface ErrorDraftParts {
  * the error starts with `> `, so none of it reads as part of the request.
  */
 export function errorDraft({ detail, message, page, title }: ErrorDraftParts, copy: ErrorDraftCopy): string {
-  const error = [message, detail && detail !== message ? detail : ''].filter(Boolean).join('\n')
-  const read = error.length > MAX_READ ? error.slice(0, MAX_READ).replace(/\S{1,200}$/, '') : error
-  const clean = inert(withoutPrivateData(read)).trim()
-  // Cut after redaction: half a key no longer looks like one.
-  const quoted = clean.length > MAX_QUOTED ? `${clean.slice(0, MAX_QUOTED).trimEnd()}…` : clean
+  // Each on its own: a key cut off in the message must not take the detail with it.
+  const parts = [message, detail && detail !== message ? detail : ''].map(part => clean(part ?? ''))
+  const quoted = cut(parts.filter(Boolean).join('\n'), MAX_QUOTED)
   const facts = [title && copy.failed(oneLine(title)), page && copy.page(oneLine(page))].filter(Boolean)
 
   return [

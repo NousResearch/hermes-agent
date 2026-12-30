@@ -12,14 +12,18 @@ interface PreviewedItem extends Omit<PreviewSteps, 'onIndex'> {
   kind: 'file' | 'image'
 }
 
-/** Where the previewed item stands among the listed images, or the listed files Hermes can show;
- *  null when nothing is previewed or the item left the list. */
+const NO_FILES: readonly ArtifactRecord[] = []
+
+/** Where the previewed item stands among the listed images, or the listed files Hermes can show,
+ *  plus any `found` elsewhere (a file whose text matched the search need not be in the list);
+ *  null when nothing is previewed or the item is in neither. */
 export function usePreviewedItem(
   id: null | string,
   images: readonly ArtifactRecord[],
-  rows: readonly ArtifactRecord[]
+  rows: readonly ArtifactRecord[],
+  found: readonly ArtifactRecord[] = NO_FILES
 ): null | PreviewedItem {
-  const files = useMemo(() => rows.filter(item => filePreviewKind(item) !== null), [rows])
+  const files = useMemo(() => [...rows, ...found].filter(item => filePreviewKind(item) !== null), [found, rows])
 
   if (id === null) {
     return null

@@ -125,6 +125,7 @@
 .library-card:focus-visible,
 .library-row-open:focus-visible,
 .library-chat-cell:focus-visible,
+.library-text-hit:focus-visible,
 .library-filmstrip button:focus-visible,
 .library-preview-image:focus-visible,
 .library-pager button:focus-visible {
@@ -394,6 +395,92 @@
   .library-row-menu [role='menuitem'] {
     min-height: 2.75rem;
   }
+}
+
+/* ── Search inside files: the offer, the progress line, the found excerpts ── */
+
+.library-text-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-text-hits li + li {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.library-text-hit {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding-block: var(--portal-settings-row-pad);
+  text-align: start;
+}
+
+.library-text-hit-name {
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  overflow-wrap: anywhere;
+}
+
+.library-text-hit:hover .library-text-hit-name {
+  text-decoration: underline;
+}
+
+.library-text-hit-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  overflow-wrap: anywhere;
+}
+
+.library-text-hit-excerpt mark {
+  background: none;
+  color: var(--portal-text-primary);
+  font-weight: var(--portal-weight-semibold);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.library-text-hit-source {
+  display: flex;
+  min-width: 0;
+  gap: 0.375rem;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-micro-size);
+  white-space: nowrap;
+}
+
+.library-text-hit-chat {
+  max-width: 50%;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.library-text-problems {
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-text-problems li {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+  padding-block-start: 0.375rem;
+}
+
+.library-text-problems [data-slot='path-text'] {
+  max-width: 100%;
 }
 
 /* ── Pager (1163:18242): "1–24 of 161 images ‹ 1 2 3 … 7 ›" at the end ── */

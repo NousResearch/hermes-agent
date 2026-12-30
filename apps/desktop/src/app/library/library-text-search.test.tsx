@@ -1,0 +1,144 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { _resetItemIndexForTests } from '@/store/item-index'
+import { $shellChoice } from '@/store/shell-variant'
+
+import { LibraryPage } from './library-page'
+import { findExcerpt, phrasePattern } from './library-text-search'
+
+const listAllProfileSessions = vi.hoisted(() => vi.fn())
+const getSessionMessages = vi.hoisted(() => vi.fn())
+
+vi.mock('@/hermes', async () => ({
+  ...(await vi.importActual('@/hermes')),
+  listAllProfileSessions,
+  getSessionMessages
+}))
+
+type Request = { connectionId?: string; path?: string; profile?: string }
+type Read = (path: string) => Promise<unknown>
+
+let reads: Request[] = []
+let read: Read
+
+const fileOf = (request: Request) => new URLSearchParams(request.path?.split('?')[1]).get('path') ?? ''
+
+beforeEach(() => {
+  $shellChoice.set(true)
+  reads = []
+  read = async path => ({
+    path,
+    text: path === '/out/brief.md' ? '# Brief\n\nPick the Cobalt\norchard for the cover.' : 'Nothing here.',
+    truncated: path === '/out/huge.log.txt'
+  })
+  listAllProfileSessions.mockResolvedValue({
+    sessions: [
+      { id: 'art', title: 'Moodboard', profile: 'design', connection_id: 'studio', last_active: 10, message_count: 4 }
+    ]
+  })
+  getSessionMessages.mockResolvedValue({
+    session_id: 'art',
+    messages: [
+      '/out/brief.md',
+      '/out/huge.log.txt',
+      '/out/gone.md',
+      String.raw`\\\\nas\share\plan.md`,
+      '/out/deck.pdf',
+      '/out/shot.png'
+    ].map((path, index) => ({ role: 'assistant', timestamp: 2000 - index, content: `MEDIA:${path}` }))
+  })
+  vi.stubGlobal('hermesDesktop', {
+    api: vi.fn(async (request: Request) => {
+      if (!request.path?.includes('/api/fs/read-text')) {
+        return 'data:image/png;base64,AA=='
+      }
+
+      reads.push(request)
+
+      if (fileOf(request) === '/out/gone.md') {
+        throw new Error('gone')
+      }
+
+      return read(fileOf(request))
+    })
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  $shellChoice.set(null)
+  vi.clearAllMocks()
+  vi.unstubAllGlobals()
+  window.localStorage.clear()
+  _resetItemIndexForTests()
+})
+
+async function search(phrase: string) {
+  render(
+    <MemoryRouter initialEntries={['/']}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+  await screen.findByText('brief.md')
+  type(phrase)
+
+  return screen.findByRole('button', { name: 'Search inside 4 text files' })
+}
+
+const type = (phrase: string) =>
+  fireEvent.change(screen.getByLabelText('Search library'), { target: { value: phrase } })
+
+it('reads listed text files only when asked, from their own machine, and opens what it finds', async () => {
+  const start = await search('cobalt orchard')
+
+  expect(screen.getByText('No matches')).toBeTruthy()
+  expect(reads).toEqual([])
+
+  fireEvent.click(start)
+  expect(await screen.findByText('Searched 4 text files.')).toBeTruthy()
+  expect(window.document.activeElement?.textContent).toBe('Search again')
+  expect(reads.map(fileOf).sort()).toEqual(['/out/brief.md', '/out/gone.md', '/out/huge.log.txt'])
+  expect(reads.every(request => request.connectionId === 'studio' && request.profile === 'design')).toBe(true)
+
+  // What it could not search is named, not passed off as "no match".
+  expect(screen.getByText('3 files not fully searched')).toBeTruthy()
+  expect(screen.getByText('too large, only the first part was searched')).toBeTruthy()
+  expect(screen.getByText('couldn’t be read as text')).toBeTruthy()
+  expect(screen.getByText('on a network share, not opened')).toBeTruthy()
+
+  // The phrase crosses a line break in the file and is not in its name.
+  fireEvent.click(screen.getByRole('button', { name: /brief\.md.*Pick the Cobalt orchard for the cover/ }))
+  fireEvent.keyDown(await screen.findByRole('heading', { name: 'brief.md' }), { key: 'Escape' })
+  await waitFor(() => expect(window.document.activeElement?.textContent).toContain('Cobalt orchard'))
+  expect(JSON.stringify({ ...window.localStorage })).not.toContain('Cobalt')
+})
+
+it('drops a search whose phrase changed while files were still being read', async () => {
+  const waiting: (() => void)[] = []
+  read = path => new Promise(resolve => waiting.push(() => resolve({ path, text: 'Cobalt orchard, quartz' })))
+  fireEvent.click(await search('cobalt'))
+  await waitFor(() => expect(waiting).toHaveLength(2))
+
+  type('quartz')
+  await screen.findByRole('button', { name: 'Search inside 4 text files' })
+  await act(async () => waiting.forEach(finish => finish()))
+
+  expect(screen.queryByText(/Cobalt orchard/)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Search inside 4 text files' })).toBeTruthy()
+
+  // Typing the first phrase again offers a new search, not the abandoned one.
+  type('cobalt')
+  expect(await screen.findByRole('button', { name: 'Search inside 4 text files' })).toBeTruthy()
+  expect(screen.queryByText('Searching inside files…')).toBeNull()
+})
+
+it('quotes the passage around a match without splitting an emoji', () => {
+  const excerpt = findExcerpt(`${'🌲'.repeat(80)}x a.b ${'🌲'.repeat(80)}`, phrasePattern('A.B'))
+
+  expect(excerpt?.match).toBe('a.b')
+  // Throws on half an emoji.
+  expect(encodeURIComponent(`${excerpt?.before}${excerpt?.after}`)).toContain('%F0%9F%8C%B2')
+  expect(findExcerpt('axb', phrasePattern('a.b'))).toBeNull()
+})

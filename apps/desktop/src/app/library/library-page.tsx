@@ -51,7 +51,9 @@ import { ItemPreview, usePreviewedItem } from './library-item-preview'
 import { useLibraryPreviewCopy } from './library-preview-copy'
 import { usePreviewBeside } from './library-preview-parts'
 import { LibrarySelectionScope, useLibrarySelection } from './library-selection'
+import { LibraryTextResults, textHitKey } from './library-text-results'
 import { useItemIndex } from './use-item-index'
+import { useLibraryTextSearch } from './use-library-text-search'
 
 const IMAGE_PAGE = 24
 const TABLE_PAGE = 100
@@ -211,13 +213,15 @@ interface LibraryStateProps {
   loading: boolean
   /** The search that found nothing ('' when none is typed). */
   noMatches: string
+  /** Search inside files found some, so "no matches" would be wrong. */
+  foundInside: boolean
   shown: number
   onRetry: () => void
 }
 
 /** What the stage shows under its header: the error (over whatever was found before), the first
  *  load's skeleton, an empty or no-match state, or the items. */
-function LibraryState({ body, error, filtered, loading, noMatches, onRetry, shown }: LibraryStateProps) {
+function LibraryState({ body, error, filtered, foundInside, loading, noMatches, onRetry, shown }: LibraryStateProps) {
   const { t } = useI18n()
   const copy = useLibraryCopy()
 
@@ -242,6 +246,7 @@ function LibraryState({ body, error, filtered, loading, noMatches, onRetry, show
         body
       ) : (
         !error &&
+        !foundInside &&
         (filtered ? (
           <EmptyState description={t.catalog.tryAnother} title={copy.noMatchesTitle} />
         ) : noMatches ? (
@@ -286,16 +291,20 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const ordered = useMemo(() => browseItems(items, chats, filters), [items, chats, filters])
   const selection = useLibrarySelection(items, chats)
 
+  const typed = useDeferredValue(searchText).trim()
+  const query = normalize(typed)
+  const inside = useLibraryTextSearch(items, chats, typed)
+
   const refreshItems = useCallback(() => {
+    inside.clear()
     forgetImageReads()
 
     return checkIndex()
-  }, [checkIndex])
+  }, [checkIndex, inside])
 
   useEffect(() => forgetImageReads, [])
   useRefreshHotkey(() => void refreshItems())
 
-  const query = normalize(useDeferredValue(searchText))
   const { images, rows, counts, results } = useMemo(() => {
     const counts = { all: 0, image: 0, file: 0, link: 0 }
     const images: ArtifactRecord[] = []
@@ -322,7 +331,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const pageCount = Math.max(1, Math.ceil(results.length / pageSize(filters.view, tab)))
 
   const page = Math.min(pages[tab], pageCount)
-  const previewed = usePreviewedItem(preview, images, rows)
+
+  // A file found by its text need not match the search by name, so it can be missing from `rows`.
+  const foundFiles = useMemo(() => inside.scan?.hits.map(hit => hit.item) ?? [], [inside.scan])
+  const previewed = usePreviewedItem(preview, images, rows, foundFiles)
   const beside = usePreviewBeside() && previewed !== null
 
   const closePreview = useCallback(() => {
@@ -330,8 +342,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   }, [])
 
   const openPreview = useCallback(
-    (item: ArtifactRecord) => {
-      returnTo.current = { id: item.id, top: scrollNode?.scrollTop ?? 0 }
+    (item: ArtifactRecord, returnId = item.id) => {
+      returnTo.current = { id: returnId, top: scrollNode?.scrollTop ?? 0 }
       setPreview(item.id)
     },
     [scrollNode]
@@ -412,9 +424,9 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [chats]
   )
   const openItem = useCallback(
-    (item: ArtifactRecord) => {
+    (item: ArtifactRecord, returnId?: string) => {
       if (filePreviewKind(item)) {
-        openPreview(item)
+        openPreview(item, returnId)
 
         return
       }
@@ -570,10 +582,17 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               }}
             />
           )}
+          <LibraryTextResults
+            chats={chats}
+            onOpen={item => openItem(item, textHitKey(item))}
+            search={inside}
+            tab={tab}
+          />
           <LibraryState
             body={body}
             error={index.error}
             filtered={activeFilters(filters) > 0}
+            foundInside={Boolean(inside.scan?.hits.length)}
             loading={loading}
             noMatches={query ? searchText : ''}
             onRetry={() => void refreshItems()}

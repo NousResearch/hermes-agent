@@ -1,0 +1,95 @@
+import { useStore } from '@nanostores/react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+
+import { $activeConnectionId } from '@/store/connections'
+import { ownerKeyOf } from '@/store/item-index'
+
+import type { ArtifactRecord } from '../artifacts/artifact-utils'
+import type { IndexedChat } from '../artifacts/item-index-snapshot'
+
+import { isTextFileItem, scanTextFiles, type TextScanProgress } from './library-text-search'
+
+interface TextScan extends TextScanProgress {
+  owner: string
+  phrase: string
+  status: 'done' | 'running' | 'stopped'
+  /** Text files the Library listed when the search began. */
+  total: number
+}
+
+export interface LibraryTextSearch {
+  phrase: string
+  /** Text files a search would look through. */
+  available: number
+  /** The search for the current phrase and machine; null until the user asks for one. */
+  scan: null | TextScan
+  start: () => void
+  stop: () => void
+  /** Drop the results (the user asked for a fresh list). */
+  clear: () => void
+}
+
+/** Search inside the listed text files, only when `start` is called. Results live in memory and
+ *  belong to the phrase and machine they were asked for: changing either stops and hides them. */
+export function useLibraryTextSearch(
+  items: readonly ArtifactRecord[],
+  chats: Record<string, IndexedChat>,
+  phrase: string
+): LibraryTextSearch {
+  const owner = ownerKeyOf(useStore($activeConnectionId))
+  const [scan, setScan] = useState<null | TextScan>(null)
+  const running = useRef<AbortController | null>(null)
+  const files = useMemo(() => items.filter(isTextFileItem), [items])
+
+  // Leaving the phrase, the machine or the page ends the search for good: coming back offers a new one.
+  useEffect(
+    () => () => {
+      running.current?.abort()
+      setScan(null)
+    },
+    [owner, phrase]
+  )
+
+  // A chat on this computer is read through the window's connection, so stop as that changes,
+  // before the next render.
+  useEffect(() => $activeConnectionId.listen(() => running.current?.abort()), [])
+
+  const current = scan && scan.owner === owner && scan.phrase === phrase ? scan : null
+
+  const visible = useMemo(() => {
+    const listed = new Set(items.map(item => item.id))
+
+    return current && { ...current, hits: current.hits.filter(hit => listed.has(hit.item.id)) }
+  }, [current, items])
+
+  const start = () => {
+    running.current?.abort()
+    const controller = new AbortController()
+    running.current = controller
+    const base: TextScan = { done: 0, hits: [], owner, phrase, problems: [], status: 'running', total: files.length }
+    setScan(base)
+    void scanTextFiles({
+      chats,
+      files,
+      onProgress: progress => setScan({ ...base, ...progress }),
+      phrase,
+      signal: controller.signal
+    }).then(() => {
+      if (!controller.signal.aborted) {
+        setScan(last => last && { ...last, status: 'done' })
+      }
+    })
+  }
+
+  const stop = () => {
+    running.current?.abort()
+    setScan(last => last && { ...last, status: 'stopped' })
+  }
+
+  const clear = () => {
+    running.current?.abort()
+    setScan(null)
+  }
+
+  return { available: files.length, clear, phrase, scan: visible, start, stop }
+}

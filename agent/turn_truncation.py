@@ -46,6 +46,17 @@ _CONTEXT_OVERFLOW_PARTIAL_FINAL = (
     "/new to continue in a fresh one."
 )
 
+def loosen_open_seam(messages: list[dict[str, Any]], parts: list[tuple[str, bool]]) -> None:
+    """A tool call answered the pending cut: later text starts anew instead of resuming at it."""
+    if not parts:
+        return
+    parts[-1] = (parts[-1][0], True)
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("_length_continuation_fragment"):
+            message["_length_continuation_fragment"] = "loose"
+            return
+
+
 def collapse_continuation_trail(
     agent: Any, messages: list[dict[str, Any]], current_turn_user_idx: Any, *,
     finish_reason: str, parts: Optional[list[str]] = None,
@@ -64,7 +75,7 @@ def collapse_continuation_trail(
     if parts is None and not (valid_idx and idx < len(messages)):
         return ""
     turn_start = idx + 1 if valid_idx else 0
-    fragment_parts: list[str] = []
+    fragment_parts: list[tuple[str, bool]] = []
     retained: list[Any] = []
     found_trail = False
     for message in messages[turn_start:]:
@@ -74,7 +85,7 @@ def collapse_continuation_trail(
             found_trail = True
             content = message.get("content")
             if message.get("_length_continuation_fragment") and isinstance(content, str) and content:
-                fragment_parts.append(content)
+                fragment_parts.append((content, message["_length_continuation_fragment"] == "loose"))
             continue
         retained.append(message)
     if parts is None and not found_trail:
@@ -109,7 +120,7 @@ _THINKING_EXHAUSTED = (
     "→ Lower reasoning effort: `/reasoning low` or `/reasoning minimal`\n"
     "→ Or switch to a larger/non-reasoning model with `/model`",
     "Model used all output tokens on reasoning with none left "
-    "for the response. Try lowering reasoning effort or increasing max_tokens.",
+    "for the response. Try lowering reasoning effort.",
 )
 
 def repetition_copy(stopping: str, outcome: str, refusal: str) -> tuple[str, str, str]:
@@ -137,7 +148,7 @@ _REPETITION_STREAM_CUT = repetition_copy(
 _CEILING_NO_TEXT = (
     "⚠️ **No visible answer was produced.** The model hit its output-token limit on every "
     "continuation attempt — its reasoning consumed the entire budget each time.\n\nTo fix this:\n"
-    "→ Lower reasoning effort: `/reasoning low` or `/reasoning none`\n→ Or raise max_tokens for this model"
+    "→ Lower reasoning effort: `/reasoning low` or `/reasoning none`\n→ Or switch to a different model with `/model`"
 )
 # Below this many free tokens the prompt itself filled the window: a continuation nudge +
 # fragment costs ~100 tokens per attempt, so retrying only shrinks the room (#106120).
@@ -174,10 +185,11 @@ def normalize_response_for_agent(agent: Any, response: Any) -> Any:
 
 def partial_result(
     messages: list[dict[str, Any]], api_call_count: int, final_response: str,
-    error: Optional[str] = None, *, failed: bool = False,
+    error: Optional[str] = None, *, failed: bool = False, answer_kept: bool = False,
 ) -> dict[str, Any]:
     """Typed incomplete-turn result (``partial`` unless ``failed``); ``error`` defaults to
-    ``final_response``."""
+    ``final_response``. ``answer_kept``: ``final_response`` holds model answer text, not only
+    Hermes's own notice; the producer alone knows which (see ``kept_answer_text``)."""
     return {
         "final_response": final_response,
         "messages": messages,
@@ -185,6 +197,7 @@ def partial_result(
         "completed": False,
         ("failed" if failed else "partial"): True,
         "error": final_response if error is None else error,
+        "answer_kept": answer_kept,
     }
 
 
@@ -231,7 +244,7 @@ class _Trunc(TruncationVerdict):
     def end_turn(
         self, final_response: str, error: Optional[str] = None, *,
         result_messages: Optional[list[dict[str, Any]]] = None, cleanup: bool = True,
-        failed: bool = False, failure: tuple[str, bool] = ("truncated", True),
+        failed: bool = False, failure: tuple[str, bool] = ("truncated", True), answer_kept: bool = False,
     ) -> TruncationVerdict:
         """Persist and end the turn as partial (or ``failed``). ``failure`` is the
         ``(failure_reason, retryable)`` verdict for the UI descriptor."""
@@ -241,7 +254,7 @@ class _Trunc(TruncationVerdict):
         agent._persist_session(self.messages, self.conversation_history)
         return self.done("return", stamp_failure(partial_result(
             self.messages if result_messages is None else result_messages, self.api_call_count,
-            final_response, error, failed=failed,
+            final_response, error, failed=failed, answer_kept=answer_kept,
         ), *failure))
 
     @property
@@ -316,15 +329,18 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     messages = st.messages
     st.length_continue_retries += 1
     n = st.length_continue_retries
-    _interim_content = getattr(assistant_message, "content", None)
+    _interim_content = assistant_message.content
     if not _interim_content and not st.is_stub:
         # Thinking-only truncation: continuing with thinking ON re-burns the budget.
         agent._ephemeral_reasoning_off = True
     if _interim_content:
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
-        interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
+        # A loose seam (_join_truncated_parts): the next piece won't resume at the cut. The row carries it
+        # too, for a turn that ends on an error and rebuilds the reply from the rows.
+        loose_seam = st.is_stub or getattr(st.response, "_stop_read_as_length", False) is True
+        interim_msg["_length_continuation_fragment"] = "loose" if loose_seam else True  # ceiling exit drops these
         append_message(messages, interim_msg)
-        st.truncated_response_parts.append((_interim_content, st.is_stub))
+        st.truncated_response_parts.append((_interim_content, loose_seam))
         if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
             # This path skips the response intake: a real partial reply is the response boundary for
             # every correction its request carried, even if the continuation then stalls (EDGE-031).
@@ -370,10 +386,12 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         return st.end_turn(
             f"{partial_response}\n\n{notice}" if partial_response else notice,
             f"Prompt used {filled[0]} of {filled[1]} context tokens; no room to answer",
+            answer_kept=bool(partial_response),
         )
     return st.end_turn(
         partial_response or _CEILING_NO_TEXT,
         "Response remained truncated after 4 continuation attempts",
+        answer_kept=bool(partial_response),
     )
 
 
@@ -580,7 +598,7 @@ def _position_continuation_after_prior(prior: dict, incoming: dict) -> dict:
     return rebased
 
 # Third return value of ``continue_codex_incomplete``: the reasoning-only stall was handed to a
-# fallback provider — the caller re-syncs the system prompt identity and continues the turn.
+# fallback provider — the caller continues the turn; ``prepare_iteration`` rebinds the prompt.
 CODEX_FALLBACK_ACTIVATED = "codex_fallback_activated"
 
 
@@ -744,18 +762,15 @@ def continue_codex_incomplete(
 class RefusalVerdict:
     """Outcome of ``handle_content_policy_refusal``: ``"break"`` (fallback activated —
     restart armed on ``_retry``; caller resets retry/compression counters) or
-    ``"return"`` (the typed content-policy result in ``result``). ``active_system_prompt``
-    is the possibly re-synced system prompt."""
+    ``"return"`` (the typed content-policy result in ``result``)."""
 
     action: str
     result: Optional[dict[str, Any]]
-    active_system_prompt: Any
 
 
 def handle_content_policy_refusal(
     agent: Any, response: Any, _retry: TurnRetryState, *, thinking_spinner: Any,
-    messages: list[dict[str, Any]], api_messages: Any, api_kwargs: Any, active_system_prompt: Any,
-    conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
+    messages: list[dict[str, Any]], api_kwargs: Any, conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
     api_request_id: Any, api_start_time: float, retry_count: int, max_retries: int,
     current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
 ) -> RefusalVerdict:
@@ -806,8 +821,8 @@ def handle_content_policy_refusal(
     # while the same refusal raised as an HTTP 400 (DeepSeek's "Content Exists Risk") says
     # "content policy blocked the request" (#124874). Not a rate-limit reason, so no cooldown is armed.
     if agent._try_activate_fallback(reason=FailoverReason.content_policy_blocked):
-        active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
-        return RefusalVerdict("break", None, active_system_prompt)
+        _arm_fallback_restart(agent, _retry)
+        return RefusalVerdict("break", None)
 
     agent._flush_status_buffer()
     agent._emit_diagnostic_status("⚠️ The model declined to respond to this request (safety refusal).")
@@ -848,4 +863,4 @@ def handle_content_policy_refusal(
         clean_history, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",
         boundary_row_id=_boundary_row_id,
-    ) | {"failure_attempts": failed_on_route}, active_system_prompt)
+    ) | {"failure_attempts": failed_on_route})

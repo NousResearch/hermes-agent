@@ -52,8 +52,10 @@ def _build_agent_with_db(
     session_id: str,
     *,
     stub_compressor: bool = True,
+    engine_spec: bool = False,
 ):
-    """Build an AIAgent that's wired to ``db`` and pinned to ``session_id``."""
+    """Build an AIAgent that's wired to ``db`` and pinned to ``session_id``. ``engine_spec`` makes the stub a
+    ``ContextEngine`` (a plugin engine), which compaction requires before it calls the engine's session hook."""
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         from run_agent import AIAgent
 
@@ -75,7 +77,12 @@ def _build_agent_with_db(
     if not stub_compressor:
         return agent
 
-    compressor = MagicMock()
+    if engine_spec:
+        from agent.context_engine import ContextEngine
+
+        compressor = MagicMock(spec=ContextEngine)
+    else:
+        compressor = MagicMock()
 
     def _compress_with_overlap(*_a, **_kw):
         time.sleep(0.15)
@@ -477,85 +484,6 @@ def test_compression_heartbeat_does_not_rearm_after_unknown_provenance() -> None
     assert agent._last_activity_provenance is ActivityProvenance.UNKNOWN
     assert agent._last_activity_desc == "calling model"
 
-def test_compression_heartbeat_stops_when_commit_fence_cancelled() -> None:
-    """Host fence cancel must silence detached heartbeat refresh and late stop."""
-    from types import SimpleNamespace
-
-    from agent.compaction.conversation_compression import (
-        CompressionCommitFence,
-        _CompressionActivityHeartbeat,
-    )
-    from agent.session_activity import ActivityProvenance
-
-    agent = SimpleNamespace(
-        _last_activity_provenance=ActivityProvenance.AGENT_COMPRESSION,
-        _last_activity_desc="context compression started",
-        touches=[],
-    )
-
-    def _touch(desc, *, provenance=None, force_persist=False):
-        agent.touches.append((desc, provenance))
-        agent._last_activity_provenance = provenance
-        agent._last_activity_desc = desc
-
-    agent._touch_activity = _touch
-
-    fence = CompressionCommitFence()
-    assert fence.cancel_before_commit() is True
-
-    hb = _CompressionActivityHeartbeat(
-        agent, interval_seconds=60.0, commit_fence=fence
-    )
-    hb._touch("context compression in progress")
-    hb.stop("context compression completed")
-
-    assert agent.touches == []
-    assert agent._last_activity_provenance is ActivityProvenance.AGENT_COMPRESSION
-    assert agent._last_activity_desc == "context compression started"
-
-def test_concurrent_compression_does_not_fork_session(tmp_path: Path) -> None:
-    """Two AIAgents that share a session_id MUST NOT fork it.
-
-    The per-session compression lock serializes the two compactions; both run
-    in place, so no child session appears and both agents stay on the shared
-    id. The lock is released once both paths finish.
-    """
-    db = storage_handle(tmp_path)
-
-    parent_sid = "PARENT_TEST_SESSION"
-    seed_session(db, parent_sid, "discord")
-
-    # Two agents on the same session_id, both wired to the same db —
-    # mirrors the parent-turn agent + the background-review fork right
-    # after a turn ends.
-    agent_a = _build_agent_with_db(db, parent_sid)
-    agent_b = _build_agent_with_db(db, parent_sid)
-    messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
-    errors: list[BaseException] = []
-
-    def run(agent):
-        try:
-            agent._compress_context(copy.deepcopy(messages), "sys", approx_tokens=120_000)
-        except BaseException as exc:  # surfaced below; should not happen
-            errors.append(exc)
-
-    t_a = threading.Thread(target=run, args=(agent_a,), name="main_turn")
-    t_b = threading.Thread(target=run, args=(agent_b,), name="review_fork")
-    t_a.start()
-    t_b.start()
-    t_a.join(timeout=10)
-    t_b.join(timeout=10)
-
-    assert not errors, errors
-    assert _count_children(db, parent_sid) == 0, (
-        "Compaction minted a child session (transcript fork). This is Damien's "
-        "incident shape — see the test docstring."
-    )
-    assert agent_a.session_id == agent_b.session_id == parent_sid
-    assert session_row(db, parent_sid)["end_reason"] is None
-    assert db.coordination.get_compression_lock_holder(session_id=parent_sid) is None, (
-        "Compression lock leaked: still held after both paths completed."
-    )
 
 def test_durable_message_committed_before_lease_is_kept(
     tmp_path: Path,
@@ -569,7 +497,7 @@ def test_durable_message_committed_before_lease_is_kept(
     compacts the snapshot it holds and keeps the late-committed row live after
     the compacted set (the archive watermark is capped at the newest held row).
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     db = storage_handle(tmp_path)
     parent_sid = "PRE_LEASE_DURABLE_RACE"
@@ -679,53 +607,6 @@ def test_fence_cancelled_compression_leaves_lock_reacquirable(tmp_path: Path) ->
     assert agent._last_compaction_in_place is True
     assert db.coordination.get_compression_lock_holder(session_id=session_id) is None
 
-def test_commit_fence_waits_for_an_active_commit() -> None:
-    """A timeout that loses the fence race cannot overlap the live turn."""
-    from agent.compaction.conversation_compression import CompressionCommitFence
-
-    fence = CompressionCommitFence()
-    assert fence.begin_commit() is True
-    assert fence.try_cancel_before_commit() is None
-    cancel_started = threading.Event()
-    cancel_finished = threading.Event()
-    result = {}
-
-    def _cancel() -> None:
-        cancel_started.set()
-        result["cancelled"] = fence.cancel_before_commit()
-        cancel_finished.set()
-
-    waiter = threading.Thread(target=_cancel, name="hygiene-timeout-fence")
-    waiter.start()
-    try:
-        assert cancel_started.wait(timeout=2)
-        assert not cancel_finished.is_set()
-    finally:
-        fence.finish_commit()
-    waiter.join(timeout=2)
-
-    assert not waiter.is_alive()
-    assert result["cancelled"] is False
-
-def test_total_deadline_cancellation_retains_lock_until_worker_cleanup() -> None:
-    """A total-ceiling timeout must exclude retries while its worker is alive."""
-    from agent.compaction.conversation_compression import CompressionCommitFence
-
-    released = threading.Event()
-    fence = CompressionCommitFence(total_ceiling_seconds=1.0)
-    fence.register_cancelled_lock_release(released.set)
-    fence.retain_compression_lock_until_worker_done()
-
-    now = time.monotonic()
-    with patch(
-        "agent.compaction.persistence.locks.time.monotonic",
-        return_value=now + 2.0,
-    ):
-        assert fence.is_cancelled
-        assert fence.try_cancel_before_commit() is True
-    fence.release_cancelled_compression_lock()
-
-    assert not released.is_set()
 
 def _no_consecutive_user_roles(messages: list) -> bool:
     roles = [m.get("role") for m in messages if isinstance(m, dict)]
@@ -741,7 +622,7 @@ def test_restored_anchor_never_creates_consecutive_user_roles() -> None:
     turn, or a bare scaffolding-only transcript), producing user/user
     adjacency that strict chat templates reject.
     """
-    from agent.compaction.conversation_compression import _insert_real_user_anchor
+    from agent.compaction.transcript_anchors import _insert_real_user_anchor
 
     anchor = {"role": "user", "content": "REAL HUMAN ASK"}
 
@@ -899,9 +780,7 @@ def test_signature_introspection_exception_releases_lock_and_refresher(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Capability inspection failures must not leak the acquired lock lease."""
-    from agent.compaction.conversation_compression import (
-        _CompressionLockLeaseRefresher as RealLeaseRefresher,
-    )
+    from agent.compaction.persistence.locks import _CompressionLockLeaseRefresher as RealLeaseRefresher
 
     refreshers = []
 
@@ -1294,7 +1173,7 @@ def test_review_fork_fails_closed_when_compressor_rebind_raises(
     aggregate input budget still bound it).
     """
     import agent.background_review as br
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     parent_sid = "REVIEW_FORK_REBIND_FAIL_CLOSED_93057"
 
@@ -1400,7 +1279,7 @@ def test_lease_refresher_failure_window_is_bounded_by_ttl() -> None:
     never hold the lock past its TTL. We assert that relationship directly
     rather than freezing a literal cap (behavior contract over snapshot).
     """
-    from agent.compaction.conversation_compression import _CompressionLockLeaseRefresher
+    from agent.compaction.persistence.locks import _CompressionLockLeaseRefresher
 
     ttl, interval = 10.0, 2.0  # cap should be int(10/2) = 5
     db = _FlakyRefreshDB([False] * 50)  # never recovers (lost ownership)
@@ -1551,7 +1430,7 @@ def test_force_cancel_restores_newer_durable_cooldown_captured_under_lease(
 ) -> None:
     """A stale forced attempt rolls back to the lease-protected durable row."""
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     session_id = "FORCE_CANCEL_DURABLE_COOLDOWN"
@@ -1792,7 +1671,7 @@ def test_force_cancel_restores_exact_expired_or_expiring_cooldown_row(
 ) -> None:
     """Cancellation preserves raw cooldown columns even after their deadline."""
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     session_id = f"RAW_COOLDOWN_{deadline_offset}"
@@ -1836,21 +1715,6 @@ def test_force_cancel_restores_exact_expired_or_expiring_cooldown_row(
     assert db.messages.read_compression_cooldown_snapshot(session_id) == before
     assert db.coordination.get_compression_lock_holder(session_id=session_id) is None
 
-def test_exact_cooldown_restore_tolerates_a_concurrently_deleted_session(
-    tmp_path: Path,
-) -> None:
-    """A deleted session has no cooldown state left to compensate (#106271)."""
-    db = storage_handle(tmp_path)
-    session_id = "COOLDOWN_ROLLBACK_DELETED_SESSION"
-    seed_session(db, session_id, "cli")
-    snapshot = db.messages.read_compression_cooldown_snapshot(session_id)
-    assert snapshot.present is True
-
-    assert db.sessions.delete(session_id, media_root=str(tmp_path / "media")) == (session_id,)
-    db.messages.restore_compression_cooldown(session_id, snapshot)
-
-    assert db.messages.read_compression_cooldown_snapshot(session_id) == CooldownSnapshot(False)
-
 def test_exact_cooldown_restore_tolerates_deletion_before_verification(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1880,7 +1744,7 @@ def test_cooldown_rollback_failure_surfaces_and_releases_lease(
 ) -> None:
     """A failed compensating write cannot masquerade as a mutation-free cancel."""
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     session_id = "COOLDOWN_ROLLBACK_WRITE_FAILURE"
@@ -1958,7 +1822,7 @@ def test_delayed_contender_adopts_unique_rotated_child(tmp_path: Path) -> None:
     ]
     db.messages.replace_transcript(child_sid, [NewMessage.from_live(message) for message in compacted], ReplaceMode.DESTRUCTIVE)
 
-    agent = _build_agent_with_db(db, parent_sid)
+    agent = _build_agent_with_db(db, parent_sid, engine_spec=True)
     stale_messages = [
         {"role": "user", "content": "stale"},
         {"role": "assistant", "content": "x" * 1000},

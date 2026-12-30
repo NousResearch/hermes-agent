@@ -10,6 +10,7 @@ import re
 from typing import Any, Mapping, MutableMapping, Optional
 
 from session_rules import turns
+from session_rules.typed_ask import typed_ask_view
 
 #: ``display_metadata`` key of a row only the model sees.
 MODEL_ONLY_KEY = turns.MODEL_ONLY_DISPLAY_METADATA_KEY
@@ -224,20 +225,24 @@ _SYNTHETIC_PROMPT = re.compile(
 )
 
 
-def prompt_text(content: Any, display_kind: Optional[str], summary: bool) -> str:
+def prompt_text(content: Any, display_kind: Optional[str], summary: bool, *,
+                display_metadata: Optional[Mapping[str, Any]] = None) -> str:
     """What the user wrote in a stored user row, ``""`` when it is no human prompt."""
-    message = project_compaction_message_for_display({"role": "user", "content": content, "display_kind": display_kind, "_compressed_summary": summary})
+    message = project_compaction_message_for_display({
+        "role": "user", "content": content, "display_kind": display_kind,
+        "_compressed_summary": summary, "display_metadata": display_metadata,
+    })
     if message is None or user_originated_turn_view(message) is None:
         return ""
-    text = message.get("content")
+    text = (typed_ask_view(message) or message).get("content")
     if isinstance(text, list):
         text = " ".join(part if isinstance(part, str) else part.get("text", "") for part in text if isinstance(part, (str, dict)))
     return text if isinstance(text, str) and text.strip() and not _SYNTHETIC_PROMPT.match(text) else ""
 
 
-def prompt_preview(content: Any, display_kind: Optional[str], summary: bool) -> str:
+def prompt_preview(content: Any, display_kind: Optional[str], summary: bool, display_metadata: Optional[Mapping[str, Any]]) -> str:
     """The timeline preview of a user row, ``""`` when it is no human prompt."""
-    text = " ".join(prompt_text(content, display_kind, summary).split())
+    text = " ".join(prompt_text(content, display_kind, summary, display_metadata=display_metadata).split())
     return text if len(text) <= 120 else text[:119].rstrip() + "\u2026"
 
 

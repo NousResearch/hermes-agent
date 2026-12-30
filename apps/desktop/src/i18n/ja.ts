@@ -294,6 +294,8 @@ export const jaOverrides = {
       scheduleTitleNamed: session => `Hermes がジョブをスケジュールしようとしています — ${session}`,
       scheduleEditTitle: 'Hermes がスケジュール済みジョブを変更しようとしています',
       scheduleEditTitleNamed: session => `Hermes がスケジュール済みジョブを変更しようとしています — ${session}`,
+      spendTitle: 'Hermes が有料動画を開始しようとしています',
+      spendTitleNamed: session => `Hermes が有料動画を開始しようとしています — ${session}`,
       allowAction: '許可',
       denyAction: '拒否',
       inputTitle: '入力が必要です',
@@ -364,6 +366,7 @@ export const jaOverrides = {
     connections: {
       updateAllConfirmTitle: 'すべての場所で Hermes を更新しますか？',
       updateAllConfirmDesc: 'これらすべてで Hermes が更新・再起動されます。実行中のターンは復帰するまで停止します。',
+      updateSkippedRunningWork: 'まだ更新されていません: ここで作業が実行中です',
       updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています',
       updateUpToDate: '最新',
       updateAvailableShort: 'アップデートあり',
@@ -1068,7 +1071,9 @@ export const jaOverrides = {
       },
       memory: {
         memoryEnabled: '将来のセッションに役立つ永続メモリを保存します。',
-        userProfileEnabled: 'ユーザーの好みをまとめた簡潔なプロファイルを維持します。'
+        userProfileEnabled: 'ユーザーの好みをまとめた簡潔なプロファイルを維持します。',
+        memoryCharLimit: 'Hermes が作業や環境について残すメモ。文字数で数えます。',
+        userCharLimit: 'Hermes が把握しているあなたの情報。文字数で数えます。'
       },
       context: {
         engine: '長い会話がコンテキスト上限に近づいたときの管理戦略です。'
@@ -1786,6 +1791,9 @@ export const jaOverrides = {
     steerQueued: '次のチェックポイントで処理します',
     stopRequested: '停止を要求しました',
     requestRejected: 'サブエージェントが要求を受け付けませんでした',
+    requestUnconfirmed: '送信を確認できませんでした。再送する前にサブエージェントの進捗を確認してください。',
+    steerUnavailable: 'このチャットを実行している Hermes ではサブエージェントを誘導できません。このチャットが動作している場所で更新してください。',
+    stopUnavailable: 'このチャットを実行している Hermes では個別のサブエージェントを停止できません。このチャットが動作している場所で更新するか、ターン全体を停止してください。',
     delegation: index => `委任 ${index}`,
     workers: count => `${count} ワーカー`,
     workersActive: count => `${count} アクティブ`,
@@ -1898,7 +1906,7 @@ export const jaOverrides = {
     sectionEntries: {
       sessions: { title: 'セッションパネル', detail: 'セッションの検索、ピン留め、管理' },
       system: { title: 'システムパネル', detail: 'ゲートウェイのステータス、ログ、診断' },
-      usage: { title: '使用状況パネル', detail: 'トークン、コスト、スキルの活動' }
+      usage: { title: '使用状況パネル', detail: 'トークンとスキルの活動' }
     },
     providerNavigate: 'ナビゲート',
     providerSessions: 'セッション',
@@ -1934,8 +1942,6 @@ export const jaOverrides = {
     statSessions: 'セッション',
     statApiCalls: 'API コール',
     statTokens: 'トークン入力/出力',
-    statCost: '推定コスト',
-    actualCost: cost => `実際 ${cost}`,
     loadingUsage: '使用状況を読み込み中...',
     noUsage: period => `過去 ${period} 日間に使用履歴がありません。`,
     retry: '再試行',
@@ -2592,7 +2598,6 @@ export const jaOverrides = {
       updated: '更新',
       created: '作成',
       tokens: 'トークン',
-      cost: 'コスト',
       manual: '手動',
       preview: 'プレビュー',
       pr: 'PR',
@@ -2665,6 +2670,8 @@ export const jaOverrides = {
     row: {
       pin: 'ピン留め',
       unpin: 'ピン留めを解除',
+      pinFailed: 'セッションをピン留めできませんでした',
+      unpinFailed: 'セッションのピン留めを解除できませんでした',
       markUnread: '未読にする',
       markRead: '既読にする',
       unreadFailed: '未読状態を更新できませんでした',
@@ -2904,7 +2911,7 @@ export const jaOverrides = {
       '/hatch': '新しいペットを生成',
       '/learn': 'ディレクトリ、URL、会話、メモから再利用可能なスキルを学ぶ',
       '/init': 'リポジトリを調べて AGENTS.md の指示を作成または更新',
-      '/suggestions': '提案された自動化を確認し、採用または却下',
+      '/suggestions': '提案された自動化を確認',
       '/blueprint': 'ブループリントから自動化を設定',
       '/browser': 'エージェントのブラウザーを管理 [connect|disconnect|status]',
       '/palette': 'コマンドパレットを開く',
@@ -3033,6 +3040,7 @@ export const jaOverrides = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `サブエージェントの更新が遅れています · ${seconds}秒`,
     hideStack: 'ステータススタックを隠す',
     showStack: 'ステータススタックを表示',
     agents: 'エージェント',
@@ -3945,12 +3953,12 @@ export const jaOverrides = {
       loadingResponse: 'Hermes が応答を読み込み中',
       waitingForModel: model => `${model} を待機中`,
       waitingForResponse: '応答を待機中',
-      waitingFirstToken: model => `${model} の初回トークンを待機中`,
       waitingSlowModel: model => `${model} を待機中 · 通常より時間がかかっています`,
       waitingSlowResponse: '通常より時間がかかっています',
       stillThinking: '思考を継続中',
       reviewingToolOutput: 'ツールの出力を確認中',
       continuingWithModel: model => `${model} で継続中`,
+      finishingUp: '仕上げ中',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'バックグラウンドタスクの完了後に再開します'
@@ -4131,6 +4139,16 @@ export const jaOverrides = {
       copyPath: 'パスをコピー',
       failedCalls: (count: number) => `失敗したツール呼び出し: ${count}`,
       notRecordedCalls: (count: number) => `記録されていない追加のツール呼び出し: ${count}`,
+      drafting: {
+        browser: 'ブラウザ操作を準備中…',
+        command: 'コマンドを作成中…',
+        delegate: 'タスクを準備中…',
+        edit: '編集を準備中…',
+        lookup: 'ファイルの参照を準備中…',
+        other: 'ツール呼び出しを準備中…',
+        page: 'ページを開く準備中…',
+        search: '検索を準備中…'
+      },
       skillActivity: {
         loading: 'スキルを読み込み中',
         loaded: 'スキルを読み込みました',
@@ -4171,6 +4189,39 @@ export const jaOverrides = {
       loadingFullOutput: '読み込み中…',
       loadFullOutputFailed: '完全な出力を読み込めませんでした',
       retryLoadFullOutput: '再試行',
+      inputLabel: '入力',
+      outputLabel: '出力',
+      noOutput: '出力なし。',
+      copyInput: '入力をコピー',
+      inputTruncated: (shown, total) => `…（${total}文字中${shown}文字を表示 — 全文は「入力をコピー」を使用）`,
+      usingIntegration: service => `${service} を使用中`,
+      usedIntegration: service => `${service} を使用`,
+      usedIntegrationsTwo: (first, second) => `${first} と ${second} を使用`,
+      usedIntegrationsMore: (first, second, extra) => `${first}、${second}、他 ${extra} 件を使用`,
+      nativeTitles: {
+        delegate_task: { done: 'タスクを委任', pending: 'タスクを委任中' },
+        desktop_project: { done: 'ワークスペースを更新', pending: 'ワークスペースを更新中' },
+        kanban_attach: { done: 'タスクにファイルを添付', pending: 'タスクにファイルを添付中' },
+        kanban_attach_url: { done: 'タスクにリンクを添付', pending: 'タスクにリンクを添付中' },
+        kanban_attachments: { done: 'タスクの添付ファイルを確認', pending: 'タスクの添付ファイルを確認中' },
+        kanban_block: { done: 'タスクをブロック', pending: 'タスクをブロック中' },
+        kanban_comment: { done: 'タスクにコメント', pending: 'タスクにコメント中' },
+        kanban_complete: { done: 'タスクを完了', pending: 'タスクを完了中' },
+        kanban_create: { done: 'タスクを作成', pending: 'タスクを作成中' },
+        kanban_heartbeat: { done: 'タスクの進捗を更新', pending: 'タスクの進捗を更新中' },
+        kanban_link: { done: 'タスクを関連付け', pending: 'タスクを関連付け中' },
+        kanban_list: { done: 'タスクを確認', pending: 'タスクを確認中' },
+        kanban_request_changes: { done: 'タスクの変更を依頼', pending: 'タスクの変更を依頼中' },
+        kanban_request_review: { done: 'タスクのレビューを依頼', pending: 'タスクのレビューを依頼中' },
+        kanban_schedule: { done: 'タスクをスケジュール', pending: 'タスクをスケジュール中' },
+        kanban_show: { done: 'タスクを表示', pending: 'タスクを表示中' },
+        kanban_unblock: { done: 'タスクのブロックを解除', pending: 'タスクのブロックを解除中' },
+        manage_connections: { done: '接続を確認', pending: '接続を確認中' },
+        session_search: { done: '過去のチャットを検索', pending: '過去のチャットを検索中' },
+        skill_manage: { done: 'スキルを更新', pending: 'スキルを更新中' },
+        skill_view: { done: 'スキルを読み込み', pending: 'スキルを読み込み中' },
+        skills_list: { done: 'スキル一覧を確認', pending: 'スキル一覧を確認中' }
+      },
       actions: {
         read: '読み取り完了',
         reading: '読み取り中',
@@ -4182,7 +4233,8 @@ export const jaOverrides = {
         ran: '実行完了',
         running: '実行中',
         ranCode: 'コード実行完了',
-        runningCode: 'スクリプト作成中'
+        runningCode: 'スクリプト作成中',
+        blocked: 'ブロック済み'
       },
       prefixes: {
         browser: 'ブラウザー',

@@ -156,7 +156,7 @@ def test_invalid_response_stamps_reason_from_embedded_provider_code():
     verdict = retry_invalid_response(
         agent, response=response, error_details=["no choices"],
         _retry=SimpleNamespace(restart_with_redirected_messages=False), thinking_spinner=None,
-        messages=[], api_messages=[], api_kwargs=None, active_system_prompt=None, conversation_history=None,
+        messages=[], api_kwargs=None, conversation_history=None,
         retry_count=2, max_retries=3, compression_attempts=0, api_call_count=1, api_request_id="r",
         api_start_time=0.0, api_duration=0.4, effective_task_id="t", turn_id="turn",
     )

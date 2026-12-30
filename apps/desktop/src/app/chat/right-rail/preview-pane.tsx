@@ -42,6 +42,7 @@ import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $previewServerRestart,
+  $previewTabs,
   commitBrowserTabLocation,
   failPreviewServerRestart,
   popOutBrowserTab,
@@ -50,7 +51,7 @@ import {
   type PreviewTarget,
   setPreviewRenderMode
 } from '@/store/preview'
-import { currentSessionId } from '@/store/preview-ownership'
+import { currentSessionId, previewTabComposerTarget } from '@/store/preview-ownership'
 import { $selectedStoredSessionId, knownSessionProfile, ownerLookupSessionRows } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
@@ -688,17 +689,19 @@ export function PreviewPane({
         return
       }
     } else {
+      const composerTarget = previewTabComposerTarget($previewTabs.get(), tabId)
+
       await flushAnnotateStack(
         pins,
         {
           attachImage: blob => {
-            requestComposerAttachImages([blob])
+            requestComposerAttachImages([blob], { target: composerTarget })
           },
-          insertText: text => requestComposerInsert(text, { mode: 'block' })
+          insertText: text => requestComposerInsert(text, { mode: 'block', target: composerTarget })
         },
         currentUrl
       )
-      requestComposerFocus()
+      requestComposerFocus(composerTarget)
     }
 
     setAnnotate(session => ({ ...session, draft: null, stack: clearAnnotatePins(session.stack) }))

@@ -293,6 +293,13 @@ function refusalData(error: unknown): { reason?: unknown; revision?: unknown; ex
   }
 }
 
+/** The owner refused an edit's fences, not its value: another edit of the chat landed first. */
+export function isFenceRefusal(error: unknown): boolean {
+  const { reason } = refusalData(error)
+
+  return reason === 'revision_conflict' || reason === 'stale_generation'
+}
+
 // Desktop methods that become `session.mutate` once prepareMutation chose an operation.
 const POLICY_EDIT_METHODS = new Set(['slash.exec', 'config.set', 'session.workspace.move', 'session.cwd.set'])
 const BRANCH_METHODS = new Set(['session.branch', 'session.branch_stored', 'session.branch_whole'])
@@ -306,6 +313,9 @@ export class CanonicalDesktopProtocol {
   private creates = new Map<string, string>()
   private revisions = new Map<string, number>()
   private mutations = new Map<string, Record<string, unknown>>()
+  // [owner, operation] → request id of the newest model / reasoning edit. Not `mutations`: the answer to an
+  // earlier edit retires that record while the newer request is still on its way.
+  private newestEdits = new Map<string, unknown>()
   private generations = new Map<string, number>()
   private prompts = new Map<string, Record<string, unknown>>()
   // admission_id → generation of a turn the authority recovered as `unknown`
@@ -364,23 +374,22 @@ export class CanonicalDesktopProtocol {
   // generation the request fenced and our cache still holds it, so no `/reset` or `/compress` re-pointed the
   // transcript and the copied prefix still exists; a refused fence naming another generation (or none at all)
   // means it may not.
-  // Only while it is still the session's current retained request: a newer pick retired it, and re-preparing
-  // it would undo that pick.
+  // Only while no newer edit of the same kind was made: re-preparing an older one would undo that pick.
   retryableFence(params: Record<string, unknown>, error: unknown): boolean {
     const { reason, revision, execution_generation } = refusalData(error)
-    const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
+    const owner = canonicalSessionKey(params.session_id, params.profile)
 
-    if (!current || typeof revision !== 'number') { return false }
+    if (typeof revision !== 'number') { return false }
 
     if (params.operation === 'branch') {
-      const owner = canonicalSessionKey(params.session_id, params.profile)
+      const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
 
-      return reason === 'revision_conflict' && typeof execution_generation === 'number'
+      return current && reason === 'revision_conflict' && typeof execution_generation === 'number'
         && execution_generation === params.expected_generation && this.generations.get(owner) === execution_generation
     }
 
-    return ['model', 'reasoning'].includes(params.operation as string)
-      && (reason === 'revision_conflict' || reason === 'stale_generation')
+    return isFenceRefusal(error)
+      && this.newestEdits.get(JSON.stringify([owner, params.operation])) === params.request_id
   }
 
   // An edit of the chat `session_id` names that travels as `session.mutate` at its cached fences.
@@ -411,17 +420,19 @@ export class CanonicalDesktopProtocol {
   // turn). Keyed by operation alone, as Ink's mutateCanonical and the classic PreparedMutations do: a
   // retry after a lost reply re-presents the original target, never one re-derived from a transcript the
   // first attempt already rewound.
-  private retainedMutation(sessionId: unknown, profile: unknown, operation: string, payload: Record<string, unknown>, withGeneration: boolean, derived = false): Record<string, unknown> {
+  private retainedMutation(sessionId: unknown, profile: unknown, operation: string, payload: Record<string, unknown>, withGeneration: boolean, derived = false, pinned?: { generation?: unknown; revision?: unknown }): Record<string, unknown> {
     const owner = canonicalSessionKey(sessionId, profile)
     const key = JSON.stringify([owner, operation, derived ? null : payload])
     this.retireMutations(owner, key)
     const retained = this.mutations.get(key)
 
     if (retained) { return retained }
-    const revision = this.revisions.get(owner)
+    // A derived target's fences are the ones its snapshot was read under (the metadata-only resume), never
+    // whatever a later WS event moved the shared cache to.
+    const revision = typeof pinned?.revision === 'number' ? pinned.revision : this.revisions.get(owner)
 
     if (revision === undefined) { throw new Error('Session revision unavailable; reopen the session before editing metadata') }
-    const generation = this.generations.get(owner)
+    const generation = typeof pinned?.generation === 'number' ? pinned.generation : this.generations.get(owner)
 
     if (withGeneration && generation === undefined) { throw new Error('Session execution identity unavailable; reconnect before this command') }
 
@@ -429,6 +440,10 @@ export class CanonicalDesktopProtocol {
       ...(withGeneration ? { expected_generation: generation } : {}), operation, payload }
 
     this.mutations.set(key, mutation)
+
+    if (operation === 'model' || operation === 'reasoning') {
+      this.newestEdits.set(JSON.stringify([owner, operation]), mutation.request_id)
+    }
 
     return mutation
   }
@@ -450,7 +465,8 @@ export class CanonicalDesktopProtocol {
       throw new Error('No retained rewind to replay')
     }
 
-    return this.retainedMutation(params.session_id, params.profile, fenced.operation, fenced.payload, true, derived)
+    return this.retainedMutation(params.session_id, params.profile, fenced.operation, fenced.payload, true, derived,
+      derived ? { generation: params.expected_generation, revision: params.expected_revision } : undefined)
   }
 
   // A typed /undo or /retry whose reply was lost is still retained for its exact retry.

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -17,7 +18,8 @@ from unittest.mock import patch
 import pytest
 
 from agent.compaction.ui import display as compaction_events
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.compaction.conversation_compression import CompressionCommitFence, compress_context
 from agent.compaction.persistence.store import CompressionCheckpointUnavailable
 from agent.transports.codex_app_server_session import TurnResult
@@ -53,7 +55,7 @@ class _TodoStore:
         return ""
 
 
-class _Agent:
+class _Agent(CompactionHostDefaults):
     def __init__(self, compressor):
         self.context_compressor = compressor
         self.session_id = "session-events-test"
@@ -62,10 +64,17 @@ class _Agent:
         self.provider = "test-provider"
         self.tools = []
         self._compression_feasibility_checked = True
+        self._compression_feasibility_route = None
         self._memory_manager = None
         self._session_db = None
         self._todo_store = _TodoStore()
         self._cached_system_prompt = None
+        self.api_mode = "chat_completions"
+        # Always set on a real AIAgent (agent_init); the rest come from CompactionHostDefaults like AIAgent's.
+        self._hard_interrupt_requested = threading.Event()
+        self.compression_checkpoint_required = False
+        self._persist_disabled = False
+        self._persist_user_message_idx = None
 
     def _emit_status(self, _message):
         pass
@@ -79,12 +88,12 @@ class _Agent:
     def _build_system_prompt(self, system_message):
         return system_message
 
-    def commit_memory_session(self, _messages):
+    def flush_memory_session(self, _messages):
         pass
 
 
 def _compressor(**kwargs):
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(
             model="test/main-model", provider="test-provider", threshold_percent=0.50, quiet_mode=True,
             config_context_length=100_000, **kwargs,
@@ -224,13 +233,10 @@ def test_gate_blocked_attempt_publishes_exactly_one_blocked_attempt_mark(publish
 def _codex_agent(result, auto_mode):
     agent = SimpleNamespace(
         api_mode="codex_app_server", codex_app_server_auto_compaction=auto_mode, session_id="codex-session",
-        platform="cli", model="gpt-test", provider="openai-codex", _cached_system_prompt="cached prompt",
+        compression_checkpoint_required=False, platform="cli", model="gpt-test", provider="openai-codex", _cached_system_prompt="cached prompt",
         _codex_session=SimpleNamespace(compact_thread=lambda: result, close=lambda: None),
         _compression_activity_heartbeat_interval=0.1,
-        context_compressor=SimpleNamespace(
-            compression_count=0, last_compression_rough_tokens=0, last_prompt_tokens=1, last_completion_tokens=0,
-            awaiting_real_usage_after_compression=False,
-        ),
+        context_compressor=ContextCompressor(model="gpt-test", config_context_length=100_000, quiet_mode=True),
     )
     agent._touch_activity = lambda *_args, **_kwargs: None
     agent._emit_status = agent._emit_warning = lambda _message: None
@@ -299,6 +305,13 @@ def test_codex_native_compaction_observed_by_hermes_is_an_unofficial_provider_co
     assert payload["trigger_class"] == "provider" and payload["compression_count"] == 1
 
 
+class _ArchivingStore:
+    """A legacy store whose class declares ``archive_and_compact`` (store capabilities are judged on the class)."""
+
+    def archive_and_compact(self, *_args, **_kwargs):
+        return None
+
+
 def _prune_after_tool_results(persist_disabled):
     """Drive the post-tool caller with the attempt budget spent, so it takes the proactive prune branch."""
     from agent.compaction.turn.preflight_flow import compress_after_tool_results
@@ -309,11 +322,12 @@ def _prune_after_tool_results(persist_disabled):
     )
     compressor.last_prompt_tokens = 120_000
     # A bound store row that can archive the originals; the prune is skipped without one.
-    compressor._session_db = SimpleNamespace(archive_and_compact=lambda *_a, **_k: None)
+    compressor._session_db = _ArchivingStore()
     compressor._session_id = "prune-session"
     agent = SimpleNamespace(
         context_compressor=compressor, compression_enabled=True, session_id="prune-session", tools=[],
         _persist_disabled=persist_disabled, _usage_anchor=None, _compression_feasibility_checked=True,
+        _compression_feasibility_route=None, _last_compression_timed_out=None,
         _warn_context_overflow_blocked=lambda *_args: None,
     )
     msgs = [{"role": "system", "content": "sys"}]
@@ -418,7 +432,7 @@ def test_a_split_that_fails_after_rewriting_history_is_still_a_compaction(publis
         )
         agent.context_compressor.tail_token_budget = 10
         with patch.object(agent.context_compressor, "_generate_summary", return_value="SANITIZED SUMMARY"), \
-                patch("agent.context_compressor.stamp_db_persisted_markers", side_effect=OSError("disk full")):
+                patch("agent.compaction.context_compressor.stamp_db_persisted_markers", side_effect=OSError("disk full")):
             compressed, _ = agent._compress_context(_messages(), "sys", approx_tokens=80_000, trigger="pre_api")
         agent.close()
 
@@ -454,7 +468,7 @@ def test_an_in_place_engine_whose_split_fails_after_the_archive_is_still_a_compa
         )
         messages = _messages()
         with patch.object(type(agent.context_compressor), "compress", side_effect=_in_place), \
-                patch("agent.context_compressor.stamp_db_persisted_markers", side_effect=OSError("disk full")):
+                patch("agent.compaction.context_compressor.stamp_db_persisted_markers", side_effect=OSError("disk full")):
             # A caller-owned fence takes the direct path, where the engine mutates the caller's list itself.
             compressed, _ = agent._compress_context(
                 messages, "sys", approx_tokens=80_000, trigger="pre_api", commit_fence=CompressionCommitFence(),

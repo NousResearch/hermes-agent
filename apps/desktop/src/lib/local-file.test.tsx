@@ -65,6 +65,10 @@ describe('which machine a remote agent put a file on', () => {
     expect(calledOnUserDevice(calls, FILE)).toBe(here)
   })
 
+  it('knows a file it links with a line number', () => {
+    expect(calledOnUserDevice([call('write_file', { device: 'user', path: FILE })], `${FILE}:42`)).toBe(true)
+  })
+
   it('follows the latest call when both machines have the same path', () => {
     const path = '/home/tek/report.html'
     const mine = call('write_file', { device: 'user', path })

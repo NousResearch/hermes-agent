@@ -131,7 +131,7 @@ def test_pass_and_splice_outcomes_are_counted_in_the_owning_profile(tmp_path, ma
 def test_waste_modes_say_why(monkeypatch, marks):
     from agent.auxiliary_client import aux_stream_deadline
     from agent.compaction.ui.telemetry import _emit_compression_attempt_telemetry
-    import agent.context_compressor as module
+    import agent.compaction.context_compressor as module
 
     msgs = _messages(30)
     # A compaction gives up waiting on a pass that runs past the host's deadline; the pass is told why it stops.

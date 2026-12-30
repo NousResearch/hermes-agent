@@ -9,6 +9,7 @@ The harness speaks CDP to whatever ``browser.session`` resolved for the call: an
 import contextlib
 import contextvars
 import functools
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -26,6 +27,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
 from agent.image_replay import retain_tool_image
+from agent.redact import redact_sensitive_text
 from hermes_cli import browser_connect
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
@@ -41,12 +43,13 @@ from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_p
 from browser.session_lifecycle import record_session_created_targets
 from browser.session_real_profile import superseded_copy_endpoints
 from terminal_backends.local import served_profile_child_env
-from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
+from tools.browser_use_shot import ACTIVATE_BOT_DESKTOP, ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
-from tools.context import clear_current_thread_interrupt
+from tools.context import clear_current_thread_interrupt, hard_stop_pending
 from tools.registry import tool_error
+from tools.results import policy_stop_fields
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +74,9 @@ _LOCAL_FALLBACK_SENTINEL = "_HERMES_BU_LOCAL_FALLBACK"
 _REAL_PROFILE_KEY_SENTINEL = "_HERMES_BU_REAL_PROFILE_KEY"
 # Where new/hidden tabs may be brought to the front: a browser_use_shot.ACTIVATE_* mode. Popped before launch.
 _CLOUD_BROWSER_SENTINEL = "_HERMES_BU_CLOUD_BROWSER"
+# The cloud provider failed and this call drives a local browser instead: the note its result carries.
+_CLOUD_FALLBACK_SENTINEL = "_HERMES_BU_CLOUD_FALLBACK"
+_CLOUD_FALLBACK_REASON_CHARS = 300
 
 # Prepended to the model's code for named sessions on SHARED browsers (a /browser connect CDP override): the
 # harness daemon attaches to the first existing page at startup, so two fresh named daemons can land on the
@@ -404,6 +410,8 @@ def _mark_local_browser(env: dict, session: dict, key: str) -> None:
     env[_BOT_DESKTOP_BROWSER_SENTINEL] = "lightpanda" if features.get("lightpanda") else "local"
     if not session.get("shared_profile") and not features.get("real_profile"):
         env[_PRIVATE_BROWSER_SENTINEL] = "1"
+    if session.get("bot_desktop"):  # recorded at launch: a screen that came up later moves no open browser onto it
+        env[_CLOUD_BROWSER_SENTINEL] = ACTIVATE_BOT_DESKTOP
     _export_real_profile_note(env, key)
 
 
@@ -431,6 +439,20 @@ def _resolve_local_cdp(env: dict, task_id: Optional[str], session_name: str = ""
     if err is None:
         _mark_local_browser(env, session, key)
     return err
+
+
+def _take_cloud_fallback_note(env: dict) -> dict:
+    """The result field for a call whose cloud provider failed (else nothing); its note leaves ``env``, which the
+    harness gets."""
+    note = env.pop(_CLOUD_FALLBACK_SENTINEL, None)
+    return {"cloud_fallback": note} if note else {}
+
+
+def _short_reason(reason: str) -> str:
+    """A provider error fit for a tool result: secrets masked first, so a cut never leaves half of one. Credentials
+    in its URLs go too: nobody has to open those."""
+    masked = redact_sensitive_text(reason, force=True, redact_url_credentials=True)
+    return masked if len(masked) <= _CLOUD_FALLBACK_REASON_CHARS else masked[:_CLOUD_FALLBACK_REASON_CHARS] + "…"
 
 
 def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = "",
@@ -503,6 +525,10 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
                        provider_name, session.get("fallback_reason"))
         if err is None:
             _mark_local_browser(env, session, key)
+            reason = str(session.get("fallback_reason") or "no reason given")
+            env[_CLOUD_FALLBACK_SENTINEL] = (
+                f"The cloud browser ({provider_key or provider_name}) could not be started, so this ran in a local browser on Hermes's "
+                f"own network instead. Tell the user. Reason: {_short_reason(reason)}")
         return err
     if err is None:
         from tools.browser_use_shot import ACTIVATE_ALWAYS
@@ -761,12 +787,13 @@ def _daemon_lock(daemon: tuple[str, ...]) -> threading.Lock:
     return _DAEMON_LOCKS[hash(daemon) % len(_DAEMON_LOCKS)]
 
 
-def register_driven_daemon(daemon: tuple[str, ...], owner: str) -> None:
+def register_driven_daemon(daemon: tuple[str, ...], owner: Optional[str]) -> None:
     """Track ``daemon`` for the call about to drive it; waits out a teardown stopping it (the call's CLI then
     starts a fresh one)."""
     with _daemon_lock(daemon), _driven_daemons_lock:
         _driven_daemons[daemon] = hermes_home_key()
-        _daemon_owners.setdefault(daemon, set()).add(owner)
+        if owner:
+            _daemon_owners.setdefault(daemon, set()).add(owner)
         _daemon_calls_in_flight[daemon] = _daemon_calls_in_flight.get(daemon, 0) + 1
         _daemon_last_use[daemon] = time.monotonic()
 
@@ -1046,6 +1073,9 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+_STOPPED_BEFORE_START = "browser_exec did not run: a stop was requested before it started."
+
+
 def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
                   task_id: Optional[str]) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
     """``(refusal, pins)``: the tool error refusing ``code`` (a blocked URL, an unshowable workspace file, or no
@@ -1071,19 +1101,30 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
                           "this call would run. Remove or fix that file and retry."), None
     if not guard.get("approved", False):
         return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
-                          user_summary=guard.get("user_summary")), None
+                          user_summary=guard.get("user_summary"), **policy_stop_fields(guard)), None
     if guard.get("user_approved"):  # a stale interrupt from the approval wait must not kill the approved run
         clear_current_thread_interrupt()
+    if hard_stop_pending():  # an explicit stop is not stale, whatever approved the code
+        return tool_error(_STOPPED_BEFORE_START), None
     # Configured decisions that review nothing (YOLO, mode off, cron/unattended policy, a session grant) stay as
     # they were: no pin.
     reviewed = shown is not None and (guard.get("user_approved") or guard.get("smart_approved"))
     return None, (shown.digests() if reviewed else None)
 
 
+def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
+    """Make ``conversation`` the tab owner of an unnamed call. Those calls share one daemon, where each owner keeps
+    its own tab: on a shared browser no conversation reads or navigates another's page (#141692)."""
+    if conversation:
+        # Hashed: the harness puts part of any owner that is not plain hex into the tab's title, where the page
+        # can read it.
+        env["BH_OWNER"] = hashlib.sha256(conversation.encode()).hexdigest()[:20]
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
-                 task_id: Optional[str] = None, local: bool = False):
-    """Run Python code through the browser-use CLI, and return its output"""
-    from agent.redact import redact_sensitive_text
+                 task_id: Optional[str] = None, local: bool = False, conversation: Optional[str] = None):
+    """Run Python code through the browser-use CLI, and return its output. ``conversation`` (default
+    ``task_id``) owns the tab a call without ``session`` drives."""
     from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
@@ -1113,6 +1154,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
                               "dashes, or underscores (e.g. 'r7k2').")
         env["BU_NAME"] = session
+    else:
+        _own_conversation_tab(env, conversation or task_id)
     env, route_err, local_sidecar, generation = _route_exec_current(
         env, session, task_id, bool(local), local_sidecar, route_key)
     if route_err:
@@ -1127,10 +1170,11 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # SHARED browser (/browser connect CDP override): pin each named session to its own tab (see
     # _OWN_TAB_PREAMBLE). Private per-name browsers skip this — nothing to collide with.
     private_browser = env.pop(_PRIVATE_BROWSER_SENTINEL, None)  # always pop: never exported to the CLI
+    cloud_fallback = _take_cloud_fallback_note(env)
     if session and not private_browser:
         code = _OWN_TAB_PREAMBLE + code
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
-    # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
+    # renders; only on a cloud or Bot Desktop browser are tabs brought to the front (tools/browser_use_shot.py).
     cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER,
                           pins=pins)
     session_cache_key = (env.pop(_REAL_PROFILE_KEY_SENTINEL, None)
@@ -1147,6 +1191,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
 
     timeout = _clamp_timeout(timeout_s)
     started = time.time()
+    voided: dict[str, Any] = {}  # added to a takeover's result, which replaces this call's own
 
     def dispatch() -> dict[str, Any]:
         if bot_desktop_browser and _real_profile_consented():
@@ -1159,7 +1204,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return {"error_result": tool_error(
                 f"Nothing was run: {exc}. Retry the same call in a few seconds.", retryable=True)}
         try:  # from here on the lease and this call's registration are released however setup ends
-            register_driven_daemon(daemon, harness_owner(env))
+            # Only a named session's teardown reads the owners; the shared daemon would collect one per conversation.
+            register_driven_daemon(daemon, harness_owner(env) if session else None)
             if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
                 session_lifecycle.start_cleanup_thread()
             targets_log = _create_targets_log()
@@ -1170,6 +1216,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             from agent.periodic_scheduler import schedule
             owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
             try:
+                # Browser setup can take seconds, and the CLI never polls the interrupt once started.
+                if hard_stop_pending():
+                    return {"error_result": tool_error(_STOPPED_BEFORE_START)}
+                voided.update(cloud_fallback)  # from here on the script may act in that browser
                 return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(
@@ -1177,7 +1227,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                     "effect, and the daemon may still be working. Check the page for confirmation; an unchanged page "
                     "does not prove failure. Do not repeat an action that could have a second effect while its outcome is unknown. For "
                     f"longer work use a larger timeout_s (max {_MAX_TIMEOUT_S}), or split it into several calls that "
-                    "append to workspace files — anything already written to the workspace is preserved."
+                    "append to workspace files — anything already written to the workspace is preserved.",
+                    **cloud_fallback,  # the script may have acted in that browser
                 )}
             except OSError as e:
                 return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
@@ -1204,7 +1255,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if "proc" not in dispatched:
         if "error_result" in dispatched:
             return dispatched["error_result"]
-        return tool_result(dispatched)
+        return tool_result({**dispatched, **voided})
     proc = dispatched["proc"]
 
     # browser_vault fill registers injected values with this forced model-egress
@@ -1219,6 +1270,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if session:
         result["session"] = session
     result.update(_take_real_profile_note(route_key))
+    result.update(cloud_fallback)
     stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
     if len(stderr) > _STDERR_CAP_CHARS:
         stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
@@ -1333,7 +1385,7 @@ BROWSER_EXEC_SCHEMA: dict[str, Any] = {
         "type": "object",
         "properties": {
             "code": {"type": "string", "description": "Python using the pre-imported browser helpers."},
-            "session": {"type": "string", "description": "Named isolated browser session — its own daemon and (on cloud backends) own browser, so concurrent tasks don't share tabs. Reuse the same name on every related call; omit for the shared default session."},
+            "session": {"type": "string", "description": "Named isolated browser session — its own daemon and (on cloud backends) own browser, so concurrent tasks don't share tabs. Reuse the same name on every related call; omit it to drive this conversation's own tab."},
             "timeout_s": {"type": "integer", "default": _DEFAULT_TIMEOUT_S,
                           "description": "Max seconds to wait for the code to finish.", "maximum": _MAX_TIMEOUT_S},
         },
@@ -1365,6 +1417,8 @@ def _handle_browser_exec(args: dict, **kw):
             code=args.get("code", ""), session=args.get("session", "") or "",
             timeout_s=args.get("timeout_s", _DEFAULT_TIMEOUT_S), task_id=kw.get("task_id"),
             local=bool(args.get("local", False)),
+            # task_id is new on every turn of some surfaces (hermes -q, kanban workers); the session id is not.
+            conversation=kw.get("session_id"),
         ), lambda: browser_backend_name(local_engine=_exec_local_engine.get()))
     finally:
         _exec_local_engine.reset(token)

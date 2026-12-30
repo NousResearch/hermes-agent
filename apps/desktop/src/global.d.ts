@@ -33,6 +33,7 @@ import type {
   QuickEntrySubmitPayload,
   QuickEntrySubmitResult
 } from './store/quick-entry'
+import type { UpdateActiveWorkUnit } from './types/hermes'
 
 export {}
 
@@ -372,6 +373,7 @@ declare global {
       notifySupported?: () => Promise<boolean>
       /** Launch -> ready ms for the first caller per app launch, null afterwards. Absent on older shells. */
       claimStartupLatency?: () => Promise<null | number>
+      gatewayConnected?: () => void
       requestMicrophoneAccess: () => Promise<boolean>
       /** read_window_below tool: metadata for the OS window directly underneath this one (never pixels). */
       readWindowBelow?: () => Promise<{
@@ -533,6 +535,9 @@ declare global {
       gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
+      /** Tell main whether this window's plain F11 belongs to a renderer handler
+       *  (a saved combo, keybind recording, or the focused integrated terminal). */
+      setF11ShortcutActive?: (active: boolean) => void
       /** Tell main whether this window's archive undo should claim ⌘Z. */
       setArchiveUndoShortcutActive?: (active: boolean) => void
       /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
@@ -542,6 +547,18 @@ declare global {
       /** Edit → Select All (macOS ⌘A) while this window claimed it: select the focused preview body. */
       onPreviewSelectAll?: (callback: () => void) => () => void
       onF12Shortcut?: (
+        callback: (input: {
+          alt?: boolean
+          code?: string
+          control?: boolean
+          key: string
+          meta?: boolean
+          repeat?: boolean
+          shift?: boolean
+        }) => void
+      ) => () => void
+      /** A plain F11 the preview guest saw while this window's renderer owns it. */
+      onF11Shortcut?: (
         callback: (input: {
           alt?: boolean
           code?: string
@@ -1174,6 +1191,8 @@ export interface DesktopUpdateStatus {
   channelSelectable?: boolean
   /** The latest release tag on a release-feed channel, e.g. `v0.18.0`. */
   latestTag?: string | null
+  /** GitHub release tag for patch-notes lookup when distinct from native latestTag (e.g. MSIX quad or vX.Y.Z+canary.*). */
+  releaseTag?: string | null
   /** Source stable: the release version the channel resolves to, e.g. `0.21.6`. */
   sourceVersion?: string
   /** Source stable: true when forward-only and proven newer than the release; null when forward-only
@@ -1194,10 +1213,14 @@ export type DesktopUpdateDirtyStrategy = 'abort' | 'stash' | 'force'
 
 export interface DesktopUpdateApplyOptions {
   dirtyStrategy?: DesktopUpdateDirtyStrategy
+  /** The user has seen the running work an `active-work` refusal named, and installs anyway. */
+  confirmActiveWork?: boolean
 }
 
 export interface DesktopUpdateApplyResult {
   ok: boolean
+  /** With error `active-work`: what this machine is running, which Windows would keep Hermes closed for. */
+  activeWork?: UpdateActiveWorkUnit[]
   /** False when the apply-time check found nothing to install. */
   updateAvailable?: boolean
   branch?: string
@@ -1247,6 +1270,9 @@ export type DesktopUpdateStage =
    *  changed — the user must update/reinstall the desktop app. Terminal,
    *  closeable; never claims the GUI was updated. (#45205) */
   | 'guiSkew'
+  /** Work that began during the download stopped the install. Nothing changed; the window that
+   *  started it asks the user. */
+  | 'activeWork'
   | 'error'
 
 export interface DesktopUpdateProgress {
@@ -1293,8 +1319,9 @@ export interface HermesConnection {
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
   remoteHermesVersion?: string
-  // An SSH connection's configured destination; `port` is absent for 22.
-  ssh?: { port?: null | number }
+  // An SSH connection's configured destination; `port` is absent for 22, and
+  // `remoteProfile` is the one remote agent it is pinned to, if any.
+  ssh?: { port?: null | number; remoteProfile?: null | string }
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   // 'profile': the profile's own saved override, which wins over the window's saved connection.
@@ -1612,6 +1639,8 @@ export interface DesktopConnectionUpdateResult {
   reason?: string
   detail?: string
   error?: string
+  /** With reason `active-work`: what this device is running. */
+  activeWork?: UpdateActiveWorkUnit[]
 }
 
 /** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS

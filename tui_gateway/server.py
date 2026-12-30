@@ -38,6 +38,7 @@ from utils import is_truthy_value
 from session_rules.session_ids import new_session_id
 from terminal_backends.local import hermes_subprocess_env
 from agent.fast_mode import STATIC_TIERS
+from tui_gateway.turn_claim import TurnClaim  # the TUI turn claim (session["_turn_claim"]) and what it owns
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.reasoning_effort import session_effort_wire
 from agent.voice_turn_route import next_turn_view
@@ -733,11 +734,12 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
         settle("resolved")
 
 
-def _status_update(sid: str, kind: str, text: str | None = None):
+def _status_update(sid: str, kind: str, text: str | None = None, outcome: str | None = None):
+    """Emit one ``status.update``; ``outcome`` only rides a closing compaction edge (``CompactionEvent.status_update``)."""
     if not (body := (text if text is not None else kind).strip()):
         return
     out_kind = kind if text is not None else "status"
-    _emit("status.update", sid, {"kind": out_kind, "text": body})
+    _emit("status.update", sid, {"kind": out_kind, "text": body, **({"outcome": outcome} if outcome else {})})
 
 
 def _image_meta(path: Path) -> dict:
@@ -1190,7 +1192,7 @@ def _append_model_switch_marker(session: dict | None, *, model: str, provider: s
         with (contextlib.nullcontext(db) if db is not None else _session_db(session)) as db, \
                 _persistence_for(db) as persistence:
             if persistence is not None:
-                from agent.context_compressor import _DB_PERSISTED_MARKER
+                from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
                 from persistence.conversation.messages import NewMessage
                 # Same stale-key hazard as the submit row: this durable pivot must land in the session the
                 # live agent writes to, or a model switch between turns on a rotated session files the notice
@@ -1274,11 +1276,10 @@ def _get_usage(agent) -> dict:
         "completion": g("session_completion_tokens"), "total": g("session_total_tokens"),
         "calls": g("session_api_calls"),
     }
-    comp = getattr(agent, "context_compressor", None)
-    if comp:
-        from agent.compaction.ui.display import context_usage_fields
-        usage.update(context_usage_fields(comp))
-        usage["compressions"] = getattr(comp, "compression_count", 0) or 0
+    from agent.compaction.ui.display import context_snapshot
+    if (snapshot := context_snapshot(agent)) is not None:
+        usage.update(snapshot.usage_fields())
+        usage["compressions"] = snapshot.compression_count
     # Cache-hit ratio + rolling latency/tps (CLI status-bar parity). Omitted, not fabricated, when there is no
     # data (Codex reports no latency; zero cache reads shows no hit% rather than an alarming 0).
     with contextlib.suppress(Exception):
@@ -1486,10 +1487,9 @@ def _session_info(agent, session: dict | None = None) -> dict:
         "profile_name": profile_name_for_home(sess.get("profile_home")) or _current_profile_name(),
     }
     with contextlib.suppress(Exception):
-        from hermes_cli import __release_date__
-        from hermes_cli.version_info import get_version_info
+        from hermes_cli.version_info import get_version_info, release_date_text
 
-        info.update(version=get_version_info().base_version, release_date=__release_date__)
+        info.update(version=get_version_info().base_version, release_date=release_date_text())
     live_agent = agent is not None and not sess.get("_compute_host_active")
     if live_agent:
         with contextlib.suppress(Exception):

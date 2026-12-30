@@ -11,6 +11,7 @@ from typing import Any, Optional
 from datetime import UTC
 
 from agent.allowance.route import SessionUsageRoute
+from hermes_cli.model_data_policy_guard import data_training_warning
 
 _pricing_prewarm_lock = Lock()
 _pricing_prewarm_threads: dict[tuple[str, tuple[tuple[str, str], ...]], Thread] = {}
@@ -140,8 +141,8 @@ def build_models_payload(
     in process caches (normal picker opens, while a background worker warms cold endpoints).
     ``non_blocking_catalogs``: provider catalogs come from the disk cache only — a degraded provider
     cannot stall the response (GUI picker opens). ``fast_custom_probe`` overrides the
-    custom-endpoint discovery budget ``for_picker`` otherwise implies (1.5s vs 5s) — ``None`` keeps
-    the coupling, ``False`` retains the full 5s budget (#103843)."""
+    custom-endpoint discovery budget ``for_picker`` otherwise implies (1.5s vs 15s) — ``None`` keeps
+    the coupling, ``False`` retains the full budget (#103843)."""
     from hermes_cli.model_switch import list_authenticated_providers
 
     rows = list_authenticated_providers(
@@ -205,8 +206,21 @@ def build_models_payload(
     from hermes_cli.models_validate import drop_unofferable_model_ids
 
     drop_unofferable_model_ids(rows)
+    if picker_hints:
+        _apply_selection_warnings(rows)
 
     return {"providers": rows, "model": ctx.current_model, "provider": ctx.current_provider}
+
+
+def _apply_selection_warnings(rows: list[dict]) -> None:
+    """Add ``selection_warnings`` (offered model -> confirm text) to rows with a model that trains on user data.
+    A pick for a new chat has no session whose switch could ask (session.create applies it unasked), so the
+    picker gets the text with the final list. Only the data-policy rule: it needs no pricing lookup."""
+    for row in rows:
+        warnings = {model: warning.message for model in row.get("models") or []
+                    if (warning := data_training_warning(model, provider=row["slug"]))}
+        if warnings:
+            row["selection_warnings"] = warnings
 
 
 def _strip_aggregator_overlaps(rows: list[dict]) -> None:
@@ -278,7 +292,8 @@ def build_model_options_payload(
     these are human-facing pickers, and hiding a temporarily exhausted pool makes providers vanish
     mid-session even though another model under the same provider may still work (same contract
     as ``/model`` and the aux pickers, #66584 / #66624). Visibility only: ``fast_custom_probe=False``
-    keeps the live probe of the current custom endpoint on its full 5s discovery budget.
+    keeps the live probe of the current custom endpoint on its full discovery budget
+    (CUSTOM_ENDPOINT_PROBE_TIMEOUT).
 
     ``picker_usage=True`` is the open picker's separate usage read for ``fetch_mode: on_demand``
     providers only; it builds no catalog."""
@@ -955,7 +970,11 @@ def _append_unconfigured_rows(
         if current_only and entry.slug.lower() != cur:
             continue
         if entry.slug.lower() == cur:
-            saved_model = "" if _model_requires_account_discovery(entry.slug, cur_model) else cur_model
+            from hermes_cli.model_switch_providers import _entry_base_url
+
+            named = (ctx.user_providers or {}).get(entry.slug)
+            route = ctx.current_base_url or (_entry_base_url(named) if isinstance(named, dict) else "")
+            saved_model = "" if _model_requires_account_discovery(entry.slug, cur_model, route) else cur_model
             auth_type, key_env = _provider_auth_hint(entry.slug)
             tail = (
                 "Astra requires successful account-scoped model discovery."

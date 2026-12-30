@@ -22,7 +22,7 @@ import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { FileHistoryButton } from '@/components/chat/file-history-button'
 import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-window'
-import { LazyShiki as ShikiHighlighter } from '@/components/chat/shiki-highlighter'
+import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
@@ -71,6 +71,7 @@ import { $focusedStoredSessionId } from '@/store/session-focus'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { MarkdownSpan } from './preview-math'
 import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
@@ -394,7 +395,8 @@ function MarkdownCode({ className, children, ...props }: ComponentProps<'code'>)
 
   const code = String(children).replace(/\n$/, '')
 
-  const highlighted = <ShikiHighlighter code={code} language={language} theme={SHIKI_THEME} />
+  // Off-screen fences stay plain text: one element per token for a whole file slows typing in the chat.
+  const highlighted = <ViewportShiki code={code} language={language} theme={SHIKI_THEME} />
 
   // ```mermaid / ```svg fences route to the shared lazy renderers (same
   // registry the chat transcript uses); everything else stays on the highlighter.
@@ -512,7 +514,8 @@ const MARKDOWN_COMPONENTS = {
   td: tagged('td'),
   thead: tagged('thead'),
   img: MarkdownImage,
-  a: MarkdownLink
+  a: MarkdownLink,
+  span: MarkdownSpan
 }
 
 // Passing either plugin list REPLACES Streamdown's defaults, so both spread them.
@@ -560,7 +563,7 @@ export function PreviewSelectAllScroller({
   findScope?: string
 }) {
   return (
-    <div className={className} data-find-scope={findScope} {...usePreviewSelectAll()}>
+    <div className={className} data-find-scope={findScope} data-seen-root="" {...usePreviewSelectAll()}>
       {children}
     </div>
   )

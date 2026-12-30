@@ -594,6 +594,8 @@ export const deOverrides = {
       scheduleTitleNamed: session => `Hermes möchte einen Job planen — ${session}`,
       scheduleEditTitle: 'Hermes möchte einen geplanten Job ändern',
       scheduleEditTitleNamed: session => `Hermes möchte einen geplanten Job ändern — ${session}`,
+      spendTitle: 'Hermes möchte ein kostenpflichtiges Video starten',
+      spendTitleNamed: session => `Hermes möchte ein kostenpflichtiges Video starten — ${session}`,
       allowAction: 'Erlauben',
       denyAction: 'Ablehnen',
       inputTitle: 'Eingabe erforderlich',
@@ -1539,7 +1541,9 @@ export const deOverrides = {
       },
       memory: {
         memoryEnabled: 'Dauerhafte Erinnerungen speichern, die zukünftigen Sessions helfen können.',
-        userProfileEnabled: 'Ein kompaktes Profil der Benutzerpräferenzen pflegen.'
+        userProfileEnabled: 'Ein kompaktes Profil der Benutzerpräferenzen pflegen.',
+        memoryCharLimit: 'Was Hermes sich über seine Arbeit und Ihre Umgebung notiert. In Zeichen gezählt.',
+        userCharLimit: 'Was Hermes über Sie weiß. In Zeichen gezählt.'
       },
       context: {
         engine: 'Strategie zur Verwaltung langer Gespräche nahe der Kontextgrenze.'
@@ -1876,6 +1880,7 @@ export const deOverrides = {
       updateAllConfirmDesc:
         'Hermes wird auf jedem dieser Systeme aktualisiert und neu gestartet. Laufende Turns stoppen, bis es wieder da ist.',
       updateSkippedCloud: 'Wird von Hermes Cloud verwaltet',
+      updateSkippedRunningWork: 'Noch nicht aktualisiert: Hier läuft noch Arbeit',
       updateSkippedTargetChanged: 'Nicht aktualisiert: Die Verbindung zeigt jetzt auf eine andere Adresse als die bestätigte',
       updateUpToDate: 'Aktuell',
       updateAvailableShort: 'Update verfügbar',
@@ -2969,6 +2974,9 @@ export const deOverrides = {
     steerQueued: 'Für den nächsten Checkpoint eingereiht',
     stopRequested: 'Stopp angefordert',
     requestRejected: 'Der Subagent hat die Anfrage nicht angenommen',
+    requestUnconfirmed: 'Zustellung unbestätigt. Prüfe den Fortschritt des Subagenten, bevor du die Anfrage erneut sendest.',
+    steerUnavailable: 'Hermes kann auf dem Rechner dieses Chats keine Subagenten steuern. Aktualisiere es dort, wo dieser Chat läuft.',
+    stopUnavailable: 'Hermes kann auf dem Rechner dieses Chats keinen einzelnen Subagenten stoppen. Aktualisiere es dort, wo dieser Chat läuft, oder stoppe den ganzen Durchlauf.',
     delegation: index => `Delegation ${index}`,
     workers: count => `${count} Worker`,
     workersActive: count => `${count} aktiv`,
@@ -3114,7 +3122,7 @@ export const deOverrides = {
       },
       usage: {
         title: 'Nutzungs-Bereich',
-        detail: 'Token-, Kosten- und Skill-Aktivität'
+        detail: 'Token- und Skill-Aktivität'
       }
     },
     providerNavigate: 'Navigieren',
@@ -3151,8 +3159,6 @@ export const deOverrides = {
     statSessions: 'Sessions',
     statApiCalls: 'API-Aufrufe',
     statTokens: 'Token ein/aus',
-    statCost: 'Gesch. Kosten',
-    actualCost: cost => `tatsächlich ${cost}`,
     loadingUsage: 'Nutzung wird geladen...',
     noUsage: period => `In den letzten ${period} Tagen keine Nutzung.`,
     retry: 'Erneut versuchen',
@@ -3991,7 +3997,6 @@ export const deOverrides = {
       updated: 'Aktualisiert',
       created: 'Erstellt',
       tokens: 'Tokens',
-      cost: 'Kosten',
       manual: 'Manuell',
       preview: 'Vorschau',
       pr: 'PR',
@@ -4073,6 +4078,8 @@ export const deOverrides = {
     row: {
       pin: 'Anpinnen',
       unpin: 'Lösen',
+      pinFailed: 'Session konnte nicht angepinnt werden',
+      unpinFailed: 'Session konnte nicht gelöst werden',
       markUnread: 'Als ungelesen markieren',
       markRead: 'Als gelesen markieren',
       unreadFailed: 'Ungelesen-Status konnte nicht aktualisiert werden',
@@ -4321,7 +4328,7 @@ export const deOverrides = {
       '/learn':
         'Einen wiederverwendbaren Skill aus allem lernen, was Sie beschreiben (Ordner, URLs, dieser Chat, Notizen)',
       '/init': 'AGENTS.md-Projektanweisungen aus einem Repo-Scan erzeugen oder aktualisieren',
-      '/suggestions': 'Vorgeschlagene Automatisierungen prüfen (annehmen/verwerfen)',
+      '/suggestions': 'Vorgeschlagene Automatisierungen prüfen',
       '/blueprint': 'Eine Automatisierung aus einer Blueprint-Vorlage einrichten',
       '/browser': 'Browser des Agenten verwalten [connect|disconnect|status]',
       '/palette': 'Die unscharfe Befehlspalette öffnen (auch Strg+P)',
@@ -4445,6 +4452,7 @@ export const deOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Subagenten-Updates verzögert · ${seconds} s`,
     hideStack: 'Statusstapel ausblenden',
     showStack: 'Statusstapel anzeigen',
     agents: 'Agents',
@@ -5452,12 +5460,12 @@ export const deOverrides = {
       processingPrompt: 'Verarbeite Prompt',
       waitingForModel: model => `Warte auf ${model}`,
       waitingForResponse: 'Warte auf Antwort',
-      waitingFirstToken: model => `Warte auf ${model} · erstes Token`,
       waitingSlowModel: model => `Warte auf ${model} · dauert länger als üblich`,
       waitingSlowResponse: 'Dauert länger als üblich',
       stillThinking: 'Denkt weiter nach',
       reviewingToolOutput: 'Tool-Ausgabe wird geprüft',
       continuingWithModel: model => `Weiter mit ${model}`,
+      finishingUp: 'Wird abgeschlossen',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Wird fortgesetzt, wenn die Hintergrundaufgabe endet'
@@ -5811,6 +5819,16 @@ export const deOverrides = {
       copyPath: 'Pfad kopieren',
       failedCalls: count => `${count} Tool-Aufruf${count === 1 ? '' : 'e'} fehlgeschlagen`,
       notRecordedCalls: (count: number) => `${count} weitere${count === 1 ? 'r' : ''} Tool-Aufruf${count === 1 ? '' : 'e'} nicht aufgezeichnet`,
+      drafting: {
+        browser: 'Browseraktion wird vorbereitet…',
+        command: 'Befehl wird geschrieben…',
+        delegate: 'Aufgabe wird vorbereitet…',
+        edit: 'Bearbeitung wird vorbereitet…',
+        lookup: 'Dateisuche wird vorbereitet…',
+        other: 'Tool-Aufruf wird vorbereitet…',
+        page: 'Öffnen der Seite wird vorbereitet…',
+        search: 'Suche wird vorbereitet…'
+      },
       skillActivity: {
         loading: 'Skill wird geladen',
         loaded: 'Skill geladen',
@@ -5851,6 +5869,40 @@ export const deOverrides = {
       loadingFullOutput: 'Wird geladen…',
       loadFullOutputFailed: 'Vollständige Ausgabe konnte nicht geladen werden',
       retryLoadFullOutput: 'Erneut versuchen',
+      inputLabel: 'Eingabe',
+      outputLabel: 'Ausgabe',
+      noOutput: 'Keine Ausgabe.',
+      copyInput: 'Eingabe kopieren',
+      inputTruncated: (shown, total) =>
+        `… (${shown} von ${total} Zeichen angezeigt — „Eingabe kopieren“ für vollständigen Wert)`,
+      usingIntegration: service => `Verwendet ${service}`,
+      usedIntegration: service => `${service} verwendet`,
+      usedIntegrationsTwo: (first, second) => `${first} und ${second} verwendet`,
+      usedIntegrationsMore: (first, second, extra) => `${first}, ${second} und ${extra} weitere verwendet`,
+      nativeTitles: {
+        delegate_task: { done: 'Aufgabe delegiert', pending: 'Delegiert eine Aufgabe' },
+        desktop_project: { done: 'Arbeitsbereich aktualisiert', pending: 'Aktualisiert Arbeitsbereich' },
+        kanban_attach: { done: 'Datei an Aufgabe angehängt', pending: 'Hängt Datei an Aufgabe an' },
+        kanban_attach_url: { done: 'Link an Aufgabe angehängt', pending: 'Hängt Link an Aufgabe an' },
+        kanban_attachments: { done: 'Aufgabenanhänge geprüft', pending: 'Prüft Aufgabenanhänge' },
+        kanban_block: { done: 'Aufgabe blockiert', pending: 'Blockiert eine Aufgabe' },
+        kanban_comment: { done: 'Aufgabe kommentiert', pending: 'Kommentiert eine Aufgabe' },
+        kanban_complete: { done: 'Aufgabe abgeschlossen', pending: 'Schließt eine Aufgabe ab' },
+        kanban_create: { done: 'Aufgabe erstellt', pending: 'Erstellt eine Aufgabe' },
+        kanban_heartbeat: { done: 'Aufgabenfortschritt aktualisiert', pending: 'Aktualisiert Aufgabenfortschritt' },
+        kanban_link: { done: 'Aufgaben verknüpft', pending: 'Verknüpft Aufgaben' },
+        kanban_list: { done: 'Aufgaben geprüft', pending: 'Prüft Aufgaben' },
+        kanban_request_changes: { done: 'Änderungen angefordert', pending: 'Fordert Änderungen an' },
+        kanban_request_review: { done: 'Prüfung angefordert', pending: 'Fordert Prüfung an' },
+        kanban_schedule: { done: 'Aufgabe geplant', pending: 'Plant eine Aufgabe' },
+        kanban_show: { done: 'Aufgabe geöffnet', pending: 'Öffnet eine Aufgabe' },
+        kanban_unblock: { done: 'Blockierung aufgehoben', pending: 'Hebt Blockierung auf' },
+        manage_connections: { done: 'Verbindungen geprüft', pending: 'Prüft Verbindungen' },
+        session_search: { done: 'Frühere Chats durchsucht', pending: 'Durchsucht frühere Chats' },
+        skill_manage: { done: 'Skill aktualisiert', pending: 'Aktualisiert einen Skill' },
+        skill_view: { done: 'Skill geladen', pending: 'Lädt einen Skill' },
+        skills_list: { done: 'Skills geprüft', pending: 'Prüft Skills' }
+      },
       actions: {
         read: 'Lesen',
         reading: 'Liest',
@@ -5862,7 +5914,8 @@ export const deOverrides = {
         ran: 'Ausgeführt',
         running: 'Läuft',
         ranCode: 'Code ausgeführt',
-        runningCode: 'Skriptet'
+        runningCode: 'Skriptet',
+        blocked: 'Blockiert'
       },
       prefixes: {
         browser: 'Browser',

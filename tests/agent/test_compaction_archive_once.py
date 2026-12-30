@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.compaction.modes import prepared as pc
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.compaction.modes.prepared import PreparedCompaction
 
 
@@ -29,7 +29,7 @@ def home(tmp_path, monkeypatch):
 
 
 def _compressor():
-    with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000):
         c = ContextCompressor(model="test/model", quiet_mode=True, protect_first_n=2, protect_last_n=4)
     c._session_id = "s1"
     return c
@@ -55,7 +55,7 @@ def _no_pointer_summary():
     response = MagicMock()
     response.choices = [MagicMock()]
     response.choices[0].message.content = "## Goal\nRead the files.\n## Progress\nRead them all."
-    return patch("agent.context_compressor.call_llm", return_value=response)
+    return patch("agent.compaction.context_compressor.call_llm", return_value=response)
 
 
 def test_planning_and_the_prepared_pass_write_nothing_and_the_splice_archives_each_result_once(home):
@@ -68,7 +68,9 @@ def test_planning_and_the_prepared_pass_write_nothing_and_the_splice_archives_ea
     c.prepared_compaction = PreparedCompaction()
     c._generate_summary = lambda turns, **kw: c._with_summary_prefix("prepared")
     c.last_prompt_tokens = c.threshold_tokens - 1
-    agent = SimpleNamespace(context_compressor=c, compression_enabled=True, api_mode="chat_completions")
+    # platform / _delegate_depth / _persist_disabled: init defaults the real AIAgent always carries.
+    agent = SimpleNamespace(context_compressor=c, compression_enabled=True, api_mode="chat_completions",
+                            platform=None, _delegate_depth=0, _persist_disabled=False)
     with patch.object(pc._slots, "acquire", return_value=False):  # every summary slot busy: refused
         assert pc.maybe_prepare(agent, msgs, origin="tool-batch") is None
     assert _archived(home) == []
@@ -196,7 +198,7 @@ def test_read_file_quoting_a_spaced_archive_pointer_is_still_a_new_result():
 def test_an_unstored_handoff_in_the_protected_head_keeps_its_archives_listed():
     """Assembly drops a standalone handoff from the protected head; its archive paths must then move into
     the new list rather than be counted as "kept" by a row the committed transcript no longer has."""
-    from agent.context_compressor import _HandoffScan
+    from agent.compaction.context_compressor import _HandoffScan
     from tools.results import ARCHIVE_LIST_HEADING, pruned_archive_refs
     c = _compressor()
     old = {"role": "user", COMPRESSED_SUMMARY_METADATA_KEY: True, "content": c._with_summary_prefix("old")

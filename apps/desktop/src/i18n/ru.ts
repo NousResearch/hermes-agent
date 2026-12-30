@@ -274,6 +274,8 @@ export const ruOverrides = {
       scheduleTitleNamed: session => `Hermes хочет запланировать задание — ${session}`,
       scheduleEditTitle: 'Hermes хочет изменить запланированное задание',
       scheduleEditTitleNamed: session => `Hermes хочет изменить запланированное задание — ${session}`,
+      spendTitle: 'Hermes хочет запустить платное видео',
+      spendTitleNamed: session => `Hermes хочет запустить платное видео — ${session}`,
       allowAction: 'Разрешить',
       denyAction: 'Запретить',
       inputTitle: 'Требуется ввод',
@@ -1014,7 +1016,9 @@ export const ruOverrides = {
       },
       memory: {
         memoryEnabled: 'Сохранять долговременные воспоминания, которые могут помочь будущим сеансам.',
-        userProfileEnabled: 'Поддерживать компактный профиль предпочтений пользователя.'
+        userProfileEnabled: 'Поддерживать компактный профиль предпочтений пользователя.',
+        memoryCharLimit: 'Заметки Hermes о своей работе и вашей среде. Считается в символах.',
+        userCharLimit: 'Что Hermes знает о вас. Считается в символах.'
       },
       context: {
         engine: 'Стратегия управления длинными диалогами у предела контекста.'
@@ -1261,6 +1265,7 @@ export const ruOverrides = {
       updateAllConfirmDesc:
         'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
+      updateSkippedRunningWork: 'Пока не обновлено: здесь ещё выполняется работа',
       updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
       updateUpToDate: 'Актуально',
       updateAvailableShort: 'Доступно обновление',
@@ -1909,6 +1914,9 @@ export const ruOverrides = {
     steerQueued: 'В очереди до следующей контрольной точки',
     stopRequested: 'Запрошена остановка',
     requestRejected: 'Субагент не принял запрос',
+    requestUnconfirmed: 'Доставка не подтверждена. Проверьте ход работы субагента, прежде чем отправлять запрос повторно.',
+    steerUnavailable: 'Hermes, на котором работает этот чат, не может направлять субагентов. Обновите его там, где работает чат.',
+    stopUnavailable: 'Hermes, на котором работает этот чат, не может остановить отдельного субагента. Обновите его там, где работает чат, или остановите весь ход.',
     delegation: index => `Делегирование ${index}`,
     workers: count => `${count} ${RU_NOUN(count, 'воркер', 'воркера', 'воркеров')}`,
     workersActive: count => `${count} ${RU_NOUN(count, 'активен', 'активно', 'активных')}`,
@@ -2026,7 +2034,7 @@ export const ruOverrides = {
     sectionEntries: {
       sessions: { title: 'Панель сеансов', detail: 'Поиск, закрепление и управление сеансами' },
       system: { title: 'Системная панель', detail: 'Статус шлюза, журналы и диагностика' },
-      usage: { title: 'Панель использования', detail: 'Токены, стоимость и активность навыков' }
+      usage: { title: 'Панель использования', detail: 'Токены и активность навыков' }
     },
     providerNavigate: 'Перейти',
     providerSessions: 'Сеансы',
@@ -2062,8 +2070,6 @@ export const ruOverrides = {
     statSessions: 'Сеансы',
     statApiCalls: 'Вызовы API',
     statTokens: 'Токены вход/выход',
-    statCost: 'Оценка стоимости',
-    actualCost: cost => `фактически ${cost}`,
     loadingUsage: 'Загрузка использования...',
     noUsage: period => `Нет использования за последние ${period} ${RU_NOUN(period, 'день', 'дня', 'дней')}.`,
     retry: 'Повторить',
@@ -2803,7 +2809,6 @@ export const ruOverrides = {
       updated: 'Обновление',
       created: 'Создано',
       tokens: 'Токены',
-      cost: 'Стоимость',
       manual: 'Вручную',
       preview: 'Превью',
       pr: 'PR',
@@ -2879,6 +2884,8 @@ export const ruOverrides = {
     row: {
       pin: 'Закрепить',
       unpin: 'Открепить',
+      pinFailed: 'Не удалось закрепить сеанс',
+      unpinFailed: 'Не удалось открепить сеанс',
       markUnread: 'Отметить как непрочитанное',
       markRead: 'Отметить как прочитанное',
       unreadFailed: 'Не удалось обновить состояние непрочитанных',
@@ -3123,7 +3130,7 @@ export const ruOverrides = {
       '/hatch': 'Создать нового питомца',
       '/learn': 'Создать навык на основе каталогов, URL, беседы или заметок',
       '/init': 'Просканировать репозиторий и создать или обновить инструкции AGENTS.md',
-      '/suggestions': 'Просмотреть, принять или отклонить предложенные автоматизации',
+      '/suggestions': 'Просмотреть предложенные автоматизации',
       '/blueprint': 'Настроить автоматизацию по шаблону',
       '/browser': 'Управлять браузером агента [connect|disconnect|status]',
       '/palette': 'Открыть палитру команд',
@@ -3246,6 +3253,7 @@ export const ruOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Обновления субагентов задерживаются · ${seconds} с`,
     hideStack: 'Скрыть панель состояния',
     showStack: 'Показать панель состояния',
     agents: 'Агенты',
@@ -4144,12 +4152,12 @@ export const ruOverrides = {
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
       waitingForResponse: 'Ожидание ответа',
-      waitingFirstToken: model => `Ожидание ${model} · первый токен`,
       waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
       waitingSlowResponse: 'Дольше обычного',
       stillThinking: 'Всё ещё думает',
       reviewingToolOutput: 'Обработка вывода инструмента',
       continuingWithModel: model => `Продолжение с ${model}`,
+      finishingUp: 'Завершение',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Продолжится, когда фоновая задача завершится'
@@ -4279,6 +4287,16 @@ export const ruOverrides = {
       copyPath: 'Копировать путь',
       failedCalls: (count: number) => `Вызовов с ошибкой: ${count}`,
       notRecordedCalls: (count: number) => `Ещё вызовов без записи: ${count}`,
+      drafting: {
+        browser: 'Подготовка действия в браузере…',
+        command: 'Составление команды…',
+        delegate: 'Подготовка задачи…',
+        edit: 'Подготовка правки…',
+        lookup: 'Подготовка просмотра файлов…',
+        other: 'Подготовка вызова инструмента…',
+        page: 'Подготовка к открытию страницы…',
+        search: 'Подготовка поиска…'
+      },
       skillActivity: {
         loading: 'Загружается скилл',
         loaded: 'Загружен скилл',
@@ -4320,6 +4338,40 @@ export const ruOverrides = {
       loadingFullOutput: 'Загрузка…',
       loadFullOutputFailed: 'Не удалось загрузить полный вывод',
       retryLoadFullOutput: 'Повторить',
+      inputLabel: 'Ввод',
+      outputLabel: 'Вывод',
+      noOutput: 'Нет вывода.',
+      copyInput: 'Копировать ввод',
+      inputTruncated: (shown, total) =>
+        `… (показано ${shown} из ${total} симв. — используйте «Копировать ввод» для полного значения)`,
+      usingIntegration: service => `Использует ${service}`,
+      usedIntegration: service => `Использовал ${service}`,
+      usedIntegrationsTwo: (first, second) => `Использовал ${first} и ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `Использовал ${first}, ${second} и ещё ${extra}`,
+      nativeTitles: {
+        delegate_task: { done: 'Делегировал задачу', pending: 'Делегирует задачу' },
+        desktop_project: { done: 'Обновил рабочую область', pending: 'Обновляет рабочую область' },
+        kanban_attach: { done: 'Прикрепил файл к задаче', pending: 'Прикрепляет файл к задаче' },
+        kanban_attach_url: { done: 'Прикрепил ссылку к задаче', pending: 'Прикрепляет ссылку к задаче' },
+        kanban_attachments: { done: 'Проверил вложения задачи', pending: 'Проверяет вложения задачи' },
+        kanban_block: { done: 'Заблокировал задачу', pending: 'Блокирует задачу' },
+        kanban_comment: { done: 'Прокомментировал задачу', pending: 'Комментирует задачу' },
+        kanban_complete: { done: 'Завершил задачу', pending: 'Завершает задачу' },
+        kanban_create: { done: 'Создал задачу', pending: 'Создаёт задачу' },
+        kanban_heartbeat: { done: 'Обновил прогресс задачи', pending: 'Обновляет прогресс задачи' },
+        kanban_link: { done: 'Связал задачи', pending: 'Связывает задачи' },
+        kanban_list: { done: 'Проверил задачи', pending: 'Проверяет задачи' },
+        kanban_request_changes: { done: 'Запросил правки по задаче', pending: 'Запрашивает правки по задаче' },
+        kanban_request_review: { done: 'Запросил ревью задачи', pending: 'Запрашивает ревью задачи' },
+        kanban_schedule: { done: 'Запланировал задачу', pending: 'Планирует задачу' },
+        kanban_show: { done: 'Открыл задачу', pending: 'Открывает задачу' },
+        kanban_unblock: { done: 'Разблокировал задачу', pending: 'Разблокирует задачу' },
+        manage_connections: { done: 'Проверил подключения', pending: 'Проверяет подключения' },
+        session_search: { done: 'Искал в прошлых чатах', pending: 'Ищет в прошлых чатах' },
+        skill_manage: { done: 'Обновил навык', pending: 'Обновляет навык' },
+        skill_view: { done: 'Загрузил навык', pending: 'Загружает навык' },
+        skills_list: { done: 'Проверил навыки', pending: 'Проверяет навыки' }
+      },
       actions: {
         read: 'Чтение',
         reading: 'Читает',
@@ -4331,7 +4383,8 @@ export const ruOverrides = {
         ran: 'Выполнено',
         running: 'Выполняется',
         ranCode: 'Код выполнен',
-        runningCode: 'Скриптинг'
+        runningCode: 'Скриптинг',
+        blocked: 'Заблокировано'
       },
       prefixes: {
         browser: 'Браузер',

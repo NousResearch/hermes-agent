@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.stubs import _COLD_CACHE_MIN_RECLAIM_TOKENS
 from agent.compaction.turn.preflight_flow import CompactionOutcome, run_turn_start_compaction
 from agent.compaction.stubs import run_proactive_prune, turn_start_cold_prune
@@ -20,7 +20,7 @@ _WITH_ROW_IDS = ConversationRequest(include_row_ids=True)
 
 
 def _shipped(**kw):
-    with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000):
         return ContextCompressor(model="test", quiet_mode=True, protect_first_n=0, protect_last_n=4, **kw)
 
 
@@ -230,7 +230,7 @@ def test_turn_start_prunes_only_the_prefix_on_a_cold_cache():
 def test_turn_start_stands_down(case):
     """``row_saved``/``row_marked``: TUI/Desktop wrote this turn's user row at submit; archiving only the prefix
     would clone it under a new id while the live dict keeps the old ``_row_id`` (later api_content stamps miss)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     prune, calls = _recording_prune(lambda m, cold: (m[:1], 1))
     agent = _site_agent(prune, cold=case != "warm")
     agent.compression_enabled = case != "disabled"
@@ -277,7 +277,7 @@ def test_unflushed_tool_results_keep_their_original_on_disk(tmp_path, monkeypatc
     """A result the store has not seen yet can still be shortened only because its original went to disk
     first: the stub names a file holding the exact body (kvnloo's #136488 finding: before, the next flush
     stored only the stub and the original was gone)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     db = open_persistence(profile_scope(home=tmp_path), eager=True)
@@ -300,7 +300,7 @@ def test_unflushed_tool_results_keep_their_original_on_disk(tmp_path, monkeypatc
 def test_cold_credit_survives_a_rebuilt_compressor(tmp_path):
     """api_server builds an agent per request and resumes rebuild the compressor: the credit is persisted with
     the runway in the same commit, and restored on bind."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     db = open_persistence(profile_scope(home=tmp_path), eager=True)
     seed_session(db, "s1", "cli", model="m")
     seed_messages(db, "s1", *_small_batch()[1:])

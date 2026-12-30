@@ -14,6 +14,7 @@ import contextlib
 import logging
 import threading
 import uuid
+from typing import Any
 
 from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
@@ -28,6 +29,17 @@ _RUNTIME_KEYS = ('api_key', 'base_url', 'provider', 'requested_provider', 'api_m
 def handlers(connection):
     return {'prompt.background': partial(background, connection), 'prompt.btw': partial(btw, connection),
             'preview.restart': partial(preview_restart, connection)}
+
+
+def _refuse_owned_elsewhere(authority, live, prefix):
+    """No launch policy: this runtime did not launch the session. ``/bg`` and ``/btw`` of a messaging
+    chat name that chat, as ``slash.exec`` does (gateway/session_commands.py); the rest stay bare."""
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+    from gateway.session_local import refuse_unless_local_command
+    platform = getattr(getattr(live.source, 'platform', None), 'value', None)
+    if prefix in ('bg', 'btw') and platform not in PLATFORMS_WITHOUT_MESSAGING_INGRESS:
+        refuse_unless_local_command(authority.runner, live.source, command=prefix)
+    raise AuthorityRefusal('permission_denied')
 
 
 def _admit(connection, ref, params, prefix, required='text', optional=(), attachments=False):
@@ -50,7 +62,7 @@ def _admit(connection, ref, params, prefix, required='text', optional=(), attach
     live = authority.sessions[ref.session_id]
     policy = policy_for_source(authority.runner, live.source)
     if policy is None:
-        raise AuthorityRefusal('permission_denied')
+        _refuse_owned_elsewhere(authority, live, prefix)
     return live, policy, text, f'{prefix}_{uuid.uuid4().hex[:6]}'
 
 
@@ -126,7 +138,7 @@ def _side_agent(authority, policy, live, task_id, **overrides):
     from gateway.session_worker_construct import session_routing
     pr = session_routing(authority, policy)
     refresh_fallback = getattr(runner, '_refresh_fallback_model', None)
-    kwargs = dict(
+    kwargs: dict[str, Any] = dict(
         model=model, **{key: runtime.get(key) for key in _RUNTIME_KEYS if key in runtime},
         **_checkpoint_agent_kwargs(config),
         max_iterations=policy.max_turns, quiet_mode=True, verbose_logging=False,

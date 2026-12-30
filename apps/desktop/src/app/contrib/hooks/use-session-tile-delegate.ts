@@ -68,6 +68,7 @@ import {
   rereadPageAfterResumeBarrier
 } from '../../session/hooks/use-session-actions/resume-barrier-reread'
 import { captureSettleWatermark, settledRunning, turnSettledSinceAnyView } from '../../session/hooks/use-session-actions/settled-turns'
+import { withoutStoredLiveSteps } from '../../session/hooks/use-session-actions/stored-live-steps'
 import {
   busyChangedDuringResume,
   chatMessageArraysEquivalent,
@@ -260,7 +261,7 @@ function mergeTileTranscript(
   const storedText = counterpart ? chatMessageText(counterpart) : ''
 
   if (!counterpart || !(storedText.startsWith(localText) || localText.startsWith(storedText))) {
-    return [...merged, stream]
+    return withoutStoredLiveSteps([...merged, stream], previous)
   }
 
   // Keep the stream id for subsequent deltas, but use REST's fuller answer.
@@ -269,7 +270,10 @@ function mergeTileTranscript(
       ? { ...reconcileResumeMessages([counterpart], [stream])[0], id: stream.id }
       : stream
 
-  return merged.map((message, index) => (index === persisted.indexOf(counterpart) ? reply : message))
+  return withoutStoredLiveSteps(
+    merged.map((message, index) => (index === persisted.indexOf(counterpart) ? reply : message)),
+    previous
+  )
 }
 
 interface SessionTileDelegateParams {

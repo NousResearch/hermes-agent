@@ -128,19 +128,19 @@ async def test_compress_command_surfaces_aux_model_failure_even_when_recovered(t
     agent_instance.close = MagicMock()
     agent_instance._cached_system_prompt = ""
     agent_instance.tools = None
-    agent_instance.context_compressor.has_content_to_compress.return_value = True
+    # A real engine (the /compress reply reads its attempt record through ``engine_outcome``).
+    from agent.compaction.context_compressor import ContextCompressor
+    compressor = agent_instance.context_compressor = ContextCompressor(
+        model="gpt-4o", config_context_length=128_000, quiet_mode=True)
+    compressor.has_content_to_compress = lambda *_a, **_k: True
     # Fallback placeholder was NOT used — recovery succeeded.
-    agent_instance.context_compressor._last_compress_aborted = False
-    agent_instance.context_compressor._last_summary_fallback_used = False
-    agent_instance.context_compressor._last_summary_dropped_count = 0
-    agent_instance.context_compressor._last_summary_error = None
+    compressor._last_compress_aborted = False
+    compressor._last_summary_fallback_used = False
+    compressor._last_summary_dropped_count = 0
+    compressor._last_summary_error = None
     # But the configured aux model DID fail before the retry succeeded.
-    agent_instance.context_compressor._last_aux_model_failure_model = (
-        "gemini-3-flash-preview"
-    )
-    agent_instance.context_compressor._last_aux_model_failure_error = (
-        "404 model not found: gemini-3-flash-preview"
-    )
+    compressor._last_aux_model_failure_model = "gemini-3-flash-preview"
+    compressor._last_aux_model_failure_error = "404 model not found: gemini-3-flash-preview"
     agent_instance.session_id = "sess-1"
     agent_instance._compress_context.return_value = (compressed, "")
     agent_instance._compression_skipped_due_to_lock = False

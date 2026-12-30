@@ -295,7 +295,9 @@ function VersionPreview({ path, preview }: { path: string; preview: FileVersionP
           </span>
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-auto">{body}</div>
+      <div className="min-h-0 flex-1 overflow-auto" data-seen-root="">
+        {body}
+      </div>
     </div>
   )
 }

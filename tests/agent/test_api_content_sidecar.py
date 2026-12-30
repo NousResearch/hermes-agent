@@ -29,12 +29,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.message_metadata import TYPED_ASK
-from agent.turn_context import (
-    _memory_query_text,
-    build_turn_context,
-    compose_multimodal_context_part,
-    compose_user_api_content,
-)
+from agent.memory_context import compose_multimodal_context_part, compose_user_api_content
+from agent.turn_context import _memory_query_text, build_turn_context
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation, session_row, transcript_rows
@@ -246,7 +242,6 @@ def _build(agent, **overrides):
         summarize_user_message_for_log=lambda s: s,
         set_session_context=lambda _sid: None,
         set_current_write_origin=lambda _o: None,
-        ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *a, **k: None),
     )
     kwargs.update(overrides)
     return build_turn_context(**kwargs)
@@ -664,7 +659,7 @@ class TestWireInvariant:
         committed compaction row with the turn's injected suffix; it must
         backfill ``api_content`` in state.db so Turn N+1 (direct or gateway
         replay) sends identical bytes and keeps the prompt cache intact."""
-        from agent.context_compressor import (
+        from agent.compaction.context_compressor import (
             COMPRESSED_SUMMARY_METADATA_KEY,
             _INFLIGHT_TASK_REPLAY_HEADER,
             _SUMMARY_END_MARKER,
@@ -761,6 +756,47 @@ class TestWireInvariant:
         agent2.run_conversation("follow-up question", conversation_history=history, task_id="t2")
         replayed_user = _user_messages(_chat_requests(handler)[0])[0]
         assert json.dumps(replayed_user, sort_keys=True) == json.dumps(continuing_user, sort_keys=True)
+
+    def test_transcript_views_show_a_multimodal_turn_without_its_injected_context(self, wire_env):
+        """#119190: the stored row keeps the injected context for the model, and every transcript view
+        shows the turn as the user sent it (the row as stored had nothing been injected)."""
+        from gateway.platforms.api_server import APIServerAdapter
+        from hermes_cli.web_routers.sessions import _project_for_display
+        from tui_gateway.server import _history_to_messages  # bound to server.py's globals
+        _, _, db, sid = wire_env
+        self._stored_multimodal_turn(wire_env)
+        sent = "what is this\n[screenshot]"
+
+        [row] = [r for r in transcript_rows(db, sid) if r["role"] == "user"]
+        assert "PLUGIN-CTX" in row["content"]  # storage and replay keep what the model saw
+        [rest] = _project_for_display([row])
+        resumed = [m.as_openai_message() for m in db.messages.read_resume_conversations(sid).display]
+        views = {
+            "rest": rest.get("display_content", rest["content"]),  # Desktop and web /messages
+            "resume": [m["text"] for m in _history_to_messages(resumed) if m["role"] == "user"],
+            "api_server": APIServerAdapter._message_response(row)["content"],
+            "timeline": [e.preview for e in db.messages.read_session_timeline(sid).entries],
+        }
+        assert views == {"rest": sent, "resume": [sent], "api_server": sent, "timeline": [" ".join(sent.split())]}
+
+    def test_classic_cli_transcripts_show_a_multimodal_turn_without_its_injected_context(self, wire_env, capsys):
+        """#119190 in the classic CLI: the resume recap and ``/history`` show what the user sent, and
+        the history the next request is built from still carries the injected context."""
+        from cli import HermesCLI
+        from hermes_cli.cli_agent_setup_mixin import _collect_resume_entries
+        _, _, db, sid = wire_env
+        shell = HermesCLI.__new__(HermesCLI)
+        shell.conversation_history = self._stored_multimodal_turn(wire_env)
+        resumed = [m.as_openai_message() for m in db.messages.read_resume_conversations(sid).display]
+
+        recap = [text for role, text in _collect_resume_entries(resumed, {}, str)[0] if role == "user"]
+        capsys.readouterr()
+        shell.show_history()
+        history = capsys.readouterr().out
+
+        assert recap == ["what is this\n[screenshot]"]
+        assert "what is this\n[screenshot]\n" in history and "PLUGIN-CTX" not in history
+        assert "PLUGIN-CTX" in shell.conversation_history[0]["content"]
 
 
 # ---------------------------------------------------------------------------
@@ -879,7 +915,7 @@ class TestFlushCompressedSummaryOverrideGuard:
         """The #48677 override must not replace a compression-merged user
         message: that would silently drop the compaction summary from the
         durable clean transcript."""
-        from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+        from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 
         db = open_persistence(profile_scope(home=tmp_path))
         sid = "sess-merged"
@@ -914,7 +950,7 @@ class TestFlushCompressedSummaryOverrideGuard:
         survive: the summary is the whole pre-compaction history, and this
         list is the continuation history the next turn is built from.
         """
-        from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+        from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 
         db = open_persistence(profile_scope(home=tmp_path))
         sid = "sess-merged-live"

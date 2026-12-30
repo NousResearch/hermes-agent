@@ -11,6 +11,7 @@ import {
   isPreviewGuestSession,
   isPreviewPartition,
   PREVIEW_GUEST_PARTITION,
+  type PreviewGuestAttachPrefs,
   previewPartitionForProfile
 } from './preview-guest-throttle'
 import { createStreamThrottle } from './stream-throttle'
@@ -58,20 +59,33 @@ describe('isPreviewPartition (FAMILY predicate)', () => {
 })
 
 describe('applyPreviewGuestAttachPrefs', () => {
-  it('leaves every other webview alone', () => {
-    const webPreferences: { backgroundThrottling?: boolean; preload?: string } = {}
+  it('gives every other webview no preload, neither ours nor one it asked for', () => {
+    for (const partition of ['persist:other', '', undefined]) {
+      const webPreferences: PreviewGuestAttachPrefs = { preload: '/chosen-by-the-page.js' }
 
-    applyPreviewGuestAttachPrefs(webPreferences, 'persist:other', '/preload.js')
+      applyPreviewGuestAttachPrefs(webPreferences, partition, '/preload.js')
 
-    expect(webPreferences).toEqual({})
+      expect(webPreferences).not.toHaveProperty('preload')
+      expect(webPreferences).not.toHaveProperty('backgroundThrottling')
+    }
+  })
+
+  it('keeps web security on for every webview, whatever its attributes asked for', () => {
+    for (const partition of [PREVIEW_GUEST_PARTITION, previewPartitionForProfile('work'), 'persist:other', undefined]) {
+      const webPreferences: PreviewGuestAttachPrefs = { webSecurity: false }
+
+      applyPreviewGuestAttachPrefs(webPreferences, partition, '/preload.js')
+
+      expect(webPreferences.webSecurity).toBe(true)
+    }
   })
 
   it('applies the preload to every preview-family jar, not only the launch jar', () => {
-    const prefs: { backgroundThrottling?: boolean; preload?: string } = {}
+    const prefs: PreviewGuestAttachPrefs = { preload: '/chosen-by-the-page.js' }
 
     applyPreviewGuestAttachPrefs(prefs, previewPartitionForProfile('work'), '/preload.js')
 
-    expect(prefs).toEqual({ preload: '/preload.js', backgroundThrottling: true })
+    expect(prefs).toEqual({ preload: '/preload.js', backgroundThrottling: true, webSecurity: true })
   })
 
   it('installs the permission policy on preview-family jars only', () => {

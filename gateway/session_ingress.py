@@ -16,6 +16,7 @@ from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
 from gateway.session_persistence import authority_persistence
 from gateway.session_private_reply import bind_later_lane
+from gateway.session_worker_return import claimed_execution
 from agent.stream_diag import claimed_turn_trace
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
@@ -37,7 +38,7 @@ busy_acceptance = ContextVar('busy_acceptance', default=None)
 busy_commit = ContextVar('busy_commit', default=None)
 # ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
 _CONTENT_CLAUSES = frozenset({
-    'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected',
+    'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected', 'attachment_note',
     'media_urls', 'media_types', 'media_text_inlined', 'media_types_length', 'media_text_inlined_length',
     'media_filenames', 'media_filenames_length',
 })
@@ -439,6 +440,7 @@ async def _execute_claimed(authority, ref, row):
     captured = {}
     result_token = execution_result.set(captured)
     token = executing_admission.set(True)
+    claim_token = claimed_execution.set((authority, ref.session_id, row['generation'], []))
     # This drain, not the handler's unwind, releases the turn's crash marker (see below).
     event._turn_marker_handoff = True
     handed = False
@@ -454,9 +456,12 @@ async def _execute_claimed(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-                # Trusted execution, but the caller's own prompt: its row paints as the caller's words.
-                from session_rules.display_kinds import PRESENTATION_KEY, USER_PRESENTATION
-                event.metadata = {**(event.metadata or {}), PRESENTATION_KEY: USER_PRESENTATION}
+                # Trusted execution, but the caller's own prompt: its row paints as the caller's words,
+                # unless gateway.wake admitted it (display only; it grants nothing).
+                from session_rules.display_kinds import NOTICE_PRESENTATION, PRESENTATION_KEY, USER_PRESENTATION
+                wake = row['payload'].get('api_turn_v1', {}).get('wake')
+                event.metadata = {**(event.metadata or {}),
+                                  PRESENTATION_KEY: NOTICE_PRESENTATION if wake else USER_PRESENTATION}
             with _adapter_turn(authority.runner._adapter_for_source(event.source), event), \
                     _wait_evidence(authority, ref, row, live.source, event):
                 response = await authority.runner._handle_message(event)
@@ -502,6 +507,7 @@ async def _execute_claimed(authority, ref, row):
             _take_post_delivery(authority, row['admission_id'], event, route)
         if not handed:
             await _release_turn_marker(authority, event)
+        claimed_execution.reset(claim_token)
         executing_admission.reset(token)
         execution_result.reset(result_token)
         api_execution.reset(api_token)

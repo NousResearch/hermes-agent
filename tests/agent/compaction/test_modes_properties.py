@@ -144,7 +144,10 @@ def test_native_new_checkpoint_detection_is_irreflexive_and_sees_an_added_payloa
 
 
 class _Compressor:
-    """A real compressor stand-in that reports a cooldown state, or raises, like the summariser's getter."""
+    """A ``CooldownEngine`` stand-in that reports a cooldown state, or raises, like the summariser's getter."""
+
+    _consecutive_timeout_failures = 0
+    _fallback_compression_streak = 0
 
     def __init__(self, state: Any) -> None:
         self.state = state
@@ -153,6 +156,22 @@ class _Compressor:
         if isinstance(self.state, Exception):
             raise self.state
         return self.state
+
+    def _record_compression_failure_cooldown(self, cooldown_seconds: float, error: Any) -> None: ...
+
+    def _clear_compression_failure_cooldown(self) -> None: ...
+
+    def lift_structural_backoff_if_grown(self, n_messages: int) -> None: ...
+
+    def record_timeout_failure(self, error: str, failure_kind: str = "timeout") -> None: ...
+
+    def _record_structural_no_op(self, reason: str, n_messages: int = 0) -> None: ...
+
+    def _automatic_compression_blocked(self, *, ignore_cooldown: bool = False) -> bool:
+        return False
+
+    def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> Any:
+        return None
 
 
 class _Agent:
@@ -176,7 +195,7 @@ def test_codex_cooldown_is_never_negative_and_never_raises(state):
 
 def test_codex_cooldown_is_zero_without_a_cooldown_getter():
     assert native._codex_compaction_cooldown_remaining(_Agent(None)) == 0.0
-    assert native._codex_compaction_cooldown_remaining(object()) == 0.0
+    assert native._codex_compaction_cooldown_remaining(_Agent(object())) == 0.0
 
 
 # --- manual -----------------------------------------------------------------------------------------------
@@ -291,7 +310,7 @@ def test_prepared_window_never_matches_when_a_covered_message_changes(planned, d
         assume("message_uid" in row)
         row["message_uid"] += "-other"
     else:
-        assume(row["role"] != "tool" and "message_uid" not in row)
+        assume(row["role"] != "tool")
         row["content"] += " edited"
     assert _code(prepared._mismatch(window, changed, _SESSION, window.compress_start)) == {"role": "shape_changed", "uid": "rewound", "text": "text_changed"}[change]
 

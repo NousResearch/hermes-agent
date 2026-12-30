@@ -32,8 +32,11 @@ def _agent(
 ):
     return SimpleNamespace(
         model=model,
+        provider=None,
         base_url=base_url,
+        runtime_capabilities=None,
         codex_responses_native_compaction=enabled,
+        _native_compaction_rejected=False,
         compression_enabled=compression_enabled,
         codex_responses_compact_threshold=threshold,
         context_compressor=compressor,
@@ -142,13 +145,6 @@ class TestRequestGate:
             )
             is None
         )
-
-    def test_threshold_clamped_below_local_compressor(self):
-        compressor = SimpleNamespace(threshold_tokens=100_000)
-        payload = native_compaction_context_management(
-            _agent(compressor=compressor), is_codex_backend=False
-        )
-        assert payload[0]["compact_threshold"] < 100_000
 
 class TestThresholdClamp:
     def test_clamps_below_local_trigger(self):

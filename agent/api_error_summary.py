@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
 from agent.redaction.cut import hidden_head
+from agent.retry_utils import _status_of, unwrap_error_list
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
 # raises for a truncated/corrupted event-stream frame — wire trouble, not local validation
@@ -33,6 +34,16 @@ PROVIDER_STREAM_PARSE_MARKERS = (
     "invalid number at line",
     "found while parsing a string at line",  # "control character (\u0000-\u001F) found while ..."
 )
+
+
+class ReportedCauseError(RuntimeError):
+    """A failure whose cause is free text from the other side. ``str()`` leaves that text out, because error
+    classification matches words in ``str()`` and a backtrace naming ``max_tokens`` is not a full context.
+    ``display_text`` carries it, with secrets already masked, for people to read."""
+
+    def __init__(self, message: str, *, display_text: str):
+        super().__init__(message)
+        self.display_text = display_text
 
 
 def is_provider_stream_parse_error(error: BaseException) -> bool:
@@ -59,6 +70,57 @@ _NETWORK_RESOLUTION_MARKERS = (
     "no address associated with hostname",
     "network is unreachable",
 )
+# The other connect failures SDKs also flatten to "Connection error.".
+# Each sentence keeps its marker phrase so the gateway's endpoint-unreachable reply still matches it.
+_TLS_VERIFY_MARKERS = ("certificate verify failed", "certificate_verify_failed")
+_CONNECTION_REFUSED_MARKERS = ("connection refused", "actively refused", "winerror 10061")
+_HOST_UNREACHABLE_MARKERS = ("no route to host", "host is unreachable")
+_TLS_DETAIL_RE = re.compile(r"certificate verify failed:\s*([^(\]]+?)\s*(?:\(_ssl\.c|$)", re.IGNORECASE)
+
+
+def _request_host(error: BaseException) -> str:
+    """``host:port`` of the request an SDK connection error carries, else a generic name."""
+    try:  # httpx's ``request`` property raises when the error was built without one
+        url = getattr(getattr(error, "request", None), "url", None)
+    except RuntimeError:
+        url = None
+    host, port = getattr(url, "host", None), getattr(url, "port", None)
+    if not host:
+        return "the model provider"
+    return f"{host}:{port}" if port else str(host)
+
+
+def _connect_failure_summary(error: BaseException) -> Optional[str]:
+    """Name a connect failure the SDK flattened to "Connection error." from its cause chain."""
+    current: Optional[BaseException] = error
+    seen: set[int] = set()
+    # A gateway that ANSWERED (a status, or an error frame inside a 200 stream) was reached: its
+    # "connection refused to upstream" is about another host.
+    answered = getattr(error, "status_code", None) is not None or getattr(error, "body", None) is not None
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        text = str(current)
+        lowered = text.lower()
+        if any(marker in lowered for marker in _NETWORK_RESOLUTION_MARKERS):
+            return ("Hermes can't reach the model provider. You may be offline. "
+                    "Check your internet connection and try again.")
+        if answered:
+            current = current.__cause__ or current.__context__
+            continue
+        if any(marker in lowered for marker in _TLS_VERIFY_MARKERS):
+            detail = _TLS_DETAIL_RE.search(text)
+            return (f"TLS certificate verification failed for {_request_host(error)}"
+                    f"{f' ({detail.group(1).strip()})' if detail else ''}")
+        if any(marker in lowered for marker in _CONNECTION_REFUSED_MARKERS):
+            return (f"Couldn't connect to {_request_host(error)} (connection refused). "
+                    "Check that the model server, and your proxy if you use one, is running.")
+        if any(marker in lowered for marker in _HOST_UNREACHABLE_MARKERS):
+            return (f"Couldn't reach {_request_host(error)} (no route to host). "
+                    "Check the URL, your network, or proxy.")
+        current = current.__cause__ or current.__context__
+    return None
+
+
 _XAI_ENTITLEMENT_HINT = (
     " — xAI rejected this OAuth account. NOTE: X Premium+ does NOT "
     "include xAI API access — only standalone SuperGrok subscribers "
@@ -80,7 +142,7 @@ def _is_xai_entitlement_text(lower: str) -> bool:
 
 
 def _http_prefix(error: Exception) -> str:
-    status_code = getattr(error, "status_code", None)
+    status_code = _status_of(error)
     return f"HTTP {status_code}: " if status_code else ""
 
 
@@ -182,21 +244,16 @@ class ApiErrorSummaryMixin:
     def _summarize_api_error(error: Exception, provider: Optional[str] = None) -> str:
         """Extract a human-readable one-liner from an API error.
 
-        Cloudflare HTML pages → ``<title>``; network/DNS failures (even SDK-wrapped) → offline hint;
+        Cloudflare HTML pages → ``<title>``; connect failures (even SDK-wrapped) → what failed and where;
         transport timeouts → connect/read phase plus the setting to raise; else truncated str(error).
         """
+        if isinstance(error, ReportedCauseError):
+            return error.display_text
         raw = str(error)
 
-        current: Optional[BaseException] = error
-        seen: set[int] = set()
-        while current is not None and id(current) not in seen:
-            seen.add(id(current))
-            if any(marker in str(current).lower() for marker in _NETWORK_RESOLUTION_MARKERS):
-                return (
-                    "Hermes can't reach the model provider. You may be offline. "
-                    "Check your internet connection and try again."
-                )
-            current = current.__cause__ or current.__context__
+        connect_failure = _connect_failure_summary(error)
+        if connect_failure:
+            return connect_failure
 
         from agent.timeout_error_summary import summarize_timeout_error
         timeout_summary = summarize_timeout_error(error, provider)
@@ -204,7 +261,7 @@ class ApiErrorSummaryMixin:
             return timeout_summary
 
         if is_provider_stream_parse_error(error):
-            return f"Malformed provider streaming response: {raw[:300]}"
+            return f"Malformed provider streaming response: {hidden_head(raw, 300, redact_sensitive_text)}"
 
         prefix = _http_prefix(error)
         # Cloudflare / proxy HTML pages: grab the <title> (and Ray ID) for a clean summary
@@ -222,12 +279,12 @@ class ApiErrorSummaryMixin:
             return hidden_head(raw, 1000, redact_sensitive_text)
 
         # JSON body errors from OpenAI/Anthropic SDKs
-        body = getattr(error, "body", None)
+        body = unwrap_error_list(getattr(error, "body", None))
         if isinstance(body, dict):
             msg = body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else body.get("message")
             if msg:
-                msg = ApiErrorSummaryMixin._coerce_api_error_detail(msg)
-                return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg[:300]}")
+                msg = hidden_head(ApiErrorSummaryMixin._coerce_api_error_detail(msg), 300, redact_sensitive_text)
+                return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg}")
 
         # SDK may leave body empty while httpx has the payload. Redact: the body is attacker-influenced
         # and may echo Authorization / x-api-key / request JSON.
@@ -242,7 +299,7 @@ class ApiErrorSummaryMixin:
                 snippet = ""
             if snippet:
                 try:
-                    payload = json.loads(snippet)
+                    payload = unwrap_error_list(json.loads(snippet))
                 except (json.JSONDecodeError, TypeError):
                     payload = None
                 if isinstance(payload, dict):
@@ -254,13 +311,15 @@ class ApiErrorSummaryMixin:
                 return hidden_head(f"{prefix}{snippet}", len(prefix) + 300, redact_sensitive_text)
 
         # Fallback: truncate the raw string but give more room than 200 chars
-        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{raw[:500]}")
+        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{hidden_head(raw, 500, redact_sensitive_text)}")
 
     def _mask_api_key_for_logs(self, key: Any) -> Optional[str]:
-        # Azure Foundry Entra ID bearer providers are callables — never invoke them in log
-        # paths; identify the auth surface instead.
+        # Callable bearer providers (Entra ID, key_cmd, Vertex/MiniMax OAuth) are never invoked in
+        # log paths; name the auth surface from the credential-source tag instead.
         if callable(key) and not isinstance(key, str):
-            return "<entra-id-bearer>"
+            from agent.credential_source import ENTRA_ID, credential_source
+
+            return f"<{credential_source(key) or ENTRA_ID}-bearer>"
         if not key:
             return None
         if len(key) <= 12:

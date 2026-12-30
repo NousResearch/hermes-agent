@@ -808,11 +808,12 @@ export interface SharedMetricsStartupLatencyParams {
 export interface SharedMetricsStartupLatencyResult {
   ok: boolean
 }
-/** One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage`` download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known. */
+/** One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage`` download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known, ``failure_class`` a closed reason for a failed run (anything else reads ``unknown``). */
 export interface SharedMetricsUpdateRunParams {
   profile?: string | null
   outcome: string
   failed_stage?: string | null
+  failure_class?: string | null
   mechanism?: string | null
   duration_ms?: number | null
   from_commit_date?: number | null
@@ -963,6 +964,7 @@ export interface ModelOptionProvider {
   usage_free_models?: string[] | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
+  selection_warnings?: Record<string, string> | null
   [key: string]: unknown
 }
 /** ``hermes_cli/inventory.py::_apply_capabilities``. */
@@ -1838,6 +1840,7 @@ export interface GroupsStateResult {
   room: Room
   driver_status?: RoomDriverStatus | null
   context?: RoomContext | null
+  workspace?: string | null
   change_events?: boolean | null
 }
 /** ``HostedRoomService.status(room_id)``; ``pending_actions`` rows are the exact attempt (``hosted_room_service.attempt_action``: ``kind`` + ``member_id``/``task_id``/``execution_generation``) or the driver's approval action (``kind: approval`` + run/session/approval context), or a stalled room preparation's Retry (``task_id`` ``prepare:<room_id>``, ``member_id`` the members not woken). ``member_activity`` lists live tasks in admission order (absent from older gateways). ``last_error`` is this room's last preparation failure, null once one succeeds. */
@@ -2254,7 +2257,7 @@ export interface ClientCapabilitiesParams {
   client?: CanonicalClientIdentity | null
   device?: UserDeviceDescriptor | UserDeviceOff | null
 }
-/** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
+/** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``, ``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
 export interface CanonicalClientIdentity {
   name: string
   version?: string | null
@@ -2337,12 +2340,14 @@ export interface MachineInfo {
   wsl?: boolean | null
   container?: boolean | null
 }
-/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. */
+/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its ``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder. */
 export interface CompletePathParams {
   profile?: string | null
   word?: string | null
   cwd?: string | null
   session_id?: string | null
+  draft?: boolean | null
+  cwd_explicit?: boolean | null
 }
 export interface CompletionItemsResult {
   items?: CompletionItem[]
@@ -2436,7 +2441,7 @@ export interface ProfileWorkerSession {
   title?: string
   last_active?: number
 }
-/** The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip. */
+/** The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip and ``earlier_ids`` every other id the chat was stored under (absent on older gateways). */
 export interface ProfileCanonicalSession {
   id: string
   resolved_id: string
@@ -2447,6 +2452,7 @@ export interface ProfileCanonicalSession {
   last_active?: number
   message_count?: number
   live_message_count?: number | null
+  earlier_ids?: string[]
 }
 /** ``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the active profile, no bundled skills); ``mirror_credentials`` and ``share_auth`` default on (the bot page's defaults) so a headless bot has a provider. */
 export interface ProfilesCreateParams {
@@ -2515,6 +2521,7 @@ export interface ProfilesDescribeResult {
   skills?: CapabilityEntry[]
   toolsets?: ToolsetEntry[]
   toolsets_pinned?: boolean
+  takes_offered_toolsets?: boolean
   mcp_servers?: McpServerEntry[]
 }
 export interface ProfileModelPin {
@@ -2550,6 +2557,7 @@ export interface ProfilesConfigureParams {
   confirm_expensive_model?: boolean | string | null
   disabled_skills?: string[] | null
   enabled_toolsets?: string[] | null
+  offered_toolsets?: string[] | null
   enabled_mcp_servers?: string[] | null
 }
 /** ``confirm_required`` mirrors ``config.set``: a guarded model pick wrote nothing yet. */
@@ -3086,6 +3094,7 @@ export interface ProjectTreeSession {
   parent_session_id?: string | null
   pinned?: boolean | null
   unread?: boolean | null
+  last_read_at?: number | null
   archived?: boolean | null
   actual_cost_usd?: number | null
   estimated_cost_usd?: number | null
@@ -3869,7 +3878,7 @@ export interface SessionListParams {
 export interface SessionListResult {
   sessions: SessionListRow[]
 }
-/** ``methods_session._session_row_summary``; ``resolved_id`` only on a title lookup that followed a compression lineage to its tip. */
+/** ``methods_profiles._session_row_summary``; ``resolved_id`` only on a title lookup that followed a compression lineage to its tip. */
 export interface SessionListRow {
   id: string
   resolved_id?: string | null
@@ -3879,6 +3888,8 @@ export interface SessionListRow {
   message_count?: number
   live_message_count?: number | null
   source?: string
+  unread?: boolean
+  last_read_at?: number | null
   _lineage_root_id?: string | null
 }
 export interface SessionMostRecentParams {
@@ -4437,6 +4448,7 @@ export interface CommandCatalogMeta {
   argument_mode?: ArgumentMode | null
   desktop?: string | null
   desktop_subcommands?: string[] | null
+  desktop_bare_only?: boolean | null
   slash_exec?: boolean | null
 }
 export type ArgumentMode = 'options' | 'text' | 'mixed'
@@ -4917,6 +4929,8 @@ export interface McpServerRuntimeRow {
   source: McpServerSource
   plugin?: string | null
   needs_auth?: boolean
+  icon_url?: string | null
+  icon_url_dark?: string | null
 }
 export type McpRuntimeStatus = 'connected' | 'disabled' | 'connecting' | 'failed' | 'lazy' | 'configured'
 /** ``preset`` (a CLI preset name) and/or ``config`` (url/command/args/env/headers/auth/tools); a ``bearer_token`` is written to the profile's .env, only the header template persists. */
@@ -5340,6 +5354,15 @@ export interface ListedProfileRoom {
   authority_claim?: RoomEvent | null
   event?: RoomEvent | null
   profile: string
+}
+export interface CanonicalRoomWorkspaceParams {
+  profile?: string | null
+  room_id: string
+  event_id: string
+  cwd: string
+}
+export interface CanonicalRoomWorkspaceResult {
+  workspace: string
 }
 export interface CanonicalShellExecParams {
   session_id: string
@@ -5809,7 +5832,7 @@ export interface WorkerScopeParams {
   birth: number
   secret: string
 }
-/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``; ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it. */
+/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``; ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``; ``compression_count`` means it takes the ``compression.count`` receipt. An owner predating any of them omits it. */
 export interface WorkerAdoption {
   execution_id: string
   session_id: string
@@ -5822,6 +5845,7 @@ export interface WorkerAdoption {
   publish_excluded_tail_ids?: boolean
   compaction_prompt?: boolean
   turn_clock?: boolean
+  compression_count?: boolean
   [key: string]: unknown
 }
 export interface WorkerPersistParams {
@@ -5952,7 +5976,7 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
-  approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | null
+  approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null
   jobs?: ApprovalJob[] | null
@@ -6060,6 +6084,8 @@ export interface CanonicalSessionListRow {
   workspace?: string | null
   last_active_at?: number | null
   pinned?: boolean | null
+  unread?: boolean | null
+  last_read_at?: number | null
 }
 export interface CanonicalInterruptParams {
   profile?: string | null
@@ -6160,6 +6186,7 @@ export interface CanonicalSubmitParams {
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
   observe_computer?: boolean
+  automatic?: boolean
 }
 export interface CanonicalTurnAuthor {
   id?: string | null
@@ -6486,7 +6513,7 @@ export interface SetupBuildAnswer {
   build: string
   label?: string | null
 }
-/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is the agent creating a scheduled job: ``description`` is the job as the user will see it, ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit`` is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``. A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry ``include`` (the 1-based indices to keep, absent = all). An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
+/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is the agent creating a scheduled job: ``description`` is the job as the user will see it, ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit`` is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``. ``spend`` is the agent starting one paid job: ``description`` is what it costs, only ``once`` / ``deny``. A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry ``include`` (the 1-based indices to keep, absent = all). An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
 export interface ApprovalRequestParams {
   session_id: string
   request_id: string
@@ -6513,7 +6540,7 @@ export interface ApprovalRequestParams {
   file_diff?: ApprovalFileDiff | null
   [key: string]: unknown
 }
-export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'
+export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend'
 export type ApprovalAccessLevel = 'read' | 'read_write'
 /** What a connector call will do, read from its own arguments (``tools/connectors/effects.py``): who receives it, the signed-in account that acts (null until a call on that connector has reported one), whether it can be undone (null when unknown), and what the card did not read. */
 export interface ApprovalEffect {
@@ -6789,6 +6816,7 @@ export interface GatewayReadyPayload {
   reply_surface?: boolean | null
   hud_origin?: boolean | null
   observe_computer?: boolean | null
+  automatic_turns?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
@@ -6890,6 +6918,7 @@ export interface StreamDeltaPayload {
   rendered?: string | null
   verbose?: boolean | null
 }
+export type EmptyPayload = Record<string, never>
 /** ``prompt_turn._interim_assistant_cb`` / ``agent_callbacks`` interim_assistant_callback. */
 export interface MessageInterimPayload {
   text: string
@@ -6917,6 +6946,7 @@ export interface MessageCompletePayload {
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
   unsaved?: string | null
+  silent?: boolean | null
   runtime_footer?: string | null
 }
 /** ``prompt_turn._result_status``. */
@@ -6944,6 +6974,7 @@ export interface PersistedTurn {
 export interface StatusUpdatePayload {
   kind: string
   text: string
+  outcome?: 'compacted' | 'deferred' | 'skipped' | 'failed' | null
 }
 /** ``usage``: the status-bar view (``server._get_usage``), sent by the embedded backend's ticker (``server._start_usage_ticker``) and by a canonical local viewer's gateway after every API call and at turn end (``gateway/session_usage.py::usage_frame``). Read this. Deprecated: the top-level session-cumulative counters (``usage_stats``, the ``session.stats`` dict) that the gateway frame also carries. They are kept for existing readers; new readers use ``usage``, or ``session.stats`` for the raw counters. The embedded ticker never sends them. */
 export interface SessionUsagePayload {
@@ -7472,6 +7503,8 @@ export interface RpcMethods {
   'groups.state': { params: GroupsStateParams; result: GroupsStateResult }
   /** Durably cancel queued or running work for one hosted room. */
   'groups.stop': { params: GroupsStopParams; result: GroupsStopResult }
+  /** Forward a working directory change to the gateway that owns the group chat. */
+  'groups.workspace.set': { params: CanonicalRoomWorkspaceParams; result: CanonicalRoomWorkspaceResult }
   /** Fail a not-yet-claimed handoff (client poll timeout); CAS against the watcher. */
   'handoff.fail': { params: HandoffFailParams; result: HandoffFailResult }
   /** Queue a handoff to a messaging platform's home channel; the gateway watcher claims it. */
@@ -7940,6 +7973,7 @@ export const RPC_METHODS = [
   'groups.send',
   'groups.state',
   'groups.stop',
+  'groups.workspace.set',
   'handoff.fail',
   'handoff.request',
   'handoff.state',
@@ -8177,6 +8211,7 @@ export interface CanonicalRpcMethods {
   /** Operator only: seat a peer member over a machine in this home's saved gateway list. */
   'groups.peer.seat': { params: GroupsPeerSeatParams; result: GroupsPeerRegisterResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
+  'groups.workspace.set': { params: CanonicalRoomWorkspaceParams; result: CanonicalRoomWorkspaceResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
@@ -8279,6 +8314,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.revoke',
   'groups.peer.seat',
   'groups.retry',
+  'groups.workspace.set',
   'image.attach_bytes',
   'inbox.list',
   'inbox.read',
@@ -8504,6 +8540,8 @@ export interface BackendGatewayEventMap {
   'reasoning.available': StreamDeltaPayload
   /** One streamed chunk of the model's reasoning. */
   'reasoning.delta': StreamDeltaPayload
+  /** The model opened a thinking block; its text may come much later, in one piece, or never. */
+  'reasoning.started': EmptyPayload
   /** The backend withdrew an open server→client request; clear the matching card only. */
   'request.cancel': RequestCancelPayload
   /** Background review of the last turn finished. */
@@ -8560,6 +8598,8 @@ export interface BackendGatewayEventMap {
   'tool.progress': ToolProgressPayload
   /** A tool call began (stable id + full args). */
   'tool.start': ToolStartPayload
+  /** The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete. */
+  'turn.finishing': EmptyPayload
   /** Barge-in: the spoken interjection interrupted the turn; no payload. */
   'voice.interrupted': Record<string, never>
   /** Live STT text so far while the user is still speaking. */
@@ -8623,6 +8663,7 @@ export const GATEWAY_EVENT_TYPES = [
   'reaction',
   'reasoning.available',
   'reasoning.delta',
+  'reasoning.started',
   'request.cancel',
   'review.summary',
   'session.control.update',
@@ -8651,6 +8692,7 @@ export const GATEWAY_EVENT_TYPES = [
   'tool.output_risk',
   'tool.progress',
   'tool.start',
+  'turn.finishing',
   'voice.interrupted',
   'voice.partial',
   'voice.status',

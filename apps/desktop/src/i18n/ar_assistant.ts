@@ -49,12 +49,12 @@ export const arAssistant = {
       loadingResponse: 'جار تحميل الرد...',
       waitingForModel: model => `بانتظار ${model}`,
       waitingForResponse: 'بانتظار الرد',
-      waitingFirstToken: model => `بانتظار ${model} · الرمز الأول`,
       waitingSlowModel: model => `بانتظار ${model} · يستغرق وقتاً أطول من المعتاد`,
       waitingSlowResponse: 'يستغرق وقتاً أطول من المعتاد',
       stillThinking: 'ما زال يفكّر',
       reviewingToolOutput: 'مراجعة مخرجات الأداة',
       continuingWithModel: model => `المتابعة مع ${model}`,
+      finishingUp: 'جارٍ الإنهاء',
       resumeWhenBackgroundDone: count =>
         count === 1 ? 'سيُستأنف عند انتهاء المهمة الخلفية' : `سيُستأنف عند انتهاء ${count} مهام خلفية`,
       thinking: 'يفكر...',
@@ -392,6 +392,11 @@ export const arAssistant = {
         title: 'السماح بهذا التغيير في الملف؟',
         partial: 'هذا التغيير أطول من أن يُعرض كاملًا: تم حذف الجزء الأوسط.'
       },
+      spend: {
+        title: 'بدء هذا الفيديو المدفوع؟',
+        timedOutSystemLine:
+          'انتهت مهلة الموافقة — لم يبدأ الفيديو ولم يُخصم أي مبلغ. اطلب من Hermes المحاولة مرة أخرى إن كنت لا تزال تريده.'
+      },
       schedule: {
         title: 'جدولة هذه المهمة؟',
         allowSession: 'السماح لهذه المحادثة',
@@ -467,6 +472,16 @@ export const arAssistant = {
       copyPath: 'نسخ المسار',
       failedCalls: (count: number) => `عدد استدعاءات الأدوات الفاشلة: ${count}`,
       notRecordedCalls: (count: number) => `عدد استدعاءات الأدوات الإضافية غير المسجلة: ${count}`,
+      drafting: {
+        browser: 'جارٍ تحضير إجراء المتصفح…',
+        command: 'جارٍ كتابة الأمر…',
+        delegate: 'جارٍ تحضير المهمة…',
+        edit: 'جارٍ تحضير التعديل…',
+        lookup: 'جارٍ تحضير الاطلاع على الملفات…',
+        other: 'جارٍ تحضير استدعاء الأداة…',
+        page: 'جارٍ التحضير لفتح الصفحة…',
+        search: 'جارٍ تحضير البحث…'
+      },
       skillActivity: {
         loading: 'جارٍ تحميل المهارة',
         loaded: 'تم تحميل المهارة',
@@ -507,6 +522,39 @@ export const arAssistant = {
       loadingFullOutput: 'جارٍ التحميل…',
       loadFullOutputFailed: 'تعذر تحميل المخرجات الكاملة',
       retryLoadFullOutput: 'إعادة المحاولة',
+      inputLabel: 'الإدخال',
+      outputLabel: 'الإخراج',
+      noOutput: 'لا توجد مخرجات.',
+      copyInput: 'نسخ الإدخال',
+      inputTruncated: (shown, total) => `… (يتم عرض ${shown} من ${total} حرفًا — استخدم «نسخ الإدخال» للقيمة الكاملة)`,
+      usingIntegration: service => `جارٍ استخدام ${service}`,
+      usedIntegration: service => `تم استخدام ${service}`,
+      usedIntegrationsTwo: (first, second) => `تم استخدام ${first} و${second}`,
+      usedIntegrationsMore: (first, second, extra) => `تم استخدام ${first} و${second} و${extra} غيرها`,
+      nativeTitles: {
+        delegate_task: { done: 'تم تفويض مهمة', pending: 'جارٍ تفويض مهمة' },
+        desktop_project: { done: 'تم تحديث مساحة العمل', pending: 'جارٍ تحديث مساحة العمل' },
+        kanban_attach: { done: 'تم إرفاق ملف بمهمة', pending: 'جارٍ إرفاق ملف بمهمة' },
+        kanban_attach_url: { done: 'تم إرفاق رابط بمهمة', pending: 'جارٍ إرفاق رابط بمهمة' },
+        kanban_attachments: { done: 'تم التحقق من مرفقات المهمة', pending: 'جارٍ التحقق من مرفقات المهمة' },
+        kanban_block: { done: 'تم حظر مهمة', pending: 'جارٍ حظر مهمة' },
+        kanban_comment: { done: 'تم التعليق على مهمة', pending: 'جارٍ التعليق على مهمة' },
+        kanban_complete: { done: 'تم إكمال مهمة', pending: 'جارٍ إكمال مهمة' },
+        kanban_create: { done: 'تم إنشاء مهمة', pending: 'جارٍ إنشاء مهمة' },
+        kanban_heartbeat: { done: 'تم تحديث تقدم المهمة', pending: 'جارٍ تحديث تقدم المهمة' },
+        kanban_link: { done: 'تم ربط المهام', pending: 'جارٍ ربط المهام' },
+        kanban_list: { done: 'تم التحقق من المهام', pending: 'جارٍ التحقق من المهام' },
+        kanban_request_changes: { done: 'تم طلب تعديلات على المهمة', pending: 'جارٍ طلب تعديلات على المهمة' },
+        kanban_request_review: { done: 'تم طلب مراجعة المهمة', pending: 'جارٍ طلب مراجعة المهمة' },
+        kanban_schedule: { done: 'تمت جدولة مهمة', pending: 'جارٍ جدولة مهمة' },
+        kanban_show: { done: 'تم فتح مهمة', pending: 'جارٍ فتح مهمة' },
+        kanban_unblock: { done: 'تم إلغاء حظر مهمة', pending: 'جارٍ إلغاء حظر مهمة' },
+        manage_connections: { done: 'تم التحقق من الاتصالات', pending: 'جارٍ التحقق من الاتصالات' },
+        session_search: { done: 'تم البحث في المحادثات السابقة', pending: 'جارٍ البحث في المحادثات السابقة' },
+        skill_manage: { done: 'تم تحديث مهارة', pending: 'جارٍ تحديث مهارة' },
+        skill_view: { done: 'تم تحميل مهارة', pending: 'جارٍ تحميل مهارة' },
+        skills_list: { done: 'تم التحقق من المهارات', pending: 'جارٍ التحقق من المهارات' }
+      },
       actions: {
         read: 'قراءة',
         reading: 'جار القراءة',
@@ -517,7 +565,8 @@ export const arAssistant = {
         ran: 'تم التشغيل',
         running: 'جار التشغيل',
         ranCode: 'تم تشغيل الكود',
-        runningCode: 'جار البرمجة'
+        runningCode: 'جار البرمجة',
+        blocked: 'تم الحظر'
       },
       prefixes: {
         browser: 'المتصفح',

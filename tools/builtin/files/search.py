@@ -31,7 +31,8 @@ from terminal_backends.local import (
 )
 from tools import context as tool_interrupt
 from agent.redaction.cut import CONTEXT_CHARS, Hide, seal
-from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult, normalize_search_pagination
+from tools.builtin.files.models import (
+    ExecuteResult, SearchMatch, SearchResult, ZeroMatchHint, normalize_search_pagination)
 
 if TYPE_CHECKING:
     from tools.builtin.files.operations import Shell
@@ -224,8 +225,22 @@ _STDERR_RETAIN_BYTES = 64 * 1024
 _OMITTED_DIAGNOSTICS_RE = re.compile(r"^rg: \.\.\. (\d+) more diagnostic line\(s\) omitted$")
 
 
-def _omitted_diagnostics_line(count: int) -> str:
+def _omitted_diagnostics_line(count: int | str) -> str:
     return f"rg: ... {count} more diagnostic line(s) omitted"
+
+
+def _held_diagnostics_reader() -> str:
+    """Shell stage that prints its stdin (grep/find stderr) at EOF, keeping about
+    ``_STDERR_RETAIN_BYTES`` of it. Past the cap it still keeps the first permission line and the
+    first other line, and tallies the remaining permission lines. Ignoring TERM lets it report
+    after a timeout has ended the search; the subshell keeps that out of the session. A host
+    without awk keeps everything."""
+    return ("( trap '' TERM; command -v awk >/dev/null || { err=$(cat); printf '%s\\n' \"$err\"; exit; }; LC_ALL=C awk '"
+            "{ p = /^(grep|find): .+: Permission denied$/; k += length($0) + 1 } "
+            f"k <= {_STDERR_RETAIN_BYTES} || !seen[p] {{ seen[p] = 1; kept[++n] = $0; next }} "
+            "p { more++ } "
+            "END { for (i = 1; i <= n; i++) print kept[i]; "
+            f"if (more) printf \"{_omitted_diagnostics_line('%d')}\\n\", more }}' )")
 
 
 def _omitted_diagnostic_count(diagnostics: str) -> int:
@@ -444,6 +459,27 @@ def _pattern_has_regex_newline(pattern: str) -> bool:
     ``\\n`` escape with an ODD number of backslashes (``\\\\n`` is a literal
     backslash+n and must not count)."""
     return "\n" in pattern or bool(_REGEX_NEWLINE_ESCAPE_RE.search(pattern))
+
+
+_RG_NAME_FILTER_TYPE = "hermesglob"
+
+
+def _rg_name_filter_words(glob: str, quote) -> list[str]:
+    """rg words restricting a walk to file names matching ``glob`` WITHOUT
+    un-ignoring anything. ``--glob <pat>`` is an rg *override*: overrides beat
+    .gitignore, so ``-g '*.py'`` returned gitignored ``.py`` files and ``-g '*'``
+    walked ``node_modules``/``.git``/hidden dirs wholesale. A file *type* is a
+    basename filter applied after ignore rules, so the walk stays the same as a bare
+    ``rg`` (hidden files that match are still listed, as before). Types match
+    basenames only, so a leading ``**/`` is dropped; path-scoped (``src/*.py``),
+    negated, or colon-bearing globs (``:`` is the type-definition separator) keep
+    the override form."""
+    name = glob
+    while name.startswith("**/"):
+        name = name[3:]
+    if not name or "/" in name or ":" in name or name.startswith("!"):
+        return ["--glob", quote(glob)]
+    return ["--type-add", quote(f"{_RG_NAME_FILTER_TYPE}:{name}"), "-t", _RG_NAME_FILTER_TYPE]
 
 
 def _is_line_oriented_newline_error(error: Optional[str]) -> bool:
@@ -784,7 +820,7 @@ class Searcher:
                 exit_code = 124
                 break
         if proc.poll() is None:
-            _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
+            _kill_process_group_posix(proc, fast_poll=exit_code is None and bounded.is_set())
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -985,6 +1021,7 @@ class Searcher:
                 merged.matches.extend(sub.matches)
                 merged.files.extend(sub.files)
                 merged.counts.update(sub.counts)
+                merged.zero_match_hints.extend(sub.zero_match_hints)
                 merged.total_count += sub.total_count
                 merged.truncated = merged.truncated or sub.truncated
             merged.matches = merged.matches[:limit]
@@ -1030,7 +1067,7 @@ class Searcher:
                "(or pass a simpler substring)."),
     )
 
-    def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[str]:
+    def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[ZeroMatchHint]:
         """Steering hint for a 0-match content search, or None: a bare zero gives the
         model nothing to act on, so run cheap count-only rg probes (case-insensitive,
         hidden/ignored, fixed-string) and report the first that hits."""
@@ -1039,7 +1076,7 @@ class Searcher:
             return None
         rg = self._quote_executable(rg_executable)
         has_meta = bool(re.search(r"[.\[\](){}?*+^$\\|]", pattern))
-        glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
+        glob_expr = (" " + " ".join(_rg_name_filter_words(file_glob, self.shell.quote))) if file_glob else ""
         for flags, template in self._ZERO_MATCH_PROBES:
             if flags == "-F" and not has_meta:
                 continue
@@ -1052,16 +1089,13 @@ class Searcher:
             probe_words = [rg, flags, _rg_crlf_flag(pattern), "--count-matches", glob_expr_probe,
                            "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
-            total, per_file = 0, []
+            hits = []
             for line in (probe.stdout or "").strip().splitlines():
                 p, _sep, n = line.rpartition(":")
                 if n.isdigit():
-                    total += int(n)
-                    per_file.append(p)
-            if total > 0:
-                extra = len(per_file) - 5
-                paths = ", ".join(per_file[:5]) + (f" (+{extra} more)" if extra > 0 else "")
-                return template.format(total=total, n=len(per_file), paths=paths)
+                    hits.append((p or path, int(n)))  # a single-file root prints a bare count
+            if hits:
+                return ZeroMatchHint(template, tuple(hits))
         return None
 
     def hidden_match_counts(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[dict[str, int]]:
@@ -1393,7 +1427,8 @@ class Searcher:
         root_args = " ".join(self.shell.quote_native(root) for root in command_roots)
         cd_prefix = f"cd {self.shell.quote(scoped_common)} && " if scoped_common else ""
         # ``--`` terminates options so a dash-prefixed root is never parsed as a flag.
-        rg_cmd = (f"{rg} --files{sort_arg} -g {self.shell.quote(glob_pattern)}"
+        name_filter = " ".join(_rg_name_filter_words(glob_pattern, self.shell.quote))
+        rg_cmd = (f"{rg} --files{sort_arg} {name_filter}"
                   f"{exclusion_args} -- {root_args}")
         result = self._run_rg_bounded([rg_cmd], fetch_limit, timeout=60, native_ok=not scoped_common,
                                       merge_stderr=True,
@@ -1453,6 +1488,9 @@ class Searcher:
         if permission_only and not all_files:
             return SearchResult(files=[], total_count=0,
                                 warning=f"{warning} {_PERMISSION_SEARCH_HINT}", **skip)
+        if not all_files and not warning and not limit_reason and name_filter.startswith("--type-add"):
+            # A bare zero reads as "no such file", and a file looked up by its exact name may be an ignored one.
+            warning = "No match among the files searched. A file excluded by .gitignore or another ignore rule may still exist."
         return SearchResult(
             files=all_files[offset:offset + limit], total_count=len(all_files),
             truncated=len(all_files) > offset + limit or bool(limit_reason),
@@ -1478,7 +1516,8 @@ class Searcher:
             except Exception:  # health: allow BLE001 -- advisory hint probe must never fail a completed search
                 hint = None
             if hint:
-                result.warning = hint if not result.warning else f"{result.warning} {hint}"
+                result.zero_match_hints.append(hint)
+                result.warning = hint.text() if not result.warning else f"{result.warning} {hint.text()}"
         # rg auto-enables --multiline for \n patterns, so the line-oriented
         # explanation only applies to the grep fallback.
         if used_rg:
@@ -1498,10 +1537,16 @@ class Searcher:
         fetch_limit = limit + offset + 1 + (200 if context > 0 else 0)
         row_mark = _FILE_ROW_MARK if output_mode == "files_only" else ""
         if line_cap:  # grep/find pipelines: shell only, with the column cap
-            parts = cmd_parts + ["|", "head", "-n", str(fetch_limit)]
+            parts = cmd_parts + ["2>&3", "|", "head", "-n", str(fetch_limit)]
             if output_mode not in ("files_only", "count"):
                 parts += ["|", "cut", "-c1-2000"]
-            result = self.shell.run("set -o pipefail; " + " ".join(parts) + _mark_rows(row_mark), timeout=60)
+            # Diagnostics are written piecemeal while rows are still being printed ("find: 'grep'
+            # terminated by signal 13" once a page fills), so merged live they split rows and the
+            # page looks short and final. fd 3 stays open in every row stage, so the reader sees EOF,
+            # and prints, only after the last row.
+            result = self.shell.run(
+                "set -o pipefail; { { " + " ".join(parts) + _mark_rows(row_mark)
+                + "; } 3>&1 1>&4 | " + _held_diagnostics_reader() + "; } 4>&1", timeout=60)
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)
@@ -1532,7 +1577,7 @@ class Searcher:
             cmd_parts.extend(["-C", str(context)])
         cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
-            cmd_parts.extend(["--glob", self.shell.quote(file_glob)])
+            cmd_parts.extend(_rg_name_filter_words(file_glob, self.shell.quote))
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # Quoting protects shell syntax, not rg's option parser (also on native argv).

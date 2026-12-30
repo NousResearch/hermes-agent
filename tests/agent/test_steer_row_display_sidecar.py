@@ -111,7 +111,7 @@ def test_steers_a_mid_turn_compaction_overwrote_each_show_once_on_every_read(db,
     seed_session(db, "sid", "cli")
     seed_messages(db, "sid", *_oversized_active_turn())
     original = conversation(db, "sid")
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     compacted = _make_compressor().compress(original, current_tokens=90_000, force=True)
     _ensure_compressed_has_user_turn(original, compacted)
     db.messages.compact("sid", [NewMessage.from_live(m) for m in compacted])

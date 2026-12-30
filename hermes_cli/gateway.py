@@ -73,7 +73,7 @@ from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gat
 # Module level on purpose: the update's restart watcher runs after the checkout moved, when a lazy
 # import would load the REPLACEMENT tree (tests/hermes_cli/test_update_post_swap_imports.py).
 from hermes_cli.gateway_restart_env import restart_watcher_env, settle_host_respawn
-from hermes_cli.gateway_bundled_env import systemd_env_line as _systemd_env_line
+from hermes_cli.gateway_bundled_env import fits_systemd_line, systemd_env_line as _systemd_env_line, systemd_quoted, systemd_unquoted
 from hermes_cli.gateway_ld_library_path import durable_ld_library_path
 from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, account_identity, account_ids, render_systemd_unit, resolved_unit_account, unit_service_user, unknown_group
 from hermes_cli.gateway_restart_watcher import watcher_source
@@ -1114,7 +1114,7 @@ def _unit_environment_value(unit_path: Path, name: str) -> str | None:
             continue
         body = body[len("Environment=") :].strip()
         if body.startswith('"') and body.endswith('"'):
-            body = body[1:-1].replace('\\"', '"').replace("\\\\", "\\").replace("%%", "%")
+            body = systemd_unquoted(body[1:-1])
         if body.startswith(f"{name}="):
             return body.split("=", 1)[1].strip() or None
     return None
@@ -1853,7 +1853,7 @@ def _force_kill_survivors(survivors, *, kill=None) -> None:
 from hermes_cli.gateway_profile_lifecycle import mark_planned_stop as _mark_planned_stop
 
 
-def stop_profile_gateway(expected_pid: int | None = None) -> bool:
+def stop_profile_gateway(expected_pid: int | None = None, *, restart: bool = False) -> bool:
     """Stop only this profile's gateway via its PID file; True if a process was stopped. Without a supervisor
     the pidfile can be stale while a live orphan holds the webhook port, so fall back to the orphan-aware scan.
     After the kill, sweep orphans whose pidfile entry a prior restart overwrote: one live gateway (#75936).
@@ -1884,10 +1884,10 @@ def stop_profile_gateway(expected_pid: int | None = None) -> bool:
         # Capture identity BEFORE the drain (as _escalate_wedged_gateway does): if the PID is
         # recycled during the wait, terminate_pid's start-time mismatch refuses the taskkill.
         expected_start_time = get_process_start_time(pid)
-        if not _drain_gateway_pid(pid, _windows_stop_drain_timeout()):
+        if not _drain_gateway_pid(pid, _windows_stop_drain_timeout(), restart=restart):
             _force_terminate_known_gateway_pids({pid: expected_start_time})
     else:
-        _mark_planned_stop(pid)
+        _mark_planned_stop(pid, restart=restart)
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -2874,7 +2874,8 @@ def _ld_library_path_line(system: bool, target_home_dir: str | None = None) -> s
     components = durable_ld_library_path(os.environ.get("LD_LIBRARY_PATH", ""), lambda: _installed_unit_ld_library_path(system))
     if target_home_dir is not None:
         components = [_remap_path_for_user(p, target_home_dir) for p in components]
-    return _systemd_env_line("LD_LIBRARY_PATH", ":".join(components)) if components else ""
+    path = ":".join(filter(fits_systemd_line, components))
+    return _systemd_env_line("LD_LIBRARY_PATH", path) if path else ""
 
 
 def _hermes_home_for_target_user(target_home_dir: str) -> str:
@@ -2988,8 +2989,7 @@ def _append_node_dir_for_service(path_entries: list[str], hermes_root: Path | No
 
 def _systemd_command(argv: list[str]) -> str:
     """Quote argv for systemd, including its non-shell specifier expansion."""
-    return " ".join('"' + part.replace("\\", "\\\\").replace('"', '\\"')
-                    .replace("%", "%%").replace("$", "$$") + '"' for part in argv)
+    return " ".join(systemd_quoted(part).replace("$", "$$") for part in argv)
 
 
 def _prepare_service_launcher(*, system: bool = False, run_as_user: str | None = None) -> None:
@@ -3072,7 +3072,7 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
     path_entries.extend(_build_user_local_paths(user_home, path_entries))
     path_entries.extend(_build_wsl_interop_paths(path_entries))
     path_entries.extend(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"])
-    sane_path = ":".join(path_entries)
+    sane_path = ":".join(filter(fits_systemd_line, path_entries))  # a dir no unit line can hold is left out
     start = installation_command(project_root, [*shlex.split(profile_arg), "gateway", "run"],
                             python=python_path, home=hermes_home)
     cleanup = installation_command(project_root, module="gateway.cgroup_cleanup",
@@ -5324,7 +5324,7 @@ def _cmd_restart(args):
         return
     refuse_restart_of_service_managed_gateway(supervised_pid)
 
-    if stop_profile_gateway():
+    if stop_profile_gateway(restart=True):  # drains as a restart: state and chat notices say so
         print("✓ Stopped gateway for this profile")
     _wait_for_gateway_exit(timeout=10.0, force_after=5.0)
     _wait_for_api_server_port_free()

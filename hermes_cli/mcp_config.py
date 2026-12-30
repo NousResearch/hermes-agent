@@ -439,13 +439,13 @@ def probe_connect_timeout(config: dict) -> float:
 
 def _probe_single_server(
     name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None,
-    inventory: bool = True,
+    inventory: bool = True, dropped_out: Optional[dict] = None,
 ) -> list[tuple[str, str]]:
     """Temporarily connect to one MCP server, list its tools, disconnect.
 
     Returns ``(tool_name, description)`` tuples; raises on connection failure. ``details`` is an
     out-param filled with ``initialized`` and, with ``inventory``, ``schema_chars``/``prompts``/``resources``
-    so the return shape stays stable.
+    so the return shape stays stable; ``dropped_out`` gets the tools the listing guard skipped.
     """
     from hermes_cli.profiles_run_elsewhere import require_home_runs_here
     require_home_runs_here()
@@ -489,6 +489,8 @@ def _probe_single_server(
                 if len(desc) > 80:
                     desc = desc[:77] + "..."
                 tools_found.append((t.name, desc))
+            if dropped_out is not None:
+                dropped_out.update(server._dropped_tools)
             if details is not None and inventory:
                 try:
                     import json as _json
@@ -1243,8 +1245,9 @@ def cmd_mcp_test(args):
         _info("Auth: none")
 
     start = time.monotonic()
+    dropped: dict = {}
     try:
-        tools = _probe_single_server(name, cfg)
+        tools = _probe_single_server(name, cfg, dropped_out=dropped)
     except Exception as exc:
         elapsed = time.monotonic() - start
         _error(f"Connection failed ({elapsed:.1f}s): {_probe_failure_reason(exc)}")
@@ -1252,6 +1255,8 @@ def cmd_mcp_test(args):
         return 1
     _success(f"Connected ({(time.monotonic() - start) * 1000:.0f}ms)")
     _success(f"Tools discovered: {len(tools)}")
+    for dropped_name, reason in sorted(dropped.items()):
+        _warning(f"Skipped tool '{dropped_name}': its definition is invalid ({reason})")
     if tools:
         print()
         _print_tools(tools, 36, 55)

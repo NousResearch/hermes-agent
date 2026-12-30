@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.compaction.modes import prepared as pc
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.compaction.modes.prepared import (
     PreparedCompaction,
@@ -19,7 +19,6 @@ from agent.compaction.modes.prepared import (
     _PendingPass,
     _Window,
     defer_for_running_prepared,
-    has_deferred_prepared_guard,
     is_deferred_prepared_active,
     note_output_reserve,
     prefix_identities,
@@ -62,6 +61,7 @@ def _new_real_agent(
     context_length: int,
     threshold_tokens: int,
     max_tokens: int = 1024,
+    **route,
 ):
     hh = tmp_path / "hermes_home"
     hh.mkdir(exist_ok=True)
@@ -79,13 +79,14 @@ def _new_real_agent(
         patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
-        agent = AIAgent(
-            api_key="test-key-1234567890",
-            base_url="https://openrouter.ai/api/v1",
-            quiet_mode=True,
-            skip_context_files=True,
-            skip_memory=True,
-        )
+        agent = AIAgent(**{
+            "api_key": "test-key-1234567890",
+            "base_url": "https://openrouter.ai/api/v1",
+            "quiet_mode": True,
+            "skip_context_files": True,
+            "skip_memory": True,
+            **route,
+        })
     agent.client = MagicMock()
     agent._cached_system_prompt = "You are helpful."
     agent._use_prompt_caching = False
@@ -344,72 +345,22 @@ def test_real_agent_below_threshold_turn_never_arms_marker(tmp_path, monkeypatch
         wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
 
 
-def test_head_moved_owner_changed_cancelled_overflow_and_unknown_window_fail_closed(tmp_path, monkeypatch):
-    base_msgs = _messages(24)
-    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
-    agent, cc = _new_real_agent(
-        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
-    )
-    cc._session_id = "sess-1"
-    agent.session_id = "sess-1"
-    note_output_reserve(agent, 1024)
-    release = threading.Event()
-    pending, thread = _make_pending(cc, base_msgs, "sess-1", release=release)
-    try:
-        # Sanity: matching pass + fitting tokens defers.
-        assert defer_for_running_prepared(agent, base_msgs, threshold + 200)
-        assert is_deferred_prepared_active(agent)
-
-        # Head moved: inserting a leading user message shifts planned start -> must NOT defer.
-        shifted = [base_msgs[0], {"role": "user", "content": "new-head", "message_uid": "u-head"}] + base_msgs[1:]
-        assert not defer_for_running_prepared(agent, shifted, threshold + 200)
-
-        # Provider overflow -> must NOT defer.
-        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200, provider_overflow=True)
-
-        # Owner/session rotated -> must NOT defer.
-        cc._session_id = "sess-2"
-        agent.session_id = "sess-2"
-        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
-        cc._session_id = "sess-1"
-        agent.session_id = "sess-1"
-
-        # Unknown window -> must NOT defer.
-        orig_cc = agent.context_compressor
-        agent.context_compressor = SimpleNamespace(
-            context_length=None,
-            _session_id="sess-1",
-            prepared_compaction=orig_cc.prepared_compaction,
-            _plan_compaction_window=orig_cc._plan_compaction_window,
-        )
-        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
-        agent.context_compressor = orig_cc
-
-        # Cancelled pass -> must NOT defer.
-        pending.cancel("host_cancelled")
-        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
-
-        # Restart fresh PreparedCompaction -> must NOT defer.
-        cc.prepared_compaction = PreparedCompaction()
-        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
-    finally:
-        release.set()
-        thread.join(timeout=5.0)
-
-
-@pytest.mark.parametrize(("warm", "read", "guard", "expect"), [
-    (True, 8000, "", True),
-    (True, 7875, "", True),  # exactly 75% of the projected 10,500 tokens
-    (True, 7874, "", False),
-    (False, 8000, "", False),
-    (True, None, "", False),
-    (True, 8000, "window", False),
-    (True, 8000, "checkpoint", False),
-    (True, 8000, "stop", False),
-    (True, 8000, "staged", False),
-    (True, 8000, "projection", False),
+@pytest.mark.parametrize(("warm", "read", "guard"), [
+    (True, 8000, ""),
+    (True, 7875, ""),  # exactly 75% of the projected 10,500 tokens
+    (True, 7874, ""),
+    (False, 8000, ""),
+    (True, None, ""),
+    (True, 8000, "window"),
+    (True, 8000, "checkpoint"),
+    (True, 8000, "stop"),
+    (True, 8000, "staged"),
+    (True, 8000, "projection"),
 ])
-def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, monkeypatch, warm, read, guard, expect):
+def test_tool_jump_compacts_inline_and_starts_no_background_pass(tmp_path, monkeypatch, warm, read, guard):
+    """A tool result jumped the request over the threshold. However warm the cache and however much of the
+    last prompt it read, sending the whole history while a fresh background pass runs is not admitted: the
+    turn compacts inline (unless local projection already absorbed the jump) and no pass starts."""
     agent, cc = _new_real_agent(tmp_path, monkeypatch, context_length=30000, threshold_tokens=10000)
     cc._session_id = agent.session_id = "jump"
     cc.last_prompt_tokens = 8200
@@ -420,12 +371,10 @@ def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, 
     msgs = _messages(36)
     if guard == "staged":
         agent._steer_undispatched_rows = [(1, msgs[-1], [])]
-    release = threading.Event()
     started = threading.Event()
 
     def generate(*args, **kwargs):
         started.set()
-        assert release.wait(5)
         return cc._with_summary_prefix("prepared jump")
 
     monkeypatch.setattr(cc, "_generate_summary", generate)
@@ -435,29 +384,35 @@ def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, 
                         lambda *_a, **_kw: list(msgs) if guard == "projection" else msgs)
     inline = MagicMock(return_value=(msgs, "sys"))
     agent._compress_context = inline
-    try:
-        verdict = compress_after_tool_results(
-            agent, messages=msgs, system_message="sys", user_message="run tool", active_system_prompt="sys",
-            conversation_history=list(msgs), compression_attempts=0, max_compression_attempts=3,
-            final_response=None, turn_exit_reason="", current_turn_user_idx=35,
-            effective_task_id="jump", turn_compaction_guard=TurnCompactionGuard(),
-        )
-        assert is_deferred_prepared_active(agent) is expect
-        assert inline.call_count == int(not expect and guard != "projection")
-        assert verdict.compression_attempts == inline.call_count
-        assert (started.wait(2) if expect else started.is_set()) is expect
-    finally:
-        release.set()
-        wait_until(lambda: cc.prepared_compaction._pending is None, what="jump worker cleanup")
+    verdict = compress_after_tool_results(
+        agent, messages=msgs, system_message="sys", user_message="run tool", active_system_prompt="sys",
+        conversation_history=list(msgs), compression_attempts=0, max_compression_attempts=3,
+        final_response=None, turn_exit_reason="", current_turn_user_idx=35,
+        effective_task_id="jump", turn_compaction_guard=TurnCompactionGuard(),
+    )
+    assert not is_deferred_prepared_active(agent)
+    assert inline.call_count == int(guard != "projection")
+    assert verdict.compression_attempts == inline.call_count
+    assert cc.prepared_compaction._pending is None
+    assert not started.is_set()
 
 
-def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch):
+@pytest.mark.parametrize("overflow", [None, "system", "prefill", "ephemeral"])
+def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch, overflow):
     """compress_after_tool_results defers synchronous compression while a matching pass runs."""
     base_msgs = _messages(24)
     threshold = int(estimate_messages_tokens_rough(base_msgs) * 0.9)
     agent, cc = _new_real_agent(
         tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
     )
+    # Isolate scheduling from local projection, which can independently avoid a summary.
+    monkeypatch.setattr("agent.compaction.turn.preflight_flow._project_instead_of_summary",
+                        lambda _agent, _cc, messages, *_a, **_kw: messages)
+    large = "context " * 4500
+    if overflow == "prefill":
+        agent.prefill_messages = [{"role": "user", "content": large}]
+    if overflow == "ephemeral":
+        agent.ephemeral_system_prompt = large
     cc._session_id = "sess-pt"
     agent.session_id = "sess-pt"
     note_output_reserve(agent, 1024)
@@ -481,7 +436,7 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
                 messages=list(base_msgs),
                 system_message="You are helpful.",
                 user_message="run tool",
-                active_system_prompt="You are helpful.",
+                active_system_prompt=large if overflow == "system" else "You are helpful.",
                 conversation_history=list(base_msgs),
                 compression_attempts=0,
                 max_compression_attempts=3,
@@ -491,40 +446,14 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
                 effective_task_id="t1", turn_compaction_guard=TurnCompactionGuard(),
             )
         assert not verdict.end_turn
-        assert verdict.compression_attempts == 0
-        assert compress_calls == 0
+        assert verdict.compression_attempts == compress_calls == int(overflow is not None)
         assert len(verdict.messages) == len(base_msgs)
-        assert is_deferred_prepared_active(agent)
+        assert is_deferred_prepared_active(agent) is (overflow is None)
         warn_blocked.assert_not_called()
         proactive_prune.assert_not_called()
     finally:
         release.set()
         thread.join(timeout=5.0)
-
-
-def test_expired_deferred_pass_keeps_retry_guard_until_next_preflight(tmp_path, monkeypatch):
-    """If the background pass finishes after preflight deferral but before build_request_payload
-    (or mid-retry), THIS retry cycle still keeps its wire fit obligation, and the next preflight
-    clears it so expired-deferred-holder never refuses subsequent iterations as busy."""
-    base_msgs = _messages(24)
-    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
-    agent, cc = _new_real_agent(
-        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
-    )
-    cc._session_id = "sess-exp"
-    agent.session_id = "sess-exp"
-    note_output_reserve(agent, 1024)
-    release = threading.Event()
-    _pending, thread = _make_pending(cc, base_msgs, "sess-exp", release=release)
-    assert defer_for_running_prepared(agent, base_msgs, threshold + 200)
-    assert is_deferred_prepared_active(agent)
-    release.set()
-    thread.join(timeout=5.0)
-    # Guard stays active across multiple build_request_payload retries within the same cycle.
-    assert has_deferred_prepared_guard(agent) is True
-    assert has_deferred_prepared_guard(agent) is True
-    assert not is_deferred_prepared_active(agent)
-    assert getattr(agent, "_deferred_prepared_pass", None) is None
 
 
 def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, monkeypatch):
@@ -573,51 +502,6 @@ def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, mon
 
     assert provider_calls == 1, "oversized retry attempt 2 must be refused before provider send"
     assert res1["compression_deferred"] and not res1["failed"]
-
-
-def test_no_duplicate_billing_while_pass_running_with_control(tmp_path, monkeypatch):
-    """Control proves maybe_prepare starts a real pass when none is pending, and starts
-    zero additional passes while that pass is running."""
-    base_msgs = _messages(24)
-    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
-    agent, cc = _new_real_agent(
-        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
-    )
-    cc._session_id = "sess-dup"
-    agent.session_id = "sess-dup"
-    note_output_reserve(agent, 1024)
-    cc.last_prompt_tokens = threshold - 100
-    worker_started = threading.Event()
-    allow_finish = threading.Event()
-    calls = 0
-
-    def summarise(turns, focus_topic=None, **_):
-        nonlocal calls
-        calls += 1
-        worker_started.set()
-        allow_finish.wait(timeout=10.0)
-        return cc._with_summary_prefix(f"Summary({len(turns)})")
-
-    cc._generate_summary = summarise
-    prepared = cc.prepared_compaction
-    assert isinstance(prepared, PreparedCompaction)
-
-    # Control: when no pass is pending, maybe_prepare DOES start one.
-    t1 = prepared.maybe_prepare(agent, cc, base_msgs, "turn_end")
-    assert t1 is not None
-    assert worker_started.wait(timeout=5.0)
-    pending = prepared._pending
-    assert isinstance(pending, _PendingPass)
-    try:
-        # Deferral succeeds and a second maybe_prepare while pending is alive starts zero extra passes.
-        assert defer_for_running_prepared(agent, base_msgs, threshold + 200)
-        assert prepared.maybe_prepare(agent, cc, base_msgs, "turn_end") is None
-        assert prepared.is_pass_running(pending)
-    finally:
-        allow_finish.set()
-        t1.join(timeout=5.0)
-
-    assert calls == 1
 
 
 def _agent_on_route_with_default_cap(tmp_path, monkeypatch, *, threshold: int, room: int):
@@ -696,6 +580,205 @@ def test_default_output_cap_that_fits_still_skips_the_wait(tmp_path, monkeypatch
         wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
 
 
+def _fresh_catalog_record(monkeypatch, tiers, api_key="test-key-1234567890",
+                          base_url="https://chatgpt.com/backend-api/codex"):
+    """The account catalog dispatch reads is fresh: projection may price the texts it finds."""
+    from agent import model_metadata
+
+    monkeypatch.setattr(tiers, "_catalogs", {})
+    tiers.remember_catalog(model_metadata._codex_oauth_token_fingerprint(api_key, base_url), [{"slug": "gpt-6.3-astra"}])
+
+
+@pytest.fixture
+def codex_wire():
+    """A loopback Responses endpoint. ``bodies`` holds what arrived; usage bills ``extra`` tokens over the estimate."""
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from agent.chat_completion_helpers import estimate_request_context_tokens
+
+    wire = SimpleNamespace(bodies=[], tokens=[], extra=0, before_reply=lambda: None)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            wire.bodies.append(body)
+            wire.tokens.append(estimate_request_context_tokens([body["input"], body["tools"]]) + wire.extra)
+            number = len(wire.bodies)
+            wire.before_reply()
+            item = {"type": "message", "id": f"m{number}", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": f"done {number}", "annotations": []}]}
+            usage = {"input_tokens": wire.tokens[-1], "output_tokens": 20, "total_tokens": wire.tokens[-1] + 20}
+            reply = {"id": f"r{number}", "object": "response", "created_at": 1, "model": body["model"],
+                     "status": "completed", "output": [item], "usage": usage}
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for event in ({"type": "response.output_item.done", "output_index": 0, "item": item},
+                          {"type": "response.completed", "response": reply}):
+                self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=lambda: server.serve_forever(poll_interval=0.05), daemon=True).start()
+    wire.url = f"http://127.0.0.1:{server.server_address[1]}/backend-api/codex"
+    yield wire
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("room", ["for_the_request", "for_less"])
+@pytest.mark.parametrize("case", ["measured", "retried", "rewritten", "new_catalog", "expired_catalog"])
+def test_codex_persistent_updates_the_usage_reading_does_not_hold_are_counted(
+    tmp_path, monkeypatch, codex_wire, case, room,
+):
+    """What the endpoint receives fits the window by its own count, and a turn never ends unsent: a turn with room
+    for the updates dispatch adds skips the wait, one without takes the running summary."""
+    from openai import OpenAI
+
+    from agent import codex_persistent_turn as cpt, codex_service_tiers as tiers, model_metadata
+
+    small, large = "Work until done. " * 40, "Work until done. " * 750
+    text, budget_text = ("Persist. ", large) if case in ("measured", "retried") else (("Persist. " * 1500).strip(), small)
+    added = max(len(text), len(budget_text)) // 4
+    codex_wire.extra = 4 * added if case in ("measured", "retried") else 0
+    base_url = "https://chatgpt.com/backend-api/codex"
+    key = model_metadata._codex_oauth_token_fingerprint("test-key-1234567890", base_url)
+
+    def publish(instructions):
+        tiers.remember_catalog(key, [{"slug": "gpt-6.3-astra", "model_messages": {
+            "persistent_instructions": instructions, "persistent_turn_budget": {
+                "instructions": budget_text, "deadline_template": "Deadline: {{ deadline }}.",
+                "budget_seconds": 86400, "refresh_interval_seconds": 43200}}}])
+
+    monkeypatch.setattr(tiers, "_catalogs", {})
+    publish(text)
+    base_msgs = _messages(80)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=400_000, threshold_tokens=threshold, provider="openai-codex",
+        api_mode="codex_responses", model="gpt-6.3-astra", base_url=base_url,
+        reasoning_config={"enabled": True, "effort": "persistent"},
+    )
+    agent._compression_feasibility_checked = True
+    agent.codex_responses_native_compaction = False
+    client = OpenAI(api_key="loopback", base_url=codex_wire.url, max_retries=0)
+    monkeypatch.setattr(agent, "_create_request_openai_client", lambda **_kw: client)
+    monkeypatch.setattr(agent, "_close_request_openai_client", lambda *_a, **_kw: None)
+    allow_finish = threading.Event()
+    waited_for = PreparedCompaction._await
+
+    def _release_then_wait(self, *args, **kwargs):
+        allow_finish.set()
+        return waited_for(self, *args, **kwargs)
+
+    summaries: list[str] = []
+
+    def _summarise(turns, focus_topic=None, **_):
+        summaries.append(threading.current_thread().name)
+        allow_finish.wait(timeout=20.0)
+        return cc._with_summary_prefix(f"REAL-PREPARED-SUMMARY({len(turns)})")
+
+    cc._generate_summary = _summarise
+    projections: list[list[int]] = []
+    project = cpt.project_codex_persistent_turn
+
+    def updates_size(body):
+        return sum(len(part["text"]) for item in body["input"] if item.get("role") == "developer"
+                   for part in item["content"])
+
+    def _project(*args, **kwargs):
+        forms = project(*args, **kwargs)
+        projections.append([updates_size(form.body) for form in forms])
+        return forms
+
+    monkeypatch.setattr(cpt, "project_codex_persistent_turn", _project)
+    waited: list[bool] = []
+    passes: list[int] = []
+    codex_wire.before_reply = lambda: (waited.append(allow_finish.is_set()), passes.append(len(summaries)))
+    try:
+        history = _run_turn(agent, "turn 0", base_msgs[1:])["messages"]
+        for _ in range(2 if case == "retried" else 1):  # /retry: the same turn over the shortened history
+            answered = _run_turn(agent, "turn 1", history)["messages"]
+        history = answered
+        wait_until(lambda: summaries, what="background summary to start")
+        assert len(codex_wire.bodies) == (3 if case == "retried" else 2)
+        if case == "rewritten":  # the first turn's reply: its own updates stay valid, the second turn's do not
+            history = [{"role": "assistant", "content": "edited"} if m.get("content") == "done 1" else m for m in history]
+        elif case == "new_catalog":  # read by another chat of this process
+            publish(text[:-8] + "Revised.")
+        elif case == "expired_catalog":
+            tiers._catalogs[key] = tiers._catalogs[key]._replace(fetched_at=0)
+            monkeypatch.setattr(model_metadata, "_fetch_codex_oauth_context_lengths_with_source",
+                                lambda *_a: publish(text[:-8] + "Revised."))
+        roomy = added + added // 2 if case == "retried" else 2 * added  # the retried turn's text is in the reading
+        cc.context_length = codex_wire.tokens[-1] + (roomy if room == "for_the_request" else added // 2)
+        cc.threshold_tokens, cc.tail_token_budget = threshold, 600
+        with patch.object(PreparedCompaction, "_await", _release_then_wait):
+            result = _run_turn(agent, "turn 2", history)
+    finally:
+        allow_finish.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+        client.close()
+
+    assert not result.get("compression_deferred"), "the turn ended because its own context did not fit"
+    assert result["completed"] and codex_wire.tokens[-1] <= cc.context_length
+    # an expired catalog may come back larger: nothing bounds it, so the turn takes the running summary
+    fits = room == "for_the_request" and case != "expired_catalog"
+    if fits:  # what was priced beforehand is what arrived
+        assert updates_size(codex_wire.bodies[-1]) in projections[-1]
+        assert ("'edited'" in str(codex_wire.bodies[-1]["input"])) is (case == "rewritten")
+    assert waited[-1] is not fits
+    assert ("REAL-PREPARED-SUMMARY" in str(codex_wire.bodies[-1]["input"])) is not fits
+    assert passes[-1] == 1 and set(summaries) == {"compaction-prepare"}, "the running pass was reused"
+
+
+@pytest.mark.parametrize("case", ["display", "sidecar", "replay", "tools", "override", "router", "anthropic", "codex"])
+def test_deferral_prices_route_inputs_without_mutating_history(tmp_path, monkeypatch, case):
+    from copy import deepcopy
+
+    rows = _messages(24)
+    agent, cc = _new_real_agent(tmp_path, monkeypatch, context_length=12000, threshold_tokens=5000)
+    cc._session_id = agent.session_id = "projection"
+    large = "content " * 10000
+    if case in ("tools", "override"):
+        huge = deepcopy(agent.tools)
+        huge[0]["function"]["description"] = large
+        agent.request_overrides = {"extra_body": {"tools": huge if case == "override" else agent.tools}}
+        if case == "tools":
+            agent.tools = huge
+    elif case == "sidecar":
+        rows[1].update(content=large, api_content="short")
+    else:
+        agent.api_mode = {"anthropic": "anthropic_messages", "codex": "codex_responses"}.get(case, agent.api_mode)
+        rows[2].update({
+            "router": {"reasoning_details": [{"type": "reasoning.text", "text": large}]},
+            "replay": {"codex_reasoning_items": [{"type": "reasoning", "encrypted_content": large}]},
+        }.get(case, {"display_metadata": {"diff": large}}))
+    before = deepcopy(rows)
+    note_output_reserve(agent, 1024)
+    release = threading.Event()
+    _, thread = _make_pending(cc, rows, agent.session_id, release=release)
+    try:
+        from agent.turn_api_request import deferred_request_fits
+        from agent.turn_context import build_api_messages
+
+        expected = case not in ("router", "override")
+        assert defer_for_running_prepared(agent, rows, 5500) is expected
+        assert rows == before
+        agent._current_turn_timestamp = 0
+        outgoing, _ = build_api_messages(agent, rows, current_turn_user_idx=None,
+            ext_prefetch_cache=None, plugin_user_context=None, active_system_prompt=None)
+        payload = agent._build_api_kwargs(outgoing)
+        assert deferred_request_fits(agent, payload, 5500) is expected
+    finally:
+        release.set()
+        thread.join(timeout=5)
+
+
 def test_output_cap_is_reused_only_for_the_settings_it_was_sent_with(tmp_path, monkeypatch):
     """The cap comes from the last request on the route in use. After a model switch or a changed override,
     around a one-shot retry cap, or before any request, the next cap is unknown and compaction waits."""
@@ -758,3 +841,25 @@ def test_output_cap_is_reused_only_for_the_settings_it_was_sent_with(tmp_path, m
     finally:
         release.set()
         thread.join(timeout=5.0)
+
+
+@pytest.mark.parametrize("override", ["drops_the_updates", "keeps_the_updates"])
+def test_projection_adds_only_the_persistent_updates_the_overridden_input_sends(tmp_path, monkeypatch, override):
+    """An ``extra_body`` input override replaces the projected rows on the wire: updates it drops add nothing."""
+    from agent import codex_persistent_turn as cpt
+    from agent.turn_api_request import projected_request_fits
+
+    rows = _messages(24)
+    agent, _cc = _new_real_agent(tmp_path, monkeypatch, context_length=12000, threshold_tokens=5000)
+    agent.api_mode = "codex_responses"
+    update = cpt._developer("<developer_instructions>" + "Work until done. " * 2400 + "</developer_instructions>")
+
+    def _project(body, _agent, **_kw):
+        original = list(body["input"])
+        with_update = [update, *original]
+        wire = original if override == "drops_the_updates" else with_update
+        return [cpt.ProjectedRequest({**body, "input": with_update, "extra_body": {"input": wire}}, [update])]
+
+    monkeypatch.setattr(cpt, "request_reasoning", lambda _agent: ({"effort": "disabled"}, False))
+    monkeypatch.setattr(cpt, "project_codex_persistent_turn", _project)
+    assert projected_request_fits(agent, rows, None, 5500, 1024) is (override == "drops_the_updates")

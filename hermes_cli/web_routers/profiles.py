@@ -42,6 +42,7 @@ from hermes_cli.config import get_process_hermes_home
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.managed_scope import get_managed_dir
 from hermes_cli.profiles import ProfileIdentitySettlementPending
+from hermes_cli.profiles_run_elsewhere import ProfileRunsElsewhere
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name,
@@ -128,14 +129,17 @@ _MISSING = object()
 @contextlib.contextmanager
 def _profile_errors(log_msg: str, *args, not_found=(FileNotFoundError,),
                     bad_request=(ValueError,)):
-    """Map hermes_cli.profiles exceptions to HTTP: ``not_found`` -> 404, ``bad_request`` -> 400
-    (in that order), anything else is logged with ``log_msg`` -> 500. HTTPException passes, and so
-    does ``ProfileIdentitySettlementPending`` — a typed partial success the calling endpoint (the
-    delete route) owns; it must not flatten into the generic 500."""
+    """Map hermes_cli.profiles exceptions to HTTP: a profile a plugin runs elsewhere -> 409,
+    ``not_found`` -> 404, ``bad_request`` -> 400 (in that order), anything else is logged with
+    ``log_msg`` -> 500. HTTPException passes, and so does ``ProfileIdentitySettlementPending`` — a
+    typed partial success the calling endpoint (the delete route) owns; it must not flatten into
+    the generic 500."""
     try:
         yield
     except HTTPException:
         raise
+    except ProfileRunsElsewhere as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except not_found as e:
         raise HTTPException(status_code=404, detail=str(e))
     except bad_request as e:

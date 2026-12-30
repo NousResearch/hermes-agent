@@ -57,6 +57,11 @@ export const deApproval: Partial<ApprovalCopy> = {
     title: 'Diese Dateiänderung erlauben?',
     partial: 'Diese Änderung ist zu lang, um sie ganz anzuzeigen: Der mittlere Teil fehlt.'
   },
+  spend: {
+    title: 'Dieses kostenpflichtige Video starten?',
+    timedOutSystemLine:
+      'Zeit für die Freigabe abgelaufen — das Video wurde nicht gestartet und nichts wurde berechnet. Bitte Hermes, es erneut zu versuchen, wenn du es noch willst.'
+  },
   schedule: {
     title: 'Diesen Job planen?',
     allowSession: 'Für diesen Chat erlauben',

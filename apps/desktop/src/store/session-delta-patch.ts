@@ -254,7 +254,7 @@ function findExistingRow(
 }
 
 function derivePatchedUnread(
-  fetched: SessionInfo & { last_read_at?: null | number },
+  fetched: SessionInfo,
   existing: SessionInfo | undefined,
   fallbackLastActive: number
 ): boolean | undefined {

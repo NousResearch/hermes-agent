@@ -5,7 +5,7 @@
  * sidebar lists right now (#175955), so a chat the user marked by hand keeps it while a filter, a fold, a
  * search or a hidden agent keeps it out of view. The mounted chat lists report what they show.
  */
-import { computed, map } from 'nanostores'
+import { computed } from 'nanostores'
 import { useEffect, useId } from 'react'
 
 import { translateNow } from '@/i18n/runtime'
@@ -16,9 +16,7 @@ import { notifyError } from './notifications'
 import { $unreadFinishedSessionIds, markAllSessionsRead } from './session'
 import { $sessionDotStateById } from './session-dot-state'
 import { $unreadFinishedMarkers, ackAllSessionsRead } from './session-unread'
-import { $unreadWriteGuard, guardedUnread, markSessionUnread } from './session-unread-remote'
-
-const $listedRows = map<Record<string, readonly SessionInfo[]>>({})
+import { $listedRows, $unreadWriteGuard, guardedUnread, markSessionUnread } from './session-unread-remote'
 
 /** Report the rows a mounted chat list shows, including those only scrolled out of view. */
 export function useListedChats(rows: readonly SessionInfo[]): void {

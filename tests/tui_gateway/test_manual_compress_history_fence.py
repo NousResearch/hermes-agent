@@ -15,7 +15,7 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 
 def _agent_with_history(tmp_path, monkeypatch):
     from run_agent import AIAgent
-    from agent.context_compressor import SUMMARY_PREFIX
+    from agent.compaction.context_compressor import SUMMARY_PREFIX
 
     db = storage_handle(tmp_path)
     parent = "manual-fence-parent"

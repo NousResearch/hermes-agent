@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.context_engine.contract import ContextEngine
+from agent.codex_persistent_turn import reading_recorded
 from agent.compaction.context_accounting import calibrate_from_usage, capture_usage_anchor, set_usage_anchor
 from agent.moa_accounting import has_moa_accounting, has_token_usage, positive_finite_usd
 from agent.stream_diag import api_timing_field
@@ -387,10 +388,19 @@ def _observe_usage_less_cache_miss(agent: Any, response: Any, receipt_route: tup
     observe_cache_miss_response(agent, None, upstream=response_upstream(response))
 
 
+def _note_answered_request(agent: Any) -> None:
+    """An accepted reply, with usage or without: ends any run of overflow deferrals."""
+    from agent.compaction.turn.preflight_flow import note_overflow_progress
+
+    note_overflow_progress(agent)
+
+
 def _record_usage_less_response(agent: Any, compressor: Any, api_duration: float, *, accepted: bool) -> None:
     """A response without ``usage``: consume a pending compaction verdict (accepted output only), log
     the call and count it in state.db like the in-memory counter."""
     unlatch_compressor_on_usage_less_response(compressor, accepted=accepted)
+    if accepted:
+        _note_answered_request(agent)
     logger.info(
         "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable%s",
         agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
@@ -551,6 +561,7 @@ def record_response_usage(
         if _new_anchor is not None:
             set_usage_anchor(agent, _new_anchor, turn_base=api_call_count == 1)
             agent._current_response_anchor = _new_anchor
+            reading_recorded(agent)  # this reading includes the Codex Persistent updates its request carried
         _compression_threshold = int(getattr(compressor, "threshold_tokens", 0) or 0)
         if _loop_mod()._should_rearm_compression_budget(
             compression_attempts, completed_compaction_pending=_completed_compaction_pending,
@@ -571,7 +582,7 @@ def record_response_usage(
 
         # Stash canonical usage for on_turn_complete(); keep the latest call's.
         agent._last_turn_usage = dict(usage_dict)
-        agent._overflow_deferral_streak = 0  # an answered request ends any run of overflow deferrals
+        _note_answered_request(agent)
         # The parent's CURRENT prompt size for headroom math (delegate summary budgets): the
         # aggregator's own prompt, never the MoA-folded total (advisor prompts are not in this context).
         agent._last_prompt_size_tokens = int(context_prompt_tokens or aggregator_usage.prompt_tokens or 0)

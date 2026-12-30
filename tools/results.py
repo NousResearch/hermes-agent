@@ -183,7 +183,7 @@ def _coerce_int(value: Any, default: int, minimum: int) -> int:
     """Return ``value`` as an int >= ``minimum``, or ``default`` on any issue."""
     try:
         iv = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return default if iv < minimum else iv
 
@@ -449,7 +449,17 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
     The write is read back and compared byte-for-byte before the caller tells the model "Full
     output saved": a partially-flushed or corrupted file (quota, ENOSPC race) fails closed to the
     bounded inline truncation instead of referencing an archive that silently lost bytes.
+
+    The file is owner-only: it holds raw tool output (``env``, a config file, an MCP reply). The folder keeps
+    its own mode, because the sandboxes mount it. The Docker backend keeps the umask: an image that runs as
+    another non-root user could not open the file through the mount. A prune original has no other copy, and
+    a spill's fallback copy is in the container's ``/tmp``, a tmpfs that a restart empties.
     """
+    mode = 0o666 if _archive_backend() == "docker" else 0o600
+
+    def create(name, flags):
+        return os.open(name, flags, mode)
+
     data = content.encode("utf-8", errors="replace")
     created = False
     try:
@@ -461,11 +471,17 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
         # the fallback: a prior transcript may still refer to either path.
         while True:
             try:
-                stream = open(path, "xb")
+                stream = open(path, "xb", opener=create)
             except FileExistsError:
                 if exclusive:
                     raise
                 if path.stat().st_size == len(data) and path.read_bytes() == data:
+                    if mode == 0o600 and (current := path.stat().st_mode) & 0o077:
+                        # Saved before files were owner-only, or on Docker. Only ever tightened here.
+                        try:
+                            os.chmod(path, current & mode)
+                        except OSError as exc:  # a filesystem without modes: the saved result still counts
+                            logger.debug("Could not make %s owner-only: %s", path, exc)
                     # Renew before cleanup: this turn has not recorded its reference yet.
                     os.utime(path, None)
                     _prune_spillover_once()
@@ -476,7 +492,7 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
                     # An identical retry may reach the fallback while it is still being
                     # written. Save a separate copy rather than waiting or losing the link.
                     path = path.with_name(f"{path.stem}_{uuid4().hex}{path.suffix}")
-                    stream = open(path, "xb")
+                    stream = open(path, "xb", opener=create)
                     break
             else:
                 break
@@ -723,7 +739,7 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
         return None
     from pathlib import Path, PurePath
 
-    from agent.context_compressor import _json_dict
+    from agent.compaction.context_compressor import _json_dict
     from hermes_constants import display_hermes_home, get_hermes_home
 
     path = _json_dict(tool_args).get("path")
@@ -1459,6 +1475,28 @@ def is_user_decline(result: Any) -> bool:
         except ValueError:
             return False
     return isinstance(data, dict) and data.get(USER_DECLINED_KEY) is True
+
+
+# Set on a refusal by an unattended approval policy (``approvals.<ctx>_mode: deny``) once the turn's
+# denial breaker has told the model to STOP trying variations (``approval.policy_breaker``). It is
+# still a failure; only the loop guardrail's "try a different command" hint must not contradict it.
+POLICY_STOP_KEY = "policy_stop"
+
+
+def policy_stop_fields(verdict: Any) -> dict[str, bool]:
+    """The marker to copy from an approval verdict into the tool result built from it, else ``{}``."""
+    return {POLICY_STOP_KEY: True} if isinstance(verdict, dict) and verdict.get(POLICY_STOP_KEY) is True else {}
+
+
+def is_policy_stop(result: Any) -> bool:
+    """Return True when ``result`` (JSON string or parsed dict) carries the policy breaker's stop."""
+    data = result
+    if isinstance(result, str):
+        try:
+            data = json.loads(result.strip())
+        except ValueError:
+            return False
+    return isinstance(data, dict) and data.get(POLICY_STOP_KEY) is True
 
 
 # A quoted "error"/"failed" in a result's head marks it failed UNLESS it is a key whose value is

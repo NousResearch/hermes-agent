@@ -104,12 +104,6 @@ def _inside_tree(worktree_path: str) -> Callable[[Optional[str]], bool]:
     return lambda cwd: bool(cwd) and any(key(cwd) == r or key(cwd).startswith(r + "/") for r in roots)
 
 
-def _cost(record: SessionRecord) -> float:
-    if record.actual_cost_usd is not None:
-        return record.actual_cost_usd
-    return record.estimated_cost_usd if record.estimated_cost_usd is not None else 0.0
-
-
 def _bounded(value: float, low: Optional[float], high: Optional[float]) -> bool:
     return (low is None or value >= low) and (high is None or value <= high)
 
@@ -274,7 +268,6 @@ class InMemoryMaintenance:
         return (
             _bounded(record.message_count, c.min_messages, c.max_messages)
             and _bounded(record.input_tokens + record.output_tokens, c.min_tokens, c.max_tokens)
-            and _bounded(_cost(record), c.min_cost, c.max_cost)
             and _bounded(record.tool_call_count, c.min_tool_calls, c.max_tool_calls)
         )
 

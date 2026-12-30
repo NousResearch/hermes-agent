@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -413,6 +414,47 @@ _GIT_CONFIG_OVERRIDES = {
     "core.sshCommand": "ssh -o BatchMode=yes",
 }
 
+# PuTTY-family clients take ``-batch``, not ``-o BatchMode``; Git's own plink detection uses these names.
+_PLINK_NAME_RE = re.compile(r"^(?:tortoise(?:git)?)?plink(?:\.exe)?$", re.IGNORECASE)
+_SSH_EXECUTABLE_RE = re.compile(r"""^\s*(?:"([^"]+)"|'([^']+)'|(\S+))""")
+# Any explicit batch choice (``BatchMode=no`` included) is the user's call and is left alone.
+_SSH_BATCH_CHOICE_RE = re.compile(r"(?:^|\s)-batch(?:\s|$)|batchmode", re.IGNORECASE)
+
+
+def _batch_flag(client: str) -> str:
+    """The no-prompt flag of the ssh client at path *client*."""
+    return "-batch" if _PLINK_NAME_RE.match(_client_name(client)) else "-o BatchMode=yes"
+
+
+def _client_name(client: str) -> str:
+    return re.split(r"[/\\]", client)[-1]
+
+
+def _with_batch_flag(command: str) -> str:
+    """*command* with its client's no-prompt flag inserted right after the executable. A command that
+    starts the client through another program (``env X=1 ssh``, ``SSH_AUTH_SOCK=... ssh``) is left
+    alone: that program would take the flag as its own option and every fetch would fail."""
+    match = _SSH_EXECUTABLE_RE.match(command)
+    if not match or _SSH_BATCH_CHOICE_RE.search(command):
+        return command
+    client = next(g for g in match.groups() if g)
+    flag, name = _batch_flag(client), _client_name(client).lower()
+    if flag != "-batch" and name not in {"ssh", "ssh.exe"} and command[match.end():].strip():
+        return command
+    return f"{command[:match.end()]} {flag}{command[match.end():]}"
+
+
+def _internal_ssh_command(env: Mapping[str, str]) -> str:
+    """``core.sshCommand`` for internal git: the user's ``GIT_SSH`` client when set (the config
+    pin outranks ``GIT_SSH``, so pinning plain ssh would silently swap out e.g. TortoiseGitPlink
+    and its Pageant keys), else OpenSSH, either way in batch mode. ``GIT_SSH`` is a literal path and
+    the pin runs through a POSIX shell, so the path is quoted (``C:\\PuTTY\\plink.exe`` loses its
+    backslashes otherwise)."""
+    client = (env.get("GIT_SSH") or "").strip().strip("\"'")
+    if not client:
+        return _GIT_CONFIG_OVERRIDES["core.sshCommand"]
+    return f"{shlex.quote(client)} {_batch_flag(client)}"
+
 
 def _safe_directory_cache_key(env: Mapping[str, str]) -> tuple:
     """Everything that decides which files ``git config --system/--global`` reads, plus the
@@ -575,7 +617,8 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     """Environment for *internal* git invocations that must never prompt.
 
     Copy of ``base`` (default ``os.environ``) with ``GIT_TERMINAL_PROMPT=0`` (fail instead of
-    prompting), ``GCM_INTERACTIVE=Never`` (no Git Credential Manager dialog), and isolated git
+    prompting), ``GIT_OPTIONAL_LOCKS=0`` (a read-only probe killed at its timeout cannot orphan
+    ``index.lock``), ``GCM_INTERACTIVE=Never`` (no Git Credential Manager dialog), and isolated git
     config: inherited ``GIT_CONFIG_*`` injection, global/system config, pagers, editors, fsmonitor,
     external diff and hooks are all disabled so a user's repo/global config cannot hang or mutate
     Hermes's plumbing calls. ``core.sshCommand`` is pinned to ``ssh -o BatchMode=yes`` so the ssh
@@ -601,6 +644,7 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     # reading after that point would resolve the user's config to an empty file.
     safe_directories = _user_safe_directories(base if base is not None else os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GCM_INTERACTIVE"] = "Never"
     # Drop caller-supplied config injection; the GIT_CONFIG_COUNT block is rebuilt below so
     # ambient -c values cannot re-enable pagers, hooks, fsmonitor, editors or credential prompts.
@@ -619,7 +663,11 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     env["GIT_PAGER"] = "cat"
     env["PAGER"] = "cat"
     env["GIT_EDITOR"] = "true"
-    overrides = list(_GIT_CONFIG_OVERRIDES.items())
+    # An explicit GIT_SSH_COMMAND outranks core.sshCommand, so it gets the batch flag itself
+    # (a custom identity like ``ssh -i key`` otherwise prompts for an unknown host key on /dev/tty).
+    if env.get("GIT_SSH_COMMAND"):
+        env["GIT_SSH_COMMAND"] = _with_batch_flag(env["GIT_SSH_COMMAND"])
+    overrides = list({**_GIT_CONFIG_OVERRIDES, "core.sshCommand": _internal_ssh_command(env)}.items())
     # safe.directory is honoured ONLY from global/system config (git rejects it from repo-level
     # config so a hostile repo cannot self-authorise), and both are blanked just above. Without
     # re-injection every internal git call fails "detected dubious ownership" on any repo whose
@@ -1319,11 +1367,12 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
 def bounded_probe_run(
     argv: Sequence[str], *, timeout: float, errors: str = "replace",
     env: Mapping[str, str] | None = None, cwd: str | os.PathLike[str] | None = None,
-    raise_on_spawn_failure: bool = False, input: str | None = None, owned: bool = False, text: bool = True,
+    raise_on_spawn_failure: bool = False, input: str | bytes | None = None, owned: bool = False, text: bool = True,
 ) -> subprocess.CompletedProcess | None:
     """Deadlock-safe ``subprocess.run(argv, capture_output=True, timeout=…)`` for fail-open probes.
 
-    ``input`` is written to the child's stdin (closed afterwards); without it stdin is ``DEVNULL``.
+    ``input`` (bytes with ``text=False``) is written to the child's stdin (closed afterwards); without it
+    stdin is ``DEVNULL``.
     ``text=False`` returns stdout/stderr as bytes (no decoding, no newline translation).
 
     ``owned=True`` (POSIX) hands the probe's process group to the owner-death supervisor until it

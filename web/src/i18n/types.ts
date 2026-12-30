@@ -289,7 +289,6 @@ export interface Translations {
   // ── Models page ──
   models: {
     modelsUsed: string;
-    estimatedCost: string;
     tokens: string;
     sessions: string;
     avgPerSession: string;

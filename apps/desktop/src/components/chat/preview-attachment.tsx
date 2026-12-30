@@ -1,3 +1,4 @@
+import { withoutLineReference } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
@@ -55,7 +56,11 @@ async function classifyLocalTarget(rawTarget: string, from: FileOrigin, sessionI
 
     if (resolved.previewKind === 'missing') {
       // A docker agent's container path: the gateway knows the host file behind it (#143098).
-      const hostPath = await resolveAgentHostPath(rawTarget, { sessionId })
+      const file = withoutLineReference(rawTarget)
+
+      const hostPath =
+        (await resolveAgentHostPath(rawTarget, { sessionId })) ??
+        (file && (await resolveAgentHostPath(file, { sessionId })))
 
       return hostPath ? { path: hostPath, type: 'file' } : { type: 'missing' }
     }
@@ -254,7 +259,7 @@ export function PreviewAttachment({ target }: { target: string }) {
       // Works in both modes: the Electron main process fetches the bytes
       // through the session's backend connection (local gateway or remote)
       // and prompts for a save location.
-      const result = await downloadGatewayMediaFile(target, sessionId ? { sessionId } : undefined)
+      const result = await downloadGatewayMediaFile(withoutLineReference(target) ?? target, sessionId ? { sessionId } : undefined)
 
       if (mountedRef.current && result.saved) {
         setDownloaded(true)

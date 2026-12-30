@@ -16358,6 +16358,15 @@ function configureSpellChecker() {
     })
 
     defaultSession.setSpellCheckerLanguages(languages)
+    // A dictionary that finishes loading while a window's renderer is starting
+    // never reaches that window. Hand it over again once the page is up;
+    // setting an unchanged list is a no-op, so clear it first.
+    app.on('browser-window-created', (_event, window) => {
+      window.webContents.once('did-finish-load', () => {
+        defaultSession.setSpellCheckerLanguages([])
+        defaultSession.setSpellCheckerLanguages(languages)
+      })
+    })
   } catch (error) {
     rememberLog(`Spellchecker setup failed: ${errorMessage(error)}`)
   }

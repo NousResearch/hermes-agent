@@ -20,7 +20,7 @@ from session_rules.turns import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, 
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
-from gateway.bot_peer_notices import automatic_notices_allowed, reply_for_author
+from gateway.bot_peer_notices import automatic_notices_allowed, reply_for_author, without_provider_text_in_chat
 from gateway.config import Platform
 from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -1118,9 +1118,9 @@ class GatewayTurnPersistenceMixin:
         turn_agent = getattr(self._session_state(session_key).turn, "agent", None)
         provider = getattr(turn_agent, "provider", None)
         label = provider_label_for(provider) if provider else "The provider"
-        return record_unexecuted_failure(
-            "⚠️ " + content_policy_copy(label=label, summary=ApiErrorSummaryMixin._summarize_api_error(e)),
-            "content_policy_blocked")
+        summary = ApiErrorSummaryMixin._summarize_api_error(e)
+        reply = record_unexecuted_failure("⚠️ " + content_policy_copy(label=label, summary=summary), "content_policy_blocked")
+        return without_provider_text_in_chat(source, {"failed": True, "error": summary}, reply)
 
     def _hmwa_discard_stale_result(self, source, _quick_key, run_generation):
         """A newer run generation superseded this turn: drop its deferred post-delivery callback."""

@@ -405,7 +405,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "command_timeout": 30,
         # headed: visible Chromium window (local); skips per-turn cleanup, idle reaper still applies
         "headed": False,
-        "allow_private_urls": False,  # legacy security.allow_private_urls; local/sidecar Chromium ignore it
+        "allow_private_urls": False,  # cloud/CDP browsers only, not web/vision/media; local/sidecar Chromium ignore it
         # Local browser engine. "auto" = Chromium; "lightpanda" = `lightpanda serve` per session
         # (faster navigation, no screenshots); "chrome" is read as "auto". Ignored while a cloud
         # provider, cdp_url or use_real_profile is active.
@@ -2619,7 +2619,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],
     },
-    "_config_version": 66,  # Config schema version - bump this when adding new required fields
+    "_config_version": 67,  # Config schema version - bump this when adding new required fields
 }
 
 

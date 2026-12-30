@@ -1186,6 +1186,29 @@ def _migrate_to_66(config: dict[str, Any], results: dict[str, Any], quiet: bool)
         _keep()
 
 
+def _migrate_to_67(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 66 → 67: browser.allow_private_urls stops opening private addresses for web, vision and media
+    # fetches. While security.allow_private_urls was unset it did, so that effective setting is carried
+    # over to the security key, where Settings → Safety shows it and can turn it off. An explicit
+    # security value (false included) is kept.
+    from utils.env import is_truthy_value
+
+    if not is_truthy_value(_dict_at(config, "browser").get("allow_private_urls"), default=False):
+        return
+    security = config.get("security")
+    if security is None:
+        security = {}
+    elif not isinstance(security, dict) or security.get("allow_private_urls") is not None:
+        return
+    security["allow_private_urls"] = True
+    config["security"] = security
+    _record(results, quiet,
+        "security.allow_private_urls=true (carried over from browser.allow_private_urls)",
+        "  ✓ security.allow_private_urls: true — browser.allow_private_urls now counts for the browser only. It also "
+        "opened private addresses for web, vision and media fetches, so that is now written out. Set "
+        "security.allow_private_urls: false to block them there.")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1373,6 +1396,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (65, _migrate_to_65),
     # 65 → 66: record a home's core-era use of the Labs platforms leaving core (see _migrate_to_66).
     (66, _migrate_to_66),
+    # 66 → 67: a browser private-URL opt-in that also opened the other tools becomes explicit (see _migrate_to_67).
+    (67, _migrate_to_67),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -1387,7 +1412,7 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
 #: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
 #: v60 resets LSP once even on unstamped installs with the previous defaults written out.
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60})
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60, 67})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch

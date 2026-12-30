@@ -149,8 +149,8 @@ _fake_ip_resolved, _cached_fake_ip_ranges = False, ()
 
 def _global_allow_private_urls() -> bool:
     """True when the user has opted out of private-IP blocking. Priority: a managed-scope pin, then
-    ``HERMES_ALLOW_PRIVATE_URLS`` env, ``security.allow_private_urls``, legacy
-    ``browser.allow_private_urls``. Profile-scoped turns (``get_hermes_home_override()`` set) bypass the
+    ``HERMES_ALLOW_PRIVATE_URLS`` env, ``security.allow_private_urls``. The profile's
+    ``browser.allow_private_urls`` is the browser's own switch, not this one. Profile-scoped turns (``get_hermes_home_override()`` set) bypass the
     process-global cache — a multiplex gateway serves several profiles in one process; the first
     profile's opt-out must not disable blocking for later ones."""
     global _allow_private_resolved, _cached_allow_private
@@ -176,10 +176,11 @@ def _resolve_allow_private_urls() -> bool:
         # The profile's own keys, not the managed scope laid over them: it pinned neither spelling
         # (decided above), and a null there, which pins nothing, would erase the profile's value.
         cfg = _own_config(served)
-        for section in ("security", "browser"):  # preferred, then legacy
-            block = cfg.get(section, {})
-            if isinstance(block, dict) and is_truthy_value(block.get("allow_private_urls"), default=False):
-                return True
+        # Only the security key: ``browser.allow_private_urls`` is read by the browser for its own pages and must
+        # not open web, vision and media fetches (config v67 moved the setups that relied on it to this key).
+        block = cfg.get("security")
+        if isinstance(block, dict) and is_truthy_value(block.get("allow_private_urls"), default=False):
+            return True
     except Exception:
         pass  # config unavailable (tests, early import) — keep default
     if served is not None:
@@ -258,9 +259,9 @@ def _managed_allow_private_urls() -> Optional[bool]:
     """The managed scope's own value for the toggle, or None when it pins neither spelling.
 
     Read apart from the profile so a pin is resolved before everything the user controls:
-    ``HERMES_ALLOW_PRIVATE_URLS`` (shell or profile ``.env``) and the profile's two keys, either of
-    which opts in. ``security.allow_private_urls`` first, then the legacy
-    ``browser.allow_private_urls``; a null value pins nothing.
+    ``HERMES_ALLOW_PRIVATE_URLS`` (shell or profile ``.env``) and the profile's own key.
+    ``security.allow_private_urls`` first, then ``browser.allow_private_urls``, which in this scope
+    still pins both (no migration rewrites an administrator's file); a null value pins nothing.
     """
     try:
         # health: allow HX018 -- a managed pin of allow_private_urls outranks the env and the profile

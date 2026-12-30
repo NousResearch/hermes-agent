@@ -1105,7 +1105,9 @@ The host-substring guard (which blocks lookalike Unicode domain tricks even when
 
 The setting is per profile. On a gateway that serves several profiles, each one reads its own `HERMES_ALLOW_PRIVATE_URLS` (its `.env`), then a value the gateway process was started with (systemd, Docker `-e`, the shell), then its own `config.yaml`. A line in the `.env` of the profile the gateway was started from applies to that profile only; the gateway logs one warning for each other profile that would have relied on it, naming the setting to add.
 
-The [managed scope](./managed-scope.md) can pin this key (or the legacy `browser.allow_private_urls`). A pinned value decides this guard in either direction: `HERMES_ALLOW_PRIVATE_URLS` and the agent's own keys are read only when the managed scope pins neither. Cloud and CDP browsers also read `browser.allow_private_urls` as their own switch, so pin that key as well to hold them.
+`browser.allow_private_urls` is the browser's own switch: it lets cloud and CDP browsers open private addresses and does nothing for the other tools. In earlier versions it opened them for every tool unless the managed scope or `HERMES_ALLOW_PRIVATE_URLS` said otherwise. The update writes `security.allow_private_urls: true` into a config that had only the browser key, so it keeps working and the setting shows under Settings → Safety; set it to `false` to keep private addresses to the browser. A `false` you wrote yourself now counts. Hermes cannot rewrite a config that another tool generates (NixOS): add the key there if you relied on it.
+
+The [managed scope](./managed-scope.md) can pin this key. A pinned value decides this guard in either direction: `HERMES_ALLOW_PRIVATE_URLS` and the agent's own key are read only when the managed scope pins nothing. A pinned `browser.allow_private_urls` decides this guard too when `security.allow_private_urls` is not pinned. Cloud and CDP browsers also read `browser.allow_private_urls` as their own switch, so pin that key as well to hold them.
 
 #### What `allow_private_urls` covers, and what it doesn't
 

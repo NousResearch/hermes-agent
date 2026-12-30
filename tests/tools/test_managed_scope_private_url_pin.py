@@ -2,8 +2,9 @@
 
 The managed-scope guide: a pinned key wins over the profile's ``config.yaml``, its ``.env`` and the shell
 environment. For this toggle the user-controlled inputs are ``HERMES_ALLOW_PRIVATE_URLS`` (shell or profile
-``.env``) and the profile's two spellings of the key (``security.allow_private_urls`` and the legacy
-``browser.allow_private_urls``). Without a pin the order stays environment variable, then config.
+``.env``) and the profile's two spellings of the key (``security.allow_private_urls`` and
+``browser.allow_private_urls``, which only a managed scope can still use for
+this toggle). Without a pin the order stays environment variable, then config.
 """
 import socket
 from unittest.mock import patch
@@ -117,10 +118,10 @@ def test_without_a_pin_the_environment_variable_still_decides(managed, monkeypat
         assert url_safety._global_allow_private_urls() is expected
 
 
-def test_without_a_pin_either_profile_key_still_opts_in(managed):
+def test_without_a_pin_the_profiles_browser_key_does_not_opt_in(managed):
     managed("security:\n  fake_ip_ranges: [198.18.0.0/15]\n")
     with _profile({"security": {"allow_private_urls": False}, "browser": {"allow_private_urls": True}}):
-        assert url_safety._global_allow_private_urls() is True
+        assert url_safety._global_allow_private_urls() is False
 
 
 _NULLS = [
@@ -133,7 +134,7 @@ _NULLS = [
 @pytest.mark.parametrize("managed_text", _NULLS)
 @pytest.mark.parametrize("profile, expected", [
     ({"security": {"allow_private_urls": True}}, True),
-    ({"browser": {"allow_private_urls": True}}, True),
+    ({"browser": {"allow_private_urls": True}}, False),
     ({"security": {"allow_private_urls": False}}, False),
     ({}, False),
 ])
@@ -146,18 +147,18 @@ def test_a_managed_null_leaves_the_profiles_own_keys_deciding(managed, managed_t
 
 
 @pytest.mark.parametrize("managed_text", _NULLS)
-@pytest.mark.parametrize("spelling", ["security", "browser"])
-def test_a_managed_null_leaves_a_routed_profiles_own_file_deciding(managed, tmp_path, managed_text, spelling):
+@pytest.mark.parametrize("key, expected", [("security", True), ("browser", False)])
+def test_a_managed_null_leaves_a_routed_profiles_own_file_deciding(managed, tmp_path, managed_text, key, expected):
     """The same through the real loaders and a profile-scoped read (a multiplex gateway turn)."""
     managed(managed_text)
     home = tmp_path / "home"
     home.mkdir()
-    (home / "config.yaml").write_text(f"{spelling}:\n  allow_private_urls: true\n", encoding="utf-8")
+    (home / "config.yaml").write_text(f"{key}:\n  allow_private_urls: true\n", encoding="utf-8")
     token = set_hermes_home_override(home)
     try:
-        assert url_safety._global_allow_private_urls() is True
+        assert url_safety._global_allow_private_urls() is expected
         with _resolves_to("10.0.0.5"):
-            assert url_safety.is_safe_url("https://intranet.example/") is True
+            assert url_safety.is_safe_url("https://intranet.example/") is expected
     finally:
         reset_hermes_home_override(token)
 

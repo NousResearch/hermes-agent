@@ -114,6 +114,40 @@ def test_model_pick_for_default_from_named_profile_launch(homes, probe, monkeypa
         assert (load_config().get("model") or {}).get("default") is None
 
 
+@pytest.mark.parametrize("in_body", [True, False])
+def test_model_set_confirmation_uses_target_language(client, homes, monkeypatch, in_body):
+    from agent.models_dev import ModelInfo
+
+    monkeypatch.delenv("HERMES_LANGUAGE", raising=False)
+    root, demo = homes
+    (root / "config.yaml").write_text("display:\n  language: en\n", encoding="utf-8")
+    (demo / "config.yaml").write_text("display:\n  language: zh-CN\n", encoding="utf-8")
+    model = "openai/gpt-5.5-pro"
+    info = ModelInfo(
+        id=model, name=model, family="", provider_id="openrouter", cost_input=50.0, cost_output=200.0,
+    )
+    monkeypatch.setattr("agent.models_dev.get_model_info", lambda provider, model: info)
+    body = {"scope": "main", "provider": "openrouter", "model": model}
+    if in_body:
+        body["profile"] = "demo"
+    resp = client.post("/api/model/set", params={"profile": "default" if in_body else "demo"}, json=body)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["confirm_required"]
+    assert resp.json()["confirm_title"] == "高价模型警告"
+    assert "高价模型警告" in resp.json()["confirm_message"]
+    assert "输入 token：$50.00/M" in resp.json()["confirm_message"]
+
+
+def test_model_set_labels_data_training_without_a_price_warning(client, monkeypatch):
+    monkeypatch.setenv("HERMES_LANGUAGE", "zh-CN")
+    resp = client.post("/api/model/set", json={
+        "scope": "main", "provider": "custom", "model": "muse-spark-1.2-contributor",
+    })
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["confirm_title"] == "此套餐会将你的数据用于训练"
+    assert "-contributor" in resp.json()["confirm_message"]
+
+
 def test_model_set_without_a_profile_pins_to_the_launch_home(client, homes):
     """#118432: an omitted ``profile`` does NOT mean "the default profile" — it means
     whatever home this process launched with. That is why the desktop client must

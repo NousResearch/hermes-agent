@@ -426,7 +426,9 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
     token (target re-resolved elsewhere, another switch landed, a turn settled) gets a fresh
     refusal, never a silent apply."""
     import hashlib
-    from hermes_cli.model_selection_guards import combined_message, selection_context_for_agent, selection_warnings
+    from hermes_cli.model_selection_guards import (
+        combined_message, combined_title, selection_context_for_agent, selection_warnings,
+    )
     from hermes_cli.route_identity import normalize_route_base_url
     lookup = (getattr(authority.runner, '_resident_agent_for', None)
               or getattr(authority.runner, '_cached_agent_for', None))
@@ -456,5 +458,5 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
     # ``model`` key: a client that predates the exchange must not paint the target as applied.
     return {'status': 'confirmation_required', 'confirm_required': True, 'confirm': token,
             'target_model': result.new_model, 'target_provider': result.target_provider,
-            'confirm_message': combined_message(warnings),
+            'confirm_title': combined_title(warnings), 'confirm_message': combined_message(warnings),
             'warnings': [{'kind': w.kind, 'title': w.title, 'message': w.message} for w in warnings]}

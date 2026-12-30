@@ -36,6 +36,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@nous-research/ui/ui/c
 import { Badge } from "@nous-research/ui/ui/components/badge";
 import { Switch } from "@nous-research/ui/ui/components/switch";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ModelConfirmDialog } from "@/components/ModelConfirmDialog";
+import type { ModelConfirmation } from "@/lib/api-aux";
 import { useModalBehavior } from "@/hooks/useModalBehavior";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { useI18n } from "@/i18n";
@@ -204,7 +206,7 @@ function UseAsMenu({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{
-    message: string;
+    confirmation: ModelConfirmation;
     scope: "main" | "auxiliary";
     task: string;
   } | null>(null);
@@ -232,9 +234,7 @@ function UseAsMenu({
         setPendingConfirm({
           scope,
           task,
-          message:
-            result.confirm_message ||
-            "This model has unusually high known pricing.",
+          confirmation: result,
         });
         return;
       }
@@ -326,13 +326,8 @@ function UseAsMenu({
           )}
         </div>
       )}
-      <ConfirmDialog
-        open={!!pendingConfirm}
-        title="Expensive Model Warning"
-        description={pendingConfirm?.message}
-        destructive
-        confirmLabel="Switch anyway"
-        cancelLabel="Cancel"
+      <ModelConfirmDialog
+        confirmation={pendingConfirm?.confirmation ?? null}
         loading={busy}
         onCancel={() => setPendingConfirm(null)}
         onConfirm={() => {

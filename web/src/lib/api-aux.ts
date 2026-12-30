@@ -30,9 +30,14 @@ export interface StaleAuxAssignment {
   model: string;
 }
 
-export interface ModelAssignmentResponse {
+export interface ModelConfirmation {
+  confirm_title?: string;
   confirm_message?: string;
   confirm_required?: boolean;
+  warning?: string;
+}
+
+export interface ModelAssignmentResponse extends ModelConfirmation {
   ok: boolean;
   scope?: string;
   provider?: string;

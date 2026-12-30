@@ -23,7 +23,9 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import ModelAssignment, MoaConfigPayload, MoaModelSlot
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.config_worker_save import merge_partial_save
-from hermes_cli.web_routers._common import config_write_allowed_or_409, config_write_scope, http_failure
+from hermes_cli.web_routers._common import (
+    config_scoped_to_thread, config_write_allowed_or_409, config_write_scope, http_failure,
+)
 from hermes_cli.web_routers.save_gate import SAVE_GATE
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -442,20 +444,17 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
             _log.warning("POST /api/model/set refused: %s", skew_msg)
             raise HTTPException(status_code=503, detail=f"Restart required: {skew_msg}")
 
-        # Expensive-model warning runs BEFORE the profile scope is entered: _profile_scope
-        # must never be held across an await (the RLock is reentrant per-thread, so a second
-        # coroutine interleaving on the event-loop thread could cross-restore module globals).
+        target_profile = body.profile or profile
         if model and not body.confirm_expensive_model:
-            try:
-                from hermes_cli.model_selection_guards import combined_selection_warning
+            from hermes_cli.model_selection_guards import combined_selection_warning
 
-                # Pricing lookup can hit models.dev / a /models endpoint on a cache miss — off the loop.
-                warning = await asyncio.to_thread(combined_selection_warning, model, provider=provider, base_url=base_url)
-            except Exception:
-                warning = None
+            # Price lookups can hit the network. Bind the target language without holding the write lock.
+            warning = await config_scoped_to_thread(
+                target_profile, lambda: combined_selection_warning(model, provider=provider, base_url=base_url)
+            )
             if warning is not None:
                 return {"ok": False, "scope": scope, "provider": provider, "model": model,
-                        "confirm_required": True, "confirm_message": warning.message}
+                        "confirm_required": True, "confirm_title": warning.title, "confirm_message": warning.message}
 
         reasoning_effort = body.reasoning_effort if "reasoning_effort" in body.model_fields_set else _UNSET
 
@@ -464,7 +463,7 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
             # settings-page autosave is in flight — hold the mutation lock. switch_model's
             # catalog fetches / endpoint probes are network I/O, so they run BEFORE the lock;
             # only load→apply→save holds it.
-            with _profile_scope(body.profile or profile):
+            with _profile_scope(target_profile):
                 # A managed install would silently skip save_config() below — including the
                 # auxiliary `__reset__` path — and still answer ok. Refuse inside the target
                 # profile's scope before preparing or writing anything.

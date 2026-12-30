@@ -82,6 +82,7 @@ class TestGuardedPickAsksBeforeStashing:
             "dropped a turn later with no way to consent"
         )
         assert result["confirm_message"].strip()
+        assert result["confirm_title"] == "Data-Training Tier Warning"
         assert result["deferred"] is False
 
     def test_leaves_the_session_untouched(self, running_session):
@@ -173,6 +174,7 @@ class TestLargeContextPickAsksBeforeStashing:
             "ask: the pick became an error toast and was dropped"
         )
         assert "LARGE CONTEXT MODEL SWITCH" in result["confirm_message"]
+        assert result["confirm_title"] == "Large Context Switch Warning"
         assert result["deferred"] is False
         assert "pending_model_switch" not in running_session
 

@@ -6,13 +6,14 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Optional
 
+from agent.i18n import t
 from agent.models_dev import ModelInfo, models_dev_id_for
 
 
 INPUT_COST_WARNING_THRESHOLD = Decimal(20)
 OUTPUT_COST_WARNING_THRESHOLD = Decimal(100)
 GPT55_PRO_OPENROUTER_ID = "openai/gpt-5.5-pro"
-GPT55_SUGGESTION = "did you mean to select openai/gpt-5.5?"
+GPT55_OPENROUTER_ID = "openai/gpt-5.5"
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ def _to_decimal(value: object) -> Optional[Decimal]:
 
 
 def _format_money(value: Optional[Decimal]) -> str:
-    return "unknown" if value is None else f"${value:.2f}/M"
+    return t("shared.model_guard.unknown") if value is None else f"${value:.2f}/M"
 
 
 def _pricing_from_model_info(
@@ -116,17 +117,20 @@ def expensive_model_warning(
         return None
 
     lines = [
-        "!!! EXPENSIVE MODEL WARNING !!!",
-        "",
-        f"{model} has known pricing above Hermes' safety threshold.",
-        f"Input tokens: {_format_money(input_cost)}",
-        f"Output tokens: {_format_money(output_cost)}",
-        "Threshold: more than $20/M input tokens or more than $100/M output tokens."]
+        t(
+            "shared.model_guard.cost",
+            model=model,
+            input_price=_format_money(input_cost),
+            output_price=_format_money(output_cost),
+            input_threshold=f"${INPUT_COST_WARNING_THRESHOLD}/M",
+            output_threshold=f"${OUTPUT_COST_WARNING_THRESHOLD}/M",
+        )
+    ]
     if source:
-        lines.append(f"Pricing source: {source}.")
+        lines.append(t("shared.model_guard.source", source=source))
     if is_known_gpt55_pro_confusion:
-        lines.append(GPT55_SUGGESTION)
-    lines.append("Confirm only if you intend to use this model.")
+        lines.append(t("shared.model_guard.suggestion", model=GPT55_OPENROUTER_ID))
+    lines.append(t("shared.model_guard.confirm_cost"))
 
     return ExpensiveModelWarning(
         model=model, provider=(provider or "").strip(), input_cost_per_million=input_cost,

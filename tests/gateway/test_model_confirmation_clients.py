@@ -62,6 +62,26 @@ class _Owner:
 
 
 @pytest.mark.asyncio
+async def test_combined_confirmation_keeps_owner_language(tmp_path, monkeypatch):
+    from hermes_cli.gateway_mutations import confirmation_title
+
+    monkeypatch.setenv("HERMES_LANGUAGE", "zh-CN")
+    owner = _Owner(tmp_path, monkeypatch)
+    try:
+        _, revision, generation = owner.state()
+        refusal = await owner.rpc(
+            "session.mutate", session_id=owner.sid, request_id="combined", operation="model",
+            payload={"model": "pricey-contributor"}, expected_revision=revision, expected_generation=generation,
+        )
+        assert len(refusal["warnings"]) == 2
+        assert "训练" in refusal["confirm_message"]
+        monkeypatch.setenv("HERMES_LANGUAGE", "en")
+        assert confirmation_title(refusal) == "模型选择警告"
+    finally:
+        await owner.close()
+
+
+@pytest.mark.asyncio
 async def test_cli_chat_view_asks_and_applies_a_guarded_model_once_with_the_token(tmp_path, monkeypatch, capsys):
     from hermes_cli.gateway_chat_view import GatewayChatView
     owner = _Owner(tmp_path, monkeypatch)

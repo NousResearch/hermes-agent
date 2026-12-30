@@ -14,13 +14,15 @@ These tests pin the typed path:
 """
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import hermes_yaml as yaml
 
+from agent.models_dev import ModelInfo
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.run import GatewayRunner
+from gateway.run import GatewayRunner, _profile_runtime_scope
 from gateway.session import SessionSource
 
 
@@ -90,6 +92,37 @@ def _setup_isolated_home(tmp_path, monkeypatch, *, warn):
         (lambda *a, **kw: _fake_warning()) if warn else (lambda *a, **kw: None),
     )
     return cfg_path
+
+
+@pytest.mark.asyncio
+async def test_typed_model_confirm_uses_chinese_profile(tmp_path, monkeypatch):
+    """The guard in the worker thread and the gateway prompt use the same profile."""
+    monkeypatch.delenv("HERMES_LANGUAGE", raising=False)
+    profile = tmp_path / "profiles" / "zh"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text(
+        yaml.safe_dump({"display": {"language": "zh-CN"}, "model": {"default": "old-model"}}),
+        encoding="utf-8",
+    )
+    result = _fake_switch_result()
+    result.model_info = ModelInfo(
+        id=result.new_model, name=result.new_model, family="", provider_id="openrouter",
+        cost_input=50.0, cost_output=200.0,
+    )
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model", lambda **kw: result)
+    runner = _make_runner()
+    runner._request_slash_confirm = AsyncMock(return_value=None)
+
+    with _profile_runtime_scope(profile):
+        await runner._handle_model_command(_make_event(f"/model {result.new_model}"))
+
+    runner._request_slash_confirm.assert_awaited_once()
+    prompt = runner._request_slash_confirm.await_args.kwargs
+    assert prompt["title"] == "高价模型警告"
+    assert "高价模型警告" in prompt["message"]
+    assert "输入 token：$50.00/M" in prompt["message"]
+    assert "回复 `/approve` 切换" in prompt["message"] and "/cancel" in prompt["message"]
+    assert runner._session_model_overrides == {}
 
 
 @pytest.mark.asyncio

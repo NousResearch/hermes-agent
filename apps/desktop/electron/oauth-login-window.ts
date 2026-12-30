@@ -56,6 +56,13 @@ export type OauthLoginOutcome = { baseUrl: string; ok: boolean }
 
 const SIGN_IN_REQUIRED = 'Silent sign-in did not complete; sign-in required.'
 
+function signInRequiredError(): Error {
+  const error = new Error(SIGN_IN_REQUIRED) as Error & { interactiveSignInRequired?: boolean }
+  error.interactiveSignInRequired = true
+
+  return error
+}
+
 export function startOauthLoginWindow<S>(
   { baseUrl, session, silent, background }: OauthLoginWindowRequest<S>,
   deps: OauthLoginWindowDeps<S>
@@ -142,7 +149,7 @@ export function startOauthLoginWindow<S>(
         // hiddenRecovery, and the user's window must survive that race.
         void deps.hasSessionCookie().then(present => {
           if (present || hiddenRecovery) {
-            finish(present ? null : new Error(SIGN_IN_REQUIRED))
+            finish(present ? null : signInRequiredError())
           }
         })
 

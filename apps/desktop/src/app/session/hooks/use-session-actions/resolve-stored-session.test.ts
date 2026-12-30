@@ -8,7 +8,7 @@ import { $cronSessions, $messagingSessions, $sessions, $unlistedSessionOwnerRows
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import type { SessionInfo } from '@/types/hermes'
 
-import { cachedSessionRow, resolveStoredSession } from './utils'
+import { cachedSessionRow, probeStoredSession, resolveStoredSession } from './utils'
 
 vi.mock('@/hermes', async importActual => ({
   ...(await importActual<typeof HermesModule>()),
@@ -333,5 +333,30 @@ describe('cachedSessionRow owner preference', () => {
     $projectTree.set([projectNode([], [session({ connection_id: 'rigremote', id: 's1', profile: 'default' })])])
 
     expect(cachedSessionRow('s1')).toMatchObject({ connection_id: 'rigremote' })
+  })
+})
+
+describe('probeStoredSession gateway reauth classification (#178429)', () => {
+  beforeEach(() => {
+    $sessions.set([])
+    $cronSessions.set([])
+    $messagingSessions.set([])
+    $projectTree.set([])
+    $activeGatewayProfile.set('default')
+    $profiles.set(profiles('default', 'work'))
+    mockGetSession.mockReset()
+  })
+
+  it('surfaces reauth immediately on an explicit ownerRoute without falling back to inconclusive', async () => {
+    const reauth = Object.assign(new Error('The remote Hermes machine uses OAuth, but you are not signed in.'), {
+      name: 'GatewayReauthRequiredError',
+      needsOauthLogin: true
+    })
+    mockGetSession.mockRejectedValueOnce(reauth)
+
+    const result = await probeStoredSession('s1', { connectionId: 'remote-oauth', profile: 'default' })
+
+    expect(result).toEqual({ error: reauth, status: 'reauth' })
+    expect(mockGetSession).toHaveBeenCalledTimes(1)
   })
 })

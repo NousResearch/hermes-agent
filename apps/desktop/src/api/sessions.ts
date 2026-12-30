@@ -714,6 +714,8 @@ export function getSession(id: string, profile?: ProfileScope): Promise<SessionI
   return hermesApi<SessionInfo>({
     ...scope,
     path: `/api/sessions/${encodeURIComponent(id)}${suffix}`
+  }).catch(error => {
+    throw gatewayReauthAsError(error)
   })
 }
 

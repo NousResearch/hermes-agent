@@ -747,4 +747,28 @@ describe('a local-only project after a reload', () => {
 
     expect(viewIds(project)).toEqual(['old-1', 'old-2'])
   })
+
+  it('keeps local-project and detached rows unsettled on gateway reauth so they load once signed in (#178429)', async () => {
+    const reauth = Object.assign(new Error('Sign in required'), {
+      name: 'GatewayReauthRequiredError',
+      needsOauthLogin: true
+    })
+    const project = createPortalProject(owner, 'RemoteProject', 'proj-s1')!.project
+    $portalDetachedSessionIds.set({ '[null,"default"]': ['det-s1'] })
+
+    getSession.mockRejectedValue(reauth)
+    await fetchLocalPortalProjectSessions(owner, project.id)
+    await fetchDetachedPortalSessions(owner)
+    expect(viewIds(project)).toEqual([])
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).map(item => item.id)).toEqual([])
+
+    // Once signed in, the next natural fetch hydrates both rows instead of treating them as settled.
+    getSession.mockImplementation((id: string) =>
+      Promise.resolve((id === 'det-s1' ? { ...row(id, 80), project_id: '' } : row(id, 80)) as SessionInfo)
+    )
+    await fetchLocalPortalProjectSessions(owner, project.id)
+    await fetchDetachedPortalSessions(owner)
+    expect(viewIds(project)).toEqual(['proj-s1'])
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).map(item => item.id)).toEqual(['det-s1'])
+  })
 })

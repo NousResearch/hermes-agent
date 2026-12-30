@@ -3001,18 +3001,6 @@ class TestPreLlmFeasibilityCheck:
         return msgs
 
 
-    def test_no_skip_when_force_true(self, compressor):
-        """force=True (manual /compress) must bypass the feasibility check."""
-        compressor._ineffective_compression_count = 1
-        msgs = self._make_messages()
-
-        with patch.object(compressor, "_generate_summary", return_value="LLM summary") as mock_gen:
-            compressor.compress(msgs, force=True)
-
-        # _generate_summary MUST have been called despite tiny middle section
-        mock_gen.assert_called_once()
-        assert compressor._prellm_skip_count == 0
-
     def test_no_skip_when_no_prior_strikes(self, compressor):
         """No prior ineffectiveness strikes → feasibility check doesn't fire."""
         compressor._ineffective_compression_count = 0

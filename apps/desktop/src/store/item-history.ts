@@ -81,22 +81,9 @@ const rowsOf = (owner: string): Map<string, SessionInfo> => {
   return rows
 }
 
-/** What each listed page last answered with, by owner: a page checked again after a deletion drops the chats it no
- *  longer names, while a list that only grew moved them to another page. */
-const pageAnswers = new Map<string, Map<number, { keys: Set<string>; total: number }>>()
-
-const answersOf = (owner: string): Map<number, { keys: Set<string>; total: number }> => {
-  const held = pageAnswers.get(owner)
-
-  if (held) {
-    return held
-  }
-
-  const answers = new Map<number, { keys: Set<string>; total: number }>()
-  pageAnswers.set(owner, answers)
-
-  return answers
-}
+/** The total the list last answered with, by owner: only a list that shrank means a chat was deleted (a resume or
+ *  new chats only move chats to other pages). */
+const lastTotals = new Map<string, number>()
 
 const historyOf = (owner: string) => $itemHistory.get()[owner] ?? EMPTY_HISTORY
 
@@ -137,14 +124,20 @@ interface OlderRows {
   last: number
   /** Every older row listed so far, this ask's included. */
   rows: Map<string, SessionInfo>
+  /** The live keys of every page this refresh checked: a saved chat missing from it was deleted. */
+  live: Set<string>
+  /** Every chat the list counted. */
+  total: number
 }
 
 /** Lists *pages* (1-based, past the recent window) and, when *further*, keeps going until a chat not held yet
  *  shows up. With several connected machines the window holds the newest chats of each, so a page can repeat
- *  it: the next page is asked instead. */
-async function listOlder(owner: string, pages: readonly number[], further: boolean): Promise<OlderRows> {
+ *  it: the next page is asked instead. A refresh (*sweep*) lists every loaded page and, once all of them were
+ *  read, drops saved chats missing from that live set, but only when the list shrank: chats a resume or new
+ *  chats moved to a page it did not list never look deleted. */
+async function listOlder(owner: string, pages: readonly number[], further: boolean, sweep: boolean): Promise<OlderRows> {
   const rows = rowsOf(owner)
-  const found: OlderRows = { complete: false, failed: new Set(), last: pages.at(-1) ?? 0, rows }
+  const found: OlderRows = { complete: false, failed: new Set(), last: pages.at(-1) ?? 0, live: new Set(), rows, total: 0 }
   const held = { ...historyOf(owner).chats, ...ownerIndex(owner).snapshot.chats }
   let added = false
 
@@ -161,34 +154,20 @@ async function listOlder(owner: string, pages: readonly number[], further: boole
       offset
     )
 
-    const answers = answersOf(owner)
-    const previous = answers.get(page)
-    const current = new Set<string>()
     const total = list.total ?? 0
 
     for (const row of list.sessions) {
       const key = chatFromRow(owner, row).key
 
-      current.add(key)
+      found.live.add(key)
       rows.set(key, row)
       added ||= !(key in held)
-    }
-
-    answers.set(page, { keys: current, total })
-
-    // A list that did not grow only shifts later chats into this page, so a chat it no longer names was deleted.
-    // A grown list may have pushed chats to a page not checked here: they stay until their page is checked.
-    if (previous && total <= previous.total) {
-      for (const key of previous.keys) {
-        if (!current.has(key) && ![...answers.values()].some(answer => answer.keys.has(key))) {
-          rows.delete(key)
-        }
-      }
     }
 
     failedProfiles(list.errors).forEach(profile => found.failed.add(profile))
     found.complete = offset + INDEXED_CHAT_WINDOW >= total
     found.last = page
+    found.total = total
   }
 
   for (const page of pages) {
@@ -201,6 +180,21 @@ async function listOlder(owner: string, pages: readonly number[], further: boole
 
   while (further && !found.complete && !added) {
     await ask(found.last + 1)
+  }
+
+  const previousTotal = lastTotals.get(owner)
+
+  if (!found.failed.size) {
+    // Only a shrunken list proves a deletion: a resume or a burst moves chats to pages this sweep did not read.
+    if (sweep && previousTotal !== undefined && found.total < previousTotal) {
+      for (const key of rows.keys()) {
+        if (!found.live.has(key)) {
+          rows.delete(key)
+        }
+      }
+    }
+
+    lastTotals.set(owner, found.total)
   }
 
   return found
@@ -290,17 +284,19 @@ function shiftedChats(before: null | number | undefined, after: null | number | 
   return typeof before === 'number' && typeof after === 'number' ? Math.max(0, after - before) : 0
 }
 
-/** The pages this ask lists: the next one for a load more, or the page beside the recent window and the last one
- *  for a refresh, plus the pages chats pushed out of the recent window landed on. */
+/** The pages this ask lists: one new page for a load more (plus any page a chat newly pushed out of the recent
+ *  window landed on), or every loaded page for a refresh, plus the pages a burst shifted chats onto. */
 function pagesToRead(owner: string, further: boolean, shifted: number): number[] {
   const { pages } = historyOf(owner)
-  const lead = Array.from({ length: Math.ceil(shifted / INDEXED_CHAT_WINDOW) }, (_, index) => index + 1)
+  const lead = Math.ceil(shifted / INDEXED_CHAT_WINDOW)
 
   if (further) {
-    return [...new Set([...lead.filter(page => page <= pages + 1), pages + 1])]
+    const gaps = Array.from({ length: lead }, (_, index) => index + 1).filter(page => page <= pages + 1)
+
+    return [...new Set([...gaps, pages + 1])]
   }
 
-  return [...new Set([...lead, 1, pages])]
+  return Array.from({ length: pages + lead }, (_, index) => index + 1)
 }
 
 async function run(owner: string, further: boolean, shift = 0): Promise<void> {
@@ -327,7 +323,7 @@ async function run(owner: string, further: boolean, shift = 0): Promise<void> {
       }
     }
 
-    const listed = await listOlder(owner, pagesToRead(owner, further, shifted), further)
+    const listed = await listOlder(owner, pagesToRead(owner, further, shifted), further, !further)
 
     if (activeItemIndexOwner() !== owner) {
       return
@@ -392,6 +388,6 @@ export async function refreshAllItems(): Promise<void> {
 export function _resetItemHistoryForTests(): void {
   running.clear()
   listedRows.clear()
-  pageAnswers.clear()
+  lastTotals.clear()
   $itemHistory.set({})
 }

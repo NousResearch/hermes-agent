@@ -239,7 +239,7 @@ it('reaches the chat an archived one moved into the recent window when it looks 
   expect(history()!.complete).toBe(true)
 })
 
-it('lists one page per load more and a bounded pair on a refresh, never every page again', async () => {
+it('lists one page per load more and one pass over the loaded pages on a refresh', async () => {
   const served = gateway(100)
 
   await refreshAllItems()
@@ -253,8 +253,9 @@ it('lists one page per load more and a bounded pair on a refresh, never every pa
   expect(served.state.lists).toBe(7)
   expect(history()).toMatchObject({ complete: true, pages: 3 })
 
+  // A refresh reads every loaded page once, so a loaded one is never abandoned unseen.
   await refreshAllItems()
-  expect(served.state.lists).toBe(10)
+  expect(served.state.lists).toBe(11)
 })
 
 it('never republishes a chat deleted while its older read is in flight, even after the hide is pruned', async () => {
@@ -302,4 +303,19 @@ it('finds the chats a burst of new ones pushed out of the window before the next
 
   const reached = new Set([...files(recent()), ...files(Object.values(history()!.chats))])
   expect(reached.size).toBe(140)
+})
+
+it('keeps a chat that a resumed one pushed onto the next page', async () => {
+  const served = gateway(40)
+
+  await refreshAllItems()
+  await loadOlderItems()
+  expect(files(Object.values(history()!.chats))).toContain('/work/c39-v1.md')
+
+  // Another browser resumed c35: everything younger shifts one place, pushing c39 from page 1 onto page 2.
+  served.chats.unshift(served.chats.splice(served.chats.findIndex(chat => chat.id === 'c35'), 1)[0]!)
+  await refreshAllItems()
+
+  expect(files(Object.values(history()!.chats))).toContain('/work/c30-v1.md')
+  expect(files(Object.values(history()!.chats))).toContain('/work/c39-v1.md')
 })

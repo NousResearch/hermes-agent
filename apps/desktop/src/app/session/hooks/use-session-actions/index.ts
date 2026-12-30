@@ -1182,7 +1182,7 @@ export function useSessionActions({
 
       // Only the REMEMBERED hint is validated (remembered-owner.ts); an explicitly captured owner
       // (requestSessionResume with a row route, a plugin open) is authoritative as given.
-      const rememberedOwner = capturedOwner ? undefined : rememberedOwnerForResume(storedSessionId)
+      const rememberedOwner = rememberedOwnerForResume(storedSessionId, capturedOwner)
 
       // An explicit capture outranks the remembered hint; the hint only
       // fills in when the caller had no route to give.

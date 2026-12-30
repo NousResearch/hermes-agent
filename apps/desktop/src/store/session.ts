@@ -1292,6 +1292,19 @@ export function setSessionOwnerHint(sessionId: string, route: SessionOwnerRoute)
   }
 }
 
+/** The tab now loads the copy `route` names, so that is the only owner remembered for its id. With one
+ *  left from an earlier open of another machine's copy, the messages shown and the next one sent would
+ *  follow that copy. */
+export function rememberOpenedCopy(sessionId: string, route: SessionOwnerRoute): void {
+  const id = sessionId.trim()
+  const known = getSessionOwnerHint(id, normalizeOwnerRoute(route))
+
+  if (!known || getSessionOwnerHints(id).length > 1) {
+    forgetSessionOwnerHintsForSession(id)
+    setSessionOwnerHint(id, known ?? route)
+  }
+}
+
 /** Drop every hint naming `connectionId` — the registry no longer has it, so
  *  nothing can dial that route again (fail-closed would otherwise pin those
  *  sessions to a dead source forever). */

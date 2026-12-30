@@ -18,8 +18,9 @@ import {
   $selectedStoredSessionId,
   setModelPickerOpen
 } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { requestForSessionProfile } from '@/store/session-request-router'
-import { $focusedRuntimeId, $focusedSessionState, $focusedStoredSessionId, $sessionTiles } from '@/store/session-states'
+import { $focusedRuntimeId, $focusedSessionState, $sessionTiles } from '@/store/session-states'
 
 interface ModelPickerOverlayProps {
   gateway?: HermesGateway
@@ -71,6 +72,7 @@ export function ModelPickerOverlay({
 
   const { selectModel: selectFocusedModel } = useModelControls({
     cacheOwnerConnectionId: pickerOwner.connectionId,
+    setupProfile: pickerOwner.route?.profile,
     cacheProfile: pickerOwner.profile,
     queryClient,
     requestGateway: requestPickerGateway

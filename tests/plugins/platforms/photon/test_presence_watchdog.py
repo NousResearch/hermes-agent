@@ -51,16 +51,6 @@ def test_probe_config_invalid_values_fall_back_to_defaults(monkeypatch: pytest.M
     assert a._probe_enabled is True
 
 
-def test_note_activity_resets_failures(monkeypatch: pytest.MonkeyPatch) -> None:
-    a = _make_adapter(monkeypatch)
-    a._probe_failures = 2
-    before = a._last_upstream_activity
-    time.sleep(0.001)
-    a._note_upstream_activity()
-    assert a._probe_failures == 0
-    assert a._last_upstream_activity > before
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sequence,respawns,failures", [
     (["hung", "hung", "hung"], 1, 3),

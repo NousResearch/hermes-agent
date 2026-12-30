@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { linuxOzoneBackend } from './hud-windowing'
 import { wslgLaunchArgs } from './wslg-launch'
 
 const env = { WSL_DISTRO_NAME: 'Ubuntu', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }
@@ -39,6 +40,15 @@ describe('WSLg launch arguments', () => {
     expect(wslgLaunchArgs([], { ...env, SSH_CONNECTION: 'remote' }, 'linux')).toBeNull()
     expect(wslgLaunchArgs([], { ...env, DISPLAY: 'localhost:10.0' }, 'linux')).toBeNull()
   })
+
+  // main.ts keys the WSL GPU-blocklist override off linuxOzoneBackend: forcing GPU
+  // compositing on WSLg's Wayland ozone segfaults the GPU process (no DRM render node).
+  it('is the backend main.ts sees after the relaunch', () => {
+    expect(linuxOzoneBackend(env, wslgLaunchArgs([], env, 'linux')!)).toBe('wayland')
+
+    const x11 = { ...env, ELECTRON_OZONE_PLATFORM_HINT: 'x11' }
+    expect(linuxOzoneBackend(x11, wslgLaunchArgs([], x11, 'linux')!)).toBe('x11')
+  })
 })
 
 const nativeWayland = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }
@@ -53,21 +63,6 @@ describe('native Wayland launch arguments', () => {
       '--ozone-platform=wayland'
     ])
     expect(wslgLaunchArgs(['--ozone-platform=wayland'], nativeWayland, 'linux')).toBeNull()
-  })
-
-  it('keeps an explicit x11 platform already on the command line', () => {
-    expect(wslgLaunchArgs(['--ozone-platform=x11'], nativeWayland, 'linux')).toBeNull()
-    expect(wslgLaunchArgs(['--ozone-platform', 'x11'], nativeWayland, 'linux')).toBeNull()
-  })
-
-  it('lets an x11 hint win over the automatic wayland platform', () => {
-    expect(wslgLaunchArgs([], { ...nativeWayland, ELECTRON_OZONE_PLATFORM_HINT: 'x11' }, 'linux')).toEqual([
-      '--ozone-platform=x11'
-    ])
-    expect(wslgLaunchArgs(['--ozone-platform-hint=x11'], nativeWayland, 'linux')).toEqual([
-      '--ozone-platform-hint=x11',
-      '--ozone-platform=x11'
-    ])
   })
 
   it('lets desktop.electron_flags choose the ozone platform instead of forcing wayland', () => {

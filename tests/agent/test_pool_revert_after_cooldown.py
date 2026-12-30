@@ -54,7 +54,7 @@ class _LiveAgent:
 
 def _expire_cooldowns(monkeypatch, real=None, windows=1):
     real = real or time.time
-    monkeypatch.setattr(cp.time, "time", lambda: real() + windows * (EXHAUSTED_TTL_429_SECONDS + 120))
+    monkeypatch.setattr("agent.credential_pool.pool.time.time", lambda: real() + windows * (EXHAUSTED_TTL_429_SECONDS + 120))
 
 
 def test_live_session_reverts_to_quota_benched_credential_once_cooldown_lifts(monkeypatch):
@@ -91,7 +91,7 @@ def test_live_session_reverts_to_quota_benched_credential_once_cooldown_lifts(mo
         _entry("pref0000", "subscription-oauth", priority=0, auth_type="oauth", token="sk-ant-oat01-PREF"),
         _entry("fall0000", "paid-api-key", priority=1, auth_type="api_key", token="sk-ant-api03-FALL"),
     ])
-    monkeypatch.setattr(cp.time, "time", real_time)
+    monkeypatch.setattr("agent.credential_pool.pool.time.time", real_time)
     pool2.mark_exhausted_and_rotate(  # the OTHER session benches the preferred entry
         status_code=429, credential_id="pref0000", failure_reason="rate_limit", error_context={"message": "Error"},
     )
@@ -121,3 +121,34 @@ def test_auth_bench_does_not_arm_a_revert(monkeypatch):
     assert restore_primary_runtime(agent) is False
     assert agent.api_key == "sk-ant-api03-FALL"
     assert getattr(agent, "_credential_pool_revert_id", None) is None
+
+
+def test_revert_never_swaps_back_onto_a_login_another_process_removed(monkeypatch):
+    """`hermes auth remove` in another process takes the benched login out of the store while this
+    session waits to go back to it; once the bench lifts, the session must stay on the login it has
+    rather than resume sending requests with the removed one."""
+    import json
+
+    from hermes_constants import get_hermes_home
+
+    def _row(entry_id, label, priority, token):
+        return {"id": entry_id, "label": label, "auth_type": "api_key", "priority": priority,
+                "access_token": token, "base_url": _BASE, "source": "manual"}
+
+    (get_hermes_home() / "auth.json").write_text(json.dumps({"version": 1, "providers": {}, "credential_pool": {
+        "anthropic": [_row("pref0000", "primary-key", 0, "sk-ant-api03-PREF"),
+                      _row("fall0000", "backup-key", 1, "sk-ant-api03-FALL")]}}))
+    agent = _LiveAgent(cp.load_pool("anthropic"))
+    recover_with_credential_pool(agent, status_code=429, has_retried_429=False, error_context={"message": "Error"})
+    recovered, _ = recover_with_credential_pool(agent, status_code=429, has_retried_429=True, error_context={"message": "Error"})
+    assert recovered and agent.api_key == "sk-ant-api03-FALL"
+    assert agent._credential_pool_revert_id == "pref0000"
+
+    elsewhere = cp.load_pool("anthropic")  # the `hermes auth remove anthropic 1` process
+    assert elsewhere.remove_index(1).id == "pref0000"
+
+    _expire_cooldowns(monkeypatch)
+    assert restore_primary_runtime(agent) is False
+    assert agent.api_key == "sk-ant-api03-FALL"
+    assert agent._credential_pool_revert_id is None
+    assert [e.id for e in agent._credential_pool.entries()] == ["fall0000"]

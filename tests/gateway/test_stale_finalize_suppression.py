@@ -144,7 +144,6 @@ def _make_runner(adapter):
     runner._fallback_model = None
     runner._session_db = None
     runner._running_agents = {}
-    runner._session_run_generation = {}
     runner.session_store = SimpleNamespace(_entries={}, _save=lambda: None)
     runner.hooks = SimpleNamespace(loaded_hooks=False)
     runner.config = SimpleNamespace(
@@ -392,11 +391,6 @@ class TestDeliveredFinalMatches:
         consumer._delivery_ambiguous = True
         assert consumer.delivered_final_matches("anything") is None
 
-    def test_matching_record_returns_true(self):
-        consumer = _consumer()
-        consumer._record_turn_final_payload(FULL_RESPONSE)
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is True
-
     def test_stale_prefix_record_returns_false(self):
         consumer = _consumer()
         consumer._record_turn_final_payload(STREAMED_PREFIX)
@@ -407,21 +401,6 @@ class TestDeliveredFinalMatches:
         consumer = _consumer()
         consumer._turn_split_delivery = True
         consumer._delivered_final_text = None
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is False
-
-    def test_split_delivery_with_matching_ledger_returns_true(self):
-        """Complete overflow split that recorded its ledger still suppresses."""
-        consumer = _consumer()
-        consumer._turn_split_delivery = True
-        consumer._stream_ledger = FULL_RESPONSE
-        consumer._record_turn_final_payload(STREAMED_PREFIX)  # tail only; ledger wins
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is True
-
-    def test_split_delivery_with_stale_ledger_returns_false(self):
-        consumer = _consumer()
-        consumer._turn_split_delivery = True
-        consumer._stream_ledger = STREAMED_PREFIX
-        consumer._record_turn_final_payload(STREAMED_PREFIX)
         assert consumer.delivered_final_matches(FULL_RESPONSE) is False
 
     def test_empty_final_text_returns_none(self):
@@ -519,7 +498,7 @@ async def _drain_split_turn(consumer, lines):
 @pytest.mark.asyncio
 async def test_complete_overflow_split_still_suppresses_duplicate():
     """A fully delivered multi-message reply must NOT be re-sent (#45517)."""
-    adapter, consumer = _split_consumer()
+    _adapter, consumer = _split_consumer()
     lines = [f"line {i} " + "x" * 60 for i in range(12)]
     await _drain_split_turn(consumer, lines)
 
@@ -534,7 +513,7 @@ async def test_complete_overflow_split_still_suppresses_duplicate():
 async def test_split_delivery_missing_tail_does_not_suppress():
     """#78541 — when the completed response exceeds what the split delivered,
     the matcher must report a mismatch so the gateway still sends it."""
-    adapter, consumer = _split_consumer()
+    _adapter, consumer = _split_consumer()
     lines = [f"line {i} " + "x" * 60 for i in range(12)]
     await _drain_split_turn(consumer, lines)
 

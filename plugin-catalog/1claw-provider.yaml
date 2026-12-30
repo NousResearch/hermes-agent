@@ -1,0 +1,18 @@
+name: 1claw-provider
+repo: https://github.com/1clawAI/1claw-hermes-plugin
+sha: c0ecefb6ceae1f6e3ccb6b7212e174829c5f7731
+subdir: model-providers/1claw
+title: "1Claw (Shroud)"
+description: "Model traffic through 1Claw Shroud: the provider's key (OpenAI, Anthropic, Venice and others) stays in the vault, and Shroud applies the agent's model limits and spend caps. Disclosure: model provider; prompts and tool schemas go to shroud.1claw.co with ONECLAW_AGENT_API_KEY, which is sent only to 1claw.co hosts. No tools, hooks, file access or background processes."
+maintainer: 1clawAI
+tier: community
+category: models
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/1clawAI/1claw-hermes-plugin#model-traffic-through-shroud
+version: "0.3.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ONECLAW_AGENT_API_KEY

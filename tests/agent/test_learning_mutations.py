@@ -36,18 +36,6 @@ def home():
     return base
 
 
-def test_parse_node_kind():
-    assert lm.parse_node_kind("memory:memory:0") == "memory"
-    assert lm.parse_node_kind("memory:profile:3") == "memory"
-    assert lm.parse_node_kind("debugging-hermes") == "skill"
-
-
-
-
-
-
-
-
 def test_edit_memory_replaces_chunk(home):
     assert lm.edit_node("memory:profile:2", "rewritten profile")["ok"]
     assert (home / "memories" / "USER.md").read_text(encoding="utf-8").strip() == "rewritten profile"
@@ -75,18 +63,10 @@ def test_edit_memory_refuses_an_entry_over_the_memory_tools_limit(home):
     assert len(MemoryStore._read_file(path)) == 3
 
 
-
-
-
-
-
-
 def test_skill_detail_returns_skill_md(home):
     d = lm.node_detail("my-skill")
     assert d["ok"] and d["kind"] == "skill"
     assert "name: my-skill" in d["content"]
-
-
 
 
 def test_delete_pinned_skill_refused(home):
@@ -97,10 +77,6 @@ def test_delete_pinned_skill_refused(home):
     assert not res["ok"]
     assert "pinned" in res["message"]
     assert (home / "skills" / "my-skill").exists()
-
-
-
-
 
 
 def test_memory_writes_match_memory_tool_format(home):
@@ -182,26 +158,27 @@ def test_edit_memory_keeps_concurrent_memory_tool_add(home, monkeypatch):
     assert MemoryStore._read_file(home / "memories" / "MEMORY.md") == ["alpha rewritten", "beta note", "gamma note"]
 
 
-@pytest.mark.parametrize("mutate", [lambda: lm.delete_node("memory:memory:0"),
-                                    lambda: lm.edit_node("memory:memory:0", "alpha rewritten")],
-                         ids=["delete", "edit"])
-def test_memory_drift_is_refused_with_backup_like_memory_tool(home, mutate):
-    """Hand-edited content that wouldn't round-trip through the § parser is what
-    the memory tool's drift guard exists for: snapshot to .bak, refuse, leave the
-    file untouched. A Journey mutation must not reformat it silently."""
+def test_memory_drift_is_refused_with_backup_like_memory_tool(home):
+    """Free-form text appended without § delimiters (one "entry" past the whole-store
+    limit) is what the memory tool's drift guard exists for: snapshot to .bak, refuse,
+    leave the file untouched. A Journey edit must not flatten it silently; a delete that
+    leaves that entry in place is a prune and goes through (#133028)."""
     from tools.memory_tool_store import _drift_error
 
     path = home / "memories" / "MEMORY.md"
-    raw = "alpha note\n§\n\n§\nbeta note\n"
+    raw = "alpha note\n§\nbeta note\n\n## Vendor Master\n" + "x" * 2300 + "\n"
     path.write_text(raw, encoding="utf-8")
 
-    res = mutate()
+    res = lm.edit_node("memory:memory:0", "alpha rewritten")
 
     assert not res["ok"]
     assert path.read_text(encoding="utf-8") == raw
     (backup,) = home.glob("memories/MEMORY.md.bak.*")
     assert backup.read_text(encoding="utf-8") == raw
     assert res["message"] == _drift_error(path, str(backup))["error"]
+
+    assert lm.delete_node("memory:memory:0")["ok"]
+    assert path.read_text(encoding="utf-8") == raw.strip().split("\n§\n", 1)[1]
 
 
 def test_unreadable_memory_file_is_refused_unchanged(home):

@@ -19,8 +19,9 @@
  * must be scaled by the guest's zoom factor on the way back out (#116281).
  */
 
-import { $rightRailActiveTabId } from '@/store/layout'
-import { $previewTabs } from '@/store/preview'
+import type { PreviewOwner } from '@/store/preview-ownership'
+
+import { activePreviewTabFor } from './preview-active-tab'
 
 /** The subset of Electron's input events the agent needs to drive a page. */
 export type PreviewInputEvent =
@@ -32,6 +33,8 @@ export type PreviewInputEvent =
 export interface PreviewInputHandle {
   /** Give the guest keyboard focus, so key events reach its active element. */
   focus: () => void
+  /** The page's registered handle, on a handle that only wraps it for one action. */
+  page?: PreviewInputHandle
   send: (event: PreviewInputEvent) => void
 }
 
@@ -58,11 +61,11 @@ export function registerPreviewInput(tabId: string, handle: PreviewInputHandle):
   }
 }
 
-/** The ACTIVE preview tab's input channel. Null = nothing real to drive, and
- *  the caller falls back to synthesizing events inside the page. */
-export function activePreviewInput(): PreviewInputHandle | null {
-  const tabs = $previewTabs.get()
-  const tab = tabs.find(t => t.id === $rightRailActiveTabId.get()) ?? tabs[0]
+/** The ACTIVE preview tab's input channel among those `owner` (omitted = the
+ *  focused session) may see. Null = nothing real to drive, and the caller
+ *  falls back to synthesizing events inside the page. */
+export function activePreviewInput(owner?: PreviewOwner): PreviewInputHandle | null {
+  const tab = activePreviewTabFor(owner)
 
   return (tab && handles.get(tab.id)) || null
 }

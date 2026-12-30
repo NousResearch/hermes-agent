@@ -9,8 +9,11 @@ import { DropdownMenuItem, dropdownMenuRow } from '@/components/ui/dropdown-menu
 import { useI18n } from '@/i18n'
 import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { cn } from '@/lib/utils'
+import { $composerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { $currentModelSource } from '@/store/session'
 
+import { LocalSetupMenuRow } from './local-setup-menu-row'
 import { ModelCatalogMenu } from './model-catalog-menu'
 import { type ModelMenuHostProps, useModelMenuController } from './use-model-menu-controller'
 
@@ -18,6 +21,7 @@ export { ModelMenuCloseContext } from './model-catalog-menu'
 export type { ModelSelection } from './use-model-menu-controller'
 
 interface ModelMenuPanelProps extends ModelMenuHostProps {
+  setupProfile?: string
   /** Drop the sticky composer pick so new chats follow Settings → Model. */
   onFollowDefaultModel?: () => void
 }
@@ -35,9 +39,13 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
   const view = useSessionView()
   const modelSource = useStore($currentModelSource)
   const { activeSessionId, controller } = useModelMenuController(props)
-  // Same condition as the pill's pin dot: a draft whose next session.create
-  // ships the manual pick instead of the Settings default (#107410).
-  const pinnedDraft = view.kind === 'primary' && !activeSessionId && modelSource === 'manual'
+  const effortPick = useStore($composerReasoningEffort)
+  const speedPick = useStore(composerSpeed.$pick)
+
+  // A draft whose next session.create ships a pick instead of the Settings default (#107410): the model
+  // (the pill's pin dot), or an effort or speed, which outlive a new main model.
+  const pinnedDraft =
+    view.kind === 'primary' && !activeSessionId && (modelSource === 'manual' || Boolean(effortPick || speedPick))
 
   // Explicit "Refresh Models": re-fetch the catalog with refresh:true so the
   // backend busts its 1h provider-model disk cache and re-pulls each provider's
@@ -101,11 +109,13 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
         </>
       }
       gateway={gateway}
+      header={<LocalSetupMenuRow />}
       includeMoa
       ownerConnectionId={ownerConnectionId}
       profile={profile}
       request={requestGateway}
       sessionId={activeSessionId}
+      setupProfile={props.setupProfile}
     />
   )
 }

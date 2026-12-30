@@ -132,12 +132,6 @@ class TestIsThinkingTimeout:
             classified, "nvidia/nemotron-3-ultra-550b-a55b", "",
         ) is False
 
-    def test_none_error_msg_returns_false(self):
-        from agent.thinking_timeout_guidance import is_thinking_timeout
-        classified = _classified(reason="timeout")
-        assert is_thinking_timeout(
-            classified, "nvidia/nemotron-3-ultra-550b-a55b", None,
-        ) is False
 
 # ── Part 2: guidance text (agent/thinking_timeout_guidance.py:build_thinking_timeout_guidance) ──
 

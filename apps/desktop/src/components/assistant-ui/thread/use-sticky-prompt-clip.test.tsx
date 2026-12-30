@@ -197,6 +197,182 @@ it('reuses measured group rectangles to skip distant prompt reads', () => {
   expect(promptRect).not.toHaveBeenCalled()
 })
 
+it('refreshes cached geometry for visible groups on scroll without measuring distant groups again', () => {
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  viewport.append(content)
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
+
+  const visibleGroup = window.document.createElement('div')
+  visibleGroup.dataset.slot = 'aui_message-group'
+  const visiblePrompt = window.document.createElement('div')
+  visiblePrompt.dataset.slot = 'aui_user-message-root'
+  visiblePrompt.style.top = '0px'
+  const visibleReply = window.document.createElement('div')
+  visibleGroup.append(visiblePrompt, visibleReply)
+
+  const distantGroup = window.document.createElement('div')
+  distantGroup.dataset.slot = 'aui_message-group'
+  const distantPrompt = window.document.createElement('div')
+  distantPrompt.dataset.slot = 'aui_user-message-root'
+  distantGroup.append(distantPrompt)
+  content.append(visibleGroup, distantGroup)
+
+  const visibleGroupRect = vi.spyOn(visibleGroup, 'getBoundingClientRect').mockReturnValue(rect(200, 500))
+  const visiblePromptRect = vi.spyOn(visiblePrompt, 'getBoundingClientRect').mockReturnValue(rect(200, 40))
+  vi.spyOn(visibleReply, 'getBoundingClientRect').mockReturnValue(rect(190, 100))
+  const distantGroupRect = vi.spyOn(distantGroup, 'getBoundingClientRect').mockReturnValue(rect(1000, 500))
+
+  let frame: FrameRequestCallback | undefined
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords() {
+        return []
+      }
+    }
+  )
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frame = callback
+
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {
+    frame = undefined
+  })
+
+  const flush = () =>
+    act(() => {
+      const run = frame
+      frame = undefined
+      run?.(0)
+    })
+
+  renderHook(() =>
+    useStickyPromptClip({
+      contentRef: { current: content },
+      paneVisible: true,
+      rows: 'rows',
+      scrollRef: { current: viewport }
+    })
+  )
+
+  expect(distantGroupRect).toHaveBeenCalledTimes(1)
+  visibleGroupRect.mockReturnValue(rect(0, 500))
+  visiblePromptRect.mockReturnValue(rect(0, 40))
+  vi.spyOn(visibleReply, 'getBoundingClientRect').mockReturnValue(rect(-10, 100))
+
+  void act(() => viewport.dispatchEvent(new Event('scroll')))
+  flush()
+
+  expect(visibleGroupRect).toHaveBeenCalledTimes(2)
+  expect(distantGroupRect).toHaveBeenCalledTimes(1)
+  expect(visibleReply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+})
+
+it('keeps current geometry after a deferred reconcile drains a stale observer record', () => {
+  const surface = window.document.createElement('div')
+  surface.setAttribute('data-chat-surface', '')
+  surface.setAttribute('data-session-switching', 'true')
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  viewport.append(content)
+  surface.append(viewport)
+  window.document.body.append(surface)
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
+
+  const group = window.document.createElement('div')
+  group.dataset.slot = 'aui_message-group'
+  const prompt = window.document.createElement('div')
+  prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.top = '0px'
+  const reply = window.document.createElement('div')
+  group.append(prompt, reply)
+  content.append(group)
+
+  vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
+  vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(0, 40))
+  vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(-10, 100))
+
+  let queued: IntersectionObserverEntry[] = [
+    {
+      target: group,
+      isIntersecting: true,
+      intersectionRatio: 1,
+      boundingClientRect: rect(1000, 500),
+      intersectionRect: rect(1000, 0),
+      rootBounds: rect(0, 500),
+      time: 0
+    } as IntersectionObserverEntry
+  ]
+  let frame: FrameRequestCallback | undefined
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords() {
+        return queued.splice(0)
+      }
+    }
+  )
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frame = callback
+
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {
+    frame = undefined
+  })
+
+  const flush = () =>
+    act(() => {
+      const run = frame
+      frame = undefined
+      run?.(0)
+    })
+
+  try {
+    renderHook(() =>
+      useStickyPromptClip({
+        contentRef: { current: content },
+        paneVisible: true,
+        rows: 'rows',
+        scrollRef: { current: viewport }
+      })
+    )
+
+    flush()
+    expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+
+    void act(() => viewport.dispatchEvent(new Event('scroll')))
+    flush()
+    expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+  } finally {
+    surface.remove()
+  }
+})
+
 it('refreshes group rectangles on scroll before activating a group that moved into range', () => {
   const viewport = window.document.createElement('div')
   const content = window.document.createElement('div')
@@ -280,7 +456,7 @@ it('refreshes group rectangles on scroll before activating a group that moved in
   void act(() => viewport.dispatchEvent(new Event('scroll')))
   flush()
 
-  expect(groupRect).toHaveBeenCalledTimes(1)
+  expect(groupRect).toHaveBeenCalledTimes(2)
   expect(promptRect).toHaveBeenCalled()
   expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
 })

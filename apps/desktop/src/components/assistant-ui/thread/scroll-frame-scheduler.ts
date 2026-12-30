@@ -20,6 +20,8 @@ export interface ScrollFrameGeometry {
   /** The viewport's box, read before any subscriber writes. */
   rect: DOMRect
   scrollTop: number
+  /** Read an element's box once per frame, shared by every subscriber. */
+  readRect: (element: HTMLElement) => DOMRect
 }
 
 /** One participant in a viewport's frame. Omit a phase to skip it. */
@@ -79,7 +81,24 @@ export function requestScrollFrame(viewport: HTMLElement): void {
   entry.frame = requestAnimationFrame(() => {
     entry.frame = 0
 
-    const geometry = { rect: viewport.getBoundingClientRect(), scrollTop: viewport.scrollTop }
+    const rect = viewport.getBoundingClientRect()
+    const rects = new Map<HTMLElement, DOMRect>([[viewport, rect]])
+    const geometry = {
+      rect,
+      scrollTop: viewport.scrollTop,
+      readRect: (element: HTMLElement) => {
+        const cached = rects.get(element)
+
+        if (cached) {
+          return cached
+        }
+
+        const measured = element.getBoundingClientRect()
+        rects.set(element, measured)
+
+        return measured
+      }
+    }
 
     for (const subscriber of entry.subscribers) {
       subscriber.read?.(geometry)

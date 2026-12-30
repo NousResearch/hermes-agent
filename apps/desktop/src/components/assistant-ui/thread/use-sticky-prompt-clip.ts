@@ -397,7 +397,10 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
   }
 
-  const syncGroups = (viewportRect: DOMRect) => {
+  const syncGroups = (
+    viewportRect: DOMRect,
+    readRect: (element: HTMLElement) => DOMRect = element => element.getBoundingClientRect()
+  ) => {
     const groups = new Set(content.querySelectorAll<HTMLElement>(GROUP))
 
     for (const group of observed) {
@@ -418,7 +421,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
       // A row commit can rehome a turn before IO delivers. Measure only outer
       // boxes here; never force layout inside content-visibility's skipped rows.
-      const rect = group.getBoundingClientRect()
+      const rect = readRect(group)
       knownGroupRects.set(group, rect)
 
       if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
@@ -431,21 +434,29 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
   }
 
+  const refreshVisibleGroupRects = (readRect: (element: HTMLElement) => DOMRect) => {
+    for (const group of visible) {
+      knownGroupRects.set(group, readRect(group))
+    }
+  }
+
   // Read then write, before paint, in the same frame as the transcript's other
   // box readers: the mask this writes can never force a second layout there.
   const unsubscribeFrame = subscribeScrollFrame(viewport, {
     read: geometry => {
+      const entries = intersections.takeRecords?.() ?? []
+
+      if (entries.length > 0) {
+        applyIntersectionEntries(entries)
+        stale = true
+      }
+
       if (needsReconcile) {
         needsReconcile = false
-        syncGroups(geometry.rect)
+        syncGroups(geometry.rect, geometry.readRect)
         stale = true
       } else {
-        const entries = intersections.takeRecords?.() ?? []
-
-        if (entries.length > 0) {
-          applyIntersectionEntries(entries)
-          stale = true
-        }
+        refreshVisibleGroupRects(geometry.readRect)
       }
 
       if (stale) {

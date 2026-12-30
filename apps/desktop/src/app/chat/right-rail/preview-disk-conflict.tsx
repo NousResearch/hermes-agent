@@ -68,7 +68,7 @@ export function useDiskConflict(options: {
     [baselineRef, draftRef]
   )
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, raiseConflict, setSelfReload, readText)
+  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, savingRef, baselineRef, raiseConflict, setSelfReload, readText)
 
   // Brings the disk's changes into the open editor as an edit the user can undo and still has to save.
   // The file is read again now, because it may have changed since the notice went up.

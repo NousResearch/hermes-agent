@@ -28,6 +28,7 @@ from agent.deadline import poll_until
 from agent.memory_provider import spawn_context_thread
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from tui_gateway.host_supervisor import MUTATOR_ROUTE_TABLE, _build_sha
+from tui_gateway.turn_claim import TurnClaim
 
 
 def now_ns() -> int:
@@ -82,6 +83,11 @@ class ComputeHost:
         # Future -> the ``sid`` whose turn it runs; ``shutdown`` leaves live sids unfinalized.
         self._turn_futures: dict[concurrent.futures.Future, str] = {}
         self._turn_futures_lock = threading.Lock()
+        # Each received turn's claim until _run_real_turn installs it (agent build, borrowed lease), and the Stops
+        # that arrived while the sid had no session yet. One lock orders "is there a session?" with both.
+        self._starting: dict[str, list[TurnClaim]] = {}
+        self._missed_stops: dict[str, int] = {}
+        self._starting_lock = threading.Lock()
         self._transport = _HostTransport(self.emit)
         self._heartbeat_secs = (
             float(heartbeat_secs) if heartbeat_secs is not None
@@ -172,8 +178,40 @@ class ComputeHost:
             self._turn_futures.pop(future, None)
 
     def _handle_turn_start(self, frame: dict[str, Any]) -> None:
-        future = self._executor.submit(self._run_real_turn, dict(frame))
-        self._track_turn_future(future, str(frame.get("sid") or ""))
+        sid = str(frame.get("sid") or "")
+        claim = TurnClaim()  # this turn's claim from turn.start on: a Stop while it starts up cancels it
+        with self._starting_lock:
+            self._starting.setdefault(sid, []).append(claim)
+        try:
+            future = self._executor.submit(self._run_real_turn, dict(frame), claim)
+        except BaseException:
+            self._forget_starting(sid, claim)
+            raise
+        self._track_turn_future(future, sid)
+
+    def _forget_starting(self, sid: str, claim: TurnClaim) -> None:
+        """Drop a starting turn's claim; the Stops missed for ``sid`` go once no turn for it is still starting."""
+        with self._starting_lock:
+            self._drop_starting(sid, claim, take_missed=False)
+
+    def _drop_starting(self, sid: str, claim: TurnClaim, *, take_missed: bool) -> int:
+        """Under ``_starting_lock``. ``take_missed``: return the Stops missed for ``sid`` (counted once)."""
+        starting = self._starting.get(sid) or []
+        if claim in starting:
+            starting.remove(claim)
+        if not starting:
+            self._starting.pop(sid, None)
+        return self._missed_stops.pop(sid, 0) if take_missed or not starting else 0
+
+    def _take_queue_generation(self, sid: str, session: dict, claim: TurnClaim, baseline: Any) -> int:
+        """Seed from the parent without undoing a local rotation or Stop. A Stop missed before the child
+        had a seeded session counts once on top of the generation sent in the frame."""
+        with self._starting_lock:
+            missed = self._drop_starting(sid, claim, take_missed=True)
+            own = int(session.get("_queued_prompt_generation", 0))
+            current = max(own, int(baseline) if baseline is not None else own) + missed
+            session["_queued_prompt_generation"], session["_queue_generation_seeded"] = current, True
+            return current
 
     def _handle_session_close(self, frame: dict[str, Any]) -> None:
         # A turn may still be building its session. Waiting must occupy neither the reader
@@ -204,14 +242,28 @@ class ComputeHost:
             self._reply(error_kind, sid, request_id, **error_extra, message=str(exc))
 
     def _handle_interrupt(self, frame: dict[str, Any]) -> None:
+        # A busy correction (``stop: false``) only interrupts the live turn: the parent's generation stayed put and
+        # a turn still starting up runs, as in process (the drained correction follows it).
+        stop = frame.get("stop") is not False
+
         def body(server: Any, sid: str, request_id: Any) -> None:
-            session = server._sessions.get(sid)
+            with self._starting_lock:
+                session = server._sessions.get(sid)
+                starting = list(self._starting.get(sid) or ()) if stop else []
+                missed = bool(starting) and (session is None or not session.get("_queue_generation_seeded"))
+                if missed:
+                    # The parent's Stop latch bumped its queue generation; seeding the session counts it
+                    # (_take_queue_generation), so the session's own latch below must not count it again.
+                    self._missed_stops[sid] = self._missed_stops.get(sid, 0) + 1
+            for claim in starting:  # a turn still starting up never runs its body
+                claim.cancel("session interrupted", tool_reason=None)
             if session is None:
-                self._reply("interrupt.ack", sid, request_id, applied=False)
+                self._reply("interrupt.ack", sid, request_id, applied=bool(starting),
+                            **({"applied_ns": now_ns()} if starting else {}))
                 return
             # In the child the shared helper interrupts the local agent and releases this
             # process's pending clarify Event (the parent only has a metadata mirror).
-            server._interrupt_session_turn(sid, session)
+            server._interrupt_session_turn(sid, session, advance_queue_generation=stop and not missed)
             self._reply("interrupt.ack", sid, request_id, applied=True, applied_ns=now_ns())
         self._guarded(frame, "interrupt.ack", body, applied=False)
 
@@ -240,12 +292,13 @@ class ComputeHost:
             self._reply("respond.ack", sid, request_id, response=response)
         self._guarded(frame, "respond.error", body)
 
-    def _run_real_turn(self, frame: dict[str, Any]) -> None:
+    def _run_real_turn(self, frame: dict[str, Any], claim: TurnClaim | None = None) -> None:
         sid = str(frame.get("sid") or "")
         request_id = str(frame.get("request_id") or uuid.uuid4().hex)
         if not sid:
             self._reply("turn.error", sid, request_id, message="sid required")
             return
+        claim = claim if claim is not None else TurnClaim()
         try:
             from tui_gateway import server
             session = self._ensure_server_session(server, frame)
@@ -258,10 +311,8 @@ class ComputeHost:
             text = frame["text"] if "text" in frame else frame.get("prompt", "")
             inflight = frame["text"] if "text" in frame else frame.get("prompt")
             with session["history_lock"]:
+                current_gen = self._take_queue_generation(sid, session, claim, frame.get("queue_generation"))
                 queued_gen = frame.get("queued_prompt_generation")
-                # A replacement host starts at the parent's generation. Never undo a local Stop or rotation.
-                current_gen = max(int(session.get("_queued_prompt_generation", 0)), int(frame.get("queue_generation", 0)))
-                session["_queued_prompt_generation"] = current_gen
                 if queued_gen is not None and current_gen != int(queued_gen):
                     self._reply("turn.end", sid, request_id, interrupted=True, ended_ns=now_ns(),
                                 queue_rejected=True, **_history_meta(session))
@@ -269,11 +320,11 @@ class ComputeHost:
                 if session.get("running"):
                     self._reply("turn.error", sid, request_id, message="session busy")
                     return
-                from agent.interrupt_scope import InterruptScope
+                # The claim a Stop during startup already cancelled: the admission gate settles it unrun.
                 session.update(
                     running=True,
-                    _turn_cancel_requested=False,
-                    _turn_claim=InterruptScope(),
+                    _turn_cancel_requested=claim.reason is not None,
+                    _turn_claim=claim,
                     last_active=time.time(),
                 )
                 server._start_inflight_turn(session, inflight)
@@ -327,6 +378,8 @@ class ComputeHost:
                         session["running"] = False
                         server._clear_inflight_turn(session)
             self._reply("turn.error", sid, request_id, reason="exception", message=str(exc))
+        finally:
+            self._forget_starting(sid, claim)
 
     def _emit_turn_activity(self, sid: str, session: dict, turn_id: str, started_at: float) -> None:
         # Observe the agent clock, never the host heartbeat. A reused agent's last

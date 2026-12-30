@@ -48,7 +48,7 @@ class _LimitAgent:
         self._handle_max_iterations_called = False
         self._completion_explainer = completion_explainer
 
-    def _handle_max_iterations(self, messages, api_call_count):
+    def _handle_max_iterations(self, messages, api_call_count, **_turn):
         self._handle_max_iterations_called = True
         return "summary from extra call"
 

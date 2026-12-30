@@ -28,15 +28,6 @@ _STALE_TARGET_MSG = "target user message is no longer in session history"
 _GROUP_PROBE_FAILED_MSG = "Could not verify this group. Try again after the gateway recovers."
 
 
-class _TurnToken:
-    """Ownership token for one admitted submit turn; carries the exact claim it created."""
-
-    __slots__ = ("claim",)
-
-    def __init__(self, claim: Any) -> None:
-        self.claim = claim
-
-
 def _history_user_indices(history: list) -> list:
     """Indices of canonical live-user turns, including composite carriers."""
     from session_rules.turns import user_originated_turn_view
@@ -701,41 +692,77 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None, 
                 f"Session storage could not be written, so this message was not saved. Cause: {failure.gloss}. "
                 f"{failure.action} Then send your message again.",
                 data=_storage_error_data(failure, _store_error_text(exc)))
-    # No turn thread will start, so neither resume nor the busy queue may see
-    # this rejected prompt as live. Release the slot a turn would normally own.
+    # No turn thread will start: release the slot a turn would normally own (the caller settles the claim).
     with session["history_lock"]:
-        session["running"] = False
-        session["last_active"] = time.time()
-        session.pop("_hosted_room_task", None)
-        _clear_inflight_turn(session)
         _release_active_session_slot(session)
     return error
 
 
-def _run_submit_turn_thread(rid, sid, session, *args, **kwargs) -> None:
-    """prompt.submit's turn thread. Stop never frees a held claim, so a thread that dies before a turn worker
-    took its claim over (``_run_thread`` is still this thread) releases it here instead of wedging ``running``."""
-    claim = session.get("_turn_claim")
+def _drain_after_stop(rid, sid, session) -> None:
+    """Run a prompt queued after the Stop that settled a turn before its body ran. The Stop may have ended the wait
+    for a deferred build that is still running (or, after a failed save, never started): the queued prompt waits for
+    it as the stopped one would have (admitted with no agent, it would be consumed as a missing-agent error), and a
+    wait that gives up ends it with the usual retryable timeout, its text kept for resume."""
+    unready_error = None
+    if (session.get("queued_prompt") and session.get("agent") is None
+            and (ready := session.get("agent_ready")) is not None):
+        _start_agent_build(sid, session)  # ty: ignore[unresolved-reference]  # server globals; once: a no-op if started
+        if not ready.wait(timeout=(cap := _agent_build_wait_cap())):  # ty: ignore[unresolved-reference]  # server globals
+            unready_error = _agent_init_timeout_message(cap)  # ty: ignore[unresolved-reference]  # server globals
+    with _sessions_lock:  # ty: ignore[unresolved-reference]  # server globals
+        if _sessions.get(sid) is not session:  # ty: ignore[unresolved-reference]  # server globals
+            return  # closed or replaced while it waited
+    _drain_queued_prompt(rid, sid, session, unready_error=unready_error)  # ty: ignore[unresolved-reference]  # server globals
+
+
+def _settle_failed_submit(rid, sid, session, claim, error: str, *, on_turn_thread: bool = False) -> None:
+    """Settle a submit whose turn failed before its body ran; a claim the user already stopped settles as cancelled
+    (``_settle_unstarted_turn``) and a prompt queued after that Stop still runs. Only the turn thread may wait for
+    the build: from the RPC thread a drain that must wait runs on its own thread."""
+    with session["history_lock"]:
+        owns_submit = session.get("_turn_token") is claim
+        if owns_submit:
+            session.pop("_turn_token", None)
+    if owns_submit:
+        _settle_unstarted_turn(sid, session, claim, error=error)  # ty: ignore[unresolved-reference]  # server globals
+    # Stop can already have settled an unpublished submit while its save was in progress.
+    if claim is None or claim.reason is None or not session.get("queued_prompt"):
+        return
+    if on_turn_thread or session.get("agent") is not None or session.get("agent_ready") is None:
+        _drain_after_stop(rid, sid, session)
+        return
+    from agent.memory_provider import spawn_context_thread  # bodies run on server.py's globals
+    drain = spawn_context_thread(_drain_after_stop, args=(rid, sid, session), name=f"prompt-drain-{sid}")
     try:
-        _run_after_agent_ready(rid, sid, session, *args, **kwargs)
-    except BaseException:
+        drain.start()
+    except RuntimeError:
+        # Still queued, never consumed: the next turn this session settles drains it.
+        logger.warning("could not start the post-Stop drain for %s", sid, exc_info=True)  # ty: ignore[unresolved-reference]  # server globals
+
+
+def _run_submit_turn_thread(rid, sid, session, *args, turn_token) -> None:
+    """A thread that dies before handing off to the turn worker settles only its own claim."""
+    try:
+        _run_after_agent_ready(rid, sid, session, *args, turn_token=turn_token)
+    except BaseException as exc:
         if session.get("_run_thread") is threading.current_thread():  # ty: ignore[unresolved-reference]  # server globals
-            _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
+            _settle_failed_submit(rid, sid, session, turn_token, str(exc) or type(exc).__name__, on_turn_thread=True)
         raise
+    finally:
+        with session["history_lock"]:
+            if session.get("_turn_token") is turn_token:
+                session.pop("_turn_token")
 
 
-def _start_submit_turn_thread(session, run_thread) -> None:
-    """Publish and start prompt.submit's turn thread. The handle lets session.interrupt tell a live turn from a
-    stuck ``running`` flag; a thread that never starts releases its submit's claim here (no one else will)."""
-    claim = session.get("_turn_claim")
-    previous_thread = session.pop("_submit_previous_run_thread", session.get("_run_thread"))
-    session["_run_thread"] = run_thread
+def _start_submit_turn_thread(rid, sid, session, run_thread, claim, previous_thread) -> None:
+    """Start the published handle without republishing it over a successor."""
     try:
         run_thread.start()
-    except BaseException:
-        if session.get("_run_thread") is run_thread:
-            session["_run_thread"] = previous_thread
-        _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
+    except BaseException as exc:
+        with session["history_lock"]:
+            if session.get("_run_thread") is run_thread:
+                session["_run_thread"] = previous_thread
+        _settle_failed_submit(rid, sid, session, claim, str(exc) or type(exc).__name__)
         raise
 
 
@@ -748,35 +775,40 @@ def _run_after_agent_ready(
     # The wait delivers the prompt when the still-running build completes, honors a cancel promptly, notices
     # the user once past the slow threshold, and only errors when the build itself fails or the bounded cap
     # expires. See #63078.
+    with session["history_lock"]:
+        claim = session.get("_turn_claim")
+        if claim is not None and (turn_token is None or session.get("_turn_token") is turn_token):
+            # Synchronous failures answer the room through the RPC alone.
+            claim.terminal_callback = hosted_terminal_callback
     err = _wait_agent_for_prompt(session, rid, sid, turn_token=turn_token)  # ty: ignore[unresolved-reference]  # server globals
-    if err:
-        with session["history_lock"]:
-            if turn_token is not None and session.get("_turn_token") is not turn_token:
-                return  # a successor owns the session now: never write this turn's error into its state
-        # Terminal frame + retained snapshot (not a bare "error" event): the snapshot is
-        # the only way resume shows this to a disconnected client. Ownership is validated again
-        # inside the helper's one critical section so a successor claiming in this gap cannot have
-        # its running/in-flight state overwritten.
-        emitted = _emit_terminal_turn_error(
-            sid, session, (err.get("error") or {}).get("message", "agent initialization failed"),
-            error_surface=session.get("agent_error_surface") or {"layer": "runtime", "code": "agent_init_failed", "retryable": True},
-            turn_token=turn_token, clear_running=True)
-        if not emitted:
-            return  # a successor owns the session now: never write this turn's error into its state
-        _emit("session.info", sid, _session_info(session.get("agent"), session))
-        return
     with session["history_lock"]:
         if turn_token is not None and session.get("_turn_token") is not turn_token:
-            return  # superseded: a later submit owns `running`/the in-flight turn (and its state)
-        if session.get("_turn_cancel_requested") or not session.get("running"):
-            session["running"] = False
-            _clear_inflight_turn(session)
-            # Without this emit the turn vanishes silently after {"status": "streaming"}.
-            _emit("error", sid, {"message": (
-                "Turn cancelled before the agent was ready"
-                if session.get("_turn_cancel_requested")
-                else "Session no longer running before the agent was ready")})
             return
+        # Stop first: a build that failed after the Stop does not turn the cancelled turn into a failed one.
+        cancelled = bool(session.get("_turn_cancel_requested")) or (claim is not None and claim.reason is not None)
+        abandoned = cancelled or not session.get("running")
+    if err and not cancelled:
+        # Terminal frame + retained snapshot (not a bare "error" event): the snapshot is
+        # the only way resume shows this to a disconnected client.
+        message = (err.get("error") or {}).get("message", "agent initialization failed")
+        if not _emit_terminal_turn_error(
+            sid, session, message,
+            turn_token=turn_token,
+            error_surface=session.get("agent_error_surface") or {"layer": "runtime", "code": "agent_init_failed", "retryable": True}):
+            return
+        settled = _settle_unstarted_turn(sid, session, claim, error=message)  # ty: ignore[unresolved-reference]  # server globals
+        _emit("session.info", sid, _session_info(session.get("agent"), session))
+        if settled and claim is not None and claim.reason is not None:  # a Stop while this failure settled
+            _drain_after_stop(rid, sid, session)
+        return
+    if abandoned:
+        # Without this emit the turn vanishes silently after {"status": "streaming"}.
+        _emit("error", sid, {"message": (
+            "Turn cancelled before the agent was ready" if cancelled
+            else "Session no longer running before the agent was ready")})
+        if _settle_unstarted_turn(sid, session, claim) and cancelled:  # ty: ignore[unresolved-reference]  # server globals
+            _drain_after_stop(rid, sid, session)
+        return
     _run_prompt_submit(
         rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
         image_paths=hosted_images, terminal_callback=hosted_terminal_callback, turn_author=turn_author,
@@ -902,15 +934,10 @@ def _lock_in_submit_turn(
             if err is not None:
                 return err, {}, None
         session["running"] = True
-        # This turn's claim: the user's Stop cancels it.
-        claim = InterruptScope()  # ty: ignore[unresolved-reference]  # server globals
-        session["_turn_claim"] = claim
+        # Hosted turns carry their own images. A regular submit owns exactly what was staged now.
+        turn_token = TurnClaim(session, take_attachments=hosted_task is None)  # ty: ignore[unresolved-reference]  # server globals
+        session["_turn_claim"] = session["_turn_token"] = turn_token
         session["_turn_cancel_requested"] = False
-        # This admission's ownership token: a successor claim replaces it, so a turn that lost the
-        # session (Stop before the worker was published) can tell it is no longer the owner. It carries
-        # its claim so stale cleanup paths can release only their own admission, never a successor's.
-        turn_token = _TurnToken(claim)
-        session["_turn_token"] = turn_token
         session["last_active"] = time.time()
         if hosted_task is not None:
             session["_hosted_room_task"] = dict(hosted_task)
@@ -937,7 +964,7 @@ def _claim_submit_turn(
 
 
 def _dispatch_isolated_submit(rid, sid, session, text, display_kind, display_metadata, turn_author,
-                             turn_token=None):
+                             claim):
     """Return the host response, or None for inline fallback on a transport failure."""
     if turn_author:
         logger.debug("isolated compute turns carry no author yet; the turn from %s runs unattributed",  # ty: ignore[unresolved-reference]  # server globals
@@ -951,12 +978,14 @@ def _dispatch_isolated_submit(rid, sid, session, text, display_kind, display_met
         logger.debug("finalized-session reopen before isolated dispatch failed for %s", sid, exc_info=True)  # ty: ignore[unresolved-reference]  # server globals
     response = _submit_prompt_to_compute_host(  # ty: ignore[unresolved-reference]  # server globals
         rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
-        turn_token=turn_token, turn_claim=getattr(turn_token, "claim", None),
+        turn_claim=claim, image_paths=[*(claim.images or ()), *(claim.media or ())],
         **({"goal_reply": ""} if turn_author else {}))
     if (error := response.get("error")) and error.get("code") == 5019:
         logger.warning("compute-host dispatch failed for session %s; falling back inline: %s",  # ty: ignore[unresolved-reference]  # server globals
                        sid, error.get("message", "unknown error"))
         return None
+    if not response.get("error"):
+        claim.take_attachments()
     return response
 
 
@@ -1008,28 +1037,13 @@ def _admit_submit_turn(
 
 
 def _publish_submit_worker(session, run_thread, turn_token) -> bool:
-    """Publish ``run_thread`` as the session's worker iff this submit still owns its admitted turn.
-
-    A Stop between admission and here sees no live ``_run_thread`` and clears ``running``/the
-    in-flight turn — it must win. Publishing anyway would start a worker the Stop never observed,
-    answer ``streaming``, and let a second submit be admitted while that worker waits for the agent
-    build; its late cleanup would then write over the successor's state. If the admission is still
-    ours but cancelled, release it so the next submit starts cleanly; a successor's state is left
-    untouched.
-    """
+    """Only the admitted submit can publish its handle. Stop may have settled it during persistence."""
     with session["history_lock"]:
-        owns_turn = (turn_token is not None and session.get("_turn_token") is turn_token
-                     and bool(session.get("running")) and not session.get("_turn_cancel_requested"))
-        if owns_turn:
-            # Handle lets session.interrupt tell a live turn from a stuck `running` flag.
-            session["_submit_previous_run_thread"] = session.get("_run_thread")
-            session["_run_thread"] = run_thread
-        elif session.get("_turn_token") is turn_token and session.get("running"):
-            session["running"] = False
-            session["last_active"] = time.time()  # ty: ignore[unresolved-reference]  # server globals
-            session.pop("_turn_token", None)
-            _clear_inflight_turn(session)  # ty: ignore[unresolved-reference]  # server globals
-    return owns_turn
+        if (session.get("_turn_token") is not turn_token or not session.get("running")
+                or session.get("_turn_cancel_requested")):
+            return False
+        session["_run_thread"] = run_thread
+        return True
 
 
 # Per-turn client surfaces that carry a model-bound note (session_notifications._hud_surface_note);
@@ -1121,21 +1135,26 @@ def _(rid, params: dict) -> dict:
     requested_rebind_ids = (
         {r for r in raw_rebind_ids if isinstance(r, int) and not isinstance(r, bool)}
         if isinstance(raw_rebind_ids, list) else None)
-    admission, survivor_fields, resolved_text, turn_token = _admit_submit_turn(
+    admission, survivor_fields, resolved_text, claim = _admit_submit_turn(
         rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
         internal_hosted_submit, t, turn_author, display_metadata, hud_turn)
     if admission is not None:
         return admission
+    with session["history_lock"]:
+        if session.get("_turn_token") is not claim:
+            return _ok(rid, {"status": "cancelled", **survivor_fields})
+        session["hud_turn"] = hud_turn
     text = resolved_text
-    session["hud_turn"] = hud_turn  # only now: a queued or refused prompt never marks another's turn
     if turn_isolation:
         isolated_response = _dispatch_isolated_submit(
-            rid, sid, session, text, display_kind, display_metadata, turn_author, turn_token=turn_token)
+            rid, sid, session, text, display_kind, display_metadata, turn_author, claim)
         if isolated_response is not None:
             if "result" in isolated_response:
                 isolated_response["result"].update(survivor_fields)
             return isolated_response
     if (err := _persist_session_row_for_submit(rid, session, text, display_kind, display_metadata)) is not None:
+        # No turn thread will start, so neither resume nor the busy queue may see this rejected prompt as live.
+        _settle_failed_submit(rid, sid, session, claim, err["error"]["message"])
         return err
     # Capture before starting the worker: it consumes the staging dict and may finish before the RPC returns.
     staged_user = session.get("_submit_user_row") or {}
@@ -1147,17 +1166,13 @@ def _(rid, params: dict) -> dict:
     run_thread = threading.Thread(
         target=lambda: _run_submit_turn_thread(
             rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author,
-            hosted_images, turn_token=turn_token),
+            hosted_images, turn_token=claim),
         daemon=True, name=f"prompt-submit-{sid}")
-    # The worker is published only while this submit still owns the admitted turn; a Stop that landed
-    # between admission and here wins and answers `cancelled` without starting a worker.
-    if not _publish_submit_worker(session, run_thread, turn_token):
-        # Our admission lost the session to a Stop: release only our own claim (a successor's is left alone)
-        # so the next submit starts cleanly, matching _start_submit_turn_thread's failure path.
-        own_claim = getattr(turn_token, "claim", None)
-        _notif_release_claim(session, own_claim if own_claim is not None else session.get("_turn_claim"))  # ty: ignore[unresolved-reference]  # server globals
+    previous_thread = session.get("_run_thread")
+    if not _publish_submit_worker(session, run_thread, claim):
+        _settle_failed_submit(rid, sid, session, claim, "Turn cancelled before worker start")
         return _ok(rid, {"status": "cancelled", **survivor_fields})
-    _start_submit_turn_thread(session, run_thread)
+    _start_submit_turn_thread(rid, sid, session, run_thread, claim, previous_thread)
     return _ok(rid, {"status": "streaming", **survivor_fields})
 
 

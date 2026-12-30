@@ -203,7 +203,7 @@ def test_close_waiting_for_one_turn_leaves_a_worker_for_other_sessions(monkeypat
     started, release, healthy = threading.Event(), threading.Event(), threading.Event()
     closed = []
 
-    def run(frame):
+    def run(frame, claim):
         if frame["sid"] == "slow":
             started.set()
             release.wait(15)

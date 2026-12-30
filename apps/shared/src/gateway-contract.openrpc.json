@@ -11065,6 +11065,31 @@
             "default": null,
             "title": "Edit"
           },
+          "edit_changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Edit Changes"
+          },
           "jobs": {
             "anyOf": [
               {

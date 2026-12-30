@@ -39,6 +39,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
 import { PreviewAddressField } from './preview-address-field'
+import { type PageZoom, PageZoomMenuRow } from './preview-page-zoom'
 import { PreviewVaultButton } from './preview-vault-picker'
 
 export { normalizePreviewAddress } from './preview-address'
@@ -51,8 +52,6 @@ interface PreviewBrowserBarProps {
   commentCount?: number
   consoleOpen: boolean
   devToolsOpen: boolean
-  /** The last load failed: `url` is not the page the user asked for. */
-  failed?: boolean
   loading: boolean
   onBack: () => void
   /** The pane's Close — the one visible way out of a full-width Browser. */
@@ -73,9 +72,15 @@ interface PreviewBrowserBarProps {
   pagesOwner?: string
   /** The Browser tab this bar drives; set = offer the saved-login key button. */
   tabId?: string
+  /** The load failed: its error page is on screen, and the field keeps the address it is about. */
+  loadFailed?: boolean
+  /** The site asking for a password before its page can open; the address field names it. */
+  signInUrl?: string
   /** The page's CURRENT address (it moves as the user navigates), not the
    *  target the tab was opened with. */
   url: string
+  /** The page's own zoom; unset where a page has none. */
+  zoom?: PageZoom
 }
 
 export function PreviewBrowserToolbar(props: PreviewBrowserBarProps) {
@@ -97,7 +102,7 @@ export function PreviewBrowserBar({
   commentCount = 0,
   consoleOpen,
   devToolsOpen,
-  failed = false,
+  loadFailed = false,
   loading,
   nativeControls = true,
   onBack,
@@ -114,8 +119,10 @@ export function PreviewBrowserBar({
   onToggleConsole,
   onToggleDevTools,
   pagesOwner = 'default',
+  signInUrl,
   tabId,
-  url
+  url,
+  zoom
 }: PreviewBrowserBarProps) {
   const { t } = useI18n()
   const copy = t.preview.web
@@ -152,12 +159,13 @@ export function PreviewBrowserBar({
         portal={portal}
       />
       <PreviewAddressField
-        failed={failed}
+        loadFailed={loadFailed}
         loading={loading}
         nativeControls={nativeControls}
         onNavigate={onNavigate}
         onStop={stop}
         owner={pagesOwner}
+        signInUrl={signInUrl}
         stopped={stopped}
         url={url}
       />
@@ -177,6 +185,7 @@ export function PreviewBrowserBar({
           onToggleDevTools={onToggleDevTools}
           tabId={tabId}
           url={url}
+          zoom={zoom}
         />
       ) : (
         <ClassicBrowserTrailingControls
@@ -261,7 +270,8 @@ function PortalBrowserTrailingControls({
   onToggleConsole,
   onToggleDevTools,
   tabId,
-  url
+  url,
+  zoom
 }: Pick<
   PreviewBrowserBarProps,
   | 'annotateMode'
@@ -277,6 +287,7 @@ function PortalBrowserTrailingControls({
   | 'onToggleDevTools'
   | 'tabId'
   | 'url'
+  | 'zoom'
 > & { copy: ReturnType<typeof useI18n>['t']['preview']['web'] }) {
   const { t } = useI18n()
 
@@ -291,6 +302,18 @@ function PortalBrowserTrailingControls({
           onSelect={onToggleAnnotate}
         />
       ) : null}
+      {zoom && zoom.percent !== 100 ? (
+        <Tip label={copy.resetZoom(zoom.percent)} placement="toolbar">
+          <PortalBarButton
+            aria-label={copy.resetZoom(zoom.percent)}
+            className="w-auto px-1.5 text-xs tabular-nums"
+            data-slot="preview-zoom-reset"
+            onClick={() => zoom.change('zoom-reset')}
+          >
+            {zoom.percent}%
+          </PortalBarButton>
+        </Tip>
+      ) : null}
       <BrowserMoreMenu
         consoleOpen={consoleOpen}
         devToolsOpen={devToolsOpen}
@@ -300,6 +323,7 @@ function PortalBrowserTrailingControls({
         onToggleConsole={onToggleConsole}
         onToggleDevTools={onToggleDevTools}
         url={url}
+        zoom={zoom}
       />
       {onClose && (
         <PortalBarGlyph icon={<Codicon name="close" size="0.8125rem" />} label={t.common.close} onSelect={onClose} />
@@ -440,7 +464,8 @@ function BrowserMoreMenu({
   onPopOut,
   onToggleConsole,
   onToggleDevTools,
-  url
+  url,
+  zoom
 }: Pick<
   PreviewBrowserBarProps,
   | 'consoleOpen'
@@ -451,6 +476,7 @@ function BrowserMoreMenu({
   | 'onToggleConsole'
   | 'onToggleDevTools'
   | 'url'
+  | 'zoom'
 >) {
   const { t } = useI18n()
   const copy = t.preview.web
@@ -482,6 +508,7 @@ function BrowserMoreMenu({
           <Codicon name="link-external" size="0.8125rem" />
           <span>{t.preview.openInBrowser}</span>
         </DropdownMenuItem>
+        {zoom ? <PageZoomMenuRow {...zoom} /> : null}
         {advanced ? (
           <>
             <DropdownMenuSeparator />

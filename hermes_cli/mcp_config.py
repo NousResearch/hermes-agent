@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.i18n import t
+from agent.redaction.cut import hidden_tail
 from hermes_cli.config import (
     cfg_get,
     load_config,
@@ -25,8 +26,9 @@ from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
 from tools.mcp.transport import _ENV_VAR_PATTERN
 from tools.mcp.models import _env_ref_name, mcp_server_enabled
-from tools.mcp.errors import liveness_for
+from tools.mcp.errors import NodeAbiMismatchError, liveness_for
 from hermes_cli.plugins import discover_plugins
+from utils.text import strip_ansi
 
 logger = logging.getLogger(__name__)
 
@@ -161,10 +163,54 @@ def redact_mcp_header_display(name: str, value: object) -> str:
     return "***"
 
 
-def _redact_probe_exception(exc: BaseException) -> Exception:
-    """Return a raise-able exception whose ``str()`` is safe to print."""
+_SERVER_WROTE = "\nThe server wrote:\n"  # what follows is the server's text, never the reason of the failure
+
+
+def _configured_secrets(config: Mapping[str, Any]) -> tuple[str, ...]:
+    """Every form in which a server may print a secret of its own config: a secret-named ``env`` value or
+    argument, and whatever a ``${VAR}`` stood for. Plain words, host names and paths stay readable."""
+    from agent.redact_secret_sources import MIN_KNOWN_SECRET_CHARS, _Applied, _exact_forms
+    from tools.connectors.mcp_launch import _is_secret_name, _mask_arg
+    from tools.mcp.transport import _CONTEXT_VAR_RESOLVERS, _interpolate_env_vars
+
+    env, args = config.get("env") or {}, config.get("args") or []
+    env, args = env if isinstance(env, Mapping) else {}, args if isinstance(args, list) else []
+    found = [(name, value) for name, value in env.items() if _is_secret_name(str(name)) or str(name).lower().endswith("key")]
+    flag = ""
+    for arg in map(str, args):
+        shown, value_follows = _mask_arg(arg)
+        if flag or shown != arg:
+            found.append((flag or arg, arg if flag else arg[len(shown) - len("***"):]))
+        flag = arg if value_follows else ""
+    for value in (*env.values(), *args):
+        found += [(ref, _interpolate_env_vars(f"${{{ref}}}")) for ref in _ENV_VAR_PATTERN.findall(getattr(value, "template", ""))
+                  if ref.strip() not in _CONTEXT_VAR_RESOLVERS]
+    named = {f"{i}_{name}_SECRET": str(value) for i, (name, value) in enumerate(found) if not os.path.isabs(str(value))}
+    named.update((str(name), str(value)) for name, value in env.items())  # the shared check also knows MYSQL_PWD, SSHPASS
+    return _exact_forms(_Applied(named, MIN_KNOWN_SECRET_CHARS))
+
+
+def _server_output(server: Any, config: Mapping[str, Any]) -> str:
+    """The last lines a stdio server's own process printed, masked like every probe string; ``""`` for none."""
+    secrets = _configured_secrets(config)
+
+    def mask(text: str) -> str:
+        for secret in secrets:
+            text = text.replace(secret, "***")
+        return redact_mcp_probe_text(text)
+
+    text = strip_ansi(server.stderr_tail()).strip()
+    lines = [line for line in hidden_tail(text, 2000, mask).splitlines() if line.strip()]
+    return "\n".join(f"  {line}" for line in lines[-8:])
+
+
+def _redact_probe_exception(exc: BaseException, server_output: str = "") -> Exception:
+    """Return a raise-able exception whose ``str()`` is safe to print. *server_output* (already masked) says
+    why a stdio server died or hung, which the bare transport error does not."""
     root = _unwrap_exception_group(exc)
     safe = redact_mcp_probe_text(root)
+    if server_output and not isinstance(root, NodeAbiMismatchError):  # that one already explains the output
+        safe += f"{_SERVER_WROTE}{server_output}"
     if safe == str(root) and isinstance(root, Exception):
         return root
     try:
@@ -465,11 +511,11 @@ def _probe_single_server(
     config["connect_timeout"] = connect_timeout
 
     tools_found: list[tuple[str, str]] = []
+    claimed: list[Any] = []
 
     async def _probe():
         from tools.mcp.runtime import capture_connected_servers
 
-        claimed = []
         if details is not None:
             details["initialized"] = False
         try:
@@ -531,16 +577,20 @@ def _probe_single_server(
         finally:
             await server.shutdown()
 
+    failure: Optional[BaseException] = None
     try:
         with borrowed_mcp_loop():
             _run_on_mcp_loop(_probe, timeout=connect_timeout + PROBE_GRACE_SECONDS)
     except BaseException as exc:
-        redacted = _redact_probe_exception(exc)
-        with contextlib.suppress(Exception):
-            redacted.interrupted = isinstance(exc, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
-            redacted.failure_class = probe_failure_class(exc)
-        raise redacted from None
-    return tools_found
+        failure = exc
+    if failure is None:
+        return tools_found
+    # Raised outside the handler: as its ``__context__`` the original would be quoted a second time.
+    redacted = _redact_probe_exception(failure, _server_output(claimed[0], config) if claimed else "")
+    with contextlib.suppress(Exception):
+        redacted.interrupted = isinstance(failure, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
+        redacted.failure_class = probe_failure_class(failure)
+    raise redacted from None
 
 
 def normalize_mcp_tools_filter(raw: object) -> dict[str, list[str]] | None:
@@ -1209,7 +1259,7 @@ def _probe_failure_next_step(name: str, exc: BaseException) -> str:
         return f"The server rejected the sign-in. Run: hermes mcp login {name}"
     if isinstance(root, NodeAbiMismatchError):
         return f"After rebuilding it under Hermes's Node as above, run: hermes mcp test {name}"
-    if "missing executable" in _format_connect_error(exc):
+    if "missing executable" in _format_connect_error(exc).partition(_SERVER_WROTE)[0]:
         return (f"Install that command, or set mcp_servers.{name}.command in {display_hermes_home()}/config.yaml "
                 "to its full path.")
     return f"Check the server is running and the URL/command in its config, then run: hermes mcp test {name}"
@@ -1334,6 +1384,25 @@ def _has_previous_sign_in(name: str, config: dict) -> bool:
         return False
 
 
+def _declined_sign_in(name: str, config: dict, failure: BaseException | None) -> str | None:
+    """What to do about a stored sign-in that is kept but not refreshed until its saved server details are
+    confirmed; None when those details are in use. *failure* is why the new sign-in failed."""
+    from hermes_cli.memory_provider_migration import _profile_command  # health: allow PLC0415 -- only a failed sign-in prints it
+    from mcp.client.auth.oauth2 import OAuthRegistrationError  # health: allow PLC0415 -- loads the MCP SDK
+    from tools.mcp.auth import HermesTokenStorage  # health: allow PLC0415 -- loads the MCP SDK
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- loads the MCP SDK
+    storage = HermesTokenStorage(name, server_url=_resolve_mcp_server_config(config).get("url"))
+    if storage.load_oauth_metadata() is not None or storage.declined_metadata is None:
+        return None
+    if isinstance(failure, SignInServerPublishesNothing):
+        asyncio.run(storage.get_tokens())  # reads which server the token file names
+        return failure.advice(storage.sign_in_servers())  # another login fails in the same way
+    waits, flow = "The next use refreshes it if its server confirms its details.", storage.declined_login_flow()
+    if isinstance(failure, OAuthRegistrationError) and not flow:
+        return waits  # so does the same browser login
+    return f"{waits} To replace it, run `{_profile_command(f'mcp login {shlex.quote(name)}{flow}', get_hermes_home())}`."
+
+
 def stored_sign_in(name: str) -> bool:
     """True when the saved or plugin server *name* has a sign-in the user can keep using or sign out of."""
     from tui_gateway.mcp_rpc_helpers import server_configs_with_sources  # health: allow PLC0415 -- it imports this module
@@ -1363,23 +1432,27 @@ def _ask_keep_sign_in(name: str) -> bool:
         return True
 
 
-def _settle_previous_sign_in(name: str) -> None:
+def _settle_previous_sign_in(name: str, config: dict, failure: BaseException | None) -> None:
     """After a failed sign-in, let the user keep or give up the previous one to *name*. Without a terminal
     nobody is there to ask: it is kept, and one line says how to sign out."""
     from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- loads the MCP SDK
     from tools.mcp.auth.flows import _stdin_is_console  # health: allow PLC0415 -- loads with the coordinator
-    in_use = t("cli.mcp_sign_in.still_in_use", name=name)
+    declined = _declined_sign_in(name, config, failure)
+    in_use = t("cli.mcp_sign_in.still_saved" if declined else "cli.mcp_sign_in.still_in_use", name=name)
     if not _stdin_is_console() or not (sys.stdout.isatty() or sys.stderr.isatty()):
         _info(f"{in_use} {t('cli.mcp_sign_in.how_to_sign_out', command=sign_out_command(name))}")
     elif _ask_keep_sign_in(name):
         _info(in_use)
     else:
+        declined = None
         try:
             get_manager().remove(name)
         except OSError as exc:
             _error(t("cli.mcp_sign_in.sign_out_failed", name=name, error=exc))
         else:
             _success(t("cli.mcp_sign_in.signed_out", name=name))
+    if declined:
+        _info(declined)
 
 
 def _probe_signing_in(
@@ -1453,9 +1526,15 @@ def _reauth_oauth_server(
         return False
     had_sign_in, replaced = _has_previous_sign_in(name, server_config), []
 
-    def not_signed_in() -> bool:
+    def not_signed_in(failure: BaseException | None = None) -> bool:
         if had_sign_in and not replaced:
-            _settle_previous_sign_in(name) if kept is None else kept.append(name)
+            if kept is None:
+                _settle_previous_sign_in(name, server_config, failure)
+            elif declined := _declined_sign_in(name, server_config, failure):
+                _info(t("cli.mcp_sign_in.still_saved", name=name))
+                _info(declined)
+            else:
+                kept.append(name)
         return False
 
     print()
@@ -1505,7 +1584,7 @@ def _reauth_oauth_server(
             reason = redact_mcp_probe_text(humanized or exc)
         print()
         _error(f"Authentication failed: {reason}")
-        return not_signed_in()
+        return not_signed_in(exc)
 
 
 def cmd_mcp_login(args):

@@ -174,6 +174,8 @@ export class LightTools {
   private pending?: { controller: AbortController; done: Promise<void> }
   /** Settles once a running job has this build's own tools in place, before any download it goes on to. */
   private unpacked?: PromiseWithResolvers<void>
+  /** This build's own Git is being put in place: it counts as packed until `changed` has announced it. */
+  private settling = false
 
   constructor(private readonly host: LightToolsHost) {}
 
@@ -266,8 +268,10 @@ export class LightTools {
     try {
       for (const name of names) {
         await removeTree(stage)
+        this.settling ||= name === 'git' && Boolean(this.host.pins.git?.bundled)
         await this.installOne(name, this.host.pins[name]!, stage, signal)
         if (this.host.pins[name]!.bundled && name !== names.at(-1)) {
+          this.settling = false
           this.host.changed()
           this.unpacked?.resolve()
         }
@@ -283,6 +287,7 @@ export class LightTools {
     this.status = ended
     this.active = undefined
     this.unpacked = undefined
+    this.settling = false
     this.host.changed()
   }
 
@@ -309,13 +314,17 @@ export class LightTools {
     return done
   }
 
-  /** This build's own Git while it is still packed: where its bash will be, and whether the user removed it or the last try ended without it. */
-  packedGit(): { gaveUp: boolean; shell: string } | null {
+  /**
+   * This build's own Git while it is still packed: where its bash will be, whether the user removed it or the last
+   * try ended without it, and whether it is going in now (an older one it replaces may already be gone).
+   */
+  packedGit(): { gaveUp: boolean; settling: boolean; shell: string } | null {
     const pin = this.host.pins.git
 
-    return pin?.bundled && this.wanted().includes('git')
+    return pin?.bundled && (this.settling || this.wanted().includes('git'))
       ? {
           gaveUp: this.removed || this.status === 'failed' || this.status === 'cancelled',
+          settling: this.settling,
           shell: path.join(this.host.root, `git-${pin.version}`, GIT_FILES[0])
         }
       : null

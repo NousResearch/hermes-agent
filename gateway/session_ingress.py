@@ -54,10 +54,10 @@ ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message un
 def admit_reply_expectation(request_payload, payload, source):
     if 'reply_expected' in request_payload:
         from gateway.config import Platform
-        if (request_payload['reply_expected'] is not False
-                or source is None or source.platform != Platform.LOCAL):
+        if request_payload['reply_expected'] is not False:
             raise AuthorityRefusal('invalid_params')
-        payload['reply_expected'] = False
+        if source is not None and source.platform == Platform.LOCAL:
+            payload['reply_expected'] = False
     return source
 
 

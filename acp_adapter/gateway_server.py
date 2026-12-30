@@ -992,7 +992,6 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             content = _content_blocks_to_openai_user_content(prompt)
             if not isinstance(content, str) or _slash_command(content) != 'discard':
                 raise GatewayClientError(self._unknown_recovery(session_id, submitted=False))
-        # ACP's router flattens the request's `_meta` into the handler arguments.
         quiet = isinstance(hermes, dict) and hermes.get('replyExpected') is False
         prepared = await self._prepare_submit(session_id, prompt, quiet=quiet)
         if prepared is None:

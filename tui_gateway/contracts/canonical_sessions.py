@@ -304,7 +304,7 @@ class CanonicalModelOverride(Params):
 
 class CanonicalSubmitParams(CanonicalSessionParams):
     text: str
-    reply_expected: Literal[False] | None = None  # explicit per-input silence allowance for local sessions
+    reply_expected: Literal[False] | None = None
     submission_id: str | None = None
     input_id: str | None = None
     queued: bool = False

@@ -125,8 +125,9 @@ repair is session rotation, not another row.
 An ACP client delivering a background prompt that may legitimately end silently can set
 `_meta.hermes.replyExpected` to the boolean `false` on `session/prompt`. This permits
 an intentional silence marker without displaying the missed-reply warning; it does not
-hide a substantive reply. Missing or malformed metadata, older gateways, and batches
-that include any reply-required input retain the default warning behavior.
+hide a substantive reply. Missing or malformed metadata, older gateways, sessions that
+started on a messaging platform, and batches that include any reply-required input
+retain the default warning behavior.
 
 ### Cancelation
 

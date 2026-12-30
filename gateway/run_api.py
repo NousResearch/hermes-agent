@@ -91,6 +91,13 @@ class GatewayDashboardMount:
         change it there), the listener's pre-mount snapshot before."""
         return self.web.app.state if self.web is not None else self._state
 
+    @property
+    def public_url(self) -> str:
+        """The configured public address of this listener ("" for none), before or after the dashboard mounts."""
+        from hermes_cli.dashboard_auth.prefix import resolve_public_url
+        own = _listener_public_url(getattr(self._state, "webapp", None))
+        return resolve_public_url(types.SimpleNamespace(listener_public_url=own))
+
     def _bind_state(self, web) -> None:
         webapp = getattr(self._state, "webapp", None)
         # The browser credential before any app state: one the home cannot store fails the mount

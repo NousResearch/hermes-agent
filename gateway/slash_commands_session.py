@@ -370,7 +370,7 @@ class GatewaySessionCommandsMixin:
             _sid = old_entry.session_id                    # in the owning profile's store
             await asyncio.to_thread(lambda: forget_saved(stores._persistence_for_session_id(_sid), _sid))
         await self._cleanup_old_agent_for_reset(session_key)
-        self._evict_cached_agent(session_key)
+        self._evict_cached_agent(session_key, end_session=True)
         # Conversation boundary: ALL conversation-scoped per-session state + security state in one
         # funnel call (see _CONVERSATION_SCOPED_STATE in gateway/run.py).
         self._clear_conversation_scope(session_key, reason="session_reset")
@@ -1473,7 +1473,7 @@ class GatewaySessionCommandsMixin:
         await self.async_session_store.set_model_override(session_key, None)
         # Evict so the next turn rebuilds with the right session_id — the cached AIAgent's memory
         # provider cached _session_id at initialize() and would keep writing to the wrong session.
-        self._evict_cached_agent(session_key)
+        self._evict_cached_agent(session_key, end_session=True)
         title = await store.aio.sessions.get_title(target_id) or name
         await self._rename_telegram_topic_after_switch(source, new_entry, title)
         left_notice = (t("gateway.reset.paused_left", count=left_count,
@@ -1613,7 +1613,7 @@ class GatewaySessionCommandsMixin:
         carried = preapproved.held(session_key)
         self._clear_session_boundary_security_state(dest_key)
         preapproved.resume(dest_key, carried)
-        self._evict_cached_agent(dest_key)
+        self._evict_cached_agent(dest_key, end_session=True)
         if in_place:
             from agent.shell_hooks import cancel_session
             await asyncio.to_thread(cancel_session, (parent_session_id,))  # this chat left it: its hooks stop

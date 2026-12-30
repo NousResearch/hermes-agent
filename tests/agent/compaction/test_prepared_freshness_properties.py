@@ -187,9 +187,8 @@ def _seeded(home: Path, rows: list[dict[str, Any]]):
 def _close_with_summary(db, start: int, end: int) -> list[dict[str, Any]]:
     """Plan on the stored transcript, publish the summary, close the chat (saved on the row); returns the plan."""
     planned = conversation(db, _SESSION)
-    closing, state = _compressor(db)
-    state._entry = _entry(planned, start, end)
-    state.save(closing, "chat closed", "chat_closed")
+    closing, _ = _compressor(db)
+    assert prepared._write(closing, _entry(planned, start, end))
     assert db.sessions.get_model_config_value(_SESSION, prepared.SAVED_SUMMARY_KEY) is not None
     return planned
 
@@ -206,7 +205,7 @@ def _take_restored(db, start: int) -> tuple[prepared.PreparedSummary | None, lis
     state.restore(reopened)
     live = conversation(db, _SESSION)
     taken = state.take(live, _SESSION, start, eligible=True)
-    assert db.sessions.get_model_config_value(_SESSION, prepared.SAVED_SUMMARY_KEY) is None, "consumed once"
+    assert (db.sessions.get_model_config_value(_SESSION, prepared.SAVED_SUMMARY_KEY) is None) == (taken is None)
     return taken, live
 
 

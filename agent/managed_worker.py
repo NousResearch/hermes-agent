@@ -497,8 +497,12 @@ def retire_agent(agent):
     if manager is not None:
         manager.flush_pending(timeout=10)
     messages = getattr(agent, '_session_messages', None)
+    state = getattr(getattr(agent, 'context_compressor', None), 'prepared_compaction', None)
+    pending = getattr(state, '_pending', None)
     agent.shutdown_memory_provider(messages if isinstance(messages, list) else None)
     agent.release_clients()
+    if pending is not None and getattr(pending, 'writing', False):
+        pending.done.wait(10)  # include the undo write if release raced publication
 
 
 def tool_frame(call_id, name, args, *result):

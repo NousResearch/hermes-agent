@@ -622,6 +622,12 @@ def retire_live_sessions(authority, session_ids, *, require_fence=False):
     and their cached agents. Shared by canonical delete and the owner-run bulk prune.
     ``require_fence``: refuse ``storage_unavailable`` when the shared routing fence could not be
     written (canonical delete, whose exact retry replays the receipt and repeats this call)."""
+    # The delete is committed: a summary of these chats that still runs is stopped, and must never fail the delete.
+    from agent.compaction.modes import prepared
+    home = getattr(getattr(getattr(authority, 'persistence', None), 'scope', None), 'hermes_home_key', None)
+    if isinstance(home, str) and hasattr(prepared, 'cancel_running'):
+        for sid in session_ids:
+            prepared.cancel_running(home, sid)
     store = getattr(authority.runner, 'session_store', None)
     fence_error = None
     if store is not None:
@@ -673,8 +679,11 @@ def retire_live_sessions(authority, session_ids, *, require_fence=False):
         elif candidate is not None:
             getattr(authority, 'retired_routes', {}).pop(sid, None)
         if candidate is not None:  # a detached conversation's route is its own key
-            evict = getattr(authority.runner, '_evict_cached_agent', None)
-            if callable(evict):
+            from gateway import session_retirement  # a gateway not restarted since an update may hold an older one
+            evict = getattr(session_retirement, 'evict_deleted_agent', None)
+            if evict is not None:
+                evict(authority, candidate.route)
+            elif callable(evict := getattr(authority.runner, '_evict_cached_agent', None)):
                 evict(candidate.route)
             from gateway.session_local import forget_live_session
             forget_live_session(authority, sid, candidate)

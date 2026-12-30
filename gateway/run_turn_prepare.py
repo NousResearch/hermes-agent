@@ -697,7 +697,12 @@ class GatewayTurnPrepareMixin:
             # model/reasoning overrides, a queued "/model switched" note, or a stale resolved-model cache
             # (#48031, #58403). See _CONVERSATION_SCOPED_STATE.
             self._clear_conversation_scope(session_key, reason="auto_reset")
-            self._evict_cached_agent(session_key)
+            self._evict_cached_agent(session_key, end_session=True)
+            if previous := getattr(session_entry, "prev_session_id", None):
+                from agent.compaction.modes import prepared
+                store = await asyncio.to_thread(self.session_store._persistence_for_key, session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                if store is not None and hasattr(prepared, "cancel_running"):
+                    prepared.cancel_running(store.scope.hermes_home_key, previous)
             session_entry.was_auto_reset = False
 
         _is_fresh_reset = getattr(session_entry, "is_fresh_reset", False)

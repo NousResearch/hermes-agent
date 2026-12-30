@@ -849,16 +849,17 @@ further passes for that agent, since each would be thrown away). A running pass 
 boundary (including a rebind to another session id on `/resume` or `/branch`) is cancelled: it
 cannot publish, and its summary stream is closed rather than billed to completion. A failed pass pauses further passes but never arms the live compressor's failure cooldown.
 
-A completed summary survives its chat closing. When the agent is released (gateway cache or idle
-eviction, a rewind, `close()` at CLI/TUI/Desktop exit or gateway shutdown), the session ends, the user
-switches to another chat (`/resume`, `/branch`), or the compressor is rebound to another session, the summary, its window and the message fingerprints the
-splice checks are saved on the session row (`model_config` key `_prepared_compaction_summary`,
-`modes.prepared.SAVED_SUMMARY_KEY`) through the compressor's bound store, which is the owning
-profile's. The next agent of that session (a `--resume`, a gateway rebuild after eviction) loads it
-once, deleting the row, and its next automatic compaction splices it under the rules above; a
-transcript that no longer matches (rewound, branched, edited, shorter) refuses it, checked at the
-first tool batch or compaction. `/new` and `/reset` drop the summary and delete any saved copy for
-the session they leave. A running pass is still cancelled at close. A summary no smaller than the
+Before waking waiters, the pass writes the result, window and message fingerprints to the
+owning profile’s session row (`model_config` key `_prepared_compaction_summary`,
+`modes.prepared.SAVED_SUMMARY_KEY`). Only running passes live in the process registry.
+A gateway cache replacement in the same chat can join one under the usual match and deadline
+rules. Closing the chat cancels a running pass. A chat that never resumes can still pay for
+a completed summary it never uses.
+
+Reading or splicing a summary leaves it available until the transcript commits. A stopped or
+refused compaction can reuse it, even after a restart. A changed transcript or route drops it
+at the next match check. That check also rejects a stale copy left by a crash just after commit.
+`/new` and `/reset` discard it immediately. A summary no smaller than the
 window it would replace (planned when the window was smaller) never splices: the commit would refuse
 it as growing the transcript and strike the anti-thrash breaker, so that compaction summarizes its
 fresh window inline instead. Pass log lines carry `session=<id>`, and

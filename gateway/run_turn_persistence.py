@@ -612,7 +612,11 @@ class GatewayTurnPersistenceMixin:
         try:
             await move_route_wakes(self, session_key, session_entry.session_id)
             steer = self._take_steer_before_eviction(session_key, source, event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            self._evict_cached_agent(session_key)
+            self._evict_cached_agent(session_key, end_session=True)
+            from agent.compaction.modes import prepared
+            store = await asyncio.to_thread(self.session_store._persistence_for_key, session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if store is not None and hasattr(prepared, "cancel_running"):
+                prepared.cancel_running(store.scope.hermes_home_key, session_entry.session_id)
             # The /queue overflow behind the deferred head slot is queued user input, like the
             # re-homed native rows: it survives the boundary the funnel below otherwise clears.
             queued = list(self._overflow_queue(session_key) or ())

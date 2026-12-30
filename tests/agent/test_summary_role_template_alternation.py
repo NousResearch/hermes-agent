@@ -240,26 +240,34 @@ class TestForcedUserGuardsStillWin:
         # All 20 pre-user tool rounds were summarized rather than dropped silently.
         assert sum(1 for m in seen_window if m.get("role") == "tool") == 20
 
-    def test_prepared_summary_rejected_when_new_user_turn_creates_leading_tool_rounds(self, compressor):
+    @pytest.mark.parametrize("running", [False, True])
+    def test_prepared_summary_rejected_when_new_user_turn_creates_leading_tool_rounds(self, compressor, running, caplog):
         """#121880: a stale background prepared summary whose cut leaves leading tool rounds
         before a newer user turn on a system-only head must not be adopted."""
-        from types import SimpleNamespace
+        from agent.compaction.modes import prepared as pc
 
         c = compressor
         c.compression_count = 1
+        c._session_id = "tail"
         messages = [
             {"role": "system", "content": "system prompt"},
             {"role": "user", "content": "first ask"},
             *_tool_turns(0, 6),
             {"role": "user", "content": "arrived after prepared cut"},
         ]
-        stale = SimpleNamespace(compress_end=4)
-        c.prepared_compaction = SimpleNamespace(
-            restore=lambda _c: None,
-            stop_for_provider_context=lambda: None,
-            take=lambda *_a, **_kw: stale,
-        )
-        assert c._take_prepared_summary(messages, compress_start=1, fresh=False, provider_context=False) is None
+        caplog.set_level("INFO", logger=pc.__name__)
+        state = c.prepared_compaction = pc.PreparedCompaction()
+        stale = pc.PreparedSummary("tail", 1, 4, pc.prefix_identities(messages, 4), "short", "short")
+        pending = pc._PendingPass(stale)
+        if running:
+            state._pending = pending
+        else:
+            state._entry = stale
+        with patch.object(state, "_await", side_effect=AssertionError("waited for an unusable cut")):
+            assert c._take_prepared_summary(messages, compress_start=1, fresh=False, provider_context=False) is None
+        assert state._entry is None and state._pending is None
+        assert pending.cancelled.is_set() == running
+        assert "tail cut moved" in caplog.text and "splice hit" not in caplog.text
 
     def test_assemble_compressed_never_emits_exempt_tool_rounds_before_merged_user_head(self, compressor):
         """#121880 structural guard: even if _assemble_compressed is invoked directly with

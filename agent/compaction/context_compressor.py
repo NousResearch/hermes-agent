@@ -516,6 +516,8 @@ class ContextCompressor(
             self.bind_session_state(session_db, session_id, persistence=persistence)
             return
         old_session_id = kwargs.get("old_session_id")
+        if old_session_id and self.prepared_compaction is not None:
+            self.prepared_compaction.consumed()
 
         def _parent(method: str, label: str, current: int) -> int:
             """The parent row's value, which carries the state across the rotation; *current* when unreadable."""
@@ -1719,7 +1721,7 @@ class ContextCompressor(
             return canonical_messages
         prepared = self._take_prepared_summary(
             messages, compress_start, fresh=bool(fresh_summary or focus_topic or bypass_cooldown),
-            provider_context=bool(memory_context.strip()), canonical_messages=canonical_messages,
+            provider_context=bool(memory_context.strip()), canonical_messages=canonical_messages, tokens=display_tokens,
         )
         if prepared is not None:
             compress_end = prepared.compress_end

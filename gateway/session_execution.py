@@ -315,6 +315,9 @@ class GatewaySessionAgentMixin:
             _refresh_local_compaction(agent)
         self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:
+            if dead and getattr(found.evicted, "session_id", None) == peek_sid:
+                from agent.compaction.modes.prepared import release_for_agent
+                release_for_agent(found.evicted, end_session=True)
             self._release_evicted_agent(found.evicted)
         if agent is None:
             from agent.subagents.config import gateway_delegation_inline, gateway_delegation_inline_scope

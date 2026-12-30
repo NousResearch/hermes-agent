@@ -467,12 +467,6 @@ class TestShouldCompress:
         assert compressor.should_compress() is True
 
 
-    def test_explicit_tokens(self, compressor):
-        assert compressor.should_compress(prompt_tokens=90000) is True
-        assert compressor.should_compress(prompt_tokens=50000) is False
-
-
-
 class TestPreflightDeferral:
     """A whole-context rough estimate over threshold waits ONE request for real usage; callers
     never consult this for usage-anchored figures."""

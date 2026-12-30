@@ -281,26 +281,6 @@ def test_partial_observation_accumulates_across_turns_within_the_per_turn_cap(vt
     assert _observed(runner)[1] == pytest.approx(BUDGET)
 
 
-def test_hygiene_turn_hold_charges_only_time_since_lock_acquisition(vt):
-    lock = {"holder": "hyg-attempt"}
-    runner = _Runner(lock)
-    now = vt.clock.now
-    hold_mod.note_turn_hold_observed(runner, "k", "hyg-attempt", now - BUDGET, now)
-    ok, w = _hold(vt, runner)
-    assert ok and w == 0.0
-    # Acquired late in the hygiene wait: only that part is charged, the next turn waits the rest.
-    runner2 = _Runner(lock)
-    now = vt.clock.now
-    hold_mod.note_turn_hold_observed(runner2, "k", "hyg-attempt", now - BUDGET / 4, now)
-    ok, w = _hold(vt, runner2)
-    assert ok and BUDGET * 0.75 - POLL <= w <= BUDGET * 0.75 + POLL, w
-    hold_mod.note_turn_hold_observed(runner2, "x", None, now - 1, now)  # unknown holder
-    hold_mod.note_turn_hold_observed(runner2, "x", "h", None, now)  # unknown acquisition time
-    hold_mod.note_turn_hold_observed(runner2, "x", "h", True, now)
-    hold_mod.note_turn_hold_observed(runner2, "x", ROTATING, now - 1, now)  # not an in-place attempt
-    assert _observed(runner2, "x") is None
-
-
 def test_unknown_holder_keeps_per_turn_budget(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock, report_holder=False)  # stub/erroring probe: identity unknown

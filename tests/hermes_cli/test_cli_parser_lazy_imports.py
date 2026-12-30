@@ -78,6 +78,19 @@ def test_skills_list_does_not_load_the_terminal_environment():
     _run_command_without(["skills", "list"], "terminal_backends.environment")
 
 
+def test_terminal_backends_package_still_offers_its_environment_module():
+    """A plain package import stays light, and ``terminal_backends.environment`` is still there on first use."""
+    _run_probe("\n".join([
+        "import sys",
+        "import terminal_backends",
+        "import terminal_backends.terminal_scope",
+        "assert 'terminal_backends.environment' not in sys.modules, 'loaded eagerly'",
+        "module = terminal_backends.environment",
+        "assert module is sys.modules['terminal_backends.environment']",
+        "assert terminal_backends.BaseEnvironment is module.BaseEnvironment",
+    ]))
+
+
 def test_single_subcommand_parser_only_imports_target_subcommand():
     """Importing ``hermes_cli.main`` and building a single-subcommand parser must
     only load that subcommand's module — never unrelated subcommand builders."""

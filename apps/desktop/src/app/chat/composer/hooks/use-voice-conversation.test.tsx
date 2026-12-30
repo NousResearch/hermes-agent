@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
 import type { BargeMonitorCallbacks } from '@/lib/voice-barge-in'
+import type * as VoiceClientDirectModule from '@/lib/voice-client-direct'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies, $bargeInEnabled } from '@/store/voice-prefs'
 import { $voiceSpeechFailure } from '@/store/voice-speech-failure'
@@ -895,6 +896,43 @@ describe('useVoiceConversation honors the read-aloud toggle (#44263)', () => {
       expect(startSpeechStreamMock).not.toHaveBeenCalled()
       expect(playSpeechTextMock).not.toHaveBeenCalled()
     } finally {
+      voiceConfig.value = null
+      $voiceSpeechFailure.set(null)
+    }
+  })
+
+  it.each([
+    ['says so when that gateway cannot synthesize', { relay_available: false }, 'unavailable'],
+    ['speaks when that gateway can', { relay_available: true }, undefined],
+    ['speaks when an older gateway does not say', {}, undefined]
+  ])('a provider address on the page’s own gateway: the call %s', async (_case, reported, reason) => {
+    const { clearVoiceClientConfigCache, fetchVoiceClientConfig } =
+      await vi.importActual<typeof VoiceClientDirectModule>('@/lib/voice-client-direct')
+
+    const desktop = window.hermesDesktop
+    const tts = { mode: 'direct', provider: 'elevenlabs', base_url: '/v1', available: true, ...reported }
+    clearVoiceClientConfigCache()
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      window.hermesDesktop = {
+        api: async () => ({ ok: true, stt: { mode: 'relay' }, tts })
+      } as unknown as typeof window.hermesDesktop
+      voiceConfig.value = await fetchVoiceClientConfig()
+      window.hermesDesktop = desktop
+      expect(voiceConfig.value).toMatchObject({ tts: { mode: 'relay' } })
+
+      await driveOneTurn()
+
+      if (reason) {
+        await waitFor(() => expect($voiceSpeechFailure.get()?.reason).toBe(reason))
+        expect(playSpeechTextMock).not.toHaveBeenCalled()
+      } else {
+        await waitFor(() => expect(playSpeechTextMock).toHaveBeenCalled())
+        expect($voiceSpeechFailure.get()).toBeNull()
+      }
+    } finally {
+      window.hermesDesktop = desktop
       voiceConfig.value = null
       $voiceSpeechFailure.set(null)
     }

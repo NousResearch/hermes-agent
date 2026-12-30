@@ -51,6 +51,8 @@ export interface DirectTtsConfig {
   extra_body?: Record<string, unknown>
   /** tts.openai.pcm_sample_rate: the rate a compatible server streams PCM at; absent on older backends. */
   pcm_sample_rate?: null | number
+  /** The gateway itself can synthesize, which `available` does not say here; absent on older backends. */
+  relay_available?: boolean
 }
 
 interface RelayConfig {
@@ -113,6 +115,54 @@ export async function fetchVoiceClientConfigFor(owner: ResolvedOwner): Promise<n
 
 type VoiceConfigResponse = { ok: boolean } & VoiceClientConfig
 
+/**
+ * Whether a provider address names a server other than the one that served this page. In the Webapp
+ * the page's own origin is the gateway, which has its own audio relay.
+ *
+ * The address is read the way a request reads it: with the start of the endpoint path added, and
+ * against the page. `http:host` is a full address on its own but a relative path on an http page, so
+ * both readings have to agree. A browser can load an `http:` address over https when the page itself
+ * is https, so there the two count as the same server.
+ */
+function hasOwnAddress(baseUrl: string): boolean {
+  try {
+    const address = `${baseUrl.replace(/\/+$/, '')}/`
+    const url = new URL(address)
+
+    if (!['http:', 'https:'].includes(url.protocol) || url.origin !== new URL(address, document.baseURI).origin) {
+      return false
+    }
+
+    if (window.location.protocol === 'https:') {
+      url.protocol = 'https:'
+    }
+
+    return url.origin !== window.location.origin
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A direct entry without an address of its own uses the gateway's relay. Its live dictation flags are
+ * about the gateway already; speech is available there when the gateway itself can synthesize.
+ */
+function directOrRelay({ stt, tts }: VoiceClientConfig): VoiceClientConfig {
+  return {
+    stt:
+      stt.mode === 'direct' && !hasOwnAddress(stt.base_url)
+        ? {
+            mode: 'relay',
+            preview: stt.preview,
+            preview_conversation: stt.preview_conversation,
+            streaming: stt.streaming,
+            streaming_conversation: stt.streaming_conversation
+          }
+        : stt,
+    tts: tts.mode === 'direct' && !hasOwnAddress(tts.base_url) ? { mode: 'relay', available: tts.relay_available } : tts
+  }
+}
+
 async function loadVoiceClientConfig(
   key: string,
   fetchConfig: () => Promise<VoiceConfigResponse>
@@ -133,7 +183,7 @@ async function loadVoiceClientConfig(
         return null
       }
 
-      const config: VoiceClientConfig = { stt: response.stt, tts: response.tts }
+      const config = directOrRelay(response)
       cached = { key, at: Date.now(), config }
 
       return config

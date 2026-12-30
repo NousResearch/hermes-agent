@@ -339,7 +339,9 @@ def release_host_obligation(owner: str) -> None:
 
 def _release_locked(path: Path, owner: str) -> None:
     record = _read_record(path)
-    owners = _owners(record) if record is not None else []
+    if record is None:
+        return
+    owners = _owners(record)
     if owner not in owners:
         return  # rewritten since the unlocked look (another run's arm): theirs now
     remaining = [o for o in owners if o != owner]

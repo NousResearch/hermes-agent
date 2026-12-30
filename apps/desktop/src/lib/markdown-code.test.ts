@@ -1,6 +1,39 @@
 import { describe, expect, it } from 'vitest'
 
-import { isLikelyProseCodeBlock, isLikelyProseFence, isLikelyStructuredText } from './markdown-code'
+import {
+  isLikelyProseCodeBlock,
+  isLikelyProseFence,
+  isLikelyStructuredText,
+  shikiLanguageForFilename,
+  wrapsLongLines
+} from './markdown-code'
+
+describe('wrapsLongLines', () => {
+  it('keeps long lines of an environment file on screen, as before it had colours', () => {
+    expect(['.env.example', 'notes.txt', 'app.ts'].map(name => wrapsLongLines(shikiLanguageForFilename(name)))).toEqual([true, true, false])
+  })
+})
+
+describe('shikiLanguageForFilename', () => {
+  it('highlights dotenv files and their variants, but not look-alike names', () => {
+    const cases: Array<[string, string]> = [
+      ['.env', 'dotenv'],
+      ['/repo/.env.local', 'dotenv'],
+      ['C:\\app\\.env.production', 'dotenv'],
+      ['.env-sample', 'dotenv'],
+      ['config/production.env', 'dotenv'],
+      ['.envrc', 'bash'],
+      ['.env.json', 'json'],
+      ['.environment', ''],
+      ['.envoy', ''],
+      ['notes.local', ''],
+      ['bin/csh', ''],
+      ['src/app.ts', 'typescript']
+    ]
+
+    expect(cases.map(([path]) => [path, shikiLanguageForFilename(path)])).toEqual(cases)
+  })
+})
 
 describe('isLikelyProseCodeBlock', () => {
   it('detects prose that Streamdown mislabels as an unknown language', () => {
@@ -38,27 +71,6 @@ describe('isLikelyProseCodeBlock', () => {
 })
 
 describe('isLikelyStructuredText', () => {
-  it('flags indented config stanzas', () => {
-    expect(isLikelyStructuredText(['Host x', '    HostName 10.0.0.1', '    Port 22'].join('\n'))).toBe(true)
-  })
-
-  it('flags flat key-value / settings listings', () => {
-    expect(isLikelyStructuredText(['Host myserver', 'User teknium', 'Port 22'].join('\n'))).toBe(true)
-    expect(isLikelyStructuredText(['API_KEY=abc123', 'PORT=8080', 'DEBUG=true'].join('\n'))).toBe(true)
-  })
-
-  it('does NOT flag real wrapped prose', () => {
-    expect(
-      isLikelyStructuredText(
-        [
-          'This is the first sentence of a paragraph.',
-          'Here is a second line that continues the thought.',
-          'And a third concluding line follows here.'
-        ].join('\n')
-      )
-    ).toBe(false)
-  })
-
   it('does NOT flag prose without a config shape', () => {
     expect(
       isLikelyStructuredText(

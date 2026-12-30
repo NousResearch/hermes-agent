@@ -25,16 +25,24 @@ import logging
 import os
 import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli.config import atomic_config_replace
+from hermes_cli.gateway_migrate import set_multiplex_flag
+from hermes_cli.gateway_migrate_backends_browser import REGISTRATION, register_sign_in, verify_sign_in
 from hermes_cli.gateway_migrate_backends_plan import (
-    _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan, build_plan,
-    format_address, format_plan, manual_steps, parse_address, provider_names,
+    _LEGACY_ENV_DROPIN, _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan,
+    _forceable, backend_mode, build_plan, format_address, format_plan, is_system_launchd, launchd_manual_rollback_step,
+    manual_steps, idle_gateway, provider_names, running_on,
 )
 from hermes_cli.gateway_migrate_backends_detach import (
     clear_refusal, detach, read_refusal, record_refusal, refusal_status,
+)
+from hermes_cli.gateway_migrate_backends_timeouts import (
+    RESTART_HANDOFF_SECONDS, ROLLBACK_VERIFY_SECONDS, VERIFY_SECONDS,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,7 +53,16 @@ _ENABLED = frozenset({"enabled", "enabled-runtime", "linked", "linked-runtime", 
 
 
 def rec_enabled(rec: dict) -> bool:
+    if rec.get("supervisor") == "scheduled-task":
+        return rec.get("unit_file_state") != "disabled"
     return rec.get("supervisor") != "systemd" or (rec.get("unit_file_state") or "") in _ENABLED
+
+
+#: Old backends a rollback starts again from their recorded command line and environment: a hand-started
+#: process, and a Windows Startup-folder entry (Explorer runs it only at sign-in).
+_RESPAWNED = frozenset({"manual", "startup-folder"})
+#: Old backends stopped by their recorded process identity (pid and start time), not through a unit.
+_BY_PID = _RESPAWNED | {"scheduled-task"}
 
 
 def env_writes(plan: BackendPlan) -> dict[str, str]:
@@ -59,12 +76,6 @@ def env_writes(plan: BackendPlan) -> dict[str, str]:
 
 MANIFEST_NAME = "backend_migration.json"
 BACKUP_DIR = "backend_migration"
-#: Upper bound for the new gateway to answer on every address. A good run passes as soon as it answers
-#: (the whole outage was 3.4 to 8.5 s on the Linux and macOS test guests); only a failing run waits the
-#: whole budget, with the old address dark, before it rolls back. It stays at 90 s so a slow first start
-#: (a small ARM board, a cold disk) is not rolled back as a failure.
-VERIFY_SECONDS = 90.0
-ROLLBACK_VERIFY_SECONDS = 60.0
 FINAL_STATES = frozenset({"done", "rolled_back", "restored"})
 RESTORE_STEPS = ("stop_gateway", "restore_files", "restore_gateway_service", "start_old_backend",
                  "verify_old_backend")
@@ -132,6 +143,8 @@ class Run:
 
     def __init__(self, host, data: dict):
         self.host, self.data = host, data
+        #: config.yaml's bytes as this run wrote them (in memory only), for :func:`note_gateway_config_write`.
+        self.config_as_written: Optional[bytes] = None
 
     def save(self) -> None:
         write_manifest(self.host.home, self.data)
@@ -154,6 +167,10 @@ class Run:
         return [s["name"] for s in self.data["steps"] if s["state"] in ("done", "running", "failed")]
 
     def finish(self, state: str, message: str) -> None:
+        if self.data.get("registration_retry"):
+            warning = "Warning: could not restore the Nous sign-in callback. Run `hermes webapp register` when online."
+            print(f"⚠ {warning}")
+            message += f". {warning}"
         self.data.update(state=state, message=message, finished_at=self.host.now())
         self.save()
 
@@ -185,12 +202,13 @@ def _backup_folder(home: Path) -> Path:
     return folder
 
 
-def _backup(home: Path, name: str, target: str) -> Optional[str]:
-    """Copy ``home/name`` into the backup folder (mode 600); None when it does not exist."""
+def _backup(home: Path, name: str, target: str, *, home_dir: Optional[Path] = None) -> Optional[str]:
+    """Copy ``home/name`` byte for byte into the backup folder of *home_dir* (default *home*), mode 600;
+    None when it does not exist."""
     src = Path(home) / name
     if not src.exists():
         return None
-    dst = _backup_folder(home) / target
+    dst = _backup_folder(home_dir or home) / target
     write_private_file(dst, src.read_bytes())
     return str(dst)
 
@@ -214,7 +232,10 @@ def new_manifest(plan: BackendPlan, host) -> dict:
     backups = {"config": _backup(home, "config.yaml", "config.yaml.bak"), "env": _backup(home, ".env", "env.bak"),
                "launcher_env": None, "config_mode": _file_mode(home / "config.yaml"),
                "env_mode": _file_mode(home / ".env")}
-    if plan.rec.get("supervisor") == "manual":
+    if plan.registration_action:
+        backups["registration"] = _backup(home, REGISTRATION, "sign-in-registration.json.bak")
+        backups["registration_mode"] = _file_mode(home / REGISTRATION)
+    if plan.rec.get("supervisor") in _RESPAWNED:
         # A hand-started backend is started again from its exact command line and environment: both may
         # carry credentials, so they are kept only in 0600 files (the manifest has the redacted argv).
         backups["launcher_argv"] = _write_private(home, "launcher-argv.json", json.dumps(list(plan.old_argv)))
@@ -236,7 +257,8 @@ def new_manifest(plan: BackendPlan, host) -> dict:
         "backups": backups, "old_backend": plan.rec, "old_backend_enabled": rec_enabled(plan.rec),
         "gateway": plan.gateway, "linger": plan.linger, "webapp_before": _webapp_before(host),
         "auth_before": plan.auth_before, "copied_env_keys": sorted(plan.carry),
-        "keep_webapp_address": plan.keep_webapp,
+        "keep_webapp_address": False, "nous_callback": plan.nous_callback,
+        "registration_action": plan.registration_action,
     }
 
 
@@ -263,6 +285,11 @@ def _old_host(manifest: dict) -> str:
     return dial.get("old_host") or dial["host"]
 
 
+def _is_serve_manifest(manifest: dict) -> bool:
+    old = manifest.get("old_backend") or {}
+    return old.get("mode") == "serve" if "mode" in old else backend_mode(old.get("argv") or []) == "serve"
+
+
 def gateway_serving(host, manifest: dict) -> Optional[str]:
     """None once the gateway answers on every new address exactly as rule 5 requires; else why not."""
     port = manifest["dial"]["new_port"]
@@ -271,18 +298,18 @@ def gateway_serving(host, manifest: dict) -> Optional[str]:
         status = host.gateway_status(dial, port)  # the gateway's /api/status: the plan's probe has no state
         if status is None:
             return f"no HTTP 200 on {format_address(dial, port)}/api/status"
-        if status.get("gateway_state") != "running":
+        if status.get("gateway_state") not in ("running", "degraded"):
             return f"{format_address(dial, port)}/api/status says gateway_state={status.get('gateway_state')!r}"
         statuses.append(status)
     status = statuses[0]
-    # /api/status answers even when the bundle is missing or broken; the page itself must be served.
-    if (problem := host.webapp_page_problem(_verify_hosts(manifest)[0], port)) is not None:
+    # /api/status answers even when the bundle is missing or broken; dashboard moves verify the page too.
+    if not _is_serve_manifest(manifest) and (problem := host.webapp_page_problem(_verify_hosts(manifest)[0], port)) is not None:
         return problem
     pid = host.gateway_pid()
     if pid is None or not host.pid_listens_on(pid, port):
         return f"the listener on port {port} is not the gateway's (gateway pid {pid})"
     before = manifest.get("auth_before")
-    if before and before["auth_required"] and not manifest.get("keep_webapp_address"):  # same address only
+    if before and before["auth_required"]:
         if not status.get("auth_required"):
             return "sign-in was required before and is not now"
         if before["providers"] is None:  # refused by the apply's preflight; a record from elsewhere is unknown
@@ -290,6 +317,10 @@ def gateway_serving(host, manifest: dict) -> Optional[str]:
         missing = set(before["providers"]) - set(provider_names(status.get("auth_providers")))
         if missing:
             return f"sign-in provider(s) {', '.join(sorted(missing))} are no longer listed"
+    if status.get("auth_required") and "nous" in provider_names(status.get("auth_providers")):
+        problem = verify_sign_in(host, manifest, _verify_hosts(manifest)[0], port)
+        manifest["nous_redirect_verified"] = problem is None
+        return problem
     return None
 
 
@@ -297,6 +328,27 @@ def _wait_port_free(host, manifest: dict) -> None:
     dial, port = _old_host(manifest), manifest["dial"]["old_port"]
     if not _wait(host, 30, lambda: not host.port_in_use(dial, port)):
         raise StepFailed(f"port {port} is still held after the old backend stopped")
+
+
+def _replaced(host, before_pid: Optional[int]) -> bool:
+    pid = host.gateway_pid()
+    return pid is not None and pid != before_pid
+
+
+def _await_replacement(host, before_pid: Optional[int]) -> None:
+    """Wait for ``start_gateway``'s restart to reach a REPLACEMENT process before the verify clock runs.
+
+    ``gateway_verb("restart")`` only *requests* the restart: a supervised gateway drains in-band and its
+    API keeps answering ``503 gateway_draining`` until it exits, so verification used to spend its whole
+    budget watching the very process it is replacing (376 s once, held open by the caller's own turn).
+    Advisory — verify stays the arbiter, so a hand-off that never lands only costs time.
+    """
+    if _replaced(host, before_pid):
+        return
+    if not _wait(host, RESTART_HANDOFF_SECONDS, lambda: _replaced(host, before_pid)):
+        who = f"gateway PID {before_pid}" if before_pid is not None else "gateway"
+        print(f"⚠ {who} did not hand over within {RESTART_HANDOFF_SECONDS:.0f}s "
+              "— verifying anyway")
 
 
 def _ensure_gateway_service(host, gw_before: dict) -> None:
@@ -335,7 +387,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     host, m = run.host, run.data
     run.step("manifest", "done")
     run.step("webapp_bundle")
-    if plan.bundle_missing:
+    if not plan.is_serve and plan.bundle_missing:
         print("→ Building the Webapp bundle (hermes webapp --build-only)...")
         host.build_bundle()
         if (reason := host.bundle_missing()) is not None:
@@ -344,41 +396,75 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     run.step("write_config")
     # Each file's fingerprint as this run writes it (a file it does not write keeps its backup's): a
     # rollback or --restore writes a file back only while it still matches, so later edits are kept.
-    written = m["files_after_apply"] = {name: _backup_digest(m, key) for key, name in _RESTORED_FILES}
+    written = m["files_after_apply"] = {name: _backup_digest(m, key) for key, name in _restored_files(m)}
     if writes := env_writes(plan):
         written[".env"] = _written(run, host.set_env, writes, "env", ".env", nothing_yet=True)
         run.save()
         print(f"  ✓ .env: {', '.join(sorted(writes))} (mode 600; values not shown)")
     written["config.yaml"] = _written(run, host.set_config, plan.config_writes(), "config", "config.yaml",
                                       nothing_yet=not writes)
+    run.config_as_written = _bytes_if(Path(host.home) / "config.yaml", written["config.yaml"])
+    run.save()
+    if plan.registration_action == "inherit":
+        target = Path(host.home) / REGISTRATION
+        if not written[REGISTRATION] or _file_digest(target) != written[REGISTRATION]:
+            raise StepFailed("the Nous registration changed during migration; the edit was kept")
+        written[REGISTRATION] = None
+        run.save()  # journal the expected absence first: a crash either side of unlink is reversible
+        target.unlink()
     print(f"  ✓ config.yaml: {', '.join(plan.config_writes())}")
     run.step("write_config", "done")
     run.step("gateway_service")
+    environment = _replace_legacy_units(run, plan)
     _ensure_gateway_service(host, m["gateway"])
+    _carry_legacy_environment(run, environment)
     print("  ✓ the gateway is installed and enabled as a user service")
     run.step("gateway_service", "done")
     rec = m["old_backend"]
     if (changed := _changed_since_check(host, rec)) is not None:
         raise StepFailed(f"the old backend changed since the check ({changed}), so the stop would reach a process "
                          f"the checks never saw. The old backend has not been stopped; run this command again.")
-    if not force_interrupt and rec.get("pid") and (late := _turns_now(host, rec)) is not None:
+    gs = host.gateway_state()
+    system = _system_gateway(host.stray_gateway(gs["running_pid"])) if gs["running_pid"] and not gs["active"] else None
+    late = system or (None if force_interrupt else _late_activity(host, rec, plan.stray_gateway))
+    if late is not None:
         raise StepFailed(f"{late} The old backend has not been stopped.")
+    m["old_backend_stopped"] = None
+    m["old_backend_disabled"] = False
     run.step("stop_old_backend")
     stopped_at = host.now()
-    host.old_stop(rec)
+    try:
+        host.old_stop(rec)
+    except Exception:
+        m["old_backend_stopped"] = False
+        run.save()
+        raise
+    m["old_backend_stopped"] = True
+    m["old_backend_disabled"] = "disabling"
+    run.save()
     host.old_disable(rec)
+    m["old_backend_disabled"] = True
+    run.save()
     if (dropin := host.old_unit_dropin_path(rec)) is not None:
         m["old_unit_dropin"] = dropin  # recorded first: rollback and restore remove it
         run.save()
         host.write_old_unit_dropin(dropin)
     if rec.get("was_active"):
         _wait_port_free(host, m)
-    print("  ✓ old backend stopped" + (" and disabled (unit file kept)" if rec["supervisor"] != "manual" else ""))
+    print("  ✓ old backend stopped" + {"manual": "", "scheduled-task": f" and its task {rec.get('unit')} disabled",
+                                         "startup-folder": f" and its Startup-folder entry moved to "
+                                                           f"{Path(host.home) / BACKUP_DIR}"}.get(
+        rec["supervisor"], " and disabled (unit file kept)"))
     if dropin is not None:
         print(f"  ✓ started by hand it exits once and stays down: {dropin}")
+    _stop_stray_gateway(run, consent=force_interrupt)
     run.step("stop_old_backend", "done")
     run.step("start_gateway")
-    host.gateway_verb("restart" if m["gateway"]["active"] else "start")
+    was_active = m["gateway"]["active"]
+    before_pid = (host.gateway_pid() or m["gateway"].get("running_pid")) if was_active else None
+    host.gateway_verb("restart" if was_active else "start")
+    if was_active:
+        _await_replacement(host, before_pid)
     run.step("start_gateway", "done")
     run.step("verify")
     why: list[Optional[str]] = [None]
@@ -389,6 +475,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
 
     if not _wait(host, VERIFY_SECONDS, ok):
         raise StepFailed(f"verification failed after {VERIFY_SECONDS:.0f}s: {why[0]}")
+    _note_gateway_write(run)
     run.step("verify", "done")
     return stopped_at
 
@@ -398,7 +485,7 @@ def _changed_since_check(host, rec: dict) -> Optional[str]:
     read as the plan read them), else None. The stop acts on the unit or job by name, so a replacement process
     started meanwhile would be stopped unchecked. Unknown counts as changed."""
     # A read that raises fails the step like this answer does: the run rolls back before the stop.
-    if rec["supervisor"] == "manual":
+    if rec["supervisor"] in _BY_PID:
         now = (rec.get("pid"), rec.get("start_time")) if host.same_process(rec.get("pid"), rec.get("start_time")) \
             else (None, None)
     else:
@@ -420,9 +507,118 @@ def _turns_now(host, rec: dict) -> Optional[str]:
     pid, start = rec["pid"], rec.get("start_time")
     turns = host.running_turns(pid, start)
     now = SimpleNamespace(running_turns=turns, turns_unknown=_turns_unknown(host, pid, start) if turns is None else "",
-                          blockers=[])
+                          blockers=[], forceable=[], takes_over=[])
     _turns_blocker(now, False)
     return now.blockers[0] if now.blockers else None
+
+
+def _late_activity(host, rec: dict, seen: Optional[dict] = None) -> Optional[str]:
+    """What started since the preflight that only consent may stop: a turn on the old backend, a chat on the idle
+    gateway the plan saw (*seen*), or another gateway of this home outside its service that is not idle (a chat
+    window with a turn, one started by hand), else None."""
+    if rec.get("pid") and (late := _turns_now(host, rec)) is not None:
+        return late
+    gs = host.gateway_state()
+    if not gs["running_pid"] or gs["active"]:
+        return None
+    stray = host.stray_gateway(gs["running_pid"])
+    if idle_gateway(stray):
+        return None
+    if seen and seen["pid"] == stray["pid"]:
+        return (f"{_chats_started(stray)} on this home's gateway after the check (pid {stray['pid']}); wait for it "
+                f"to finish, or re-run with --force-interrupt.")
+    return (f"A gateway for this home started outside its service after the check (pid {gs['running_pid']}); "
+            f"re-run with --force-interrupt to let the move stop it.")
+
+
+def _system_gateway(stray: dict) -> Optional[str]:
+    """Why this home's gateway *stray* is left alone, consent or not: a systemd system unit runs it (its
+    ``MainPID``), and this command changes no system unit. None otherwise."""
+    if unit := stray.get("system_unit"):
+        return (f"This home's gateway runs as the systemd system unit {unit} (pid {stray['pid']}), and this "
+                f"command changes no system unit, so it was not stopped.")
+    return None
+
+
+def _chats_started(stray: dict) -> str:
+    return "A chat whose state cannot be read started" if stray["chats"] is None else f"{running_on(stray)} started"
+
+
+def _stop_stray_gateway(run: Run, *, consent: bool) -> None:
+    """Stop this home's gateway running outside its service, once the old backend (whose chat may have started
+    it) is down, so the gateway service can take its place: with *consent* whatever it is doing, without it only
+    while it is still idle. Its work is read again here, because the old backend's stop and the wait for its
+    port take time: a turn that began meanwhile keeps its gateway and the move is rolled back. Nothing to put
+    back: a relaying backend or a chat window starts one again when needed; one started by hand is named by
+    --restore. Only the process checked here is stopped: one that replaced it since is never touched."""
+    host, m = run.host, run.data
+    gs = host.gateway_state()
+    if not gs["running_pid"] or gs["active"]:
+        return
+    stray = host.stray_gateway(gs["running_pid"])
+    if (system := _system_gateway(stray)) is not None:
+        raise StepFailed(system)
+    if not consent and not idle_gateway(stray):
+        what = (f"{_chats_started(stray)} on this home's gateway outside its service (pid {stray['pid']})"
+                if stray["idle_exit"] else f"A gateway for this home started outside its service (pid {stray['pid']})")
+        raise StepFailed(f"{what} while the old backend was being stopped, so that gateway was not stopped.")
+    m["stopped_gateway"] = {"pid": gs["running_pid"]}
+    run.save()
+    if (pid := host.stop_stray_gateway(gs["running_pid"])) is not None:
+        print(f"  ✓ stopped the gateway running outside its service (pid {pid})")
+
+
+def _replace_legacy_units(run: Run, plan: BackendPlan) -> list[str]:
+    """Remove each legacy ``hermes.service`` the plan replaces (stop, disable, delete), after recording its
+    state and a private copy of its unit file for a rollback or --restore. Returns its ``Environment=`` /
+    ``EnvironmentFile=`` lines (in memory only: values may be credentials) for the gateway service."""
+    host, m = run.host, run.data
+    if not plan.legacy_units:
+        return []
+    environment: list[str] = []
+    m["legacy_units"] = []
+    for unit in plan.legacy_units:
+        environment += host.legacy_environment_lines(unit["unit"])
+        backup = _backup(Path(unit["path"]).parent, Path(unit["path"]).name, f"legacy-{unit['unit']}",
+                         home_dir=host.home)
+        m["legacy_units"].append({**unit, "backup": backup})
+    run.save()  # recorded before the removal: rollback and restore put each one back
+    host.remove_legacy_units()
+    print(f"  ✓ replaced {', '.join(u['unit'] for u in plan.legacy_units)} (a copy is kept for --restore)")
+    return environment
+
+
+def _carry_legacy_environment(run: Run, lines: list[str]) -> None:
+    """Give the gateway service the replaced unit's own environment lines (a token set in the unit, an
+    ``EnvironmentFile=``), in a 0600 drop-in recorded first so a rollback or --restore removes it."""
+    if not lines:
+        return
+    host, m = run.host, run.data
+    m["gateway_env_dropin"] = host.gateway_env_dropin_path(_LEGACY_ENV_DROPIN)
+    run.save()
+    host.write_gateway_env_dropin(m["gateway_env_dropin"], lines)
+    print(f"  ✓ the gateway service keeps {len(lines)} environment line(s) of the replaced unit: "
+          f"{m['gateway_env_dropin']} (mode 600; values not shown)")
+
+
+def _put_back_legacy(host, m: dict, attempt) -> None:
+    """Undo :func:`_carry_legacy_environment` and :func:`_replace_legacy_units`: the drop-in goes, then each
+    replaced unit comes back with its enablement and state (the migrated gateway is stopped by then)."""
+    if m.get("gateway_env_dropin"):
+        attempt("removed the gateway service's copy of the replaced unit's environment",
+                lambda: host.remove_gateway_env_dropin(m["gateway_env_dropin"]))
+    for unit in m.get("legacy_units") or []:
+        attempt(f"put back {unit['unit']}", lambda unit=unit: host.restore_legacy_unit(unit))
+
+
+def _legacy_manual_steps(m: dict) -> list[str]:
+    steps = [f"rm -f {m['gateway_env_dropin']} && systemctl --user daemon-reload"] if m.get("gateway_env_dropin") else []
+    for unit in m.get("legacy_units") or []:
+        now = " --now" if unit.get("active") else ""
+        enable = f" && systemctl --user enable{now} {unit['unit']}" if unit.get("enabled") == "enabled" else (
+            f" && systemctl --user start {unit['unit']}" if now else "")
+        steps.append(f"cp {unit['backup']} {unit['path']} && systemctl --user daemon-reload{enable}")
+    return steps
 
 
 def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: bool = False) -> int:
@@ -454,6 +650,8 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
         logger.warning("backend migration step %s failed; rolling back", failed, exc_info=True)
         run.step(failed, "failed", f"{failed} failed: {exc}")
         print(f"  ✗ {failed} failed: {exc}")
+        if _entered(run.data, "start_gateway"):
+            _note_gateway_write(run)  # this run started the gateway: its first-start write is part of the move
         print("  ↩ Rolling back...")
         code = rollback(host, run, reason=f"{failed} failed: {exc}")
         if isinstance(exc, ChangedDuringRun) and exc.nothing_written and code == EXIT_ROLLED_BACK:
@@ -464,11 +662,17 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
     linger = host.linger()
     run.data["linger_after"] = linger
     run.data["outage_seconds"] = round(outage, 2)
-    run.finish("done", f"migrated: the gateway serves {run.data['new_address']}")
-    gap = (f"old backend retired; {run.data['old_address']} no longer answers" if plan.keep_webapp
-           else f"old address unavailable for {outage:.1f}s")
+    message = f"migrated: the gateway serves {run.data['new_address']}"
+    if plan.registration_action == "register" and plan.nous_callback and m.get("nous_redirect_verified"):
+        warning = _register_after_verify(run, plan.nous_callback)
+        if warning:
+            print(f"⚠ {warning}")
+            message += f". {warning}"
+    run.finish("done", message)
+    gap = f"old address unavailable for {outage:.1f}s"
     print(f"\n✓ Migrated: the gateway's Webapp now serves {run.data['new_address']} ({gap}).")
-    print(_LAUNCHD_NOTE if run.data["gateway"].get("kind") == "launchd" else _linger_note(linger))
+    print({"launchd": _LAUNCHD_NOTE, "windows": _WINDOWS_NOTE}.get(run.data["gateway"].get("kind") or "")
+          or _linger_note(linger))
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
     print("  Sign in again once in each browser/app (new cookies). Undo with: "
           f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore")
@@ -476,6 +680,7 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
 
 
 _LAUNCHD_NOTE = "  The gateway is a launchd agent of this user: like the old backend, it starts when you log in."
+_WINDOWS_NOTE = "  The gateway starts when you sign in to Windows, like the old backend did."
 
 
 def _linger_note(linger: Optional[bool]) -> str:
@@ -492,8 +697,7 @@ def _linger_note(linger: Optional[bool]) -> str:
 
 
 def _restore_file(home: Path, name: str, backup: Optional[str], mode: Optional[int] = None) -> None:
-    """Put ``home/name`` back from *backup* (absent before: removed). The copy is private from its
-    creation; the file's recorded mode is set again afterwards."""
+    """Restore the backup privately and reset its mode, or remove a file that was absent before."""
     target = Path(home) / name
     if backup is None:
         target.unlink(missing_ok=True)
@@ -503,9 +707,12 @@ def _restore_file(home: Path, name: str, backup: Optional[str], mode: Optional[i
         os.chmod(target, mode)
 
 
-#: The files a rollback or --restore puts back from its backups. Their digests as the apply wrote them
-#: are recorded, so neither overwrites edits made since.
-_RESTORED_FILES = (("config", "config.yaml"), ("env", ".env"))
+def _restored_files(m: dict) -> list[tuple[str, str]]:
+    """Files whose post-apply digests guard against overwriting later edits."""
+    files = [("config", "config.yaml"), ("env", ".env")]
+    if "registration" in (m.get("backups") or {}):
+        files.append(("registration", REGISTRATION))
+    return files
 
 
 def _file_digest(path: Path) -> Optional[str]:
@@ -516,8 +723,15 @@ def _file_digest(path: Path) -> Optional[str]:
         return "unreadable"
 
 
-def _file_digests(home: Path) -> dict:
-    return {name: _file_digest(Path(home) / name) for _key, name in _RESTORED_FILES}
+def _register_after_verify(run: Run, callback: str) -> str:
+    home, written = Path(run.host.home), run.data["files_after_apply"]
+    if not written.get(REGISTRATION) or _file_digest(home / REGISTRATION) != written[REGISTRATION]:
+        return "The Nous registration changed. Check sign-in and run `hermes webapp register`."
+    written[REGISTRATION] = "writing"
+    run.save()
+    warning = register_sign_in(home, callback)
+    written[REGISTRATION] = _file_digest(home / REGISTRATION)
+    return warning
 
 
 def _backup_digest(m: dict, key: str) -> Optional[str]:
@@ -526,10 +740,7 @@ def _backup_digest(m: dict, key: str) -> Optional[str]:
 
 
 def _put_back(home: Path, m: dict, key: str, name: str) -> None:
-    """Write ``home/name`` back from its backup, checked immediately before the write: only while it is
-    exactly as this migration wrote it and the backup can be read. Otherwise nothing is written (the
-    caller keeps the old backend down and prints the manual steps). ``.env`` is checked and written under
-    the ``.env`` write lock Hermes' own writers take, as the apply's write is."""
+    """Restore only untouched files, taking the same .env write lock as apply."""
     from hermes_cli.config import _env_write_lock
     with _env_write_lock(Path(home) / name) if name == ".env" else contextlib.nullcontext():
         _put_back_checked(home, m, key, name)
@@ -537,41 +748,124 @@ def _put_back(home: Path, m: dict, key: str, name: str) -> None:
 
 def _put_back_checked(home: Path, m: dict, key: str, name: str) -> None:
     target, backups = Path(home) / name, m["backups"]
-    now, backup = _file_digest(target), backups.get(key)
-    if backup is not None and _backup_digest(m, key) in (None, "unreadable"):
+    now, backup, before = _file_digest(target), backups.get(key), _backup_digest(m, key)
+    if backup is not None and before in (None, "unreadable"):
         raise StepFailed(f"the backup of {name} ({backup}) is missing or cannot be read, so {target} was not "
                          f"written back; it was left as it is")
-    if now != "unreadable" and now == _backup_digest(m, key):
-        return  # already as before the migration (an earlier, interrupted rollback put it back)
+    if now == before or (name == REGISTRATION and now and now == m.get("registration_retry")):
+        return  # an earlier, interrupted rollback put it back
     recorded = m.get("files_after_apply")
-    if isinstance(recorded, dict) and recorded.get(name, False) == _backup_digest(m, key):
-        return  # the migration never wrote it (its record still holds the backup's digest): nothing to undo
+    if isinstance(recorded, dict) and recorded.get(name, False) == before and now not in _accepted_digests(m, name):
+        return  # neither migration nor gateway changed it
     if isinstance(recorded, dict) and recorded.get(name) == "writing":
         raise StepFailed(f"the migration stopped while writing {target}, so it may hold the migration's changes; "
                          f"it was not written back")
-    if now == "unreadable" or not isinstance(recorded, dict) or name not in recorded or now != recorded[name]:
+    if now == "unreadable" or not isinstance(recorded, dict) or name not in recorded or \
+            (now != recorded[name] and now not in _accepted_digests(m, name)):
         raise StepFailed(f"{target} changed since the migration wrote it, so it was not written back and your "
                          f"edits were kept; merge them with {backup or 'nothing (it did not exist before)'} by hand")
-    _restore_file(home, name, backup, backups.get(f"{key}_mode"))
+    if name == REGISTRATION and m.get("registration_action") == "register" and backup:
+        _restore_registration(home, m, backup)
+    else:
+        _restore_file(home, name, backup, backups.get(f"{key}_mode"))
+
+
+def _restore_registration(home: Path, m: dict, backup: str) -> None:
+    """Undo an in-place update before restoring the saved callback (which would suppress the POST)."""
+    from hermes_cli import webapp_access
+    from utils import read_json_or_empty
+    prior = read_json_or_empty(backup)
+    owner = webapp_access._registration_client(prior)
+    callback = prior.get("callback")
+    if owner and owner == webapp_access.sign_in_client(home) and isinstance(callback, str) and callback:
+        try:
+            result = webapp_access._register_nous_sign_in(callback, target_home=home, portal_override=owner[1])
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError):
+            result = {}  # never expose provider errors, which can contain credentials
+        if not result or result.get("client_id") != owner[0] or result.get("callback") != callback:
+            prior.pop("callback")  # keep ownership, but make the next `webapp register` retry
+            data = json.dumps(prior).encode()
+            m["registration_retry"] = hashlib.sha256(data).hexdigest()
+            write_manifest(home, m)
+            write_private_file(home / REGISTRATION, data)
+            return
+    _restore_file(home, REGISTRATION, backup, m["backups"].get("registration_mode"))
+
+
+def _accepted_digests(m: dict, name: str) -> set:
+    """Accept only the move's own writes, including the gateway's recorded config.yaml rewrite."""
+    accepted = {(m.get("files_after_apply") or {}).get(name)}
+    if name == "config.yaml" and isinstance(gateway := m.get("gateway_config_write"), str):
+        accepted.add(gateway)
+    return accepted - {None, "writing", "unreadable"}
+
+
+def _bytes_if(path: Path, digest: Optional[str]) -> Optional[bytes]:
+    """*path*'s bytes when they still hash to *digest* (nobody else wrote it since), else None."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    return data if hashlib.sha256(data).hexdigest() == digest else None
+
+
+def _replayed_multiplex_write(data: bytes) -> Optional[str]:
+    """sha256 of *data* after the gateway's ``gateway.multiplex_profiles: true`` write, else None.
+
+    The gateway's own writer (``gateway_migrate.set_multiplex_flag``) on a copy in a fresh temporary
+    directory, published with ``atomic_config_replace`` instead of ``_write_user_config`` (no Hermes-home
+    skeleton or metrics side effects): nothing is created in any Hermes home. A copy that cannot be read,
+    parsed or written proves nothing (None)."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="hermes-multiplex-replay-") as scratch:
+            copy = Path(scratch) / "config.yaml"
+            copy.write_bytes(data)
+            set_multiplex_flag(copy, True, atomic_config_replace)
+            return hashlib.sha256(copy.read_bytes()).hexdigest()  # config-reader: ok — a private scratch copy, no Hermes home's config
+    except (OSError, RuntimeError, ValueError, TypeError):  # a refused read or write, an unwritable copy
+        logger.debug("could not replay the gateway's multiplex write", exc_info=True)
+        return None
+
+
+def note_gateway_config_write(home: Path, m: dict, as_written: Optional[bytes]) -> bool:
+    """Record the gateway's own first-start write of config.yaml as part of this move. Called only by the
+    move's own run, right after the gateway it started: with a second profile that gateway settles
+    ``gateway.multiplex_profiles`` and writes ``true`` (``persist_resolved_default``) after the move recorded
+    the file. The change is the gateway's only when replaying that write on *as_written* (the file as this
+    run wrote it) gives the current bytes exactly; then the new digest is recorded beside the move's own
+    (``gateway_config_write``). True when recorded (the caller saves the manifest)."""
+    recorded = (m.get("files_after_apply") or {}).get("config.yaml")
+    if as_written is None or not isinstance(recorded, str) or hashlib.sha256(as_written).hexdigest() != recorded:
+        return False
+    now = _file_digest(Path(home) / "config.yaml")
+    if now in (None, "unreadable", recorded) or _replayed_multiplex_write(as_written) != now:
+        return False
+    m["gateway_config_write"] = now
+    return True
+
+
+def _note_gateway_write(run: Run) -> None:
+    if note_gateway_config_write(run.host.home, run.data, run.config_as_written):
+        run.save()
 
 
 def _restore_files_problem(home: Path, m: dict) -> Optional[str]:
-    """Why a restore would lose data or could not put a file back, else None: every recorded backup must
-    be readable, and config.yaml/.env must be exactly as the apply left them (a manifest that has no
-    record of that is unknown: refused)."""
+    """Require readable backups and unedited files before stopping any service."""
     backups = m.get("backups") or {}
-    for key, name in _RESTORED_FILES:
+    files = _restored_files(m)
+    for key, name in files:
         if isinstance(path := backups.get(key), str):
             try:
                 Path(path).read_bytes()
             except OSError as exc:
                 return f"the backup of {name} ({path}) cannot be read: {exc.strerror or exc}"
     recorded = m.get("files_after_apply")
-    if not isinstance(recorded, dict) or any(name not in recorded for _k, name in _RESTORED_FILES):
+    if not isinstance(recorded, dict) or any(name not in recorded for _k, name in files):
         return ("this migration did not record config.yaml and .env as it left them, so a restore cannot "
                 "tell whether they were edited since")
-    now = _file_digests(home)
-    changed = [name for _k, name in _RESTORED_FILES if now[name] != recorded[name] or now[name] == "unreadable"]
+    now = {name: _file_digest(Path(home) / name) for _, name in files}
+    changed = [name for _k, name in files
+               if now[name] == "unreadable" or (now[name] != recorded[name] and now[name] not in _accepted_digests(m, name))]
     if changed:
         return f"{' and '.join(str(Path(home) / n) for n in changed)} changed since the migration"
     return None
@@ -638,7 +932,7 @@ def _snapshot_problem(m: dict) -> Optional[str]:
     """Why a hand-started old backend cannot be started again as it ran (its recorded raw command line
     and environment, read back from their private files), else None. Never replaced by a guess: the
     caller's environment would lose the old backend's sign-in settings."""
-    if (m.get("old_backend") or {}).get("supervisor") != "manual":
+    if (m.get("old_backend") or {}).get("supervisor") not in _RESPAWNED:
         return None
     if (argv := _launcher_argv(m)) is None:
         return "the old backend's recorded command line is missing or unreadable"
@@ -673,13 +967,16 @@ def _store_symlinked(home: Path) -> Optional[str]:
     return None
 
 
-def _symlinked(home: Path) -> Optional[str]:
+def _symlinked(home: Path, m: dict) -> Optional[str]:
     """Why ``config.yaml`` / ``.env`` may not be touched now (a symbolic link: restoring would replace the
     link with a copy, and a mode change would reach its shared target), or the migration record is a link
     (:func:`_store_symlinked`), else None."""
     if (store := _store_symlinked(home)) is not None:
         return store
-    if links := [n for n in ("config.yaml", ".env") if (Path(home) / n).is_symlink()]:
+    names = [name for _, name in _restored_files(m)]
+    if REGISTRATION in names:
+        names.append("webapp")
+    if links := [n for n in names if (Path(home) / n).is_symlink()]:
         return (f"{', '.join(links)} in {home} is a symbolic link now; restoring would replace it with a "
                 f"copy. Put the file back in place of the link, then run this again")
     return None
@@ -710,7 +1007,7 @@ def _undo(run: Run, errors: list[str]) -> None:
     stopping that gateway or restoring the files failed, or the gateway still listens there, the old
     backend stays down and the run ends incomplete (exit 5) instead of leaving two session owners."""
     host, m = run.host, run.data
-    gw_before, rec = m["gateway"], m["old_backend"]
+    gw_before = m["gateway"]
     phase = _phases(run)
     safe = [True]  # may the old backend be started again?
 
@@ -733,7 +1030,7 @@ def _undo(run: Run, errors: list[str]) -> None:
     phase("restore_files")
     if _entered(m, "write_config"):
         outcome = m["files_put_back"] = {}  # per file, for the manual steps (and --status)
-        for key, name in _RESTORED_FILES:
+        for key, name in _restored_files(m):
             outcome[name] = "kept"  # until _put_back returns: what it refused stays as the user left it
             if attempt(f"restored {name}", lambda key=key, name=name: _put_back(host.home, m, key, name),
                        guards=True):
@@ -747,6 +1044,8 @@ def _undo(run: Run, errors: list[str]) -> None:
             attempt("disabled the gateway service again", lambda: host.gateway_verb("disable"))
         if m.get("linger") is False and host.linger() is True:
             attempt("turned lingering off again", lambda: host.set_linger(False))
+        if safe[0]:  # a replaced hermes.service comes back only once the gateway service is proven stopped
+            _put_back_legacy(host, m, attempt)
     if _entered(m, "start_gateway") and gw_before["active"] and safe[0]:
         # It runs the restored config again: not on the old backend's address.
         attempt("started the gateway again (it was running before)", lambda: host.gateway_verb("start"))
@@ -764,7 +1063,89 @@ def _undo(run: Run, errors: list[str]) -> None:
         errors.append("did not start the old backend again: the migrated gateway may still own its address")
         print("  ✗ the old backend was not started again (it would run beside the migrated gateway)")
         return
-    if rec["supervisor"] == "manual" and rec.get("was_active") and (why := _respawn_dies_here(host)) is not None:
+    _undo_old_backend(run, attempt, errors)
+
+
+def _has_disabled_plist(rec: dict) -> bool:
+    """Whether a launchd job's parked ``.disabled`` plist still sits on disk un-restored."""
+    unit_path = (rec.get("unit_path") or "").strip() if rec.get("supervisor") == "launchd" else ""
+    return bool(unit_path and os.path.lexists(f"{unit_path}.disabled"))
+
+
+def _manually_recovered(host, m: dict) -> bool:
+    """Whether a ``state == 'failed'`` manifest's old backend is already back up and answering by hand.
+
+    Requires every proof that manual recovery succeeded: the manifest is in ``failed`` state, the old
+    backend was active before (so :func:`old_backend_answers` verifies active status, HTTP ``/api/health``
+    200, and non-gateway ownership rather than returning None trivially), no ``.disabled`` launchd plist
+    remains on disk un-restored, and :func:`old_backend_answers` returns None.
+    """
+    rec = m["old_backend"]
+    if m.get("state") != "failed" or not rec.get("was_active"):
+        return False
+    if _has_disabled_plist(rec):
+        return False
+    return old_backend_answers(host, m) is None
+
+
+def _is_privileged_service(rec: dict) -> bool:
+    """Whether *rec* is a system-scope service whose re-enable requires elevated privileges."""
+    sup = rec.get("supervisor")
+    if sup == "systemd":
+        return rec.get("scope") != "user"
+    if sup == "launchd":
+        return is_system_launchd(rec.get("scope"), rec.get("unit_path"))
+    return False
+
+
+def _reenable_old_backend(run: Run, attempt, *, recovered: bool = False) -> None:
+    """Re-enable the old backend if it was recorded disabled, and record the success.
+
+    A failure goes through *attempt* into the rollback errors (the manifest stays ``failed`` for retry). Only on a
+    privileged system-scope service *recovered* by hand is it logged and tolerated, leaving the record as it is.
+    """
+    host, m, rec = run.host, run.data, run.data["old_backend"]
+    if not m.get("old_backend_enabled") or m.get("old_backend_disabled") is False:
+        return
+    if tolerated := recovered and _is_privileged_service(rec):
+        try:
+            host.old_enable(rec)
+        except Exception as exc:
+            logger.warning("backend migration rollback: re-enable skipped after manual recovery", exc_info=True)
+            print(f"  ⚠ could not re-enable the old backend ({exc}), but it is already answering on {m['old_address']}")
+            return
+    elif not attempt("re-enabled the old backend", lambda: host.old_enable(rec)):
+        return
+    _record_undone(run, "old_backend_disabled")
+    if tolerated:
+        print("  ✓ re-enabled the old backend")
+
+
+def _record_undone(run: Run, key: str) -> None:
+    run.data[key] = False
+    run.save()
+
+
+def _reconcile_manual_recovery(run: Run, attempt) -> None:
+    """Reconcile a ``state == 'failed'`` manifest whose old backend is already answering by hand.
+
+    Still re-enables one recorded disabled; never calls ``old_start`` (fails on system daemons, duplicates a backend).
+    """
+    m, rec = run.data, run.data["old_backend"]
+    _reenable_old_backend(run, attempt, recovered=True)
+    if rec.get("was_active") or rec.get("was_loaded"):
+        _record_undone(run, "old_backend_stopped")
+        print(f"  ✓ old backend is already answering on {m['old_address']} (manual recovery verified)")
+
+
+def _undo_old_backend(run: Run, attempt, errors: list[str]) -> None:
+    """Restore or reconcile the old backend once the gateway is proven off its port."""
+    host, m = run.host, run.data
+    rec = m["old_backend"]
+    if _manually_recovered(host, m):
+        _reconcile_manual_recovery(run, attempt)
+        return
+    if rec["supervisor"] in _RESPAWNED and rec.get("was_active") and (why := _respawn_dies_here(host)) is not None:
         errors.append(f"did not start the old backend again: {why}")
         print(f"  ✗ the old backend was not started again: {why}")
         return
@@ -772,10 +1153,16 @@ def _undo(run: Run, errors: list[str]) -> None:
         errors.append(f"did not start the old backend again: {missing}")
         print(f"  ✗ the old backend was not started again: {missing}")
         return
-    if m.get("old_backend_enabled"):
-        attempt("re-enabled the old backend", lambda: host.old_enable(rec))
+    _restore_old_backend(run, attempt)
+
+
+def _restore_old_backend(run: Run, attempt) -> None:
+    """Re-enable and start the old backend during rollback/restore, recording progress for manual steps."""
+    host, rec = run.host, run.data["old_backend"]
+    _reenable_old_backend(run, attempt)
     if rec.get("was_active") or rec.get("was_loaded"):  # a loaded launchd job was unloaded by the stop step
-        attempt("started the old backend", lambda: _start_old(host, run))
+        if attempt("started the old backend", lambda: _start_old(host, run)):
+            _record_undone(run, "old_backend_stopped")
 
 
 def _migrated_listener_up(host, m: dict) -> Optional[str]:
@@ -817,7 +1204,7 @@ def _phases(run: Run):
 def _start_old(host, run: Run) -> None:
     m = run.data
     rec = m["old_backend"]
-    if rec["supervisor"] == "manual":
+    if rec["supervisor"] in _RESPAWNED:
         again = m.get("old_backend_respawned") or {}
         if (host.same_process(rec.get("pid"), rec.get("start_time"))
                 or host.same_process(again.get("pid"), again.get("start_time"))):
@@ -868,42 +1255,64 @@ def _old_never_stopped(m: dict) -> bool:
     return m.get("kind") == "apply" and not _entered(m, "stop_old_backend")
 
 
-def _manual_rollback_steps(m: dict) -> list[str]:
+def _manual_close_step(m: dict, hermes: str, raw_home: Optional[str]) -> str:
+    """Final manual-recovery step telling the operator how to verify recovery and close the manifest."""
+    record = str(manifest_path(Path(raw_home))) if raw_home else MANIFEST_NAME
+    addr = m.get("old_address") or "its address"
+    rec = m["old_backend"]
+    when = (f"once the old backend is answering on {addr} again"
+            if not _old_never_stopped(m) and rec.get("was_active", True)
+            else "once those steps are done")
+    if m.get("state") == "done":
+        return f"# {when}, move {record} aside to close the migration record"
+    if not _old_never_stopped(m) and rec.get("was_active", True):
+        # The steps above start the old backend again, and `--restore` would first finish this rollback,
+        # which never starts the old backend beside a listener it cannot identify: it would refuse.
+        return f"# {when}, move {record} aside to close the failed migration record"
+    return (f"# {when}, run `{hermes} gateway migrate --backends --restore` to verify recovery and close the "
+            f"failed migration record (or move {record} aside)")
+
+
+def _manual_rollback_steps(m: dict, *, home: Optional[Path] = None) -> list[str]:
     """The numbered-by-the-caller steps that finish a rollback by hand, from the recorded state. Every
     ``hermes`` command names this run's profile (``hermes -p NAME``), so it acts on this home."""
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
     rec = m["old_backend"]
-    home = m.get("home") or "the Hermes home"
-    hermes = hermes_command(m.get("home"), powershell=os.name == 'nt')
-    steps = [f"{hermes} gateway stop", *(_file_step(m, home, key, name) for key, name in _RESTORED_FILES)]
+    raw_home = m.get("home") or (str(home) if home is not None else None)
+    home_text = raw_home or "the Hermes home"
+    hermes = hermes_command(raw_home, powershell=os.name == 'nt')
+    steps = [f"{hermes} gateway stop", *(_file_step(m, home_text, key, name) for key, name in _restored_files(m))]
     if not m["gateway"]["installed"]:
         steps.append(f"{hermes} gateway uninstall")
     elif m["gateway"]["active"]:
         steps.append(f"{hermes} gateway start")
+    steps += _legacy_manual_steps(m)
     if m.get("old_unit_dropin"):
         steps.append(f"rm -f {m['old_unit_dropin']} && systemctl --user daemon-reload")
-    if _old_never_stopped(m):  # it ran all along: nothing of it to enable, start or bootstrap again
-        return steps
-    if rec["supervisor"] == "systemd":
-        systemctl = "systemctl --user" if rec["scope"] == "user" else "systemctl"
-        enable = {"enabled": f"{systemctl} enable {rec['unit']}",
-                  "enabled-runtime": f"{systemctl} enable --runtime {rec['unit']}"}.get(rec.get("unit_file_state") or "")
-        steps += [line for line in (enable, f"{systemctl} start {rec['unit']}" if rec.get("was_active") else None)
-                  if line]
-    elif rec["supervisor"] == "launchd":
-        steps.append(f"mv {rec['unit_path']}.disabled {rec['unit_path']}; launchctl enable {rec['scope']}/{rec['unit']}; "
-                     f"launchctl bootstrap {rec['scope']} {rec['unit_path']}")
-    else:  # its command line may carry a credential (env NAME=value, a token argument): never printed
-        pid = f" (it was pid {rec['pid']})" if rec.get("pid") else ""
-        steps.append(f"start the old backend again the way you started it before{pid}, so it serves "
-                     f"{m.get('old_address') or 'its address'} again")
+    if not _old_never_stopped(m):  # otherwise it ran all along: nothing of it to enable, start or bootstrap again
+        if rec["supervisor"] == "systemd":
+            systemctl = "systemctl --user" if rec["scope"] == "user" else "systemctl"
+            enable = {"enabled": f"{systemctl} enable {rec['unit']}",
+                      "enabled-runtime": f"{systemctl} enable --runtime {rec['unit']}"}.get(rec.get("unit_file_state") or "")
+            steps += [line for line in (enable, f"{systemctl} start {rec['unit']}" if rec.get("was_active") else None)
+                      if line]
+        elif rec["supervisor"] == "launchd":
+            steps.append(launchd_manual_rollback_step(m, rec))
+        elif os.name == "nt" or rec["supervisor"] in ("scheduled-task", "startup-folder"):
+            from hermes_cli.gateway_migrate_backends_windows import rollback_steps
+            steps += rollback_steps({**m, "home": raw_home})
+        else:  # its command line may carry a credential (env NAME=value, a token argument): never printed
+            pid = f" (it was pid {rec['pid']})" if rec.get("pid") else ""
+            steps.append(f"start the old backend again the way you started it before{pid}, so it serves "
+                         f"{m.get('old_address') or 'its address'} again")
+    steps.append(_manual_close_step(m, hermes, raw_home))
     return steps
 
 
 def _file_step(m: dict, home: str, key: str, name: str) -> str:
     """The manual step for one restored file: nothing destructive over a file a rollback put back or kept
     for its edits, and no copy of a backup that is gone."""
-    b, target = m["backups"], f"{home}/{name}"
+    b, target = m["backups"], (f"{home}\\{name}" if os.name == "nt" else f"{home}/{name}")
     backup, done = b.get(key), (m.get("files_put_back") or {}).get(name)
     if done == "restored":
         return f"{target} was restored from its backup (nothing to do for it)"
@@ -918,6 +1327,9 @@ def _file_step(m: dict, home: str, key: str, name: str) -> str:
         source = backup or "nothing (it did not exist before the migration)"
         return (f"keep {target} as it is (it was edited after the migration wrote it): merge the lines you need "
                 f"from {source} into it by hand before you start the old backend")
+    if os.name == "nt":  # Command Prompt and PowerShell both run these (PowerShell's copy
+        # refuses /Y and overwrites without it); Windows has no file modes to put back
+        return f'del "{target}"' if not backup else f'copy "{backup}" "{target}"'
     if not backup:
         return f"rm {target}"
     return f"cp {backup} {target}" + (f" && chmod {b.get('env_mode') or 0o600:o} {target}" if key == "env" else "")
@@ -976,16 +1388,23 @@ def _detached_respawn_refused(host, m: Optional[dict]) -> Optional[str]:
             f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore")
 
 
+def _windows_caller_refused(host) -> Optional[str]:
+    """Why this Windows run may not start the old backend or the gateway again (drive_kind refuses the move
+    from it for the same reason), else None."""
+    if host.os_family() != "win32":
+        return None
+    from hermes_cli.gateway_migrate_backends_windows import caller_refusal
+    why = caller_refusal(host.windows_caller())
+    return why.rstrip(".") if why else None
+
+
 def _restore_refused(host, m: dict, detached: bool) -> Optional[int]:
     """The exit code of a --restore that must change nothing (prints why and the manual steps), else None."""
     rec = m.get("old_backend") or {}
-    if rec.get("supervisor") == "manual" and rec.get("was_active") and (why := _respawn_dies_here(host)):
+    reason = _windows_caller_refused(host)
+    if not reason and rec.get("supervisor") == "manual" and rec.get("was_active") and (why := _respawn_dies_here(host)):
         reason = f"a restore would start the hand-started old backend, but {why}"
-        print(f"✗ Nothing changed: {reason}.")
-        if detached:
-            record_refusal(host, mode="restore", reason=reason, exit_code=EXIT_BLOCKED)
-        return EXIT_BLOCKED
-    if (reason := _symlinked(host.home)) is not None:
+    if reason or (reason := _symlinked(host.home, m)):
         print(f"✗ Nothing changed: {reason}.")
         if detached:
             record_refusal(host, mode="restore", reason=reason, exit_code=EXIT_BLOCKED)
@@ -1066,12 +1485,12 @@ def _in_progress(host, m: dict) -> bool:
 # --------------------------------------------------------------------------- status
 
 
-def manual_steps_for(m: dict) -> list[str]:
+def manual_steps_for(m: dict, *, home: Optional[Path] = None) -> list[str]:
     """The numbered-by-the-caller manual steps of a ``failed`` run (rollback incomplete), else []."""
     if m.get("state") != "failed":
         return []
     try:
-        return list(_manual_rollback_steps(m))
+        return list(_manual_rollback_steps(m, home=home))
     except (KeyError, TypeError, AttributeError):  # a damaged manifest: the message still says why
         return []
 
@@ -1085,7 +1504,7 @@ def status_payload_from(host, m: dict) -> dict:
             "steps": [{"name": s["name"], "state": s["state"]} for s in m.get("steps", [])],
             "message": message, "old_address": m.get("old_address", ""), "new_address": m.get("new_address", ""),
             "started_at": float(m.get("started_at") or 0.0), "finished_at": m.get("finished_at"),
-            "manual_steps": manual_steps_for(m)}
+            "manual_steps": manual_steps_for(m, home=getattr(host, "home", None))}
 
 
 def status_payload(host) -> dict:
@@ -1137,13 +1556,11 @@ def _usage_error(args) -> Optional[str]:
         return "--backends cannot be combined with --multiplex."
     if getattr(args, "dry_run", False) and modes and modes != ["apply"]:
         return "--dry-run goes with --apply only."
-    apply_only = ("address", "keep_webapp_address", "force_interrupt", "expect")
+    apply_only = ("force_interrupt", "expect")
     if not getattr(args, "apply", False) and any(getattr(args, f, None) for f in apply_only):
-        return "--address, --keep-webapp-address, --force-interrupt and --expect go with --apply."
+        return "--force-interrupt and --expect go with --apply."
     if getattr(args, "detach", False) and not (getattr(args, "apply", False) or getattr(args, "restore", False)):
         return "--detach goes with --apply or --restore."
-    if getattr(args, "address", None) and parse_address(args.address) is None:
-        return f"--address must be HOST:PORT, got {args.address!r}."
     if getattr(args, "detach", False) and getattr(args, "dry_run", False):
         return "--detach cannot be combined with --dry-run."
     return None
@@ -1157,6 +1574,9 @@ def _plan_exit(plan: BackendPlan, *, dry_run: bool, as_json: bool) -> Optional[i
                           "expect_token": plan_token(plan)}, indent=2))
     else:
         print("\n".join(format_plan(plan, dry_run=dry_run)))
+        if dry_run and plan.shows_steps:
+            from hermes_cli.gateway_migrate_backends_plan import hermes_command
+            print(f"\nTo migrate: {hermes_command(plan.home, powershell=plan.powershell)} gateway migrate --backends --apply")
     if plan.nothing_to_do:
         return EXIT_OK
     if dry_run or plan.exit_code() != EXIT_OK:
@@ -1246,7 +1666,8 @@ def _gateway_service_blockers(host, plan: BackendPlan) -> None:
         plan.blockers.append(f"{unit} belongs to another Hermes home (it runs HERMES_HOME={other}): the move "
                              f"would restart, stop or remove that home's gateway. Run the migration from that "
                              f"home, or remove its service there first, then run this again. Nothing changed.")
-    if host.legacy_gateway_units():
+    # An automatic move replaces the legacy units it can (plan._legacy, which blocks on the others).
+    if host.legacy_gateway_units() and not (plan.rec and (plan.legacy_units or any("legacy" in b for b in plan.blockers))):
         plan.blockers.append("A legacy Hermes gateway unit (hermes.service) is installed: installing the gateway "
                              "would stop, disable and delete it, and a rollback or --restore could not bring it "
                              f"back. Run `{hermes_command(host.home, powershell=os.name == 'nt')} gateway "
@@ -1255,14 +1676,14 @@ def _gateway_service_blockers(host, plan: BackendPlan) -> None:
 
 def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -> None:
     """Refusals the apply path adds to the plan before anything changes (shown by the dry run too)."""
-    from hermes_cli.gateway_migrate_backends_plan import _NEVER_TOUCHED, _for_this_home
+    from hermes_cli.gateway_migrate_backends_plan import _potential_owner, _for_this_home
     rec, item = plan.rec, plan.item
     if (non_file := _non_file_config_backend()) is not None:
         plan.blockers.append(non_file)
     if (managed := _managed_webapp_override(host, plan)) is not None:
         plan.blockers.append(managed)
     auth = plan.auth_before
-    if auth and auth["auth_required"] and auth["providers"] is None and not plan.keep_webapp:
+    if auth and auth["auth_required"] and auth["providers"] is None:
         # The post-move check compares the gateway's sign-in providers with this list: unknown is no proof.
         plan.blockers.append(f"The old backend requires sign-in but its sign-in providers could not be read "
                              f"({format_address(plan.old_probe_host, plan.old_port)}/api/auth/providers did not "
@@ -1271,20 +1692,18 @@ def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -
     _gateway_service_blockers(host, plan)
     if plan.running_turns is None and not force_interrupt and not plan.blockers:
         # None is "cannot be read", never 0: stopping the old backend could cut off a reply being written.
-        plan.blockers.append("The old backend's running turns cannot be read, so this command cannot prove no "
-                             "reply is being written in it. Confirm it is idle, then re-run with "
-                             "--force-interrupt. Nothing changed.")
+        _forceable(plan, "The old backend's running turns cannot be read, so this command cannot prove no reply is "
+                         "being written in it. Confirm it is idle, then re-run with --force-interrupt. Nothing changed.",
+                   "Cuts off any reply being written on the old backend (its chat activity cannot be read).", False)
     others = [i for i in host.backends()
-              if i.supervisor not in _NEVER_TOUCHED and _for_this_home(i, host)
-              # a launchd job is listed only while it is loaded: idle or not, launchd may start it
-              and (i.running or (i.state or "") in _BOOT_STATES or i.supervisor == "launchd")
+              if _potential_owner(i) and _for_this_home(i, host)
               and not (i.pid == item.pid and i.unit == item.unit and i.supervisor == item.supervisor)]
     for other in others:
         what = f"{other.supervisor} {other.unit or ''}".strip() + (f" (pid {other.pid})" if other.pid else "")
         plan.blockers.append(f"Another old backend also serves this home: {what}. Moving one would leave it "
                              f"running beside the gateway as a second session owner; stop and disable it "
-                             f"first (or move it instead with --address), then run this again.")
-    if rec["supervisor"] == "manual" and rec.get("pid") and rec.get("start_time") is None:
+                             f"first, then run this again.")
+    if rec["supervisor"] in _BY_PID and rec.get("pid") and rec.get("start_time") is None:
         plan.blockers.append(f"The start time of the hand-started backend (pid {rec['pid']}) cannot be read, so "
                              f"this command cannot prove it would stop that process and no other. Stop it by "
                              f"hand, then run this again.")
@@ -1292,12 +1711,19 @@ def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -
         plan.blockers.append(f"{rec['unit']} is {rec.get('unit_file_state') or 'in an unknown state'} (systemctl "
                              f"is-enabled); a rollback could not put that back exactly, so nothing is changed. "
                              f"Move it by hand with the steps in the docs.")
+    if rec["supervisor"] == "scheduled-task" and rec.get("unit_file_state") not in ("enabled", "disabled"):
+        plan.blockers.append(f"Whether the task {rec['unit']} is enabled cannot be read (schtasks /Query failed); a "
+                             f"rollback could not put that back exactly, so nothing is changed. Run this again, "
+                             f"or move it by hand with the steps in the docs.")
     guard = host.old_unit_dropin_path(rec)
     parked = f"{rec['unit_path']}.disabled" if rec["supervisor"] == "launchd" and rec.get("unit_path") else None
+    if rec["supervisor"] == "startup-folder" and rec.get("unit_path"):  # checked before the stop, not after it
+        from hermes_cli.gateway_migrate_backends_windows import startup_backup
+        parked = str(startup_backup(host.home, rec["unit_path"]))
     for target in (guard, parked):
         if target and os.path.lexists(target):
             plan.blockers.append(f"{target} already exists; move it aside before migrating this backend.")
-    for name in ("config.yaml", ".env"):
+    for name in ("config.yaml", ".env") + (("webapp", REGISTRATION) if plan.registration_action else ()):
         if (Path(host.home) / name).is_symlink():
             plan.blockers.append(f"{Path(host.home) / name} is a symbolic link: the migration would change the "
                                  f"file it points to, which may be shared. Replace the link with a copy of the "
@@ -1308,6 +1734,11 @@ def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -
     if unit and host.own_unit() in (unit, f"{unit}.service"):
         plan.blockers.append(f"This command runs inside {host.own_unit()}, which the migration restarts and a "
                              f"rollback stops. Run it from a terminal, or with --detach.")
+    for legacy in plan.legacy_units:  # replacing it stops it, and this run with it (an agent's terminal)
+        if host.own_unit() == legacy["unit"]:
+            plan.blockers.append(f"This command runs inside {legacy['unit']}, which the move stops and replaces, so "
+                                 f"it would end the run. Run it from a terminal that is not part of that unit, or "
+                                 f"re-run with --detach.")
 
 
 def _managed_webapp_override(host, plan: BackendPlan) -> Optional[str]:
@@ -1332,10 +1763,6 @@ def _managed_webapp_override(host, plan: BackendPlan) -> Optional[str]:
             f"Have the administrator change that setting, then run this again. Nothing changed.")
 
 
-#: Unit-file states that start a unit at boot: such a unit is a session owner even when it is down now.
-_BOOT_STATES = frozenset({"enabled", "enabled-runtime", "linked", "linked-runtime"})
-
-
 def _in_gateway_unit(host, m: Optional[dict]) -> Optional[str]:
     unit = ((m or {}).get("gateway") or {}).get("unit")
     own = host.own_unit()
@@ -1347,8 +1774,11 @@ def _refuse_recovery_here(host, m: dict, args, *, as_json: bool, detached: bool)
     instructions, nothing changed); None when it may go ahead."""
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
     restore = f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore"
-    if (linked := _symlinked(host.home)) is not None:
+    if (linked := _symlinked(host.home, m)) is not None:
         reason = f"an earlier run is unfinished and its rollback restores these files, but {linked}"
+        code = EXIT_BLOCKED
+    elif (caller := _windows_caller_refused(host)) is not None:
+        reason = f"an earlier run is unfinished and its rollback starts the old backend again. {caller}"
         code = EXIT_BLOCKED
     elif (inside := _in_gateway_unit(host, m)) is not None:
         reason = (f"an earlier run is unfinished and its rollback stops the gateway, but this run is inside "
@@ -1390,9 +1820,7 @@ def _unsupported_here(host, args, *, as_json: bool, detached: bool = False) -> O
     only be moved by hand (Windows, a system unit, Nix, ...): the background run could only refuse, and
     its refusal record would outlive a move done by hand. Read-only, like a dry run; leaves no record.
     A confirmed plan's ``--expect`` token is checked first (exit 8), as a foreground run does."""
-    address = parse_address(args.address) if getattr(args, "address", None) else None
-    plan = build_plan(host, address=address, keep_webapp=bool(getattr(args, "keep_webapp_address", False)),
-                      force_interrupt=bool(getattr(args, "force_interrupt", False)))
+    plan = build_plan(host, force_interrupt=bool(getattr(args, "force_interrupt", False)))
     if not plan.unsupported:
         return None
     if (expected := getattr(args, "expect", None)) and plan_token(plan) != expected:
@@ -1432,11 +1860,9 @@ def cmd_apply(host, args) -> int:
                   if as_json else f"✗ {non_file}")
             return EXIT_BLOCKED  # before any background run: it would not inherit this process's backend choice
         return detach(host, args)
-    address = parse_address(args.address) if getattr(args, "address", None) else None
     # A background run checks its own cgroup like any other run (build_plan reads /proc/self/cgroup):
     # being started by --detach proves nothing about where it ended up.
-    plan = build_plan(host, address=address, keep_webapp=bool(getattr(args, "keep_webapp_address", False)),
-                      force_interrupt=bool(getattr(args, "force_interrupt", False)))
+    plan = build_plan(host, force_interrupt=bool(getattr(args, "force_interrupt", False)))
     if plan.rec and not plan.unsupported:
         _owner_blockers(host, plan, force_interrupt=bool(getattr(args, "force_interrupt", False)))
     dry_run = bool(getattr(args, "dry_run", False))
@@ -1487,7 +1913,7 @@ def cmd_restore(host, args) -> int:
             record_refusal(host, mode="restore", reason=reason, exit_code=EXIT_BLOCKED)
         return EXIT_BLOCKED
     if m is not None and m.get("state") in ("running", "failed"):
-        if (linked := _symlinked(host.home)) is not None:
+        if (linked := _symlinked(host.home, m) or _windows_caller_refused(host)) is not None:
             print(f"✗ Nothing changed: {linked}.")
             if detached:
                 record_refusal(host, mode="restore", reason=linked, exit_code=EXIT_BLOCKED)
@@ -1506,6 +1932,9 @@ def cmd_backends(args) -> None:
     host = SystemHost(get_hermes_home())
     if getattr(args, "status", False):
         sys.exit(print_status(host, bool(getattr(args, "json", False))))
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
+    if (elsewhere := run_elsewhere_refusal(host.home)) is not None:
+        sys.exit(_refuse_runs_elsewhere(elsewhere, args))
     if not getattr(args, "dry_run", False):
         if (store := _store_symlinked(host.home)) is not None:  # before the run lock is made in the folder
             sys.exit(_refuse_store_symlinked(store, args))
@@ -1519,6 +1948,20 @@ def cmd_backends(args) -> None:
     if getattr(args, "restore", False):
         sys.exit(cmd_restore(host, args))
     sys.exit(cmd_apply(host, args))
+
+
+def _refuse_runs_elsewhere(elsewhere: str, args) -> int:
+    """Exit 3 for a profile a plugin runs elsewhere, in every form of ``--apply`` and ``--restore``, before
+    the home's record is read or its run lock is made. No move, undo or rollback is run or started for it:
+    each would write the files, or start the backend, of a home another backend runs."""
+    mode = "restore" if getattr(args, "restore", False) else "apply"
+    message = f"{elsewhere} Nothing changed."
+    if getattr(args, "json", False):
+        print(json.dumps({"applied": False, "detached": False, "mode": mode, "outcome": "refused",
+                          "error": "profile_runs_elsewhere", "message": message}))
+    else:
+        print(f"✗ {message}")
+    return EXIT_BLOCKED
 
 
 def _refuse_store_symlinked(reason: str, args) -> int:

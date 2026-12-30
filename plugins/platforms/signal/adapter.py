@@ -31,9 +31,10 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import redact_phone
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.media_cache import mime_for_ext
-from tools.audio_container import CONTAINER_TO_EXT, sniff_container
+from speech.audio_container import CONTAINER_TO_EXT, sniff_container
+from plugins.platforms.signal.rpc import SIGNAL_MAX_ATTACHMENT_SIZE, post_rpc
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from plugins.platforms.signal.signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD, SIGNAL_MAX_ATTACHMENTS_PER_MSG, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
@@ -44,7 +45,6 @@ from utils import TRUTHY_STRINGS
 
 logger = logging.getLogger(__name__)
 
-SIGNAL_MAX_ATTACHMENT_SIZE = 100 * 1024 * 1024  # 100 MB
 MAX_MESSAGE_LENGTH = 8000  # Signal message size limit
 SSE_RETRY_DELAY_INITIAL = 2.0
 SSE_RETRY_DELAY_MAX = 60.0
@@ -72,7 +72,7 @@ def _parse_comma_list(value: str) -> list[str]:
 
 def _guess_extension(data: bytes) -> str:
     """Guess file extension from magic bytes. WEBP is claimed before the shared audio/AV sniffer
-    (it shares RIFF with WAVE); tools/audio_container.py owns MP3-vs-ADTS-AAC disambiguation."""
+    (it shares RIFF with WAVE); speech/audio_container.py owns MP3-vs-ADTS-AAC disambiguation."""
     for magic, ext in _MAGIC_EXTENSIONS:
         if data.startswith(magic):
             return ext
@@ -208,6 +208,10 @@ class SignalAdapter(BasePlatformAdapter):
         self._running = False
         self._last_sse_activity = 0.0
         self._sse_response: Optional[httpx.Response] = None
+        # signal-cli >= 0.14.x tags each SSE event with an ``id:`` and replays the events after a
+        # reconnect's ``Last-Event-ID`` from its in-memory buffer; older daemons send no id.
+        self._last_event_id: Optional[str] = None
+        self._pending_event_id: Optional[str] = None
         self._account_normalized = self.account.strip()
         # Recently sent timestamps filter echo-backs (Note to Self / linked-device sync-sents); LRU + TTL
         # so a pending echo in a chatty group isn't evicted by many outbounds.
@@ -285,6 +289,9 @@ class SignalAdapter(BasePlatformAdapter):
         """Dispatch one SSE line; keepalive comments (":") count as activity so the health monitor stays quiet."""
         if line.startswith(":"):
             self._last_sse_activity = time.time()
+        elif line.startswith("id:"):
+            # The id precedes its data line; it becomes the resume point only once that event ran.
+            self._pending_event_id = line[3:].strip() or None
         elif line.startswith("data:") and (data_str := line[5:].strip()):
             self._last_sse_activity = time.time()
             try:
@@ -293,6 +300,8 @@ class SignalAdapter(BasePlatformAdapter):
                 logger.debug("Signal SSE: invalid JSON: %s", data_str[:100])
             except Exception:
                 logger.exception("Signal SSE: error handling event")
+            if self._pending_event_id:
+                self._last_event_id, self._pending_event_id = self._pending_event_id, None
 
     async def _sse_listener(self) -> None:
         """Listen for SSE events from signal-cli daemon, reconnecting with jittered backoff."""
@@ -301,8 +310,11 @@ class SignalAdapter(BasePlatformAdapter):
         while self._running:
             try:
                 logger.debug("Signal SSE: connecting to %s", url)
-                async with self.client.stream("GET", url, headers={"Accept": "text/event-stream"},
-                                              timeout=None) as response:
+                headers = {"Accept": "text/event-stream"}
+                if self._last_event_id:  # resume: the daemon first replays what arrived while we were away
+                    headers["Last-Event-ID"] = self._last_event_id
+                self._pending_event_id = None  # an id whose data line never arrived is not consumed
+                async with self.client.stream("GET", url, headers=headers, timeout=None) as response:
                     self._sse_response = response
                     backoff = SSE_RETRY_DELAY_INITIAL  # Reset on successful connection
                     self._last_sse_activity = time.time()
@@ -467,9 +479,9 @@ class SignalAdapter(BasePlatformAdapter):
         # gateway's explicit True permits it (dm_allow_from misses pairing and global allowlists). signal-cli
         # has already stored it unless its daemon runs with --ignore-attachments. The text still dispatches so
         # the runner applies denial/pairing.
-        if attachments_data and not getattr(self, "ignore_attachments", False):
+        if attachments_data:
             # source.is_bot (bot_users) so a peer bot gets the gateway's bot verdict (loop-guard cooldown).
-            if self._is_sender_authorized(sender, source.chat_type, chat_id, is_bot=source.is_bot) is True:
+            if await authorization_ready(self) and self._is_sender_authorized(sender, source.chat_type, chat_id, is_bot=source.is_bot) is True:
                 media_urls, media_types = await self._collect_attachments(attachments_data)
             else:
                 logger.debug("Signal: skipping attachments for unauthorized sender %s", redact_phone(sender))
@@ -484,6 +496,11 @@ class SignalAdapter(BasePlatformAdapter):
         msg_type = MessageType.TEXT if not media_types else next(
             (mt for prefix, mt in _MEDIA_TYPE_BY_MIME_PREFIX if any(m.startswith(prefix) for m in media_types)),
             MessageType.DOCUMENT)
+        # signal-cli >= 0.14.8 says which attachment is a recorded voice note; an older one never does,
+        # so audio stays VOICE (speech-to-text) unless every audio attachment is marked a plain file.
+        audio_atts = [a for a in attachments_data if str(a.get("contentType") or "").startswith("audio/")]
+        if msg_type == MessageType.VOICE and audio_atts and all(a.get("isVoiceNote") is False for a in audio_atts):
+            msg_type = MessageType.AUDIO
         ts_ms = envelope_data.get("timestamp", 0)  # milliseconds since epoch
         timestamp = datetime.now(tz=UTC)
         if ts_ms:
@@ -616,9 +633,7 @@ class SignalAdapter(BasePlatformAdapter):
                    "id": rpc_id if rpc_id is not None else f"{method}_{int(time.time() * 1000)}"}
         fail_level = logging.WARNING if log_failures else logging.DEBUG
         try:
-            resp = await self.client.post(f"{self.http_url}/api/v1/rpc", json=payload, timeout=timeout)
-            resp.raise_for_status()
-            data = resp.json()
+            data = await post_rpc(self.client, self.http_url, payload, timeout)
             if "error" in data:
                 err = data["error"]
                 if raise_on_rate_limit and _is_signal_rate_limit_error(err):
@@ -751,8 +766,10 @@ class SignalAdapter(BasePlatformAdapter):
             recent.popitem(last=False)
 
     def _consume_sent_timestamp(self, ts) -> bool:
-        """Pop a timestamp if it matches one we sent. Returns True on echo."""
-        return bool(ts) and self._recent_sent_timestamps.pop(ts, None) is not None
+        """True for the echo of a message we sent. A replay after a reconnect can bring one back past the
+        recent map's TTL, so the longer-lived sent-message record counts too."""
+        return bool(ts) and (self._recent_sent_timestamps.pop(ts, None) is not None
+                             or str(ts) in self._sent_message_timestamps)
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         """Typing indicator (called every ~2s by base.py's ``_keep_typing``). Only the first consecutive

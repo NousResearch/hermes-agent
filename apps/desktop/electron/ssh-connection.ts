@@ -4,12 +4,12 @@
  * Pure, electron-free OpenSSH ControlMaster connection manager for Desktop SSH
  * remote mode. Uses the system `ssh` client (not a JS SSH library) so it
  * inherits ~/.ssh/config, the agent, jump hosts (ProxyJump), and hardware keys
- * for free — the same rationale as tools/environments/ssh.py.
+ * for free — the same rationale as terminal_backends/ssh.py.
  *
  * No `import 'electron'` so it is unit-testable without Electron. main.ts
  * wires it into the electron-coupled lifecycle.
  *
- * Conventions mirrored from tools/environments/ssh.py:
+ * Conventions mirrored from terminal_backends/ssh.py:
  *   - ControlMaster=auto + ControlPersist so one TCP/auth handshake is reused
  *     across exec/forward operations.
  *   - Hashed control-socket filename under a short tmpdir to stay under the
@@ -38,6 +38,7 @@ import path from 'node:path'
 
 import { platformDefaultHermesHome } from './data-paths'
 import { type ControlMasterHolders, sharedControlMasterHolders } from './ssh-control-master-holders'
+import { createChildLineStream, type RemoteLineStream } from './ssh-line-channel'
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_EXEC_TIMEOUT_MS = 20_000
@@ -325,6 +326,43 @@ function loginShellQuote(value: string) {
   return `'${String(value).replace(/['\\]/g, ch => (ch === `'` ? `'\\''` : `'\\\\'`))}'`
 }
 
+const EXEC_OUT_BEGIN = '__HERMES_SSH_OUT_BEGIN__'
+const EXEC_OUT_END = '__HERMES_SSH_OUT_END__'
+
+// The one line sshd hands the login shell for a POSIX `script`. tcsh/csh refuse a newline inside
+// quotes, so the script travels with `\` and newline escaped and `printf %b` restores it byte for
+// byte inside `sh`. `framed` brackets its stdout with EXEC_OUT_BEGIN/END (the begin line after a
+// newline, so a banner without one cannot join it) so whatever the login
+// shell prints while starting (an `echo` in config.fish, .zshenv, .tcshrc) can be cut away.
+function posixExecCommand(script: string, { framed = true }: { framed?: boolean } = {}) {
+  const body = framed
+    ? `printf '\\n%s\\n' ${EXEC_OUT_BEGIN}\n(\n${script}\n)\n__hrc=$?\nprintf '\\n%s\\n' ${EXEC_OUT_END}\nexit $__hrc`
+    : `printf '\\n%s\\n' ${EXEC_OUT_BEGIN}\n${script}`
+
+  // `!` goes as octal too: tcsh/csh run history substitution even inside single quotes.
+  const encoded = body.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/!/g, '\\0041')
+  const posixQuoted = `'${encoded.replace(/'/g, `'\\''`)}'`
+
+  return `sh -c ${loginShellQuote(`eval "$(printf %b ${posixQuoted})"`)}`
+}
+
+// The framed script's stdout; unframed text (a Windows remote, a killed script) is returned as is.
+// With `RequestTTY force` in the user's ssh config every line ends in \r\n.
+function unframeExecOutput(stdout: string) {
+  for (const eol of ['\n', '\r\n']) {
+    const begin = `\n${EXEC_OUT_BEGIN}${eol}`
+    const start = stdout.indexOf(begin)
+    const body = start + begin.length
+    const end = stdout.lastIndexOf(`${eol}${EXEC_OUT_END}${eol}`)
+
+    if (start >= 0 && end >= body) {
+      return stdout.slice(body, end)
+    }
+  }
+
+  return stdout
+}
+
 function buildExecArgs(conn, remoteCommand, connectTimeoutMs?) {
   return [
     ...baseSshOptions(conn.controlPath, connectTimeoutMs),
@@ -463,6 +501,24 @@ function classifySshError(stderr) {
     /Tailscale SSH requires an additional check|To authenticate, visit:\s*https:\/\/login\.tailscale\.com\//i.test(text)
   ) {
     return SSH_ERROR.INTERACTIVE_AUTH
+  }
+
+  // An explicit OpenSSH credential rejection. Match the auth shape
+  // ("Permission denied (publickey)"), not a bare "Permission denied":
+  // connect(2) also fails with EACCES, and Windows Filtering Platform / a VPN
+  // kill-switch renders it as "connect to host <host> port <port>: Permission
+  // denied" — connectivity, not credentials (#171516). Checked before the
+  // connect branch so a genuine rejection later in ssh's output (multi-address
+  // / ProxyJump stderr can carry both) still wins.
+  if (/Permission denied\s*[(,]|Too many authentication failures/i.test(text)) {
+    return SSH_ERROR.AUTH_FAILED
+  }
+
+  // A connect(2) failure is never authentication, whatever errno renders as.
+  // "Permission denied" (EACCES) and "Operation not permitted" (EPERM) join
+  // the ordinary transport errors here (#171516).
+  if (/connect to host \S+ port \d+: (?:Permission denied|Operation not permitted)/i.test(text)) {
+    return SSH_ERROR.UNREACHABLE
   }
 
   if (
@@ -707,6 +763,7 @@ class SshConnection {
   port: number
   keyPath: string
   controlPath: string
+  readonly connectionKey: string
   /** ssh client binary every spawn uses (resolveSshBinary; bare `ssh` by default). */
   sshBinary: string
   _spawnFn: any
@@ -722,6 +779,8 @@ class SshConnection {
   _tunnels: Map<string, any>
   _controlMasters: ControlMasterHolders
   _forwardedSpecs: Set<string>
+  _lineStreams: Set<RemoteLineStream>
+  _closed = false
   _controlKeepaliveTimer: ReturnType<typeof setInterval> | null
 
   constructor(cfg, opts: any = {}) {
@@ -745,17 +804,18 @@ class SshConnection {
     // persistent `ssh -N -L` child per tunnel. Empty controlPath routes the
     // pure builders onto their no-mux form.
     this._mux = opts.mux ?? process.platform !== 'win32'
-    this.controlPath = this._mux
-      ? controlSocketPath(this.user, this.host, this.port, opts.controlDir, {
-          keyPath: this.keyPath,
-          ownershipId: opts.ownershipId,
-          scope: opts.scope,
-          effectiveConfigFingerprint: opts.effectiveConfigFingerprint
-        })
-      : ''
+    // The control socket identity still distinguishes targets on non-mux transports.
+    this.connectionKey = controlSocketPath(this.user, this.host, this.port, opts.controlDir, {
+      keyPath: this.keyPath,
+      ownershipId: opts.ownershipId,
+      scope: opts.scope,
+      effectiveConfigFingerprint: opts.effectiveConfigFingerprint
+    })
+    this.controlPath = this._mux ? this.connectionKey : ''
     this._tunnels = new Map()
     this._controlMasters = opts.controlMasterHolders || sharedControlMasterHolders
     this._forwardedSpecs = new Set()
+    this._lineStreams = new Set()
 
     this._spawnFn = opts.spawnFn || spawn
     this.sshBinary = opts.sshBinary || 'ssh'
@@ -840,6 +900,8 @@ class SshConnection {
   // a live master is a no-op). No-mux: there is no master; validate auth +
   // reachability with a one-shot `ssh true` so failures classify identically.
   async open({ signal }: any = {}) {
+    this._closed = false
+
     if (!this._mux) {
       return this._open({ signal })
     }
@@ -1045,8 +1107,9 @@ class SshConnection {
   // One-shot remote command over the control connection. Resolves stdout;
   // rejects with a classified error on non-zero exit or timeout.
   //
-  // sshd hands the command to the user's LOGIN shell. Payloads are POSIX sh, so
-  // fish rejects `help="$(…)"`. On Linux/Darwin wrap in `sh -c`; Windows stays raw.
+  // sshd hands the command to the user's LOGIN shell. Payloads are POSIX sh (fish
+  // rejects `help="$(…)"`, tcsh a quoted newline), so Linux/Darwin remotes get them
+  // as posixExecCommand and only the payload's own stdout comes back; Windows stays raw.
   async exec(remoteCommand, { timeoutMs, stdinData }: any = {}) {
     if (this._posixRemote === null) {
       try {
@@ -1057,14 +1120,17 @@ class SshConnection {
         })
 
         if (probe.code !== 255) {
-          this._posixRemote = probe.code === 0 && /^(Linux|Darwin)$/.test(String(probe.stdout || '').trim())
+          // The answer ends the output: anything the login shell printed while starting precedes it,
+          // with or without a newline of its own.
+          this._posixRemote = probe.code === 0 && /(Linux|Darwin)$/.test(String(probe.stdout || '').trim())
         }
       } catch {
         // transport failure: leave uncached, send this payload raw
       }
     }
 
-    const command = this._posixRemote ? `sh -c ${loginShellQuote(remoteCommand)}` : remoteCommand
+    const posix = Boolean(this._posixRemote)
+    const command = posix ? posixExecCommand(remoteCommand) : remoteCommand
     const args = buildExecArgs(this, command, this._connectTimeoutMs)
     let result
 
@@ -1083,7 +1149,31 @@ class SshConnection {
       throw this._fail(result)
     }
 
-    return result.stdout
+    return posix ? unframeExecOutput(result.stdout) : result.stdout
+  }
+
+  // One long-lived remote command whose stdin/stdout carry lines (`hermes gateway tickets --serve`),
+  // over the same control connection and login-shell wrapping as exec. It is not retried here: the
+  // caller's line channel reopens it. close() ends every stream still open.
+  openLines(remoteCommand: string): RemoteLineStream {
+    // A closed transport is discarded: nothing may start another remote command through it.
+    if (this._closed) {
+      throw Object.assign(new Error('SSH connection is closed'), { kind: 'closed' })
+    }
+
+    // Lines before EXEC_OUT_BEGIN are the login shell's own startup output, never the command's.
+    const posix = Boolean(this._posixRemote)
+    const command = posix ? posixExecCommand(remoteCommand, { framed: false }) : remoteCommand
+
+    const child = this._spawnFn(this.sshBinary, buildExecArgs(this, command, this._connectTimeoutMs), {
+      stdio: ['pipe', 'pipe', 'pipe']
+    })
+
+    const stream = createChildLineStream(child, posix ? { startMarker: EXEC_OUT_BEGIN } : {})
+    this._lineStreams.add(stream)
+    stream.onClose(() => this._lineStreams.delete(stream))
+
+    return stream
   }
 
   // Spawn one persistent `ssh -N -L` child for a no-mux tunnel and wait for it
@@ -1331,8 +1421,11 @@ class SshConnection {
   // this connection's claim (#97264). No-mux: kill the tunnel children.
   // Best-effort; never throws.
   async close() {
+    this._closed = true
     this._stopControlKeepalive()
     this._forwardedSpecs.clear()
+    await Promise.allSettled([...this._lineStreams].map((stream: RemoteLineStream) => stream.close()))
+    this._lineStreams.clear()
     const action = this._mux ? this._controlMasters.release(this.controlPath, this) : 'exit-master'
 
     if (!this._opened) {
@@ -1445,9 +1538,11 @@ export {
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_EXEC_TIMEOUT_MS,
   DEFAULT_FORWARD_TIMEOUT_MS,
+  EXEC_OUT_BEGIN,
   forwardSpec,
   hostArgs,
   pickLocalPort,
+  posixExecCommand,
   redactSecrets,
   REMOTE_PROBE_TIMEOUT_SECS,
   resolveSshBudgetMs,
@@ -1457,6 +1552,7 @@ export {
   sshErrorMessage,
   stopTunnelChild,
   target,
+  unframeExecOutput,
   validateKeyPath,
   validateSshTarget,
   withRemoteTimeout

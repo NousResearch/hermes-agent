@@ -58,7 +58,7 @@ def _parent():
 
 
 def test_profile_route_resolves_the_target_profiles_model_and_key(two_profiles):
-    from tools.delegate_tool_routes import _route_to_task_route
+    from agent.subagents.routes import _route_to_task_route
 
     launch, coder = two_profiles
     route = _route_to_task_route({"profile": "coder", "label": "coder"}, _parent(), {})
@@ -71,16 +71,16 @@ def test_profile_route_resolves_the_target_profiles_model_and_key(two_profiles):
 
 def test_unknown_profile_is_refused_with_an_instruction(two_profiles):
     from agent.delegation_provider import DelegationRouteError
-    from tools.delegate_tool_routes import _route_to_task_route
+    from agent.subagents.routes import _route_to_task_route
 
     with pytest.raises(DelegationRouteError, match="hermes profile list"):
         _route_to_task_route({"profile": "nobody"}, _parent(), {})
 
 
 def test_child_is_built_and_converses_inside_the_target_profile_scope(two_profiles):
-    from tools.delegate_tool import _build_child_agent, _route_overrides
-    from tools.delegate_tool_child_run import _ChildRun
-    from tools.delegate_tool_routes import _route_to_task_route
+    from agent.subagents.spawn import _build_child_agent, _route_overrides
+    from agent.subagents.child_run import _ChildRun
+    from agent.subagents.routes import _route_to_task_route
 
     launch, coder = two_profiles
     parent = _parent()
@@ -114,7 +114,7 @@ def test_child_is_built_and_converses_inside_the_target_profile_scope(two_profil
         _current_task_id = None
 
     run = _ChildRun(_Child(), _Parent(), 0, "work as coder", None, None)
-    with patch("tools.delegate_tool_child_run._create_isolated_worktree", return_value=None):
+    with patch("agent.subagents.child_run._create_isolated_worktree", return_value=None):
         run.seed_workspace()
         result, failure, _ = run.await_child()
     assert failure is None and result["final_response"] == "ok"
@@ -125,7 +125,7 @@ def test_child_is_built_and_converses_inside_the_target_profile_scope(two_profil
 
 def test_secret_missing_from_target_profile_never_falls_back_to_the_launch_env(two_profiles):
     from agent.secret_scope import get_secret
-    from tools.delegate_tool_routes import delegated_profile_scope
+    from agent.subagents.routes import delegated_profile_scope
 
     _, coder = two_profiles
     (coder / ".env").write_text("PROFILE_KEY=coder-key\n", encoding="utf-8")
@@ -142,7 +142,7 @@ def _set_config(home, **sections):
 
 
 def _build(route, parent):
-    from tools.delegate_tool import _build_child_agent, _route_overrides
+    from agent.subagents.spawn import _build_child_agent, _route_overrides
     seen = {}
 
     def construct(**kwargs):
@@ -158,7 +158,7 @@ def _build(route, parent):
 
 def test_profile_whose_default_is_an_alias_takes_the_alias_route(two_profiles):
     """Same owner as CLI startup: ``model.default: <alias>`` is the alias's model and endpoint."""
-    from tools.delegate_tool_routes import _route_to_task_route
+    from agent.subagents.routes import _route_to_task_route
 
     _, coder = two_profiles
     _set_config(coder, model={"default": "localqwen"},
@@ -168,7 +168,7 @@ def test_profile_whose_default_is_an_alias_takes_the_alias_route(two_profiles):
 
 
 def test_named_custom_profile_child_leases_its_own_account_on_a_shared_url(two_profiles):
-    from tools.delegate_tool_routes import _route_to_task_route
+    from agent.subagents.routes import _route_to_task_route
 
     _, coder = two_profiles
     url = "https://gateway.invalid/v1"
@@ -191,13 +191,13 @@ def test_named_custom_profile_child_leases_its_own_account_on_a_shared_url(two_p
     ({}, None),  # unset in the target profile: its default, never the launching parent's level
 ])
 def test_profile_child_reasoning_is_the_target_profiles_resolved_setting(two_profiles, agent_cfg, expected):
-    from tools.delegate_tool_routes import _route_to_task_route
+    from agent.subagents.routes import _route_to_task_route
 
     _, coder = two_profiles
     _set_config(coder, agent=agent_cfg)
     parent = _parent()
     parent.reasoning_config = {"enabled": True, "effort": "xhigh"}
-    with patch("tools.delegate_tool_config._load_config", return_value={"reasoning_effort": "xhigh"}):
+    with patch("agent.subagents.config._load_config", return_value={"reasoning_effort": "xhigh"}):
         _, built = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
     assert built["reasoning_config"] == expected
 
@@ -207,7 +207,7 @@ def test_profile_child_lease_and_schema_retry_run_inside_the_target_profile(two_
     are child work: they run as the routed profile, like the first conversation."""
     from types import SimpleNamespace
 
-    from tools.delegate_tool_child_run import _lease_child_credential, _validate_child_output_schema
+    from agent.subagents.child_run import _lease_child_credential, _validate_child_output_schema
 
     launch, coder = two_profiles
     seen = {}
@@ -241,12 +241,12 @@ def test_profile_child_lease_and_schema_retry_run_inside_the_target_profile(two_
 
 
 @pytest.mark.parametrize("failing", ["agent.secret_scope.set_secret_scope",
-                                     "tools.terminal_scope.install_profile_terminal_scope"])
+                                     "terminal_backends.terminal_scope.install_profile_terminal_scope"])
 def test_profile_scope_that_fails_to_enter_leaves_the_parent_in_its_own_profile(two_profiles, failing):
     """A step of the scope binding that raises unwinds the steps already bound: the parent never stays
     inside the child's profile (home override, secret scope, multiplex flag)."""
     from agent.secret_scope import current_secret_scope_home, is_multiplex_active
-    from tools.delegate_tool_routes import delegated_profile_scope
+    from agent.subagents.routes import delegated_profile_scope
 
     _, coder = two_profiles
     before = (_snapshot(), current_secret_scope_home(), is_multiplex_active())
@@ -267,10 +267,10 @@ class _ProfileProvider:
         return {"profile": "coder"}
 
 
-def _resolve_coder_task():
-    from tools.delegate_tool_routes import resolve_task_routes
-    with patch("tools.delegate_tool_routes._active_provider", return_value=_ProfileProvider()):
-        return resolve_task_routes([{"goal": "work as coder"}], {}, _parent())
+def _resolve_coder_task(**requested):
+    from agent.subagents.routes import resolve_task_routes
+    with patch("agent.subagents.routes._active_provider", return_value=_ProfileProvider()):
+        return resolve_task_routes([{"goal": "work as coder"}], {}, _parent(), requested)
 
 
 def test_profile_route_is_refused_under_a_managed_worker_config_snapshot(two_profiles, monkeypatch):
@@ -280,7 +280,7 @@ def test_profile_route_is_refused_under_a_managed_worker_config_snapshot(two_pro
 
     from agent import safe_worker_policy
     from agent.delegation_provider import DelegationRouteError
-    from tools.delegate_tool_routes import _route_to_task_route
+    from agent.subagents.routes import _route_to_task_route
 
     launch, _ = two_profiles
     frozen = yaml.safe_load((launch / "config.yaml").read_text(encoding="utf-8"))
@@ -322,9 +322,23 @@ def test_profile_pinned_to_a_missing_acp_command_is_refused_at_routing(two_profi
     assert "hermes-test-missing-acp-binary" in (route.error or "") and "coder" in route.error
 
 
+@pytest.mark.parametrize("named, runs", [("z.ai", True), ("zai", True), ("glm", True), ("custom", False), ("openrouter", False)])
+def test_a_call_may_name_a_profile_routes_provider_as_its_profile_does(two_profiles, named, runs):
+    """The profile's own spelling (``z.ai``), another alias of it and the runtime id they resolve to name its route; the launching
+    parent's provider does not."""
+    _, coder = two_profiles
+    _set_config(coder, model={"provider": "z.ai", "default": "glm-5"})
+    (coder / ".env").write_text("GLM_API_KEY=coder-key\nGLM_BASE_URL=http://127.0.0.1:9/v1\n", encoding="utf-8")
+    routes, error = _resolve_coder_task(provider=named)
+    if runs:
+        assert error is None and routes[0].error is None and routes[0].creds["provider"] == "zai"
+    else:
+        assert routes == [] and "'zai'" in error and "No subagent was started" in error
+
+
 def test_one_profile_under_two_labels_resolves_once_and_keeps_each_label(two_profiles):
     from hermes_cli import runtime_provider
-    from tools.delegate_tool_routes import _route_to_task_route
+    from agent.subagents.routes import _route_to_task_route
 
     cache, parent = {}, _parent()
     with patch.object(runtime_provider, "resolve_runtime_provider", wraps=runtime_provider.resolve_runtime_provider) as rp:
@@ -339,8 +353,8 @@ def test_one_profile_under_two_labels_resolves_once_and_keeps_each_label(two_pro
 def test_profile_child_reads_the_starting_directory_seeded_for_it(two_profiles, worktree):
     """cwd records are keyed by the active profile on a multiplexed host: the child's starting directory (the
     parent's, or its isolated worktree) is recorded where the child, running as the target profile, reads it."""
-    from tools.delegate_tool_child_run import _ChildRun
-    from tools.delegate_tool_routes import child_profile_scope
+    from agent.subagents.child_run import _ChildRun
+    from agent.subagents.routes import child_profile_scope
     from tools.terminal_tool import clear_session_cwd, get_session_cwd, record_session_cwd
 
     _, coder = two_profiles
@@ -354,7 +368,7 @@ def test_profile_child_reads_the_starting_directory_seeded_for_it(two_profiles, 
     record_session_cwd("parent-task", "/work/repo")
     run = _ChildRun(_Child(), _Parent(), 0, "work as coder", None, None)
     try:
-        with patch("tools.delegate_tool_child_run._create_isolated_worktree", return_value=worktree):
+        with patch("agent.subagents.child_run._create_isolated_worktree", return_value=worktree):
             run.seed_workspace()
         with child_profile_scope(run.child):
             assert get_session_cwd(run.child_task_id) == (worktree or {}).get("path", "/work/repo")
@@ -368,7 +382,7 @@ def test_profile_child_uses_the_target_profiles_persistent_container(two_profile
     (HERMES_SESSION_PROFILE, read by notifications) stays the parent's."""
     from gateway.session_context import clear_session_vars, get_session_env, set_session_vars
     from tools import terminal_tool
-    from tools.delegate_tool_routes import delegated_profile_scope
+    from agent.subagents.routes import delegated_profile_scope
 
     _, coder = two_profiles
     _set_config(coder, terminal={"backend": "docker", "container_persistent": True})
@@ -381,16 +395,26 @@ def test_profile_child_uses_the_target_profiles_persistent_container(two_profile
         clear_session_vars(tokens)
 
 
-def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(two_profiles):
+@pytest.fixture
+def room_profiles(two_profiles, monkeypatch):
+    from gateway import run as gateway_run
+
+    launch, _ = two_profiles
+    # The gateway snapshots its launch home on first import, possibly in an earlier pooled test.
+    monkeypatch.setattr(gateway_run, "_hermes_home", launch)
+    return two_profiles
+
+
+def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(room_profiles):
     """A Group Chat member turn (room policy ``smart``) delegating to ``coder`` (``approvals.mode: manual``):
     the child's dangerous command is gated at ``manual`` inside its profile scope, while the member's own
     turn keeps the room's ``smart``."""
     from gateway.hosted_room_execution_policy import (
         RoomExecutionPolicy, bind_room_execution_policy, execution_policy_mapping, reset_room_execution_policy)
-    from tools import approval_context
-    from tools.delegate_tool_child_run import _ChildRun
+    from approval import context as approval_context
+    from agent.subagents.child_run import _ChildRun
 
-    launch, coder = two_profiles
+    launch, coder = room_profiles
     _set_config(launch, approvals={"mode": "smart"})
     _set_config(coder, approvals={"mode": "manual"})
     seen = {}
@@ -410,7 +434,7 @@ def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(
     token = bind_room_execution_policy(policy)
     try:
         run = _ChildRun(_Child(), _Parent(), 0, "rm -rf ~/scratch/old", None, None)
-        with patch("tools.delegate_tool_child_run._create_isolated_worktree", return_value=None):
+        with patch("agent.subagents.child_run._create_isolated_worktree", return_value=None):
             run.seed_workspace()
             result, failure, _ = run.await_child()
         assert failure is None and result["final_response"] == "ok"
@@ -420,16 +444,16 @@ def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(
         reset_room_execution_policy(token)
 
 
-def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two_profiles, monkeypatch):
+def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(room_profiles, monkeypatch):
     """A 'session' grant on the member's terminal must not authorize a different profile's terminal."""
     from gateway.hosted_room_execution_policy import (
         RoomExecutionPolicy, bind_room_execution_policy, execution_policy_mapping, reset_room_execution_policy)
-    from tools import approval, approval_context
-    from tools.approval_context import reset_current_session_key, set_current_session_key
-    from tools.approval_detection import detect_dangerous_command
-    from tools.delegate_tool_child_run import _ChildRun
+    from approval import gate as approval, context as approval_context
+    from approval.context import reset_current_session_key, set_current_session_key
+    from approval.detection.patterns import detect_dangerous_command
+    from agent.subagents.child_run import _ChildRun
 
-    launch, coder = two_profiles
+    launch, coder = room_profiles
     _set_config(launch, approvals={"mode": "smart"})
     _set_config(coder, approvals={"mode": "manual"})
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
@@ -473,7 +497,7 @@ def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two
         # The existing grant stays valid for the member's own terminal.
         assert approval.check_dangerous_command(command, "local")["approved"]
         run = _ChildRun(_Child(), _Parent(), 0, command, None, None)
-        with patch("tools.delegate_tool_child_run._create_isolated_worktree", return_value=None):
+        with patch("agent.subagents.child_run._create_isolated_worktree", return_value=None):
             run.seed_workspace()
             result, failure, _ = run.await_child()
         assert failure is None and result["final_response"] == "ok"
@@ -489,8 +513,8 @@ def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two
 def test_routed_childs_session_grant_stays_in_its_profile_and_ends_with_the_session(two_profiles, monkeypatch):
     """A 'session' grant given inside a profile-routed child covers that child's profile only, and
     ``clear_session`` (gateway /new, /stop) retires it with the conversation's other grants."""
-    from tools import approval
-    from tools.delegate_tool_routes import delegated_profile_scope
+    from approval import gate as approval
+    from agent.subagents.routes import delegated_profile_scope
 
     _, coder = two_profiles
     monkeypatch.setattr(approval, "_session_approved", {})
@@ -509,7 +533,7 @@ def test_child_routed_back_to_the_launch_profile_uses_the_launch_profiles_contai
     a child to ``default`` runs that child in default's persistent container, not the parent chat's."""
     from gateway.session_context import clear_session_vars, set_session_vars
     from tools import terminal_tool
-    from tools.delegate_tool_routes import delegated_profile_scope
+    from agent.subagents.routes import delegated_profile_scope
 
     launch, coder = two_profiles
     for home in (launch, coder):
@@ -523,3 +547,82 @@ def test_child_routed_back_to_the_launch_profile_uses_the_launch_profiles_contai
             assert terminal_tool._resolve_container_task_id("parent-task") == "profile:coder"
     finally:
         clear_session_vars(tokens)
+
+
+_PROFILE_DISABLED = ["code_execution", "tts", "session_search", "connections"]
+
+
+def _toolset_parent(disabled=None):
+    parent = _parent()
+    parent.enabled_toolsets = ["terminal", "file", "web", "code_execution", "tts", "session_search", "connections"]
+    parent.disabled_toolsets = disabled
+    return parent
+
+
+def test_profile_child_reaches_no_disabled_tool_directly_or_through_tool_search(two_profiles, monkeypatch):
+    """The disabled toolsets leave the direct tools, the tool_search catalog, hosted connector search and the
+    connector call gate (``connections`` off means no ``connectors__*`` tool), not just the direct list."""
+    from types import SimpleNamespace
+
+    from agent.agent_init import _load_tools
+    from agent.subagents.routes import _route_to_task_route
+    from tools.calls import handle_function_call
+
+    _, coder = two_profiles
+    _set_config(coder, agent={"disabled_toolsets": _PROFILE_DISABLED})
+    parent = _toolset_parent()
+    _, built = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
+
+    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+    hosted = MagicMock(return_value=([[]], None))
+    monkeypatch.setattr("tools.connectors.search.connector_entries_by_group", hosted)
+    enabled, disabled = built["enabled_toolsets"], built["disabled_toolsets"]
+    agent = SimpleNamespace(quiet_mode=True, platform="subagent", enabled_toolsets=enabled, disabled_toolsets=disabled)
+    _load_tools(agent, enabled, disabled)
+    found = json.loads(handle_function_call(
+        "tool_search", {"queries": ["execute python code speech session search"]},
+        enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets))
+    connector = json.loads(handle_function_call(
+        "connectors__notes__LIST_ITEMS", {},
+        enabled_toolsets=agent.enabled_toolsets, disabled_toolsets=agent.disabled_toolsets))
+
+    surface = json.dumps(agent.tools) + json.dumps(found)
+    for tool in ("execute_code", "text_to_speech", "session_search", "manage_connections"):
+        assert tool not in surface
+    assert not hosted.called
+    assert "not available" in connector.get("error", "")
+
+
+def test_profile_child_gets_only_tools_both_the_parent_and_the_profile_have(two_profiles):
+    """A saved tool list caps the routed child (terminal, files, MCP servers and delegate_task included) and never
+    adds to the parent's; a profile that never saved one leaves the parent's tools as they were."""
+    from agent.subagents.routes import _route_to_task_route
+    from tools.toolsets import _select_tool_names
+
+    _, coder = two_profiles
+    parent = _parent()
+    parent.enabled_toolsets, parent.disabled_toolsets = ["hermes-cli", "x_search", "crm"], None
+
+    def build(**config):
+        _set_config(coder, **config)
+        with patch("agent.subagents.spawn._get_max_spawn_depth", return_value=2):
+            child, built = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
+        return (_select_tool_names(built["enabled_toolsets"], built["disabled_toolsets"], quiet_mode=True),
+                built["enabled_toolsets"], child._delegate_role)
+
+    tools, toolsets, role = build()
+    assert {"terminal", "write_file", "x_search", "delegate_task"} <= tools
+    assert "crm" in toolsets and role == "orchestrator"
+
+    tools, toolsets, role = build(platform_toolsets={"cli": ["web", "spotify", "no_mcp"]})
+    assert tools == {"web_search", "web_extract"} and role == "leaf"
+    assert not {"crm", "spotify"} & set(toolsets)
+
+    assert build(platform_toolsets={"cli": []})[0] == set()
+
+    parent.enabled_toolsets = ["mcp-file", "mcp-crm"]  # MCP servers; the first shares its name with a built-in toolset
+    tools, toolsets, _ = build(platform_toolsets={"cli": ["file", "crm"]})
+    assert not {"write_file", "read_file"} & tools and {"mcp-file", "mcp-crm"} <= set(toolsets)
+
+    parent.enabled_toolsets = ["all"]
+    assert build(platform_toolsets={"cli": ["web", "no_mcp"]})[0] == {"web_search", "web_extract"}

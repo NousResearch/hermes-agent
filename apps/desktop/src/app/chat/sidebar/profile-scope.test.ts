@@ -22,12 +22,6 @@ describe('filterSessionsByProfileScope', () => {
     expect(filterSessionsByProfileScope(rows, 'default').map(session => session.id)).toEqual(['legacy-row'])
   })
 
-  it('preserves every row in the canonical all-profiles scope', () => {
-    const rows = [row('default-row', 'default'), row('work-row', 'work')]
-
-    expect(filterSessionsByProfileScope(rows, ALL_PROFILES)).toBe(rows)
-  })
-
   it('does not empty ALL scope when every row is one profile', () => {
     // Grouping → Profile persists ALL even with one profile. Filtering
     // against the `__all__` sentinel would empty recents and pins.

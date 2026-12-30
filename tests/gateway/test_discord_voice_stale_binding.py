@@ -25,7 +25,8 @@ import pytest
 from gateway.config import PlatformConfig
 from gateway.platforms.base import SessionSource
 from gateway.platforms.event import MessageEvent, MessageType
-from plugins.platforms.discord.adapter import DiscordAdapter, VoiceReceiver
+from plugins.platforms.discord.adapter import DiscordAdapter
+from plugins.platforms.discord.voice.receiver import VoiceReceiver
 
 _GUILD, _USER = 1, 42
 
@@ -60,8 +61,8 @@ async def test_transcribed_utterance_keeps_its_captured_binding(bound_after: int
         release.wait(5)
         return {"success": True, "transcript": "what broke on the ingest box"}
 
-    with patch("plugins.platforms.discord.adapter.VoiceReceiver.pcm_to_wav"), \
-         patch("tools.transcription_tools.transcribe_audio", side_effect=transcribe):
+    with patch("plugins.platforms.discord.voice.receiver.VoiceReceiver.pcm_to_wav"), \
+         patch("speech.transcription.transcriber.transcribe_audio", side_effect=transcribe):
         task = asyncio.ensure_future(adapter._voice_listen_loop(_GUILD))
         while not started.is_set():
             await asyncio.sleep(0.01)
@@ -121,9 +122,9 @@ async def _transcribed_pcm(adapter: DiscordAdapter, drain: Callable[[], Awaitabl
     """Run *drain* with STT stubbed; return (callback dispatches, PCM length of each converted utterance)."""
     converted: list[int] = []
     adapter._voice_input_callback = callback = AsyncMock()
-    with patch("plugins.platforms.discord.adapter.VoiceReceiver.pcm_to_wav",
+    with patch("plugins.platforms.discord.voice.receiver.VoiceReceiver.pcm_to_wav",
                side_effect=lambda pcm, path: converted.append(len(pcm))), \
-         patch("tools.transcription_tools.transcribe_audio",
+         patch("speech.transcription.transcriber.transcribe_audio",
                return_value={"success": True, "transcript": "what broke on the ingest box"}):
         await drain()
     return callback.await_count, converted

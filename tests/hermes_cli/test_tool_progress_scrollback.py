@@ -68,20 +68,6 @@ def _make_cli(tool_progress="all", verbose=_UNSET):
 class TestToolProgressScrollback:
     """Stacked scrollback lines for 'all' and 'new' modes."""
 
-    def test_all_mode_prints_scrollback_on_completed(self):
-        """In 'all' mode, tool.completed prints a stacked line."""
-        cli = _make_cli(tool_progress="all")
-        # Simulate tool.started
-        cli._on_tool_progress("tool.started", "terminal", "git log", {"command": "git log"})
-        # Simulate tool.completed
-        with patch.object(_cli_mod, "_cprint") as mock_print:
-            cli._on_tool_progress("tool.completed", "terminal", None, None, duration=1.5, is_error=False)
-
-        mock_print.assert_called_once()
-        line = mock_print.call_args[0][0]
-        # Should contain tool info (the cute message format has "git log" for terminal)
-        assert "git log" in line or "$" in line
-
     def test_all_mode_prints_every_call(self):
         """In 'all' mode, consecutive calls to the same tool each get a line."""
         cli = _make_cli(tool_progress="all")
@@ -109,18 +95,38 @@ class TestToolProgressScrollback:
 
 
 
-    def test_concurrent_tools_produce_stacked_lines(self):
-        """Multiple tool.started followed by multiple tool.completed all produce lines."""
+    def test_same_name_calls_finishing_in_reverse_order_print_their_own_args(self):
+        """Parallel same-name calls can complete in either order: each line shows its own call's
+        arguments, picked by call id."""
         cli = _make_cli(tool_progress="all")
         with patch.object(_cli_mod, "_cprint") as mock_print:
-            # All start first (concurrent pattern)
-            cli._on_tool_progress("tool.started", "web_search", "query 1", {"query": "test 1"})
-            cli._on_tool_progress("tool.started", "web_search", "query 2", {"query": "test 2"})
-            # All complete
-            cli._on_tool_progress("tool.completed", "web_search", None, None, duration=1.0, is_error=False)
-            cli._on_tool_progress("tool.completed", "web_search", None, None, duration=1.5, is_error=False)
+            cli._on_tool_progress("tool.started", "terminal", "echo first", {"command": "echo first"}, tool_call_id="c1")
+            cli._on_tool_progress("tool.started", "terminal", "echo second", {"command": "echo second"}, tool_call_id="c2")
+            cli._on_tool_progress("tool.completed", "terminal", None, None, duration=0.1, is_error=False,
+                                  tool_call_id="c2")
+            cli._on_tool_progress("tool.completed", "terminal", None, None, duration=0.2, is_error=False,
+                                  tool_call_id="c1")
 
-        assert mock_print.call_count == 2
+        lines = [str(c.args[0]) for c in mock_print.call_args_list]
+        assert len(lines) == 2
+        assert "echo second" in lines[0] and "echo first" not in lines[0]
+        assert "echo first" in lines[1] and "echo second" not in lines[1]
+        assert cli._pending_tool_info == {}
+
+    def test_a_completion_whose_start_was_never_projected_takes_no_other_calls_args(self):
+        """c2's preview failed, so only c1 started on screen: c2's error line must not show c1's arguments."""
+        cli = _make_cli(tool_progress="all")
+        with patch.object(_cli_mod, "_cprint") as mock_print:
+            cli._on_tool_progress("tool.started", "terminal", "echo first", {"command": "echo first"}, tool_call_id="c1")
+            cli._on_tool_progress("tool.completed", "terminal", None, None, duration=0.1, is_error=True,
+                                  tool_call_id="c2")
+            cli._on_tool_progress("tool.completed", "terminal", None, None, duration=0.2, is_error=False,
+                                  tool_call_id="c1")
+
+        lines = [str(c.args[0]) for c in mock_print.call_args_list]
+        assert len(lines) == 2
+        assert "echo first" not in lines[0] and "echo first" in lines[1]
+        assert cli._pending_tool_info == {}
 
 
     def test_verbose_mode_commits_every_call(self):

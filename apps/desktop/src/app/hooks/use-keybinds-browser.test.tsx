@@ -100,7 +100,11 @@ it('dispatches the Alt defaults and remaps from text fields, leaving browser key
   expect(deps.openNewSessionTab).toHaveBeenCalledOnce()
   expect(closeTab).toHaveBeenCalledOnce()
 
-  act(() => setBinding('session.new', ['mod+shift+f6']))
+  // The Agents page's New agent shares the chord (a passthrough); a full remap moves both.
+  act(() => {
+    setBinding('session.new', ['mod+shift+f6'])
+    setBinding('agents.new', ['mod+shift+f7'])
+  })
   expect(press({ key: 'n', code: 'KeyN', altKey: true, ctrlKey: false }).defaultPrevented).toBe(false)
   expect(press({ key: 'F6', code: 'F6', shiftKey: true }).defaultPrevented).toBe(true)
   expect(deps.startFreshSession).toHaveBeenCalledTimes(2)
@@ -201,7 +205,7 @@ it('marks only chords an action ran, so the terminal keeps a declined one', asyn
   expect(deps.openNewSessionTab).toHaveBeenCalledOnce()
   expect(keybindHandled(ran)).toBe(true)
 
-  // view.tabSlot.9 declines with no tab strip: cancelled, but no action ran.
+  // view.tabSlot.9 declines with no tab strip: neither handled nor default-prevented.
   act(() => setBinding('view.tabSlot.9', ['alt+9']))
 
   const declined = new KeyboardEvent('keydown', {
@@ -215,6 +219,149 @@ it('marks only chords an action ran, so the terminal keeps a declined one', asyn
   act(() => {
     window.document.body.dispatchEvent(declined)
   })
-  expect(declined.defaultPrevented).toBe(true)
+  expect(declined.defaultPrevented).toBe(false)
   expect(keybindHandled(declined)).toBe(false)
+})
+
+it.each([
+  ['Linux x86_64', { ctrlKey: true, metaKey: false }],
+  ['MacIntel', { ctrlKey: false, metaKey: true }]
+])(
+  'leaves browser tab-switching chords (%s) untouched instead of switching profiles or opening a fresh session',
+  async (platform, mods) => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)
+    const { $activeGatewayProfile, $freshSessionRequest, $profiles } = await import('@/store/profile')
+    const { $selectedStoredSessionId, $sessions } = await import('@/store/session')
+    const { group, split } = await import('@/components/pane-shell/tree/model')
+    const { $activeTreeGroup, $layoutTree } = await import('@/components/pane-shell/tree/store')
+    const { registry } = await import('@/contrib/registry')
+    const disposers = ['workspace', 'extra'].map(id =>
+      registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null, title: id })
+    )
+
+    $profiles.set([{ is_default: true, name: 'default' } as never, { is_default: false, name: 'analyst' } as never])
+    $activeGatewayProfile.set('default')
+    $sessions.set(['s1', 's2'].map(id => ({ id }) as never))
+    $selectedStoredSessionId.set('s2')
+
+    try {
+      const { press } = await mountKeybinds()
+
+      for (const panes of [['workspace'], ['workspace', 'extra']]) {
+        $layoutTree.set(split('row', [group(panes, { active: panes.at(-1), id: 'main' })]))
+        $activeTreeGroup.set('main')
+        const freshBefore = $freshSessionRequest.get()
+
+        for (let slot = 1; slot <= 9; slot += 1) {
+          const fromInput = press({ code: `Digit${slot}`, key: String(slot), ...mods })
+          expect(fromInput.defaultPrevented).toBe(false)
+
+          const fromBody = new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            code: `Digit${slot}`,
+            key: String(slot),
+            ...mods
+          })
+
+          act(() => {
+            window.document.body.dispatchEvent(fromBody)
+          })
+          expect(fromBody.defaultPrevented).toBe(false)
+        }
+
+        expect($freshSessionRequest.get()).toBe(freshBefore)
+        expect($activeGatewayProfile.get()).toBe('default')
+      }
+    } finally {
+      disposers.forEach(dispose => dispose())
+      $layoutTree.set(null)
+      $activeTreeGroup.set(null)
+    }
+  }
+)
+
+it('lets v2 claim New session only while enabled; off retains the original shortcut', async () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
+  const { deps, press } = await mountKeybinds()
+  const { $shellChoice } = await import('@/store/shell-variant')
+  const { claimSimplifiedNewSession } = await import('@/store/simplified-new-session')
+  const claim = vi.fn(() => true)
+  const release = claimSimplifiedNewSession(claim)
+
+  try {
+    $shellChoice.set(true)
+    press({ key: 'n', code: 'KeyN', altKey: true, ctrlKey: false })
+    expect(claim).toHaveBeenCalledOnce()
+    expect(deps.startFreshSession).not.toHaveBeenCalled()
+    $shellChoice.set(false)
+    press({ key: 'n', code: 'KeyN', altKey: true, ctrlKey: false })
+    expect(claim).toHaveBeenCalledOnce()
+    expect(deps.startFreshSession).toHaveBeenCalledOnce()
+  } finally {
+    $shellChoice.set(false)
+    release()
+  }
+})
+
+it('hands the chord to the shell fresh draft when the redesigned sidebar declines it', async () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
+  const { deps, press } = await mountKeybinds()
+  const { $shellChoice } = await import('@/store/shell-variant')
+  const { claimSimplifiedNewSession } = await import('@/store/simplified-new-session')
+  // A New-chat row with nothing to start answers false instead of eating the key.
+  const release = claimSimplifiedNewSession(() => false)
+
+  try {
+    $shellChoice.set(true)
+    press({ key: 'n', code: 'KeyN', altKey: true, ctrlKey: false })
+    expect(deps.startFreshSession).toHaveBeenCalledOnce()
+  } finally {
+    $shellChoice.set(false)
+    release()
+  }
+})
+
+it('opens a fresh draft with no redesigned sidebar mounted, so a hidden pane cannot swallow the chord', async () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
+  const { deps, press } = await mountKeybinds()
+  const { $shellChoice } = await import('@/store/shell-variant')
+  const flash = vi.fn()
+
+  window.addEventListener('hermes:new-session-shortcut', flash)
+
+  try {
+    $shellChoice.set(true)
+    press({ key: 'n', code: 'KeyN', altKey: true, ctrlKey: false })
+    expect(deps.startFreshSession).toHaveBeenCalledOnce()
+    // The row's own hint ping, sidebar or not: the key visibly belongs to New chat.
+    expect(flash).toHaveBeenCalledOnce()
+  } finally {
+    window.removeEventListener('hermes:new-session-shortcut', flash)
+    $shellChoice.set(false)
+  }
+})
+
+it('gives the new-chat chord to New agent only while the Agents page hosts it', async () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
+  const { deps, press } = await mountKeybinds()
+  const { $newAgentRequest, hostNewAgentRequests } = await import('@/store/new-agent-request')
+  const host = Symbol('agents-page')
+
+  press({ key: 'n', code: 'KeyN', altKey: true, ctrlKey: false })
+  expect(deps.startFreshSession).toHaveBeenCalledOnce()
+  expect($newAgentRequest.get()).toBeNull()
+
+  const unmount = hostNewAgentRequests(host)
+
+  try {
+    press({ key: 'n', code: 'KeyN', altKey: true, ctrlKey: false })
+    expect($newAgentRequest.get()?.host).toBe(host)
+    expect(deps.startFreshSession).toHaveBeenCalledOnce()
+  } finally {
+    unmount()
+  }
+
+  press({ key: 'n', code: 'KeyN', altKey: true, ctrlKey: false })
+  expect(deps.startFreshSession).toHaveBeenCalledTimes(2)
 })

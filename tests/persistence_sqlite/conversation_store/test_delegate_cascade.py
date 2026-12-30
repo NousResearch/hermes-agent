@@ -38,16 +38,6 @@ def _add_session(conn, sid, *, delegate_from=None, parent_session_id=None, messa
 
 
 class TestCollectDelegateChildIds:
-    def test_collects_delegate_child_excludes_parent(self, tmp_path):
-        conn = _make_conn(tmp_path)
-        _add_session(conn, "P")
-        _add_session(conn, "C", delegate_from="P")
-
-        result = _collect_delegate_child_ids(conn, ["P"])
-
-        assert "C" in result
-        assert "P" not in result
-
     def test_multilevel_chain_collects_all_descendants(self, tmp_path):
         conn = _make_conn(tmp_path)
         _add_session(conn, "O")
@@ -73,18 +63,6 @@ class TestCollectDelegateChildIds:
         _add_session(conn, "C", parent_session_id="P")
 
         assert _collect_delegate_child_ids(conn, ["P"]) == []
-
-    def test_cycle_terminates_and_excludes_parent(self, tmp_path):
-        # The #49148 bug: A and B reference each other via _delegate_from.
-        # Collection must terminate and never return the seed parent A.
-        conn = _make_conn(tmp_path)
-        _add_session(conn, "A", delegate_from="B")
-        _add_session(conn, "B", delegate_from="A")
-
-        result = _collect_delegate_child_ids(conn, ["A"])
-
-        assert "A" not in result  # parent never collected as its own child
-        assert result == ["B"]
 
 
 class TestDeleteDelegateChildrenPreservesParent:

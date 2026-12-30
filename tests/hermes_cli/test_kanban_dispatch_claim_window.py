@@ -53,11 +53,11 @@ def test_reassign_inside_claim_window_does_not_spawn_unvetted_profile(
 
         monkeypatch.setattr(kbd, "check_respawn_guard", guard_then_reassign)
         res = kbd.dispatch_once(
-            conn, spawn_fn=lambda task, _ws: spawned_as.append(task.assignee) or 4242,
+            conn, spawn_fn=lambda task, _ws, board=None: spawned_as.append(task.assignee) or 4242,
         )
         task = kb.get_task(conn, tid)
         monkeypatch.setattr(kbd, "check_respawn_guard", real_guard)
-        nxt = kbd.dispatch_once(conn, spawn_fn=lambda task, _ws: spawned_as.append(task.assignee) or 4242)
+        nxt = kbd.dispatch_once(conn, spawn_fn=lambda task, _ws, board=None: spawned_as.append(task.assignee) or 4242)
 
     assert task is not None
     assert spawned_as == []
@@ -86,7 +86,7 @@ def test_reassign_before_default_fill_does_not_log_phantom_assignment(
         monkeypatch.setattr(kbda, "apply_default_assignee", assign_before_default)
         res = kbd.dispatch_once(
             conn, default_assignee="worker-a",
-            spawn_fn=lambda task, _ws: spawned_as.append(task.assignee) or 4242,
+            spawn_fn=lambda task, _ws, board=None: spawned_as.append(task.assignee) or 4242,
         )
         task = kb.get_task(conn, tid)
         assigned_payloads = [
@@ -117,7 +117,7 @@ def test_failed_default_fill_write_still_buckets_unassigned(
             raise sqlite3.OperationalError("disk I/O error")
 
         monkeypatch.setattr(kb, "_append_event", boom)
-        res = kbd.dispatch_once(conn, default_assignee="worker-a", spawn_fn=lambda task, _ws: 4242)
+        res = kbd.dispatch_once(conn, default_assignee="worker-a", spawn_fn=lambda task, _ws, board=None: 4242)
         task = kb.get_task(conn, tid)
 
     assert task is not None and not task.assignee  # the failed txn rolled the UPDATE back

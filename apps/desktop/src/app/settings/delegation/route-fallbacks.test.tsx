@@ -342,7 +342,7 @@ describe('model routes list: fallback chain', () => {
         routes={{
           options: [
             { ...BASE, fallback_providers: [SOL, QWEN] },
-            { ...BASE, name: 'single', fallback_providers: [SOL] },
+            { ...BASE, name: 'single', fallback_providers: SOL },
             { ...BASE, name: 'plain' },
             { ...BASE, name: 'none', fallback_providers: [] }
           ],

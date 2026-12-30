@@ -122,6 +122,26 @@ describe('FallbackModelsField', () => {
     expect(await screen.findByRole('option', { name: 'office-2' })).toBeTruthy()
   })
 
+  it('keeps the selected ID for a shared picker whose catalog row has a conflicting display name', async () => {
+    const { ModelSelect } = await import('./model-select')
+    const proxy = { slug: 'proxy', name: 'nous', models: ['proxy-1'] }
+    $customModels.set([])
+    render(
+      <ModelSelect
+        aria-label="Model"
+        models={proxy.models}
+        onValueChange={vi.fn()}
+        provider={proxy}
+        providerSlug="nous"
+        value="hermes-local"
+      />
+    )
+    fireEvent.click(screen.getByLabelText('Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    fireEvent.blur(screen.getByRole('textbox', { name: 'Model' }))
+    expect($customModels.get()).toEqual([{ provider: 'nous', model: 'hermes-local' }])
+  })
+
   it('remembers a custom model typed under an alias on the catalog row it resolves to', async () => {
     const office = { name: 'Office', slug: 'custom:office', aliases: ['office'], models: ['office-1', 'office-2'] }
     getGlobalModelOptions.mockResolvedValue({ providers: [office] })
@@ -143,7 +163,9 @@ describe('FallbackModelsField', () => {
   it('keeps a custom model being typed under an alias open when the catalog arrives', async () => {
     const office = { name: 'Office', slug: 'custom:office', aliases: ['office'], models: ['office-1', 'office-2'] }
     let loadCatalog = () => {}
-    getGlobalModelOptions.mockReturnValue(new Promise(resolve => (loadCatalog = () => resolve({ providers: [office] }))))
+    getGlobalModelOptions.mockReturnValue(
+      new Promise(resolve => (loadCatalog = () => resolve({ providers: [office] })))
+    )
 
     const onChange = renderField([{ provider: 'office', model: 'office-1' }])
 

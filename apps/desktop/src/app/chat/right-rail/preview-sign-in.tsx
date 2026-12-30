@@ -14,6 +14,7 @@ import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { Globe } from '@/lib/icons'
+import { cn } from '@/lib/utils'
 
 import type { PreviewSignInCredentials, PreviewSignInRequest } from '../../../../electron/preview-guest-sign-in'
 
@@ -29,19 +30,18 @@ function keepFocusOutsidePane(event: Event, pane: HTMLElement) {
   }
 }
 
-/**
- * The HTTP sign-in prompt of one Browser tab. It covers the page, not the app,
- * so the chat, the tab strip and the address bar stay usable while it waits.
- * It is app UI: the agent's tools act inside the `<webview>` and cannot see or
- * fill it. The typed values live in the form's own fields until they are sent.
- */
-export function PreviewSignIn({ webviewRef }: { webviewRef: RefObject<null | OffscreenGuest> }) {
-  const { t } = useI18n()
-  const copy = t.preview.web
-  const fieldId = useId()
+interface OpenSignIn {
+  /** Sent: only the address and the cover stay, until the page arrives. */
+  answered: boolean
+  request: PreviewSignInRequest
+  webContentsId: number
+}
+
+/** What the page in `webviewRef` asks for. `open.request.address` belongs in the
+ *  address field while it is set: that site is asking, not the page on screen. */
+export function usePreviewSignIn(webviewRef: RefObject<null | OffscreenGuest>) {
   const visible = usePaneVisible()
-  const [pane, setPane] = useState<HTMLElement | null>(null)
-  const [open, setOpen] = useState<null | { request: PreviewSignInRequest; webContentsId: number }>(null)
+  const [open, setOpen] = useState<null | OpenSignIn>(null)
 
   useEffect(
     () =>
@@ -50,7 +50,7 @@ export function PreviewSignIn({ webviewRef }: { webviewRef: RefObject<null | Off
           setOpen(current => (current?.webContentsId === webContentsId ? null : current))
         } else if (guestId(webviewRef.current) === webContentsId) {
           if (visible) {
-            setOpen({ request, webContentsId })
+            setOpen({ answered: false, request, webContentsId })
           } else {
             void window.hermesDesktop?.answerPreviewSignIn?.(webContentsId, request.id, null)
           }
@@ -59,16 +59,33 @@ export function PreviewSignIn({ webviewRef }: { webviewRef: RefObject<null | Off
     [visible, webviewRef]
   )
 
-  if (!open) {
+  const answer = (credentials: null | PreviewSignInCredentials) => {
+    if (open) {
+      setOpen(credentials && open.request.address ? { ...open, answered: true } : null)
+      void window.hermesDesktop?.answerPreviewSignIn?.(open.webContentsId, open.request.id, credentials)
+    }
+  }
+
+  return { answer, open }
+}
+
+/**
+ * The HTTP sign-in prompt of one Browser tab. It covers the page, not the app,
+ * so the chat, the tab strip and the address bar stay usable while it waits.
+ * It is app UI: the agent's tools act inside the `<webview>` and cannot see or
+ * fill it. The typed values live in the form's own fields until they are sent.
+ */
+export function PreviewSignIn({ answer, open }: ReturnType<typeof usePreviewSignIn>) {
+  const { t } = useI18n()
+  const copy = t.preview.web
+  const fieldId = useId()
+  const [pane, setPane] = useState<HTMLElement | null>(null)
+
+  if (!open || (open.answered && !open.request.coversPage)) {
     return null
   }
 
-  const { request, webContentsId } = open
-
-  const answer = (credentials: null | PreviewSignInCredentials) => {
-    setOpen(null)
-    void window.hermesDesktop?.answerPreviewSignIn?.(webContentsId, request.id, credentials)
-  }
+  const { answered, request } = open
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -77,8 +94,12 @@ export function PreviewSignIn({ webviewRef }: { webviewRef: RefObject<null | Off
   }
 
   return (
-    <div className="absolute inset-0 z-20 bg-black/22 [contain:layout]" data-slot="preview-sign-in" ref={setPane}>
-      {pane && (
+    <div
+      className={cn('absolute inset-0 z-20 [contain:layout]', request.coversPage ? 'bg-background' : 'bg-black/22')}
+      data-slot="preview-sign-in"
+      ref={setPane}
+    >
+      {pane && !answered && (
         <Dialog key={request.id} modal={false} onOpenChange={next => !next && answer(null)} open>
           <DialogContent
             className="max-h-[calc(100%-2rem)] w-[calc(100%-2rem)] max-w-sm"

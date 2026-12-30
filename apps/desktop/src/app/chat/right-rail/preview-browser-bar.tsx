@@ -67,6 +67,8 @@ interface PreviewBrowserBarProps {
   onToggleDevTools: () => void
   /** The Browser tab this bar drives; set = offer the saved-login key button. */
   tabId?: string
+  /** The site asking for a password before its page can open; the address field names it. */
+  signInUrl?: string
   /** The page's CURRENT address (it moves as the user navigates), not the
    *  target the tab was opened with. */
   url: string
@@ -150,9 +152,12 @@ export function PreviewBrowserBar({
   onToggleAnnotate,
   onToggleConsole,
   onToggleDevTools,
+  signInUrl,
   tabId,
-  url
+  url: pageUrl
 }: PreviewBrowserBarProps) {
+  // Only the field names the asking site: every other control acts on the page on screen.
+  const url = signInUrl ?? pageUrl
   const { t } = useI18n()
   const copy = t.preview.web
   // Null while the field is idle, so the address tracks navigation on its own;
@@ -168,8 +173,9 @@ export function PreviewBrowserBar({
   const shown = draft ?? pending ?? url
 
   // The page moved (or a redirect landed somewhere else entirely), so the real
-  // address supersedes what we asked for.
-  useEffect(() => setPending(null), [url])
+  // address supersedes what we asked for. So does a site asking for a password,
+  // even at the address the page on screen already has.
+  useEffect(() => setPending(null), [pageUrl, signInUrl])
 
   const commit = (value: string) => {
     const address = normalizePreviewAddress(value)
@@ -274,7 +280,7 @@ export function PreviewBrowserBar({
           onToggleConsole={onToggleConsole}
           onToggleDevTools={onToggleDevTools}
           tabId={tabId}
-          url={url}
+          url={pageUrl}
         />
       ) : (
         <ClassicBrowserTrailingControls
@@ -293,7 +299,7 @@ export function PreviewBrowserBar({
           onToggleConsole={onToggleConsole}
           onToggleDevTools={onToggleDevTools}
           tabId={tabId}
-          url={url}
+          url={pageUrl}
         />
       )}
     </div>

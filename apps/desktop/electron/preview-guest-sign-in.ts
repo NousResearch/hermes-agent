@@ -17,9 +17,13 @@ import { isPreviewGuestHidden } from './preview-guest-offscreen'
 export const PREVIEW_SIGN_IN_CHANNEL = 'hermes:preview-sign-in'
 
 export interface PreviewSignInRequest {
+  /** The address asking, when it is the page being opened and not a request of the page on screen. */
+  address?: string
+  /** It belongs to another site than the page on screen, which must not show behind the prompt. */
+  coversPage: boolean
   id: number
   origin: string
-  /** The server refused the previous answer. */
+  /** This site and area refused the answer the user just gave. */
   retry: boolean
 }
 
@@ -39,14 +43,17 @@ type Answer = (username?: string, password?: string) => void
 interface Prompt extends PreviewSignInRequest {
   answers: Answer[]
   realm: string
-  topLevel: boolean
 }
 
 interface GuestRequests {
+  /** The areas the user gave a password for since the page started loading. */
+  answered: Set<string>
   /** The user said no on this page; its remaining requests do not ask again. */
   declined: boolean
   /** Same-origin addresses that another site's frame asked for. */
   foreign: Set<string>
+  /** A password was sent for the page being opened, which has not arrived yet. */
+  opening: boolean
   /** The address of the latest top-level request, redirects included. */
   topLevelUrl: string
   /** The first is on screen; the rest wait their turn. */
@@ -112,13 +119,32 @@ function announce(owner: WebContents, webContentsId: number, prompt: Prompt | un
     return
   }
 
-  const request = prompt ? { id: prompt.id, origin: prompt.origin, retry: prompt.retry } : null
+  const request = prompt
+    ? {
+        address: prompt.address,
+        coversPage: prompt.coversPage,
+        id: prompt.id,
+        origin: prompt.origin,
+        retry: prompt.retry
+      }
+    : null
+
   owner.send(PREVIEW_SIGN_IN_CHANNEL, { request, webContentsId } satisfies PreviewSignInEvent)
 }
 
+/** Chromium remembers a password per site and area (realm), and asks per area. */
+const areaOf = (prompt: Pick<Prompt, 'origin' | 'realm'>) => `${prompt.origin} ${prompt.realm}`
+
 export function watchPreviewGuestSignIn(guest: WebContents): void {
   const { hostWebContents: owner, id, session } = guest
-  const requests: GuestRequests = { declined: false, foreign: new Set(), prompts: [], topLevelUrl: '' }
+  const requests: GuestRequests = {
+    answered: new Set(),
+    declined: false,
+    foreign: new Set(),
+    opening: false,
+    prompts: [],
+    topLevelUrl: ''
+  }
 
   if (!owner) {
     return
@@ -126,6 +152,14 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
 
   requestsByGuest.set(guest, requests)
   watchRequestOrigins(session)
+
+  // The page the password was for has arrived, or never will.
+  const settle = () => {
+    if (requests.opening) {
+      requests.opening = false
+      announce(owner, id, requests.prompts[0])
+    }
+  }
 
   // The page that asked is gone, so nobody waits for the answer any more.
   const release = (gone: (prompt: Prompt) => boolean) => {
@@ -142,11 +176,12 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
 
   guest.on('login', (event, details, authInfo: AuthInfo, callback: Answer) => {
     const origin = parseHttp(details.url)?.origin
+    const pageOrigin = parseHttp(guest.getURL())?.origin
     const address = addressOf(details.url)
     const topLevel = details.isRequestForNavigation && address === requests.topLevelUrl
 
     const ownRequest =
-      !requests.declined && origin === parseHttp(guest.getURL())?.origin && !requests.foreign.has(address)
+      !requests.declined && origin === pageOrigin && !requests.foreign.has(address)
 
     if (authInfo.isProxy || !origin || isPreviewGuestHidden(guest) || !(topLevel || ownRequest)) {
       return
@@ -164,32 +199,38 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
     }
 
     requests.prompts.push({
+      address: topLevel ? address : undefined,
       answers: [callback],
+      coversPage: topLevel && origin !== pageOrigin,
       id: ++nextId,
       origin,
       realm: authInfo.realm,
-      retry: !details.firstAuthAttempt,
-      topLevel
+      retry: requests.answered.has(areaOf({ origin, realm: authInfo.realm }))
     })
 
     if (requests.prompts.length === 1) {
+      requests.opening = false
       announce(owner, id, requests.prompts[0])
     }
   })
 
   guest.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument) {
+      requests.answered.clear()
       requests.declined = false
       requests.foreign.clear()
       release(() => true)
+      settle()
     }
   })
   // Stop pressed while the page itself was waiting for the password.
   guest.on('did-stop-loading', () => {
     if (!guest.isLoadingMainFrame()) {
-      release(prompt => prompt.topLevel)
+      release(prompt => Boolean(prompt.address))
+      settle()
     }
   })
+  guest.on('did-navigate', settle)
   guest.on('render-process-gone', () => release(() => true))
   guest.once('destroyed', () => release(() => true))
 }
@@ -209,6 +250,17 @@ export function answerPreviewSignIn(
 
   const prompt = requests.prompts.shift()!
   requests.declined ||= !credentials
+
+  if (credentials) {
+    requests.answered.add(areaOf(prompt))
+  }
+
   prompt.answers.forEach(answer => (credentials ? answer(credentials.username, credentials.password) : answer()))
-  announce(sender, guest.id, requests.prompts[0])
+
+  // The window keeps the new address up until the page behind the password arrives.
+  requests.opening = Boolean(credentials && prompt.address && !requests.prompts.length)
+
+  if (!requests.opening) {
+    announce(sender, guest.id, requests.prompts[0])
+  }
 }

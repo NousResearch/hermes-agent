@@ -28,7 +28,7 @@ function openTab(page = `${SITE}/`) {
   /** One request that the server answers with 401; returns Electron's callback. */
   const challenge = (
     url: string,
-    { first = true, frame = SITE, isProxy = false, realm = 'admin', type = 'mainFrame' } = {}
+    { frame = SITE, isProxy = false, realm = 'admin', type = 'mainFrame' } = {}
   ) => {
     const preventDefault = vi.fn()
     const callback = vi.fn()
@@ -37,7 +37,7 @@ function openTab(page = `${SITE}/`) {
     guest.emit(
       'login',
       { preventDefault },
-      { firstAuthAttempt: first, isRequestForNavigation: /Frame$/.test(type), url },
+      { isRequestForNavigation: /Frame$/.test(type), url },
       { isProxy, realm },
       callback
     )
@@ -57,13 +57,12 @@ describe('watchPreviewGuestSignIn', () => {
     const first = challenge(`${SITE}/admin?x=1#top`)
 
     expect(first.held).toBe(true)
-    expect(shown()).toMatchObject({ origin: SITE, retry: false })
+    expect(shown()).toMatchObject({ address: `${SITE}/admin?x=1`, origin: SITE, retry: false })
 
     answerPreviewSignIn(sender, guest, shown()!.id, { password: 'wrong', username: 'me' })
     expect(first.callback).toHaveBeenCalledExactlyOnceWith('me', 'wrong')
-    expect(shown()).toBeNull()
 
-    const second = challenge(`${SITE}/admin?x=1`, { first: false })
+    const second = challenge(`${SITE}/admin?x=1`)
     expect(shown()).toMatchObject({ retry: true })
 
     answerPreviewSignIn(sender, guest, shown()!.id, null)
@@ -71,6 +70,36 @@ describe('watchPreviewGuestSignIn', () => {
 
     // The 401 page's own protected pictures do not ask what the user just declined.
     expect(challenge(`${SITE}/logo.png`, { type: 'image' }).held).toBe(false)
+  })
+
+  it('names the next site of a redirect, without blaming the password the first one accepted', () => {
+    const { challenge, guest, sender, shown } = openTab()
+    challenge(`${SITE}/jump`)
+    expect(shown()).toMatchObject({ coversPage: false, origin: SITE })
+    answerPreviewSignIn(sender, guest, shown()!.id, { password: 'p', username: 'u' })
+
+    challenge('http://next.test/end')
+    expect(shown()).toMatchObject({
+      address: 'http://next.test/end',
+      coversPage: true,
+      origin: 'http://next.test',
+      retry: false
+    })
+
+    // Another area of the site that just refused a password has refused nothing yet.
+    answerPreviewSignIn(sender, guest, shown()!.id, { password: 'wrong', username: 'u' })
+    challenge('http://next.test/logs', { realm: 'logs' })
+    expect(shown()).toMatchObject({ retry: false })
+  })
+
+  it('keeps the asking address up until the page behind the password arrives', () => {
+    const { challenge, guest, sender, shown } = openTab()
+    challenge('http://next.test/')
+    answerPreviewSignIn(sender, guest, shown()!.id, { password: 'p', username: 'u' })
+    expect(shown()).not.toBeNull()
+
+    guest.emit('did-navigate')
+    expect(shown()).toBeNull()
   })
 
   it.each([

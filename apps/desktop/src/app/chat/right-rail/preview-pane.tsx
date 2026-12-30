@@ -90,7 +90,7 @@ import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
-import { PreviewSignIn } from './preview-sign-in'
+import { PreviewSignIn, usePreviewSignIn } from './preview-sign-in'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
 
 type PreviewWebview = HTMLElement &
@@ -387,6 +387,13 @@ function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtml
 
 const filePathOf = (target: PreviewTarget) => target.path || target.source
 
+/** The tab's own name, or the address when the name only repeats it. */
+function previewLabelFor(target: PreviewTarget, url: string): string {
+  const address = compactUrl(url)
+
+  return target.label && target.label.replace(/\/$/, '') !== address.replace(/\/$/, '') ? target.label : address
+}
+
 /** The body of a tab that is not a web page: a generated artifact or a file. */
 function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
   return props.target.kind === 'artifact' ? (
@@ -488,6 +495,7 @@ export function PreviewPane({
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
   const noteGuestReady = usePreviewGuestOffscreen(webviewRef, tabId)
+  const signIn = usePreviewSignIn(webviewRef)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
@@ -568,15 +576,12 @@ export function PreviewPane({
   const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
   const reloadPreview = reloads.reloadPreview
 
-  const currentLabel = compactUrl(currentUrl)
-
   // Nothing loaded: no address yet, or the blank page itself. A webview on
   // `about:blank` paints a white void that reads as broken next to the app's
   // dark chrome, so the pane says what it is instead.
   const isBlankPage = isWebPreview && !isRemoteHtml && (!currentUrl || /^about:blank\/?$/i.test(currentUrl))
 
-  const previewLabel =
-    target.label && target.label.replace(/\/$/, '') !== currentLabel.replace(/\/$/, '') ? target.label : currentLabel
+  const previewLabel = previewLabelFor(target, currentUrl)
 
   const restartingServer =
     previewServerRestart?.status === 'running' &&
@@ -1565,6 +1570,7 @@ export function PreviewPane({
             onToggleAnnotate={toggleAnnotate}
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
+            signInUrl={signIn.open?.request.address}
             tabId={tabId}
             url={currentUrl}
           />
@@ -1614,7 +1620,7 @@ export function PreviewPane({
               restarting={restartingServer}
             />
           )}
-          <PreviewSignIn webviewRef={webviewRef} />
+          <PreviewSignIn {...signIn} />
           <PreviewAnnotateAndConsoleOverlays
             advanced={advanced}
             annotate={annotate}

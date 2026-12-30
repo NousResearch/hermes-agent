@@ -41,13 +41,15 @@ export function installCaptureStatus(bridge: MainWorldBridge, { ask, onChanged }
 
       // Weak, as in Chromium: a status lives as long as the page holds it or listens to it.
       const tracked = new Set<{ name: CaptureName; state?: CaptureState; status: WeakRef<PermissionStatus> }>()
+      let listening = false
 
       const tools = {
         async correct(answer: Promise<PermissionStatus>, name: CaptureName) {
           const status = await answer
           const entry = { name, state: undefined as CaptureState | undefined, status: new WeakRef(status) }
 
-          if (!tracked.size) {
+          if (!listening) {
+            listening = true
             listen(() => void tools.refresh())
           }
 

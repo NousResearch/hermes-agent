@@ -21,6 +21,7 @@ class FakePermissions {
 
 let state: CaptureState
 let changed: () => void
+let subscribed = 0
 const ask = vi.fn(async () => state)
 const original = FakePermissions.prototype.query
 
@@ -30,7 +31,7 @@ beforeEach(() => {
   vi.stubGlobal('Permissions', FakePermissions)
   installCaptureStatus(
     { executeInMainWorld: ({ args = [], func }) => (func as (...values: unknown[]) => unknown)(...args) },
-    { ask, onChanged: listener => (changed = listener) }
+    { ask, onChanged: listener => ((changed = listener), subscribed++) }
   )
 })
 
@@ -69,4 +70,17 @@ it("keeps the browser's answer where main does not know the page", async () => {
   ask.mockRejectedValueOnce(new Error('No handler registered'))
 
   expect((await new FakePermissions().query({ name: 'camera' })).state).toBe('denied')
+})
+
+it('listens for changes once, also after every status it knew is gone', async () => {
+  subscribed = 0
+  ask.mockRejectedValue(new Error('gone'))
+
+  try {
+    await new FakePermissions().query({ name: 'camera' })
+    await new FakePermissions().query({ name: 'camera' })
+    expect(subscribed).toBe(1)
+  } finally {
+    ask.mockImplementation(async () => state)
+  }
 })

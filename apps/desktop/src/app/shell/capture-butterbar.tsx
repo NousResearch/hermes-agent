@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useMemo } from 'react'
+import { type CSSProperties, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 
 import { captureIcon } from '@/app/chat/right-rail/preview-capture-button'
@@ -17,9 +17,9 @@ function CaptureNotice({ capture: { site, stop, tabId, use } }: { capture: PageC
   const navigate = useNavigate()
 
   return (
-    <li className="flex min-w-0 items-center gap-1" title={copy.captureAway[use](site)}>
+    <li className="flex shrink-0 items-center gap-1" title={copy.captureAway[use](site)}>
       <Codicon className="shrink-0" name={captureIcon(use)} size="0.8125rem" />
-      <span className="truncate">{copy.captureAway[use](site)}</span>
+      <span className="max-w-(--site-width) truncate">{copy.captureAway[use](site)}</span>
       <Button
         aria-label={`${copy.captureShow}: ${site}`}
         className={BUTTON}
@@ -56,7 +56,13 @@ export function CaptureButterbar() {
             holds: true,
             id: 'page-capture',
             node: (
-              <ul className="flex min-w-0 items-center gap-4" data-slot="page-captures">
+              // The names give way first. When the buttons alone no longer fit, the row scrolls to them.
+              <ul
+                className="flex min-w-0 items-center gap-4 overflow-x-auto [scrollbar-width:none]"
+                data-slot="page-captures"
+                onWheel={event => event.currentTarget.scrollBy({ left: event.deltaY })}
+                style={{ '--site-width': `max(5rem, calc(100vw / ${captures.length} - 14rem))` } as CSSProperties}
+              >
                 {captures.map(capture => (
                   <CaptureNotice capture={capture} key={capture.tabId} />
                 ))}

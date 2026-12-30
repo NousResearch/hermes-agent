@@ -544,8 +544,9 @@ steps. For a reviewed listing:
    into a clean package folder, for example `agents/palette-notes/` in your
    own repository. Change the name, credit, version and task. Keep the
    personality in `SOUL.md` and the skill with all its supporting files.
-2. In `distribution.yaml`, put starter instructions, prompts, playbooks and
-   routine summaries under `marketplace`. Keep setup declarations at the top
+2. In `distribution.yaml`, put starter instructions, prompts, skill
+   summaries (the `playbooks` field) and routine summaries under
+   `marketplace`. Keep setup declarations at the top
    level. A plugin entry names a reviewed catalog plugin, pins its exact
    `sha` as `ref` and says whether it’s `required`. Use `false` for an optional
    enhancement like Accent Picker. Never bundle plugin code, account data or

@@ -69,6 +69,30 @@ your-repository/
 The package can also be the root of its own repository. Then every other file there, such as a README, is part of
 the package and is checked too.
 
+### Size limits and file types [#size-limits-and-file-types]
+
+The limits are for the **whole package**, not for each skill:
+
+| Limit | Value |
+|---|---|
+| Files in the package | 400 |
+| Size of any one file | 1 MB |
+| Size of all files together | 10 MB |
+
+Every file in the package folder counts: `distribution.yaml`, `SOUL.md`, the skills with their templates and scripts, the
+picture and the license. Files elsewhere in your repository do not count, unless the package is the repository root.
+
+A package can hold:
+
+- **Text** in UTF-8, such as Markdown, YAML, JSON, HTML, SVG, CSS and scripts.
+- **Pictures:** PNG, JPEG, GIF, WebP, AVIF, BMP and ICO.
+- **Fonts:** TTF, OTF, WOFF and WOFF2.
+- **Audio:** MP3, WAV and Ogg.
+- **PDF.**
+
+Anything else is refused, including video, archives, compiled programs and Office files. If something is too big,
+shrink it or leave it out.
+
 ### Path A: package an agent you already built
 
 An agent lives in `~/.hermes/profiles/<name>/`. `hermes profile show <name>` prints the exact path. The files of your
@@ -109,7 +133,11 @@ No `jq`? Copy those six fields by hand. Now edit the file:
 
 - Delete routines you do not want to share.
 - Give each `id` a readable name, such as `weekly-brief`.
-- Set `deliver` to `local` or `inbox`. Anything else, such as `origin` or a chat ID, is refused.
+- Set `deliver` to `inbox`, so the result arrives in the user's Hermes Inbox. `local` keeps it only in the routine's
+  run history, where people rarely look, and it is what you get if you leave `deliver` out. Anything else, such as
+  `origin` or a chat ID, is refused.
+- If the routine depends on something the user has to choose, start its prompt with a
+  [setup check](#routines-check-the-setup-first).
 - List only skills that are in the package. One-time jobs are refused; a routine must repeat.
 - Do not add `enabled` or `state`; packaged routines always arrive paused. If you change `schedule.expr` or
   `schedule.minutes`, update `schedule.display` to match (or remove `display`).
@@ -228,7 +256,35 @@ routines:
     description: "One-line summary shown in the Marketplace."
 ```
 
-Keep the top-level `description` to one line of about 90 characters; cards cut off longer ones.
+Keep the top-level `description` to one line of about 90 characters; cards cut off longer ones. If the agent cannot do
+its main job without an account or a key, say so there. X Pulse does: "Needs an xAI sign-in or API key."
+
+The agent's page shows `playbooks` under the heading **Skills**. Only the field name is different.
+
+### Routines: check the setup first [#routines-check-the-setup-first]
+
+A routine arrives paused, but a user can turn it on before telling the agent what to work on. Nobody is there to
+answer a question when it runs. Without a check, the agent may pick a repository or website by itself, search the
+user's computer, and spend money on model calls. Or it finds nothing and says nothing.
+
+So when a routine needs a choice from the user, put a check at the start of its `prompt`:
+
+```text
+First check the setup. You need the website to watch. Look only in this prompt and your memory. Saved memory is
+already in your context; if you see none there, it is empty, so don't open files to check. If there is no website,
+use no other tools, reply with this and stop: "I don't have a website to watch yet. Tell me in chat which one."
+Never pick one yourself or look for logins. Never answer a missing setup with [SILENT]. Otherwise continue.
+```
+
+Then write the task. The check does four things:
+
+- It names what is missing and tells the user how to fix it.
+- It says where to look, so the agent does not search the disk.
+- It stops before the agent does any work.
+- It keeps `[SILENT]`, which sends nothing, for "nothing changed".
+
+With `deliver: inbox`, the user sees that message. A prompt guides the model but does not force it, so run the
+routine once with nothing set up and read what it did. A routine that works without any choice does not need a check.
 
 ### Setup: what the agent needs [#setup-what-the-agent-needs]
 
@@ -262,12 +318,16 @@ mcp_servers:
 - **Plugins** must be in the [plugin catalog](https://github.com/NousResearch/hermes-agent/tree/main/plugin-catalog).
   Copy `ref` from the `sha` in `plugin-catalog/<name>.yaml`. Your agent keeps that commit, so a later plugin release
   does not break it.
+- **Scripts.** In a skill, call a script through its interpreter, as in `python3 scripts/report.py`. An update does not
+  change whether a script that people already have can be run directly.
 - **Keys.** Put the variable's name in `env_requires` and write `${NAME}` where the value goes. Never write a value
   anywhere in the package, and never put `${NAME}` in a `url`.
 - **MCP servers** have an HTTPS `url`, or a local `command` with `args` and optional `env` (using `${NAME}` for keys). A local command runs on the user's computer,
   so pin the version it downloads, as in `args: ["-y", "package@1.2.3"]`. Both kinds arrive switched off. The agent's
   page shows the whole command or the address, and the name of every variable you send. Use `description` to say what
   the server is for, and what the agent does while it is off.
+- **What the user sees.** Items with `required: true` are listed next to **Add agent** and come first in the setup.
+  **Start chat** stays hidden while one of them is known to be missing. Optional items can be skipped.
 - **Costs.** Say what is paid, in the Marketplace text and before the agent spends anything.
 - **Somebody else's work.** Check that its license allows this, keep its copyright notice in `LICENSE`, and name its
   author first in `author`. See the
@@ -377,6 +437,7 @@ First, a last look:
 - [ ] The package has no private file, name, path or link, and you read every file yourself.
 - [ ] You tried each starter in a fresh copy with optional setup skipped.
 - [ ] Every skill has a `playbooks` line, and every job a `routines` line.
+- [ ] You ran each routine once with nothing set up. It said what to set up, or did useful work without it.
 - [ ] The commit is pushed, and `sha` is its full 40 characters.
 - [ ] Both checks pass, and you explained each warning.
 - [ ] The PR adds one file: `agent-catalog/<name>.yaml`.
@@ -419,6 +480,7 @@ The first part of a message says which check it is. These are the common ones.
 | `no private or runtime files — remove memories, chats, …` | Delete the files it lists. If there are many, you probably unpacked an export. Start again with [Path A](#path-a-package-an-agent-you-already-built) |
 | `no symlinks — replace with real files` | Copy the real file in |
 | `file names — move into a folder with a SKILL.md` | Everything under `skills/` belongs in a skill's folder |
+| `package size — … the limit is …` or `over 1024 KB` | Remove or shrink files. The [limits](#size-limits-and-file-types) are for the whole package |
 | `reviewable files — ship text, or whole images, …` | Remove the binary, archive or `.DS_Store` it names, or save the picture again in the format its name says |
 | `no credentials — looks like a real key or token` | Remove it, and replace that key where you got it. Then use `${NAME}` and `env_requires` |
 | `no hidden text — remove the invisible characters` | Retype that line. They often come from pasting |
@@ -512,8 +574,9 @@ fails the build if the two differ.
 15. **Risky behavior is disclosed.** The PR says what data the agent reads, keeps or sends, which outside
     services it contacts, and what its scripts do. Usage reporting is opt-in.
 16. **Only files a person can read.** UTF-8 text, and whole images, fonts, audio and PDF that match their
-    extension and hold nothing else. No binaries, bytecode or archives. At most 400 files, 1 MB each and
-    10 MB in total. Files under `skills/` belong to a folder with a `SKILL.md`.
+    extension and hold nothing else. No binaries, bytecode or archives. The whole package has at most 400 files
+    and 10 MB in total, and no single file is over 1 MB. Files under `skills/` belong to a folder with a
+    `SKILL.md`.
 17. **Compatibility is truthful.** `version` matches the pinned package. `requires_hermes` is the oldest Hermes
     that works, and never newer than the current release.
 18. **One listing per agent.** A copy of a listed agent with a new name or small changes is declined; send the
@@ -552,5 +615,6 @@ agent's routines are paused.
 - **Removal** also adds the agent to
   [`removed.yaml`](https://github.com/NousResearch/hermes-agent/blob/main/agent-catalog/README.md#removedyaml-the-blocklist), for security or policy
   problems. Hermes then refuses to add, install (including via `hermes profile install <url>`), or update it, shows
-  the reason to people who have it, disables its shipped skills, and pauses its routines once per recall. They can
-  still chat (keeping their memories and their own skills) and turn a routine back on.
+  the reason to people who have it, disables its shipped skills, and pauses its routines once per recall. Shipped
+  skills that were copied into a clone of the agent are disabled too. People can still chat (keeping their memories
+  and their own skills) and turn a routine back on.

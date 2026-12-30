@@ -62,8 +62,9 @@ Presence in this directory **is** the trust signal. The rules that keep it meani
 15. **Risky behavior is disclosed.** The PR says what data the agent reads, keeps or sends, which outside
     services it contacts, and what its scripts do. Usage reporting is opt-in.
 16. **Only files a person can read.** UTF-8 text, and whole images, fonts, audio and PDF that match their
-    extension and hold nothing else. No binaries, bytecode or archives. At most 400 files, 1 MB each and
-    10 MB in total. Files under `skills/` belong to a folder with a `SKILL.md`.
+    extension and hold nothing else. No binaries, bytecode or archives. The whole package has at most 400 files
+    and 10 MB in total, and no single file is over 1 MB. Files under `skills/` belong to a folder with a
+    `SKILL.md`.
 17. **Compatibility is truthful.** `version` matches the pinned package. `requires_hermes` is the oldest Hermes
     that works, and never newer than the current release.
 18. **One listing per agent.** A copy of a listed agent with a new name or small changes is declined; send the
@@ -132,12 +133,18 @@ not_my_job: What it will not do.
 instructions: How to start.
 starters: [{label: "...", prompt: "..."}]
 playbooks: [{name: "...", title: "...", description: "..."}]
-routines: [{id: "...", name: "...", description: "...", schedule: "0 9 * * 1", deliver: local}]
+routines: [{id: "...", name: "...", description: "...", schedule: "0 9 * * 1", deliver: inbox}]
 plugins: [{name: accent-picker, ref: "<sha in plugin-catalog/accent-picker.yaml>", required: false}]
 connectors: [{slug: "...", name: "...", description: "...", required: false}]
 mcp_servers: [{name: "...", description: "...", url: "https://...", required: false}]
 env_requires: [{name: SOME_KEY, description: "...", required: true}]
 ```
+
+`playbooks` is the list of the agent's skills. The agent's page shows it as **Skills**.
+
+`deliver` is `inbox` or `local`, and `local` when it is left out. Use `inbox`, so the user sees the result; `local` keeps
+it only in the run history. A routine that depends on something the user has to choose starts its prompt with a
+[setup check](https://hermes-agent.nousresearch.com/docs/developer-guide/agent-catalog-submission#routines-check-the-setup-first).
 
 A routine's prompt stays in the package, not in the listing. The guide has a
 [field by field table](https://hermes-agent.nousresearch.com/docs/developer-guide/agent-catalog-submission#5-write-the-listing)
@@ -208,7 +215,7 @@ An agent pulled for a security or policy reason is deleted and recorded in `remo
 date. Hermes refuses to add, install (including directly via `hermes profile install <url>`), or update anything
 that matches its name or repository. People who already added it keep their copy, chats, memories, and their own
 skills. Hermes shows them the reason, disables the agent's shipped skills, and pauses its routines once per recall;
-a routine they turn back on stays on.
+a routine they turn back on stays on. Shipped skills that were copied into a clone of the agent are disabled too.
 
 Delisting is different. An agent that is unmaintained, replaced or no longer meets a rule is only deleted from
 the catalog. It is welcome back once the problem is fixed. When a new rule affects listed agents, their authors

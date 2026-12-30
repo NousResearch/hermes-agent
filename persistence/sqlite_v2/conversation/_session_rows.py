@@ -52,9 +52,9 @@ __all__ = [
     "live_counts",
     "load_now",
     "load_texts",
-    "record_source",
     "marker",
     "read_rows",
+    "record_source",
     "same_json",
     "sidecars_of",
     "title_source_of",
@@ -325,7 +325,7 @@ class ListedPrompts:
     statement when the first of the listing's records reads its ``system_prompt``, and held by that listing's records
     until each has read its own (nothing is shared between listings). A listing reads no prompt body until then."""
 
-    __slots__ = ("_holder", "_lock", "_wanted", "_texts")
+    __slots__ = ("_holder", "_lock", "_texts", "_wanted")
 
     def __init__(self, holder: Any) -> None:
         self._holder = holder
@@ -712,7 +712,7 @@ def _usage_sql() -> str:
     full = rollup._totals_sql(fold=False)
     select = "SELECT " + ", ".join(expr for _, expr in rollup._TOTALS_COLUMNS)
     tail = re.search(r"\n    CROSS JOIN \(\n        SELECT COUNT\(\*\) FILTER \(WHERE m\.kind IN .*?FROM messages m WHERE m\.session_id = \?1 "
-                     r"AND m\.seq > [^\n]*\) t", full, re.S)
+                     r"AND m\.seq > [^\n]*\) t", full, re.DOTALL)
     assert full.startswith(select) and tail is not None, "p3.totals changed shape"
     narrowed = full.replace(tail.group(0), "")
     return "SELECT " + ", ".join(expr for name, expr in rollup._TOTALS_COLUMNS if not name.startswith("t_")) + \

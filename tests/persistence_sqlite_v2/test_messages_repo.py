@@ -639,6 +639,28 @@ def test_a_carried_copy_takes_its_rows_reactions_seen_or_not(store: Any, write: 
     assert not any((row.display_metadata or {}).get("reactions") for row in shown)
 
 
+def test_reaction_on_newest_message_after_compress_shows_on_display(store: Any):
+    """After /compress keeps the newest messages as hidden model-only copies, a reaction addressed without a row id
+    (latest_row_id -> set_reaction) lands on the displayed original and shows on the DISPLAY page."""
+    sid = seed_session(store, "react-after-compress")
+    m = store.messages
+    ids = [o.id for o in m.append_batch(sid, [
+        NewMessage("user", "old", timestamp=1.0), NewMessage("assistant", "older", timestamp=2.0),
+        NewMessage("user", "ask", timestamp=3.0), NewMessage("assistant", "answer", timestamp=4.0)]).outcomes]
+    held = [NewMessage.from_live(x.as_openai_message()) for x in m.read_conversation(
+        sid, ConversationRequest(include_row_ids=True))]
+    m.compact(sid, [NewMessage("user", "[CONTEXT COMPACTION] summary", compressed_summary=True), *held[2:]])
+    row_id = m.latest_row_id(sid, role="assistant")
+    assert row_id == ids[3]
+    assert [r.emoji for r in m.set_reaction(sid, row_id, "👍", author="user")] == ["👍"]
+    page = m.read_transcript_page(sid, TranscriptRead(view=TranscriptView.DISPLAY, limit=50, latest=True)).rows
+    answer = [r for r in page if r.content == "answer"][-1]
+    assert answer.id == ids[3]
+    assert [r["emoji"] for r in (answer.display_metadata or {}).get("reactions", [])] == ["👍"]
+    assert [(u.row_id, u.emoji) for u in m.take_unseen_reactions(sid)] == [(ids[3], "👍")]
+    assert m.latest_row_id(sid, role="user") == ids[2]
+
+
 def test_compression_cooldown(store: Any):
     sid = seed_session(store, "cool")
     assert store.messages.read_compression_cooldown(sid, 0.0) is None

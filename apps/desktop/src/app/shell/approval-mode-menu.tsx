@@ -25,6 +25,7 @@ import {
 } from '@/store/approval-mode'
 import { $frontContentPane } from '@/store/session-focus'
 
+import { ApprovalMenuNotes } from './approval-menu-notes'
 import { selectApprovalModeForOwner, useApprovalOwnerRequester, useApprovalOwnerSync } from './approval-owner'
 
 const declaresPerProfileApprovals = (paneId: string): boolean =>
@@ -96,21 +97,7 @@ export function useApprovalModeStatusbarItem(
   const menu = (
     <>
       <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
-      {!read && (
-        <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
-          {copy.unreadDescription}
-        </DropdownMenuLabel>
-      )}
-      {showYolo && (
-        <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
-          {copy.yoloDescription}
-        </DropdownMenuLabel>
-      )}
-      {managed && (
-        <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
-          {copy.managedDescription}
-        </DropdownMenuLabel>
-      )}
+      <ApprovalMenuNotes managed={managed} read={read} yolo={showYolo} />
       <DropdownMenuSeparator />
       <DropdownMenuRadioGroup
         onValueChange={value => {

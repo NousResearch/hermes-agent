@@ -78,3 +78,19 @@ def test_a_heredoc_a_carried_shell_runs_still_asks(command):
 ])
 def test_searches_that_delete_nothing_do_not_ask(command):
     assert detect_dangerous_command(command)[0] is False
+
+
+_RUN = 'find . -exec sudo rm {} +'
+
+
+@pytest.mark.parametrize("substitution, runs", [
+    ("$(cat <<< v1.2)", False), ("$(printf %s $((1<<2)))", False), ("$(echo 'a << b')", False),
+    ("$(case x in x) echo y;; (z) echo z;; esac)", False), ("$(echo 'case x in y')", False), ("$(echo in case we log in)", False),
+    ("$( (case x in x) echo y;; esac); date)", False), ("$(cat <<X\nit's 1) or (2\nX\n)", False),
+    ("$(case x in x) date;; y) date;; esac; RUN)", True),
+    ("$( (case x in x) echo y;; esac); RUN)", True), ("$(cat <<X\nit's 1) or (2\nX\nRUN)", True),
+    ("$(cat <<X\n$(RUN)\nX\n)", True), ("$(cat <<< v1.2; RUN)", True), ("$(echo $((1<<2)); RUN)", True)])
+def test_the_text_after_a_substitution_in_a_heredoc_is_not_code(substitution, runs):
+    """What stands in the `$(...)` runs, the note around it does not."""
+    note = f"cat <<EOF\nBuilt {substitution.replace('RUN', _RUN)} today\n{_RUN}\nEOF"
+    assert detect_dangerous_command(note)[0] is runs

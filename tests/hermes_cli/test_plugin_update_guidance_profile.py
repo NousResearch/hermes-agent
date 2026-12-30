@@ -72,3 +72,14 @@ def test_refusing_an_unattended_activation_names_the_profile(tmp_path, monkeypat
         tx.consent_turning_on(target, tmp_path / "staged", {"name": "quiet"}, interactive=True)
 
     assert "-p writer plugins update quiet" in str(exc.value)
+
+
+def test_update_all_summary_names_the_profile_that_raised_it(tmp_path, monkeypatch):
+    from hermes_cli.plugins_auto_update import summary_lines
+
+    monkeypatch.setenv("HERMES_HOME", str(_profile_home(tmp_path, "writer", sticky="mats")))
+    outcome = {"results": [{"name": "held", "status": "needs_review", "detail": ""}], "skipped": []}
+
+    lines = summary_lines(outcome)
+
+    assert any("-p writer plugins update <name>" in line for line in lines)

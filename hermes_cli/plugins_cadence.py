@@ -369,20 +369,23 @@ def _run_check_locked(
         log.debug("plugin-check receipt write failed", exc_info=True)
 
     # ONE actionable line (a log, not a system-prompt mutation — cache safe)
+    from hermes_constants import profile_cli_selector
+
+    profile = profile_cli_selector()  # a bare `hermes` follows the sticky profile, not this one
     updates = [r for r in results if getattr(r, "update_available", None) is True]
     needs_fixing = [r for r in results if getattr(r, "needs_fixing", None)]
     if updates:
         names = ", ".join(r.name for r in updates)
         log.info(
-            "plugin updates available: %s — run `hermes plugins check-updates` "
-            "and `hermes plugins update <name>`",
+            f"plugin updates available: %s — run `hermes {profile}plugins check-updates` "
+            f"and `hermes {profile}plugins update <name>`",
             names,
         )
     if needs_fixing:
         names = ", ".join(r.name for r in needs_fixing)
         log.warning(
-            "plugin update_url mismatches need attention: %s — run "
-            "`hermes plugins trust-update-url <name>` after review",
+            f"plugin update_url mismatches need attention: %s — run "
+            f"`hermes {profile}plugins trust-update-url <name>` after review",
             names,
         )
 

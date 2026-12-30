@@ -11,7 +11,7 @@ import { $worktreeRefreshToken } from '@/store/projects'
 import { rankSessions } from '../order'
 
 import { projectOwnerRoute } from './gateway-project-rows'
-import { sessionRecency, type SidebarProjectTree, uniqueConversations } from './workspace-groups'
+import { type SessionOwnerKey, sessionRecency, type SidebarProjectTree, uniqueConversations } from './workspace-groups'
 
 // Page size when revealing more already-loaded rows within a workspace group.
 export const SIDEBAR_GROUP_PAGE = 5
@@ -71,13 +71,15 @@ export const latestProjectSessions = (project: SidebarProjectTree, limit: number
 // Once the user asks for the rest, the project's full lanes are fetched on
 // demand. The live overlay wins on duplicates (a chat compressed since then has
 // a new id), but can include rows older than some hydrated rows, so order the
-// combined result, not just each half.
+// combined result, not just each half. Home lists several gateways' chats, which
+// can share an id: `ownerKey` keeps those apart.
 export const expandedProjectSessions = (
   preview: SessionInfo[],
   hydrated: SidebarProjectTree,
-  rankIds: readonly string[]
+  rankIds: readonly string[],
+  ownerKey?: SessionOwnerKey
 ): SessionInfo[] => {
-  const rows = uniqueConversations([...preview, ...projectSessions(hydrated)])
+  const rows = uniqueConversations([...preview, ...projectSessions(hydrated)], ownerKey)
 
   return rankSessions(
     rows.sort((a, b) => sessionRecency(b) - sessionRecency(a)),

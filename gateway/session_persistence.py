@@ -716,10 +716,17 @@ class SessionPersistenceMixin(SessionStoreHost):
         if store is None:
             raise LookupError("session database unavailable")
         raw = store.state_meta.get(self._chat_labels_meta_key(platform, scope_id, chat_id))
-        if not raw:
+        if raw is None:
             return None
-        chat_name, chat_topic = json.loads(raw)
-        return chat_name, chat_topic
+        # A read error lets the relay retry. Returning None would cache a missing label.
+        try:
+            labels = json.loads(raw)
+        except (ValueError, RecursionError) as exc:
+            raise LookupError("invalid stored chat labels") from exc
+        if not (isinstance(labels, list) and len(labels) == 2
+                and all(label is None or isinstance(label, str) for label in labels)):
+            raise LookupError("invalid stored chat labels")
+        return labels[0], labels[1]
 
     def _load_routing_rows_into(self, entries: dict[str, Any], held: dict[str, Any]) -> bool:
         """Load state.db routing entries into *entries*/*held*; False when unavailable or failed."""

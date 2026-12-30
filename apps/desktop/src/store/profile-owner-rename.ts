@@ -1,11 +1,13 @@
 import { backendScopeKey, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import type { ClientSessionState } from '@/app/types'
 import { sessionRouteOwner } from '@/lib/route-owner'
 import { persistString, storedString } from '@/lib/storage'
 
 import { normalizeProfileKey } from './profile'
-import type { SessionProfileRoute } from './session-request-router'
+import type { SessionOwnerScope, SessionProfileRoute } from './session-request-router'
+import type { SessionTileDelegate } from './session-states'
 import type { StoredTile } from './session-tile-identity'
 import { BOTS_TILE_BUCKET, WINDOW_TILE_BUCKET } from './session-tile-window'
 
@@ -43,6 +45,47 @@ export function renameTileOwner<T extends StoredTile>(tile: T, rename: AgentRena
     ...(opened ? { openedIn: backendScopeKey(rename.connectionId, rename.to) } : {}),
     ownerRoute: renameOwnerRoute(tile.ownerRoute, rename)
   }
+}
+
+/** The gateway ended the renamed agent's running chats with the old name. What is loaded here takes the new one, so
+ *  its next request does not ask for an agent that is gone, and is let go: a tab without its runtime loads its chat
+ *  again. Returns the chats let go: those of the re-owned `tiles` and of every loaded state the agent owned. */
+export function releaseRenamedChats(
+  rename: AgentRename,
+  tiles: readonly StoredTile[],
+  loaded: Record<string, ClientSessionState>,
+  cache: null | Pick<SessionTileDelegate, 'dropRuntimeBindings' | 'updateSession'>
+): Set<string> {
+  const released = new Set(tiles.map(tile => tile.storedSessionId))
+
+  for (const [runtimeId, { owner, storedSessionId }] of Object.entries(loaded)) {
+    const next = renameChatOwner(owner, rename)
+
+    if (next === owner) {
+      continue
+    }
+
+    cache?.updateSession(runtimeId, state => ({ ...state, owner: next }))
+
+    if (storedSessionId) {
+      released.add(storedSessionId)
+    }
+  }
+
+  cache?.dropRuntimeBindings?.(released)
+
+  return released
+}
+
+/** The owner a loaded chat is bound to: an exact route, or the bare name of an agent on This device. */
+function renameChatOwner(owner: SessionOwnerScope, rename: AgentRename): SessionOwnerScope {
+  if (owner && typeof owner === 'object') {
+    return renameOwnerRoute(owner, rename)
+  }
+
+  const local = (rename.connectionId ?? LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID
+
+  return owner && local && normalizeProfileKey(owner) === rename.from ? rename.to : owner
 }
 
 /** The renamed agent's own bucket moves to its new scope; its tabs in the shared buckets are re-owned in place. */

@@ -261,6 +261,47 @@ describe('migrateTilesForProfile', () => {
     }
   })
 
+  it.each(['local', 'studio'])('loads the open chats of an agent renamed on %s again, under its new name', async machine => {
+    const states = await import('@/store/session-states')
+    const other = machine === 'local' ? 'studio' : 'local'
+    const chat = (storedSessionId: string, owner: unknown) => ({ messages: [], owner, storedSessionId }) as never
+    const dropRuntimeBindings = vi.fn()
+
+    states.setSessionTileDelegate({
+      dropRuntimeBindings,
+      updateSession: (id: string, update: (state: never) => never) =>
+        states.$sessionStates.set({ ...states.$sessionStates.get(), [id]: update(states.$sessionStates.get()[id] as never) })
+    } as never)
+    states.$sessionStates.set({
+      main: chat('main', { connectionId: machine, profile: 'alpha' }),
+      named: chat('named', 'alpha'),
+      side: chat('side', { connectionId: machine, profile: 'alpha' }),
+      twin: chat('twin', { connectionId: other, profile: 'alpha' })
+    })
+    states.$sessionTiles.set([
+      { ownerRoute: { connectionId: machine, profile: 'alpha' }, runtimeId: 'side', storedSessionId: 'side' },
+      { ownerRoute: { connectionId: other, profile: 'alpha' }, runtimeId: 'twin', storedSessionId: 'twin' }
+    ])
+
+    if (machine === 'local') {
+      await states.migrateTilesForProfile('alpha', 'renamed')
+    } else {
+      states.migrateRemoteAgentTabs({ connectionId: machine, from: 'alpha', to: 'renamed' })
+    }
+
+    const owners = Object.fromEntries(Object.entries(states.$sessionStates.get()).map(([id, state]) => [id, state.owner]))
+    expect(owners).toEqual({
+      main: { connectionId: machine, profile: 'renamed' },
+      // A bare name is an agent of This device.
+      named: machine === 'local' ? 'renamed' : 'alpha',
+      side: { connectionId: machine, profile: 'renamed' },
+      twin: { connectionId: other, profile: 'alpha' }
+    })
+    // Unbound, so the tab loads its chat again; the same-named agent's tab on the other machine keeps running.
+    expect(states.$sessionTiles.get().map(tile => tile.runtimeId)).toEqual([undefined, 'twin'])
+    expect([...dropRuntimeBindings.mock.calls[0][0]].sort()).toEqual(machine === 'local' ? ['main', 'named', 'side'] : ['main', 'side'])
+  })
+
   it('does not turn a successful profile rename into a failure when telemetry storage is unavailable', async () => {
     // Keep the actual rename seam, after module loading has initialized its stores.
     const profiles = await import('@/store/session-states')

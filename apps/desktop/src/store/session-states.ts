@@ -64,7 +64,7 @@ import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
 import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
 import { dropProfileKeyedFamilies } from './profile-keyed-families'
-import { $agentRenamed, type AgentRename, renameAgentStorageKeys, renameTileBuckets, renameTileOwner } from './profile-owner-rename'
+import { $agentRenamed, type AgentRename, releaseRenamedChats, renameAgentStorageKeys, renameTileBuckets, renameTileOwner } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
@@ -2520,9 +2520,10 @@ function renameTiles(rename: AgentRename): void {
 
   const live = $sessionTiles.get()
   const next = live.map(renamed)
+  const released = releaseRenamedChats(rename, next.filter((t, i) => t.openedIn !== live[i].openedIn || t.ownerRoute !== live[i].ownerRoute), $sessionStates.get(), delegate)
 
-  if (next.some((t, i) => t.openedIn !== live[i].openedIn || t.ownerRoute !== live[i].ownerRoute)) {
-    $sessionTiles.set(next)
+  if (released.size > 0) {
+    $sessionTiles.set(next.map(tile => (released.has(tile.storedSessionId) ? toStoredTile(tile) : tile)))
   }
 
   persistTiles()

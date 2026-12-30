@@ -23,6 +23,7 @@ from session_rules.turns import split_user_originated_turn, typed_prompt_content
 
 from .. import sql_registry
 from ..conversation._messages_append import encode
+from ..conversation._messages_joins import joined_replies
 from ..conversation._messages_log import fence
 from ..conversation._messages_rewrites import _cover_runs, _guards, _insert
 from ..conversation._messages_rows import load_ids, load_page
@@ -37,7 +38,7 @@ from ..conversation.sessions import SQLiteV2SessionRepository, _sessions_of
 from ..housekeeping import delete_engine
 from ._runtime_core import bump
 from ._runtime_guards import delete_targets, footprint_children, require_idle
-from ._runtime_local import foreign_parent, physical_target
+from ._runtime_local import LEGACY_PREFIX, foreign_parent, physical_target
 
 __all__ = ["Context", "delete", "import_sessions", "metadata", "rewind", "write_user_title"]
 
@@ -48,6 +49,17 @@ _PINNED = sql_registry.declare(
     WHERE v.pinned = 1 LIMIT 1""",
     reason="the json_each argument is the delete's target list; each target is a primary-key seek of its owner view",
     expect="SEARCH s USING PRIMARY KEY (id=?)",
+)
+# A deleted chat's legacy binding goes with it once no creation receipt is left for it to bind (a pruned reset ancestor's
+# receipt, kept for the segments still living, keeps its binding too).
+_DROP_LEGACY_BINDINGS = sql_registry.declare(
+    "runtime.delete.legacy_bindings", "user read",
+    f"""DELETE FROM state_meta WHERE key IN (
+        SELECT '{LEGACY_PREFIX}' || j.value FROM json_each(?1) j
+        WHERE NOT EXISTS (SELECT 1 FROM receipts r WHERE r.key = 'create:' || j.value AND r.kind = 'create'))""",
+    reason="the json_each argument is the delete's target list; each target probes its creation receipt and its binding "
+           "by primary key",
+    expect="SCAN j",
 )
 _MESSAGE = sql_registry.declare(
     "runtime.rewind.message", "user read", "SELECT session_id, role FROM messages WHERE id = ?1",
@@ -207,7 +219,7 @@ def _summarized_by_compaction(conn: Any, physical: str, message_id: int, row: Op
     return other is not None and other.visibility in (RowVisibility.ACTIVE, RowVisibility.COMPACTION_ARCHIVED)
 
 
-def _take_back(conn: Any, physical: str, target: Any, scaffold: Optional[Mapping[str, Any]],
+def _take_back(holder: Any, conn: Any, physical: str, target: Any, scaffold: Optional[Mapping[str, Any]],
                now: float) -> tuple[int, Optional[Any]]:
     """The rewind write from ``target`` on, reading only the rows from the target to the head: the transcript fences,
     a ``rewind`` cover over each run of active rows from the target on, then the carrier's handoff (``scaffold``) as
@@ -216,7 +228,9 @@ def _take_back(conn: Any, physical: str, target: Any, scaffold: Optional[Mapping
     _guards(conn, session, turn=True, now=now)
     rows = load_page(conn, session, view="all", after=target.seq - 1, in_write=True)[0]
     taken = {row.id for row in rows if row.visibility is RowVisibility.ACTIVE}
-    _cover_runs(conn, session, rows, taken, "rewind", now)
+    # The archived replies a join of the turn was shown through go with it.
+    replies = {row.id for found in joined_replies(holder, rows).values() for row in found}
+    _cover_runs(conn, session, rows, taken | replies, "rewind", now)
     if scaffold is None:
         return len(taken), None
     message = NewMessage.from_live(dict(scaffold))
@@ -243,7 +257,7 @@ def rewind(ctx: Context, conn: Any, session_id: str, payload: Mapping[str, Any])
     handoff, live = split_user_originated_turn(message)
     if handoff is None and payload.get("preserve_compaction_handoff"):
         raise RewindTargetUnavailable("preserve_compaction_handoff requires an active composite carrier")
-    taken, stamp = _take_back(conn, physical, target, handoff, ctx.now)
+    taken, stamp = _take_back(ctx.store.holder(), conn, physical, target, handoff, ctx.now)
     if handoff is not None and live is not None:
         message["content"] = live.get("content")
     message["content"] = typed_prompt_content(message.get("content"), message)
@@ -282,6 +296,7 @@ def delete(ctx: Context, conn: Any, session_id: str, payload: Mapping[str, Any])
         # The engine's closure reached rows the walk did not authorize: nothing commits.
         raise AuthorityRefusal("storage_unavailable", field="session_id",
                                detail="the delete closure reached rows outside its target walk")
+    conn.execute(_DROP_LEGACY_BINDINGS, (json.dumps(targets),))
     holder = ctx.store.holder()
     conn.after_commit(lambda: delete_engine.post_commit_purge(holder, result))
     return set(), {"deleted_ids": targets}

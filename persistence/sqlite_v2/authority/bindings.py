@@ -19,8 +19,8 @@ from typing import Any, Callable, Mapping, Optional, Sequence, TypeVar
 from persistence import AuthorityRefusal, PermanentStoreError, SessionId
 from persistence.authority.admissions import AdmissionGate
 from persistence.authority.bindings import (
-    ApiBinding, BindingMarks, LegacyAdoptionScan, LocalLineage, NewApiBinding, NewSessionBinding, ReservedBinding,
-    SessionBinding,
+    ApiBinding, BindingMarks, DeleteOwner, LegacyAdoptionScan, LocalLineage, NewApiBinding, NewSessionBinding,
+    ReservedBinding, SessionBinding,
 )
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES, OwnerRule
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind
@@ -465,6 +465,12 @@ class SQLiteV2SessionBindingRepository:
 
     def lineage_owner(self, session_id: SessionId) -> SessionId:
         return SessionId(self._read(lambda conn: lineage_owner(conn, str(session_id))))
+
+    def delete_owner(self, session_id: SessionId) -> DeleteOwner:
+        from ._bindings_lineage import delete_owner_facts
+
+        owner, principal, route = self._read(lambda conn: delete_owner_facts(conn, str(session_id)))
+        return DeleteOwner(owner=SessionId(owner), principal_id=principal, route=route)
 
     def conversation_ids(self, session_id: SessionId) -> list[SessionId]:
         return [SessionId(sid) for sid in self._read(lambda conn: conversation_ids(conn, str(session_id)))]

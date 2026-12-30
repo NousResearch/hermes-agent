@@ -21,7 +21,8 @@ from process_identity import holder_process_is_dead
 
 from .. import sql_registry
 from ..conversation._session_graph import Graph
-from ._local import local_lineage_owner
+from ._bindings_lineage import delete_lineage_owner, earlier_chat_segments, recovered_local_lineage
+from ._bindings_store import create_receipt, decode
 from ._runtime_core import counters
 from ._runtime_local import history_cells, receipt_of, same_history_owner, validate_local_lineage
 from ._shared import conversation_key
@@ -188,13 +189,26 @@ def delete_targets(conn: Any, session_id: str, rule: Optional[OwnerRule]) -> lis
     frontier's children, the nodes it needs and the candidates' history cells in one statement each, however wide the
     frontier. The id first, the rest sorted."""
     targets = {session_id}
-    owner = local_lineage_owner(conn, session_id)
+    owner = delete_lineage_owner(conn, session_id)
     targets.add(owner)
-    receipt = receipt_of(conn, owner)
-    if receipt is not None:
-        validate_local_lineage(conn, receipt)
-        lineage = receipt.get("lineage", [session_id])
+    saved = create_receipt(conn, owner)
+    if saved is not None:
+        try:
+            receipt = decode(saved)
+            if not isinstance(receipt, dict):
+                raise TypeError("local receipt is not an object")
+            validate_local_lineage(conn, receipt)
+            lineage = receipt.get("lineage", [session_id])
+        except AuthorityRefusal:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise AuthorityRefusal("storage_unavailable") from exc
         targets.update(sid for sid in lineage if isinstance(sid, str))
+        local_chat = True
+    else:
+        lineage = recovered_local_lineage(conn, owner)
+        targets.update(lineage or ())
+        local_chat = lineage is not None
     graph = Graph.lazy(conn)
     anchor = dict.fromkeys(targets, session_id)
     frontier = sorted(targets)
@@ -232,6 +246,9 @@ def delete_targets(conn: Any, session_id: str, rule: Optional[OwnerRule]) -> lis
         anchor.update(found)
         targets.update(found)
         frontier = sorted(found)
+    if local_chat and any(sid not in targets for sid in earlier_chat_segments(conn, owner, None)):
+        raise AuthorityRefusal("permission_denied", field="session_id",
+                               detail="an earlier segment of this chat is not provably yours")
     return [session_id, *sorted(targets - {session_id})]
 
 

@@ -7,8 +7,9 @@ loaded) gets the same transaction from :func:`ensure_profile` before its first h
 
 ``placement='shared'`` is the install's ``shared-state.db``, a file every provider of the install shares. It keeps the
 plain (non-STRICT) tables main's provider creates, byte for byte, so either provider can open it after the other:
-:func:`ensure_shared` creates any table or index that is missing, then refuses a file whose existing tables lack a
-column of this layout (an older draft main migrates on its own open) instead of migrating it.
+:func:`ensure_shared` creates any table or index that is missing and adds a room link's ``connection_id``, as main does
+on a file of an earlier release, then refuses a file whose existing tables lack another column of this layout (an older
+draft main migrates on its own open) instead of migrating it.
 
 Every hosted table, index and the marker statements are declared with ``sql_registry``; the room, replica, policy,
 driver and attachment repositories all run on these tables.
@@ -79,6 +80,7 @@ _TABLES: tuple[tuple[str, str], ...] = (
             transport_security TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'ready',
             updated_at REAL NOT NULL,
+            connection_id TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (room_id, member_id)
         """),
     ("hosted_room_remote_runs", """
@@ -293,8 +295,14 @@ TABLE_PRESENT = sql_registry.declare(
     "hosted.schema.table_present", "admin", "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
     reason="the schema table: one row per declared table, index and trigger", expect="SCAN sqlite_master")
 _SHARED_OBJECTS = sql_registry.declare(
-    "hosted.schema.shared_objects", "admin", "SELECT name FROM sqlite_master WHERE type IN ('table', 'index')",
-    reason="the schema table: one row per declared table, index and trigger", expect="SCAN sqlite_master")
+    "hosted.schema.shared_objects", "admin",
+    "SELECT name FROM sqlite_master WHERE type IN ('table', 'index') "
+    "AND (name != 'hosted_room_links' OR instr(sql, 'connection_id') > 0)",
+    reason="the schema table: one row per declared table, index and trigger; a room link table without connection_id "
+           "(main 1b2d8e679a) reads as missing", expect="SCAN sqlite_master")
+# Run by ``ensure_shared`` alone, on a shared file whose link table lacks the column. Not registered: every registered
+# statement prepares against the current schema, where this one names a column that exists.
+_ADD_CONNECTION_ID = "ALTER TABLE hosted_room_links ADD COLUMN connection_id TEXT NOT NULL DEFAULT ''"
 
 _ready: weakref.WeakSet[StoreHolder] = weakref.WeakSet()
 
@@ -332,11 +340,14 @@ def shared_ready(conn: sqlite3.Connection) -> bool:
 
 def ensure_shared(conn: sqlite3.Connection) -> None:
     """Inside the caller's ``BEGIN IMMEDIATE`` on the shared file: create every missing table and index of this layout,
-    then refuse a file whose existing tables lack one of its columns."""
+    add a room link's ``connection_id``, then refuse a file whose existing tables lack one of its columns."""
     for statement in _SHARED_DDL:
         conn.execute(statement)
     for name, columns in TABLE_COLUMNS.items():
         present = {row[1] for row in conn.execute(f"PRAGMA table_info({name})")}
+        if name == "hosted_room_links" and "connection_id" not in present:
+            conn.execute(_ADD_CONNECTION_ID)
+            present.add("connection_id")
         missing = sorted(set(columns) - present)
         if missing:
             raise PermanentStoreError(

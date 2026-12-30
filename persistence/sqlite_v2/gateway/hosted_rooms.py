@@ -648,19 +648,26 @@ class SQLiteV2HostedRoomRepository:
 
     def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None) -> None:
         with translated():
-            self._state_write(lambda conn: _claim_owner_locked(conn, epoch, room_id, actor, owner, create=False))
+            self._state_read(lambda conn: _claim_owner_locked(conn, epoch, room_id, actor, owner, create=False),
+                             snapshot=False)
 
     def bind_transport(self, *, epoch: int, session_id: str, binding: str) -> None:
         """Bind the session's transport once; a different binding for the same session is refused."""
         key = TRANSPORT_PREFIX + session_id
 
-        def persist(conn: HostedConnection) -> None:
+        def bound(conn: HostedConnection) -> bool:
             check_epoch(conn, epoch)
             old = conn.execute(_META, (key,)).fetchone()
             if old is not None and old[0] != binding:
                 raise AuthorityRefusal("permission_denied")
-            conn.execute(_META_INSERT_IGNORE, (key, binding))
+            return old is not None
+
+        def persist(conn: HostedConnection) -> None:
+            if not bound(conn):
+                conn.execute(_META_INSERT_IGNORE, (key, binding))
         with translated():
+            if self._state_read(bound, snapshot=False):
+                return
             self._state_write(persist)
 
     def label_room_session(self, *, epoch: int, session_id: str, title: str) -> None:

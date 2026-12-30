@@ -39,6 +39,7 @@ from ..housekeeping.projections_maint import bump_session_projection_revision
 from ._messages_append import drop_shadowed_checkpoints, encode
 from ._messages_edits import _REACT, _TAKE, queue_purge
 from ._messages_edits import _current as current_reactions
+from ._messages_joins import joined_replies
 from ._messages_log import append_edit, fence, insert_entries, insert_parts, transcript_write
 from ._messages_rows import Row, load_ids, load_page
 from ._messages_wire import openai_messages
@@ -220,10 +221,11 @@ def _insert(conn: Any, session_id: str, messages: Sequence[NewMessage], uids: Se
             for (mid, seq), entry, u in zip(placed, entries, uids)]
 
 
-def _clone(conn: Any, session_id: str, rows: Sequence[Row]) -> None:
-    """Append copies of ``rows`` (their entry columns and current parts; a clone keeps its row's uid)."""
+def _clone(conn: Any, session_id: str, rows: Sequence[Row]) -> list[tuple[int, int]]:
+    """Append copies of ``rows`` (their entry columns and current parts; a clone keeps its row's uid); returns each
+    copy's ``(id, seq)``."""
     if not rows:
-        return
+        return []
     entries = [(r.entry["kind"], r.entry["role"], r.entry["created_at"], r.entry["finish_reason"],
                 r.entry["token_count"], r.entry["legacy_uid"]) for r in rows]
     placed = insert_entries(conn, session_id, entries)
@@ -232,6 +234,7 @@ def _clone(conn: Any, session_id: str, rows: Sequence[Row]) -> None:
                                     for (mid, seq), r in zip(placed, rows)])
     for (mid, _seq), r in zip(placed, rows):
         _put_reactions(conn, session_id, mid, current_reactions(conn, r.id) if r.reactions else ())
+    return placed
 
 
 def _put_reactions(conn: Any, session_id: str, message_id: int, reactions: Sequence[Reaction]) -> None:
@@ -403,7 +406,9 @@ def _rewind_in(conn: Any, holder: Any, session_id: str, target_id: int, *,
     if expected_content is not None and live_content != expected_content:
         raise RuntimeError(_TARGET_CHANGED)
     taken = {r.id for r in active if r.seq >= target.seq and not (keep_target and r.id == target.id)}
-    _cover_runs(conn, session_id, rows, taken, "rewind", now)
+    # The archived replies a join of the turn was shown through go with it.
+    replies = {r.id for found in joined_replies(holder, rows).values() for r in found if r.seq >= target.seq}
+    _cover_runs(conn, session_id, rows, taken | replies, "rewind", now)
     if keep_target:
         _cover(conn, session_id, "prune", target.seq, target.seq, now)
     stamp = None

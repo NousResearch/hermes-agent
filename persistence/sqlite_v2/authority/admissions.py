@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import builtins
 import threading
-from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Optional, Sequence
 
 from persistence.authority.admissions import (
     ANY_HEAD, AdmissionGate, AdmissionHold, AdmissionRecord, AdmissionResult, AdmissionWait, AnyHead, ApiTargetClaim,
@@ -131,6 +131,11 @@ class SQLiteV2AdmissionRepository:
         with refused():
             return writes.revert_steer(self._holder(), epoch=epoch, admission_id=admission_id, generation=generation)
 
+    def send_next(self, *, epoch: int, admission_id: str) -> tuple[AdmissionRecord, bool]:
+        with refused():
+            row, kept = writes.send_next(self._holder(), epoch=epoch, admission_id=admission_id)
+        return record(row), kept
+
     def mark_unknown(self, *, epoch: int, admission_id: str, generation: int,
                      transfers: SteerTransfers | None = None) -> Literal["unknown", "terminal"]:
         with refused():
@@ -234,10 +239,15 @@ class SQLiteV2AdmissionRepository:
         with refused():
             return self._read(lambda conn: reads.steer_evidence(conn, admission_id))
 
-    def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
+    def latest_admission(self, *, session_id: str, payload_marker: str,
+                         accept: Callable[[Mapping[str, Any]], bool] | None = None) -> AdmissionRecord | None:
         with refused():
             return record(self._read(lambda conn: reads.latest(conn, session_id=session_id,
-                                                               payload_marker=payload_marker)))
+                                                               payload_marker=payload_marker, accept=accept)))
+
+    def admitting(self, *, session_id: str, identity: str) -> AdmissionRecord | None:
+        with refused():
+            return record(self._read(lambda conn: reads.admitting(conn, session_id=session_id, identity=identity)))
 
     def settled_result(self, *, admission_id: str, epoch: int | None = None,
                        generation: int | None = None) -> AdmissionResult | None:

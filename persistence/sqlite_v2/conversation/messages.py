@@ -35,14 +35,16 @@ from .._backend import SQLiteV2Store, register_repository, translated
 from .._lineage import MAX_DEPTH
 from . import _messages_edits as edits
 from . import _messages_reads as reads
+from ._lineage_graph import compression_tips
 from ._messages_append import append_batch
 from ._messages_display import display_set, model_only, replay_filters
+from ._messages_joins import mark_live_replies
 from ._messages_rows import SEQ_MAX, Row, display_index, load_ids, load_page, on_display
 from ._messages_transcript import TranscriptVerbs
 from ._messages_wire import conversation, message_record, openai_messages
 from ._paging import (
-    _resume_chain, later_prompts, live_uids, present, prompt_preview, read_display_message, read_page, read_timeline,
-    recall_walk, twin_snapshot,
+    _resume_chain, is_plain_tool_output, later_prompts, live_uids, present, prompt_preview, read_display_message,
+    read_page, read_timeline, recall_walk, twin_snapshot,
 )
 from ._parts import CONTENT_SLOT, _decode_content as decode_content
 
@@ -77,9 +79,10 @@ class SQLiteV2MessageRepository(TranscriptVerbs):
     def _holder(self) -> Any:
         return self._store.holder()
 
-    def _rows(self, conn: Any, session_id: str, view: str, *, lineage: bool) -> list[Row]:
-        """Every row of the session (with ``lineage``, of its resume lineage) in ``view``, in id order."""
-        chain = reads.resume_chain(conn, session_id) if lineage else [session_id]
+    def _rows(self, conn: Any, session_id: str, view: str, *, lineage: bool, display: bool = False) -> list[Row]:
+        """Every row of the session (with ``lineage``, of its resume lineage, as a ``display`` read walks it) in
+        ``view``, in id order."""
+        chain = reads.resume_chain(conn, session_id, display=display) if lineage else [session_id]
         rows: list[Row] = []
         for sid in chain:
             rows += load_page(conn, sid, view=view)[0]
@@ -272,11 +275,18 @@ class SQLiteV2MessageRepository(TranscriptVerbs):
 
     def read_conversation(self, session_id: SessionId,
                           request: ConversationRequest = ConversationRequest()) -> tuple[ConversationMessage, ...]:
+        return self._conversation(session_id, request, across_overflow=True)
+
+    def _conversation(self, session_id: SessionId, request: ConversationRequest, *,
+                      across_overflow: bool) -> tuple[ConversationMessage, ...]:
+        """``read_conversation``; without ``across_overflow`` a display read stops at an overflow reset, as a worker's
+        history read does."""
         view = _VIEW[request.view]
         # One page statement per segment: a single session's read is one statement and needs no transaction.
         with translated(), self._read(snapshot=request.include_lineage) as conn:
             if view == "display":                        # every visibility, deduped to one row per message
-                rows = display_set(self._rows(conn, str(session_id), "all", lineage=request.include_lineage))
+                rows = display_set(self._rows(conn, str(session_id), "all", lineage=request.include_lineage,
+                                              display=across_overflow))
             else:
                 rows = self._rows(conn, str(session_id), view, lineage=request.include_lineage)
         return conversation(_replay(
@@ -297,11 +307,11 @@ class SQLiteV2MessageRepository(TranscriptVerbs):
         own: Optional[tuple[str, int]] = None
         with translated(), self._read() as conn:
             tip = reads.resume_chain(conn, session_id)[-1]
-            rows = self._rows(conn, session_id, "all", lineage=True)
+            rows = self._rows(conn, session_id, "all", lineage=True, display=True)
             if with_prefix:
                 from ._session_rows import read_rows
                 from .lineage import resume_lineage_in
-                found = read_rows(conn, [session_id]) if len(resume_lineage_in(conn, session_id)) > 1 else []
+                found = read_rows(conn, [session_id]) if len(resume_lineage_in(conn, session_id, display=True)) > 1 else []
                 own = (found[0]["sid"], int(found[0]["first_seq"])) if found else None
         model = [row for row in rows if row.session_id == tip and row.visibility is RowVisibility.ACTIVE
                  and row.role != "session_meta"]
@@ -607,7 +617,8 @@ def _carried_rows(conn: Any, chain: Sequence[str], *, view: TranscriptView = Tra
     """``(rows, first_ids)`` of the resume lineage ``chain`` when its segments carry copies of older segments' rows:
     each message once, as its live copy, in its first row's place, and the id of its first durable row by shown row
     id; None for a lineage without copies."""
-    if len(chain) < 2 or not conn.execute(_CARRIED_ACROSS, (chain[-1],)).fetchone()[0]:
+    if len(chain) < 2 or not any(conn.execute(_CARRIED_ACROSS, (sid,)).fetchone()[0]
+                                 for sid in compression_tips(conn, chain)):
         return None
     active = view is TranscriptView.ACTIVE
     rows = [row for sid in chain for row in load_page(conn, sid, view="active" if active else "all")[0]]
@@ -621,11 +632,13 @@ def _lineage_carried_page(conn: Any, session_id: str, request: TranscriptRead) -
     copies), paged from the newest or oldest end or before a cursor (its durable row, else its position); the next
     cursor names the page's oldest message by its first durable row."""
     positions: dict[int, int] = {}
-    resolved, chain = _resume_chain(conn, session_id)
+    resolved, chain = _resume_chain(conn, session_id, display=request.view is TranscriptView.DISPLAY)
     found = _carried_rows(conn, chain, view=request.view, positions=positions)
     if found is None:
         return None
     chosen, first_ids = found
+    if request.omit_tool_outputs:
+        chosen = [r for r in chosen if not is_plain_tool_output(r)]
     cursor = request.before_cursor
     if cursor is not None and not cursor.matches_lineage([session_id, resolved, *chain]):
         raise ValueError("transcript cursor belongs to another session")
@@ -645,6 +658,8 @@ def _lineage_carried_page(conn: Any, session_id: str, request: TranscriptRead) -
         next_cursor = TranscriptCursor.for_lineage(position=int(positions.get(oldest, oldest)),
                                                    durable_id=MessageId(int(first_ids.get(oldest, oldest))),
                                                    view=request.view, lineage_root=SessionId(chain[0]))
+    if request.view is TranscriptView.DISPLAY:
+        mark_live_replies(conn, page)
     served = present(conn, list(page), preview=request.tool_preview_chars, extra_whole=request.extra_whole_tool_names)
     return TranscriptPage(rows=tuple(served), has_more=has_more, next_cursor=next_cursor)
 
@@ -671,7 +686,9 @@ def _prompt_page(conn: Any, session_id: str, row_id: int, *, limit: int, preview
         start = next((i for i, row in enumerate(shown) if row.id == row_id), None)
         if start is None or not prompt_preview(shown[start]):
             return None
-        served = present(conn, shown[start:start + limit], preview=preview, extra_whole=extra_whole)
+        page = shown[start:start + limit]
+        mark_live_replies(conn, page)
+        served = present(conn, page, preview=preview, extra_whole=extra_whole)
         return PromptPage(messages=tuple(served), row_id=MessageId(row_id), limit=limit, returned=len(served),
                           offset=start, total=len(shown), has_older=start > 0, has_newer=start + len(served) < len(shown))
     found = conn.execute(_PROMPT_OWNER, (int(row_id),)).fetchone()
@@ -696,6 +713,7 @@ def _prompt_page(conn: Any, session_id: str, row_id: int, *, limit: int, preview
     total = older + sum(own_total if (own_total is not None and sid == owner) else
                         reads.count_view(conn, sid, view="display") for sid in chain[at:])
     live_uids(conn, page)
+    mark_live_replies(conn, page)
     served = present(conn, page, preview=preview, extra_whole=extra_whole)
     return PromptPage(messages=tuple(served), row_id=MessageId(row_id), limit=limit, returned=len(served),
                       offset=before, total=total, has_older=before > 0, has_newer=before + len(served) < total)

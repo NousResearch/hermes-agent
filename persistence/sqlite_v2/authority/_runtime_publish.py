@@ -4,9 +4,9 @@ conversation) and ``compress`` (a prepared summary, always in place).
 
 A published child is a ``sessions`` row whose ``links`` edge names its kind (``branch`` or
 ``reset``), created by the lineage repository's own child step (routing, owner, tools and git copied from the
-parent; project membership kept except on a reset). A branch's prefix config carries ``_branched_from`` and
-``_fork_after_row_id``, the child's largest copied message id (``0`` when nothing was copied), which every later prefix
-write carries forward. Message bodies over the spill threshold are written to payloads.db before the write opens
+parent; project membership kept except on a reset). A branch's prefix config carries the parent's rejected-thinking
+set, ``_branched_from`` and ``_fork_after_row_id``, the child's largest copied message id (``0`` when nothing was
+copied), which every later prefix write carries forward. Message bodies over the spill threshold are written to payloads.db before the write opens
 (:func:`encode_compress`).
 """
 
@@ -21,6 +21,7 @@ from persistence import AuthorityRefusal, RowVisibility, SessionId
 from persistence.authority.bindings import local_session_id
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
+from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY
 from session_rules.route_entries import Platform, SessionEntry, SessionSource, _now, build_session_key
 
 from .. import sql_registry
@@ -29,8 +30,10 @@ from ..conversation import _messages_append, _payloads
 from ..conversation._messages_log import insert_entries, insert_parts
 from ..conversation._messages_edits import _REACT, _TAKE
 from ..conversation._messages_edits import _current as current_reactions
+from ..conversation._messages_display import model_only
+from ..conversation._messages_joins import joined_replies
 from ..conversation._messages_rows import load_ids, load_page
-from ..conversation._parts import Part
+from ..conversation._parts import JOINED_SLOT, Part
 from ..conversation._session_handoff import _shown
 from ..conversation._session_listing import numbered_titles
 from ..conversation._session_rows import read_rows
@@ -167,20 +170,50 @@ def _active_turn_ceiling(conn: Any, target: str, watermark: Optional[int]) -> in
     return _completed_boundary(active) if moved else 0
 
 
-def _copied_rows(conn: Any, target: str, through: Optional[int], ceiling: Optional[int] = None) -> list[Any]:
-    """The target's active rows the branch copies, in seq order: every one, or those through ``through`` (an active row
-    of the target, else ``invalid_params``) and, after an assistant boundary, the tool results that answer its calls.
-    A ``ceiling`` (a turn in flight) bounds both: a ``through`` above it names that turn's own rows (``session_busy``),
-    and attached tool results never cross it."""
+def _separate_replies(holder: Any, conn: Any, target: str, rows: list[Any]) -> dict[int, list[Any]]:
+    """By id of a join among the target's active ``rows``: the archived replies the chat shows in its place (main
+    30352cf0934). Read only when a row is for the model alone."""
+    if not any(model_only(row) and row.cells.get("absorbed_message_uids") for row in rows):
+        return {}
+    return joined_replies(holder, load_page(conn, target, view="all", in_write=True)[0])
+
+
+def _copied_rows(holder: Any, conn: Any, target: str, through: Optional[int],
+                 ceiling: Optional[int] = None) -> list[Any]:
+    """The target's rows the branch copies, in seq order: every active one, or those through ``through`` (an active
+    row of the target, or a reply shown in place of a live join, else ``invalid_params``) and, after an assistant
+    boundary, the tool results that answer its calls. A ``ceiling`` (a turn in flight) bounds both: a ``through`` above
+    it names that turn's own rows (``session_busy``), and attached tool results never cross it. A join is copied as the
+    separate replies: the child's display would skip it, and its own replay joins them again."""
+    rows, bound = _boundary_rows(holder, conn, target, through, ceiling)
+    joins = _separate_replies(holder, conn, target, rows)
+    if not joins:
+        return [row for row in rows if bound is None or row.id <= bound]
+    replies = {reply.id: reply for found in joins.values() for reply in found}
+    kept = [*(row for row in rows if row.id not in joins), *replies.values()]
+    return sorted((row for row in kept if bound is None or row.id <= bound), key=lambda row: row.seq)
+
+
+def _boundary_rows(holder: Any, conn: Any, target: str, through: Optional[int],
+                   ceiling: Optional[int]) -> tuple[list[Any], Optional[int]]:
+    """``(active rows, highest id copied)`` of :func:`_copied_rows`; None for no bound. The rows reach past the bound
+    when it is a reply shown in place of a later join."""
     if through is None:
-        rows = load_page(conn, target, view="active", in_write=True)[0]
-        return rows if ceiling is None else [row for row in rows if row.id <= ceiling]
+        return load_page(conn, target, view="active", in_write=True)[0], ceiling
     found, _covers = load_ids(conn, target, [through], in_write=True)
-    if not found or found[0].visibility is not RowVisibility.ACTIVE:
+    if not found:
         raise AuthorityRefusal("invalid_params")
+    last = found[0]
+    if last.visibility is not RowVisibility.ACTIVE:
+        rows = load_page(conn, target, view="active", in_write=True)[0]
+        joins = _separate_replies(holder, conn, target, rows)
+        if not any(reply.id == through for replies in joins.values() for reply in replies):
+            raise AuthorityRefusal("invalid_params")
+        if ceiling is not None and through > ceiling:
+            raise AuthorityRefusal("session_busy")
+        return rows, through
     if ceiling is not None and through > ceiling:
         raise AuthorityRefusal("session_busy")
-    last = found[0]
     if last.role == "assistant":
         while True:
             page = load_page(conn, target, view="active", after=last.seq, limit=_TOOL_PAGE, in_write=True)[0]
@@ -190,7 +223,7 @@ def _copied_rows(conn: Any, target: str, through: Optional[int], ceiling: Option
                 last = page[tools - 1]
             if tools < len(page) or len(page) < _TOOL_PAGE:
                 break
-    return load_page(conn, target, view="active", before=last.seq + 1, in_write=True)[0]
+    return load_page(conn, target, view="active", before=last.seq + 1, in_write=True)[0], last.id
 
 
 def _copy_rows(conn: Any, child_id: str, rows: list[Any]) -> int:
@@ -206,7 +239,7 @@ def _copy_rows(conn: Any, child_id: str, rows: list[Any]) -> int:
     for (message_id, seq), row in zip(placed, rows):
         # A copy a compaction kept is hidden behind its archived original, which the child does not have.
         parts = _shown([Part(p.ordinal, p.kind, p.format, p.audience, p.call_id, p.tool_name, p.effect, p.body,
-                             p.blob_sha256) for p in row.parts])
+                             p.blob_sha256) for p in row.parts if p.ordinal != JOINED_SLOT])
         batch.append((message_id, seq, parts, dict(call_seqs)))
         call_seqs.update({p.call_id: seq for p in parts if p.kind == "tool_call" and p.call_id})
     insert_parts(conn, child_id, batch)
@@ -246,7 +279,7 @@ def branch(ctx: Context, conn: Any, session_id: str, payload: Mapping[str, Any])
     request_id = prepared.values["request_id"] if prepared is not None else "branch:" + uuid.uuid4().hex
     child_id = str(local_session_id(saved["profile_id"], saved["principal_id"], request_id))
     policy = _child_policy(saved["policy"], child_id, prepared)
-    copied = _copied_rows(conn, target, payload.get("through_message_id"), ceiling)
+    copied = _copied_rows(ctx.store.holder(), conn, target, payload.get("through_message_id"), ceiling)
     # The child keeps the parent's owning profile: a served secondary's origin names it.
     origin = (saved.get("entry") or {}).get("origin") or {}
     source = SessionSource(Platform.LOCAL, child_id, user_id=saved["principal_id"], chat_type="dm",
@@ -260,8 +293,9 @@ def branch(ctx: Context, conn: Any, session_id: str, payload: Mapping[str, Any])
                            system_prompt=parent["system_prompt"])
     set_origin(conn, child, session_key=route, chat_id=child_id, origin_text=json.dumps(source.to_dict()))
     fork_after = _copy_rows(conn, child_id, copied)
-    set_facets(conn, child, {"model_config_json": json.dumps(
-        {"_branched_from": target, "_fork_after_row_id": fork_after})}, "config", now=ctx.now)
+    # Keeps what the child was published with (the marker and the parent's rejected-thinking set).
+    set_facets(conn, child, {"model_config_json": json.dumps({**child.config, "_fork_after_row_id": fork_after})},
+               "config", now=ctx.now)
     if payload.get("title"):
         write_user_title(ctx, conn, child_id, payload["title"])
     else:
@@ -327,6 +361,18 @@ def encode_compress(holder: Any, prepared: Any) -> Optional[tuple[Any, ...]]:
     return messages, uids, _payloads.spill(holder, parts, patience_s=TRANSCRIPT_WRITE_PATIENCE_S)
 
 
+def _retired_thinking_patch(conn: Any, target: str, values: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The config patch adding the prepared ``retired_thinking`` fingerprints to the target's stored rejected-thinking
+    set, read on the receipt's connection so a concurrent refusal's entries are kept; None when nothing was retired
+    (main e50b563404)."""
+    retired = values.get("retired_thinking") or ()
+    if not retired:
+        return None
+    stored = read_rows(conn, [target], texts=False)[0].config.get(ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY)
+    known = {v for v in stored if isinstance(v, str) and v} if isinstance(stored, list) else set()
+    return {ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY: sorted(known | set(retired))}
+
+
 def compress(ctx: Context, conn: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[set[str], dict[str, Any]]:
     snapshot = validate_prepared(conn, session_id, ctx.prepared)
     values = ctx.prepared.values
@@ -337,7 +383,8 @@ def compress(ctx: Context, conn: Any, session_id: str, payload: Mapping[str, Any
     # Compaction is always in place (main d460d3f2249): the conversation keeps its id and its name. The one compaction
     # body marks each kept copy, so a display shows its message once and in its place.
     from ..workers._session import _ReceiptStore
-    _ReceiptStore(ctx.store.holder(), conn).messages.compact(SessionId(target), encoded[0], watermark=None)
+    _ReceiptStore(ctx.store.holder(), conn).messages.compact(
+        SessionId(target), encoded[0], watermark=None, model_config_patch=_retired_thinking_patch(conn, target, values))
     bump(conn, [session_id], "generation")
     found = counters(conn, session_id)
     return {session_id, target}, {"target_session_id": target, "previous_target_session_id": target,

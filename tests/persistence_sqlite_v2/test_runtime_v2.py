@@ -17,7 +17,8 @@ from typing import Any, Optional
 import pytest
 
 from persistence import (
-    AuthorityRefusal, CompressionInProgress, FenceStale, ProofRejected, SessionId, StaleFenceKind, TurnLeaseLost,
+    AuthorityRefusal, CompressionInProgress, FenceStale, ProofRejected, RowVisibility, SessionId, StaleFenceKind,
+    TurnLeaseLost,
 )
 from persistence.authority import runtime as rt
 from persistence.authority.admissions import GateRefusal
@@ -35,6 +36,7 @@ from tests.persistence_sqlite_v2.test_stmt_budgets import (
     _traced_connections, assert_independent_of_n, assert_within, measuring, store,
 )
 from persistence.sqlite_v2.ddl.state import RECEIPT_TYPED, receipt_typed, receipt_typed_text
+from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as REJECTED
 
 # The typed receipt columns a raw-SQL seed fills from its body (P2 A2).
 TYPED = ", ".join(RECEIPT_TYPED)
@@ -538,6 +540,18 @@ def test_a_delete_takes_every_part_of_a_chat_split_more_than_64_times(store):
     assert read(store, "SELECT id FROM sessions") == []
 
 
+def test_a_delete_takes_the_legacy_binding_no_receipt_is_left_for(store):
+    """A deleted chat's legacy binding goes with its creation receipt; another chat's stays (main baefe6be87d)."""
+    require_implemented("housekeeping.delete_engine")
+    epoch = begin(store)
+    gone, kept = local(store), local(store, "create-2")
+    for sid in (gone, kept):
+        raw(store, "INSERT INTO state_meta(key, value) VALUES ('gateway.local_legacy.v1:' || ?, '{}')", (sid,))
+    mutate(store, epoch, gone, rt.Delete())
+    assert read(store, "SELECT key FROM state_meta WHERE key LIKE 'gateway.local_legacy.v1:%'") == [
+        ("gateway.local_legacy.v1:" + kept,)]
+
+
 # ── policy commands and the local snapshot ────────────────────────────────
 
 
@@ -677,6 +691,22 @@ def test_branch_copies_through_the_boundary_with_its_tool_results_and_records_th
     assert store.sessions.get(SessionId(fresh)).title == "Mine"
 
 
+def test_a_branch_starts_with_the_parents_rejected_thinking_and_a_reset_with_none(store):
+    """The branch receipt keeps the parent's retired signed thinking beside its own markers (main 1b8559415c)."""
+    epoch = begin(store)
+    sid = local(store)
+    store.messages.append(SessionId(sid), NewMessage("user", "q"))
+    store.messages.append(SessionId(sid), NewMessage("assistant", "a"))
+    store.sessions.patch_model_config(SessionId(sid), {REJECTED: ["fp-a", "fp-b"], "other": 1})
+    child = mutate(store, epoch, sid, rt.Branch(), request_id="b").result["branched_session_id"]
+    assert store.sessions.get(SessionId(child)).model_config == {
+        REJECTED: ["fp-a", "fp-b"], "_branched_from": sid, "_fork_after_row_id": max(message_ids(store, child))}
+    store.sessions.patch_model_config(SessionId(child), {REJECTED: ["fp-a", "fp-b", "fp-c"]})
+    assert store.sessions.get_model_config_value(SessionId(sid), REJECTED) == ["fp-a", "fp-b"]
+    fresh = mutate(store, epoch, sid, rt.Reset(), request_id="r").result["target_session_id"]
+    assert store.sessions.get(SessionId(fresh)).model_config == {"_reset_from": sid}
+
+
 def test_a_branch_after_an_in_place_compress_copies_the_summary_it_counts(store):
     epoch = begin(store)
     sid = local(store)
@@ -755,6 +785,35 @@ def test_compress_compacts_in_place(store):
     assert [r.content for r in store.messages.read_transcript(SessionId(other))] == ["summary", "kept"]
 
 
+def test_compress_adds_the_retired_thinking_to_the_stored_set_once(store):
+    """The kept rows' signed thinking joins the target's rejected set in the receipt's transaction: entries stored
+    before are kept, a refused commit writes nothing and an exact retry replays the receipt (main e50b563404)."""
+    epoch = begin(store)
+    sid = local(store)
+    target = SessionId(sid)
+    store.messages.append(target, NewMessage("user", "hi"))
+    summary = [{"role": "user", "content": "summary"}]
+    commit(store, epoch, sid, rt.Compress(), {"messages": summary, "retired_thinking": []}, request_id="none")
+    assert REJECTED not in store.sessions.get(target).model_config
+    store.sessions.patch_model_config(target, {REJECTED: ["fp-m", "fp-z"], "other": 1})
+    revision, generation = counters(store, sid)
+    fences = dict(expected_revision=revision, expected_generation=generation)
+    snapshot = store.runtime.prepare_mutation(epoch, principal_id=P, session_id=sid, request_id="c",
+                                              command=rt.Compress(), **fences)
+    prepared = rt.PreparedMutation(snapshot, {"messages": summary, "retired_thinking": ["fp-a", "fp-m"]})
+    running = run(store, sid, "running")
+    with pytest.raises(AuthorityRefusal, match="^session_busy$"):
+        mutate(store, epoch, sid, rt.Compress(), request_id="c", prepared=prepared, **fences)
+    assert store.sessions.get_model_config_value(target, REJECTED) == ["fp-m", "fp-z"]
+    raw(store, "UPDATE runs SET status = 'terminal', ended_at = 1.0 WHERE id = ?", (running,))
+    done = mutate(store, epoch, sid, rt.Compress(), request_id="c", prepared=prepared, **fences)
+    assert store.sessions.get(target).model_config == {REJECTED: ["fp-a", "fp-m", "fp-z"], "other": 1}
+    store.sessions.patch_model_config(target, {REJECTED: ["fp-later"]})
+    again = mutate(store, epoch, sid, rt.Compress(), request_id="c", prepared=prepared, **fences)
+    assert again.replayed and again.result == done.result
+    assert store.sessions.get_model_config_value(target, REJECTED) == ["fp-later"]
+
+
 def test_a_compress_shows_each_kept_message_once_and_a_branch_of_it_shows_them_all(store):
     from persistence.conversation.messages import TranscriptRead, TranscriptView
 
@@ -772,6 +831,56 @@ def test_a_compress_shows_each_kept_message_once_and_a_branch_of_it_shows_them_a
     assert shown(sid) == [f"m{n}" for n in range(8)]
     out = mutate(store, epoch, sid, rt.Branch(), request_id="b1")
     assert shown(out.result["branched_session_id"]) == ["m0", "m6", "m7"]
+
+
+def _joined_chat(store, sid: str) -> None:
+    """A chat whose two adjacent replies a compaction carried as one message for the model."""
+    from persistence.conversation.messages import ConversationRequest, HeldCoverage
+
+    for role, text, at in (("user", "ping", 100.0), ("assistant", "alpha", 101.0), ("assistant", "bravo", 3701.0)):
+        store.messages.append(SessionId(sid), NewMessage(role, text, timestamp=at))
+    tail = [NewMessage.from_live(m.as_openai_message()) for m in store.messages.read_conversation(
+        SessionId(sid), ConversationRequest(repair_alternation=True, include_row_ids=True))]
+    assert [m.content for m in tail] == ["ping", "alpha\nbravo"]
+    ids = tuple(i for m in tail for i in (m.repair_target, *m.absorbed_row_ids))
+    store.messages.compact(SessionId(sid), tail, carried_tail_count=len(ids), coverage=HeldCoverage(covered_ids=ids))
+
+
+def _shown_rows(store, sid: str) -> list[Any]:
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+
+    return list(store.messages.read_transcript(SessionId(sid), TranscriptRead(view=TranscriptView.DISPLAY)))
+
+
+@pytest.mark.parametrize("pick, copied", [(None, ["ping", "alpha", "bravo"]), ("alpha", ["ping", "alpha"]),
+                                          ("bravo", ["ping", "alpha", "bravo"])])
+def test_branch_after_a_compaction_keeps_the_separate_replies(store, pick, copied):
+    """A branch copies what the chat shows, and either reply can be its last message (main 30352cf0934)."""
+    from persistence.conversation.messages import ConversationRequest
+
+    epoch = begin(store)
+    sid = local(store)
+    _joined_chat(store, sid)
+    shown = _shown_rows(store, sid)
+    assert [(r.content, r.visibility) for r in shown] == [
+        (text, RowVisibility.ACTIVE) for text in ("ping", "alpha", "bravo")]
+    through = next((int(r.id) for r in shown if r.content == pick), None)
+    out = mutate(store, epoch, sid, rt.Branch(through_message_id=through))
+    child = out.result["branched_session_id"]
+    assert out.result["copied_messages"] == len(copied)
+    assert [(r.content, r.visibility) for r in _shown_rows(store, child)] == [
+        (text, RowVisibility.ACTIVE) for text in copied]
+    model = store.messages.read_conversation(SessionId(child), ConversationRequest(repair_alternation=True))
+    assert [m.content for m in model] == ["ping", "\n".join(copied[1:])]
+
+
+def test_a_rewind_takes_the_separate_replies_of_the_turn_with_it(store):
+    epoch = begin(store)
+    sid = local(store)
+    _joined_chat(store, sid)
+    ping = next(int(r.id) for r in _shown_rows(store, sid) if r.content == "ping")
+    assert mutate(store, epoch, sid, rt.Rewind(ping)).result["rewound_count"] == 2
+    assert _shown_rows(store, sid) == []
 
 
 # ── import ────────────────────────────────────────────────────────────────

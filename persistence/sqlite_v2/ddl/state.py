@@ -680,6 +680,7 @@ CREATE TABLE session_runtime (
     compaction_fallback_streak   INTEGER NOT NULL DEFAULT 0,
     compaction_ineffective_count INTEGER NOT NULL DEFAULT 0,
     compaction_overload_streak   INTEGER NOT NULL DEFAULT 0,
+    compaction_count             INTEGER NOT NULL DEFAULT 0,
     compaction_recovery_deadline REAL,
     prompt_cache_clock_json      TEXT,
     viewer_closed_at             REAL,

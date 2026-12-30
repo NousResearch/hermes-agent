@@ -1027,7 +1027,7 @@ def _no_auth_provider_message(host: str) -> str:
     except Exception:
         pass
     skip_reasons.extend(
-        f"  • {key}: turned off by plugins.disabled in {_active_config_path()}, so its settings are not read. "
+        f"  • {key}: turned off by plugins.disabled in {_disabled_list_source()}, so its settings are not read. "
         f"{_plugin_enable_step(key)}"
         for key in _disabled_sign_in_plugins())
 
@@ -1097,7 +1097,7 @@ def _no_auth_provider_message(host: str) -> str:
         if has_creds and (set(disabled) & _BASIC_AUTH_PLUGIN_KEYS):
             fix_hint = (
                 "The 'basic' dashboard-auth plugin is in "
-                f"plugins.disabled in {_active_config_path()} but dashboard.basic_auth is "
+                f"plugins.disabled in {_disabled_list_source()} but dashboard.basic_auth is "
                 f"configured.\n{_plugin_enable_step('basic')}\n\n"
             ) + fix_hint
     except Exception:
@@ -1111,9 +1111,11 @@ def _no_auth_provider_message(host: str) -> str:
     return msg + fix_hint
 
 
-def _active_config_path() -> Path:
-    from hermes_cli.config import get_config_path
-    return get_config_path()
+def _disabled_list_source() -> Path | str:
+    """The config file whose ``plugins.disabled`` applies: the administrator's when they manage that key."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config import _managed_source, get_config_path
+    return _managed_source("config.yaml") if managed_scope.is_key_managed("plugins.disabled") else get_config_path()
 
 
 def _plugin_enable_step(key: str) -> str:
@@ -1123,8 +1125,9 @@ def _plugin_enable_step(key: str) -> str:
 
     if refusal := managed_key_refusal("plugins.disabled", "change"):
         return refusal
-    command = _command_for_home(get_hermes_home(), f"plugins enable {key}", powershell=sys.platform == "win32")
-    return f"Run `{command}`, then restart this gateway or dashboard."
+    powershell = sys.platform == "win32"
+    command = _command_for_home(get_hermes_home(), f"plugins enable {key}", powershell=powershell)
+    return f"Run {'in PowerShell: ' if powershell else ''}`{command}`, then restart this gateway or dashboard."
 
 
 def _command_for_home(home: Path, args: str, *, powershell: bool) -> str:

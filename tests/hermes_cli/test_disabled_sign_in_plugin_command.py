@@ -114,15 +114,24 @@ def test_the_printed_command_re_enables_the_plugin_in_the_refused_home(operator,
 
 
 @_POSIX
-def test_a_list_the_administrator_pins_is_not_answered_with_a_command_that_would_be_refused(operator):
-    (operator / "managed").mkdir()
-    (operator / "managed" / "config.yaml").write_text(yaml.safe_dump(_DISABLED), encoding="utf-8")
+@pytest.mark.parametrize("plugin", ["dashboard_auth/nous", "basic"])
+def test_a_list_the_administrator_pins_names_their_file_and_no_command(operator, plugin):
+    """The profile's own list disables the plugin too, but editing it would change nothing."""
+    home, managed = operator / ".hermes/profiles/work", operator / "managed"
+    managed.mkdir()
+    disabled = {"plugins": {"disabled": [plugin]}}
+    (managed / "config.yaml").write_text(yaml.safe_dump(disabled), encoding="utf-8")
+    (home / "config.yaml").write_text(yaml.safe_dump(disabled | {
+        "dashboard": {"basic_auth": {"username": "ops", "password": "example"}} if plugin == "basic" else {}}),
+        encoding="utf-8")
 
-    refused = _gate(operator, operator / ".hermes")
+    refused = _run([sys.executable, "-c", _GATE], operator, HERMES_HOME=str(home))
 
-    assert refused.returncode != 0
+    assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
+    assert f"plugins.disabled in {managed / 'config.yaml'}" in refused.stderr
     assert "managed by your administrator" in refused.stderr
-    assert "plugins enable dashboard_auth/nous" not in refused.stderr
+    assert str(home / "config.yaml") not in refused.stderr
+    assert "plugins enable" not in refused.stderr
 
 
 @_POSIX
@@ -136,6 +145,17 @@ def test_the_disabled_password_plugin_hint_is_pinned_too(operator):
 
     assert f"`HERMES_HOME={shlex.quote(str(operator / '.hermes'))} hermes -p work plugins enable basic`" in refused.stderr
     assert str(home / "config.yaml") in refused.stderr
+
+
+def test_the_step_says_which_windows_shell_the_command_is_for(monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_cli import web_server
+
+    monkeypatch.setattr(web_server, "sys", SimpleNamespace(platform="win32"))
+    assert web_server._plugin_enable_step("x").startswith("Run in PowerShell: `& { ")
+    monkeypatch.setattr(web_server, "sys", SimpleNamespace(platform="linux"))
+    assert web_server._plugin_enable_step("x").startswith("Run `HERMES_HOME=")
 
 
 def test_the_powershell_command_pins_the_root_and_puts_the_session_value_back():

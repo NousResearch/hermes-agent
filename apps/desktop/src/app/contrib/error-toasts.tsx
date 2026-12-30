@@ -10,7 +10,7 @@ import { $onlyAgent, type AskOwner, draftForHermes } from '@/store/ask-hermes'
 import { $billingBlock } from '@/store/billing-block'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { agentBackendProfile } from '@/store/fleet-roster'
-import { useMachineState } from '@/store/machine-status'
+import { useMachineLinkOpen } from '@/store/machine-status'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { $profiles } from '@/store/profile'
 import { $providerAuthHealth } from '@/store/provider-auth-health'
@@ -114,7 +114,7 @@ export function AskAboutErrorButton({ disabled, notification, onAsk }: ToastAskB
   const { detail, message, origin, title } = notification
   const { locale, t } = useI18n()
   const configured = useStore($desktopOnboarding).configured === true
-  const reachable = useMachineState(origin.owner.connectionId) === 'open'
+  const reachable = useMachineLinkOpen(origin.owner.connectionId)
   const accountBlocked = useAccountBlocked(origin.owner)
   const typed = useStore($typedText)
   const portal = usePortalShell()

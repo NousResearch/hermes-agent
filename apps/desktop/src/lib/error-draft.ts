@@ -15,9 +15,9 @@ const HIDDEN = '[REDACTED]'
 const SECRET_RES: [RegExp, string][] = [
   // V8 quotes the text it could not read, which can start in the middle of a key.
   [/(?:\.\.\.)?"(?:[^\r\n])*"(?:\.\.\.)?(?= is not valid JSON)/g, HIDDEN],
-  // `GITLAB_TOKEN=…`, `"X-Key": …`, quoted or not.
+  // `GITLAB_TOKEN=…`, `"X-Key": …`, quoted or not, with escaped quotes inside or around the value.
   [
-    /((?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*[_-](?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL)S?["']?[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"?|'[^'\r\n]*'?|[^\s,;}&"']+)/gi,
+    /((?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*[_-](?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL)S?\\?["']?[ \t]*[:=][ \t]*)(?:\\"[^\r\n]*?(?:\\"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*\\?"?|'(?:\\[^\r\n]|[^'\\\r\n])*\\?'?|[^\s,;}&"']+)/gim,
     `$1${HIDDEN}`
   ],
   [/\bgl(?:pat|oas|dt|rt|cbt|ptt|ft|imt|agent|soat|ffct)-[\w.-]+/g, HIDDEN],

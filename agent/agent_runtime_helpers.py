@@ -945,6 +945,42 @@ def _primary_quota_reopened_early(agent, primary_provider, primary_model, matche
         return False
 
 
+def _reconsider_active_fallback(agent) -> None:
+    """Use current config order, not the cursor left by the last turn's failure walk."""
+    from agent.credential_pool import credential_pool_matches_provider
+    from agent.fallback_cooldown import NoEligibleFallback, _is_entitlement_rejected
+    from hermes_cli.chat_catalog import is_known_non_chat_model
+    from hermes_cli.model_normalize import normalize_model_for_provider
+    active = getattr(agent, "_active_fallback_entry", None)
+    if not getattr(agent, "_provider_fallback_active", False) or active is None:
+        return  # temporary model binding, not a configured fallback
+    chain = agent._fallback_chain
+    before = next((i for i, entry in enumerate(chain) if entry == active), len(chain))
+    active_in_chain = before < len(chain)
+    base_url = getattr(agent, "base_url", "") or ""
+    pool = getattr(agent, "_credential_pool", None)
+    pool_matches_active = pool is not None and credential_pool_matches_provider(pool, agent.provider, base_url=base_url)
+    if not pool_matches_active and active_in_chain:
+        try:
+            from agent.custom_entry_pool import load_route_pool
+            pool = load_route_pool(agent.provider, base_url or None)
+            pool_matches_active = pool is not None and credential_pool_matches_provider(pool, agent.provider, base_url=base_url)
+        except Exception:
+            pool_matches_active = False
+    norm_model = normalize_model_for_provider(agent.model, agent.provider)
+    active_eligible = active_in_chain and not (
+        _is_entitlement_rejected(agent, agent.provider, agent.model)
+        or is_known_non_chat_model(agent.model)
+        or (pool is not None and pool_matches_active and pool.has_credentials() and not pool.has_available(model=norm_model))
+    )
+    agent._fallback_index = 0
+    if agent._try_activate_fallback(turn_start_before=before if active_eligible else len(chain)):
+        return
+    if not active_eligible:
+        raise NoEligibleFallback("The primary is unavailable and no configured fallback is eligible yet.")
+    agent._fallback_index = before + 1
+
+
 def restore_primary_runtime(agent) -> bool:
     """Restore the primary runtime at the start of a new turn so fallback stays turn-scoped
     (long-lived CLI agents and the gateway's cached agents)."""
@@ -958,14 +994,17 @@ def restore_primary_runtime(agent) -> bool:
     rt = agent._primary_runtime
     primary_provider = str((rt or {}).get("provider") or "").strip().lower()
     primary_model = str((rt or {}).get("model") or "").strip()
-    from agent.fallback_cooldown import _is_entitlement_rejected, is_rate_limit_cooldown_active
+    from agent.fallback_cooldown import (
+        _is_entitlement_rejected, is_fallback_exhausted_cooldown_active, is_rate_limit_cooldown_active,
+    )
     from hermes_cli.chat_catalog import is_known_non_chat_model
     if primary_model and (
         _is_entitlement_rejected(agent, primary_provider, primary_model)
         or is_known_non_chat_model(primary_model)
     ):
         # Unentitled (#106475) or already known non-chat: restoring would announce a recovery
-        # that was never verified and re-fail every turn. Stay on the fallback.
+        # that was never verified and re-fail every turn.
+        _reconsider_active_fallback(agent)
         return False
     primary_runtime_base_url = str((rt or {}).get("base_url") or "")
 
@@ -980,11 +1019,15 @@ def restore_primary_runtime(agent) -> bool:
     if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool, primary_runtime_base_url or None):
         agent._rate_limited_until = 0
     if is_rate_limit_cooldown_active(agent):
+        if not is_fallback_exhausted_cooldown_active(agent):
+            _reconsider_active_fallback(agent)
         return False  # primary still in rate-limit cooldown, stay on fallback
     blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
         agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
     )
     if blocked:
+        if not is_fallback_exhausted_cooldown_active(agent):
+            _reconsider_active_fallback(agent)
         return False
     agent._restore_wait_logged = False
     fallback_route = getattr(agent, "_provider_fallback_route", None)
@@ -997,12 +1040,15 @@ def restore_primary_runtime(agent) -> bool:
         reinstall_primary_runtime(
             agent, rt, primary_provider, primary_model, _matches_primary, _load_primary_pool, prefetched_pool, prefetched,
         )
-        logger.info("Primary runtime restored for new turn: %s (%s)", agent.model, agent.provider)
+        logger.debug("Primary runtime selected for new turn: %s (%s)", agent.model, agent.provider)
         agent._provider_fallback_active = False
         agent._provider_fallback_route = None
+        agent._active_fallback_entry = None
+        agent._fallback_exhausted_until = 0
         if provider_fallback_active:
-            from agent.fallback_notice import announce_primary_restored
-            announce_primary_restored(agent, previous_model, previous_provider)
+            agent._pending_primary_recovery = (previous_model, previous_provider)
+        else:
+            agent._rate_limit_backoff_count = 0
         return True
     except Exception as e:
         logger.warning("Failed to restore primary runtime: %s", e)

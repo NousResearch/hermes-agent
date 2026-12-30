@@ -1,8 +1,9 @@
 """One owner answers "is the primary's rate-limit cooldown still running?".
 
-``primary_still_benched`` (gateway eviction), ``restore_primary_runtime`` (turn start) and
-``apply_fallback_chain_to_agent`` (config refresh) each act on that answer; if one of them reads the
-deadline differently, a turn can return to a primary the others still hold on its fallback.
+``primary_still_benched`` (gateway eviction) and ``restore_primary_runtime`` (turn start) each act
+on that answer; if one of them reads the deadline differently, a turn can return to a primary the
+other still holds on its fallback. Config refresh (``apply_fallback_chain_to_agent``) intentionally
+updates the chain even during a cooldown so turn-start reconsideration honors removals/reordering.
 """
 
 from types import SimpleNamespace
@@ -40,19 +41,12 @@ def _restore_holds(until) -> bool:
     return not next_gate.called
 
 
-def _refresh_holds(until) -> bool:
-    agent = _agent(until)
-    apply_fallback_chain_to_agent(agent, ["new"])
-    return agent._fallback_chain == ["old"]
-
-
 def _verdicts(until, now, wall_step=0.0) -> dict[str, bool]:
     with patch("hermes_time.deadline_clock", return_value=now), patch("time.time", return_value=1.8e9 + now + wall_step):
         return {
             "owner": is_rate_limit_cooldown_active(_agent(until)),
             "eviction": primary_still_benched(_agent(until)),
             "restore": _restore_holds(until),
-            "refresh": _refresh_holds(until),
         }
 
 
@@ -94,3 +88,17 @@ def test_eviction_still_covers_more_than_the_cooldown():
     for agent in (rejected, pre_agent):
         assert not is_rate_limit_cooldown_active(agent)
         assert primary_still_benched(agent)
+
+
+def test_apply_fallback_chain_refreshes_during_active_cooldown():
+    """Config edits apply even while a cooldown holds an active fallback, without resetting
+    activation state or the live cursor before turn-start reconciliation runs."""
+    with patch("hermes_time.deadline_clock", return_value=100.0):
+        agent = _agent(500.0)
+        agent._fallback_index = 1
+        assert is_rate_limit_cooldown_active(agent) is True
+        apply_fallback_chain_to_agent(agent, ["new"])
+        assert agent._fallback_chain == ["new"]
+        assert agent._fallback_model == "new"
+        assert agent._fallback_activated is True
+        assert agent._fallback_index == 1

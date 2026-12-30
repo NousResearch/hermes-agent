@@ -228,12 +228,9 @@ def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
 def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
     """Keep a cached agent's fallback chain aligned with current config.
 
-    Skips the rewrite while a cooldown holds the agent on an activated fallback provider
-    (``restore_primary_runtime`` owns that lifecycle); otherwise replaces the chain so
-    mid-uptime ``fallback_providers`` edits apply without a restart.
-
-    When primary is active (or cooldown expired), replace the chain so mid-uptime ``fallback_providers``
-    edits take effect without requiring a gateway restart (#60955).
+    Refreshes even during a primary cooldown: turn-start reconsideration reconciles the
+    active fallback entry and cursor against the updated list without reviving a route the
+    operator removed, while keeping the live activation state intact until turn start (#60955).
 
     Lives here, not on ``GatewayRunner``: the classic CLI calls it on every turn, and importing
     ``gateway.run`` for it cost the first Enter of every chat ~100 ms.
@@ -241,11 +238,6 @@ def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
     if agent is None:
         return
     new_chain = list(chain or [])
-    if getattr(agent, "_fallback_activated", False):
-        # Lazy: the CLI imports this module at startup, and the owner pulls in the error classifier.
-        from agent.fallback_cooldown import is_rate_limit_cooldown_active
-        if is_rate_limit_cooldown_active(agent):
-            return
     old_chain = list(getattr(agent, "_fallback_chain", []) or [])
     agent._fallback_chain = new_chain
     agent._fallback_model = new_chain[0] if new_chain else None

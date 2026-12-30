@@ -76,8 +76,9 @@ class TestExhaustionArmsCooldown:
             assert agent._try_activate_fallback() is False
             cooldown = getattr(agent, "_rate_limited_until", 0)
         # Cooldown is exactly the short exhaustion window past the frozen clock,
-        # not the 60s rate-limit one.
+        # not the 60s rate-limit one, and records the separate exhaustion guard.
         assert cooldown == frozen + _FALLBACK_EXHAUSTED_COOLDOWN_S
+        assert getattr(agent, "_fallback_exhausted_until", 0) == frozen + _FALLBACK_EXHAUSTED_COOLDOWN_S
 
     def test_no_chain_does_not_arm_cooldown(self):
         """An empty chain (no fallback configured) must not arm a cooldown —
@@ -110,6 +111,7 @@ class TestExhaustionArmsCooldown:
             cooldown = getattr(agent, "_rate_limited_until", 0)
         # ~60s past the frozen clock, far past the short exhaustion window.
         assert cooldown == frozen + 60
+        assert getattr(agent, "_fallback_exhausted_until", 0) == 0
 
     def test_cooldown_never_shrinks_existing_window(self):
         """If a longer cooldown is already armed, exhaustion must not reduce
@@ -137,7 +139,7 @@ class TestRateLimitBackoffEscalation:
 
     The first rate-limit keeps the historical 60s cooldown; each consecutive
     rate-limit within one degradation window doubles it (60 → 120 → 240 → ...)
-    capped at 4h (14400s).  A successful primary restore resets the counter.
+    capped at 4h (14400s).  A usable primary response resets the counter.
     """
 
     @staticmethod
@@ -193,11 +195,13 @@ class TestRateLimitBackoffEscalation:
             agent._try_activate_fallback(reason=FailoverReason.rate_limit)
         assert agent._rate_limited_until == frozen + 14400
 
-    def test_backoff_counter_resets_on_successful_primary_restore(self):
-        """A successful restore_primary_runtime resets the backoff counter,
+    def test_backoff_counter_resets_on_successful_primary_response(self):
+        """A usable response after restore_primary_runtime resets the backoff counter,
         so the next rate-limit starts back at the 60s base."""
         fbs = [{"provider": "openai", "model": "gpt-4o"}]
         agent = _make_agent(fallback_model=fbs)
+        agent.provider = agent._primary_runtime["provider"] = "openrouter"
+        agent.model = agent._primary_runtime["model"] = "test-primary"
         snapshot = (agent.provider, agent.model, agent.base_url)
         frozen = 1_000.0
         with (
@@ -214,10 +218,13 @@ class TestRateLimitBackoffEscalation:
             agent._try_activate_fallback(reason=FailoverReason.rate_limit)
             assert agent._rate_limit_backoff_count == 2
 
-        # Cooldown expired; the primary restores successfully.
+        # Cooldown expired; the primary restores, and a usable response resets backoff.
         agent._fallback_activated = True
         agent._rate_limited_until = 0
         assert agent._restore_primary_runtime() is True
+        assert agent._rate_limit_backoff_count == 2
+        from agent.fallback_cooldown import confirm_primary_recovery
+        confirm_primary_recovery(agent)
         assert agent._rate_limit_backoff_count == 0
 
         # The next rate-limit is treated as a fresh first failure: 60s.

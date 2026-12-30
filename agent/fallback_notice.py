@@ -93,7 +93,7 @@ def surface_hidden_fallback(agent) -> None:
     user watches announces the held notice before it runs, so a hidden switch is never an
     undisclosed one. The primary back: the user never saw it leave, so the held notice is dropped."""
     held = getattr(agent, "_hidden_fallback_notice", None)
-    if not held or fallback_notice_hidden(agent):
+    if not held or fallback_notice_hidden(agent) or isinstance(getattr(agent, "_pending_primary_recovery", None), tuple):
         return
     agent._hidden_fallback_notice = None
     if getattr(agent, "_provider_fallback_active", False):
@@ -101,7 +101,7 @@ def surface_hidden_fallback(agent) -> None:
 
 
 def announce_primary_restored(agent, previous_model: str, previous_provider: str) -> None:
-    """The recovery line after a turn-start restore. None for a switch the user never saw (hidden
+    """The recovery line after the primary supplies a usable response. None for a switch the user never saw (hidden
     on a wake turn), and none on a wake turn: during an outage each wake would restore, re-fail and
     post it again."""
     unseen = getattr(agent, "_hidden_fallback_notice", None)

@@ -190,6 +190,8 @@ class TestDeathDetection(RemoteKernelBase):
         result = _run(env, timeout=2)
         self.assertEqual(result["status"], "timeout")
         self.assertEqual(result["stdout"], "item 7 sent\n")
+        read = next(c for c in env.commands if "cell_live_output" in c)
+        self.assertLess(read.index("kill 77"), read.index("cell_live_output"))  # stopped before the slow read
         self.assertTrue(result["kernel"]["state_lost"])
         self.assertEqual(len(_REMOTE_KERNELS), 0)
         # The kernel was actually killed on the remote.

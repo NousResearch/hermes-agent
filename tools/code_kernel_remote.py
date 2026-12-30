@@ -33,7 +33,9 @@ from hermes_constants import hermes_home_key
 from terminal_backends.backends import is_retired_env
 from tools.clean_truncation import captured_stream
 from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, in_flight_fields, tool_errors_since
-from tools.code_kernel import _LIVE_OUTPUT_NAME, RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
+from tools.code_kernel import (
+    _LIVE_OUTPUT_CHARS, _LIVE_OUTPUT_NAME, RUNNER_CELL_SOURCE, KernelRegistry, live_output_payload, lost_state_note,
+    stale_modules_warning)
 
 logger = logging.getLogger(__name__)
 
@@ -165,13 +167,28 @@ class RemoteKernel:
         except Exception:
             return False
 
+    def stop_and_read_output(self) -> dict[str, Any]:
+        """Kill a cell at its time limit, then return what it had printed, as its reply would have."""
+        live = shlex.quote(f"{self.kernel_dir}/cells/{_LIVE_OUTPUT_NAME}")
+        try:
+            with self._owning_scope():
+                done = self.env.execute(f"{self._kill_cmd()}; head -c {4 * (_LIVE_OUTPUT_CHARS + 8192)} {live} 2>/dev/null",
+                                        cwd="/", timeout=20)
+            return live_output_payload(done.get("output") or "") if done.get("returncode") == 0 else {}
+        except Exception:
+            # The timeout itself must still be reported when the sandbox cannot be read any more.
+            logger.warning("remote kernel: could not read the timed-out cell's output", exc_info=True)
+            return {}
+
+    def _kill_cmd(self) -> str:
+        # Kill the runner's children if the shell gave it a group, then the PID itself.
+        q_pid = shlex.quote(self.pid)
+        return f"pkill -TERM -P {q_pid} 2>/dev/null; kill {q_pid} 2>/dev/null"
+
     def kill(self) -> None:
         """Best-effort kill of the runner and its subprocesses, then rm -rf."""
-        q_pid = shlex.quote(self.pid)
         for cmd, failure in (
-            # Kill the runner's children if the shell gave it a group, then the PID itself.
-            (f"pkill -TERM -P {q_pid} 2>/dev/null; kill {q_pid} 2>/dev/null; true",
-             "remote kernel kill failed (transport?)"),
+            (f"{self._kill_cmd()}; true", "remote kernel kill failed (transport?)"),
             (f"rm -rf {shlex.quote(self.kernel_dir)}", "remote kernel dir cleanup failed"),
         ):
             try:
@@ -389,12 +406,7 @@ def _run_remote_cell(kernel: RemoteKernel, code: str, timeout: int) -> tuple[str
                 logger.debug("remote kernel: cell result cleanup failed", exc_info=True)
             return status, payload
         time.sleep(_CELL_POLL_INTERVAL)
-    try:
-        return "timeout", {"stdout": kernel.sh(f"cat {q_cells}/{_LIVE_OUTPUT_NAME} 2>/dev/null", timeout=20)}
-    except Exception:
-        # The timeout itself must still be reported when the sandbox cannot be read any more.
-        logger.warning("remote kernel: could not read the timed-out cell's output", exc_info=True)
-        return "timeout", {}
+    return "timeout", {}
 
 
 def execute_in_remote_kernel(
@@ -468,6 +480,8 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     finally:
         in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
+        if cell_status == "timeout":  # first: nothing may run past the limit while its output is read
+            cell_payload = kernel.stop_and_read_output()
         rpc_thread.join(timeout=5)
     kernel_info: dict[str, Any] = {"reused": reused, "remote": True}
     result: dict[str, Any] = {

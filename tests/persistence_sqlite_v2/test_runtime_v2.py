@@ -33,7 +33,7 @@ from persistence.sqlite_v2.housekeeping import delete_engine
 from persistence.sqlite_v2.workers._core import RETIRED_RECEIPT
 from tests.persistence_sqlite_v2.conftest import require_implemented
 from tests.persistence_sqlite_v2.test_stmt_budgets import (
-    _traced_connections, assert_independent_of_n, assert_within, measuring, store,
+    _traced_connections, assert_independent_of_n, assert_within, measuring,
 )
 from persistence.sqlite_v2.ddl.state import RECEIPT_TYPED, receipt_typed, receipt_typed_text
 from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as REJECTED

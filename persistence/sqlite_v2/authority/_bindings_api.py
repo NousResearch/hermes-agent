@@ -22,7 +22,7 @@ from session_rules.legacy_local import (
 )
 
 from .. import sql_registry
-from ..conversation._session_rows import read_rows
+from ..conversation._session_rows import Row, read_rows
 from ..conversation._session_writes import create_in_txn, is_retired, set_origin, set_views, title_holder
 from ..ddl.state import RECEIPT_TYPED, receipt_typed
 from ..housekeeping.projections_maint import bump_session_projection_revision
@@ -196,7 +196,7 @@ def _routed(row: Mapping[str, Any]) -> bool:
     return bool(row["session_key"] or row["chat_id"] or row["origin_text"])
 
 
-def _owner_user(row: Mapping[str, Any], owner: Optional[OwnerRule]) -> Any:
+def _owner_user(row: Row, owner: Optional[OwnerRule]) -> Any:
     """The row's owner identity; a Desktop/client-app Nous-account label is none."""
     return None if legacy_account_label(legacy_row(row), owner) else row["user_id"]
 

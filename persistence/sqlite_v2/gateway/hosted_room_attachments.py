@@ -572,20 +572,20 @@ class SQLiteV2HostedRoomAttachmentRepository:
                     _read_blob(blob_root, blob_id=str(existing["blob_id"]), size=int(existing["size"]),
                                sha256=str(existing["sha256"]))
                     return _metadata(existing, idempotent=True)
-                room_totals = conn.execute(_ROOM_TOTALS, (room_id,)).fetchone()
-                uncommitted = conn.execute(_ROOM_UNCOMMITTED, (room_id,)).fetchone()
+                room_totals = conn.execute(_ROOM_TOTALS, (room_id,)).one()
+                uncommitted = conn.execute(_ROOM_UNCOMMITTED, (room_id,)).one()
                 if int(room_totals["bytes"]) + len(data) > MAX_ROOM_ATTACHMENT_BYTES:
                     raise AttachmentQuotaError("room attachment quota exceeded")
                 if int(room_totals["count"]) >= MAX_ROOM_ATTACHMENT_COUNT:
                     raise AttachmentQuotaError("room attachment count quota exceeded")
-                if int(conn.execute(_COUNT_ALL).fetchone()[0]) >= MAX_GATEWAY_ATTACHMENT_COUNT:
+                if int(conn.execute(_COUNT_ALL).one()[0]) >= MAX_GATEWAY_ATTACHMENT_COUNT:
                     raise AttachmentQuotaError("gateway attachment count quota exceeded")
                 if (int(uncommitted["bytes"]) + len(data) > MAX_ROOM_UNCOMMITTED_BYTES
                         or int(uncommitted["count"]) + 1 > MAX_ROOM_UNCOMMITTED_COUNT):
                     raise AttachmentQuotaError("room uncommitted upload quota exceeded")
                 blob = conn.execute(_BLOB_BY_SHA, (digest,)).fetchone()
                 if blob is None:
-                    if int(conn.execute(_BLOB_BYTES).fetchone()[0]) + len(data) > MAX_GATEWAY_BLOB_BYTES:
+                    if int(conn.execute(_BLOB_BYTES).one()[0]) + len(data) > MAX_GATEWAY_BLOB_BYTES:
                         raise AttachmentQuotaError("gateway attachment quota exceeded")
                     target = staged or _blob_path(blob_root, f"blob_{secrets.token_hex(16)}")
                     if not target.is_file():                # known before the transaction, released since

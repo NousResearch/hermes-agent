@@ -23,7 +23,7 @@ from persistence.gateway.routing import (
 from persistence.sqlite_v2.gateway import routing as routing_module
 from tests.contracts._waiting import wait_past
 from tests.persistence_sqlite_v2.test_stmt_budgets import (
-    _traced_connections, assert_independent_of_n, assert_within, measuring, store, write_targets,
+    _traced_connections, assert_independent_of_n, assert_within, measuring, write_targets,
 )
 from persistence.sqlite_v2.ddl.state import RECEIPT_TYPED, receipt_typed, receipt_typed_text
 
@@ -32,7 +32,7 @@ TYPED = ", ".join(RECEIPT_TYPED)
 TYPED_SLOTS = ", ".join("?" * len(RECEIPT_TYPED))
 TYPED_SET = ", ".join(f"{c} = ?" for c in RECEIPT_TYPED)
 
-__all__ = ["_traced_connections", "store"]
+__all__ = ["_traced_connections"]
 
 HORIZON_S = 7 * 86400
 SRC = "telegram"

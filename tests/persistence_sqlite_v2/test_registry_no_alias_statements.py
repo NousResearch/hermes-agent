@@ -16,7 +16,6 @@ import pytest
 import persistence.sqlite_v2 as v2
 from persistence.sqlite_v2 import sql_registry
 from tests.persistence_sqlite_v2.test_session_graph_statements import ALIAS_OR_SEGMENT
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 for _mod in pkgutil.walk_packages(v2.__path__, v2.__name__ + "."):
     importlib.import_module(_mod.name)

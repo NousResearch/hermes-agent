@@ -550,11 +550,15 @@ def _by_ordinal(part: Part) -> int:
     return part.ordinal
 
 
-def assemble(session_id: str, rows: Iterable[tuple], *, view: str = "all") -> tuple[list[Row], list]:
-    """The statement's output as rows in seq order, and the covers it sent ``(seq, kind, edit_op, from, to)``: those
-    that can hide one of the rows, and the session's prune rewrites when the read asked for them (``_COVER_LEG``)."""
+def _by_leg(rows: Iterable[tuple]) -> tuple[
+        dict[int, dict[str, Any]], dict[int, dict[int, tuple[str, list[Part], int]]], list[tuple],
+        dict[int, dict[str, tuple[int, Optional[str], float, bool]]], dict[int, dict[str, tuple[int, int]]],
+        dict[int, Any]]:
+    """The statement's rows by the leg that sent them (their first column): the entries by seq, the edits by target seq
+    and their own, the covers, the newest reaction per row id and author with its first id and count, and each edit's
+    time by its id."""
     base: dict[int, dict[str, Any]] = {}
-    edits: dict[int, dict[int, tuple[str, list[Part]]]] = {}
+    edits: dict[int, dict[int, tuple[str, list[Part], int]]] = {}
     covers: list[tuple] = []
     reactions: dict[int, dict[str, tuple[int, Optional[str], float, bool]]] = {}
     firsts: dict[int, dict[str, tuple[int, int]]] = {}
@@ -562,7 +566,7 @@ def assemble(session_id: str, rows: Iterable[tuple], *, view: str = "all") -> tu
     for row in rows:
         src = row[0]
         if src == "m":
-            entry = base.get(row[1])
+            entry: Optional[dict[str, Any]] = base.get(row[1])
             if entry is None:
                 entry = base[row[1]] = {"id": row[2], "seq": row[1], "kind": row[3], "role": row[4],
                                         "created_at": row[5], "finish_reason": row[6], "token_count": row[7],
@@ -571,7 +575,8 @@ def assemble(session_id: str, rows: Iterable[tuple], *, view: str = "all") -> tu
                 entry["parts"].append(part_of(row[12:22]))
                 if row[20] is not None and row[12] == CONTENT_SLOT:
                     entry["sizes"][CONTENT_SLOT] = (row[22], row[23])
-        elif src == "e":
+            continue
+        if src == "e":
             slot = edits.setdefault(row[1], {}).setdefault(row[10], (row[9], [], row[2]))
             edit_at[row[2]] = row[5]
             if row[12] is not None:
@@ -585,6 +590,13 @@ def assemble(session_id: str, rows: Iterable[tuple], *, view: str = "all") -> tu
                 per_author[row[25]] = (row[24], row[26], row[27], False)
             first, count = firsts.setdefault(row[2], {}).get(row[25], (row[24], 0))
             firsts[row[2]][row[25]] = (min(first, row[24]), count + 1)
+    return base, edits, covers, reactions, firsts, edit_at
+
+
+def assemble(session_id: str, rows: Iterable[tuple], *, view: str = "all") -> tuple[list[Row], list]:
+    """The statement's output as rows in seq order, and the covers it sent ``(seq, kind, edit_op, from, to)``: those
+    that can hide one of the rows, and the session's prune rewrites when the read asked for them (``_COVER_LEG``)."""
+    base, edits, covers, reactions, firsts, edit_at = _by_leg(rows)
     out = []
     visibility = visibility_index(covers)
     display = view == "display"

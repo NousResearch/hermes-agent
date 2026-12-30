@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Iterable, Mapping
-from typing import Any, Callable, ContextManager, Optional, TypeVar
+from typing import Any, Callable, ContextManager, Optional, TypeVar, cast
 
 from persistence import JsonValue, SessionId, SessionRowMissing
 from persistence.authority.vocabulary import RETRY_HORIZON_S
@@ -871,8 +871,9 @@ class SQLiteV2RoutingRepository:
             # The delete drops the deleted rows' routes in its own transaction: count what named a candidate before
             # it commits; the caller's sweep catches what a concurrent writer re-added.
             routed = [row[0] for row in conn.execute(_PRUNE_ROUTED, (json.dumps(sorted(ids)),)).fetchall()]
-        outcome = self._store.sessions.delete_many([SessionId(sid) for sid in sorted(ids)], skip_guarded=True,
-                                                   media_root=media_root)
+        sessions = cast(Any, self._store).sessions            # a repository the store sets by its registered name
+        outcome = sessions.delete_many([SessionId(sid) for sid in sorted(ids)], skip_guarded=True,
+                                       media_root=media_root)
         if artifacts is not None:
             artifacts.remove_for(outcome.removed_ids)
         kept = {str(sid) for sid in outcome.skipped_guarded}

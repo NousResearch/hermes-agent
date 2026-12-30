@@ -40,7 +40,7 @@ from persistence.sqlite_v2._holder import StoreHolder
 from persistence.sqlite_v2.conversation import _session_rows, usage_analytics
 from persistence.sqlite_v2.housekeeping import projections_maint
 from tests.persistence_sqlite_v2.statement_counting import TrackedConnection
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, store
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections
 
 #: The tables behind ``SESSION_PROJECTION_FIELDS`` (persistence/housekeeping/maintenance.py).
 PROJECTION_TABLES = frozenset({

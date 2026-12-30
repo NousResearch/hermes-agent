@@ -34,6 +34,7 @@ __all__ = [
     "close_all_stores",
     "close_stores_under",
     "close_when_collected",
+    "configured_provider",
     "ensure_collected_reaper",
     "live_stores",
     "open_long_read",
@@ -59,14 +60,10 @@ _V2_REGISTRY = "persistence.sqlite_v2._registry"
 
 def store_schema_version() -> int | None:
     """Return the active store backend's integer schema version, or None if unavailable: the version of the provider
-    the current home configures, so a sqlite-v2 profile answers sqlite-v2's."""
+    the current home configures (``configured_provider``), so a sqlite-v2 profile answers sqlite-v2's."""
     from hermes_constants import get_hermes_home
 
-    try:
-        provider = _provider_for_home(get_hermes_home())
-    except ValueError:
-        return None
-    if provider == "sqlite-v2":
+    if configured_provider(get_hermes_home()) == "sqlite-v2":
         from persistence.sqlite_v2._ddl import SCHEMA_VERSION as V2_SCHEMA_VERSION
 
         return int(V2_SCHEMA_VERSION)
@@ -238,19 +235,7 @@ def _provider_for_home(home: Path) -> str:
 
         section = load_config_readonly().get("persistence")
     else:
-        config_path = home / "config.yaml"
-        # No ``exists()`` pre-check: the read already raises ``FileNotFoundError`` into the ``except`` below,
-        # which means the default provider — one stat instead of two per call on a ~590/min path.
-        from utils import load_yaml_file_readonly
-
-        try:
-            # mtime-cached: the change watcher calls this several times a second across every served home,
-            # and an unchanged profile must not re-parse its YAML each time (#159451).
-            loaded = load_yaml_file_readonly(config_path)
-        except Exception:  # health: allow BLE001 -- an unreadable or missing foreign config means the default
-            loaded = None
-        if isinstance(loaded, dict):
-            section = loaded.get("persistence")
+        section = _foreign_persistence_section(home)
     provider = "sqlite"
     if isinstance(section, dict) and section.get("provider"):
         provider = str(section["provider"])
@@ -259,6 +244,41 @@ def _provider_for_home(home: Path) -> str:
             f"unknown persistence provider {provider!r} for {home} (known: {', '.join(_KNOWN_PROVIDERS)})"
         )
     return provider
+
+
+def _foreign_persistence_section(home: Path) -> Any:
+    """The ``persistence`` section of another home's own ``config.yaml``; None when it has none or cannot be read."""
+    # No ``exists()`` pre-check: the read already raises ``FileNotFoundError`` into the ``except`` below,
+    # which means the default provider — one stat instead of two per call on a ~590/min path.
+    from utils import load_yaml_file_readonly
+
+    try:
+        # mtime-cached: the change watcher calls this several times a second across every served home,
+        # and an unchanged profile must not re-parse its YAML each time (#159451).
+        loaded = load_yaml_file_readonly(home / "config.yaml")
+    except Exception:  # health: allow BLE001 -- an unreadable or missing foreign config means the default
+        return None
+    return loaded.get("persistence") if isinstance(loaded, dict) else None
+
+
+def configured_provider(home: Path) -> str:
+    """The provider ``home`` configures, for a question that opens no store. Unlike ``_provider_for_home`` it never
+    loads the process config, which would create and secure the current home's folders, and it never raises for the
+    setting: an unreadable or unknown one answers ``sqlite``."""
+    from hermes_constants import get_hermes_home, hermes_home_key
+
+    if hermes_home_key(home) == hermes_home_key(get_hermes_home()):
+        from hermes_cli.config import read_raw_config_readonly
+        from hermes_cli.config_backend import user_config_ignored
+        from hermes_cli.config_env_refs import expand_config_refs
+        from hermes_cli.managed_scope import apply_managed_overlay
+
+        user = {} if user_config_ignored() else {"persistence": read_raw_config_readonly().get("persistence")}
+        section = apply_managed_overlay(expand_config_refs(user)).get("persistence")
+    else:
+        section = _foreign_persistence_section(home)
+    named = section.get("provider") if isinstance(section, dict) else None
+    return str(named) if named in _KNOWN_PROVIDERS else "sqlite"
 
 
 def _assemble(provider: str, stores: Mapping[str, Path], *, read_only: bool = False,
@@ -447,12 +467,9 @@ def store_location(scope: ProfileScope) -> Optional[Path]:
 
 def storage_health(scope: ProfileScope) -> StorageHealth:
     """The health latch and readiness probe of ``scope``'s store under its configured provider, answered without
-    opening it. A provider that cannot be read (an unreadable or unknown setting) answers through the default one."""
-    try:
-        provider = _provider_for_home(scope.profile_dir)
-    except (OSError, ValueError):
-        provider = "sqlite"
-    if provider == "sqlite-v2":
+    opening it or loading the process config. A provider that cannot be read (an unreadable or unknown setting)
+    answers through the default one."""
+    if configured_provider(scope.profile_dir) == "sqlite-v2":
         from persistence.sqlite_v2._registry import V2StorageHealth
 
         return V2StorageHealth(_state_db(scope))
@@ -478,7 +495,7 @@ def live_stores() -> Iterator[list[Persistence]]:
     with _registry.borrow_live_shared_session_dbs() as holders, (
             v2_registry.borrow_live() if v2_registry is not None else _no_holders()) as v2_holders:
         handles = []
-        lent = [(holder, SQLiteBackend) for holder in holders]
+        lent: list[tuple[Any, Any]] = [(holder, SQLiteBackend) for holder in holders]
         if v2_holders:
             from persistence.sqlite_v2 import SQLiteV2Backend
 

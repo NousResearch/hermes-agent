@@ -20,9 +20,12 @@ from persistence.sqlite_v2._holder import StoreHolder
 from persistence.sqlite_v2.authority import _admissions_reads, _admissions_writes  # declares the statements
 from persistence.sqlite_v2.ddl.state import TURN_TYPED, turn_typed
 from tests.persistence_sqlite_v2 import test_admissions_v2 as av2
-from tests.persistence_sqlite_v2.test_admissions_v2 import admit, backend, epoch, home, raw, session, store
+from tests.persistence_sqlite_v2.test_admissions_v2 import admit, epoch, raw, session
 
 adm = av2.adm
+backend = av2.backend
+home = av2.home
+store = av2.store
 _clean_registry = av2._clean_registry
 
 

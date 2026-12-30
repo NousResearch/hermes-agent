@@ -24,7 +24,7 @@ import math
 import os
 import secrets
 import time
-from typing import Any, Callable, Literal, Mapping, Optional, Sequence, Unpack
+from typing import Any, Callable, Literal, Mapping, Optional, Sequence, Unpack, cast
 
 from persistence import AuthorityRefusal, CompressionPublishRefused
 from persistence.authority.admissions import AdmissionId
@@ -586,7 +586,7 @@ def _move_members(conn: Any, admission_id: str, epoch: int, old_epoch: int, stat
 
 
 def _promote(conn: Any, epoch: int, key: str, record: Mapping[str, Any], old_epoch: int,
-             worker_status: str) -> dict[str, Any]:
+             worker_status: str) -> DetachedWorkerReservation:
     """A held worker proven alive becomes a reservation under ``epoch`` again, with its execution and children."""
     now = time.time()
     status = "terminal" if worker_status == "terminal" else "running"
@@ -598,7 +598,7 @@ def _promote(conn: Any, epoch: int, key: str, record: Mapping[str, Any], old_epo
     conn.execute(_META_SET, (DETACHED_RECORD_PREFIX + record["execution_id"], json.dumps(stored)))
     conn.execute(_DETACHED_DELETE, (key,))
     bump_revision(conn, record["target_session_id"])
-    return _public(stored)
+    return cast(DetachedWorkerReservation, _public(stored))
 
 
 def _hold(conn: Any, key: str, record: Mapping[str, Any], target_session_id: str, now: float,
@@ -714,14 +714,15 @@ class SQLiteV2WorkerExecutionRepository:
     def detached_reservations(self, *, epoch: AuthorityEpoch) -> tuple[DetachedWorkerReservation, ...]:
         with _core.refused(), self._store.holder().read() as conn:
             check_epoch(conn, epoch)
-            return tuple(_public(record) for _, record, link in _records(conn, DETACHED_RECORD_PREFIX, _record_link)  # type: ignore[misc]
+            return tuple(cast(DetachedWorkerReservation, _public(record))
+                         for _, record, link in _records(conn, DETACHED_RECORD_PREFIX, _record_link)
                          if link is not None and link[0] == epoch)
 
     def detached_holds(self, *, epoch: AuthorityEpoch) -> tuple[DetachedWorkerHold, ...]:
         with _core.refused(), self._store.holder().read() as conn:
             check_epoch(conn, epoch)
-            return tuple(_public(record) for _, record, link in _records(conn, DETACHED_HOLD_PREFIX, _hold_link)  # type: ignore[misc]
-                         if link is not None)
+            return tuple(cast(DetachedWorkerHold, _public(record))
+                         for _, record, link in _records(conn, DETACHED_HOLD_PREFIX, _hold_link) if link is not None)
 
     def recheck_detached_hold(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId) -> DetachedHoldVerdict:
         # Re-verified outside the write (the process probe), then only a verified change commits.
@@ -748,7 +749,7 @@ class SQLiteV2WorkerExecutionRepository:
                     return DetachedHoldVerdict(status="dead")
                 if verdict == "alive":
                     reservation = _promote(conn, epoch, key, live, link[0], link[2])
-                    return DetachedHoldVerdict(status="alive", reservation=reservation)  # type: ignore[arg-type]
+                    return DetachedHoldVerdict(status="alive", reservation=reservation)
                 return DetachedHoldVerdict(status="unverified",
                                            check_window_expired=now >= float(live["check_deadline_at"]))
             return holder.write(write)  # type: ignore[no-any-return]

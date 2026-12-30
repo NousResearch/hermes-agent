@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import builtins
 import threading
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Optional, Sequence, TypeVar
 
 from persistence.authority.admissions import (
     ANY_HEAD, AdmissionGate, AdmissionHold, AdmissionRecord, AdmissionResult, AdmissionWait, AnyHead, ApiTargetClaim,
@@ -32,6 +32,8 @@ __all__ = ["SQLiteV2AdmissionRepository"]
 #: How many admissions' sessions a repository remembers for its result polls.
 _SEEN_MAX = 4096
 
+_Seen = TypeVar("_Seen", bound=Optional[AdmissionRecord])
+
 
 class SQLiteV2AdmissionRepository:
     """The admission ledger of the bound profile's ``state.db``."""
@@ -41,7 +43,7 @@ class SQLiteV2AdmissionRepository:
         self._seen: dict[str, str] = {}
         self._seen_lock = threading.Lock()
 
-    def _saw(self, row: Optional[AdmissionRecord]) -> Optional[AdmissionRecord]:
+    def _saw(self, row: _Seen) -> _Seen:
         """Remember ``row``'s session so a later result poll probes the live-turn index."""
         if row is not None:
             with self._seen_lock:
@@ -254,7 +256,7 @@ class SQLiteV2AdmissionRepository:
         if (epoch is None) != (generation is None):
             raise ValueError("settled_result takes epoch and generation together or not at all")
         with refused():
-            if epoch is None:
+            if epoch is None or generation is None:
                 with self._seen_lock:
                     hint = self._seen.get(admission_id) if isinstance(admission_id, str) else None
                 found = self._read(lambda conn: reads.settled_result(conn, admission_id, hint), snapshot=True)

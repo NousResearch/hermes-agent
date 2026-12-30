@@ -16,9 +16,16 @@ from persistence.sqlite_v2.authority._admissions_rows import physical_target, ru
 from persistence.sqlite_v2.ddl.state import receipt_typed
 from persistence import AuthorityRefusal
 from persistence.core.errors import FenceStale, UnknownExecution
+from tests.persistence_sqlite_v2 import test_admissions_v2 as av2
 from tests.persistence_sqlite_v2.test_admissions_v2 import (
-    _clean_registry, adm, admit, backend, counted, epoch, home, raw, retire, run, session, store,
+    _clean_registry, admit, counted, epoch, raw, retire, run, session,
 )
+
+# The fixtures of ``test_admissions_v2``, bound here so this module's tests resolve them.
+adm = av2.adm
+backend = av2.backend
+home = av2.home
+store = av2.store
 
 P = "telegram:dm:501"
 _BODY_READ = "SELECT result_json FROM receipts"

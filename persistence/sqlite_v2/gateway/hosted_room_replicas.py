@@ -73,7 +73,7 @@ def _replica_row_state(conn: HostedConnection, room_id: str) -> tuple[HostedRow 
     """(row, stored_epoch, last_seq, stored_bytes); a new room is admitted only under the room cap."""
     row = conn.execute(_REPLICA_STATE, (room_id,)).fetchone()
     if row is None:
-        if int(conn.execute(_COUNT_REPLICAS).fetchone()[0]) >= MAX_REPLICA_ROOMS:
+        if int(conn.execute(_COUNT_REPLICAS).one()[0]) >= MAX_REPLICA_ROOMS:
             raise ReplicaError("replica room capacity exhausted")
         return None, 0, 0, 0
     return row, int(row["authority_epoch"]), int(row["last_seq"]), int(row["event_bytes"])

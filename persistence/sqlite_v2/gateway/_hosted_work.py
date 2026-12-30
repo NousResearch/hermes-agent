@@ -272,7 +272,7 @@ def _row_size(values: dict[str, Any], table: str) -> int:
 
 def _budget(conn: HostedConnection, proposed: dict[str, Any]) -> None:
     """Refuse a write that would push the work-record tables past their byte or row budget."""
-    total, count = conn.execute(_USAGE).fetchone()
+    total, count = conn.execute(_USAGE).one()
     old = conn.execute(_OLD_SIZE, (proposed["room_id"], proposed["producer_gateway_id"],
                                    proposed["producer_epoch"])).fetchone()
     size = _row_size(proposed, SOURCE_TABLE)

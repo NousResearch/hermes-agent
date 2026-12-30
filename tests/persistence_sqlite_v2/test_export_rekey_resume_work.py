@@ -25,7 +25,7 @@ from persistence.sqlite_v2._holder import StoreHolder
 from persistence.sqlite_v2.conversation import _lineage_graph, lineage
 from persistence.sqlite_v2.housekeeping import profile_identity
 from persistence.sqlite_v2.projections import rollup
-from tests.persistence_sqlite_v2.test_stmt_budgets import measuring, store
+from tests.persistence_sqlite_v2.test_stmt_budgets import measuring
 
 
 def _names(window: Any) -> list[str]:

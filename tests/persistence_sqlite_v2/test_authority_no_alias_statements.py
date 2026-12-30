@@ -17,9 +17,11 @@ import pytest
 
 from persistence.core.admin import SessionRecoverySourceError
 from persistence.sqlite_v2 import sql_registry
-from tests.persistence_sqlite_v2.test_admin_v2 import (
-    _admin, _patient_holder_scans, _raw, _repair, _seed, _store, db,
-)
+from tests.persistence_sqlite_v2 import test_admin_v2 as admin_v2
+from tests.persistence_sqlite_v2.test_admin_v2 import _admin, _patient_holder_scans, _raw, _repair, _seed, _store
+
+# The fixture of ``test_admin_v2``, bound here so this module's tests resolve it.
+db = admin_v2.db
 
 for _module in ("authority._shared", "authority.coordination", "authority._bindings_lineage", "authority._runtime_ends",
                 "authority.bindings", "workers._core", "workers._delegations", "workers._session", "workers.executions",

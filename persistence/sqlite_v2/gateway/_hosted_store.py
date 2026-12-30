@@ -113,6 +113,10 @@ class HostedCursor:
         values = self._cur.fetchone()
         return None if values is None else HostedRow(self._columns(), tuple(values))
 
+    def one(self) -> HostedRow:
+        """The row of a statement that always returns one (an aggregate, or a row this transaction just wrote)."""
+        return HostedRow(self._columns(), tuple(self._cur.fetchone()))
+
     def fetchall(self) -> list[HostedRow]:
         rows = self._cur.fetchall()
         if not rows:

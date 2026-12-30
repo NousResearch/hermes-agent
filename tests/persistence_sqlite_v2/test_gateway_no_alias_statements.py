@@ -20,9 +20,9 @@ from persistence.gateway.routing import TopicAlreadyLinked
 from persistence.sqlite_v2 import sql_registry
 from persistence.sqlite_v2.gateway import hosted_rooms as _hosted_rooms, routing as _routing
 from tests.contracts._waiting import wait_past
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, store
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections
 
-__all__ = ["_traced_connections", "store"]
+__all__ = ["_traced_connections"]
 
 _FAMILY = (_hosted_rooms.__name__, _routing.__name__)
 _ALIAS_OR_SEGMENT = re.compile(r"\b(session_aliases|segment|from_segment|origin_segment)\b", re.IGNORECASE)

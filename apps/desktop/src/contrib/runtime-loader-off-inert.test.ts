@@ -399,7 +399,7 @@ describe('a desktop plugin that is off and whose id is already taken', () => {
     expect(others).toEqual([expect.objectContaining({ file: fileOf('x'), packageName: 'x', status: 'disabled' })])
   })
 
-  it('two folders with the id of a switched-off plugin are both listed as off, and neither runs', async () => {
+  it('two folders with the id of a switched-off plugin are both off, and the remembered one keeps the id', async () => {
     folders = { b: { source: pluginSource('x') } }
     await launch()
     await store.setPluginEnabled('x', false)
@@ -412,13 +412,35 @@ describe('a desktop plugin that is off and whose id is already taken', () => {
     expect(rows().x).toMatchObject({ status: 'disabled', file: fileOf('b'), name: 'x name' })
     expect(rows().a).toMatchObject({ status: 'disabled', file: fileOf('a') })
 
-    // Turning on the other one gives it the id; the first is still there, under its folder.
+    // Turning on the other one shows the duplicate id error and saves nothing.
+    g.__register = []
     await store.setPluginEnabled('a', true)
 
-    expect(g.__register).toEqual(['x', 'x'])
-    expect(rows().x).toMatchObject({ status: 'loaded', file: fileOf('a') })
-    expect(rows().b).toMatchObject({ status: 'disabled', file: fileOf('b') })
+    expect(g.__register).toEqual([])
+    expect(rows().a).toEqual(duplicateRow('a', 'x', fileOf('b')))
+    expect(rows().x).toMatchObject({ status: 'disabled', file: fileOf('b') })
     expect(Object.keys(rows())).toHaveLength(2)
+    expect(store.$pluginDecisions.get()).toEqual({ x: false })
+
+    await launch()
+    expect(g.__register).toEqual([])
+  })
+
+  it.each(['a', 'z'])('a second folder %s whose id is computed gets the duplicate id error', async second => {
+    folders = { m: { source: pluginSource('x') } }
+    await launch()
+    await store.setPluginEnabled('x', false)
+
+    folders[second] = { source: pluginSource('x').replace('id: "x"', 'id: ["x"].join("")') }
+    g.__register = []
+    await launch()
+
+    expect(rows()[second]).toEqual(duplicateRow(second, 'x', fileOf('m')))
+    expect(rows().x).toMatchObject({ status: 'disabled', file: fileOf('m') })
+
+    await store.setPluginEnabled(second, true)
+    expect(g.__register).toEqual([])
+    expect(store.$pluginDecisions.get()).toEqual({ x: false })
   })
 })
 

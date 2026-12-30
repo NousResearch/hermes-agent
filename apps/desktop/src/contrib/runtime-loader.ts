@@ -495,22 +495,36 @@ async function importPluginModule(source: string): Promise<{ default?: HermesPlu
  *  copy): the FIRST loaded owns the id. Silently letting the second win
  *  disposed the first's registrations and made each file's hot-reload flip
  *  ownership; instead the later file errors on its own folder row. A folder
- *  that was never loaded owns nothing: it is returned, and its off row has to
- *  move aside. */
+ *  remembered as exporting the id keeps it while it is off, listed yet or not.
+ *  One nothing is remembered about owns nothing: it is returned, and its off
+ *  row has to move aside. */
 function claimPluginId(id: string, file?: string): DiskPlugin | undefined {
   const owner = $pluginRecords.get()[id]
+  const folders = diskPluginFolders()
 
-  if (!owner || owner.file === file) {
-    return undefined
+  const duplicate = (from: string) => new Error(`duplicate id "${id}", already loaded from ${from}`)
+
+  if (owner && owner.file !== file) {
+    const waiting = owner.file ? disk.get(owner.file) : undefined
+
+    if (!waiting?.off || folders[waiting.file]?.id === id) {
+      throw duplicate(owner.file ?? owner.kind)
+    }
+
+    return waiting
   }
 
-  const waiting = owner.file ? disk.get(owner.file) : undefined
+  if (file && folders[file]?.id !== id && savedPluginChoice(id) === false) {
+    const keeper = Object.keys(folders).find(
+      other => other !== file && folders[other].id === id && rootOf(other) === rootOf(file)
+    )
 
-  if (!waiting?.off) {
-    throw new Error(`duplicate id "${id}", already loaded from ${owner.file ?? owner.kind}`)
+    if (keeper) {
+      throw duplicate(keeper)
+    }
   }
 
-  return waiting
+  return undefined
 }
 
 /** Remember what a file exported, and the user's choice when this load is them turning it on. */
@@ -879,6 +893,11 @@ const disk = new Map<string, DiskPlugin>()
 let watching = false
 /** The scan in flight, if any. */
 let scanInFlight: null | Promise<void> = null
+
+/** The folder a path is in, either separator (Windows paths). */
+const parentDir = (path: string) => path.replace(/[\\/][^\\/]*$/, '')
+/** The plugins folder of `<root>/<name>/plugin.js`. */
+const rootOf = (file: string) => parentDir(parentDir(file))
 
 const rowsOf = (file: string) => Object.values($pluginRecords.get()).filter(record => record.file === file)
 
@@ -1364,8 +1383,7 @@ async function resyncLinkedDiskPlugins(): Promise<void> {
   const touched = new Set((await desktop.reconcileDesktopPlugins().catch(() => [])) ?? [])
 
   for (const record of disk.values()) {
-    // The folder of `<root>/<name>/plugin.js`, either separator (Windows paths).
-    if (!touched.has(record.file.replace(/[\\/][^\\/]*$/, ''))) {
+    if (!touched.has(parentDir(record.file))) {
       continue
     }
 

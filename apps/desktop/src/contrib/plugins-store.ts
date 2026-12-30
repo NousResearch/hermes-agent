@@ -140,6 +140,18 @@ export function rememberDiskPluginFolder(file: string, folder: DiskPluginFolder)
   }
 }
 
+/** Forget a file whose plugin folder is gone. */
+export function forgetDiskPluginFolder(file: string): void {
+  delete sessionFolders[file]
+  const { [file]: _forgotten, ...rest } = diskPluginFolders()
+
+  try {
+    window.localStorage.setItem(FOLDERS_KEY, JSON.stringify(rest))
+  } catch {
+    // Nonfatal: the next launch forgets it.
+  }
+}
+
 export const $pluginRecords = atom<Record<string, PluginRecord>>({})
 
 /** Loader-owned lifecycle controls for a plugin (activate/deactivate). */
@@ -151,6 +163,8 @@ export interface PluginHandle {
   choose?: (enabled: boolean) => Promise<void>
   /** Whether a saved choice keeps this never-loaded row off, whatever id the row has. */
   switchedOff?: () => boolean
+  /** The plugin id folder and page access is kept under for this row; null when that cannot be told. */
+  grantId?: () => null | string
 }
 
 /** Loader-owned lifecycle handles, keyed by plugin id. */
@@ -163,6 +177,14 @@ export function publishPlugin(record: PluginRecord, handle?: PluginHandle): void
   if (handle) {
     handles.set(record.id, handle)
   }
+}
+
+/** The id row *rowId*'s folder and page access is kept under: the one its plugin exports, which is not the
+ *  row's own id while the row is named after its folder. Null when it cannot be told. */
+export function pluginGrantId(rowId: string): null | string {
+  const handle = handles.get(rowId)
+
+  return handle?.grantId ? handle.grantId() : rowId
 }
 
 export function patchPlugin(id: string, patch: Partial<PluginRecord>): void {
@@ -216,16 +238,15 @@ export async function enableCatalogDesktopPlugin(catalogName: string): Promise<v
 }
 
 async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, keepUserChoice: boolean) {
-  const decisions = $pluginDecisions.get()
-
   for (const record of Object.values($pluginRecords.get())) {
     if (!matches(record) || record.status !== 'disabled') {
       continue
     }
 
-    const chosen = record.id in decisions || handles.get(record.id)?.switchedOff?.()
+    const id = pluginGrantId(record.id)
+    const switchedOff = handles.get(record.id)?.switchedOff?.() || (id !== null && savedPluginChoice(id) === false)
 
-    if (!keepUserChoice || !chosen) {
+    if (!keepUserChoice || !switchedOff) {
       await setPluginEnabled(record.id, true)
     }
   }

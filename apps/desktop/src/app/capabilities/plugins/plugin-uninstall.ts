@@ -2,7 +2,7 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { SettingsOwner } from '@/app/settings/profile-scope'
 import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
-import type { PluginRecord } from '@/contrib/plugins-store'
+import { pluginGrantId, type PluginRecord } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins, uninstallDiskPlugin } from '@/contrib/runtime-loader'
 import type { Translations } from '@/i18n/types'
 import { isBrowserHostedDesktop } from '@/lib/platform'
@@ -68,6 +68,9 @@ export async function runAgentPluginUninstall(
     return false
   }
 
+  // Read while its row is still there: the row can be named after the folder, the grants never are.
+  const grants = desktop ? pluginGrantId(desktop.id) : null
+
   // The row's canonical key names THIS plugin; two installs can share a manifest name.
   if (!(await removeAgentPlugin(request, row.key ?? row.name, p.uninstallFailed(row.name), scope))) {
     return false
@@ -75,7 +78,7 @@ export async function runAgentPluginUninstall(
 
   notify({ kind: 'success', message: p.uninstalled(row.name) })
   void rescanAll(request, scope, owner)
-    .then(() => desktop && revokeGrantsIfUninstalled(desktop.id))
+    .then(() => (grants === null ? false : revokeGrantsIfUninstalled(grants)))
     .catch(error => notifyError(error, p.folderAccess.revokeFailed(row.name)))
 
   return true

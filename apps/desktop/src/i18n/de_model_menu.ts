@@ -17,7 +17,8 @@ export const deModelMenu = {
   localSetup: {
     title: 'Lokal ausführen · kostenlos, privat',
     text: (model: string, size: string) => `${model} passt auf diesen Rechner · ${size} Download`,
-    action: 'Einrichten'
+    action: 'Einrichten',
+    dismiss: 'Ausblenden'
   },
   limited: 'Limitiert',
   limitedUntil: (time: string) => `Limitiert bis ${time}`,

@@ -6915,6 +6915,7 @@
     "shell.modelMenu.limitedTip",
     "shell.modelMenu.limitedUntil",
     "shell.modelMenu.localSetup.action",
+    "shell.modelMenu.localSetup.dismiss",
     "shell.modelMenu.localSetup.text",
     "shell.modelMenu.localSetup.title",
     "shell.modelMenu.modelLimitedTip",

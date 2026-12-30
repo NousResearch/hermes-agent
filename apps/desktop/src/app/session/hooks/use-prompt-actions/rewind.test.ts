@@ -2,8 +2,9 @@ import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
 import { hermesApi } from '@/api/client'
+import { responseTurnWorkFoldSignature } from '@/components/assistant-ui/thread/response-group'
 import { type ChatMessage, finalizeInterruptedMessages, textPart, toChatMessages } from '@/lib/chat-messages'
-import { createClientSessionState } from '@/lib/chat-runtime'
+import { createClientSessionState, toRuntimeMessage } from '@/lib/chat-runtime'
 import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import { $connection } from '@/store/session'
 
@@ -927,6 +928,23 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
     expect(length({ ...live, turnStartedAt: Date.now() - 5_000 })).toBe(5)
     // Joined midway: the start is the gateway's stamp, whose clock may differ from this one.
     expect(length({ ...live, adoptedRunningTurn: true, turnStartedAt: Date.now() - 5_000 })).toBeUndefined()
+  })
+
+  it('the reply a refresh replaces keeps the length its row shows (#178248)', () => {
+    const call = { args: {}, completedAt: 150, result: 'ok', timestamp: 105, toolCallId: 'c1', toolName: 'terminal', type: 'tool-call' }
+    const stored = [
+      row('u1', 'user', 'first', { rowId: 11, timestamp: 100 }),
+      row('a1', 'assistant', '', { completedAt: 160, parts: [call as never, textPart('old reply')], rowId: 12, timestamp: 150 })
+    ]
+
+    const shown = (messages: ChatMessage[]) =>
+      JSON.parse(responseTurnWorkFoldSignature(messages.map(toRuntimeMessage), ['a1'], 'u1'))[0].durationS
+
+    const rerun = applyReloadOptimistic(seeded({ messages: stored }), planReload(stored, null)!)
+
+    expect(shown(stored)).toBe(60)
+    expect(rerun.messages[1]).toMatchObject({ hidden: true, id: 'a1' })
+    expect(shown(rerun.messages.map(message => ({ ...message, hidden: false })))).toBe(60)
   })
 
   it('applyReloadOptimistic arms busy with a fresh turn clock', () => {

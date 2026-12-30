@@ -454,13 +454,18 @@ class HomeChannel:
 
 def persist_home_channel(home: HomeChannel, *, enabled_if_new: bool = False) -> None:
     """Persist a logical home without falsely enabling a Relay-fronted adapter."""
-    from hermes_cli.config import load_config, save_config
-    config = load_config()
-    platform_config = _dict_slot(_dict_slot(config, "platforms"), home.platform.value)
-    if enabled_if_new:
-        platform_config.setdefault("enabled", True)
-    platform_config["home_channel"] = home.to_dict()
-    save_config(config)
+    from hermes_cli.config import _CONFIG_LOCK, load_config, save_config
+    from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+    # Hold both config write locks across the whole cycle: CONFIG_MUTATION_LOCK serializes with
+    # dashboard read-modify-write spans, _CONFIG_LOCK with direct config writers and save_config
+    # itself (re-entrant).
+    with CONFIG_MUTATION_LOCK, _CONFIG_LOCK:
+        config = load_config()
+        platform_config = _dict_slot(_dict_slot(config, "platforms"), home.platform.value)
+        if enabled_if_new:
+            platform_config.setdefault("enabled", True)
+        platform_config["home_channel"] = home.to_dict()
+        save_config(config)
 
 
 @dataclass

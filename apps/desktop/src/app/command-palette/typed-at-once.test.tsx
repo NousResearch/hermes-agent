@@ -180,6 +180,22 @@ it('keeps Tab and Shift+Tab inside the modal palette', () => {
   expect(doc.activeElement).toBe(back)
 })
 
+it('backs out of a nested page on Escape and closes the root palette on the next Escape', async () => {
+  openCommandPalettePage('settings')
+
+  const dialog = doc.querySelector<HTMLElement>('[role="dialog"]')
+  expect(dialog?.querySelector('button')).not.toBeNull()
+
+  press('Escape', { code: 'Escape' })
+
+  expect($commandPaletteOpen.get()).toBe(true)
+  await vi.waitFor(() => expect(dialog?.querySelector('button')).toBeNull())
+
+  press('Escape', { code: 'Escape' })
+
+  expect($commandPaletteOpen.get()).toBe(false)
+})
+
 it('keeps the fixed palette outside a layout-contained portal host', () => {
   pressShortcut()
 

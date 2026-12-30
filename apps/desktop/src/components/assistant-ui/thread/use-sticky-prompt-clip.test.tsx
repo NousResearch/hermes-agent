@@ -197,6 +197,101 @@ it('reuses measured group rectangles to skip distant prompt reads', () => {
   expect(promptRect).not.toHaveBeenCalled()
 })
 
+it('refreshes group rectangles on scroll before activating a group that moved into range', () => {
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  viewport.append(content)
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
+
+  const group = window.document.createElement('div')
+  group.dataset.slot = 'aui_message-group'
+  const prompt = window.document.createElement('div')
+  prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.top = '0px'
+  const reply = window.document.createElement('div')
+  group.append(prompt, reply)
+  content.append(group)
+
+  const groupRect = vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(1000, 500))
+  const promptRect = vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(1000, 40))
+  const replyRect = vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(990, 100))
+
+  let intersection: IntersectionObserverCallback
+  let frame: FrameRequestCallback | undefined
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        intersection = callback
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frame = callback
+
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {
+    frame = undefined
+  })
+
+  const flush = () =>
+    act(() => {
+      const run = frame
+      frame = undefined
+      run?.(0)
+    })
+
+  renderHook(() =>
+    useStickyPromptClip({
+      contentRef: { current: content },
+      paneVisible: true,
+      rows: 'rows',
+      scrollRef: { current: viewport }
+    })
+  )
+
+  act(() =>
+    intersection(
+      [
+        {
+          target: group,
+          isIntersecting: true,
+          intersectionRatio: 1,
+          boundingClientRect: rect(1000, 500),
+          intersectionRect: rect(1000, 0),
+          rootBounds: rect(0, 500),
+          time: 0
+        }
+      ],
+      {} as IntersectionObserver
+    )
+  )
+  flush()
+
+  groupRect.mockReturnValue(rect(0, 500))
+  promptRect.mockReturnValue(rect(0, 40))
+  replyRect.mockReturnValue(rect(-10, 100))
+
+  void act(() => viewport.dispatchEvent(new Event('scroll')))
+  flush()
+
+  expect(groupRect).toHaveBeenCalledTimes(2)
+  expect(promptRect).toHaveBeenCalled()
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+})
+
 it('publishes the edge of a prompt at rest, and withdraws it while the prompt is pushed out', () => {
   const viewport = window.document.createElement('div')
   const content = window.document.createElement('div')

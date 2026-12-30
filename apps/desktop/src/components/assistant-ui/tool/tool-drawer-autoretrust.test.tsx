@@ -257,15 +257,15 @@ describe('auto-retract on the next step', () => {
 })
 
 describe('keeping opened rows expanded', () => {
-  it('leaves an opened row open when the agent moves on and when the turn settles', async () => {
+  it('opens tool rows by default and leaves them open when the agent moves on and the turn settles', async () => {
     setKeepOpenedToolRows(true)
 
     const message = singleRowMessage()
     const { container, rerender } = render(<Harness message={message} />)
 
-    await waitFor(() => expect(rowToggle(container)).not.toBeNull())
-    fireEvent.click(rowToggle(container)!)
+    // A row starts expanded without a click, body and all.
     await waitFor(() => expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('true'))
+    expect(rowDrawer(container)).not.toBeNull()
 
     rerender(
       <Harness
@@ -281,9 +281,11 @@ describe('keeping opened rows expanded', () => {
     rerender(<Harness message={singleRowMessage('assistant-drawer-row', 'complete')} />)
 
     await waitFor(() => expect(workToggle(container)).not.toBeNull())
-    fireEvent.click(workToggle(container)!)
+    // Keeping opened rows on opens the finished turn's work instead of folding it away.
+    expect(workToggle(container)?.getAttribute('aria-expanded')).toBe('true')
     await waitFor(() => expect(rowToggle(container)).not.toBeNull())
     expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('true')
+    expect(rowDrawer(container)).not.toBeNull()
   })
 })
 

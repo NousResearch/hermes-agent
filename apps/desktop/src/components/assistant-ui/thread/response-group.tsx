@@ -6,7 +6,7 @@ import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use
 import { useSessionView } from '@/app/chat/session-view'
 import { ImageBubbleContext } from '@/hooks/use-media-image'
 import { $showToolActivity } from '@/store/tool-activity'
-import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
+import { $keepOpenedToolRows, $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 import { contentHasVisibleText, messageContentText } from './content'
@@ -512,17 +512,17 @@ const BoundTurnWorkSummary = memo(function BoundTurnWorkSummary({
   )
 })
 /** Which of the given disclosures the reader opened, as one string that changes only when one of them does. */
-function useOpenDisclosures(ids: readonly string[]): string {
+function useOpenDisclosures(ids: readonly string[], defaultOpen = false): string {
   const key = ids.join('\n')
   const $open = useMemo(
     () =>
       computed($toolDisclosureStates, states =>
         key
           .split('\n')
-          .map(id => (states[id] ? '1' : '0'))
+          .map(id => ((states[id] ?? defaultOpen) ? '1' : '0'))
           .join('')
       ),
-    [key]
+    [defaultOpen, key]
   )
 
   return useStore($open)
@@ -563,7 +563,13 @@ function TurnWorkSection({
     rows
   )}`
   const lines = useMemo(() => workLines(folds, responseId), [folds, responseId])
-  const open = useOpenDisclosures(useMemo(() => lines.map(line => line.disclosureId), [lines]))
+  const keepOpenedToolRows = useStore($keepOpenedToolRows)
+  // With "Keep opened tool rows expanded" on, a finished turn does not fold its
+  // work away: the work lines start open, and only an explicit click closes one.
+  const open = useOpenDisclosures(
+    useMemo(() => lines.map(line => line.disclosureId), [lines]),
+    keepOpenedToolRows
+  )
 
   const summaryOwned = useMemo(
     () =>

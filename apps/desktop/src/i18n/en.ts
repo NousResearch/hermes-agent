@@ -1069,7 +1069,7 @@ export const en: Translations = {
       reasoningCollapsedTitle: 'Collapse thinking by default',
       reasoningCollapsedDesc: 'Keep streamed reasoning available without expanding it until you open it.',
       keepOpenedToolRowsTitle: 'Keep opened tool rows expanded',
-      keepOpenedToolRowsDesc: 'A tool row you open stays open as Hermes continues the turn and after a reload.',
+      keepOpenedToolRowsDesc: 'Tool rows start expanded, stay open as Hermes continues, and finished turns keep their work unfolded after a reload.',
       uiScaleTitle: 'UI Scale',
       uiScaleDesc: (percent: number) =>
         `Scales text and controls across the whole app. Cmd/Ctrl with +, - and 0 also works. Current: ${percent}%.`,

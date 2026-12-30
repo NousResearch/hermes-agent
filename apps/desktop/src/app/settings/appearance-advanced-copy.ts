@@ -39,7 +39,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     collapseThinking: ['Collapse thinking', 'Keep Hermes’s reasoning tucked away until you open it.'],
     keepOpenedToolRows: [
       'Keep opened tool rows expanded',
-      'A tool row you open stays open as Hermes continues and after a reload.'
+      'Tool rows start expanded, stay open as Hermes continues, and finished turns keep their work unfolded after a reload.'
     ],
     density: ['Spacing', 'How much room rows take in lists and the sidebar.'],
     readingWidth: ['Reading width', 'How wide chat messages and the composer stretch on large monitors.'],

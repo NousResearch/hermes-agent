@@ -63,6 +63,7 @@ import { $toolProgressFor, formatToolProgress } from '@/store/tool-progress'
 import {
   $anyToolDisclosureOpen,
   $hideCodeDiffs,
+  $keepOpenedToolRows,
   $toolDisclosureOpen,
   $toolViewMode,
   setToolDisclosureOpen,
@@ -492,8 +493,11 @@ interface ToolEntryProps {
 
 function useDisclosureOpen(disclosureId: string, fallbackOpen = false): boolean {
   const persistedOpen = useStore($toolDisclosureOpen(disclosureId))
+  const keepOpened = useStore($keepOpenedToolRows)
 
-  return persistedOpen ?? fallbackOpen
+  // With "Keep opened tool rows expanded" on, every tool row starts expanded;
+  // only a row the reader explicitly closes (persisted false) stays closed.
+  return persistedOpen ?? (keepOpened || fallbackOpen)
 }
 
 /** A running row's trailing meta: live MCP progress (`42% · message`, when the server sends it) + the timer. */

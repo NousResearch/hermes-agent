@@ -41,22 +41,54 @@ class StateMetaRepository(Protocol):
         """Read a fixed key set in one committed statement, returning values in request order. Unknown keys are ``None``; duplicate keys repeat their value. Empty input and empty keys raise ``ValueError``. This is a pure multi-get, not a general transaction API."""
         ...
 
-    def set(self, key: str, value: str, *, patience_s: Optional[float] = None) -> None:
-        """Upsert ``key`` to ``value`` in this scope: a first write creates, a later write overwrites, and a following ``get`` reads the latest value. ``patience_s`` bounds the wait for a busy store (exhausted: ``StoreContention``, nothing written); ``None`` is the store's default. Empty ``key`` raises ``ValueError`` before any store access; a read-only assembly refuses with a typed store error and writes nothing."""
+    def set(self, key: str, value: str, *, patience_s: Optional[float] = None,
+            on_rolled_back: Optional[Callable[[], None]] = None,
+            on_attempt_settled: Optional[Callable[[bool], None]] = None) -> None:
+        """Upsert ``key`` to ``value`` in this scope: a first write creates, a later write overwrites, and a following ``get`` reads the latest value. ``patience_s`` bounds the wait for a busy store (exhausted: ``StoreContention``, nothing written); ``None`` is the store's default. Empty ``key`` raises ``ValueError`` before any store access; a read-only assembly refuses with a typed store error and writes nothing.
+
+        ``on_rolled_back``, when supplied, runs only for an attempt that CERTAINLY stored nothing
+        (its transaction was still open when it failed, and rolled back). It is the store's proof of
+        a noncommit, so a caller that must tell a refused write from a committed one can act on it;
+        it does not run for a successful write, nor for a failure whose settlement is unknown. The
+        store's default is to know nothing: a raised error alone never proves a noncommit.
+        """
         ...
 
-    def replace(self, key: str, expected: str, value: str) -> bool:
+    def replace(self, key: str, expected: str, value: str, *,
+                on_rolled_back: Optional[Callable[[], None]] = None,
+                on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
         """Compare-and-set: write ``value`` only when ``key`` still holds exactly ``expected``; ``True`` when it wrote,
         ``False`` (nothing written) when the key holds anything else or was never set. The check and the write are one
         store operation, so a writer that read ``expected`` loses cleanly to any write made since. Empty ``key`` raises
-        ``ValueError`` before any store access; a read-only assembly refuses with a typed store error."""
+        ``ValueError`` before any store access; a read-only assembly refuses with a typed store error.
+
+        ``False`` is itself a certain noncommit, as is ``on_rolled_back`` firing; a raised error
+        alone is not.
+        """
         ...
 
-    def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None) -> bool:
+    def create_if_absent(self, key: str, value: str, *,
+                         on_rolled_back: Optional[Callable[[], None]] = None,
+                         on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
+        """Write ``value`` only while ``key`` was never set; ``True`` when it wrote, ``False`` when a
+        row already exists. The absence check and the insert are ONE store operation, so a caller
+        promoting a memory-only state can never overwrite a goal another writer created meanwhile —
+        the loss a read-then-write sequence would allow. Empty ``key`` raises ``ValueError`` before
+        any store access; a read-only assembly refuses with a typed store error.
+
+        ``False`` is a certain noncommit; a raised error alone is not. ``on_rolled_back`` and
+        ``on_attempt_settled`` carry the signals ``set`` documents.
+        """
+        ...
+
+    def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None,
+                                  on_rolled_back: Optional[Callable[[], None]] = None,
+                                  on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
         """Atomically store encode(highest admission sequence), optionally only over expected.
 
         Later admissions have strictly greater sequences. The encoder must be safe to retry
-        and must not perform I/O. A failed comparison writes nothing and returns False.
+        and must not perform I/O. A failed comparison writes nothing and returns False;
+        ``on_rolled_back`` carries the same certain-noncommit signal ``set`` documents.
         """
         ...
 

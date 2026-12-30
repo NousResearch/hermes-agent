@@ -31,10 +31,17 @@ from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVa
 from hermes_constants import mkdir_under_hermes_home
 from persistence.core.answering import client_waiting
 from persistence.core.io_guard import check_storage_io
+from persistence.sqlite import _settlement
 from persistence.sqlite._state.common import (
     escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
 )
 from persistence.sqlite._state.holders import read_only_db_uri
+from persistence.sqlite._state.permissions import (
+    _STATE_DB_GUARD_BYPASS,
+    _STATE_DB_GUARD_EXTRA_DENY_ROOTS,
+    _ensure_test_isolation,
+    _secure_state_db_files,
+)
 from persistence.sqlite._state.health import (
     STORAGE_CORRUPT, mark_storage_corrupt, note_storage_error, storage_corrupt_reason, storage_state,
 )
@@ -58,7 +65,7 @@ from persistence.sqlite._state.lockowners import log_write_lock_holders
 from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
-    _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
+    _connect_tracked_db, _fd_is_truly_unlinked, _prepare_connection_retirement,
     _read_sqlite_application_id, _stat_sqlite_sidecar_identity,
     _watched_sqlite_sidecar_paths, has_invalid_sqlite_header_preopen, quarantine_cross_process_lock,
     quarantine_invalid_state_db,
@@ -104,114 +111,6 @@ _READ_BUSY_TIMEOUT_S = 5.0
 # read raises StoreContention (transient) rather than pinning a request thread.
 _CHECKPOINT_LOCK_TIMEOUT_S = 1.0
 _READ_WRITER_LOCK_TIMEOUT_S = 5.0
-
-
-# Live-DB guard knobs live HERE (not in ``_state.guard``): the hermetic conftest monkeypatches
-# ``_STATE_DB_GUARD_BYPASS`` (``@pytest.mark.live_system_guard_bypass`` escape hatch)
-# and ``_EXTRA_DENY_ROOTS`` (the pre-sandbox root, so custom-HERMES_HOME deployments are covered).
-_STATE_DB_GUARD_BYPASS = False
-_STATE_DB_GUARD_EXTRA_DENY_ROOTS: tuple[Path, ...] = ()
-
-
-def _ensure_test_isolation(db_path: Path) -> None:
-    """Raise before any connection/mkdir/pragma/byte probe when a pytest-context process
-    (env OR ancestry) resolves a production DB.
-
-    Env alone is not enough: a child spawned with a rebuilt environment loses ``PYTEST_*`` and
-    ``HERMES_HOME`` together, which is precisely the state in which it writes to production (#82770).
-    """
-    if _STATE_DB_GUARD_BYPASS or os.environ.get(_STATE_DB_GUARD_BYPASS_ENV) or not _in_test_context():
-        return
-    try:
-        resolved = Path(db_path).expanduser().resolve()
-    except Exception:  # health: allow BLE001 -- the guard checks only a path that resolves
-        return
-    roots = [r for r in (_real_platform_state_root(),) if r is not None]
-    for extra in _STATE_DB_GUARD_EXTRA_DENY_ROOTS:
-        try:
-            roots.append(Path(extra).expanduser().resolve())
-        except Exception:  # health: allow BLE001 -- a deny root that does not resolve is skipped
-            continue
-    for root in roots:
-        if _is_production_state_db(resolved, root):
-            raise RuntimeError(
-                "live-system guard: test attempted to open production "
-                f"state.db at {resolved} (under real Hermes root {root}). "
-                "Tests must run against a temporary HERMES_HOME — pass an "
-                "explicit tmp db_path or let the hermetic conftest redirect "
-                "HERMES_HOME. If this test genuinely needs the live database, mark it with "
-                "@pytest.mark.live_system_guard_bypass — or, for a spawned "
-                f"child process, export {_STATE_DB_GUARD_BYPASS_ENV}=1 in "
-                "its environment."
-            )
-
-
-def _secure_state_db_files(db_path: Path, *, create_main: bool = False) -> None:
-    """Create/tighten a writable state database and its sidecars to 0600.
-
-    SQLite otherwise creates ``state.db``, ``-wal``, and ``-shm`` according to
-    the process umask (commonly 0644 under 0022). Read-only holders
-    never call this helper and remain observational.
-
-    Existing files are tightened without ever (re)opening them: opening the
-    file and closing that descriptor would drop every POSIX ``fcntl`` lock the
-    process holds on its inode — including the locks of an already-open SQLite
-    connection to the same database. A lock-losing close in one process lets a
-    sibling's connection take the shared-memory DMS exclusively at its own
-    close, checkpoint, and unlink the sidecars while long-lived holders
-    (gateway, desktop ``hermes serve``) keep using the deleted inodes.
-    Symlinked state paths fail closed with ``ELOOP`` before the caller's
-    ``sqlite3.connect()`` can follow them (#109857), except a ``state.db``
-    link the operator made to a store of their own (#145075).
-    """
-    if os.name == "nt":
-        return
-
-    main_path = db_path
-    if create_main:
-        # O_EXCL: only a brand-new inode gets a descriptor. Opening an existing
-        # file here and closing it would drop this process's POSIX locks on it.
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        if hasattr(os, "O_CLOEXEC"):
-            flags |= os.O_CLOEXEC
-        try:
-            fd = os.open(main_path, flags, 0o600)
-        except FileExistsError:
-            pass
-        except IsADirectoryError:
-            # Not a database file at all; sqlite3.connect() raises the
-            # canonical error for this, and a directory leaks no row data.
-            return
-        else:
-            os.close(fd)
-
-    for path in (
-        main_path,
-        db_path.with_name(db_path.name + "-wal"),
-        db_path.with_name(db_path.name + "-shm"),
-    ):
-        # fchmod on an ordinary fd of a pre-existing file cannot be used here:
-        # close(fd) would release this process's POSIX locks on that inode,
-        # stripping the locks of any live SQLite connection to the same database.
-        # _chmod_pinned_inode never takes a lock-bearing descriptor.
-        try:
-            st = os.lstat(path)
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(st.st_mode):
-            if path == main_path and _is_operator_store_link(path, st):
-                # A store moved to other storage and linked back (#145075): SQLite follows the link as
-                # before, and the target keeps the mode its owner gave it.
-                continue
-            # Fail closed exactly like the O_NOFOLLOW create above: silently
-            # skipping the link lets the caller's sqlite3.connect() follow it
-            # and operate on whatever it points at (#109857).
-            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
-        if not stat.S_ISREG(st.st_mode):
-            continue
-        _chmod_pinned_inode(path, 0o600)
 
 
 def _close_time_checkpoint_configurable() -> bool:
@@ -1033,6 +932,7 @@ class StoreHolder:
     def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
         self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float] = None,
         *, on_rolled_back: Optional[Callable[[], None]] = None,
+        on_attempt_settled: Optional[Callable[[bool], None]] = None,
     ) -> T:
         """Run *fn(conn)* inside BEGIN IMMEDIATE with jittered lock retry; commit
         is handled here (callers must not commit). Returns *fn*'s result.
@@ -1040,7 +940,11 @@ class StoreHolder:
         immediately; on locked/busy the Python lock is released, a jitter slept,
         and the WHOLE callback retried — *fn* must stay idempotent under retry.
         *on_rolled_back* runs after each attempt that certainly stored nothing: its transaction was still open
-        when it failed, also at COMMIT, and the rollback succeeded."""
+        when it failed, also at COMMIT, and the rollback succeeded.
+        *on_attempt_settled* is the TERMINAL signal for this logical write: called exactly once with
+        whether the final attempt certainly stored nothing. A retry that later commits overwrites the
+        earlier attempt's report, so a caller cannot classify the operation from an intermediate
+        failure. *on_rolled_back* stays per-attempt for consumers that only need to know one happened."""
         joined = self._joined_write
         if joined is not None and joined[0] == threading.get_ident():
             return fn(joined[1])  # one delta of a token batch: the batch's write commits, retries and reports
@@ -1070,6 +974,9 @@ class StoreHolder:
             # later writes (#105567). Inside the lock the probe only ever sees the
             # stable post-close state (identity cleared → adopt / reopen path).
             fn_started = False
+            settled_nothing = False
+            attempt_reported = False  # this attempt already reported itself; never report it twice
+            rollback_unprovable = False  # the rollback itself failed, so nothing is proved
             try:
                 with writer_mutex_until(self._lock, deadline, db=self, site=write_site(fn)):
                     self._raise_if_db_replaced()
@@ -1080,15 +987,18 @@ class StoreHolder:
                         result = fn(conn)
                         conn.commit()
                     except BaseException:
-                        # A COMMIT that ended the transaction itself may have landed; one that left it open did not.
-                        still_open = on_rolled_back is not None and conn.in_transaction
-                        try:
-                            conn.rollback()
-                        except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
-                            still_open = False
-                        if on_rolled_back is not None and still_open:
-                            on_rolled_back()
+                        # A COMMIT that ended the transaction itself may have landed; one that left
+                        # it open did not. Whether this attempt stored nothing is only provable if
+                        # the rollback succeeded — see ``_settle_failed_attempt``.
+                        settled_nothing, attempt_reported, rollback_unprovable = (
+                            _settlement.settle_failed_attempt(conn, on_rolled_back))
                         raise
+                # Success: this attempt stored its work, so any earlier failed attempt's
+                # "stored nothing" report no longer describes the outcome the caller sees.
+                # The terminal report is what a caller classifies from — an intermediate retry's
+                # rollback must not survive a commit as evidence the operation stored nothing.
+                settled_nothing = False
+                _settlement.report_terminal(on_attempt_settled, False)
                 # Success — periodic best-effort checkpoint + FTS merge.
                 self._write_count += 1
                 if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
@@ -1098,6 +1008,10 @@ class StoreHolder:
                 return result
             except WriterMutexTimeout:
                 # No transaction began; preserve local contention attribution and never replay it.
+                if on_rolled_back is not None:
+                    on_rolled_back()  # the callback never ran: nothing was stored
+                    attempt_reported = True
+                _settlement.report_terminal(on_attempt_settled, True)
                 raise
             except (SessionCompressionInProgressError, CompressionInProgress):
                 # Transient (see _COMPRESSION_BUSY_WAIT_S): a steer landing mid-compression must not abort.
@@ -1116,19 +1030,43 @@ class StoreHolder:
                     continue
                 raise
             except sqlite3.Error as exc:
+                # Report what this attempt settled BEFORE retrying: a callback that never ran, or
+                # one whose transaction was still open, stored nothing. Set before the retry
+                # decision so a later attempt that then fails cannot inherit a stale assumption,
+                # and an error that finally propagates carries the truth about the attempt that
+                # raised it.
+                if (on_rolled_back is not None and not attempt_reported and not rollback_unprovable
+                        and (not fn_started or settled_nothing)):
+                    on_rolled_back()
                 # 'no more rows' is a transient engine error on contended WAL appends (some builds
                 # raise it as InterfaceError, a sibling of DatabaseError): retry like locked/busy.
-                if _is_no_more_rows(exc) and self._sleep_before_write_retry(deadline, patience_s):
+                if _is_no_more_rows(exc) and not rollback_unprovable and self._sleep_before_write_retry(
+                        deadline, patience_s):
                     continue
                 err_msg = str(exc).lower()
                 if isinstance(exc, sqlite3.OperationalError):
                     if is_sqlite_lock_error(exc):
+                        # A failed rollback leaves its transaction OPEN. Retrying would issue a
+                        # second BEGIN on that same connection, which fails with "cannot start a
+                        # transaction within a transaction" — and that second attempt never started
+                        # ``fn``, so it would report "stored nothing" and replace the FIRST attempt's
+                        # honest "unknown" with a false noncommit. Nothing is proved here either way,
+                        # so the logical write ends uncertain rather than being replayed.
+                        if rollback_unprovable:
+                            _settlement.report_terminal(on_attempt_settled, False)
+                            raise
                         if self._sleep_before_write_retry(deadline, patience_s):
                             continue
                         # Say what actually happened, not disk/permission damage. The holder goes to
                         # the log, not the message: classify_persistence_error() buckets by phrase and
                         # a holder's argv (a worktree named fix-corrupt-db) would flip the bucket.
                         log_write_lock_holders(self.db_path, patience_s)
+                        # The lock never cleared, so this logical write ends here. Report what THIS
+                        # attempt settled before raising, or the caller is left with no verdict at
+                        # all and a later refusal from an unrelated path can stand in for it.
+                        _settlement.report_terminal(
+                            on_attempt_settled,
+                            (not fn_started or settled_nothing) and not rollback_unprovable)
                         raise sqlite3.OperationalError(
                             f"database is locked (another Hermes process held the "
                             f"state.db write lock for over {patience_s:.0f}s — "
@@ -1138,12 +1076,16 @@ class StoreHolder:
                         ) from exc
                     if (
                         _DISK_IO_ERROR_MARKER in err_msg and not fn_started and not ioerr_begin_retried
+                        and not rollback_unprovable
                         and self._sleep_before_write_retry(deadline, patience_s)
                     ):
                         # Retry on the SAME connection: close()+reopen would cancel this process's
                         # POSIX locks for every sibling (howtocorrupt §2.2).
                         ioerr_begin_retried = True
                         continue
+                    # Terminal for this logical write: report what the FINAL attempt settled, so a
+                    # caller cannot inherit an earlier retry's "stored nothing" as the outcome.
+                    _settlement.report_terminal(on_attempt_settled, not fn_started or settled_nothing)
                     raise  # non-lock error, callback already ran, or patience exhausted
                 if isinstance(exc, sqlite3.DatabaseError):
                     # An out-of-band replace surfaces as this same corruption class; in-file repair
@@ -1161,6 +1103,11 @@ class StoreHolder:
                     # What survives both checks is structural damage: quarantine.
                     if self._is_structural_corruption_error(exc):
                         self._halt_db_corrupt(exc)
+                # Terminal for this logical write: report what the FINAL attempt settled, so a
+                # caller cannot inherit an earlier retry's "stored nothing" as the outcome. A
+                # failed rollback proves nothing, so it reports "unknown" rather than a noncommit.
+                _settlement.report_terminal(on_attempt_settled,
+                                      (not fn_started or settled_nothing) and not rollback_unprovable)
                 raise
 
     def _write_sql(
@@ -1699,9 +1646,15 @@ class StoreHolder:
         return tuple(found.get(key) for key in keys)
 
     def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None,
-                 patience_s: Optional[float] = None) -> None:
+                 patience_s: Optional[float] = None,
+                 on_rolled_back: Optional[Callable[[], None]] = None,
+                 on_attempt_settled: Optional[Callable[[bool], None]] = None) -> None:
         """Upsert state_meta[key]; with ``cursor`` the write is inline (the caller already holds a
-        transaction — nesting BEGIN IMMEDIATE would deadlock)."""
+        transaction — nesting BEGIN IMMEDIATE would deadlock).
+
+        ``on_rolled_back`` runs only for an attempt that certainly stored nothing (see
+        ``_execute_write``); it is ignored with ``cursor``, where the caller owns the transaction
+        and its settlement."""
         sql = (
             "INSERT INTO state_meta (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
@@ -1709,12 +1662,45 @@ class StoreHolder:
         if cursor is not None:
             cursor.execute(sql, (key, value))
         else:
-            self._write_sql(sql, (key, value), patience_s=patience_s)
+            self._execute_write(lambda conn: conn.execute(sql, (key, value)),
+                                patience_s=patience_s, on_rolled_back=on_rolled_back,
+                                on_attempt_settled=on_attempt_settled)
 
-    def replace_meta(self, key: str, expected: str, value: str) -> bool:
-        """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``."""
-        return self._write_rowcount(
-            "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?", (value, key, expected)) == 1
+    def create_meta_if_absent(self, key: str, value: str, *,
+                              on_rolled_back: Optional[Callable[[], None]] = None,
+                              on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
+        """Insert ``state_meta[key]`` only while no row exists; one atomic statement decides both.
+
+        ``INSERT OR IGNORE`` is the absence check and the write at once, so a concurrent creator
+        wins and this caller learns it (``False``) instead of overwriting. A row with an empty value
+        still counts as present: absence means the key was never set.
+        """
+        def do(conn) -> int:
+            rowcount = conn.execute(
+                "INSERT OR IGNORE INTO state_meta (key, value) VALUES (?, ?)",
+                (key, value)).rowcount
+            if rowcount is None or rowcount < 0:
+                rowcount = conn.execute("SELECT changes()").fetchone()[0]
+            return rowcount
+        return self._execute_write(do, on_rolled_back=on_rolled_back,
+                                   on_attempt_settled=on_attempt_settled) == 1
+
+    def replace_meta(self, key: str, expected: str, value: str, *,
+                     on_rolled_back: Optional[Callable[[], None]] = None,
+                     on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
+        """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``.
+
+        ``on_rolled_back`` runs only for an attempt that certainly stored nothing; a ``False``
+        return is itself a certain noncommit (the comparison wrote nothing)."""
+        def do(conn) -> int:
+            rowcount = conn.execute(
+                "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?",
+                (value, key, expected)).rowcount
+            if rowcount is None or rowcount < 0:
+                rowcount = conn.execute("SELECT changes()").fetchone()[0]
+            return rowcount
+        return self._execute_write(do, on_rolled_back=on_rolled_back,
+                                   on_attempt_settled=on_attempt_settled) == 1
 
     def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
         """Literal prefix matches, ASCII case folded, in stored (rowid) order.

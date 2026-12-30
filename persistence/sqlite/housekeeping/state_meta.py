@@ -32,19 +32,39 @@ class SQLiteStateMetaRepository:
         with translated():
             return self._store.holder().get_meta_many(keys)
 
-    def set(self, key: str, value: str, *, patience_s: Optional[float] = None) -> None:
+    def set(self, key: str, value: str, *, patience_s: Optional[float] = None,
+            on_rolled_back: Optional[Callable[[], None]] = None,
+            on_attempt_settled: Optional[Callable[[bool], None]] = None) -> None:
         if not key:
             raise ValueError("state_meta key must be non-empty")
         with translated():
-            self._store.holder().set_meta(key, value, patience_s=patience_s)
+            self._store.holder().set_meta(key, value, patience_s=patience_s,
+                                          on_rolled_back=on_rolled_back,
+                                          on_attempt_settled=on_attempt_settled)
 
-    def replace(self, key: str, expected: str, value: str) -> bool:
+    def replace(self, key: str, expected: str, value: str, *,
+                on_rolled_back: Optional[Callable[[], None]] = None,
+                on_attempt_settled: Optional[Callable[[bool], None]] = None) -> bool:
         if not key:
             raise ValueError("state_meta key must be non-empty")
         with translated():
-            return self._store.holder().replace_meta(key, expected, value)
+            return self._store.holder().replace_meta(key, expected, value,
+                                                     on_rolled_back=on_rolled_back,
+                                                     on_attempt_settled=on_attempt_settled)
 
-    def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None) -> bool:
+    def create_if_absent(self, key: str, value: str, *,
+                         on_rolled_back: Callable[[], None] | None = None,
+                         on_attempt_settled: Callable[[bool], None] | None = None) -> bool:
+        if not key:
+            raise ValueError("state_meta key must be non-empty")
+        with translated():
+            return self._store.holder().create_meta_if_absent(
+                key, value, on_rolled_back=on_rolled_back,
+                on_attempt_settled=on_attempt_settled)
+
+    def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None,
+                                  on_rolled_back: Callable[[], None] | None = None,
+                                  on_attempt_settled: Callable[[bool], None] | None = None) -> bool:
         if not key:
             raise ValueError("state_meta key must be non-empty")
         with translated():
@@ -59,7 +79,8 @@ class SQLiteStateMetaRepository:
                 return conn.execute("UPDATE state_meta SET value = ? WHERE key = ? AND value = ?",
                                     (encode(seq), key, expected)).rowcount == 1
 
-            return holder._execute_write(write)
+            return holder._execute_write(write, on_rolled_back=on_rolled_back,
+                                         on_attempt_settled=on_attempt_settled)
 
     def list_prefix(self, prefix: str) -> tuple[StateMetaEntry, ...]:
         if not prefix:

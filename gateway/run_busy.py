@@ -537,27 +537,19 @@ class GatewayBusySessionMixin:
     @staticmethod
     def _is_goal_continuation_event(event_or_text: Any) -> bool:
         """True for synthetic /goal continuation turns (so pause/clear can spare real /queue items)."""
-        if getattr(event_or_text, "_goal_round", None):
-            return True
-        text = getattr(event_or_text, "text", event_or_text) or ""
-        return str(text).startswith("[Continuing toward your standing goal]\nGoal:")
+        from gateway.run_goal_queue import is_goal_continuation_event
+        return is_goal_continuation_event(event_or_text)
 
-    def _clear_goal_pending_continuations(self, session_key: str, adapter: Any) -> int:
-        """Remove queued synthetic /goal continuations for one session; real /queue items are kept."""
-        removed = 0
-        pending_slot = getattr(adapter, "_pending_messages", None) if adapter is not None else None
-        if isinstance(pending_slot, dict):
-            pending_event = pending_slot.get(session_key)
-            if self._is_goal_continuation_event(pending_event):
-                pending_slot.pop(session_key, None)
-                removed += 1
+    def _clear_goal_pending_continuations(self, session_key: str, adapter: Any,
+                                          round_key: str | None = None) -> int:
+        """Remove queued synthetic /goal continuations for one session; real /queue items are kept.
 
-        overflow = self._overflow_queue(session_key)
-        if overflow:
-            kept = [e for e in overflow if not self._is_goal_continuation_event(e)]
-            removed += len(overflow) - len(kept)
-            self._peek_session_state(session_key).conversation.queued_events = kept
-        return removed
+        Scoped to ``round_key`` — the goal the command actually committed against; without one no
+        purge is authorized. The scope logic lives in ``gateway.run_goal_queue``.
+        """
+        from gateway.run_goal_queue import clear_pending_continuations
+        return clear_pending_continuations(session_key, adapter, self._overflow_queue,
+                                           self._peek_session_state, round_key)
 
     def _goal_still_active_for_session(self, session_id: str, round_key: str | None = None) -> bool:
         """Best-effort fresh DB check before running a queued continuation: not while a delegation

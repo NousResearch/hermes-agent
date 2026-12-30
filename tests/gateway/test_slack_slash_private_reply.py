@@ -833,11 +833,26 @@ class TestSlashOwnerScope:
                 state.conversation.queued_events.append(runner._synthetic_prompt_event(opening.source, text))
             else:
                 queued = MessageEvent(text=text, source=opening.source)
-                runner._enqueue_fifo(turn_ctx.session_key, runner._synthetic_prompt_event(
-                    opening.source, "[Continuing toward your standing goal]\nGoal: prior"), adapter)
+                prior_wake = runner._synthetic_prompt_event(
+                    opening.source, "[Continuing toward your standing goal]\nGoal: prior")
+                prior_wake._goal_round = "prior-round"
+                runner._enqueue_fifo(turn_ctx.session_key, prior_wake, adapter)
                 runner._enqueue_fifo(turn_ctx.session_key, queued, adapter)
-                # Goal cleanup empties the slot and leaves the queued text in the overflow.
-                assert runner._clear_goal_pending_continuations(turn_ctx.session_key, adapter) == 1
+                # Cleanup for a DIFFERENT round removes nothing: deletion needs the exact round
+                # the command committed against, not merely a continuation-shaped entry.
+                assert runner._clear_goal_pending_continuations(
+                    turn_ctx.session_key, adapter, "other-round") == 0
+                assert state.conversation.queued_events == [queued]
+                assert adapter._pending_messages[turn_ctx.session_key] is prior_wake
+                # Without a round nothing is authorized either: cleanup is not a route-wide
+                # capability a command may invoke without naming its target.
+                assert runner._clear_goal_pending_continuations(
+                    turn_ctx.session_key, adapter, None) == 0
+                assert state.conversation.queued_events == [queued]
+                assert adapter._pending_messages[turn_ctx.session_key] is prior_wake
+                # The committed round's own wake is removed, and the real queue item survives.
+                assert runner._clear_goal_pending_continuations(
+                    turn_ctx.session_key, adapter, "prior-round") == 1
                 assert state.conversation.queued_events == [queued]
             assert turn_ctx.session_key not in adapter._pending_messages
             first = {"interrupted": True, "messages": []}

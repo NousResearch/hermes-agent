@@ -12,6 +12,8 @@ import re
 from typing import Callable
 
 from hermes_cli import goals
+from persistence.core.errors import PersistenceError
+from session_rules.automation import goal_round_key
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,11 @@ class GoalCommandResult:
     prompt: str | None = None
     kickoff: bool = False
     clear_pending: str | None = None
+    # The goal round this command actually committed against. A consumer that drops
+    # queued continuations must scope its purge to this round: the goal it names is
+    # the one that was mutated, not whichever goal is current when the effect runs.
+    # None means the command authorized no cleanup at all (no target, or refused).
+    target_round: str | None = None
     error: bool = False
 
 
@@ -61,11 +68,15 @@ def _show(mgr, arg, render):
 
 
 def _pause(mgr, arg, render):
+    # The round comes from the state the pause actually COMMITTED, not from a read taken before it:
+    # pausing re-establishes the row, so the goal may move to a newer round in between and a
+    # pre-captured round would ask cleanup to remove a continuation that no longer describes it.
     state = mgr.pause(reason="user-paused")
     return GoalCommandResult(
         render("gateway.goal.paused", "⏸ Goal paused: {goal}", goal=state.goal) if state
         else render("gateway.goal.no_goal_set", "No goal set."),
         clear_pending="pause" if state else None,
+        target_round=goal_round_key(state) if state else None,
     )
 
 
@@ -85,14 +96,25 @@ def _resume(mgr, arg, render):
     resumed = render("gateway.goal.resumed", "▶ Goal resumed: {goal}", goal=state.goal)
     budget = render("gateway.goal.round_budget", "{turns} more turns before it pauses again.",
                     turns=state.max_turns - state.turns_used)
-    return GoalCommandResult(f"{resumed}\n{budget}", prompt=mgr.next_continuation_prompt())
+    # The round the resumed goal now stands in, captured AFTER the mutation committed. The
+    # continuation this command enqueues is authorized for exactly this round: a replacement
+    # landing before the event is built must not give the old prompt the new goal's authority.
+    return GoalCommandResult(
+        f"{resumed}\n{budget}", prompt=mgr.next_continuation_prompt(),
+        target_round=mgr.target_round())
 
 
 def _clear(mgr, arg, render):
     had = mgr.has_goal()
+    # Captured BEFORE the clear: it names the goal this command is about to end, and the
+    # cleanup below is scoped to it. An absent target authorizes no cleanup at all, so a
+    # `/goal clear` with nothing to clear cannot reach a goal set after it was issued.
+    round_key = mgr.target_round() if had else None
     mgr.clear()
     return GoalCommandResult(render("gateway.goal_cleared", "✓ Goal cleared.") if had else
-                             render("gateway.no_active_goal", "No active goal."), clear_pending="clear")
+                             render("gateway.no_active_goal", "No active goal."),
+                             clear_pending="clear" if had else None,
+                             target_round=round_key)
 
 
 def _unwait(mgr, arg, render):
@@ -147,6 +169,9 @@ def _gate_clear(mgr, arg):
 
 def _subgoals(mgr, arg, render):
     if not mgr.has_goal():
+        if mgr.authority_invalid:
+            raise goals.GoalStoreUnavailable(
+                "Goal state could not be read back; cannot report the goal until it is")
         return GoalCommandResult(render("gateway.subgoal.no_goal", "No active goal. Set one with /goal <text>."))
     return GoalCommandResult(f"{mgr.status_line()}\n{mgr.render_subgoals()}")
 
@@ -292,6 +317,17 @@ def dispatch_goal_command(
     rest = tokens[1].strip() if len(tokens) > 1 else ""
     prefix = "Invalid goal"
     try:
+        # A manager whose authority was invalidated holds a DROPPED state, which looks exactly like
+        # "this session has no goal". Every handler below interprets absence, so establish which one
+        # it is before any of them can tell the user there is nothing to clear, edit or inspect.
+        if mgr.authority_invalid:
+            mgr.refresh()
+            if mgr.authority_invalid:
+                # The row could not be read back. Reporting "no active goal" here would invite the
+                # user to replace a goal that may still exist, so say the state is unavailable.
+                raise goals.GoalStoreUnavailable(
+                    "Goal state is unavailable. Try again when the session store is available."
+                )
         if verb == "--":
             # Verbatim goal text for goals that start with a control word (`/goal -- pause the cron`).
             return _set(mgr, rest, drafting=False, last_user_message=last_user_message,
@@ -317,6 +353,23 @@ def dispatch_goal_command(
         return _set(mgr, rest if verb == "draft" else arg,
                     drafting=verb == "draft", last_user_message=last_user_message,
                     render=render, progress=progress)
+    except goals.GoalStoreUnavailable as exc:
+        # A known noncommit: nothing landed and the cache was reconciled. Reported as an
+        # error with no cleanup and no continuation, because a command that did not
+        # commit must not authorize either. The cause stays in the message so the user
+        # learns it was the store, not a stale edit.
+        return GoalCommandResult(f"/goal: {exc}", error=True)
+    except goals.GoalSuperseded as exc:
+        # Another writer won the row. Nothing of this command landed and the manager has already
+        # reconciled to what stands, so this is a conflict to retry, not a failed store write.
+        return GoalCommandResult(f"/goal: {exc}", error=True)
+    except (goals.GoalOutcomeUnknown, PersistenceError) as exc:
+        # Uncertain: the store raised without proving the write stored nothing, so it may have
+        # committed. Say exactly that — not "not saved", which would deny a write that landed —
+        # and request no effect, because a result whose outcome is unknown authorizes nothing.
+        return GoalCommandResult(
+            f"/goal: the goal store could not confirm this change ({exc}); check /goal status "
+            "before repeating it.", error=True)
     except (RuntimeError, ValueError, IndexError) as exc:
         output = (render("gateway.goal.invalid", "Invalid goal: {error}", error=str(exc))
                   if prefix == "Invalid goal" else f"{prefix}: {exc}")

@@ -8,29 +8,52 @@ failures are fail-OPEN (``continue``); the turn budget is the backstop.
 
 from __future__ import annotations
 
+from .judge_route import (  # re-exported for existing importers
+    _extract_json_object,
+    _goal_judge_setting,
+    _parse_judge_response,
+    _pid_alive,
+    _session_waiting,
+)
 import asyncio
 import contextlib
-import hashlib
 import json
 import logging
-import os
 import re
-import stat
-import subprocess
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, UTC
+from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from home_retirement import per_home
-from hermes_cli._subprocess_compat import noninteractive_git_env
+from persistence.core.errors import (PersistenceError, StoreContention, StoreQuarantined,
+                                     StoreReplaced, StoreUnavailable)
+from hermes_cli.goals import progress as _progress
 from hermes_cli.goals import rotation
+from hermes_cli.goals.row import (
+    GoalRowStatus,
+    WriteOutcome,
+    adopt_lineage,
+    meta_key,
+    read_goal_strict,
+    write_goal,
+)
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
+from hermes_cli.goals.gates import (
+    DEFAULT_GATE_MAX_RETRIES,
+    DEFAULT_GATE_TIMEOUT_SECONDS,
+    GoalGate,
+    freeze_digest,
+    gate_env,
+    gate_workspace,
+    run_gate,
+    run_gates_in_order,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,23 +73,9 @@ DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES = 3
 # 401 every call and must not spend every turn on an unreachable judge.
 DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES = 5
 
-# Quality gates: deterministic shell commands that must pass before the judge may declare DONE. A
-# failed gate short-circuits the judge — its output IS the continuation prompt, so the agent works
-# on concrete evidence instead of a vibe check.
-DEFAULT_GATE_TIMEOUT_SECONDS = 300
-DEFAULT_GATE_MAX_RETRIES = 3
 # Longest a pid/session wait barrier may hold the loop before judging resumes. Timed barriers
 # (``waiting_until``) carry their own deadline and are exempt.
 _MAX_BARRIER_WAIT_S = 30 * 60
-# Bounded tail of a failed gate's combined stdout/stderr fed back to the agent.
-_GATE_OUTPUT_TAIL_CHARS = 3000
-# ``/goal gate add --freeze <path>``: the cache directories a check regenerates on every run are the
-# only entries left out of the digest (their contents are never read by a frozen gate, which gets a
-# private bytecode prefix); everything else, stray ``.pyc`` files included, is hashed. A tree holding
-# a repository (``.git``) is refused at add time: its hooks and config run code yet change on every
-# commit. The entry cap keeps one hash pass bounded at every turn boundary.
-_FREEZE_SKIP_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
-_FREEZE_MAX_FILES = 10_000
 
 
 _STEERING_PRIORITY = (
@@ -332,186 +341,6 @@ def _render_extra_criteria(subgoals: list[str]) -> str:
     return "\n".join(f"- Extra criterion {i}: {text}" for i, text in enumerate(subgoals, start=1))
 
 
-# ── Quality gates ─────────────────────────────────────────────────────
-
-@dataclass
-class GoalGate:
-    """A deterministic shell command that must pass before a goal can be done.
-
-    Gates run at turn boundary BEFORE the LLM judge; a failing gate short-circuits judging and its
-    bounded output becomes the continuation prompt.
-    """
-    command: str
-    timeout_seconds: int = DEFAULT_GATE_TIMEOUT_SECONDS
-    max_retries: int = DEFAULT_GATE_MAX_RETRIES
-    attempts: int = 0
-    last_exit_code: Optional[int] = None
-    last_output_tail: str = ""
-    # Path (relative to the gate workspace) -> digest taken when the gate was added. The agent can
-    # make any test pass by editing the test; a frozen path that no longer matches fails the gate.
-    frozen: dict[str, str] = field(default_factory=dict)
-
-    def failure_prompt(self, goal: str) -> str:
-        return CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.format(
-            goal=goal, command=self.command, exit_code=self.last_exit_code, attempt=self.attempts,
-            max_retries=self.max_retries, output=self.last_output_tail or "(no output)")
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: Optional[dict[str, Any]]) -> GoalGate:
-        if not isinstance(data, dict):
-            return cls(command="")
-        frozen = data.get("frozen")
-        return cls(
-            command=str(data.get("command") or ""),
-            timeout_seconds=int(data.get("timeout_seconds") or DEFAULT_GATE_TIMEOUT_SECONDS),
-            max_retries=int(data.get("max_retries") or DEFAULT_GATE_MAX_RETRIES),
-            attempts=int(data.get("attempts") or 0),
-            last_exit_code=(int(data["last_exit_code"]) if data.get("last_exit_code") is not None else None),
-            last_output_tail=str(data.get("last_output_tail") or ""),
-            frozen={str(k): str(v) for k, v in frozen.items()} if isinstance(frozen, dict) else {},
-        )
-
-    def changed_frozen_paths(self, cwd: Optional[str]) -> list[str]:
-        """Frozen paths whose content differs from the add-time digest (a vanished one included)."""
-        changed = []
-        for path, digest in self.frozen.items():
-            try:
-                now = freeze_digest(path, cwd)
-            except (OSError, ValueError):
-                now = None
-            if now != digest:
-                changed.append(path)
-        return changed
-
-
-def _file_sha256(path: Path) -> str:
-    # Non-blocking open + fstat: an entry swapped for a FIFO after the type scan must not hang the
-    # hash pass; anything but a regular file reads as changed.
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise ValueError(f"{path} is no longer a regular file")
-    h = hashlib.sha256()
-    with os.fdopen(fd, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _freeze_entries(root: Path, path: str, adding: bool):
-    """``(kind, relative path, value)`` for every entry under ``root``, read with ``lstat`` so
-    nothing is followed and only regular files are opened (a FIFO would block the hash pass).
-    A symlink records its target text; at add time one is refused, because what it points to
-    lies outside the snapshot and could be rewritten without changing it."""
-    stack, count = [root], 0
-    while stack:
-        current = stack.pop()
-        with os.scandir(current) as it:
-            entries = sorted(it, key=lambda e: e.name)
-        for entry in entries:
-            rel = Path(entry.path).relative_to(root).as_posix()
-            count += 1
-            if count > _FREEZE_MAX_FILES:
-                raise ValueError(f"{path} holds more than {_FREEZE_MAX_FILES} entries; freeze a narrower path")
-            if adding and entry.name == ".git":
-                raise ValueError(f"{path} contains a repository ({rel}); freeze the test files, not the repo")
-            if entry.is_symlink():
-                if adding:
-                    raise ValueError(f"{path} contains a symlink ({rel}); freeze the path it points to instead")
-                yield "link", rel, os.readlink(entry.path)
-            elif entry.is_dir(follow_symlinks=False):
-                if entry.name not in _FREEZE_SKIP_DIRS:
-                    yield "dir", rel, ""
-                    stack.append(Path(entry.path))
-            elif entry.is_file(follow_symlinks=False):
-                yield "file", rel, _file_sha256(Path(entry.path))
-            else:
-                yield "special", rel, ""
-
-
-def freeze_digest(path: str, cwd: Optional[str], *, adding: bool = False) -> str:
-    """SHA-256 of a file, or of every entry under a directory (names, types, file contents,
-    symlink targets), so an added, removed, retyped or edited entry anywhere changes the digest.
-    Raises ``FileNotFoundError`` for a missing path, ``ValueError`` past ``_FREEZE_MAX_FILES``
-    entries or, when ``adding``, for a symlink or repository inside the tree."""
-    root = (Path(cwd or ".") / Path(path).expanduser()).resolve()
-    if root.is_file():
-        return _file_sha256(root)
-    if not root.is_dir():
-        raise FileNotFoundError(f"no such file or directory: {path}")
-    h = hashlib.sha256()
-    for kind, rel, value in _freeze_entries(root, path, adding):
-        h.update(f"{kind}\0{rel}\0{value}\n".encode())
-    return h.hexdigest()
-
-
-def _gate_workspace() -> tuple[Optional[str], Optional[str]]:
-    """``(cwd, refusal)`` for this check's gates. A multi-session backend's process directory is not
-    the session's project, so gates run in the scoped session workspace (#125369). A declared
-    workspace that is not a directory on this host (deleted, remote, container) is a refusal: a
-    relative gate run anywhere else would check a different project and could pass a failing goal,
-    and no agent turn can fix it, so the caller pauses instead of retrying.
-    No declared workspace keeps the classic resolution (TERMINAL_CWD, else the launch directory)."""
-    from agent.runtime_cwd import resolve_agent_cwd, scoped_session_cwd
-
-    declared = scoped_session_cwd()
-    if declared:
-        path = Path(declared).expanduser()
-        if path.is_dir():
-            return str(path), None
-        return None, (f"the session workspace {declared} is not a directory on this host, "
-                      "and running gates anywhere else would check a different project")
-    try:
-        return str(resolve_agent_cwd()), None
-    except OSError:
-        return None, None  # deleted launch directory: subprocess reports it per gate
-
-
-@contextlib.contextmanager
-def _gate_env(gate: GoalGate):
-    """``None`` (inherit) for a plain gate. A frozen gate gets a fresh private
-    ``PYTHONPYCACHEPREFIX``: bytecode caches are outside the digest (the check writes them itself),
-    so without it Python and pytest would load a ``__pycache__`` entry the agent planted beside the
-    unchanged source instead of the source."""
-    if not gate.frozen:
-        yield None
-        return
-    from hermes_constants import get_scratch_dir
-    from terminal_backends.local import build_subprocess_env
-
-    with tempfile.TemporaryDirectory(prefix="goal-gate-pycache-", dir=get_scratch_dir(prune=False)) as cache:
-        # Same env a plain gate inherits (secrets kept, home untouched), plus the private prefix.
-        yield build_subprocess_env(scrub_secrets=False, inherit_profile_home=False,
-                                   extra={"PYTHONPYCACHEPREFIX": cache})
-
-
-def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, str]:
-    """Run one gate through the shell. Returns ``(passed, exit_code, output_tail)``; a timeout kills
-    the process and counts as exit code -1."""
-    try:
-        # Inside the try: a cache dir that cannot be made or removed (full disk, unwritable scratch)
-        # is a failed gate the loop reports, not an exception that ends the goal check.
-        with _gate_env(gate) as env:
-            # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding
-            # of one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader
-            # thread and the tail the agent needs arrives empty.
-            proc = subprocess.run(  # noqa: S602 -- goal gates are user-authored shell commands
-                gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None, env=env,
-                check=False,
-            )
-        combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
-        return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
-    except subprocess.TimeoutExpired as exc:
-        out = "".join(c if isinstance(c, str) else c.decode("utf-8", "replace") for c in (exc.stdout, exc.stderr) if c)
-        return False, -1, (out + f"\n[gate timed out after {gate.timeout_seconds}s]")[-_GATE_OUTPUT_TAIL_CHARS:]
-    except Exception as exc:
-        return False, -1, f"[gate could not run: {type(exc).__name__}: {exc}]"
-
-
 # ── Goal state ────────────────────────────────────────────────────────
 
 @dataclass
@@ -629,7 +458,7 @@ class GoalState:
 # ── Persistence (state_meta) ──────────────────────────────────────────
 
 def _meta_key(session_id: str) -> str:
-    return f"goal:{session_id}"
+    return meta_key(session_id)
 
 
 _DB_BOOTSTRAP_LOCK = threading.Lock()
@@ -782,29 +611,6 @@ def _write_goal(db, key: str, state: GoalState, new_blocker: bool, *, expected: 
     return True
 
 
-def save_goal(session_id: str, state: GoalState, *, new_blocker: bool = False) -> None:
-    """Persist a goal to the session store. No-op if the store is unavailable."""
-    if not session_id:
-        return
-    db = _get_session_db()
-    if db is None:
-        _warn_dropped_write("GoalManager", "goal", session_id)
-        return
-    try:
-        _write_goal(db, _meta_key(session_id), state, new_blocker)
-    except Exception as exc:
-        logger.debug("GoalManager: set_meta failed: %s", exc)
-
-
-def clear_goal(session_id: str) -> None:
-    """Mark a goal cleared in the DB (preserved for audit, status=cleared)."""
-    state = load_goal(session_id)
-    if state is None:
-        return
-    state.status = "cleared"
-    save_goal(session_id, state)
-
-
 def migrate_goal_to_session(old_session_id: str, new_session_id: str, *, reason: str = "") -> bool:
     """Carry a persistent /goal from a parent session to its continuation. Best-effort, never raises
     (a failure here must not block compression). Returns True when a goal was migrated.
@@ -836,51 +642,27 @@ def migrate_goal_to_session(old_session_id: str, new_session_id: str, *, reason:
 
 # ── Judge ─────────────────────────────────────────────────────────────
 
-def _pid_alive(pid: int) -> bool:
-    """Liveness via ``gateway.status._pid_exists`` (psutil + ctypes/POSIX fallback). Never uses
-    ``os.kill(pid, 0)``: on Windows that routes to CTRL_C_EVENT and hard-kills the target's console
-    group (bpo-14484)."""
-    if not pid or pid <= 0:
-        return False
-    try:
-        from gateway.status import _pid_exists
-
-        return bool(_pid_exists(int(pid)))
-    except Exception:
-        pass
-    try:
-        import psutil  # type: ignore
-
-        return bool(psutil.pid_exists(int(pid)))
-    except Exception:
-        return False
-
-
-def _session_waiting(session_id: str) -> bool:
-    """True while the process_registry session is running and its trigger hasn't fired. Fail-safe:
-    any import/registry error yields False so a stale barrier can never wedge the loop."""
+def save_goal(session_id: str, state: GoalState, *, new_blocker: bool = False) -> None:
+    """Persist a goal to the session store. No-op if the store is unavailable."""
     if not session_id:
-        return False
+        return
+    db = _get_session_db()
+    if db is None:
+        _warn_dropped_write("GoalManager", "goal", session_id)
+        return
     try:
-        from terminal_backends.process_registry import process_registry
-
-        return bool(process_registry.is_session_waiting(session_id))
-    except Exception:
-        return False
+        _write_goal(db, _meta_key(session_id), state, new_blocker)
+    except Exception as exc:
+        logger.debug("GoalManager: set_meta failed: %s", exc)
 
 
-def _goal_judge_setting(key: str, default, cast):
-    """Resolve ``auxiliary.goal_judge.<key>``; non-positive/garbage falls back to ``default``
-    rather than crashing the loop. ``load_config()`` is cached on (mtime, size) so this is cheap."""
-    try:
-        from hermes_cli.config import load_config
-
-        value = cast((load_config().get("auxiliary") or {}).get("goal_judge", {}).get(key, default))
-        if value > 0:
-            return value
-    except Exception:
-        pass
-    return default
+def clear_goal(session_id: str) -> None:
+    """Mark a goal cleared in the DB (preserved for audit, status=cleared)."""
+    state = load_goal(session_id)
+    if state is None:
+        return
+    state.status = "cleared"
+    save_goal(session_id, state)
 
 
 def _goal_judge_max_tokens() -> int:
@@ -889,70 +671,6 @@ def _goal_judge_max_tokens() -> int:
 
 def _goal_judge_timeout() -> float:
     return _goal_judge_setting("timeout", DEFAULT_JUDGE_TIMEOUT, float)
-
-
-def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
-    """Best-effort: strip code fences, parse the blob, else pull the first ``{...}`` out."""
-    if not raw:
-        return None
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        nl = text.find("\n")   # peel off leading json/JSON tag
-        if nl != -1:
-            text = text[nl + 1:]
-    try:
-        data = json.loads(text)
-    except Exception:
-        from agent.subagents.output_schema import first_json_object
-
-        return first_json_object(text)
-    return data if isinstance(data, dict) else None
-
-
-def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, Any]]]:
-    """Parse the judge's reply, fail-open. Returns ``(verdict, reason, parse_failed, wait_directive)``.
-
-    ``parse_failed`` flags non-JSON output so callers can auto-pause after N in a row.
-    ``wait_directive`` is ``{"session_id"}`` / ``{"pid"}`` / ``{"seconds"}`` for a ``wait``
-    verdict; a wait with no target is downgraded to ``continue``. Accepts ``{"verdict": ...}`` and
-    the legacy ``{"done": <bool>}`` shape.
-    """
-    if not raw:
-        return "continue", "judge returned empty response", True, None
-    data = _extract_json_object(raw)
-    if data is None:
-        return "continue", f"judge reply was not JSON: {_truncate(raw, 200)!r}", True, None
-
-    reason = str(data.get("reason") or "").strip() or "no reason provided"
-    verdict_raw = data.get("verdict")
-    if isinstance(verdict_raw, str):
-        verdict = verdict_raw.strip().lower().replace("-", "_").replace(" ", "_")
-    else:
-        done_val = data.get("done")
-        done = done_val.strip().lower() in {"true", "yes", "1", "done"} if isinstance(done_val, str) else bool(done_val)
-        verdict = "done" if done else "continue"
-    if verdict not in {"done", "blocked", "needs_user", "needs_external", "continue", "wait"}:
-        verdict = "continue"
-    if verdict != "wait":
-        return verdict, reason, False, None
-
-    def _first_int(*keys: str) -> Optional[int]:
-        for k in keys:
-            try:
-                iv = int(data[k]) if data.get(k) is not None else 0
-            except (TypeError, ValueError):
-                continue
-            if iv > 0:
-                return iv
-        return None
-
-    # Only a timed back-off: the judge never parks the goal on a process (a pid/session target is a
-    # heuristic process wait; explicit ``/goal wait <pid|session>`` from the user is the only one).
-    seconds = _first_int("wait_for_seconds", "seconds", "wait_seconds")
-    if seconds is not None:
-        return "wait", reason, False, {"seconds": seconds}
-    return "continue", f"{reason} (wait verdict had no target — continuing)", False, None
 
 
 def _call_goal_judge_llm(call_llm, system_prompt: str, user_prompt: str, timeout: Optional[float]) -> str:
@@ -1178,6 +896,8 @@ BUDGET_PAUSE_PREFIX = "turn budget exhausted"
 UNACHIEVABLE_PAUSE_PREFIX = "judged unachievable: "
 NEEDS_USER_PAUSE_PREFIX = "waiting on you: "
 NEEDS_USER_HINT = "waiting on you — resumes when you reply that it is done, or /goal resume"
+# A memory-only promotion lost to a goal another writer already persisted.
+_OTHER_GOAL_REFUSAL = "Goal was not saved: the store holds a different goal for this session"
 BLOCKED_VERDICTS = frozenset({"blocked", "needs_user", "needs_external"})
 # Idle verify-turn delays after a needs_external pause and after each failed automatic check; past the
 # last, it holds. Surfaces without an idle tick count reply checks instead.
@@ -1194,6 +914,37 @@ _JUDGE_CONFIG_HINT = (
 _identity = asdict  # Snapshot every field, including concurrent gate and progress edits.
 
 
+class GoalStoreUnavailable(RuntimeError):
+    """A goal mutation whose write did not commit because the store refused it.
+
+    Distinct from the superseded-snapshot ``RuntimeError``: that one means another
+    writer won the row, this one means the write was refused and nothing landed. Both
+    carry the same user-visible contract — the command reports an error and requests no
+    effect — but they are not the same outcome, so they are not the same exception.
+    Chaining the store error keeps the cause in the traceback.
+
+    ``certain_noncommit``: proved by the store's own settlement, not just an unreachable store.
+    """
+
+    certain_noncommit = False
+
+
+class GoalSuperseded(RuntimeError):
+    """A replacement whose conditional write lost to another writer: a known conflict.
+
+    Nothing of ours landed, so the candidate must not be published or authorized.
+    """
+
+
+class GoalOutcomeUnknown(RuntimeError):
+    """A goal mutation whose outcome could not be established.
+
+    The store raised, but nothing proves the write stored nothing, so it may have committed.
+    Reporting it as a refusal would deny a write that landed; as a success would claim one that may
+    not have. Callers say the outcome is unknown, request no effect, and do not retry it.
+    """
+
+
 class GoalManager:
     """Per-session goal state, judging and continuation decisions."""
 
@@ -1201,23 +952,72 @@ class GoalManager:
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
         self._state: Optional[GoalState] = load_goal(session_id)
+        # Identity of the row as last PERSISTED, not as it is in memory: comparing against the
+        # live object would treat our own unpersisted deltas as evidence someone else won the row.
+        self._persisted_identity: Optional[dict[str, Any]] = (
+            _identity(self._state) if self._state is not None else None
+        )
         self._judged: Optional[dict[str, Any]] = None
         self.superseded = False
+        # Writes THIS manager confirmed, only to tell a local commit from a refresh inside a guard.
+        self._writes_committed = 0
+        # True when the last settlement could not establish the row: no authority to write.
+        self._authority_invalid = False
+        # Open ``unless_replaced`` depth: only the outermost restores ``_judged``, so an inner
+        # settlement cannot silently leave the enclosing operation unguarded.
+        self._guard_depth = 0
+        # Snapshot the outermost open block guards; a settlement restores it.
+        self._guard_snapshot: Optional[dict[str, Any]] = None
+        # True once a row was READ or WRITTEN: a vanished store is then a lost update, not a
+        # bootstrap window where in-memory state is the whole truth.
+        self._had_persisted = self._state is not None
 
     @contextlib.contextmanager
     def unless_replaced(self):
         """Saves inside are skipped (``superseded`` set) once another writer replaced this goal, e.g. a
-        local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it."""
-        self._judged = _identity(self._state) if self._state is not None else None
+        local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it.
+
+        Re-entrant: a nested guard must not replace the OUTER snapshot, which is the state the
+        enclosing decision was made about.
+
+        A write THIS manager committed leaves ``_judged`` on the row that now stands — restoring the
+        pre-write snapshot would refuse a mutation that is not stale at all. The test is a commit
+        counter, not snapshot equality: a refresh or reconciliation also moves ``_persisted_identity``
+        and is no evidence this manager persisted anything.
+        """
+        outermost = self._guard_depth == 0
+        outer = self._judged
+        if outer is None:
+            self._judged = self._persisted_identity
+        if outermost:
+            # Remember what this block is guarding. A nested settlement may clear ``_judged``;
+            # the enclosing block's decisions still rest on this snapshot.
+            self._guard_snapshot = outer
+        commits = self._writes_committed
+        self._guard_depth += 1
         try:
             yield
         finally:
-            self._judged = None
+            self._guard_depth -= 1
+            # NOTE: no ``return`` here. A ``return`` inside ``finally`` would discard an exception
+            # still propagating out of the block — a nested guard would then swallow a refusal and
+            # report the mutation as if it had been applied.
+            if outermost:
+                if self._writes_committed != commits:
+                    # The row it wrote IS the persisted identity, so nothing carries forward.
+                    # Keeping ``_judged`` set would carry this COMPLETED guard into every later
+                    # command: an unguarded save would judge against a snapshot it never took.
+                    self._judged = None
+                else:
+                    # Nothing was committed, so restore exactly what the caller had — including a
+                    # ``None`` an inner settlement cleared. Leaving it ``None`` would run the
+                    # remaining writes of the enclosing block unguarded.
+                    self._judged = outer
 
     def refresh(self) -> None:
-        """Re-read state from the DB (another writer, e.g. a tool, moved it; a compression moved it on)."""
+        """Re-read the row: an unreadable one invalidates rather than reading as absent."""
         self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)
-        self._state = load_goal(self.session_id)
+        self._read_row()
 
     # --- introspection ------------------------------------------------
 
@@ -1230,6 +1030,11 @@ class GoalManager:
 
     def has_goal(self) -> bool:
         return self._state is not None and self._state.status in {"active", "paused"}
+
+    @property
+    def authority_invalid(self) -> bool:
+        """True when the row was never established; must not be read as "no goal"."""
+        return self._authority_invalid
 
     def awaiting_user(self) -> bool:
         """Paused by a needs-user verdict whose blocker checks are not used up (those resume by themselves)."""
@@ -1250,59 +1055,170 @@ class GoalManager:
         return self._state is not None and self._state.has_contract()
 
     def status_line(self) -> str:
-        s = self._state
-        if s is None or s.status == "cleared":
-            return "No active goal. Set one with /goal <text>."
-        turns = f"{s.turns_used}/{s.max_turns} turns"
-        sub = f", {len(s.subgoals)} subgoal{'s' if len(s.subgoals) != 1 else ''}" if s.subgoals else ""
-        con = ", contract" if self.has_contract() else ""
-        gat = f", {len(s.gates)} gate{'s' if len(s.gates) != 1 else ''}" if s.gates else ""
-        meta = f"{turns}{sub}{con}{gat}"
-        if s.status == "active":
-            if s.waiting_on_session and _session_waiting(s.waiting_on_session):
-                return f"⏳ Goal (parked on {s.waiting_reason or f'session {s.waiting_on_session}'}, {meta}): {s.goal}"
-            if s.waiting_on_pid and _pid_alive(s.waiting_on_pid):
-                return f"⏳ Goal (parked on {s.waiting_reason or f'pid {s.waiting_on_pid}'}, {meta}): {s.goal}"
-            if s.waiting_until and time.time() < s.waiting_until:
-                remaining = int(s.waiting_until - time.time())
-                wr = s.waiting_reason or f"{remaining}s"
-                return f"⏳ Goal (parked {remaining}s — {wr}, {meta}): {s.goal}"
-            return f"⊙ Goal (active, {meta}): {s.goal}"
-        if s.status == "paused":
-            if self.awaiting_user():
-                return f"⏸ Goal ({NEEDS_USER_HINT}, {meta} — {(s.paused_reason or '')[len(NEEDS_USER_PAUSE_PREFIX):]}): {s.goal}"
-            # Nothing else restarts this pause: name the way out ahead of the (often long,
-            # width-truncated) reason, or a judge pause reads as permanent.
-            extra = f" — {s.paused_reason}" if s.paused_reason else ""
-            hint = (f"/goal continue for {s.max_turns} more turns"
-                    if (s.paused_reason or "").startswith(BUDGET_PAUSE_PREFIX) else GOAL_RESUME_HINT)
-            return f"⏸ Goal (paused — {hint}, {meta}{extra}): {s.goal}"
-        if s.status == "done":
-            return f"✓ Goal done ({meta}): {s.goal}"
-        return f"Goal ({s.status}, {meta}): {s.goal}"
+        return _progress.status_line(self._state, self.awaiting_user(), self.has_contract())
 
     # --- mutation -----------------------------------------------------
 
-    def _save(self, *, new_blocker: bool = False) -> GoalState:
-        state = self._state
+    def _save(self, *, new_blocker: bool = False, state: Optional[GoalState] = None) -> GoalState:
+        """Persist a state, advancing the persisted identity only on a CONFIRMED write.
+
+        The store cannot say a failed write did not land, so outcomes are separated by evidence
+        using its TERMINAL report — an earlier retry's rollback says nothing about the attempt
+        whose outcome the caller sees. ``state`` overrides the working state for an unpublished
+        write (a replacement candidate).
+        """
+        if state is None:
+            state = self._state
         assert state is not None
-        if self._judged is not None:
+        outcome = WriteOutcome()
+        try:
+            if self._judged is not None:
+                db = _get_session_db()
+                if db is None:
+                    return self._save_best_effort(state, new_blocker)
+                landed = rotation.claimed_write(
+                    db, self.session_id, _meta_key,
+                    rotation.matches_snapshot(GoalState.from_json, self._judged),
+                    lambda sid, raw: write_goal(db, _meta_key(sid), state, new_blocker,
+                                                expected=raw, outcome=outcome))
+                if landed is None and not outcome.terminal_noncommit:
+                    # Not a lost comparison: the row could not be located at all, which is a
+                    # stale decision, not a store refusal.
+                    self.superseded = True
+                    return state
+                if landed is None:
+                    raise GoalStoreUnavailable("Goal was not saved: the store refused the write")
+                self.session_id, self._judged = landed, _identity(state)
+                self._confirm_write(state)
+                return state
             db = _get_session_db()
-            landed = rotation.claimed_write(db, self.session_id, _meta_key,
-                rotation.matches_snapshot(GoalState.from_json, self._judged),
-                lambda sid, raw: _write_goal(db, _meta_key(sid), state, new_blocker, expected=raw))
-            self.superseded = landed is None
-            if landed:
-                self.session_id, self._judged = landed, _identity(state)  # a barrier may clear before the verdict is saved
+            if db is None:
+                return self._save_best_effort(state, new_blocker)
+            if not self._had_persisted:
+                # No snapshot to write against: promote only onto proven absence.
+                self._recover_memory_only()
+                if not db.state_meta.create_if_absent(
+                        _meta_key(self.session_id), state.to_json(),
+                        on_rolled_back=outcome.rolled_back,
+                        on_attempt_settled=outcome.attempt_settled):
+                    # A creator won between the read and the insert: adopt it and refuse.
+                    self._recover_memory_only()
+                    raise GoalStoreUnavailable(_OTHER_GOAL_REFUSAL)
+                self._confirm_write(state)
+                return state
+            write_goal(db, _meta_key(self.session_id), state, new_blocker, outcome=outcome)
+            self._confirm_write(state)
             return state
-        save_goal(self.session_id, state, new_blocker=new_blocker)
+        except PersistenceError as exc:
+            # Classify from the TERMINAL report: an earlier attempt's rollback is not evidence
+            # about the attempt whose outcome the caller sees.
+            exc.certain_noncommit = outcome.terminal_noncommit
+            raise
+
+    def _confirm_write(self, state: GoalState) -> None:
+        """The only path that advances the persisted identity: a write the store confirmed."""
+        self._persisted_identity = _identity(state)
+        self._writes_committed += 1
+        self._had_persisted = True
+
+    def _adopt_persisted_row(self, state: GoalState) -> None:
+        """Adopt a row a READ established. Every durable read lands here, so the store's later
+        disappearance is a lost update, not a bootstrap window."""
+        self._state = state
+        self._persisted_identity = _identity(state)
+        self._had_persisted = True
+        self._authority_invalid = False
+
+    def _recover_memory_only(self) -> None:
+        """Establish durable authority before a memory-only state is allowed to write.
+
+        An unconditional write would silently replace any goal another writer created meanwhile.
+        Promotion is therefore conditioned on the row's ABSENCE at the moment of the write
+        (``create_if_absent``); an existing row wins and the manager adopts what stands.
+        """
+        status, existing = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
+        if status is GoalRowStatus.PRESENT and existing is not None:
+            self._adopt_persisted_row(existing)
+            raise GoalStoreUnavailable(_OTHER_GOAL_REFUSAL)
+        if status is not GoalRowStatus.ABSENT:
+            # The row cannot be read: promoting on a guess is the overwrite this guards against.
+            self._state, self._persisted_identity = None, None
+            self._authority_invalid = True
+            raise GoalStoreUnavailable(
+                "Goal state could not be read back; refusing to promote an unpersisted goal")
+    def _save_best_effort(self, state: GoalState, new_blocker: bool) -> GoalState:
+        """No store available: keep the working state, advance nothing.
+
+        A **bootstrap window** (no row was ever read or written) drops the write: in-memory state is
+        the whole truth. A **lost store** (a row exists and cannot be reached) is refused — reporting
+        success would claim a change the store does not hold.
+        """
+        if self._had_persisted:
+            # A row exists and this write never reached it: a certain noncommit. The caller settles
+            # the cache — ``_guarded_apply`` reconciles an in-place mutation, while a replacement
+            # never published its candidate and keeps the previous state as-is.
+            exc = GoalStoreUnavailable("Goal was not saved: the session store is unavailable")
+            exc.certain_noncommit = True
+            raise exc
+        _warn_dropped_write("GoalManager", "goal", self.session_id)
         return state
+
+    def _read_row(self) -> None:
+        """Adopt the row that stands; an unreadable store invalidates rather than reads as absent."""
+        status, state = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
+        if status is GoalRowStatus.PRESENT and state is not None:
+            self._adopt_persisted_row(state)
+            return
+        self._state, self._persisted_identity = None, None
+        self._authority_invalid = status is not GoalRowStatus.ABSENT
+
+    def _reconcile_after_refusal(self) -> None:
+        """Drop an uncommitted mutation and re-read the row that stands.
+
+        The mutation is already in ``self._state``, so the row is reloaded. An unreadable row is
+        NOT absence: it invalidates the manager. Only ``ABSENT`` clears the state.
+        """
+        self.superseded = False
+        self._read_row()
+        if not self._authority_invalid:
+            # The row is established again: the enclosing guard keeps its snapshot.
+            self._restore_guard_snapshot()
+        else:
+            logger.debug("GoalManager: reconcile after refused write could not read the row")
+
+    def _restore_guard_snapshot(self) -> None:
+        """Put the enclosing guard's snapshot back after a settlement cleared it."""
+        if self._guard_depth and self._guard_snapshot is not None:
+            self._judged = self._guard_snapshot
+
+    def _refuse_uncommitted(self, exc: BaseException) -> None:
+        """Settle a known noncommit: reconcile, then raise the typed refusal for the caller."""
+        self._reconcile_after_refusal()
+        raise GoalStoreUnavailable(f"Goal was not saved: {exc}") from exc
+
+    def _invalidate_uncertain(self, exc: BaseException) -> None:
+        """Settle an uncertain outcome: drop every authority claim and re-read, then raise.
+
+        The cache is reconciled when the row can be read (the row, not the mutation, is the truth)
+        and the manager is marked unusable otherwise. Raised as ``GoalOutcomeUnknown`` so a caller
+        cannot confuse "may have landed" with "certainly did not"; the error is chained.
+        """
+        self._reconcile_after_refusal()
+        raise GoalOutcomeUnknown(f"Goal outcome is unknown: {exc}") from exc
+
+    def target_round(self) -> Optional[str]:
+        """The round of the goal this manager holds, as the row stands BEFORE a mutation.
+
+        Callers that will request a downstream effect capture this first and attach it to the
+        result; reading it after the mutation would name a goal this command did not touch.
+        """
+        return goal_round_key(self._state) if self._state is not None else None
 
     def _require_goal(self, expected_title: str | None = None, expected_created_at: float | None = None) -> GoalState:
         if self._state is None or not self.has_goal():
             raise RuntimeError("no active goal")
         if expected_title not in (None, self._state.goal) or expected_created_at not in (None, self._state.created_at):
-            raise ValueError("Goal changed. Reopen the editor to see the current goal.")  # same text set again: created_at differs
+            raise ValueError("Goal changed. Reopen the editor to see the current goal.")
         return self._state
 
     def _require_active(self) -> GoalState:
@@ -1311,26 +1227,51 @@ class GoalManager:
         return self._state
 
     def _pause_state(self, reason: str) -> None:
-        if self._state is None:
-            return
-        self._state.status = "paused"
-        self._state.paused_reason = reason
-        self._save(new_blocker=reason.startswith(NEEDS_USER_PAUSE_PREFIX))
+        if self._state is not None:
+            self._state.status, self._state.paused_reason = "paused", reason
+            self._save(new_blocker=reason.startswith(NEEDS_USER_PAUSE_PREFIX))
 
     def _pause_decision(self, paused_reason: str, verdict: str, reason: str, message: str) -> dict[str, Any]:
         self._pause_state(paused_reason)
         return _decision("paused", False, None, verdict, reason, message)
 
     def set(self, goal: str, *, max_turns: Optional[int] = None, contract: Optional[GoalContract] = None) -> GoalState:
+        """Create or replace the goal, published only after the write is confirmed.
+
+        Replacing is an intentional overwrite, so it does not use the persisted-snapshot guard. The
+        goal is built as a CANDIDATE and installed only once committed and not superseded.
+        """
         goal = (goal or "").strip()
         if not goal:
             raise ValueError("goal text is empty")
-        self._state = GoalState(
+        candidate = GoalState(
             goal=goal, status="active", turns_used=0, created_at=time.time(), last_turn_at=0.0,
             max_turns=int(max_turns) if max_turns else self.default_max_turns,
             contract=contract if contract is not None else GoalContract(),
         )
-        return self._save()
+        previous, previous_identity = self._state, self._persisted_identity
+        # Fresh verdict: an earlier supersession must not condemn this replacement.
+        self.superseded = False
+        try:
+            # Persist the CANDIDATE without publishing it: the working state still holds the goal
+            # that stands, so a failed write cannot contaminate it.
+            self._save(state=candidate)
+            if self.superseded:
+                # Another writer holds the row; reconcile to it rather than publishing a rejected
+                # goal and authorizing a kickoff for it.
+                self._state = previous
+                self._reconcile_after_refusal()
+                raise GoalSuperseded("Goal changed while saving. Reopen it and try again.")
+        except PersistenceError as exc:
+            if exc.certain_noncommit:
+                # Proven not to have landed: the previous state is still the truth.
+                raise GoalStoreUnavailable(f"Goal was not saved: {exc}") from exc
+            # Uncertain: the candidate may have committed, so the previous state is not provably
+            # authoritative either. Adopt what the row holds; an unreadable row invalidates.
+            self._state, self._persisted_identity = previous, previous_identity
+            self._invalidate_uncertain(exc)
+        self._state = candidate
+        return candidate
 
     def edit(self, text: str, *, expected_title: str, expected_created_at: float | None = None) -> GoalState:
         """Edit the current objective without restarting the round or replacing a concurrent update."""
@@ -1341,15 +1282,79 @@ class GoalManager:
             goal.edited_round_key, goal.goal = goal_round_key(goal), text.strip()
         return self._mutate(state, apply)
 
-    def _mutate(self, state: GoalState, apply: Callable[[GoalState], None], *, guarded: bool = True) -> GoalState:
-        """Apply and save; guarded, a goal another writer replaced meanwhile is refused, never overwritten."""
+    def _guarded_apply(self, apply: Callable[[], None], *, guarded: bool = True) -> None:
+        """Run one mutation and its save under the persisted-snapshot guard, and settle the outcome.
+
+        Three refusals are possible and they are not the same thing: **superseded** (another writer
+        won the row; the cache refreshes and ``RuntimeError`` is raised), **certain noncommit** (the
+        store proved nothing landed; the cache reconciles and ``GoalStoreUnavailable`` is raised),
+        and **uncertain** (the store raised without proving a rollback; the cache reconciles or the
+        manager is invalidated, and ``GoalOutcomeUnknown`` is raised). A caller must not report a
+        refusal it cannot stand behind, nor claim success for a write it cannot confirm.
+        """
         self.superseded = False  # this write's own verdict, not an earlier refusal's
-        with self.unless_replaced() if guarded else contextlib.nullcontext():
-            apply(state)
-            self._save()
+        self._require_authority()
+        try:
+            with self.unless_replaced() if guarded else contextlib.nullcontext():
+                # ``apply`` is the caller's mutation: an error here is a programming error and
+                # propagates as itself. Only the store interaction below is a persistence
+                # outcome, so only it is settled as one — otherwise a bug in ``apply`` would be
+                # reported as "the store could not confirm this change".
+                apply()
+                try:
+                    self._save()
+                except GoalStoreUnavailable as exc:
+                    # A CONFIRMED refusal: nothing landed. The mutation may already be in the
+                    # working state (a pause, a clear), so reconcile it against the row before
+                    # reporting — otherwise "cleared" would sit in the cache while the row still
+                    # says active.
+                    if getattr(exc, "certain_noncommit", False):
+                        self._reconcile_after_refusal()
+                    raise
+                except GoalOutcomeUnknown:
+                    raise
+                except PersistenceError as exc:
+                    if exc.certain_noncommit:
+                        self._refuse_uncommitted(exc)
+                    self._invalidate_uncertain(exc)
+                except (StoreUnavailable, StoreReplaced, StoreQuarantined, StoreContention,
+                        RuntimeError) as exc:
+                    # The comparison could not read the row (a plain RuntimeError arrives from a
+                    # reader that does not translate). That is not a lost comparison: nothing
+                    # proves what the row holds, so the outcome is unknown rather than superseded.
+                    self._invalidate_uncertain(exc)
+        except GoalOutcomeUnknown:
+            # This settlement's own outcome. The clauses above are ordered so a refusal they
+            # raise is never re-read as an uncertain one.
+            raise
         if self.superseded:
             self.refresh()
             raise RuntimeError("Goal changed while saving. Try again.")
+
+    def _reestablish_lineage(self) -> None:
+        """Adopt the command's row, or refuse it — including a terminal row already cached."""
+        held = self._state
+        if held is None:
+            return
+        if held.status in ("cleared", "done"):  # ended, not paused — refuse even when cached
+            raise RuntimeError("Goal changed while saving. Try again.")
+        status, row = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
+        if status is GoalRowStatus.PRESENT and row is not None:
+            if row.created_at != held.created_at or row.status in ("cleared", "done"):
+                self._adopt_persisted_row(row)  # resynchronise to what stands
+                raise RuntimeError("Goal changed while saving. Try again.")
+            self._persisted_identity = _identity(row)
+            self._state = adopt_lineage(row, held)
+
+    def _require_authority(self) -> None:
+        """Refuse to mutate without established authority over the row."""
+        if self._authority_invalid:
+            raise GoalStoreUnavailable(
+                "Goal state could not be read back; refusing to mutate until it is re-established")
+
+    def _mutate(self, state: GoalState, apply: Callable[[GoalState], None], *, guarded: bool = True) -> GoalState:
+        """Apply and save; guarded, a goal another writer replaced meanwhile is refused, never overwritten."""
+        self._guarded_apply(lambda: apply(state), guarded=guarded)
         return state
 
     def continue_after_edit(self, decision: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -1374,89 +1379,154 @@ class GoalManager:
         return _decision("active", True, self.next_continuation_prompt(), "continue", "goal edited", "")
 
     def set_contract(self, contract: GoalContract) -> Optional[GoalState]:
-        """Attach or replace the completion contract on the active goal."""
+        """Attach or replace the completion contract."""
         if self._state is None:
             return None
-        self._state.contract = contract or GoalContract()
-        self._state.evidence.clear()
-        return self._save()
+
+        def apply(goal: GoalState) -> None:
+            goal.contract = contract or GoalContract()
+            goal.evidence.clear()
+
+        return self._mutate(self._state, apply)
 
     def pause(self, reason: str = "user-paused") -> Optional[GoalState]:
+        """Pause the goal, judged against the last PERSISTED identity so its own unpersisted advances
+        land rather than reading as someone else's edit."""
         if not self._state:
             return None
-        self._state.status = "paused"
-        self._state.paused_reason = reason
-        self._state.clear_wait()   # a wait barrier is meaningless once paused
-        return self._save()
+        self._reestablish_lineage()
+
+        def apply(goal: GoalState) -> None:
+            goal.status = "paused"
+            goal.paused_reason = reason
+            goal.clear_wait()   # a wait barrier is meaningless once paused
+
+        return self._mutate(self._state, apply)
 
     def resume(self, *, reset_budget: Optional[bool] = None, max_turns: Optional[int] = None) -> Optional[GoalState]:
         """Reactivate with the remaining turns unless exhausted or given a new budget."""
         if not self._state:
             return None
-        if max_turns:
-            self._state.max_turns = int(max_turns)
-        self._state.status = "active"
-        self._state.paused_reason = None
-        self._state.resumed_at = time.time()
-        self._state.clear_wait()   # resuming starts fresh
-        self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
-        self._state.blocker_verify_pending = False
-        # User resumes invalidate stale judges and queued continuations even when
-        # the budget carries over. Automatic blocker checks stay in the same round.
-        if reset_budget is not False:
-            self._state.round += 1
-            self._state.edited_round_key = ""
-            if reset_budget or max_turns or self._state.turns_used >= self._state.max_turns:
-                self._state.turns_used = 0
-        return self._save()
+        self._reestablish_lineage()
+
+        def apply(goal: GoalState) -> None:
+            if max_turns:
+                goal.max_turns = int(max_turns)
+            goal.status = "active"
+            goal.paused_reason = None
+            goal.resumed_at = time.time()
+            goal.clear_wait()   # resuming starts fresh
+            goal.blocker_checks, goal.next_blocker_check_at = 0, 0.0
+            goal.blocker_verify_pending = False
+            # User resumes invalidate stale judges and queued continuations even when
+            # the budget carries over. Automatic blocker checks stay in the same round.
+            if reset_budget is not False:
+                goal.round += 1
+                goal.edited_round_key = ""
+                if reset_budget or max_turns or goal.turns_used >= goal.max_turns:
+                    goal.turns_used = 0
+
+        return self._mutate(self._state, apply)
 
     def clear(self) -> None:
-        if self._state is None:
+        """Clear the goal.
+
+        Guarded: a manager whose goal was replaced meanwhile does not stamp
+        ``cleared`` onto the newer goal, and does not report success. Raises
+        ``RuntimeError`` when superseded, matching ``_mutate``.
+        """
+        # An invalid manager holds no authority: returning silently would report a success it
+        # could not stand behind.
+        self._require_authority()
+        state = self._state
+        if state is None:
             return
-        self._state.status = "cleared"
-        self._save()
+        # Deliberately NO ``_reestablish_lineage``: clearing is destructive, so a replaced goal
+        # must be refused, not resynchronised onto and wiped.
+        # The guard snapshots the row as this manager loaded it; the conditional write
+        # is judged against that, never against the live object.
+        self._guarded_apply(lambda: setattr(state, "status", "cleared"))
         self._state = None
 
     def mark_done(self, reason: str) -> None:
+        """Mark the goal done.
+
+        Internal settlement path: callers read ``superseded`` rather than
+        expecting an exception, so a superseded write stays silent here. The
+        write is still conditional -- a stale settlement must not overwrite a
+        goal another writer replaced -- it just reports that through
+        ``superseded`` instead of raising.
+        """
         if not self._state:
             return
-        self._state.status = "done"
-        self._state.last_verdict = "done"
-        self._state.last_reason = reason
-        self._save()
+        state = self._state
+
+        def apply() -> None:
+            state.status = "done"
+            state.last_verdict = "done"
+            state.last_reason = reason
+
+        # mark_done reports through ``superseded`` rather than raising, so the guard's
+        # raise is contained here; the write is still conditional.
+        self.superseded = False
+        try:
+            with self.unless_replaced():
+                apply()
+                self._save()
+        except PersistenceError as exc:
+            if exc.certain_noncommit:
+                self._refuse_uncommitted(exc)
+            self._invalidate_uncertain(exc)
 
     # --- /goal add|remove|subgoals user controls ---------------------------------------
 
     def add_subgoal(self, text: str, *, expected_title: str | None = None, expected_created_at: float | None = None) -> str:
-        """Append a user-added criterion; ``expected_*`` refuse it for a goal replaced meanwhile."""
+        """Append a user-added criterion. Raises ``RuntimeError`` if superseded.
+
+        Guarded like every other mutation: the persisted snapshot, not the live object,
+        decides whether another writer won the row. ``expected_*`` are the EXTRA check a
+        caller with a stale view supplies (the editor's open goal); they are not what
+        makes the write safe. Without them a stale manager's add still lands its whole
+        cached state and reverts whatever the newer writer did — a pause, a replacement,
+        even the row's ``created_at``.
+        """
         state = self._require_goal(expected_title, expected_created_at)
         text = (text or "").strip()
         if not text:
             raise ValueError("subgoal text is empty")
-        guarded = expected_title is not None or expected_created_at is not None
-        self._mutate(state, lambda goal: goal.subgoals.append(text), guarded=guarded)
+        self._mutate(state, lambda goal: goal.subgoals.append(text))
         return text
 
     def _pop_item(self, attr: str, index_1based: int):
-        items = getattr(self._require_goal(), attr)
+        state = self._require_goal()
+        items = getattr(state, attr)
         idx = int(index_1based) - 1
         if idx < 0 or idx >= len(items):
             raise IndexError(f"index out of range (1..{len(items)})")
-        removed = items.pop(idx)
-        if attr == "subgoals":
-            self._require_goal().evidence.pop(removed, None)
-            self._require_goal().criteria_initialized = True
-        self._save()
+
+        removed: Any = None
+
+        def apply() -> None:
+            nonlocal removed
+            removed = items.pop(idx)
+            if attr == "subgoals":
+                state.evidence.pop(removed, None)
+                state.criteria_initialized = True
+
+        self._guarded_apply(apply)
         return removed
 
     def _clear_items(self, attr: str) -> int:
         state = self._require_goal()
         prev = len(getattr(state, attr))
-        setattr(state, attr, [])
-        if attr == "subgoals":
-            state.evidence.clear()
-            state.criteria_initialized = True
-        self._save()
+
+        def apply() -> None:
+            setattr(state, attr, [])
+            if attr == "subgoals":
+                state.evidence.clear()
+                state.criteria_initialized = True
+
+        self._guarded_apply(apply)
         return prev
 
     def remove_subgoal(self, index_1based: int) -> str:
@@ -1469,9 +1539,7 @@ class GoalManager:
 
     def render_subgoals(self) -> str:
         """Public helper for the /goal add|remove|subgoals forms."""
-        if self._state is None:
-            return "(no active goal)"
-        return self._state.render_subgoals_block() or "(no subgoals — use /goal add <criterion> to add criteria)"
+        return _progress.render_subgoals(self._state)
 
     # --- /goal gate quality gates ---------------------------------------
 
@@ -1485,7 +1553,7 @@ class GoalManager:
             raise ValueError("gate command is empty")
         frozen: dict[str, str] = {}
         if freeze:
-            cwd, refusal = _gate_workspace()
+            cwd, refusal = gate_workspace()
             if refusal:
                 raise ValueError(f"cannot freeze: {refusal}")
             for path in freeze:
@@ -1499,8 +1567,7 @@ class GoalManager:
             max_retries=int(max_retries) if max_retries else DEFAULT_GATE_MAX_RETRIES,
             frozen=frozen,
         )
-        state.gates.append(gate)
-        self._save()
+        self._mutate(state, lambda s: s.gates.append(gate))
         return gate
 
     def remove_gate(self, index_1based: int) -> str:
@@ -1512,99 +1579,42 @@ class GoalManager:
         return self._clear_items("gates")
 
     def render_gates(self) -> str:
-        """Public helper for the /goal gate slash command."""
-        if self._state is None:
-            return "(no active goal)"
-        if not self._state.gates:
-            return "(no quality gates — use /goal gate add <command> to require one)"
-        lines = []
-        for i, g in enumerate(self._state.gates, start=1):
-            status = ""
-            if g.last_exit_code == 0:
-                status = " ✓ passing"
-            elif g.last_exit_code is not None:
-                status = f" ✗ failing (exit {g.last_exit_code}, attempt {g.attempts}/{g.max_retries})"
-            lock = f" (frozen: {', '.join(g.frozen)})" if g.frozen else ""
-            lines.append(f"- {i}. $ {g.command}{lock}{status}")
-        return "\n".join(lines)
+        return _progress.render_gates(self._state)
 
     def _check_gates(self) -> Optional[dict[str, Any]]:
         """Run quality gates in order; return a decision dict on failure.
 
-        Every eligible boundary re-executes a failed gate. A git HEAD+porcelain fingerprint used to
-        replay the recorded failure when "nothing changed", but porcelain sees neither the contents
-        of an untracked or already-modified file nor inputs outside the repo, so a repaired input
-        was replayed as still-failing until retry exhaustion paused the goal (#110649). The
-        retry cap below still bounds a genuinely stuck red suite.
+        The runner lives in ``goals.gates``; the manager supplies the three effects it needs (a
+        pause decision, a save, a decision builder) and the goal context.
         """
         state = self._state
         if state is None or not state.gates:
             return None
-
-        gate_cwd, refusal = _gate_workspace()
+        gate_cwd, refusal = gate_workspace()
         if refusal:
             return self._pause_decision(
                 f"quality gates not run: {refusal}", "gate_failed", f"gates not run: {refusal}",
-                f"⏸ Goal paused — quality gates not run: {refusal}. Fix the workspace or "
+                f"\u23f8 Goal paused \u2014 quality gates not run: {refusal}. Fix the workspace or "
                 f"/goal gate remove the gates, then /goal resume.",
             )
-        for gate in state.gates:
-            changed = gate.changed_frozen_paths(gate_cwd)
-            if changed:
-                # Not run: whatever it printed would be judging a test the agent rewrote.
-                passed, exit_code, tail = False, -1, (
-                    f"[gate not run: frozen path(s) changed since the gate was added: {', '.join(changed)}. "
-                    "Restore them exactly (for example `git checkout -- <path>`); this gate cannot pass "
-                    "while a file it freezes differs. Fix the code under test, not the check.]")
-            else:
-                passed, exit_code, tail = run_gate(gate, cwd=gate_cwd)
-                # Re-check after the run: catches a frozen file left changed by the time the
-                # command exits. A swap restored before exit is not caught (that needs a snapshot).
-                changed = gate.changed_frozen_paths(gate_cwd) if passed else []
-                if changed:
-                    passed, exit_code, tail = False, -1, (
-                        f"[gate result discarded: frozen path(s) changed while it ran: {', '.join(changed)}. "
-                        "Restore them exactly and stop anything that rewrites them.]")
-            gate.last_exit_code = exit_code
-            gate.last_output_tail = tail
-            if passed:
-                gate.attempts = 0
-                continue
-
-            gate.attempts += 1
-            failure = f"frozen path(s) changed: {', '.join(changed)}" if changed else f"exit {exit_code}"
-            if gate.attempts > gate.max_retries:
-                return self._pause_decision(
-                    f"quality gate exhausted {gate.attempts - 1} retries: $ {gate.command}",
-                    "gate_failed", f"gate exhausted retries: $ {gate.command}",
-                    f"⏸ Goal paused — quality gate still failing after "
-                    f"{gate.max_retries} retries: $ {gate.command} "
-                    f"({failure}). Fix it manually or /goal gate remove it, "
-                    f"then /goal resume.",
-                )
-
-            self._save()
-            prompt = gate.failure_prompt(state.goal)
-            return _decision(
-                "active", True, prompt, "gate_failed",
-                f"gate failed ({failure}): $ {gate.command}",
-                f"✗ Quality gate failed ({failure}; {state.turns_used}/{state.max_turns} turns, "
-                f"attempt {gate.attempts}/{gate.max_retries}): $ {gate.command}",
-            )
-
-        self._save()
-        return None
+        return run_gates_in_order(
+            state.gates, cwd=gate_cwd, pause_decision=self._pause_decision, save=self._save,
+            decision=_decision, goal=state.goal, turns_used=state.turns_used, max_turns=state.max_turns)
 
     # --- /goal wait barrier -------------------------------------------
 
     def _park(self, reason: str, **barrier) -> GoalState:
+        """Park the loop until a barrier clears. Raises ``RuntimeError`` if superseded."""
         state = self._require_active()
-        state.clear_wait()
-        for k, v in barrier.items():
-            setattr(state, k, v)
-        state.waiting_reason = (reason or "").strip() or None
-        state.waiting_since = time.time()
-        return self._save()
+
+        def apply(goal: GoalState) -> None:
+            goal.clear_wait()
+            for k, v in barrier.items():
+                setattr(goal, k, v)
+            goal.waiting_reason = (reason or "").strip() or None
+            goal.waiting_since = time.time()
+
+        return self._mutate(state, apply)
 
     def wait_on(self, pid: int, reason: str = "") -> GoalState:
         """Park the goal loop until a background PID exits (no turn burned, no judge call). For a
@@ -1666,14 +1676,12 @@ class GoalManager:
             still = time.time() < s.waiting_until
             if still and s.waiting_on_delegations > 0:
                 # Set because of live delegations: lift the moment one of them returned.
-                live = count_active_delegations(self.session_id)
-                if live < s.waiting_on_delegations:
-                    still = False
+                still = count_active_delegations(self.session_id) >= s.waiting_on_delegations
         else:
             return False
-        if still and s.waiting_since and s.waiting_until == 0.0 and time.time() - s.waiting_since > _MAX_BARRIER_WAIT_S:
-            logger.info("goal %s: wait barrier on %s exceeded %ds; resuming judging",
-                        self.session_id, s.waiting_on_session or s.waiting_on_pid, _MAX_BARRIER_WAIT_S)
+        if still and s.waiting_since and not s.waiting_until and time.time() - s.waiting_since > _MAX_BARRIER_WAIT_S:
+            logger.info("goal %s: wait barrier exceeded %ds; resuming judging",
+                        self.session_id, _MAX_BARRIER_WAIT_S)
             still = False
         if not still:
             self.stop_waiting()
@@ -1682,14 +1690,12 @@ class GoalManager:
     # --- the main entry point called after every turn -----------------
 
     def _waiting_decision(self, state: GoalState) -> dict[str, Any]:
-        if state.waiting_on_session is not None:
-            tgt = f"session {state.waiting_on_session}"
-        elif state.waiting_on_pid is not None:
-            tgt = f"pid {state.waiting_on_pid}"
-        else:
-            tgt = f"{max(0, int(state.waiting_until - time.time()))}s remaining"
+        tgt = (f"session {state.waiting_on_session}" if state.waiting_on_session is not None
+               else f"pid {state.waiting_on_pid}" if state.waiting_on_pid is not None
+               else f"{max(0, int(state.waiting_until - time.time()))}s remaining")
         reason = state.waiting_reason or tgt
-        return _decision("active", False, None, "waiting", reason, f"⏳ Goal parked — waiting on {tgt}: {reason}")
+        return _decision("active", False, None, "waiting", reason,
+                         f"⏳ Goal parked — waiting on {tgt}: {reason}")
 
     def _apply_wait_directive(self, wait_directive: dict[str, Any], reason: str) -> Optional[dict[str, Any]]:
         """Judge said WAIT (a timed back-off): set the barrier and park. The counted turn stands (the

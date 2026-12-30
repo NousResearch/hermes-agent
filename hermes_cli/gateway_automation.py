@@ -42,8 +42,16 @@ class _Remote:
         self.session_id = session_id
         self._connection = connection
         self._state = None
+        # A dropped RPC leaves the cache stale, which reads exactly like "this session has no goal".
+        # The dispatcher asks a manager with no goal whether its authority is established, so mirror
+        # that question honestly instead of letting the absence be read as one.
+        self._authority_invalid = False
         if load:
             self.refresh()
+
+    @property
+    def authority_invalid(self):
+        return self._authority_invalid
 
     @property
     def state(self):
@@ -61,7 +69,9 @@ class _Remote:
         except GatewayClientError as exc:
             # Main's managers swallowed a dropped write (debug log, no crash); the REPL stays up.
             logger.debug("session.automation %s.%s failed: %s", self.kind, call, exc)
+            self._authority_invalid = True
             return None
+        self._authority_invalid = False
         self._adopt(reply.get("state"))
         error = reply.get("error")
         if error:
@@ -92,6 +102,7 @@ class GatewayGoalManager(_Remote):
     judges_after_turn = _Local.judges_after_turn
     blocker_check_due = _Local.blocker_check_due
     has_contract = _Local.has_contract
+    target_round = _Local.target_round
     status_line = _Local.status_line
     render_subgoals = _Local.render_subgoals
     render_gates = _Local.render_gates

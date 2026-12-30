@@ -113,28 +113,25 @@ export function actInPageCore(
   const still = !!(win && win.matchMedia && win.matchMedia('(prefers-reduced-motion: reduce)').matches)
   const glide: ScrollBehavior = still ? 'auto' : 'smooth'
 
-  /** Walk the page and hand back what is interactable, in document order. The
-   *  handles are assigned afterwards, by `survey`. */
+  /** Walk the page and hand back what is interactable, in document order. Open
+   *  combobox/listbox options are prioritized ahead of `max` so floating menu
+   *  portals appended at the end of `<body>` are not silently cut off on dense
+   *  pages. The handles are assigned afterwards, by `survey`. */
   const sight = (max: number) => {
     const nodes: Element[] = []
     const field: Element[] = []
     const elements: PreviewElement[] = []
+    const seen = new Set<Element>()
 
-    const candidates = doc.querySelectorAll(
-      'a[href], button, input:not([type="hidden"]), select, textarea, summary, label[for], ' +
-        '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="tab"], ' +
-        '[role="menuitem"], [role="switch"], [role="option"], [role="combobox"], [role="searchbox"], ' +
-        '[role="textbox"], [contenteditable=""], [contenteditable="true"], [onclick], ' +
-        '[tabindex]:not([tabindex="-1"])'
-    )
-
-    for (const el of candidates) {
-      if (elements.length >= max && field.length >= maxMarks) {
-        break
+    const record = (el: Element, roleOverride?: string) => {
+      if (seen.has(el)) {
+        return
       }
 
+      seen.add(el)
+
       if (!visible(el)) {
-        continue
+        return
       }
 
       // Drawable from here on. The two lists diverge deliberately: the field is
@@ -145,13 +142,15 @@ export function actInPageCore(
       }
 
       if (elements.length >= max) {
-        continue
+        return
       }
 
       const tag = el.tagName.toLowerCase()
 
       const role =
-        el.getAttribute('role') || (tag === 'input' ? 'input:' + ((el as HTMLInputElement).type || 'text') : tag)
+        el.getAttribute('role') ||
+        roleOverride ||
+        (tag === 'input' ? 'input:' + ((el as HTMLInputElement).type || 'text') : tag)
 
       const label = labelOf(el)
       const value = valueOf(el)
@@ -162,7 +161,7 @@ export function actInPageCore(
       // there would be nothing to name it after and nothing to re-find it by,
       // so dropping it here keeps every handle we DO mint anchorable.
       if (!label && !value) {
-        continue
+        return
       }
 
       const entry: PreviewElement = {
@@ -179,7 +178,7 @@ export function actInPageCore(
         entry.selector = selector
       }
 
-      if ((el as HTMLInputElement).disabled) {
+      if ((el as HTMLInputElement).disabled || el.getAttribute('aria-disabled') === 'true') {
         entry.disabled = true
       }
 
@@ -190,6 +189,90 @@ export function actInPageCore(
       kit.dropdown.list(el, entry)
       nodes.push(el)
       elements.push(entry)
+    }
+
+    // Pass 0: visible open combobox/listbox options first, so floating portals
+    // at the bottom of <body> survive the `max` cap on large pages and plain
+    // list rows inside open popups surface with role="option".
+    const popupContainers = new Set<Element>()
+
+    for (const box of doc.querySelectorAll('[role="listbox"]')) {
+      if (visible(box)) {
+        popupContainers.add(box)
+      }
+    }
+
+    for (const expanded of doc.querySelectorAll('[aria-expanded="true"]')) {
+      if (!visible(expanded)) {
+        continue
+      }
+
+      const refIds = ((expanded.getAttribute('aria-controls') || '') + ' ' + (expanded.getAttribute('aria-owns') || ''))
+        .trim()
+        .split(/\s+/)
+
+      for (const id of refIds) {
+        if (!id) {
+          continue
+        }
+
+        const target = doc.getElementById(id)
+
+        if (target && visible(target)) {
+          popupContainers.add(target)
+        }
+      }
+    }
+
+    for (const opt of doc.querySelectorAll('[role="option"]')) {
+      if (elements.length >= max && field.length >= maxMarks) {
+        break
+      }
+
+      record(opt, 'option')
+    }
+
+    for (const container of popupContainers) {
+      if (elements.length >= max && field.length >= maxMarks) {
+        break
+      }
+
+      // If the popup already uses ARIA option roles, Pass 0 above captured them.
+      if (container.querySelector('[role="option"]')) {
+        continue
+      }
+
+      const rows = container.querySelectorAll('li, [data-value], [data-option]')
+      const items = rows.length ? Array.from(rows) : Array.from(container.children)
+
+      for (const item of items) {
+        if (elements.length >= max && field.length >= maxMarks) {
+          break
+        }
+
+        // Skip structural wrappers that themselves contain nested option rows.
+        if (rows.length && item.querySelector('li, [data-value], [data-option]')) {
+          continue
+        }
+
+        record(item, 'option')
+      }
+    }
+
+    const candidates = doc.querySelectorAll(
+      'a[href], button, input:not([type="hidden"]), select, textarea, summary, label[for], ' +
+        '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="tab"], ' +
+        '[role="menuitem"], [role="switch"], [role="option"], [role="combobox"], [role="searchbox"], ' +
+        '[role="textbox"], [contenteditable=""], [contenteditable="true"], [onclick], ' +
+        '[tabindex]:not([tabindex="-1"])'
+    )
+
+    for (const el of candidates) {
+      if (elements.length >= max && field.length >= maxMarks) {
+        break
+      }
+
+      record(el)
     }
 
     holder.nodes = nodes

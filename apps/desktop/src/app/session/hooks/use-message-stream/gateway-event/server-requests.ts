@@ -656,6 +656,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   const action = {
     allowShortcut: p.allow_shortcut === true,
     amount: p.amount as never,
+    full: p.full === true,
     key: p.key as never,
     kind: (str(p.action) || '') as never,
     max: p.max as never,
@@ -895,7 +896,8 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
   // tile must never act on the foreground profile's data.
   const profile = normalizeProfileKey(request.profile)
   const owner = `${request.connectionId ?? ''}|${profile}`
-  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const restOwner = (scope = $apiRequestScope.get()) =>
+    `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
   const inWindowScope = owner === restOwner()
 
   const windowShowsSession =

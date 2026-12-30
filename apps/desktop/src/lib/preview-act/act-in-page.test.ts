@@ -146,7 +146,10 @@ describe('secret-shaped fields', () => {
 
   it.each([
     ['inside a secret element', '<div data-secret><select>OPTIONS</select></div>'],
-    ['tied to a filled password field', '<input type="password" aria-describedby="hint" /><select id="hint">OPTIONS</select>'],
+    [
+      'tied to a filled password field',
+      '<input type="password" aria-describedby="hint" /><select id="hint">OPTIONS</select>'
+    ],
     ['with an option tied to one', '<input type="password" aria-describedby="hint" /><select>OPTIONS</select>']
   ])('keeps the options of a dropdown %s on the page', (_where, html) => {
     const id = html.includes('id="hint"') ? '' : ' id="hint"'
@@ -198,7 +201,8 @@ describe('secret-shaped fields', () => {
     page('<input id="pw" type="password" /><button>Show</button>')
     const pw = document.getElementById('pw') as HTMLInputElement
     pw.value = 'Made-Up-Secret-123'
-    const trip = () => (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
+    const trip = () =>
+      (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
 
     trip()
     pw.type = 'text'
@@ -245,8 +249,14 @@ describe('elements tied to a password field by markup', () => {
   const ties: [string, string][] = [
     ['label[for]', '<label id="target" for="pw">@</label><input id="pw" type="password" />'],
     ['a wrapping label', '<label id="target" tabindex="0">@ <input /><input id="pw" type="password" /></label>'],
-    ['an aria-labelledby source', '<button id="target">@</button><input id="pw" type="password" aria-labelledby="no target" />'],
-    ['an aria-describedby hint', '<p id="target" tabindex="0">@</p><input id="pw" type="password" aria-describedby="no target" />'],
+    [
+      'an aria-labelledby source',
+      '<button id="target">@</button><input id="pw" type="password" aria-labelledby="no target" />'
+    ],
+    [
+      'an aria-describedby hint',
+      '<p id="target" tabindex="0">@</p><input id="pw" type="password" aria-describedby="no target" />'
+    ],
     [
       'a focusable child of a hint',
       '<p id="hint">Strength <a id="target" href="#x">@</a></p><input id="pw" type="password" aria-describedby="hint" />'
@@ -298,7 +308,10 @@ describe('elements tied to a password field by markup', () => {
   // no-break space is part of an id.
   it('follows an id that contains a no-break space as one id', () => {
     const odd = 'target\u00a0hint'
-    show(`<button title="Check">${held}</button><output tabindex="0">${held}</output><input id="pw" type="password" />`, held)
+    show(
+      `<button title="Check">${held}</button><output tabindex="0">${held}</output><input id="pw" type="password" />`,
+      held
+    )
     document.querySelector('button')!.id = odd
     document.getElementById('pw')!.id = odd + '\u00a0pw'
     document.querySelector('input')!.setAttribute('aria-describedby', `gone\t${odd}\n`)
@@ -319,7 +332,9 @@ describe('elements tied to a password field by markup', () => {
     show(html, 'Password')
 
     expect(inventory({}).elements?.map(e => e.label)).toContain('Password')
-    expect(actInPage(document, {}, { kind: 'locate', selector: '#target' }).acted).toMatch(/^looking at \w+ "Password"$/)
+    expect(actInPage(document, {}, { kind: 'locate', selector: '#target' }).acted).toMatch(
+      /^looking at \w+ "Password"$/
+    )
   })
 
   it('falls back to the next name the element offers', () => {
@@ -356,7 +371,11 @@ describe('elements tied to a password field by markup', () => {
   })
 
   it('leaves an element with no tie to the field alone, whatever the field holds', () => {
-    show('<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>', 'x', '1')
+    show(
+      '<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>',
+      'x',
+      '1'
+    )
 
     expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-filled', 'btn-step-1-of-2'])
   })
@@ -391,8 +410,14 @@ describe('elements tied to a password field by markup', () => {
     document.getElementById('pw')!.setAttribute('aria-describedby', 'gone ' + (odd + ' ').repeat(300))
 
     for (const engine of [actInPage, injected()]) {
-      expect(engine(document, {}, { kind: 'elements' }).elements?.map(e => e.label)).toEqual(['Save changes', 'Close', ''])
-      expect(engine(document, {}, { kind: 'locate', selector: 'button' }).acted).toBe('looking at button "Save changes"')
+      expect(engine(document, {}, { kind: 'elements' }).elements?.map(e => e.label)).toEqual([
+        'Save changes',
+        'Close',
+        ''
+      ])
+      expect(engine(document, {}, { kind: 'locate', selector: 'button' }).acted).toBe(
+        'looking at button "Save changes"'
+      )
     }
   })
 
@@ -427,7 +452,13 @@ describe('elements tied to a password field by markup', () => {
 
     expect(injected()(document, {}, { kind: 'elements' }).elements).toEqual([
       { label: 'Email', ref: 'el-email', role: 'label' },
-      { label: 'a@example.test', ref: 'inp-a-example-test', role: 'input:email', selector: '#user', value: 'a@example.test' },
+      {
+        label: 'a@example.test',
+        ref: 'inp-a-example-test',
+        role: 'input:email',
+        selector: '#user',
+        value: 'a@example.test'
+      },
       { label: 'Password', ref: 'el-password', role: 'label' },
       { label: '', ref: 'inp-filled', role: 'input:password', selector: '#pw', value: 'filled' },
       { label: 'At least 8 characters', ref: 'el-at-least-8-characters', role: 'p', selector: '#rule' },
@@ -1055,7 +1086,10 @@ describe('dropdown', () => {
     country.addEventListener('change', () => {
       document.getElementById('region')!.outerHTML =
         '<select id="region" aria-label="Region"><option>Ontario</option><option>Quebec</option></select>'
-      document.getElementById('account')!.outerHTML = account.replace('</select>', '<option>Made-Up-Secret-2</option></select>')
+      document.getElementById('account')!.outerHTML = account.replace(
+        '</select>',
+        '<option>Made-Up-Secret-2</option></select>'
+      )
     })
 
     const listed = act(document, holder, { kind: 'elements' }).elements!
@@ -1222,6 +1256,70 @@ describe('scroll', () => {
       expect(dispatched.length).toBeGreaterThanOrEqual(2)
       expect(dispatched[0].keyCode).toBe(13)
       expect(dispatched[0].which).toBe(13)
+    })
+  })
+
+  describe('open combobox and listbox options', () => {
+    it('prioritizes visible role="option" portal items ahead of max on dense pages', () => {
+      const buttons = Array.from({ length: 10 }, (_, i) => `<button>Row ${i}</button>`).join('')
+      const holder = page(
+        `${buttons}
+        <div role="listbox">
+          <div role="option" id="opt-450">450 - Meeting Expenses</div>
+          <div role="option" id="opt-460">460 - Office Supplies</div>
+        </div>`
+      )
+
+      const result = actInPage(document, holder, { kind: 'elements', max: 5 })
+      const labels = result.elements!.map(e => e.label)
+      const roles = result.elements!.map(e => e.role)
+
+      expect(result.elements).toHaveLength(5)
+      expect(labels).toContain('450 - Meeting Expenses')
+      expect(labels).toContain('460 - Office Supplies')
+      expect(roles[0]).toBe('option')
+      expect(roles[1]).toBe('option')
+    })
+
+    it('surfaces plain list items inside visible listboxes and aria-controls popups as role="option"', () => {
+      const holder = page(`
+        <input role="combobox" aria-expanded="true" aria-controls="acct-menu" value="450" />
+        <ul id="acct-menu">
+          <li>450 - Meeting Expenses</li>
+          <li>451 - Client Meals</li>
+        </ul>
+        <ul role="listbox" style="display: none">
+          <li>Hidden Option</li>
+        </ul>
+      `)
+
+      const listed = actInPage(document, holder, { kind: 'elements' })
+      const option = listed.elements!.find(e => e.label === '450 - Meeting Expenses')
+
+      expect(option).toBeDefined()
+      expect(option?.role).toBe('option')
+      expect(listed.elements!.some(e => e.label === 'Hidden Option')).toBe(false)
+
+      const clicked = vi.fn()
+      document.querySelector('#acct-menu li')!.addEventListener('click', clicked)
+
+      const clickResult = actInPage(document, holder, { kind: 'click', ref: option!.ref })
+      expect(clickResult.success).toBe(true)
+      expect(clicked).toHaveBeenCalledOnce()
+    })
+
+    it('remains self-contained when stringified with open listbox options', () => {
+      document.body.innerHTML = `
+        <div role="listbox">
+          <li>450 - Meeting Expenses</li>
+        </div>
+      `
+      const injected = new Function('return ' + actEngineSource())() as typeof actInPage
+      const listed = injected(document, {}, { kind: 'elements' })
+
+      expect(listed.elements).toHaveLength(1)
+      expect(listed.elements![0].label).toBe('450 - Meeting Expenses')
+      expect(listed.elements![0].role).toBe('option')
     })
   })
 })

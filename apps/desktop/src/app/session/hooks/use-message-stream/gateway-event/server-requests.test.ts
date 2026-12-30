@@ -497,8 +497,23 @@ describe('preview pop-out forwarding', () => {
     const { respond } = deliver('preview.act', { action: 'elements', session_id: 'session-a' }, 'session-a')
 
     await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1), { timeout: 30_000 })
-    expect(requestPopoutPreviewAct).toHaveBeenCalledWith(expect.objectContaining({ kind: 'elements' }), sessionAOwner)
+    expect(requestPopoutPreviewAct).toHaveBeenCalledWith(
+      expect.objectContaining({ full: false, kind: 'elements' }),
+      sessionAOwner
+    )
     expect(JSON.parse(respond.mock.calls[0][0].value)).toMatchObject({ acted: 'elements', success: true })
+  })
+
+  it('forwards full: true on elements requests', async () => {
+    requestPopoutPreviewAct.mockResolvedValue({ elements: [], success: true })
+
+    const { respond } = deliver('preview.act', { action: 'elements', full: true, session_id: 'session-a' }, 'session-a')
+
+    await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1), { timeout: 30_000 })
+    expect(requestPopoutPreviewAct).toHaveBeenCalledWith(
+      expect.objectContaining({ full: true, kind: 'elements' }),
+      sessionAOwner
+    )
   })
 
   it('runs the act locally when this window has a live surface', async () => {
@@ -729,7 +744,11 @@ describe('preview requests act for the session that asked (#73890)', () => {
       expect(back).not.toHaveBeenCalled()
 
       // Told to open a page, it gets one of its own instead of navigating the pinned one away.
-      openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b', 'rt-b')
+      openPreview(
+        { kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' },
+        'stored-b',
+        'rt-b'
+      )
       expect($previewTabs.get().map(tab => [tab.sessionId, tab.target.url])).toEqual([
         ['stored-a', 'https://a.example'],
         ['stored-b', 'https://b.example']

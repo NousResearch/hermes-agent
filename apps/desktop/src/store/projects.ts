@@ -435,7 +435,15 @@ async function gatewaySupportsProjectSessionsPaging(gateway: HermesGateway): Pro
   return gateway.projectSessionsPaging === true
 }
 
-let projectTreeRefreshGeneration = 0
+interface ProjectTreeRefresh {
+  current: () => boolean
+  pending: boolean
+  promise: Promise<void>
+}
+
+// Only one overview owns the sidebar. A different view can start immediately,
+// even if the previous gateway is still answering.
+let projectTreeRefresh: ProjectTreeRefresh | null = null
 
 // Like REST session-list rows, tree-only rows need their registry owner, stamped
 // at the response boundary rather than derived on click. The canonical stamper
@@ -544,112 +552,148 @@ function applyProjectTreePayload(
   }
 }
 
-async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<void> {
-  const generation = ++projectTreeRefreshGeneration
-  const { gateway, profile } = context
-
-  if (activeGateway() === gateway) {
-    $projectTreeLoading.set(true)
-  }
-
-  try {
-    const paged = await gatewaySupportsProjectSessionsPaging(gateway)
-    const pinnedIds = paged ? scopedPinnedIdsForConnection(context.connectionId) : []
-    const requestParams = paged
-      ? projectParams(
-          {
-            per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
-            ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
-          },
-          profile
-        )
-      : projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
-    let res: ProjectTreePayload
-    let fetchStartedAt = nextDeltaFenceTick()
-
-    try {
-      res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
-    } catch (error) {
-      // A remote source switch can leave the first read RPC on a newly-opened
-      // socket without a response even though the gateway remains healthy.
-      // Retry once only while this exact gateway/profile is still foreground;
-      // missing-method and other authoritative failures stay visible as-is.
-      if (!isRetryableProjectTreeReadError(error) || !stillOnProjectsContext(context)) {
-        throw error
-      }
-
-      fetchStartedAt = nextDeltaFenceTick()
-      res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
-    }
-
-    if (generation !== projectTreeRefreshGeneration || !stillOnProjectsContext(context)) {
-      return
-    }
-
-    applyProjectTreePayload(res, context, fetchStartedAt, profile)
-    markProjectsRpcSuccess()
-  } catch (err) {
-    if (generation === projectTreeRefreshGeneration && stillOnProjectsContext(context)) {
-      markProjectsRpcFailure(err)
-    }
-  } finally {
-    if (generation === projectTreeRefreshGeneration && activeGateway() === gateway) {
-      $projectTreeLoading.set(false)
-    }
-  }
-}
-
-// Pull the authoritative project tree (overview structure + counts + preview
-// sessions + the scoped-session-id set). Best-effort: a failure leaves the
-// cached tree intact so the sidebar doesn't flicker.
-export async function refreshProjectTree(): Promise<void> {
-  if (viewingAllProfiles()) {
-    await refreshProjectTreeAcrossProfiles()
-
-    return
-  }
-
-  try {
-    await refreshProjectTreeOn(await activeProjectsContext())
-  } catch {
-    // Backend may not be ready; keep the last known tree.
-  }
-}
-
-// The grouped sidebar in all-profiles mode. `projects.tree` answers for one
-// backend's own profile, so it can only ever describe a slice of this view;
-// the REST fan-out reads every profile's databases directly instead of asking
-// us to hold a backend open per profile just to draw lanes.
-async function refreshProjectTreeAcrossProfiles(): Promise<void> {
-  const owner = projectRowOwner()
-  const generation = ++projectTreeRefreshGeneration
-  $projectTreeLoading.set(true)
-
-  try {
+async function requestProjectTree(context: ActiveProjectsContext | null, previewLimit: number, latest: () => boolean) {
+  // All profiles uses the REST fan-out. One gateway's projects.tree would
+  // only describe its own slice of that view.
+  if (!context) {
     const fetchStartedAt = nextDeltaFenceTick()
     const res = await hermesApi<ProjectTreePayload>({
-      path: `/api/profiles/projects/tree?preview_limit=${projectTreePreviewLimit()}`,
+      path: `/api/profiles/projects/tree?preview_limit=${previewLimit}`,
       timeoutMs: PROJECT_TREE_REQUEST_TIMEOUT_MS
     })
 
-    // A profile switch mid-flight leaves this payload describing the wrong
-    // scope; the newer refresh owns the tree.
-    if (
-      generation !== projectTreeRefreshGeneration ||
-      !viewingAllProfiles() ||
-      activeGatewayConnectionId() !== owner.connectionId
-    ) {
-      return
+    return { fetchStartedAt, res }
+  }
+
+  const { gateway, profile } = context
+  const paged = await gatewaySupportsProjectSessionsPaging(gateway)
+
+  if (!latest()) {
+    return null
+  }
+
+  const pinnedIds = paged ? scopedPinnedIdsForConnection(context.connectionId) : []
+  const requestParams = paged
+    ? projectParams(
+        {
+          per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
+          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+        },
+        profile
+      )
+    : projectParams({ preview_limit: previewLimit }, profile)
+  let res: ProjectTreePayload
+  let fetchStartedAt = nextDeltaFenceTick()
+
+  try {
+    res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
+  } catch (error) {
+    // A newly opened socket can drop its first read. A pending refresh
+    // already replaces this request, so only retry a still-current read.
+    if (!isRetryableProjectTreeReadError(error) || !latest()) {
+      throw error
     }
 
-    applyProjectTreePayload(res, owner, fetchStartedAt, 'all')
-    markProjectsRpcSuccess()
-  } catch (err) {
-    markProjectsRpcFailure(err)
-  } finally {
-    if (generation === projectTreeRefreshGeneration) {
-      $projectTreeLoading.set(false)
+    fetchStartedAt = nextDeltaFenceTick()
+    res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
+  }
+
+  return { fetchStartedAt, res }
+}
+
+function coalesceProjectTreeRefresh(
+  current: () => boolean,
+  refresh: (latest: () => boolean) => Promise<void>
+): Promise<void> {
+  if (!current()) {
+    return Promise.resolve()
+  }
+
+  if (projectTreeRefresh?.current()) {
+    projectTreeRefresh.pending = true
+
+    return projectTreeRefresh.promise
+  }
+
+  // Join callers before dispatch. Once a read starts, a change notice can
+  // invalidate its answer. Collapse that burst into a single fresh read,
+  // keeping all callers (including post-mutation actions) waiting for it.
+  const flight: ProjectTreeRefresh = {
+    current,
+    pending: true,
+    promise: Promise.resolve().then(async () => {
+      const ownsView = () => projectTreeRefresh === flight && current()
+      const latest = () => !flight.pending && ownsView()
+
+      try {
+        while (flight.pending && ownsView()) {
+          flight.pending = false
+          await refresh(latest)
+        }
+      } finally {
+        if (projectTreeRefresh === flight) {
+          projectTreeRefresh = null
+          $projectTreeLoading.set(false)
+        }
+      }
+    })
+  }
+
+  projectTreeRefresh = flight
+  $projectTreeLoading.set(true)
+
+  return flight.promise
+}
+
+function refreshProjectTreeOn(context: ActiveProjectsContext | null): Promise<void> {
+  const owner = context ?? projectRowOwner()
+  const gateway = context?.gateway ?? activeGateway()
+  const previewLimit = projectTreePreviewLimit()
+  const current = () => {
+    const active = projectRowOwner()
+
+    return (
+      activeGateway() === gateway &&
+      active.connectionId === owner.connectionId &&
+      active.stampLocal === owner.stampLocal &&
+      projectTreePreviewLimit() === previewLimit &&
+      (context ? projectProfile() === context.profile : viewingAllProfiles())
+    )
+  }
+
+  return coalesceProjectTreeRefresh(current, async latest => {
+    try {
+      const result = await requestProjectTree(context, previewLimit, latest)
+
+      if (result && latest()) {
+        applyProjectTreePayload(result.res, owner, result.fetchStartedAt, context?.profile ?? 'all')
+        markProjectsRpcSuccess()
+      }
+    } catch (err) {
+      if (latest()) {
+        markProjectsRpcFailure(err)
+      }
     }
+  })
+}
+
+// Best-effort: a failure leaves the cached tree intact so the sidebar doesn't flicker.
+export async function refreshProjectTree(): Promise<void> {
+  if (viewingAllProfiles()) {
+    return refreshProjectTreeOn(null)
+  }
+
+  try {
+    const gateway = activeGateway()
+    const profile = projectProfile()
+    const context =
+      gateway?.connectionState === 'open' && profile
+        ? { ...projectRowOwner(), gateway, profile }
+        : await activeProjectsContext()
+
+    await refreshProjectTreeOn(context)
+  } catch {
+    // Backend may not be ready; keep the last known tree.
   }
 }
 

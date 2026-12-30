@@ -9,7 +9,13 @@ import { $sessions } from '@/store/session'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { deferred } from '@/test/deferred'
 
-import { $projectTree, fetchProjectSessions, refreshProjectTree } from './projects'
+import {
+  $projectsRpcAvailable,
+  $projectTree,
+  $projectTreeLoading,
+  fetchProjectSessions,
+  refreshProjectTree
+} from './projects'
 
 vi.mock('@/store/gateway', () => ({
   $gateway: atom(null),
@@ -80,6 +86,94 @@ beforeEach(() => {
   $sessions.set([])
   $projectTree.set([])
   selectConnection('home')
+})
+
+describe('project overview refreshes', () => {
+  const tree = (label: string) => ({
+    active_id: null,
+    projects: [{ ...treeProject(), label }],
+    scoped_session_ids: []
+  })
+
+  function pendingTree() {
+    const started = deferred()
+    const reply = deferred<ReturnType<typeof tree>>()
+
+    return {
+      ...reply,
+      started: started.promise,
+      read: () => {
+        started.resolve()
+
+        return reply.promise
+      }
+    }
+  }
+
+  it('joins callers before dispatch without an extra read', async () => {
+    const request = connect(vi.fn().mockResolvedValue(tree('fresh')))
+
+    await Promise.all([refreshProjectTree(), refreshProjectTree(), refreshProjectTree()])
+    expect(request).toHaveBeenCalledTimes(1)
+    expect($projectTree.get()[0].label).toBe('fresh')
+  })
+
+  it.each(['profile', 'all profiles'])('coalesces changes during a %s read and drops stale rows', async view => {
+    const slow = pendingTree()
+    const next = pendingTree()
+    const request = connect().mockImplementationOnce(slow.read).mockImplementation(next.read)
+
+    vi.mocked(hermesApi).mockImplementation(request as never)
+    setShowAllProfiles(view === 'all profiles')
+    const first = refreshProjectTree()
+    await slow.started
+    const burst = Array.from({ length: 20 }, () => refreshProjectTree())
+    slow.resolve(tree('superseded'))
+    await next.started
+    expect($projectTree.get()).toEqual([])
+    expect($projectTreeLoading.get()).toBe(true)
+    next.resolve(tree('fresh'))
+    await Promise.all([first, ...burst])
+    expect(request).toHaveBeenCalledTimes(2)
+    expect($projectTree.get()[0].label).toBe('fresh')
+    expect($projectTreeLoading.get()).toBe(false)
+  })
+
+  it('keeps the trailing read when an invalidated request fails', async () => {
+    const slow = pendingTree()
+    const request = connect().mockImplementationOnce(slow.read).mockResolvedValue(tree('fresh'))
+
+    const first = refreshProjectTree()
+    await slow.started
+    const pending = refreshProjectTree()
+    slow.reject(new Error('gateway connection closed'))
+    await Promise.all([first, pending])
+    expect(request).toHaveBeenCalledTimes(2)
+    expect($projectTree.get()[0].label).toBe('fresh')
+  })
+
+  it('cannot join a stale Home read or let its failure disable Projects after Home → local → Home', async () => {
+    const slow = pendingTree()
+    const request = connect()
+      .mockImplementationOnce(slow.read)
+      .mockResolvedValueOnce(tree('local'))
+      .mockResolvedValueOnce(tree('new Home'))
+
+    vi.mocked(hermesApi).mockImplementation(request as never)
+    setShowAllProfiles(true)
+    const first = refreshProjectTree()
+    await slow.started
+    selectConnection('local')
+    await refreshProjectTree()
+    expect($projectTree.get()[0].label).toBe('local')
+    selectConnection('home')
+    await refreshProjectTree()
+    slow.reject(new Error('method not found'))
+    await first
+    expect($projectsRpcAvailable.get()).toBe(true)
+    expect($projectTree.get()[0].label).toBe('new Home')
+    expect(request).toHaveBeenCalledTimes(3)
+  })
 })
 
 describe('project session connection provenance', () => {

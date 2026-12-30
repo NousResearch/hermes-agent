@@ -13,6 +13,9 @@ interface ExportSessionParams {
 
 const EXPORT_SAVE_FILTERS = [{ extensions: ['json'], name: 'JSON' }]
 
+/** `hermes:saveTextFileAs` refuses text above this size (electron/save-text-file.ts). */
+const SAVE_TEXT_MAX_BYTES = 64 * 1024 * 1024
+
 function sanitizeFilenamePart(value: string) {
   return value
     .trim()
@@ -57,6 +60,17 @@ export async function exportSession(sessionId: string, params: Omit<ExportSessio
     // Desktop: the native dialog reports whether the file was written, so a
     // cancelled save stays silent instead of claiming an export that never was.
     if (save) {
+      // A multibyte transcript can pass the message-size cap yet exceed the
+      // writer's byte cap; pay for a Blob only when UTF-8 could be that big.
+      if (content.length > SAVE_TEXT_MAX_BYTES / 3) {
+        const blob = new Blob([content], { type: 'application/json' })
+
+        if (blob.size > SAVE_TEXT_MAX_BYTES) {
+          downloadBlob(blob, filename)
+          return
+        }
+      }
+
       const result = await save({ content, defaultPath: filename, filters: EXPORT_SAVE_FILTERS })
 
       if (result?.saved) {

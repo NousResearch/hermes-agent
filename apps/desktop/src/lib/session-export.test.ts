@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { exportSession } from './session-export'
 
 const mocks = vi.hoisted(() => ({
-  downloadBlob: vi.fn(),
+  downloadBlob: vi.fn<(blob: Blob, filename: string) => void>(),
   getAllSessionMessages: vi.fn(),
   notify: vi.fn(),
   notifyError: vi.fn()
@@ -86,5 +86,27 @@ describe('exportSession', () => {
 
     expect(mocks.downloadBlob).toHaveBeenCalledWith(expect.any(Blob), 'session-s1.json')
     expect(mocks.notify).toHaveBeenCalledWith(exportedToast)
+  })
+
+  it('HADESK-1305: downloads a multibyte transcript the desktop writer would refuse as too large', async () => {
+    const saveTextFileAs = vi.fn(async (_request: SaveRequest): Promise<SaveResult> => ({
+      path: '/tmp/chat.json',
+      saved: true
+    }))
+
+    mocks.getAllSessionMessages.mockResolvedValue({
+      messages: Array.from({ length: 2400 }, () => ({ content: '文'.repeat(10_000), role: 'tool' }))
+    })
+    setDesktopBridge({ saveTextFileAs })
+
+    await exportSession('s1')
+
+    expect(saveTextFileAs).not.toHaveBeenCalled()
+    expect(mocks.notify).not.toHaveBeenCalled()
+
+    const [blob, downloadedFilename] = mocks.downloadBlob.mock.calls[0]
+
+    expect(downloadedFilename).toBe('session-s1.json')
+    expect(blob.size).toBeGreaterThan(64 * 1024 * 1024)
   })
 })

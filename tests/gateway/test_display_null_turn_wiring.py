@@ -15,7 +15,7 @@ import pytest
 from gateway.run_turn_runner import TurnRunner
 
 
-def _wire(user_config, **runner_attrs):
+def _wire(user_config, *, ctx_attrs=None, stream_delta_cb=None, interim_cb=None, **runner_attrs):
     """Run `_wire_turn_agent_callbacks` over minimal fakes; return the agent."""
     agent = types.SimpleNamespace()
     ctx = types.SimpleNamespace(
@@ -42,6 +42,7 @@ def _wire(user_config, **runner_attrs):
         process_baseline=None,
         run_generation=0,
     )
+    vars(ctx).update(ctx_attrs or {})
     holder = types.SimpleNamespace(
         _ctx=ctx,
         _approval_owner=None,
@@ -57,7 +58,7 @@ def _wire(user_config, **runner_attrs):
         _notice_callback_sync=lambda *a, **k: None,
         _attach_session_title_callback=lambda agent, ctx: None,
     )
-    TurnRunner._wire_turn_agent_callbacks(holder, agent, {}, None, None, None, False)
+    TurnRunner._wire_turn_agent_callbacks(holder, agent, {}, None, stream_delta_cb, interim_cb, False)
     return agent
 
 

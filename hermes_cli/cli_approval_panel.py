@@ -146,6 +146,19 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
         title, box_width, cmd_wrapped, choice_wrapped, desc_wrapped, compact, body_cut, description_cut, top_note)
 
 
+def fit_approval_panel(state: dict, available: int) -> ApprovalPanelLayout:
+    """The panel's layout, on opening and on every redraw. The first time a command card's text does not fit
+    (many lines, a long description, a window made smaller) it gains "Show full command". That choice goes
+    last and stays when the window grows again, so no key ever changes its meaning; once used it is not
+    offered again."""
+    layout = approval_panel_layout(state, available)
+    if ((layout.body_cut or layout.description_cut) and "view" not in state["choices"]
+            and not state.get("show_full") and not approval_card(state.get("kind")).body_is_description):
+        state["choices"] = [*state["choices"], "view"]
+        layout = approval_panel_layout(state, available)
+    return layout
+
+
 def _batch_layout(state: dict, available: int, card, title: str) -> ApprovalPanelLayout:
     """A batched card: header, one row per job of the page, the hint, then the choices. The page is
     sized to the rows the panel has (1-9), so every digit toggles a row on screen; each row is clipped

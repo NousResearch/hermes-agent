@@ -53,7 +53,7 @@ from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPU
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
-from hermes_cli.cli_approval_panel import approval_digit, approval_enter, approval_panel_layout
+from hermes_cli.cli_approval_panel import approval_digit, approval_enter, fit_approval_panel
 from hermes_cli.cli_tui.inline_commands import enter_inline_command
 from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
 from hermes_cli.gateway_connection import stop_newest_wait
@@ -153,7 +153,7 @@ class CLITuiMixin:
         if not state:
             return []
         approval_drawn(state)
-        layout = approval_panel_layout(state, _approval_panel_rows())
+        layout = fit_approval_panel(state, _approval_panel_rows())
         selected = state.get("selected", 0)
         # Title → command → choices → description; any overflow clips the least-critical content.
         panel = _Panel('class:approval-border', layout.box_width, layout.top_note, 'class:approval-desc')

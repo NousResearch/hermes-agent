@@ -480,6 +480,58 @@ class TestCliApprovalUi:
             lines = "".join(text for _style, text in cli._get_approval_display_fragments()).splitlines()
         assert any("publishes the branch" in line for line in lines) and len(lines) <= 12
 
+    @pytest.mark.parametrize("command, reason", [
+        ("pwd\n" * 7 + "echo END", "reason"), ("git status", "\n".join(f"reason {i}" for i in range(8)))],
+        ids=["command", "description"])
+    def test_shrinking_an_open_panel_offers_the_full_text(self, command, reason):
+        """The choice was added only on opening: a window made smaller cut the text with no way to read it."""
+        import shutil as _shutil
+
+        cli = _make_cli_stub()
+        event = SimpleNamespace(app=SimpleNamespace(invalidate=MagicMock(), current_buffer=_FakeBuffer()))
+        decisions = ["once", "session", "always", "deny"]
+        with patch("cli.shutil.get_terminal_size") as size, patch("cli._cprint") as printed:
+            def draw(rows):
+                size.return_value = _shutil.os.terminal_size((80, rows))
+                return "".join(text for _style, text in cli._get_approval_display_fragments())
+
+            size.return_value = _shutil.os.terminal_size((80, 28))
+            answers = []
+            thread = threading.Thread(target=lambda: answers.append(cli._approval_callback(command, reason)), daemon=True)
+            thread.start()
+            state = wait_until(lambda: cli._approval_state, what="the approval panel")
+            assert "Show full command" not in draw(28) and state["choices"] == decisions
+            state["selected"] = 3
+            size.return_value = _shutil.os.terminal_size((80, 18))
+            cli._tui_make_approval_number_handler(4)(event)  # 5, before the smaller window is drawn
+            assert cli._approval_state is state and state["selected"] == 3 and not printed.called
+
+            shrunk = draw(18)
+            assert "❯ 4. Deny" in shrunk and "5. Show full command" in shrunk
+            assert state["choices"] == [*decisions, "view"]
+            assert "5. Show full command" in draw(28)  # growing keeps it
+            draw(18)
+            assert state["choices"] == [*decisions, "view"]
+
+            cli._tui_make_approval_number_handler(4)(event)
+            assert printed.call_count == 1 and all(line in printed.call_args.args[0]
+                                                   for line in (command.splitlines()[-1], reason.splitlines()[-1]))
+            assert "Show full command" not in draw(18) + draw(14) and state["choices"] == decisions
+            cli._tui_make_approval_number_handler(3)(event)
+            thread.join(timeout=5)
+        assert answers == ["deny"]
+
+    def test_shrinking_a_schedule_card_adds_no_choice(self):
+        """Its body is the description, which has its own notice and its own way to scrollback."""
+        import shutil as _shutil
+
+        cli = _make_cli_stub()
+        cli._approval_state = {"command": "<cronjob_manage>", "description": "remind me\n" * 30, "kind": "schedule",
+                               "choices": ["once", "deny"], "selected": 0, "response_queue": queue.Queue()}
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((80, 18))):
+            cli._get_approval_display_fragments()
+        assert cli._approval_state["choices"] == ["once", "deny"]
+
     def test_approval_display_truncates_giant_command_in_view_mode(self):
         """If the user hits /view on a massive command, choices still render.
 

@@ -206,6 +206,53 @@ def test_label_room_session_titles_and_hides_one_row_under_the_epoch(backend, sc
         store.hosted_rooms.label_room_session(epoch=epoch, session_id="s-other", title="Group: r2")
 
 
+def test_repair_unlabeled_room_session_cas_claim_conflict_and_epoch(backend, scope_a):
+    store = backend.open(scope_a)
+    for sid in ("s-untitled", "s-titled", "s-squat"):
+        store.sessions.create(NewSession(session_id=SessionId(sid), source="bot_room"))
+    epoch = _epoch(backend, scope_a)
+    store.hosted_rooms.label_room_session(epoch=epoch, session_id="s-titled", title="My notes")
+    _room(store, "r1")
+    _room(store, "r-gone")
+    store.hosted_rooms.disband_room(
+        placement="profile", room_id="r-gone", expected_gateway_id="gw", expected_epoch=1, now=110.0)
+
+    # CONTRACT: missing session, already-titled session, wrong authority, and disbanded room return False.
+    assert store.hosted_rooms.repair_unlabeled_room_session(
+        epoch=epoch, room_id="r1", session_id="s-none", title="Group: r1", local_gateway_id="gw") is False
+    assert store.hosted_rooms.repair_unlabeled_room_session(
+        epoch=epoch, room_id="r1", session_id="s-titled", title="Group: r1", local_gateway_id="gw") is False
+    assert store.hosted_rooms.repair_unlabeled_room_session(
+        epoch=epoch, room_id="r1", session_id="s-untitled", title="Group: r1", local_gateway_id="other") is False
+    assert store.hosted_rooms.repair_unlabeled_room_session(
+        epoch=epoch, room_id="r-gone", session_id="s-untitled", title="Group: r-gone", local_gateway_id="gw") is False
+    assert store.sessions.get(SessionId("s-untitled")).title is None
+    assert store.sessions.get(SessionId("s-titled")).title == "My notes"
+
+    # CONTRACT: a title held by another session raises TitleConflict and leaves the target untitled.
+    store.hosted_rooms.label_room_session(epoch=epoch, session_id="s-squat", title="Group: r1")
+    with pytest.raises(TitleConflict) as taken:
+        store.hosted_rooms.repair_unlabeled_room_session(
+            epoch=epoch, room_id="r1", session_id="s-untitled", title="Group: r1", local_gateway_id="gw")
+    assert taken.value.holder == "s-squat"
+    assert store.sessions.get(SessionId("s-untitled")).title is None
+
+    # CONTRACT: once free, repair sets title and hidden=True; re-running is a no-op returning False.
+    store.hosted_rooms.label_room_session(epoch=epoch, session_id="s-squat", title="Moved aside")
+    assert store.hosted_rooms.repair_unlabeled_room_session(
+        epoch=epoch, room_id="r1", session_id="s-untitled", title="Group: r1", local_gateway_id="gw") is True
+    repaired = store.sessions.get(SessionId("s-untitled"))
+    assert repaired is not None and repaired.title == "Group: r1" and repaired.hidden is True
+    assert store.hosted_rooms.repair_unlabeled_room_session(
+        epoch=epoch, room_id="r1", session_id="s-untitled", title="Group: r1", local_gateway_id="gw") is False
+
+    # CONTRACT: stale epoch refuses before inspecting or updating the row.
+    _epoch(backend, scope_a)
+    with pytest.raises(FenceStale):
+        store.hosted_rooms.repair_unlabeled_room_session(
+            epoch=epoch, room_id="r1", session_id="s-untitled", title="Group: r1", local_gateway_id="gw")
+
+
 def test_ensure_room_member_session_creates_one_hidden_room_row(backend, scope_a):
     store = backend.open(scope_a)
     assert store.hosted_rooms.ensure_room_member_session(session_id="room-s1", title="  Group:   alpha ") == "room-s1"

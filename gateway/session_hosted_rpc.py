@@ -10,14 +10,17 @@ from dataclasses import asdict, replace
 from functools import partial
 import hashlib
 import json
+import logging
 from pathlib import Path
 import uuid
 
 from gateway.owner_identity import same_owner
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_persistence import authority_persistence
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import AuthorityRefusal, TransientStoreError
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
+
+logger = logging.getLogger(__name__)
 
 _RESULTLESS_OUTCOMES = frozenset({'interrupted', 'cancelled'})
 # Encoded receipts per ``results`` read; under the 512 KiB private-socket response line.
@@ -49,8 +52,9 @@ class HostedRoomAuthorityRPC:
     accepts_attachments = True  # submit resolves event-bound bytes per member
 
     def __init__(self, authority, loop, *, room_id, member_id, profile, principal,
-                 authorize, hosted_guard=None, workspace_for_task=None, timeout=30):
+                 authorize, claim_source=None, hosted_guard=None, workspace_for_task=None, timeout=30):
         self.authority, self.loop = authority, loop
+        self.claim_source = claim_source
         self.room_id, self.member_id, self.profile = room_id, member_id, profile
         self.principal, self.authorizer, self.timeout = principal, authorize, timeout
         self.hosted_guard = hosted_guard  # (task, generation) -> the admission's hosted member check
@@ -135,7 +139,69 @@ class HostedRoomAuthorityRPC:
             title=f'Group: {self.room_id}'))
         return await self._resume(params)
 
+    def _resolve_claim_target(self, own_db: Path | None) -> tuple[bool, Path | None]:
+        source = self.claim_source
+        if source is None:
+            return True, own_db.parent if own_db is not None else None
+        source_path = Path(source)
+        claiming_db = (
+            source_path if source_path.name == 'state.db' and not source_path.is_dir() else source_path / 'state.db'
+        )
+        same_file = own_db is not None and claiming_db.resolve() == own_db.resolve()
+        return same_file, claiming_db.parent
+
+    def _cross_store_claim_state(self, own_db: Path | None, local_id: str) -> str:
+        """Return ``same_file``, ``claimed``, ``not_claimed``, or ``unavailable`` off the event loop."""
+        try:
+            same_file, claiming_home = self._resolve_claim_target(own_db)
+        except (OSError, RuntimeError, ValueError):
+            return 'unavailable'
+        if same_file:
+            return 'same_file'
+        if claiming_home is None or not (claiming_home / 'state.db').is_file():
+            return 'unavailable'
+        from persistence.core.errors import PersistenceError
+        from persistence_assembly import open_persistence_reader
+        patience = min(max(float(self.timeout), 0.1), 5.0)
+        try:
+            with open_persistence_reader(claiming_home, patience_s=patience, record_init_error=False) as reader:
+                claimed = self.room_id in reader.hosted_rooms.locally_claimed_room_ids(local_gateway_id=local_id)
+                return 'claimed' if claimed else 'not_claimed'
+        except (OSError, PersistenceError, ValueError):
+            return 'unavailable'
+
+    async def _repair_unlabeled_room_session(self):
+        """Idempotent convergence for a room session committed but never labeled."""
+        from gateway.hosted_rooms import local_authority_gateway_id
+        from gateway.session_runtime_workers import tracked_write
+        from persistence_assembly import store_location
+
+        local_id = local_authority_gateway_id()
+        store = authority_persistence(self.authority)
+        own_db = store_location(store.scope)
+        claim_state = await asyncio.to_thread(self._cross_store_claim_state, own_db, local_id)
+        if claim_state == 'not_claimed':
+            raise AuthorityRefusal('permission_denied')
+        if claim_state == 'unavailable':
+            raise AuthorityRefusal('storage_unavailable')
+        try:
+            repaired = await tracked_write(self.authority, partial(
+                store.hosted_rooms.repair_unlabeled_room_session,
+                epoch=self.authority.epoch, room_id=self.room_id, session_id=self.ref.session_id,
+                title=f'Group: {self.room_id}', local_gateway_id=local_id if claim_state == 'same_file' else None))
+        except (OSError, TransientStoreError) as exc:
+            logger.warning("hosted rooms: unlabeled room-session repair deferred for %s (%s)",
+                           self.room_id, exc)
+            raise AuthorityRefusal('storage_unavailable') from exc
+        if not repaired:
+            refreshed = store.sessions.get(self.ref.session_id)
+            if refreshed is not None and not refreshed.title:
+                raise AuthorityRefusal('permission_denied')
+
     async def _resume(self, params):
+        existing = authority_persistence(self.authority).sessions.get(self.ref.session_id)
+        if existing is not None and not existing.title:
+            await self._repair_unlabeled_room_session()
         await self.authority.resolve(self.principal, self.ref)
         return {'session_id': self.ref.session_id, 'title': f'Group: {self.room_id}'}
 

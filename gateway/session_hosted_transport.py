@@ -21,6 +21,7 @@ from gateway.session_hosted_rpc import HostedRoomAuthorityRPC, RoomWorkspaceBusy
 from gateway.owner_identity import same_owner
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from gateway.session_persistence import authority_persistence
+from persistence.conversation.sessions import TitleConflict
 from persistence.core.errors import AuthorityRefusal
 
 _OPERATIONS = frozenset({'resolve_exact', 'create', 'resume', 'submit', 'history', 'results',
@@ -32,6 +33,11 @@ _OPERATIONS = frozenset({'resolve_exact', 'create', 'resume', 'submit', 'history
 _CHUNK_BYTES = 360 * 1024
 _CAPS = frozenset({'session:create', 'session:read', 'session:submit',
                    'session:control', 'session:approve'})
+_WIRE_REFUSALS = frozenset({
+    'permission_denied', 'profile_mismatch', 'invalid_params', 'unknown_execution',
+    'stale_generation', 'admission_conflict', 'stale_hosted_task', 'response_too_large',
+    'request_too_large', 'title_conflict', 'storage_unavailable',
+})
 
 
 def owner_request(home, verb, params, *, timeout=30):
@@ -72,11 +78,15 @@ def owner_request(home, verb, params, *, timeout=30):
         raise AuthorityRefusal('runtime_draining')
     response = json.loads(raw)
     if response.get('ok') is not True:
-        reason = str(response.get('error', '')).split(': ')[-1]
-        if reason not in {'permission_denied', 'profile_mismatch', 'invalid_params', 'unknown_execution',
-                          'stale_generation', 'admission_conflict', 'stale_hosted_task', 'response_too_large',
-                          'request_too_large'}:
-            reason = 'runtime_draining'
+        code = response.get('code')
+        if isinstance(code, str) and code in _WIRE_REFUSALS:
+            reason = code
+        else:
+            raw_error = response.get('error')
+            raw_text = raw_error if isinstance(raw_error, str) else ''
+            prefix, sep, detail = raw_text.partition(': ')
+            candidate = (detail if sep else prefix).strip()
+            reason = candidate if candidate in _WIRE_REFUSALS else 'runtime_draining'
         raise AuthorityRefusal(reason)
     if response.get('protocol') != 1 or response.get('id') != 1:
         raise AuthorityRefusal('runtime_draining')
@@ -244,7 +254,8 @@ def install_hosted_transport(server, authority, loop, *, attest):
         # The folder comes only from this host's room owner, never the producer
         # envelope. Cross-machine peers do not use this private socket.
         rpc = HostedRoomAuthorityRPC(authority, loop, **selector, principal=principal,
-                                    authorize=lambda *args: True, workspace_for_task=lambda _: attested.get('workspace'))
+                                    authorize=lambda *args: True, claim_source=binding['source_home'],
+                                    workspace_for_task=lambda _: attested.get('workspace'))
         authority_persistence(authority).hosted_rooms.bind_transport(
             epoch=authority.epoch, session_id=rpc.ref.session_id, binding=json.dumps(binding, sort_keys=True))
         if operation == 'submit':
@@ -262,6 +273,9 @@ def install_hosted_transport(server, authority, loop, *, attest):
             return {'refused_before_submit': 'workspace_unavailable'}
         except RoomWorkspaceBusy:
             return {'not_admitted': 'session_busy'}
+        except TitleConflict as exc:
+            # Surface a deterministic title conflict as a fixed wire code; never forward raw exception text.
+            raise AuthorityRefusal('title_conflict') from exc
         if operation in {'create', 'resume', 'resolve_exact'} and result is not None:
             return {**result, 'supports_room_workspace': True}
         return result

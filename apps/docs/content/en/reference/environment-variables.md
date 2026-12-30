@@ -923,11 +923,11 @@ Hermes sets these itself to carry state across a boundary where no `config.yaml`
 | `AI_AGENT` | **Set to `hermes-agent` by the CLI and gateway entry points** (only when not already set by an outer harness), and exported into every terminal-tool shell — including remote backends (Docker, SSH, Modal, Daytona, Singularity, Vercel). The emerging cross-agent standard for child-process attribution — generic tooling (e.g. huggingface_hub's agent detection) reads it to know it runs under an AI agent. The value matches Hermes' id in the public agent-harness registry. Don't set manually. |
 | `HERMES_AGENT` | **Set to `true` by the CLI and gateway entry points** and exported into every terminal-tool shell so child processes can detect they run inside Hermes specifically. Don't set manually. |
 
-Agent shells have no terminal to type into, so Hermes also forces `GIT_EDITOR=false`, `GIT_SEQUENCE_EDITOR=false`,
-`GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=Never` there: a git command that would open an editor or ask for a password
-fails at once with git's own message instead of hanging. Set one on the command itself to override it
-(`GIT_SEQUENCE_EDITOR='sed -i ...' git rebase -i HEAD~3`). A `GIT_EDITOR` you already set to `true` or `:` is kept, and background
-processes started with a PTY keep your editor.
+Agent shells have no terminal to type into, so there Hermes also sets `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`,
+`GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=Never`: a git command that would open an editor or ask for a password fails
+at once with git's own message instead of hanging. A do-nothing editor (`true` or `:`) you chose anywhere git looks
+(`core.editor`, `EDITOR`, `git -c core.editor=true`) keeps working, and an editor set on the command itself is used
+(`GIT_SEQUENCE_EDITOR='sed -i ...' git rebase -i HEAD~3`). Background processes started with a PTY keep your editor.
 
 Terminal session snapshots do not persist injected session/agent attribution
 variables. Hermes supplies the current values for each command; an export

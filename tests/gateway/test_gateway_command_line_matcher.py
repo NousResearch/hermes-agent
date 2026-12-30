@@ -71,6 +71,19 @@ def test_rejects_non_gateway_run(cmd):
     assert matches(cmd) is False
 
 
+@pytest.mark.parametrize("cmd", [
+    r'"C:\Program Files\Hermes\hermes-gateway.exe" "C:\Work Home\work.launcher.json"',
+    r'"C:\Program Files\Hermes\hermes-gateway.exe" --startup "C:\Work Home\work.launcher.json"',
+    # psutil joins argv without quotes; the launcher exe also shows up as its python child's script
+    r"C:\Py\pythonw.exe C:\Program Files\Hermes\hermes-gateway.exe C:\Users\O'Brien\Work Home\work.launcher.json",
+])
+def test_the_store_sign_in_launcher_starts_a_gateway_but_is_not_one(cmd):
+    """It waits for the gateway it started, and its argv does not name that gateway's profile."""
+    assert not matches(cmd)
+    assert not matches_runtime(cmd)
+    assert spawn_intent(cmd) == "run"
+
+
 # ``python -c <src> <old_pid> <gateway argv…>`` — the detached restart watcher
 # (hermes_cli.gateway._spawn_gateway_restart_watcher). Its trailing argv is the command it will
 # spawn LATER, so reading identity off it made the updater's post-relaunch liveness poll vouch for

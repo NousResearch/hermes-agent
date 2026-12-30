@@ -381,13 +381,15 @@ class WorkerControls:
                         state['event'].set()
 
     def approval(self, data):
-        from agent.redact_approval_display import ShellCommand  # health: allow PLC0415 -- after the policy is frozen
+        from agent.redact_approval_display import ShellCommand, redact_approval_display  # health: allow PLC0415 -- after the policy is frozen
         from approval.gate import observe_gateway_settle
         prompt_id = data['request_id']
         from approval.schedule_card import is_optional_card
         frame = {k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS}
         if getattr(self, 'tags_shell', False) and isinstance(data.get('command'), ShellCommand):
-            frame['shell_masked'] = data['command'].masked  # the tag itself does not survive the frame
+            # Neither the tag nor its ``source`` survives the frame, and every owner surface asks for ``force``.
+            frame['command'] = redact_approval_display(data['command'], force=True)
+            frame['shell_masked'] = True
         self.channel.send('approval', data={**frame, **({'optional': True} if is_optional_card(data) else {})})
 
         def settled(_reason):

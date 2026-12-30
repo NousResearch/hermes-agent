@@ -91,6 +91,28 @@ def test_a_chat_card_shows_the_command_after_a_masked_value(asked, monkeypatch, 
         assert text.endswith("export API_PASSWORD=***;rm -rf build"), surface
 
 
+@pytest.mark.parametrize("redact_secrets", [True, False])
+@pytest.mark.parametrize("command, shown", [
+    (f"mount -t cifs //user:{S}@host/share /mnt; rm -rf build", "//user:***@host/share /mnt; rm -rf build"),
+    (f"mount -t cifs //user:{S}@host/$(hostname) /mnt;rm -rf build", "//user:***@host/$(hostname) /mnt;rm -rf build"),
+    (f"BASIC=user:{S} ./run; rm -rf build", "BASIC=user:*** ./run; rm -rf build"),
+])
+def test_a_card_hides_what_only_the_forced_rules_hide(asked, monkeypatch, command, shown, redact_secrets):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", redact_secrets)
+    data, hook = asked(lambda: gate.check_all_command_guards(command, "local"))
+    assert S in data["command"]  # the gate itself does not force: plugins that observe it see what they did
+    for surface, text in {**_surfaces(data), "plugin hook": hook[0]}.items():
+        assert S not in text and text.endswith(shown), surface
+
+
+@pytest.mark.parametrize("redact_secrets", [True, False])
+def test_the_cli_prompt_keeps_the_users_own_setting(monkeypatch, redact_secrets):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", redact_secrets)
+    seen = []
+    prompt.prompt_dangerous_approval(COMMAND, "d", approval_callback=lambda command, _d, **kw: seen.append(command) or "deny")
+    assert (S in seen[0]) is not redact_secrets
+
+
 def test_a_card_hides_a_key_echoed_into_a_header(asked):
     key = "AbCd1234EfGh5678Zz"
     data, hook = asked(lambda: gate.check_all_command_guards(
@@ -133,7 +155,7 @@ def test_text_that_never_passed_the_gate_is_masked_on_every_surface():
 def test_a_managed_workers_card_shows_the_following_command(asked, owner_reads_the_tag):
     from agent.managed_worker import APPROVAL_FRAME_FIELDS, WorkerControls, encode_frame, read_frame
     from gateway.session_managed_worker import _prompt_frame
-    data, _hook = asked(lambda: gate.check_all_command_guards(COMMAND, "local"))
+    data, _hook = asked(lambda: gate.check_all_command_guards(f"mount -t cifs //u:{S}@h/s /mnt; {COMMAND}", "local"))
     wire = io.BytesIO()
     controls = WorkerControls.__new__(WorkerControls)  # no reader thread: only the outbound frame is under test
     controls.channel = SimpleNamespace(send=lambda kind, **kw: wire.write(encode_frame({"type": kind, **kw})))

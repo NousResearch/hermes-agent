@@ -591,7 +591,7 @@ def _scan_gateway_pids(
         command_line_names_hermes_home,
     )
     from hermes_cli.dashboard_procs import _hermes_home_for_pid, _normalized_home_for_compare
-    from hermes_cli.gateway_migrate_guards import pid_is_other_users
+    from hermes_cli.gateway_migrate_guards import pid_in_foreign_root, pid_is_other_users
     current_home_path = get_hermes_home().resolve()
     current_home = str(current_home_path)
     # Forward slashes on both sides of the HERMES_HOME= match (mirrors gateway.status), and no
@@ -635,7 +635,7 @@ def _scan_gateway_pids(
         matches_runtime = looks_like_gateway_command_line(command) or (
             include_restart_managers and looks_like_gateway_runtime_command_line(command)
         )
-        if matches_runtime and not pid_is_other_users(pid) and (all_profiles or _matches_current_profile(pid, command)):
+        if matches_runtime and not pid_is_other_users(pid) and not pid_in_foreign_root(pid) and (all_profiles or _matches_current_profile(pid, command)):
             _append_unique_pid(pids, pid, exclude_pids)
 
     try:

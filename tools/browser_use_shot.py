@@ -144,8 +144,9 @@ def _is_harness_helper(fn: Any) -> bool:
 
 
 # Which browser the tabs may be activated on, decided by browser_exec from the route it resolved.
-ACTIVATE_NEVER = "never"        # local, connected or real-profile Chrome: a human may be looking at it
-ACTIVATE_ALWAYS = "always"      # a cloud provider's session whose CDP endpoint Hermes itself resolved
+ACTIVATE_NEVER = "never"        # headed local, connected or real-profile Chrome: a human may be looking at it
+# A cloud provider's session whose CDP endpoint Hermes itself resolved, or a headless Chromium Hermes launched.
+ACTIVATE_ALWAYS = "always"
 ACTIVATE_IF_CLOUD = "if-cloud"  # BU_AUTOSPAWN: the harness picks the browser (a listening local Chrome wins)
 # The bot's own screen, which people watch and can take over. ``browser.session.run_fenced`` refuses new calls
 # during a takeover but does not stop a running one, so the lease is read again right before each automatic
@@ -296,7 +297,7 @@ def _yielding_cdp(cdp: Callable[..., Any], lease_path: Optional[str]) -> Callabl
 def install(helpers: Any, activate: str = ACTIVATE_NEVER, lease_path: Optional[str] = None) -> None:
     """Rebind the helpers on the ``browser_harness.helpers`` module before ``browser_harness.run`` star-imports
     them, so the agent's code, the harness's step tracer and recorder all see these. Activation is for
-    browsers no human is watching (cloud), where a background tab only costs throttling and blank
+    browsers no human is watching (cloud, headless), where a background tab only costs throttling and blank
     screenshots, and for the Bot Desktop, where it hides the agent's work behind a blank tab: new tabs and
     hidden tabs being captured are brought to the front, on the Bot Desktop navigated tabs too. On a user's own
     Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode;

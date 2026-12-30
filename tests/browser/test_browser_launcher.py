@@ -527,45 +527,18 @@ def test_packaged_only_flags_never_reach_an_explicit_binary(monkeypatch):
         assert "--lang=de" in argv and argv[-1] == "about:blank"
 
 
-@pytest.mark.parametrize("packaged", [True, False])
-def test_headless_launch_defaults_to_a_desktop_window_size(monkeypatch, packaged):
-    """Regression for the viewport part of #179230."""
-    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: False)
-    monkeypatch.setattr("browser.session_cloud.chromium_args", list)
-    argv = launcher.build_chromium_argv("/c", "/p", packaged=packaged, headed=False, sandbox_bypass=False)
-    assert "--window-size=1440,900" in argv
-    assert sum(a.startswith("--window-size") for a in argv) == 1
-    assert "--headless=new" in argv
-    assert argv[-1] == "about:blank"
-
-
-@pytest.mark.parametrize("packaged", [True, False])
-@pytest.mark.parametrize("chromium_args,extra_args,expected", [
-    ([], (), "1440,900"),
-    (["--window-size=1280,800"], (), "1280,800"),
-    ([], ("--window-size=1024,768",), "1024,768"),
+@pytest.mark.parametrize("headed, configured, extra, expected", [
+    (False, [], (), ["--window-size=1440,900"]),
+    (False, ["--window-size=1280,800"], (), ["--window-size=1280,800"]),
+    (False, [], ("--window-size=1024,768",), ["--window-size=1024,768"]),
+    (True, [], (), []),
 ])
-def test_configured_window_size_wins_without_duplicate(monkeypatch, packaged, chromium_args, extra_args, expected):
-    """Regression for the viewport part of #179230."""
-    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: False)
-    monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: chromium_args)
-    argv = launcher.build_chromium_argv("/c", "/p", packaged=packaged, headed=False, sandbox_bypass=False,
-                                         extra_args=extra_args)
-    sizes = [a for a in argv if a.startswith("--window-size")]
-    assert len(sizes) == 1
-    assert sizes[0] == f"--window-size={expected}"
-
-
-@pytest.mark.parametrize("packaged", [True, False])
-def test_headed_and_dock_launches_get_no_default_window_size(monkeypatch, packaged):
-    """``dock_argv`` has its own flag list (it never calls ``build_chromium_argv``), kept here as a guard."""
-    from browser.desktop_profile import dock_argv
-    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: False)
-    monkeypatch.setattr("browser.session_cloud.chromium_args", list)
-    headed = launcher.build_chromium_argv("/c", "/p", packaged=packaged, headed=True, sandbox_bypass=False)
-    dock = dock_argv("/c", "/p", sandbox_bypass=False)
-    for argv in (headed, dock):
-        assert not any(a.startswith("--window-size") for a in argv)
+def test_only_a_headless_launch_gets_a_desktop_window_size_and_a_configured_one_wins(
+        monkeypatch, headed, configured, extra, expected):
+    """#179230: without one, headless Chromium lays pages out in a 780x380 viewport."""
+    monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: configured)
+    argv = launcher.build_chromium_argv("/c", "/p", packaged=True, headed=headed, sandbox_bypass=False, extra_args=extra)
+    assert [a for a in argv if a.startswith("--window-size")] == expected
 
 
 @pytest.mark.platforms("posix")

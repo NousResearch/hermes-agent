@@ -59,4 +59,18 @@ describe('snapshotLedges', () => {
       perch.remove()
     }
   })
+
+  it('does not perch on the composer, so an idle pet never covers the text being written', () => {
+    const composer = document.createElement('div')
+    composer.dataset.slot = 'composer-surface'
+    composer.getBoundingClientRect = () =>
+      ({ bottom: 500, height: 200, left: 0, right: 800, top: 300, width: 800, x: 0, y: 300 }) as DOMRect
+    document.body.append(composer)
+
+    try {
+      expect(snapshotLedges(64, 64, 0).some(ledge => ledge.y === 300)).toBe(false)
+    } finally {
+      composer.remove()
+    }
+  })
 })

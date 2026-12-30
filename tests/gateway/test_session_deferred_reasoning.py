@@ -1,6 +1,7 @@
 """A reasoning level picked while a reply streams lands for the next turn, like a model pick (MP-24)."""
 import asyncio
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -17,7 +18,12 @@ from tests.waiting import async_wait_until
     ([('reasoning', {'effort': 'high'}), ('model', {'model': 'picked', 'reasoning': 'low'})], ('picked', 'low')),
     ([('model', {'model': 'gpt-6.3-astra'}), ('reasoning', {'effort': 'persistent'})],
      ('gpt-6.3-astra', 'persistent')),
-], ids=['level-model-level', 'model-with-level-then-level', 'level-then-model-with-level', 'persistent-on-target'])
+    ([('model', {'model': 'deep'})], ('deep', 'xhigh')),
+    ([('model', {'model': 'deep', 'reasoning': 'low'})], ('deep', 'low')),
+    ([('reasoning', {'effort': 'low'}), ('model', {'model': 'deep'})], ('deep', 'xhigh')),
+    ([('model', {'model': 'deep'}), ('reasoning', {'effort': 'low'})], ('deep', 'low')),
+], ids=['level-model-level', 'model-with-level-then-level', 'level-then-model-with-level', 'persistent-on-target',
+        'alias-level', 'alias-with-explicit-level', 'level-then-alias', 'alias-then-level'])
 async def test_levels_picked_during_a_running_turn_apply_to_the_next_turn_in_pick_order(
         tmp_path, monkeypatch, picks, expected):
     from gateway.session_contract import Submission
@@ -42,6 +48,11 @@ async def test_levels_picked_during_a_running_turn_apply_to_the_next_turn_in_pic
             api_mode='codex_responses', base_url='https://api.openai.com/v1'))
         authority.runner._resolve_session_agent_runtime = lambda **kw: (
             _running_model(authority, ref), {'provider': 'openai-api', 'base_url': 'https://api.openai.com/v1'})
+    if expected[0] == 'deep':  # an alias that bundles its own effort
+        from hermes_cli import model_switch
+        plain = model_switch.switch_model
+        monkeypatch.setattr(model_switch, 'switch_model', lambda **kw: replace(
+            plain(**kw), alias_named=True, reasoning_config={'enabled': True, 'effort': 'xhigh'}))
     authority.runner._set_session_reasoning_override = lambda *a: None
     try:
         await authority.submit(owner.actor, Submission('running', ref, {'text': 'RUNNING'}, 'queue'))

@@ -64,6 +64,18 @@ def ordinary_reasoning_config(config: Any, model: Any = "") -> Optional[dict]:
     return None if isinstance(resolved, dict) and is_persistent(resolved.get("effort")) else resolved
 
 
+def alias_reasoning_config(
+    effort: Any, provider: Any, model: Any, base_url: Any = None, api_mode: Any = None,
+) -> Optional[dict]:
+    """A ``/model`` alias's ``reasoning_effort`` as a reasoning config for the route it resolved to; None
+    when it names no level, or names ``persistent`` where the route does not offer it."""
+    from hermes_constants import parse_reasoning_effort
+
+    config = parse_reasoning_effort(effort)
+    refused = config and persistent_rejection(config.get("effort"), provider, model, base_url, api_mode)
+    return None if refused else config
+
+
 def persistent_rejection(
     effort: Any, provider: Any, model: Any, base_url: Any = None, api_mode: Any = None,
 ) -> Optional[str]:

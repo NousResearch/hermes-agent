@@ -4,18 +4,19 @@ The pick is authorized and validated when it arrives, kept durably in ``state_me
 wins, survives an owner restart), and committed through ``session.mutate``'s own writer by the
 drain at the next claim boundary, when nothing is executing. The running turn keeps its route.
 A level rides in the same slot beside the model pick and commits first, as ``apply_pending_reasoning``
-runs before a model pick: a level picked with a later model pick wins, a later level replaces it.
+runs before a model pick: a level picked with a later model pick (or bundled by its alias) wins, a later level replaces it.
 """
 import asyncio
 import logging
 from dataclasses import asdict
+from functools import partial
 
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
 
-def defer_pick(authority, actor, ref, params):
+def defer_pick(authority, actor, ref, params, *, level_last=False):
     """Record *params* (an authorized ``model`` or ``reasoning`` mutation refused only because a turn
     is running).
 
@@ -37,7 +38,7 @@ def defer_pick(authority, actor, ref, params):
     result = authority_persistence(authority).runtime.defer_model_pick(
         authority.epoch, key=key, digest=digest, session_id=ref.session_id, pick=DeferredPick(
             operation=operation, principal_id=actor.subject, request_id=params['request_id'], payload=params['payload'],
-            shown=shown))
+            shown=shown, level_last=level_last))
     return result
 
 
@@ -194,6 +195,8 @@ async def _apply_pick(authority, ref, live):
     # The model writer keeps a separate level in the durable slot until its own commit.
     target_first = ('application_id' in pick and
                     pick.get('reasoning', {}).get('payload', {}).get('effort') == 'persistent')
+    if 'reasoning' in pick and not pick.get('level_older'):
+        pick['level_last'] = True  # kept with the model pick once the level itself is committed
     if 'reasoning' in pick and not target_first:
         raw = await _commit_level(authority, ref, raw, pick, live)
         if raw is None:
@@ -205,7 +208,11 @@ async def _apply_pick(authority, ref, live):
         # that still applies mints a fresh token (the stored one is never replayed as consent).
         pick = {k: v for k, v in pick.items() if k != 'awaiting_confirm'}
     live.reask_pick = False
-    result = await _commit(authority, ref, pick, 'model')
+    prepare = None
+    if pick.get('level_last'):
+        from gateway.session_mutation_model import prepare_model
+        prepare = partial(prepare_model, alias_effort=False)
+    result = await _commit(authority, ref, pick, 'model', prepare=prepare)
     if result is None:
         return
     if result.get('status') == 'confirmation_required':

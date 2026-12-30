@@ -84,6 +84,7 @@ def reasoning_in_transaction(holder, conn, session_id, payload, prepared):
         pick.pop('reasoning', None)
         pick.get('payload', {}).pop('reasoning', None)
         if 'application_id' in pick:
+            pick['level_last'] = True
             conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json(pick), key))
         else:
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
@@ -213,7 +214,8 @@ def commit_chat_pick(holder, *, epoch, key, digest, session_id, params, result):
     return holder._execute_write(write)
 
 
-def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_id, request_id, payload, shown=None):
+def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_id, request_id, payload, shown=None,
+               level_last=False):
     """Record the ``model`` or ``reasoning`` pick *payload* (an authorized mutation refused only because a turn
     is running) under the receipt *key* and *digest*.
 
@@ -223,7 +225,7 @@ def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_i
     adopts), else the payload's model."""
     parse_mutation(operation, payload)
     pick = {'principal_id': principal_id, 'request_id': request_id, 'payload': payload,
-            'application_id': 'deferred-pick:' + request_id}
+            'application_id': 'deferred-pick:' + request_id, **({'level_last': True} if level_last else {})}
 
     def write(conn):
         _epoch(conn, epoch)
@@ -238,12 +240,14 @@ def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_i
         current = json.loads(stored[0]) if stored else {}
         if operation == 'reasoning':
             current.get('payload', {}).pop('reasoning', None)  # this level is newer than the one picked with the model
+            current.pop('level_older', None)
             value, picked = {**current, 'reasoning': pick}, {'effort': payload['effort']}
         else:
             # A level picked with this model is newer than one deferred before it, which it drops: the
             # slot never holds both, so committing the slot's level never strips the model's own.
             older = 'reasoning' in current and 'reasoning' not in payload
-            value = {**pick, **({'reasoning': current['reasoning']} if older else {})}
+            # ``level_older``: the model's alias may bundle an effort, which is then the newer of the two.
+            value = {**pick, **({'reasoning': current['reasoning'], 'level_older': True} if older else {})}
             picked = {'model': shown or payload['model']}
         result = {'session_id': session_id, 'operation': operation, 'status': 'deferred', **picked,
                   'revision': row[0], 'execution_generation': row[1]}

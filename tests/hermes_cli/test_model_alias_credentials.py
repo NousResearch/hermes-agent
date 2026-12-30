@@ -13,6 +13,26 @@ endpoint probe is actually handed, not just on the returned struct.
 import pytest
 
 
+@pytest.mark.parametrize("effort, expected", [
+    ("medium", {"enabled": True, "effort": "medium"}), (False, {"enabled": False}), (None, None),
+    ("persistent", None),  # not offered on this route
+])
+def test_alias_reasoning_reaches_switch_result(monkeypatch, effort, expected):
+    result, _ = _switch_to_alias(monkeypatch, {
+        "model": "theta-1", "provider": "custom", "base_url": ALIAS_HOST,
+        "reasoning_effort": effort,
+    })
+    assert result.success
+    assert result.reasoning_config == expected
+
+
+def test_the_full_model_id_routes_like_the_alias_but_not_with_its_effort(monkeypatch):
+    result, probed = _switch_to_alias(monkeypatch, {
+        "model": "theta-1", "provider": "openrouter", "base_url": ALIAS_HOST, "reasoning_effort": "xhigh"}, typed="theta-1")
+    assert result.success and result.resolved_via_alias == "theta" and probed["base_url"] == ALIAS_HOST
+    assert result.reasoning_config is None and not result.alias_named
+
+
 ALIAS_HOST = "https://theta.example.com/v1"
 DEFAULT_PROVIDER_SECRET = "sk-or-DEFAULT-PROVIDER-SECRET"
 
@@ -28,7 +48,7 @@ def _install_config(monkeypatch, alias_entry):
     return cfg
 
 
-def _switch_to_alias(monkeypatch, alias_entry):
+def _switch_to_alias(monkeypatch, alias_entry, typed="theta"):
     """Run ``/model theta`` and capture what the endpoint probe was given.
 
     Returns ``(result, probed)`` where ``probed`` holds the api_key/base_url
@@ -54,7 +74,7 @@ def _switch_to_alias(monkeypatch, alias_entry):
 
     monkeypatch.setattr(ms, "DIRECT_ALIASES", {})
     result = ms.switch_model(
-        raw_input="theta",
+        raw_input=typed,
         current_provider="openrouter",
         current_model="gpt-4",
         current_base_url="https://openrouter.ai/api/v1",

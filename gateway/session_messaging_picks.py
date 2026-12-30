@@ -75,9 +75,10 @@ async def _pick_model(authority, owner, live, payload, row):
     # next turn builds from, and the record step evicts the cached agent.
     await runner._record_model_switch(result, ctx, source=live.source, one_turn=False, picker=True)
     fields = {'model': result.new_model, 'provider': result.target_provider}
-    if 'reasoning' in payload:
-        _apply_reasoning(runner, live, payload['reasoning'])
-        fields['effort'] = payload['reasoning']
+    from agent.reasoning_effort import alias_reasoning_level
+    if level := payload.get('reasoning') or alias_reasoning_level(result):
+        _apply_reasoning(runner, live, level)
+        fields['effort'] = level
     return fields
 
 

@@ -80,7 +80,9 @@ def resolve_model_pick(**kwargs):
     return result
 
 
-async def prepare_model(authority, live, payload, prepared):
+async def prepare_model(authority, live, payload, prepared, *, alias_effort=True):
+    """Resolve and freeze a model pick. *alias_effort* False: a level picked after this model already
+    committed, so the effort its alias bundles is older and must not replace it."""
     from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
     from hermes_cli.model_switch import apply_model_selection
@@ -144,10 +146,17 @@ async def prepare_model(authority, live, payload, prepared):
     # and the endpoint-bound credential fields (inline key, key_env/api_key_env) drop on a route change.
     # Off-loop: the context-pin check can do cold-start disk I/O.
     frozen['model'] = await asyncio.to_thread(apply_model_selection, frozen.get('model'), result)
-    if 'reasoning' in payload:
-        # The level picked with the model lands in the same commit (as prepare_reasoning writes it).
+    from agent.reasoning_effort import alias_reasoning_level
+    if alias_effort and payload.get('confirm') and 'reasoning' not in payload:
+        # The confirmed resend of a deferred pick: a level chosen while it waited is still the newer one.
+        from gateway.session_persistence import authority_persistence
+        stored = await authority_persistence(authority).aio.runtime.deferred_pick(session_id)
+        waiting = stored.pick if stored is not None else {}
+        alias_effort = not (waiting.get('level_last') and waiting.get('awaiting_confirm') == payload['confirm'])
+    if level := payload.get('reasoning') or (alias_reasoning_level(result) if alias_effort else ''):
+        # The level picked with the model (else the one its alias bundles) lands in the same commit.
         from gateway.session_policy import pin_reasoning_effort
-        pin_reasoning_effort(frozen, payload['reasoning'], session=True)
+        pin_reasoning_effort(frozen, level, session=True)
     if old.follows_profile:
         # A committed /model holds while the profile still targets what it targets now (main's
         # composer_override_profile); a later profile edit supersedes it.

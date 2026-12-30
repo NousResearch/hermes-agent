@@ -107,7 +107,7 @@ class RuntimeMetaMixin:
     def defer_model_pick(self, epoch: int, *, key: str, digest: str, session_id: str, pick: DeferredPick) -> dict[str, Any]:
         parse_mutation(pick.operation, dict(pick.payload))
         entry = {"principal_id": pick.principal_id, "request_id": pick.request_id, "payload": rows.encode(dict(pick.payload)),
-                 "application_id": "deferred-pick:" + pick.request_id}
+                 "application_id": "deferred-pick:" + pick.request_id, **({"level_last": True} if pick.level_last else {})}
         state = self._state()
         with state.transaction() as staged:
             meta = staged.authority["meta"]
@@ -121,10 +121,11 @@ class RuntimeMetaMixin:
             current = json.loads(meta[slot]) if slot in meta else {}
             if pick.operation == "reasoning":
                 current.get("payload", {}).pop("reasoning", None)
+                current.pop("level_older", None)
                 value, picked = {**current, "reasoning": entry}, {"effort": pick.payload["effort"]}
             else:
                 older = "reasoning" in current and "reasoning" not in pick.payload
-                value = {**entry, **({"reasoning": current["reasoning"]} if older else {})}
+                value = {**entry, **({"reasoning": current["reasoning"], "level_older": True} if older else {})}
                 picked = {"model": pick.shown or pick.payload["model"]}
             result = {"session_id": session_id, "operation": pick.operation, "status": "deferred", **picked,
                       "revision": runtime["revision"], "execution_generation": runtime["generation"]}

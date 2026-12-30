@@ -17,6 +17,7 @@ from hermes_cli.providers import (
     LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
     host_mandated_api_mode, is_aggregator, normalize_provider, overlay_profile_id, resolve_provider_full)
 from hermes_cli.model_normalize import normalize_model_for_provider
+from hermes_cli.reasoning_persistent import alias_reasoning_config
 from agent.models_dev import (
     ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
@@ -189,6 +190,7 @@ class DirectAlias(NamedTuple):
     base_url: str
     api_key: str = ""
     key_env: str = ""
+    reasoning_effort: str | bool | None = None
 
 
 # Built-in direct aliases (extended via config.yaml model_aliases:)
@@ -226,12 +228,12 @@ def _load_direct_aliases(cfg: Optional[dict] = None) -> dict[str, DirectAlias]:
                 merged[key] = DirectAlias(
                     model=value.get("model", ""), provider=value.get("provider", "custom"),
                     base_url=value.get("base_url", ""), api_key=_clean(value.get("api_key", "")),
-                    key_env=_clean(value.get("key_env", "")))
+                    key_env=_clean(value.get("key_env", "")), reasoning_effort=value.get("reasoning_effort"))
             elif isinstance(value, dict):
                 merged[key] = DirectAlias(
                     model=_clean(value.get("model")), provider=_clean(value.get("provider")) or current_provider or "custom",
                     base_url=_clean(value.get("base_url", "")), api_key=_clean(value.get("api_key", "")),
-                    key_env=_clean(value.get("key_env", "")))
+                    key_env=_clean(value.get("key_env", "")), reasoning_effort=value.get("reasoning_effort"))
             else:
                 val = value.strip()
                 provider, model = val.split("/", 1) if "/" in val else (current_provider, val)
@@ -450,7 +452,7 @@ class ModelSwitchResult:
     error_message: str = ""
     warning_message: str = ""
     provider_label: str = ""
-    resolved_via_alias: str = ""
+    resolved_via_alias: str = ""; alias_named: bool = False; reasoning_config: Optional[dict] = None  # the NAMED alias's effort
     capabilities: Optional[ModelCapabilities] = None
     runtime_capabilities: Optional[dict[str, bool]] = None
     model_info: Optional[ModelInfo] = None
@@ -621,10 +623,9 @@ def parse_model_switch_args(raw: str) -> ModelSwitchRequest:
         errors.append(MODEL_SWITCH_ERR_ONCE_WITH_GLOBAL)
     if parsed.is_once and not parsed.model_input and not parsed.explicit_provider:
         errors.append(MODEL_SWITCH_ERR_ONCE_REQUIRES_TARGET)
-    if parsed.reasoning_effort:
-        from hermes_constants import parse_reasoning_effort
-        if parse_reasoning_effort(parsed.reasoning_effort) is None:
-            errors.append(MODEL_SWITCH_ERR_BAD_REASONING)
+    from hermes_constants import parse_reasoning_effort
+    if parsed.reasoning_effort and parse_reasoning_effort(parsed.reasoning_effort) is None:
+        errors.append(MODEL_SWITCH_ERR_BAD_REASONING)
     if parsed.model_input.strip().lower() == MODEL_SWITCH_RESET_TOKEN and (
             parsed.explicit_provider or parsed.reasoning_effort or parsed.is_global
             or parsed.is_session or parsed.is_once):
@@ -1216,7 +1217,7 @@ class _Switch:
     custom_providers: Optional[list]
     new_model: str = ""
     target_provider: str = ""
-    resolved_alias: str = ""
+    resolved_alias: str = ""; alias_named: bool = False; alias_reasoning: str | bool | None = None
     alias_endpoint_applied: bool = False
     provider_label: str = ""
     api_key: str = ""
@@ -1629,10 +1630,12 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
     else:
         _creds_for_current_provider(st)
 
-    # Direct alias override: use the alias's exact base_url if set.
+    # Direct alias override: its exact base_url; its effort only when the user named it (a full id reverse-matches too).
     if st.resolved_alias:
         _ensure_direct_aliases()
         da = DIRECT_ALIASES.get(st.resolved_alias)
+        if da is not None and st.raw_input.strip().lower() == st.resolved_alias:
+            st.alias_named, st.alias_reasoning = True, da.reasoning_effort
         if da is not None and da.base_url:
             _apply_direct_alias_endpoint(st, da)
             st.alias_endpoint_applied = True
@@ -1777,7 +1780,6 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
 
     # Carry the switched provider's request_overrides (custom_providers ``extra_body`` such as
     # chat_template_kwargs) so the gateway applies them like the default-provider path does.
-    request_overrides = None
     try:
         from hermes_cli.runtime_provider import _get_named_custom_provider, _custom_provider_request_overrides
         cp_for_ro = _get_named_custom_provider(st.target_provider)
@@ -1785,10 +1787,11 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
     except Exception:
         request_overrides = None
     return ModelSwitchResult(
+        reasoning_config=alias_reasoning_config(st.alias_reasoning, st.target_provider, st.new_model, st.base_url, st.api_mode),
         success=True, new_model=st.new_model, target_provider=st.target_provider,
         provider_changed=st.provider_changed, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode,
         request_overrides=dict(request_overrides or {}), warning_message=" | ".join(warnings) if warnings else "",
-        provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
+        provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, alias_named=st.alias_named, capabilities=capabilities,
         runtime_capabilities={
             k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
         model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)

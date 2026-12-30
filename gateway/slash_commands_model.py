@@ -429,7 +429,8 @@ class GatewayModelCommandsMixin:
             if one_turn:
                 return t("gateway.model.error_prefix", error=t("gateway.model.err_once_local"))
             from hermes_constants import parse_reasoning_effort
-            effort = (ctx.reasoning_effort or "").strip().lower()
+            from agent.reasoning_effort import alias_reasoning_level
+            effort = (ctx.reasoning_effort or "").strip().lower() or alias_reasoning_level(result)
             level = effort if parse_reasoning_effort(effort) is not None else ""
             from hermes_cli.reasoning_persistent import persistent_rejection
             if level and persistent_rejection(level, result.target_provider, result.new_model,
@@ -454,9 +455,12 @@ class GatewayModelCommandsMixin:
         reply = await self._model_switch_confirmation(
             result, ctx, one_turn=one_turn, picker=picker, global_error=global_error,
         )
+        if live is None and not one_turn and not ctx.reasoning_effort and getattr(result, "alias_named", False):
+            # A named alias is a preset: its effort, or none, replaces the session's. A plain pick keeps /reasoning.
+            self._set_session_reasoning_override(ctx.session_key, result.reasoning_config)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if level:
             # Committed with the local pick: only the config write-through and the reply remain.
-            saved = (ctx.persist_global and global_error is None
+            saved = (ctx.persist_global and ctx.reasoning_effort and global_error is None
                      and self._save_gateway_config_key("agent.reasoning_effort", level))
             reply += "\n" + t("gateway.reasoning.set_global" if saved else "gateway.reasoning.set_session",
                               effort=level)

@@ -233,7 +233,8 @@ def pending_card_target(session_key: str, request_id: str) -> tuple[threading.Ev
         entry = _entry_for_request(session_key, request_id)
         if entry is None or entry not in live_entries(_gateway_queues.get(session_key, [])):
             return None
-        return entry.event, entry.authority.get("chat_type", "")
+        scope = (entry.authority or {}).get("chat_type")
+        return (entry.event, scope) if scope else None
 
 
 def has_pending_request(session_key: str, request_id: Optional[str]) -> bool:

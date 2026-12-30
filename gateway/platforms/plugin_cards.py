@@ -29,7 +29,8 @@ class CardReplies:
             return target[0] if target else None
         if isinstance(card, ClarifyCard):
             pending = clarify_gateway.get_pending(card.clarify_id)
-            if pending and pending.session_key == card.session_key and tuple(pending.choices or ()) == card.choices:
+            if (pending and pending.session_key == card.session_key and pending.multi_select == card.multi_select
+                    and tuple(pending.choices or ()) == card.choices):
                 return pending.event
         return None
 

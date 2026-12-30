@@ -240,6 +240,8 @@ class Inbox:
         pass
 
     async def send(self, message):
+        if message.chat_id == 'undeliverable':
+            return Receipt(False, error='not sent')
         return Receipt(True, message_id='rendered')
 
     async def get_chat_info(self, chat_id):
@@ -295,8 +297,12 @@ def test_card_response_settles_only_the_rendered_request(install, mode, monkeypa
                                             asyncio.get_running_loop() is loop and user != "blocked"
                                             and (scope, chat, thread_id) == ("group", "room", "t"))
             for change in ({"chat_id": "other"}, {"thread_id": "other"}, {"choice": "always"},
-                           {"user_id": "visitor"}, {"user_id": "blocked"}, {"prompt_id": ""}, {"session_key": "other"}):
+                           {"user_id": "visitor"}, {"user_id": "blocked"}, {"selection": [0]},
+                           {"prompt_id": ""}, {"session_key": "other"}):
                 assert await _press(adapter, **change) == "refused"
+            with monkeypatch.context() as bots:
+                bots.setitem(adapter.config.extra, "bot_users", ["reviewer"])
+                assert await _press(adapter) == "refused"
             assert not a.event.is_set() and not b.event.is_set()
             gate.restrict_gateway_approval_card_to_deny(key, "b")
             assert await _press(adapter) == "refused"
@@ -335,6 +341,7 @@ def test_card_response_clarification_and_connection_lifetime(install, mode, monk
         assert await adapter.connect()
         try:
             question = await ask(True)
+            assert await _press(adapter, kind="clarify", prompt_id="q", selection=[0]) == "refused"
             assert await choose(0, user_id="visitor") == "refused"
             for indices in ((), (-1,), (2,), (True,), (1, 1)):
                 assert await choose(*indices) == "refused"
@@ -403,6 +410,65 @@ def test_card_response_rechecks_route_and_admission_for_a_live_waiter(install, m
             await wait
 
     asyncio.run(exercise())
+
+
+def test_card_response_requires_opt_in_and_successful_delivery(install):
+    assert not install("in_process", _REPLIES).failed_loads()
+    adapter = _adapter()
+    adapter.set_authorization_check(lambda *args, **kwargs: True)
+    choices = ["first", "second"]
+
+    async def exercise():
+        assert await adapter.connect()
+        try:
+            pending = clarify_gateway.register("q", _CARD_KEY, "Pick", choices,
+                                               authority={"chat_type": "group", "approvers": ["*"]})
+            tap = {"kind": "clarify", "prompt_id": "q", "choice": None, "selection": [0]}
+            assert not (await adapter.send_clarify("undeliverable", "Pick", choices, "q", _CARD_KEY,
+                                                   {"thread_id": "t"})).success
+            assert await _press(adapter, chat_id="undeliverable", **tap) == "refused"
+            assert (await adapter.send_clarify("room", "Pick", choices, "q", _CARD_KEY, {"thread_id": "t"})).success
+            await adapter.disconnect()
+            assert await _press(adapter, **tap) == "refused"
+            assert not pending.event.is_set()
+        finally:
+            clarify_gateway.clear_session(_CARD_KEY)
+            if adapter.is_connected:
+                await adapter.disconnect()
+
+    asyncio.run(exercise())
+
+
+def test_card_response_not_offered_to_non_card_platform(install):
+    assert not install("in_process", _REPLIES.replace("cards=True", "cards=False")).failed_loads()
+    adapter = _adapter()
+
+    async def exercise():
+        assert await adapter.connect()
+        try:
+            assert (await adapter.get_chat_info("ready"))["name"] == "False"
+        finally:
+            await adapter.disconnect()
+
+    asyncio.run(exercise())
+
+
+def test_card_response_binds_only_known_waiters_and_original_selection_mode(monkeypatch):
+    from approval import gate
+    from approval.gateway_wait import _ApprovalEntry
+    from gateway.platforms.plugin_cards import CardReplies
+    from hermes_sdk.platform import ClarifyCard
+
+    entry = _ApprovalEntry({"request_id": "a"})
+    entry.authority = None
+    monkeypatch.setitem(gate._gateway_queues, _CARD_KEY, [entry])
+    assert gate.pending_card_target(_CARD_KEY, "a") is None
+    question = clarify_gateway.register("q", _CARD_KEY, "Pick", ["one", "two"])
+    try:
+        assert CardReplies.target(ClarifyCard(_CARD_KEY, "q", ("one", "two"), True)) is None
+        assert CardReplies.target(ClarifyCard(_CARD_KEY, "q", ("one", "two"), False)) is question.event
+    finally:
+        clarify_gateway.clear_session(_CARD_KEY)
 
 
 def test_a_connected_hosted_transport_outlives_a_plugin_reload(install):

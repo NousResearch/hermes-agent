@@ -738,6 +738,7 @@ export const esOverrides = {
       'view.findInPage': 'Buscar en la página',
       'view.findNext': 'Siguiente coincidencia',
       'view.findPrevious': 'Coincidencia anterior',
+      'view.editPreview': 'Editar el archivo de la vista previa',
       'view.tabSlot.1': 'Cambiar a la pestaña 1',
       'view.tabSlot.2': 'Cambiar a la pestaña 2',
       'view.tabSlot.3': 'Cambiar a la pestaña 3',

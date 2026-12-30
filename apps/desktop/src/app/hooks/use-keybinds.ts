@@ -130,6 +130,8 @@ import {
 } from '../chat/composer/focus'
 import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
+import { editVisiblePreview } from '../chat/right-rail/preview-edit-shortcut'
+import { handlePreviewScrollKey } from '../chat/right-rail/preview-scroll-keys'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
 import { openSession, promoteSessionToMain } from '../open-session'
 import {
@@ -179,7 +181,7 @@ function handlePreComboKey(event: KeyboardEvent): boolean {
     return false
   }
 
-  return handleSubagentPopoverScrollKey(event)
+  return handleSubagentPopoverScrollKey(event) || handlePreviewScrollKey(event)
 }
 
 export interface KeybindRuntimeDeps {
@@ -507,6 +509,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // invisibly.
     'view.findNext': findNextMatch,
     'view.findPrevious': findPreviousMatch,
+    'view.editPreview': editVisiblePreview,
 
     'appearance.toggleMode': () => setMode(resolvedMode === 'dark' ? 'light' : 'dark'),
 

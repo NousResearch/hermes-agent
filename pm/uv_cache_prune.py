@@ -226,7 +226,9 @@ def _expand_build_requires(
         name, pin = req
         cached = dist_info_by_name.get(name, [])
         admitted = [entry for entry in cached if _pin_admits(pin, entry[0])]
-        for _version, dist_info in admitted or cached:
+        # A version that is not PEP 440 is never pruned, so its dependencies stay too.
+        unknown = [entry for entry in cached if entry not in admitted and _version_key(entry[0]) is None]
+        for _version, dist_info in [*admitted, *unknown] if admitted else cached:
             meta = dist_info / "METADATA"
             if not meta.is_file():
                 continue
@@ -346,10 +348,11 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
         if editable_dir.is_dir():
             shutil.rmtree(long_root(editable_dir), ignore_errors=True)
             pruned += 1
-    for family_dir in (family for kind in ("wheels-v*", "sdists-v*") for index in ("pypi", "index/*")
+    # A named index keeps PyPI's layout under a 16-digit hash of its URL.
+    for family_dir in (family for kind in ("wheels-v*", "sdists-v*")
+                       for index in ("pypi", "index/" + "[0-9a-f]" * 16)
                        for family in cache.glob(f"{kind}/{index}")):
-        # A named index keeps PyPI's layout under a 16-digit hash of its URL.
-        if not family_dir.is_dir() or not re.fullmatch(r"pypi|[0-9a-f]{16}", family_dir.name):
+        if not family_dir.is_dir():
             continue
         sdist = family_dir.relative_to(cache).parts[0].startswith("sdists-")
         for entry in family_dir.iterdir():

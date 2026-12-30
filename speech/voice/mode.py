@@ -1,8 +1,8 @@
 """Voice Mode -- push-to-talk recording and playback for the CLI.
 
 Capture via sounddevice, WAV via stdlib wave, STT via speech.transcription.transcriber,
-playback via sounddevice or system players. Optional deps: the ``audio-io`` / ``stt-whisper``
-extras, installed through PM (``hermes tools`` configures speech-to-text).
+playback via sounddevice or system players. Optional deps: the ``audio-io`` extra,
+installed through PM (``hermes tools`` configures speech-to-text).
 """
 
 import logging
@@ -1615,7 +1615,7 @@ def _check_plugin_stt_provider(provider: str) -> bool:
 
 # STT providers handled natively by speech.transcription.transcriber -> status label.
 _NATIVE_STT_LABELS = {
-    "local": "local faster-whisper",
+    "local": "on this machine",
     "local_command": "local command",
     "groq": "Groq",
     "openai": "OpenAI",
@@ -1655,7 +1655,7 @@ def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
         "STT provider: DISABLED in config (stt.enabled: false)" if not stt_enabled
         else f"STT provider: {stt_label}" if stt_label
         else ("STT provider: MISSING (run `hermes tools` and configure "
-              "Speech-to-Text: Local Whisper or a cloud provider)"),
+              "Speech-to-Text: Local transcription or a cloud provider)"),
     ]
     details += [f"Environment: {w}" for w in env_check["warnings"]]
     details += [f"Environment: {n}" for n in env_check.get("notices", [])]

@@ -39,7 +39,7 @@ export function sttSelectionValue(row: ToolProvider): string {
   return row.managed_nous_feature ? 'nous' : (row.stt_provider ?? '')
 }
 
-/** The row an agent's `stt.provider` names; unset is Local Whisper, the autodetect default. */
+/** The row an agent's `stt.provider` names; unset is Local transcription, the autodetect default. */
 export function selectedSttRow(rows: readonly ToolProvider[], value: string): ToolProvider | undefined {
   const current = value.trim().toLowerCase() || 'local'
 
@@ -103,7 +103,7 @@ function sttPicker({ rows, value, auto, commands, statusLabel, notInPlanLabel, a
   const local = selectedSttRow(rows, 'local')
 
   // What still needs doing: the pick's own setup, or (autodetect finds nothing that can run) Local
-  // Whisper's, the first choice autodetect tries.
+  // transcription's, the first choice autodetect tries.
   const setup = automatic
     ? auto === 'none' && local
       ? { notice: agentCopy.sttNothingReady, row: local }

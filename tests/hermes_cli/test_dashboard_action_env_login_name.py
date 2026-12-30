@@ -68,3 +68,33 @@ def test_a_pooled_backend_serving_another_profile_keeps_it_for_the_launch_profil
         hermes_scope.pop_state(token)
     assert env["HERMES_HOME"] == str(root / "profiles" / action[1])
     assert env.get("HERMES_DASHBOARD_BASIC_AUTH_USERNAME") == expected
+
+
+@pytest.mark.parametrize(("action", "expected"), [
+    (["-p", "other", "gateway", "restart"], "from-shell"),
+    (["-p", "other", "skills", "list"], None),
+])
+def test_a_gateway_started_for_the_served_profile_keeps_what_only_the_shell_exported(
+        tmp_path, monkeypatch, action, expected):
+    """A key the launch config names may exist only in the launching shell, and the served profile may
+    use it outside a credential field: its gateway keeps it, any other action's child does not."""
+    import hermes_constants
+    import hermes_scope
+
+    root = tmp_path / "hermes"
+    for name, config in (("work", "providers:\n  corp:\n    api_key_env: CORP_CRED\n"), ("other", "{}\n")):
+        (root / "profiles" / name).mkdir(parents=True)
+        (root / "profiles" / name / "config.yaml").write_text(config, encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
+    monkeypatch.setenv("CORP_CRED", "from-shell")
+    monkeypatch.setattr(hermes_constants, "_default_hermes_root_memo", None)
+
+    from hermes_cli.web_server_gateway import _profile_action_environment
+
+    token = hermes_scope.push_state(home=str(root / "profiles" / "other"))
+    try:
+        env = _profile_action_environment(action)
+    finally:
+        hermes_scope.pop_state(token)
+    assert env.get("CORP_CRED") == expected

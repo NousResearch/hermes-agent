@@ -1,7 +1,7 @@
-"""The environment of a gateway that an update restarts for another profile.
+"""The environment of a gateway started for another profile: by an update, ``gateway restart --all``, ...
 
-It is built from the updater's own environment, and a key the user's shell exported may be that
-gateway's only copy, also when the updater's config.yaml names the key as a credential. So
+It is built from the launching command's own environment, and a key the user's shell exported may be
+that gateway's only copy, also when the launcher's config.yaml names the key as a credential. So
 ``strip_launch_profile_env`` leaves such a name in place inside :func:`restart_environment`; every
 other child built for another profile loses it.
 

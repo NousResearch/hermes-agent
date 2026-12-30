@@ -2,8 +2,12 @@
 merely contains ``_ALLOWED_`` is script data and must survive the routed-child strip (#119539)."""
 
 import os
+from contextlib import contextmanager
 
-from terminal_backends.local import build_subprocess_env, strip_launch_profile_env
+import pytest
+
+from terminal_backends.local import (
+    build_subprocess_env, gateway_child_env, served_profile_child_env, strip_launch_profile_env)
 from terminal_backends.local_env_policy import is_profile_gate_env
 
 
@@ -49,7 +53,6 @@ def test_routed_child_gets_no_credential_the_launch_profiles_config_names(tmp_pa
     process serves, and the scrub asks the BOUND profile's config which names are credentials."""
     from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from terminal_backends.local import served_profile_child_env
 
     launch = tmp_path / ".hermes"
     other = launch / "profiles" / "other"
@@ -89,14 +92,20 @@ def _two_homes(tmp_path, monkeypatch, launch_config, other_config):
 
 def test_numbered_launch_credential_goes_and_process_wide_names_stay(tmp_path, monkeypatch):
     """The credential pool rotates ``<NAME>_2`` with ``<NAME>``; a credential field that builds a path
-    from ``${HOME}`` or ``${USER}`` does not make those names credentials."""
+    from ``${HOME}``, ``${USERPROFILE}`` or an XDG directory does not make those names credentials."""
     other = _two_homes(tmp_path, monkeypatch,
                        "model:\n  provider: custom\n  api_key: ${CORP_GATEWAY_CRED}\n"
-                       "platforms:\n  demo:\n    signing_key: ${HOME}/keys/${USER}.pem\n", "model: {}\n")
+                       "platforms:\n  demo:\n    signing_key: ${HOME}/keys/${USER}.pem\n"
+                       "  win:\n    signing_key: ${USERPROFILE}/keys/${LOGNAME}.pem\n"
+                       "  xdg:\n    signing_key: ${XDG_RUNTIME_DIR}/${TEMP}/${APPDATA}.pem\n"
+                       "  relay:\n    signing_key: ${GATEWAY_RELAY_INSTANCE_ID}\n", "model: {}\n")
     monkeypatch.setenv("CORP_GATEWAY_CRED_2", "launch-second")
-    env = strip_launch_profile_env({**os.environ, "HOME": "/home/me", "USER": "me"}, other)
+    host = {name: "host" for name in
+            ("HOME", "USER", "USERPROFILE", "LOGNAME", "XDG_RUNTIME_DIR", "TEMP", "APPDATA",
+             "GATEWAY_RELAY_INSTANCE_ID")}
+    env = strip_launch_profile_env({**os.environ, **host}, other)
     assert "CORP_GATEWAY_CRED_2" not in env
-    assert (env["HOME"], env["USER"]) == ("/home/me", "me")
+    assert {name: env.get(name) for name in host} == host
 
 
 def test_restarted_sibling_gateway_keeps_what_the_shell_exported(tmp_path, monkeypatch):
@@ -118,3 +127,115 @@ def test_restarted_sibling_gateway_keeps_what_the_shell_exported(tmp_path, monke
     env = strip_launch_profile_env(dict(os.environ), other)  # the rule is back once the restart env is built
     assert {name for name in needed if env.get(name) == "from-shell"} == set(needed)
     assert "CORP_PROVIDER_CRED" not in env
+
+
+@contextmanager
+def _bound(home):
+    from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    ht = set_hermes_home_override(str(home))
+    st = set_secret_scope(build_profile_secret_scope(home), profile_home=str(home))
+    try:
+        yield
+    finally:
+        reset_secret_scope(st)
+        reset_hermes_home_override(ht)
+
+
+def test_gateway_started_for_another_profile_keeps_what_the_shell_exported(tmp_path, monkeypatch):
+    """``hermes -p x gateway restart --all`` starts the host gateway with that home bound: a key only
+    the shell exported stays, as in the gateway an update restarts. A worker still loses it."""
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: CORP_PROVIDER_CRED\n",
+                       "terminal:\n  env_passthrough: [CORP_PROVIDER_CRED]\n")
+    monkeypatch.setenv("CORP_PROVIDER_CRED", "from-shell")
+    with _bound(other):
+        gateway = gateway_child_env(other)
+        worker = served_profile_child_env(target_home=other, inherit_credentials=True)
+    assert gateway.get("CORP_PROVIDER_CRED") == "from-shell"
+    assert "CORP_PROVIDER_CRED" not in worker
+
+
+@pytest.mark.parametrize("launch_slot", ["environment", "dotenv"])
+@pytest.mark.parametrize("other_dotenv", ["", "KEY_SLOT=OTHER_CRED\n"])
+def test_templated_key_pointer_is_read_with_its_own_profiles_values(tmp_path, monkeypatch, launch_slot, other_dotenv):
+    """``api_key_env: "${KEY_SLOT}"`` in the launch config names what KEY_SLOT is for the launch
+    profile, whatever the served profile calls its own."""
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: ${KEY_SLOT}\n", "model: {}\n")
+    if launch_slot == "environment":
+        monkeypatch.setenv("KEY_SLOT", "CORP_CRED")
+    else:
+        (tmp_path / ".hermes" / ".env").write_text("KEY_SLOT=CORP_CRED\n", encoding="utf-8")
+    (other / ".env").write_text(other_dotenv, encoding="utf-8")
+    monkeypatch.setenv("CORP_CRED", "launch")
+    monkeypatch.setenv("OTHER_CRED", "kept")
+    with _bound(other):
+        env = strip_launch_profile_env(dict(os.environ), other)
+    assert "CORP_CRED" not in env
+    assert env.get("OTHER_CRED") == "kept"
+
+
+@pytest.mark.parametrize("pointer, dotenv", [("${OWN_SLOT}", "OWN_SLOT=SHARED_CRED\n"), ("${USER}_CRED", "USER=WRONG\n")])
+def test_target_profiles_templated_key_pointer_keeps_the_shared_name(tmp_path, monkeypatch, pointer, dotenv):
+    """The target need not be the bound profile: its pointer still reads its own ``.env``, and a
+    process-wide name the process environment, as the config loader does."""
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: SHARED_CRED\n",
+                       "providers:\n  corp:\n    api_key_env: " + pointer + "\n")
+    (other / ".env").write_text(dotenv, encoding="utf-8")
+    monkeypatch.setenv("SHARED_CRED", "container")
+    monkeypatch.setenv("USER", "SHARED")
+    assert strip_launch_profile_env(dict(os.environ), other).get("SHARED_CRED") == "container"
+
+
+def test_target_profiles_pointer_never_reads_the_launch_environment(tmp_path, monkeypatch):
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: CORP_CRED\n",
+                       "providers:\n  corp:\n    api_key_env: ${OWN_SLOT}\n")
+    monkeypatch.setenv("CORP_CRED", "launch")
+    monkeypatch.setenv("OWN_SLOT", "CORP_CRED")
+    assert "CORP_CRED" not in strip_launch_profile_env(dict(os.environ), other)
+
+
+def test_name_the_managed_config_declares_is_every_profiles(tmp_path, monkeypatch):
+    named = "providers:\n  corp:\n    api_key_env: ORG_CRED\n"
+    other = _two_homes(tmp_path, monkeypatch, named, "model: {}\n")
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(named, encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("ORG_CRED", "container")
+    assert strip_launch_profile_env(dict(os.environ), other).get("ORG_CRED") == "container"
+
+
+def test_unreadable_launch_config_still_names_its_credentials(tmp_path, monkeypatch):
+    """A config.yaml broken by an edit is read from its newest good backup, as the scrub reads it."""
+    from hermes_cli.config_backups import backup_config
+
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: CORP_CRED\n", "model: {}\n")
+    monkeypatch.setenv("CORP_CRED", "launch")
+    config = tmp_path / ".hermes" / "config.yaml"
+    backup_config(config, "good")
+    config.write_text("providers: [unclosed\n", encoding="utf-8")
+    assert "CORP_CRED" not in strip_launch_profile_env(dict(os.environ), other)
+
+
+def test_unreachable_config_backend_stops_no_child(tmp_path, monkeypatch):
+    """``ConfigBackendUnavailable`` is a SystemExit. A target whose config cannot be fetched declares
+    nothing, so the launch credential goes; a gateway start does not ask for that config."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.config_store import ConfigStore
+
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: CORP_CRED\n", "model: {}\n")
+    monkeypatch.setenv("CORP_CRED", "launch")
+    real, asked = ConfigStore.read, []
+
+    def read(store, *args, **kwargs):
+        if store.config_path.parent == other:
+            asked.append(store)
+            raise ConfigBackendUnavailable("plane down")
+        return real(store, *args, **kwargs)
+
+    monkeypatch.setattr(ConfigStore, "read", read)
+    assert gateway_child_env(other)
+    assert asked == []
+    assert "CORP_CRED" not in strip_launch_profile_env(dict(os.environ), other)
+    assert asked

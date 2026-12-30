@@ -34,7 +34,8 @@ from hermes_cli.process_identity import own_process_groups, release_process_grou
 from gateway import systemd_scope
 from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
-from terminal_backends.sibling_restart import building_restart_environment
+from terminal_backends.launch_config_names import launch_config_residue
+from terminal_backends.sibling_restart import building_restart_environment, restart_environment
 from terminal_backends.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
     _HERMES_PROVIDER_ENV_FORCE_PREFIX, _NUMBERED_SIBLING_RE, _is_always_strip, _is_op_vault_auth,
@@ -652,7 +653,8 @@ def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = 
     password verifier, which the Tier-1 scrub removes from every other child: either may come only
     from the process env (systemd ``Environment=``) while the rest sits in config.yaml."""
     source = os.environ if base is None else base
-    env = keep_deployment_stamps(_profile_child_env(base, target_home, True), source)
+    with restart_environment():  # a key only the launching shell exported may be this gateway's one copy
+        env = keep_deployment_stamps(_profile_child_env(base, target_home, True), source)
     return keep_launch_login_name(env, target_home, source)
 
 
@@ -735,18 +737,8 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
         set(load_env_file(launch_home / ".env")) | set(launch_dotenv_keys())
         | (set(TERMINAL_CONFIG_ENV_MAP.values()) if bridged_terminal else set()) | set(source_supplied_names())
         if not is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
-    # A credential the launch config.yaml names (``api_key: ${VAR}``, ``api_key_env: VAR``) and the
-    # launch environment itself supplied is in no .env, and the scrub only knows the names the
-    # BOUND profile's config declares. Kept: a name the target's own (or the managed) config declares
-    # too and a standard provider name (the scrub takes both from a child that is scrubbed), process-wide
-    # names (``${HOME}``), and all of them in the gateway an update restarts (``sibling_restart``).
-    launch_declared = {name for name in _home_declared_key_env(launch_home)
-                       if not is_global_env(name) and not _is_provider_env_blocklisted(name, frozenset())}
-    target_declared = _home_declared_key_env(Path(target))
-    for key in () if building_restart_environment() else {k.upper() for k in env} - managed_names:
-        spellings = {key, _NUMBERED_SIBLING_RE.sub("", key)}  # ``<NAME>_2``.. is the same credential, as in the scrub
-        if spellings & launch_declared and not spellings & target_declared:
-            residue_names.add(key)
+    if not building_restart_environment():  # a gateway keeps them and reads neither config (``sibling_restart``)
+        residue_names |= launch_config_residue({k.upper() for k in env} - managed_names, launch_home, Path(target))
     drop_bridge_markers(env)  # the LAUNCH profile's YAML values and their markers, never the target's
     for key in [k for k in env if k.upper() in residue_names]:
         del env[key]

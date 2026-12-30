@@ -146,7 +146,10 @@ describe('secret-shaped fields', () => {
 
   it.each([
     ['inside a secret element', '<div data-secret><select>OPTIONS</select></div>'],
-    ['tied to a filled password field', '<input type="password" aria-describedby="hint" /><select id="hint">OPTIONS</select>'],
+    [
+      'tied to a filled password field',
+      '<input type="password" aria-describedby="hint" /><select id="hint">OPTIONS</select>'
+    ],
     ['with an option tied to one', '<input type="password" aria-describedby="hint" /><select>OPTIONS</select>']
   ])('keeps the options of a dropdown %s on the page', (_where, html) => {
     const id = html.includes('id="hint"') ? '' : ' id="hint"'
@@ -198,7 +201,8 @@ describe('secret-shaped fields', () => {
     page('<input id="pw" type="password" /><button>Show</button>')
     const pw = document.getElementById('pw') as HTMLInputElement
     pw.value = 'Made-Up-Secret-123'
-    const trip = () => (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
+    const trip = () =>
+      (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
 
     trip()
     pw.type = 'text'
@@ -245,8 +249,14 @@ describe('elements tied to a password field by markup', () => {
   const ties: [string, string][] = [
     ['label[for]', '<label id="target" for="pw">@</label><input id="pw" type="password" />'],
     ['a wrapping label', '<label id="target" tabindex="0">@ <input /><input id="pw" type="password" /></label>'],
-    ['an aria-labelledby source', '<button id="target">@</button><input id="pw" type="password" aria-labelledby="no target" />'],
-    ['an aria-describedby hint', '<p id="target" tabindex="0">@</p><input id="pw" type="password" aria-describedby="no target" />'],
+    [
+      'an aria-labelledby source',
+      '<button id="target">@</button><input id="pw" type="password" aria-labelledby="no target" />'
+    ],
+    [
+      'an aria-describedby hint',
+      '<p id="target" tabindex="0">@</p><input id="pw" type="password" aria-describedby="no target" />'
+    ],
     [
       'a focusable child of a hint',
       '<p id="hint">Strength <a id="target" href="#x">@</a></p><input id="pw" type="password" aria-describedby="hint" />'
@@ -298,7 +308,10 @@ describe('elements tied to a password field by markup', () => {
   // no-break space is part of an id.
   it('follows an id that contains a no-break space as one id', () => {
     const odd = 'target\u00a0hint'
-    show(`<button title="Check">${held}</button><output tabindex="0">${held}</output><input id="pw" type="password" />`, held)
+    show(
+      `<button title="Check">${held}</button><output tabindex="0">${held}</output><input id="pw" type="password" />`,
+      held
+    )
     document.querySelector('button')!.id = odd
     document.getElementById('pw')!.id = odd + '\u00a0pw'
     document.querySelector('input')!.setAttribute('aria-describedby', `gone\t${odd}\n`)
@@ -319,7 +332,9 @@ describe('elements tied to a password field by markup', () => {
     show(html, 'Password')
 
     expect(inventory({}).elements?.map(e => e.label)).toContain('Password')
-    expect(actInPage(document, {}, { kind: 'locate', selector: '#target' }).acted).toMatch(/^looking at \w+ "Password"$/)
+    expect(actInPage(document, {}, { kind: 'locate', selector: '#target' }).acted).toMatch(
+      /^looking at \w+ "Password"$/
+    )
   })
 
   it('falls back to the next name the element offers', () => {
@@ -356,7 +371,11 @@ describe('elements tied to a password field by markup', () => {
   })
 
   it('leaves an element with no tie to the field alone, whatever the field holds', () => {
-    show('<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>', 'x', '1')
+    show(
+      '<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>',
+      'x',
+      '1'
+    )
 
     expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-password', 'btn-step-1-of-2'])
   })
@@ -391,8 +410,14 @@ describe('elements tied to a password field by markup', () => {
     document.getElementById('pw')!.setAttribute('aria-describedby', 'gone ' + (odd + ' ').repeat(300))
 
     for (const engine of [actInPage, injected()]) {
-      expect(engine(document, {}, { kind: 'elements' }).elements?.map(e => e.label)).toEqual(['Save changes', 'Close', ''])
-      expect(engine(document, {}, { kind: 'locate', selector: 'button' }).acted).toBe('looking at button "Save changes"')
+      expect(engine(document, {}, { kind: 'elements' }).elements?.map(e => e.label)).toEqual([
+        'Save changes',
+        'Close',
+        ''
+      ])
+      expect(engine(document, {}, { kind: 'locate', selector: 'button' }).acted).toBe(
+        'looking at button "Save changes"'
+      )
     }
   })
 
@@ -1086,7 +1111,10 @@ describe('dropdown', () => {
     country.addEventListener('change', () => {
       document.getElementById('region')!.outerHTML =
         '<select id="region" aria-label="Region"><option>Ontario</option><option>Quebec</option></select>'
-      document.getElementById('account')!.outerHTML = account.replace('</select>', '<option>Made-Up-Secret-2</option></select>')
+      document.getElementById('account')!.outerHTML = account.replace(
+        '</select>',
+        '<option>Made-Up-Secret-2</option></select>'
+      )
     })
 
     const listed = act(document, holder, { kind: 'elements' }).elements!
@@ -1499,9 +1527,18 @@ describe('a field and its own label', () => {
     ['for=', `<label for="pw">Password ${typed}</label><input id="pw" type="password">`],
     ['wrapped', `<label>Password ${typed}<input id="pw" type="password"></label>`],
     ['split over elements', '<label>Password <b>tr0u</b><i>b4dor&amp;3</i><input id="pw" type="password"></label>'],
-    ['in other case and spacing', `<label for="pw">Password\n ${typed.toUpperCase()} </label><input id="pw" type="password">`],
-    ['a second label', `<label for="pw">Password</label><label for="pw">${typed}</label><input id="pw" type="password">`],
-    ['cut short', `<label for="pw">${'<i></i>'.repeat(1990)}${typed.slice(0, 6)}<b>${typed.slice(6)}</b></label><input id="pw" type="password">`],
+    [
+      'in other case and spacing',
+      `<label for="pw">Password\n ${typed.toUpperCase()} </label><input id="pw" type="password">`
+    ],
+    [
+      'a second label',
+      `<label for="pw">Password</label><label for="pw">${typed}</label><input id="pw" type="password">`
+    ],
+    [
+      'cut short',
+      `<label for="pw">${'<i></i>'.repeat(1990)}${typed.slice(0, 6)}<b>${typed.slice(6)}</b></label><input id="pw" type="password">`
+    ],
     ['a neighbour in the same label', `<label>${typed}<input id="next"><input id="pw" type="password"></label>`]
   ])('never takes a typed password copied into the label: %s', (_kind, html) => {
     for (const engine of [actInPage, new Function('return ' + actEngineSource())() as typeof actInPage]) {
@@ -1510,7 +1547,10 @@ describe('a field and its own label', () => {
 
       field.value = typed
 
-      const told = [engine(document, holder, { kind: 'elements' }), engine(document, holder, { kind: 'locate', selector: '#pw' })]
+      const told = [
+        engine(document, holder, { kind: 'elements' }),
+        engine(document, holder, { kind: 'locate', selector: '#pw' })
+      ]
 
       // Shown as plain text by the page's own toggle, it is still a password.
       field.type = 'text'
@@ -1537,7 +1577,9 @@ describe('scrolled controls', () => {
   }
 
   it('keeps what was scrolled past, and still leaves out what is parked off the page', () => {
-    const holder = page('<a href="#m" data-top="-9999">Skip</a><button data-top="10">First</button><button data-top="3000">Last</button>')
+    const holder = page(
+      '<a href="#m" data-top="-9999">Skip</a><button data-top="10">First</button><button data-top="3000">Last</button>'
+    )
 
     scrolledTo(0)
     const { ref } = inventory(holder).elements![0]
@@ -1560,7 +1602,9 @@ describe('scrolled controls', () => {
 
     scrolledTo(0)
     ;(document as unknown as { elementFromPoint: unknown }).elementFromPoint = (_x: number, y: number) =>
-      (y >= 100 && y < 200 && Array.from(box.children).find(el => Math.abs(el.getBoundingClientRect().top + 20 - y) < 20)) ||
+      (y >= 100 &&
+        y < 200 &&
+        Array.from(box.children).find(el => Math.abs(el.getBoundingClientRect().top + 20 - y) < 20)) ||
       (y >= 100 && y < 200 ? box : document.getElementById('rest'))
 
     expect(inventory(holder).elements!.map(entry => entry.label)).toEqual(['Top row', 'Middle', 'End row'])
@@ -1609,7 +1653,9 @@ describe('one control per handle, across components and frames', () => {
     const cards = document.querySelectorAll('shop-card')
     const again = document.createElement('shop-card')
 
-    again.attachShadow({ mode: 'open' }).innerHTML = `<label for="email">Shipping</label><input ${attr}="email" id="email">`
+    again.attachShadow({
+      mode: 'open'
+    }).innerHTML = `<label for="email">Shipping</label><input ${attr}="email" id="email">`
     cards[0].remove()
     cards[1].replaceWith(again)
     inventory(holder)
@@ -1619,9 +1665,14 @@ describe('one control per handle, across components and frames', () => {
   })
 
   it('tells a selector only when it leads to that very control', () => {
-    const holder = page('<button id="go" style="display: none">Old</button><button id="go">New</button><button id="one">One</button><div id="slot"></div>')
+    const holder = page(
+      '<button id="go" style="display: none">Old</button><button id="go">New</button><button id="one">One</button><div id="slot"></div>'
+    )
 
-    frameIn(document.getElementById('slot')!, '<button id="one">Framed</button><button data-testid="only">Only</button>')
+    frameIn(
+      document.getElementById('slot')!,
+      '<button id="one">Framed</button><button data-testid="only">Only</button>'
+    )
 
     expect(inventory(holder).elements!.map(entry => [entry.label, entry.selector])).toEqual([
       ['New', '#go'],
@@ -1652,12 +1703,19 @@ describe('one control per handle, across components and frames', () => {
     expect(actInPage(document, holder, { kind: 'type', selector: '#email', text: 'Ada' }).acted).toContain('Billing')
 
     document.querySelectorAll('shop-card')[1].remove()
-    expect(actInPage(document, holder, { kind: 'type', selector: '#email', text: 'Oops' }).error).toContain('another part')
+    expect(actInPage(document, holder, { kind: 'type', selector: '#email', text: 'Oops' }).error).toContain(
+      'another part'
+    )
     expect(other.shadowRoot!.querySelector('input')!.value).toBe('')
   })
 
-  it.each([['Item', 'Item', 'Item 1'], ['Item 1', 'Item', 'Item']])('gives %s, %s and %s a ref each', (...labels) => {
-    const refs = inventory(page(labels.map(label => `<button>${label}</button>`).join(''))).elements!.map(entry => entry.ref)
+  it.each([
+    ['Item', 'Item', 'Item 1'],
+    ['Item 1', 'Item', 'Item']
+  ])('gives %s, %s and %s a ref each', (...labels) => {
+    const refs = inventory(page(labels.map(label => `<button>${label}</button>`).join(''))).elements!.map(
+      entry => entry.ref
+    )
 
     expect(new Set(refs).size).toBe(3)
   })
@@ -1665,7 +1723,9 @@ describe('one control per handle, across components and frames', () => {
 
 it.each(['tabindex="0"', 'onclick="1"'])('lists the options in a box with %s one by one', attr => {
   const hand = 'style="cursor: pointer"'
-  const holder = page(`<div ${attr}><span ${hand}>Yes</span><span ${hand}>No</span></div><button><i ${hand}>Save</i></button>`)
+  const holder = page(
+    `<div ${attr}><span ${hand}>Yes</span><span ${hand}>No</span></div><button><i ${hand}>Save</i></button>`
+  )
 
   expect(inventory(holder).elements!.map(entry => entry.label)).toEqual(['YesNo', 'Save', 'Yes', 'No'])
 })

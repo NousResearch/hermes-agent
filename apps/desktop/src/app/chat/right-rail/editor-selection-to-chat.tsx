@@ -21,7 +21,11 @@ function selectedCode({ doc, selection }: EditorState) {
   const start = doc.lineAt(from).number
 
   // Ending at column 0 selects the break before that line, not the line.
-  return { end: to === last.from ? Math.max(start, last.number - 1) : last.number, start, text: doc.sliceString(from, to) }
+  return {
+    end: to === last.from ? Math.max(start, last.number - 1) : last.number,
+    start,
+    text: doc.sliceString(from, to)
+  }
 }
 
 /** `text` as a fenced block under its file and lines. The fence outgrows any backticks inside. */

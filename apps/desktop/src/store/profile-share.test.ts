@@ -272,50 +272,51 @@ describe('runExportProfileFlow', () => {
     { source: "the menu's machine", selected: 'ssh-1', active: null, reached: 'ssh-1' },
     { source: "the menu's machine over the active one", selected: 'local', active: 'ssh-1', reached: 'local' },
     { source: 'the active machine', selected: undefined, active: 'remote-1', reached: 'remote-1' }
-  ])('saves an Electron export from $source and sends no path of this computer', async ({ active, reached, selected }) => {
-    const { runExportProfileFlow } = await import('./profile-share')
-    const { $notifications } = await import('./notifications')
-    $notifications.set([])
-    vi.mocked(getApiRequestConnection).mockReturnValue(active)
-    // The agent on screen is a namesake on a third machine: its skin stays out of this archive.
-    activateConnectionSkins('homelab')
-    ingestBackendSkin({ name: 'mono' }, { apply: false, connectionId: 'homelab', profile: 'glam' })
-    const selectSavePath = vi.fn()
+  ])(
+    'saves an Electron export from $source and sends no path of this computer',
+    async ({ active, reached, selected }) => {
+      const { runExportProfileFlow } = await import('./profile-share')
+      const { $notifications } = await import('./notifications')
+      $notifications.set([])
+      vi.mocked(getApiRequestConnection).mockReturnValue(active)
+      // The agent on screen is a namesake on a third machine: its skin stays out of this archive.
+      activateConnectionSkins('homelab')
+      ingestBackendSkin({ name: 'mono' }, { apply: false, connectionId: 'homelab', profile: 'glam' })
+      const selectSavePath = vi.fn()
 
-    const downloadArchive = vi.fn(async (..._args: unknown[]) => {
-      expect($notifications.get()).toMatchObject([{ kind: 'info', message: 'glam' }])
+      const downloadArchive = vi.fn(async (..._args: unknown[]) => {
+        expect($notifications.get()).toMatchObject([{ kind: 'info', message: 'glam' }])
 
-      return { filename: 'glam.tar.gz', path: 'C:\\Users\\Example\\agent.tar.gz' }
-    })
-
-    window.hermesDesktop = { profile: { downloadArchive }, selectSavePath } as unknown as Window['hermesDesktop']
-
-    try {
-      await expect(runExportProfileFlow('glam', { connectionId: selected })).resolves.toBe(
-        'C:\\Users\\Example\\agent.tar.gz'
-      )
-      expect(downloadArchive).toHaveBeenCalledExactlyOnceWith('glam', {
-        connectionId: reached,
-        extraFiles: { 'desktop.json': expect.any(String) },
-        title: expect.any(String)
+        return { filename: 'glam.tar.gz', path: 'C:\\Users\\Example\\agent.tar.gz' }
       })
-      const { extraFiles } = downloadArchive.mock.calls[0]![1] as { extraFiles: Record<string, string> }
-      expect(JSON.parse(extraFiles['desktop.json']!).skin).toBe(skinPref.resolve('glam'))
-      expect(selectSavePath).not.toHaveBeenCalled()
-      expect($notifications.get()).toMatchObject([
-        { kind: 'success', message: 'C:\\Users\\Example\\agent.tar.gz' }
-      ])
-      downloadArchive.mockResolvedValueOnce(null as never)
-      $notifications.set([])
-      await expect(runExportProfileFlow('glam', { connectionId: selected })).resolves.toBeNull()
-      expect($notifications.get()).toEqual([])
-    } finally {
-      vi.mocked(getApiRequestConnection).mockReturnValue(null)
-      Reflect.deleteProperty(window, 'hermesDesktop')
-      $notifications.set([])
-      __resetBackendSkinSync()
+
+      window.hermesDesktop = { profile: { downloadArchive }, selectSavePath } as unknown as Window['hermesDesktop']
+
+      try {
+        await expect(runExportProfileFlow('glam', { connectionId: selected })).resolves.toBe(
+          'C:\\Users\\Example\\agent.tar.gz'
+        )
+        expect(downloadArchive).toHaveBeenCalledExactlyOnceWith('glam', {
+          connectionId: reached,
+          extraFiles: { 'desktop.json': expect.any(String) },
+          title: expect.any(String)
+        })
+        const { extraFiles } = downloadArchive.mock.calls[0]![1] as { extraFiles: Record<string, string> }
+        expect(JSON.parse(extraFiles['desktop.json']!).skin).toBe(skinPref.resolve('glam'))
+        expect(selectSavePath).not.toHaveBeenCalled()
+        expect($notifications.get()).toMatchObject([{ kind: 'success', message: 'C:\\Users\\Example\\agent.tar.gz' }])
+        downloadArchive.mockResolvedValueOnce(null as never)
+        $notifications.set([])
+        await expect(runExportProfileFlow('glam', { connectionId: selected })).resolves.toBeNull()
+        expect($notifications.get()).toEqual([])
+      } finally {
+        vi.mocked(getApiRequestConnection).mockReturnValue(null)
+        Reflect.deleteProperty(window, 'hermesDesktop')
+        $notifications.set([])
+        __resetBackendSkinSync()
+      }
     }
-  })
+  )
 })
 
 describe('importProfileBundle', () => {

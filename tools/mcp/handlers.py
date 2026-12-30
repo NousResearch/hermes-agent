@@ -21,7 +21,7 @@ import time
 from contextlib import asynccontextmanager
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from hermes_platform import declaration
 from tools.clean_truncation import truncate_middle
@@ -1176,7 +1176,10 @@ def _deregister_mcp_tool_all_scopes(server, tool_name: str) -> None:
     a cached/lazy name is not proof this server still owns the registry name."""
     from tools.registry import registry
 
-    key = server if isinstance(server, (str, tuple)) else _server_key_for_task(server)
+    key = cast(
+        _models.ServerKey,
+        server if isinstance(server, (str, tuple)) else _server_key_for_task(server),
+    )
     toolset = f"mcp-{_key_name(key)}"
     with _store.lock:
         scopes = set(_store.tool_scopes.get(key, ()))

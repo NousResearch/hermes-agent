@@ -19,6 +19,7 @@ class SubmittedPrompt(str):
     """Keep the human submission time through /queue and gateway adoption, not dequeue time."""
 
     submitted_at: float
+    opens_with_paste: bool = False
 
     def __new__(cls, text: str, *, submitted_at: float | None = None):
         item = super().__new__(cls, text)
@@ -31,6 +32,7 @@ class AutomaticPrompt(str):
 
     verify_at: float = 0.0
     human_text: str = ""
+    opens_with_paste: bool = False
     typed: bool = False  # a person asked for this turn: a command they typed built it (``/goal``, ``/plan``, ``/retry``)
 
     def __new__(cls, text, *, verify_at=0.0, human_text=""):
@@ -465,9 +467,21 @@ class CLILoopsMixin:
             items = list(gateway_queue.queued_rows(self, store))
         return items + [(None, item) for item in self._pending_input_items()]
 
+    # First lines of multi-line pastes that stayed unfolded in the composer and look like a command.
+    _pasted_command_lines: frozenset[str] = frozenset()
+
+    def _queued_paste(self, text: str, source=None):
+        """Queue entry with pastes expanded. One that opens with a paste is a message for the model: its
+        first characters are pasted, so the input loop must not read them as ``!`` shell or ``/command``."""
+        item = queued_text(self._expand_paste_references(text), source)  # ty: ignore[missing-attribute]  # CLIStreamMixin
+        first_line, newline, _ = text.lstrip().partition("\n")
+        item.opens_with_paste = (first_line.startswith("[Pasted text #") and item != text) or (
+            bool(newline) and first_line.rstrip() in self._pasted_command_lines)
+        return item
+
     def _queue_enqueue(self, text: str) -> None:
         from cli import _cprint
-        payload = queued_text(self._expand_paste_references(text), _slash_origin.get() or text)
+        payload = self._queued_paste(text, _slash_origin.get() or text)
         store = self._gateway_queue_store() if self._agent_running else None
         if store is not None:
             # #134889 N5: the gateway's durable FIFO holds it (committed at accept, kept across an owner
@@ -562,7 +576,7 @@ class CLILoopsMixin:
             _cprint(f"  {t('cli.queue.usage_edit')}")
             return
         new_prompt = bits[1]
-        new_text = queued_text(self._expand_paste_references(new_prompt.strip()))
+        new_text = self._queued_paste(new_prompt.strip())
         items = self._queue_items()
         owned = sum(1 for admission, _ in items if admission)
         if 1 <= idx <= owned:
@@ -660,7 +674,7 @@ class CLILoopsMixin:
                 else:  # provably not taken (the turn is past its last tool call): runs as the next message
                     self._queue_enqueue(payload)
         else:
-            self._pending_input.put(queued_text(payload))
+            self._pending_input.put(self._queued_paste(payload))
             _cprint(f"  {t('cli.steer.no_agent_queued', preview=_preview(payload))}")
 
     # ────────────────────────────────────────────────────────────────

@@ -1,5 +1,6 @@
 """Stop of a queued API run that the drain claims mid-stop interrupts the claim, never 409s."""
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -43,3 +44,68 @@ async def test_stop_of_queued_run_claimed_before_cancel_commit_interrupts_the_cl
         for task in list(api._active_run_tasks.values()):
             task.cancel()
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_interrupt_claim_reaps_the_adopted_turn_only_after_stop():
+    """An authority Stop must clean up processes owned by the exact adopted turn."""
+    from gateway.platforms.api_server_authority_runs import interrupt_claim
+
+    ref = SessionRef("default", "api-session")
+    agent = SimpleNamespace()
+
+    async def interrupt(_actor, _ref, _generation, *, on_stopped):
+        on_stopped(True)
+
+    authority = SimpleNamespace(adopted={ref.session_id: (7, agent)}, interrupt=interrupt)
+    with patch("gateway.platforms.api_server._reap_disconnected_agent_processes") as reap:
+        assert await interrupt_claim(authority, object(), ref, 7) is True
+    reap.assert_called_once_with(agent, source="api_server_run_stop")
+
+
+@pytest.mark.asyncio
+async def test_interrupt_claim_does_not_reap_when_stop_did_not_land():
+    """A Stop racing a finished turn must not reap the next turn's processes."""
+    from gateway.platforms.api_server_authority_runs import interrupt_claim
+
+    ref = SessionRef("default", "api-session")
+    agent = SimpleNamespace()
+
+    async def interrupt(_actor, _ref, _generation, *, on_stopped):
+        on_stopped(False)
+
+    authority = SimpleNamespace(adopted={ref.session_id: (7, agent)}, interrupt=interrupt)
+    with patch("gateway.platforms.api_server._reap_disconnected_agent_processes") as reap:
+        assert await interrupt_claim(authority, object(), ref, 7) is False
+    reap.assert_not_called()
+
+
+class _AwaitableCancelledTask:
+    def __init__(self):
+        self.cancelled = False
+
+    def done(self):
+        return False
+
+    def cancel(self):
+        self.cancelled = True
+
+    def __await__(self):
+        async def _finish():
+            return None
+        return _finish().__await__()
+
+
+@pytest.mark.asyncio
+async def test_authority_sse_disconnect_stops_canonical_run_before_observer_cancel(api):
+    """Authority-backed SSE disconnects must stop the durable admission, not only the observer."""
+    task = _AwaitableCancelledTask()
+    with patch(
+        "gateway.platforms.api_server_authority_runs.stop_run",
+        new_callable=AsyncMock,
+    ) as stop:
+        await api._drain_session_stream_task_on_disconnect(
+            "run-disconnect", task, interrupt_message="SSE client disconnected", shield_wait=False
+        )
+    stop.assert_awaited_once_with(api, "run-disconnect")
+    assert task.cancelled is True

@@ -3121,6 +3121,15 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         """Preserve live run control refs until the executor-backed turn actually exits."""
         agent = self._active_run_agents.get(run_id)
         if agent is None:
+            if getattr(self.gateway_runner, "session_authority", None) is not None:
+                # Authority-backed session streams do not populate the legacy
+                # _active_run_agents map. Stop the canonical admission before
+                # cancelling this observer, otherwise the turn keeps running
+                # after the SSE client disconnects.
+                from gateway.platforms.api_server_authority_runs import stop_run
+                from persistence import AuthorityRefusal
+                with suppress(AuthorityRefusal):
+                    await stop_run(self, run_id)
             if not task.done():
                 task.cancel()
                 with suppress(Exception):

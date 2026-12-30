@@ -174,10 +174,19 @@ async def interrupt_claim(authority, actor, ref, generation):
     for the agent it adopts, as ``SessionAuthority.interrupt`` decided under its lock (a turn that
     already returned is not stopped)."""
     stopped = False
+    # Authority turns run through TurnRunner rather than the legacy API-server
+    # executor. Capture the exact agent adopted by this generation so a Stop can
+    # also reap only the background processes that turn created.
+    adopted_generation, agent = getattr(authority, "adopted", {}).get(ref.session_id, (None, None))
+    if adopted_generation != generation:
+        agent = None
 
     def note_stopped(landed):
         nonlocal stopped
         stopped = landed
+        if landed and agent is not None:
+            from gateway.platforms.api_server import _reap_disconnected_agent_processes
+            _reap_disconnected_agent_processes(agent, source="api_server_run_stop")
 
     await authority.interrupt(actor, ref, generation, on_stopped=note_stopped)
     return stopped

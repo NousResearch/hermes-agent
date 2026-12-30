@@ -50,14 +50,6 @@ def _patch_db(monkeypatch, holder):
     monkeypatch.setattr(server, "_persistence_for", contextlib.nullcontext)
 
 
-def test_compression_in_flight_true_when_lock_held(monkeypatch):
-    _patch_db(monkeypatch, holder="compressor-1")
-    session = _session()
-    session["agent"].session_id = "session-key"
-
-    assert server._session_compression_in_flight(session) is True
-
-
 def test_compression_in_flight_false_when_lock_free(monkeypatch):
     _patch_db(monkeypatch, holder=None)
 

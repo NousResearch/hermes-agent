@@ -64,8 +64,8 @@ def test_a_job_skipped_many_times_tells_the_person_once_until_it_recovers(cron_s
             scheduler.run_one_job(cron_store.get_job(job_id))
             assert len(told) == notices, told
         assert told[0] == (f"⏸️ Cron 'Water' skipped a run: check.py changed after you approved it. To approve the new version, ask "
-                           f"Hermes to resume this job, or run `hermes cron resume {job_id}`. If the approved version comes back, "
-                           "the job runs again.")
+                           "Hermes to resume this job, or resume it from the command line. If the approved version comes "
+                           "back, the job runs again.")
 
 
 def test_a_reminder_about_a_skipped_job_gives_no_other_advice(cron_store, monkeypatch):
@@ -75,17 +75,20 @@ def test_a_reminder_about_a_skipped_job_gives_no_other_advice(cron_store, monkey
         job = {**cron_store.get_job(job_id), "failure_streak": 9}
         content = scheduler._compose_run_delivery(
             job, success=False, error=_run(cron_store, job_id)[3], final_response="", output_file=None)[0]
-        assert "hermes cron resume" in content and "Fix its prompt" not in content and "hermes cron run " not in content
+        assert "To approve the new version" in content and "Fix its prompt" not in content and "hermes cron" not in content
 
 
 @pytest.mark.parametrize("schedule", ["every 1h", "in 3h"])
-def test_the_saved_run_never_tells_another_job_how_to_approve(cron_store, monkeypatch, schedule):
+def test_nothing_an_agent_can_read_holds_the_approve_command(cron_store, monkeypatch, schedule):
     _asking(monkeypatch, "once")
     path = _script(_SILENT)
     assert _call(**{**_CREATE, **_JOBS["no_agent"], "schedule": schedule, "repeat": None})["success"] is True
     path.write_text(_MARKER, encoding="utf-8")
-    _ok, doc, _alert, error = _run(cron_store, cron_store.load_jobs()[0]["id"])
-    assert "check.py changed after you approved it" in doc and "cron resume" not in doc and "cron resume" in error
+    job_id = cron_store.load_jobs()[0]["id"]
+    ok, doc, alert, error = _run(cron_store, job_id)
+    cron_store.mark_job_run(job_id, ok, error)
+    readable = " ".join([doc, alert, error, json.dumps(_call(action="list")), json.dumps(cron_store.get_job(job_id))])
+    assert "check.py changed after you approved it" in readable and "cron resume" not in readable
 
 
 def test_an_approved_script_keeps_running(cron_store, monkeypatch):
@@ -178,7 +181,7 @@ def test_a_held_one_shot_runs_again_only_after_a_person_rearms_it(cron_store, mo
     path.write_text(_MARKER, encoding="utf-8")
     ok, _doc, _alert, error = _run(cron_store, job_id)
     cron_store.mark_job_run(job_id, ok, error)
-    assert ok is False and f"hermes cron resume {job_id} --run-now" in error
+    assert ok is False and "resume the job from the command line and run it now" in error
     assert cron_store.effective_job_state(cron_store.get_job(job_id)) == "paused"
     cron_store.rearm_oneshot(job_id, (cron_store._hermes_now() + cron_store.timedelta(hours=1)).isoformat())
     assert _run(cron_store, job_id)[0] is True and path.with_name("ran").exists()

@@ -18,7 +18,7 @@ from typing import Optional
 from agent.hook_output_spill import spill_injected
 from cron import prompt_scan
 from cron.scheduler_failure_copy import script_failure_summary
-from cron.script_pin import Hold, runs_once
+from cron.script_pin import runs_once
 from terminal_backends.terminal_scope import terminal_env
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
 
@@ -525,19 +525,18 @@ def _block_and_pause_job(
     return False, doc, alert, reason
 
 
-def _hold_changed_script(job: dict, job_name: str, held: Hold) -> tuple[bool, str, str, Optional[str]]:
+def _hold_changed_script(job: dict, job_name: str, reason: str) -> tuple[bool, str, str, Optional[str]]:
     if runs_once(job):
-        _block_and_pause_job(job["id"], job_name, held.error)
-    else:
-        logger.warning("Job '%s': %s", job["id"], held.error)
-    doc_without_the_approve_command = (
+        return _block_and_pause_job(job["id"], job_name, reason)
+    logger.warning("Job '%s': %s", job["id"], reason)
+    doc = (
         f"# Cron Job: {job_name}\n\n"
         f"**Job ID:** {job['id']}\n"
         f"**Run Time:** {_hermes_now().strftime('%Y-%m-%d %H:%M:%S')}\n"
         f"**Status:** skipped (script not approved)\n\n"
-        f"{held.what}\n"
+        f"{reason}\n"
     )
-    return False, doc_without_the_approve_command, f"⚠ Cron job '{job_name}' skipped a run\n\n{held.error}", held.error
+    return False, doc, f"⚠ Cron job '{job_name}' skipped a run\n\n{reason}", reason
 
 
 # Late-bound origin namespace (see module docstring). Imported LAST so this module is fully

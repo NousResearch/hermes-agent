@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, NamedTuple, Optional, TypedDict
+from typing import Any, Optional, TypedDict
 
 from hermes_constants import get_hermes_home
 
@@ -88,29 +88,20 @@ def changed_since_approval(job: dict[str, Any]) -> tuple[str, ...]:
                  and (digest is not None or _on_disk(job[key])))
 
 
-class Hold(NamedTuple):
-    what: str
-    how_to_approve: str
-
-    @property
-    def error(self) -> str:
-        return f"{_HELD}{self.what} {self.how_to_approve}"
-
-
-def hold_reason(job: dict[str, Any]) -> Optional[Hold]:
+def hold_reason(job: dict[str, Any]) -> Optional[str]:
     changed = changed_since_approval(job)
     if not changed:
         return None
     names = " and ".join(dict.fromkeys(job[key] for key in changed))
-    command = f"hermes cron resume {job['id']}"
-    how = (f"It is paused. To approve the new version and run the job, use `{command} --run-now`." if runs_once(job)
-           else f"To approve the new version, ask Hermes to resume this job, or run `{command}`. "
+    how = ("It is paused. To approve the new version, resume the job from the command line and run it now, "
+           "or ask Hermes to schedule it again." if runs_once(job)
+           else "To approve the new version, ask Hermes to resume this job, or resume it from the command line. "
                 "If the approved version comes back, the job runs again.")
-    return Hold(f"{names} changed after you approved it.", how)
+    return f"{_HELD}{names} changed after you approved it. {how}"
 
 
 def skipped_run_notice(job: dict[str, Any], error: Optional[str]) -> Optional[str]:
-    if not (error or "").startswith(_HELD):
+    if not error or not error.startswith(_HELD):
         return None
     return f"⏸️ Cron '{job.get('name') or job['id']}' skipped a run: {error.removeprefix(_HELD)}"
 

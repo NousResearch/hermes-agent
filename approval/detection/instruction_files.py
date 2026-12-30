@@ -38,7 +38,7 @@ _COPY_VALUE_OPTIONS = frozenset({
 # Hermes home. A bare name (`cp src/AGENTS.md docs`) may as well be a new file, so it is not one.
 _DIRECTORY_RE = re.compile(
     r'(?:.*/)?\.{0,2}|(?:~[^/]*|\$\{?HOME\}?)(?:/\.hermes(?:/profiles/[^/]+)?)?'
-    r'|\$\{?HERMES_HOME\}?(?:/profiles/[^/]+)?|\$\{?PWD\}?|\$\(pwd\)|`pwd`', re.IGNORECASE | re.DOTALL)
+    r'|\$\{?HERMES_HOME\}?(?:/profiles/[^/]+)?|\$\{?PWD\}?|\$\(pwd\)|`pwd`')
 _IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _PROGRAMS = _COPY_TOOLS.keys() | _IN_PLACE_EDITORS | OUTPUT_OPTION_TOOLS | {"tee"}
 # `-i`, `-i.bak`, `-pi`, `-ni`, `--in-place[=SUFFIX]`. Before the `i` only letters that take no value in
@@ -92,7 +92,8 @@ def _without_redirections(args: list[str]) -> list[str]:
 
 
 def _rejoin_substitutions(words: list[str]) -> list[str]:
-    """``words`` with an unquoted `$(date +%F)`, which the tokenizer splits at its blanks, as one word again."""
+    """``words`` with an unquoted `$(date +%F)`, which the tokenizer splits at its blanks, as one word
+    again; unchanged when one never closes, so a stray backtick in a name cannot swallow the destination."""
     whole: list[list[str]] = []
     depth, backticks = 0, 0
     for word in words:
@@ -100,9 +101,9 @@ def _rejoin_substitutions(words: list[str]) -> list[str]:
             whole[-1].append(word)
         else:
             whole.append([word])
-        depth = max(0, depth + word.count("$(") - word.count(")"))
+        depth += word.count("$(") - word.count(")")
         backticks += word.count("`")
-    return [" ".join(parts) for parts in whole]
+    return words if depth or backticks % 2 else [" ".join(parts) for parts in whole]
 
 
 def _copy_targets(name: str, words: list[str]) -> list[str]:
@@ -110,7 +111,7 @@ def _copy_targets(name: str, words: list[str]) -> list[str]:
     only reads the file), or every operand when the sources go into a directory."""
     files: list[str] = []
     into_directory = False
-    remaining = iter(_rejoin_substitutions(words))
+    remaining = iter(words)
     for word in remaining:
         if word.startswith("--"):
             flag, attached, _ = word.partition("=")
@@ -133,13 +134,15 @@ def _copy_targets(name: str, words: list[str]) -> list[str]:
 
 def _program_writes(name: str, args: list[str]) -> bool:
     """Whether program ``name`` writes an instruction file named in its own arguments."""
+    whole = _rejoin_substitutions(args)
     if name in OUTPUT_OPTION_TOOLS:  # redirections stay in: a quoted `sort -t '>'` separator looks the same here
-        return any(_is_instruction_file(path) for path, _ in output_operands(name, args))
-    words = _without_redirections(args)
+        return any(_is_instruction_file(path) for path, _ in output_operands(name, whole))
     if name in _COPY_TOOLS:
-        return any(map(_is_instruction_file, _copy_targets(name, words)))
+        return any(map(_is_instruction_file, _copy_targets(name, _without_redirections(whole))))
+    # The words inside a substitution count here too: `sed -i s/a/b/ $(grep -l a AGENTS.md README.md)` edits them.
     return (name == "tee" or any(map(_IN_PLACE_FLAG_RE.match, args))) and any(
-        _is_instruction_file(word) for word in words if not word.startswith("-"))
+        _is_instruction_file(word) for word in _without_redirections(args) + _without_redirections(whole)
+        if not word.startswith("-"))
 
 
 def instruction_file_write_findings(command: str):

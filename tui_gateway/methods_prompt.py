@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import contextlib
 
 from tui_gateway import user_device_sidecar
+from tui_gateway.user_messages import safe_error_text
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -1743,7 +1744,7 @@ def _spawn_side_agent(
                 text = body()
             _emit(event, parent, {"task_id": task_id, **extra, "text": text})
         except Exception as e:
-            _emit(event, parent, {"task_id": task_id, **extra, "text": f"error: {e}"})
+            _emit(event, parent, {"task_id": task_id, **extra, "text": f"error: {safe_error_text(e)}"})
         finally:
             if cleanup is not None:
                 cleanup()

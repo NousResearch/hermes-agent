@@ -6,6 +6,7 @@ text as it is, so it is masked before it leaves, whatever ``security.redact_secr
 
 import sys
 import threading
+import types
 
 import pytest
 
@@ -125,6 +126,54 @@ def test_returned_turn_error_hides_the_credential(client, session, final_respons
     assert status == "error" and "401 for key" in payload["text"] and "401 for key" in payload["error"]
     assert BODY[:3] not in payload["text"]
     assert BODY not in str((payload, receipts, session["inflight_turn"]))
+
+
+def test_a_partly_answered_turn_keeps_the_text_of_the_model(client, session):
+    turn = server._TurnRun(agent=None, one_turn_restore=None, terminal_callback=None, receipt_committed=False)
+    turn.result = {"final_response": "see https://docs.test/a?key=intro", "error": LEAK, "partial": True}
+
+    payload, _raw, status = server._complete_turn_payload(session, turn, None, 80)
+
+    assert (status, payload["text"]) == ("error", "see https://docs.test/a?key=intro")
+    assert BODY not in payload["error"]
+
+
+def test_failed_side_agent_hides_the_credential(client, session):
+    done = threading.Event()
+
+    def fail():
+        raise RuntimeError(LEAK)
+
+    server._spawn_side_agent("1", session, "t1", "sid", "background.complete", fail, cleanup=done.set)
+    assert done.wait(30)
+    text = client.frames[-1]["params"]["payload"]["text"]
+    assert text.startswith("error: 401 for key") and BODY not in text
+
+
+def test_failed_commands_and_model_switch_hide_the_credential(client, session, monkeypatch):
+    def fail(*_a, **_k):
+        raise RuntimeError(LEAK)
+
+    session["agent"] = types.SimpleNamespace(_spawn_background_review=fail, valid_tool_names=set(), _session_messages=[],
+                                             _notification_config=None, model="m", session_id="key")
+    session["history"] = [{"role": "user", "content": "hi"}]
+    session["pending_model_switch"] = {"raw": "m2"}
+    session["agent_ready"].set()
+    monkeypatch.setattr("agent.review_engine.start_review", fail)
+    monkeypatch.setattr(server, "_dispatch_plugin_in_profile_scope", fail)
+    monkeypatch.setattr(server, "_apply_model_switch", fail)
+    monkeypatch.setattr(server, "_session_info", lambda *_a, **_k: {"model": "m"})
+    server._apply_pending_model_switch("sid", session)
+    slash = {"id": "1", "method": "slash.exec", "params": {"session_id": "sid", "command": "zzplugin x"}}
+    shown = {
+        "model switch": next(f["params"]["payload"]["text"] for f in client.frames
+                             if f["params"]["type"] == "notification.show"),
+        "plugin command": server.handle_request(slash)["result"]["output"],
+        "review": server._format_live_review_output("sid", session, ""),
+        "refine": server._format_live_refine_output("sid", session, ""),
+    }
+    assert all("401 for key" in text for text in shown.values()), shown
+    assert [name for name, text in shown.items() if BODY in text] == []
 
 
 def test_compute_host_turn_error_hides_the_credential(client, session):

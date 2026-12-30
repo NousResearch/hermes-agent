@@ -22,6 +22,7 @@ from tui_gateway import server
 from tui_gateway.event_replay import replay_epoch
 from tui_gateway.server import _CRASH_LOG, _err, dispatch, resolve_skin, write_json
 from tui_gateway.transport import TeeTransport
+from tui_gateway.user_messages import safe_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -415,7 +416,7 @@ def _serve():
             # must leave the same trail or the degraded reply looks like a client bug.
             _append_crash_log(
                 f"inline dispatch crash · {time.strftime('%Y-%m-%d %H:%M:%S')} · method={method!r}",
-                lambda f: f.write(traceback.format_exc()))
+                lambda f: f.write(safe_error_text(traceback.format_exc())))
             resp = _err(rid, -32000, f"handler error: {exc}")
         if resp is not None:
             _write_or_exit(

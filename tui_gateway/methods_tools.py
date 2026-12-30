@@ -1105,7 +1105,7 @@ def _(rid, params: dict) -> dict:
             if plugin_output is not None:
                 return _ok(rid, {"output": plugin_output or "(no output)"})
         except Exception as e:
-            return _ok(rid, {"output": f"Plugin command error: {e}"})
+            return _ok(rid, {"output": f"Plugin command error: {safe_error_text(e)}"})  # ty: ignore[unresolved-reference]  # rebound from server.py
     worker, err = _slash_worker_for(rid, sid, session)
     if err:
         return err

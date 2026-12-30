@@ -9,6 +9,8 @@ from __future__ import annotations
 import contextlib
 import uuid
 
+from tui_gateway.user_messages import safe_error_text
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -64,7 +66,7 @@ def _format_live_review_output(sid: str, session: Optional[dict], arg: str) -> s
     except ValueError as exc:
         return str(exc)
     except Exception as exc:
-        return f"/review failed to start: {exc}"
+        return f"/review failed to start: {safe_error_text(exc)}"
     finally:
         _current_runtime_session_record.reset(runtime_token)
         _clear_session_context(tokens)
@@ -124,7 +126,7 @@ def _format_live_refine_output(sid: str, session: Optional[dict], arg: str) -> s
             explicit=True,
         )
     except Exception as exc:
-        return f"/refine failed to start: {exc}"
+        return f"/refine failed to start: {safe_error_text(exc)}"
     tail = f" (focus: {arg.strip()})" if arg.strip() else ""
     return (
         f"⚗ Reviewing this conversation in the background{tail} — "

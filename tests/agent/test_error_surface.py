@@ -193,6 +193,49 @@ def test_result_disk_full_wins_over_reason():
     assert surface["retryable"] is False
 
 
+@pytest.mark.parametrize(
+    "provider_msg",
+    [
+        "No space left on device on worker node",
+        "stream ended prematurely on backend",
+        "SSE parse failure upstream",
+    ],
+)
+def test_provider_said_text_does_not_hijack_surface_classification(provider_msg):
+    surface = build_error_surface_from_result(
+        _failed_result(
+            "server_error",
+            error=f"Invalid API response after 3 retries: upstream server error (500, 0s). Provider said: {provider_msg}",
+        )
+    )
+    assert surface["layer"] == LAYER_PROVIDER
+    assert surface["code"] == "server_error"
+    assert surface["retryable"] is True
+
+
+def test_provider_said_text_does_not_hijack_reasonless_stream_drop():
+    surface = build_error_surface_from_result(
+        _failed_result(
+            error="Invalid API response after 3 retries: upstream server error (500, 0s). Provider said: stream ended prematurely on backend"
+        )
+    )
+    assert surface["layer"] == LAYER_PROVIDER
+    assert surface["code"] == "unknown"
+    assert surface["retryable"] is True
+
+
+def test_local_disk_full_path_containing_provider_said_stays_disk():
+    surface = build_error_surface_from_result(
+        _failed_result(
+            "loop_error",
+            error="OSError: [Errno 28] writing '/tmp/Provider said: notes': No space left on device",
+        )
+    )
+    assert surface["layer"] == LAYER_DISK
+    assert surface["code"] == "disk_full"
+    assert surface["retryable"] is False
+
+
 # ── build_error_surface_from_exception ───────────────────────────────────
 
 

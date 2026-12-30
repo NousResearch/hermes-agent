@@ -1616,7 +1616,7 @@ def describe_invalid_response(agent: Any, response: Any, api_duration: float) ->
     _has_error = bool(response and hasattr(response, 'error') and response.error)
     if _has_error:
         # A typed ``ResponseError`` stringifies as its repr; show the provider's message.
-        error_msg = _codex_soft_failure_error(response).get("message") or str(response.error)
+        error_msg = _codex_soft_failure_error(response).get("message") or "Unknown"
         if hasattr(response.error, 'metadata') and response.error.metadata:
             provider_name = response.error.metadata.get('provider_name', 'Unknown')
     elif response and hasattr(response, 'message') and response.message:

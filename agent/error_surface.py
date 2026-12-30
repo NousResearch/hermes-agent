@@ -210,9 +210,12 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
     reason = str(result.get("failure_reason") or "").strip()
     if not error_text and not reason:
         return None
+    # Untrusted provider text after Hermes's "Provider said:" separator must not trigger
+    # local disk_full or stream_drop without truncating local paths that contain the phrase.
+    hint_text = re.split(r"(?:^|\. |\n\n)Provider said:", error_text, maxsplit=1)[0]
     # Disk-full wins outright: the fix (free space) is unrelated to the
     # provider stack; storage_errors owns the pattern list.
-    if error_text and _disk_full(error_text):
+    if hint_text and _disk_full(hint_text):
         return _surface(LAYER_DISK, "disk_full", False, provider, model)
     if result.get("billing_block") or reason in ("billing", "billing_unverified"):
         if window_message := str(result.get("usage_window_message") or ""):
@@ -241,14 +244,14 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
             and primary.get("provider")):
         return _surface(LAYER_AUTH, "auth", False, str(primary["provider"]))
     if not reason:  # failed result without a classified reason (legacy paths)
-        drop = _looks_like_stream_drop(error_text)
+        drop = _looks_like_stream_drop(hint_text)
         return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)
     # Prefer the classifier's own verdict (``failure_retryable``); the
     # reason-set fallback covers older results.
     retryable = result.get("failure_retryable")
     if not isinstance(retryable, bool):
         retryable = reason not in _NON_RETRYABLE_REASONS
-    surface = _surface(_result_layer(reason, error_text, provider), reason, retryable, provider, model)
+    surface = _surface(_result_layer(reason, hint_text, provider), reason, retryable, provider, model)
     if reason == "data_policy_denied":
         from agent.turn_failure_copy import is_free_model
 

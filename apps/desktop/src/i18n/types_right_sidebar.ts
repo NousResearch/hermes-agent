@@ -49,6 +49,7 @@ export interface RightSidebarTranslations {
   terminalGatewayNoShellBody: string
   terminalGatewayTooOldBody: string
   terminalGatewayUnsupportedSurfaceBody: string
+  terminalGatewayNoTerminalBody: string
   terminalGatewayUnresolvedBody: string
   terminalDisconnectedBody: string
   terminalDropUploadFailed: (name: string) => string

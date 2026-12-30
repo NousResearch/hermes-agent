@@ -3751,6 +3751,10 @@ export const jaOverrides = {
     terminalGatewayNoShellBody:
       'このゲートウェイにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
     terminalGatewayTooOldBody: 'このゲートウェイの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
+    terminalGatewayUnsupportedSurfaceBody:
+      '接続先の Hermes はターミナルのないダッシュボードとして動作しています。そのコンピューターで `hermes gateway migrate --backends --apply` を実行してから、新しいターミナルを開いてください。',
+    terminalGatewayNoTerminalBody:
+      'このアドレスはターミナルを開かず、理由も返しませんでした。ターミナルを提供していないか、Hermes が古すぎる可能性があります。アドレスを確認し、そちらの Hermes を更新してください。',
     terminalGatewayUnresolvedBody: 'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
     terminalDisconnectedBody:
       'ターミナルが切断されました。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。',

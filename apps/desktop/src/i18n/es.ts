@@ -5280,6 +5280,10 @@ export const esOverrides = {
     terminalGatewayNoShellBody:
       'Este gateway no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayTooOldBody: 'El Hermes de este gateway es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes se ejecuta allí como panel sin terminales. En ese equipo, ejecuta `hermes gateway migrate --backends --apply` y abre una terminal nueva.',
+    terminalGatewayNoTerminalBody:
+      'Esa dirección no abrió una terminal ni indicó el motivo: quizá no las ofrece o su Hermes es demasiado antiguo. Comprueba la dirección y actualiza Hermes allí.',
     terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus gateways guardados, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.',
     terminalDisconnectedBody:
       'Terminal desconectada. Pulsa Intro para iniciar una nueva shell; el historial se conserva.',

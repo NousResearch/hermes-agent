@@ -3965,6 +3965,10 @@ export const ruOverrides = {
     terminalGatewayNoShellBody:
       'У этого шлюза нет доступа к оболочке, поэтому терминал нельзя открыть снова. Закройте эту вкладку.',
     terminalGatewayTooOldBody: 'Hermes на этом шлюзе слишком старый для удалённых терминалов. Обновите там Hermes и откройте новый терминал.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes работает там как панель управления без терминалов. На том компьютере выполните `hermes gateway migrate --backends --apply`, затем откройте новый терминал.',
+    terminalGatewayNoTerminalBody:
+      'Этот адрес не открыл терминал и не назвал причину: возможно, он их не предоставляет или Hermes там слишком старый. Проверьте адрес и обновите там Hermes.',
     terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые шлюзы, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.',
     terminalDisconnectedBody:
       'Терминал отключён. Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.',

@@ -131,36 +131,19 @@ it('a gateway served under a path prefix opens its host terminal under that pref
   expect(dials[0].protocols).toEqual(['hermes-gateway-v1', 'hermes-gateway-ticket.one-use-ticket'])
 })
 
-it('a dashboard surface is unavailable rather than an old gateway', async () => {
-  const api = vi.fn(async () => {
-    throw new Error('404: {"detail":"Webapp host-terminal tickets are unavailable on this surface"}')
-  })
+// Answers of real servers: a current and a v1.0.6 `hermes dashboard`, any v0.22.5 server, a proxy.
+it.each([
+  ['404: {"detail":"Webapp host-terminal tickets are unavailable on this surface"}', 'unsupported-surface'],
+  ['405: {"detail":"Method Not Allowed"}', 'too-old'],
+  ['404: {"detail":"No such API endpoint: /api/webapp/socket-ticket"}', 'too-old'],
+  ['404: {"detail":"Not Found"}', 'no-terminal']
+])('a refused terminal says what the gateway said: %s', async (answer, unavailable) => {
+  const api = vi.fn().mockRejectedValue(new Error(`Error invoking remote method 'hermes:api': Error: ${answer}`))
 
   ;(window as { hermesDesktop?: unknown }).hermesDesktop = gatewayBridge('https://homelab.example', api, vi.fn())
 
   const { terminalApiFor } = await import('./remote-terminal-api')
-  const session = await terminalApiFor({ connectionId: 'homelab' }, registry)!.start({
-    cols: 80,
-    connectionId: 'homelab',
-    rows: 24
-  })
+  const start = terminalApiFor({ connectionId: 'homelab' }, registry)!.start
 
-  expect(session.unavailable).toBe('unsupported-surface')
-})
-
-it('a remote that predates host-terminal tickets keeps the update guidance', async () => {
-  const api = vi.fn(async () => {
-    throw new Error('404: Not Found')
-  })
-
-  ;(window as { hermesDesktop?: unknown }).hermesDesktop = gatewayBridge('https://homelab.example', api, vi.fn())
-
-  const { terminalApiFor } = await import('./remote-terminal-api')
-  const session = await terminalApiFor({ connectionId: 'homelab' }, registry)!.start({
-    cols: 80,
-    connectionId: 'homelab',
-    rows: 24
-  })
-
-  expect(session.unavailable).toBe('too-old')
+  expect(await start({ cols: 80, connectionId: 'homelab', rows: 24 })).toMatchObject({ unavailable })
 })

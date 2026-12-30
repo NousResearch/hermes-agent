@@ -5296,6 +5296,10 @@ export const deOverrides = {
     terminalGatewayNoShellBody:
       'Dieser Gateway bietet keinen Shell-Zugang; dieses Terminal kann nicht wieder geöffnet werden. Schließe diesen Tab.',
     terminalGatewayTooOldBody: 'Das Hermes auf diesem Gateway ist zu alt für Remote-Terminals. Aktualisiere Hermes dort und öffne dann ein neues Terminal.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes läuft dort als Dashboard ohne Terminals. Führe auf dem Computer `hermes gateway migrate --backends --apply` aus und öffne dann ein neues Terminal.',
+    terminalGatewayNoTerminalBody:
+      'Diese Adresse hat kein Terminal geöffnet und keinen Grund genannt: Vielleicht bietet sie keine an, oder Hermes ist dort zu alt. Prüfe die Adresse und aktualisiere Hermes dort.',
     terminalGatewayUnresolvedBody: 'Desktop konnte seine gespeicherten Gateways nicht laden, daher kann dieses Terminal noch nicht öffnen. Es öffnet sich, sobald sie geladen sind.',
     terminalDisconnectedBody:
       'Terminal getrennt. Drücke Enter, um eine neue Shell zu starten; der Verlauf bleibt erhalten.',

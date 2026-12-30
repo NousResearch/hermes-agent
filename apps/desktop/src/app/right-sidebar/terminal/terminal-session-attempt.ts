@@ -25,6 +25,7 @@ const TERMINAL_EXIT_MESSAGES: Record<string, string> = {
 const TERMINAL_UNAVAILABLE_KEYS = {
   missing: 'rightSidebar.terminalGatewayRemovedBody',
   'no-shell': 'rightSidebar.terminalGatewayNoShellBody',
+  'no-terminal': 'rightSidebar.terminalGatewayNoTerminalBody',
   'too-old': 'rightSidebar.terminalGatewayTooOldBody',
   'unsupported-surface': 'rightSidebar.terminalGatewayUnsupportedSurfaceBody',
   unresolved: 'rightSidebar.terminalGatewayUnresolvedBody'

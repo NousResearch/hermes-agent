@@ -4839,6 +4839,7 @@
     "rightSidebar.terminalDropUnquotable",
     "rightSidebar.terminalDropUploadFailed",
     "rightSidebar.terminalGatewayNoShellBody",
+    "rightSidebar.terminalGatewayNoTerminalBody",
     "rightSidebar.terminalGatewayRemoved",
     "rightSidebar.terminalGatewayRemovedBody",
     "rightSidebar.terminalGatewayTooOldBody",

@@ -2,6 +2,7 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { DesktopConnectionsRegistry, HermesTerminalSession } from '@/global'
 import { createBrowserTerminal } from '@/lib/browser-terminal'
+import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { hostHas } from '@/lib/host-capabilities'
 import { resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
 
@@ -32,23 +33,29 @@ export function runsOnHostTerminal(
   return kind === 'remote' || kind === 'cloud'
 }
 
-/** A remote that predates host terminals answers the ticket route 404. */
-function isMissingRoute(error: unknown): boolean {
-  const status = (error as { status?: number } | null)?.status
-  const message = error instanceof Error ? error.message : String(error ?? '')
-
-  return status === 404 || /\b404\b/.test(message)
+/** The gateway answered, but opens no terminal here: why, in the tab's own words. */
+class HostTerminalUnavailable extends Error {
+  constructor(readonly reason: NonNullable<HermesTerminalSession['unavailable']>) {
+    super(reason)
+  }
 }
 
-/** A current backend whose selected surface deliberately excludes host terminals. */
-function isUnsupportedSurface(error: unknown): boolean {
+/** Why the ticket route refused, or undefined for a failure that says nothing about terminals.
+ *  A Hermes without the route answers 405 (its page route takes GET only) or names the missing
+ *  endpoint; a current one that serves none names its surface; any other 404 cannot tell. */
+function ticketRefusal(error: unknown): HostTerminalUnavailable['reason'] | undefined {
   const message = error instanceof Error ? error.message : String(error ?? '')
 
-  return isMissingRoute(error) && message.includes(UNSUPPORTED_SURFACE_DETAIL)
-}
+  if (message.includes(UNSUPPORTED_SURFACE_DETAIL)) {
+    return 'unsupported-surface'
+  }
 
-class HostTerminalTooOld extends Error {}
-class HostTerminalUnsupportedSurface extends Error {}
+  if (/(?:^\s*|error:\s*)405\b/i.test(message) || isUnroutedRestPath(error)) {
+    return 'too-old'
+  }
+
+  return isMissingRestEndpoint(error) ? 'no-terminal' : undefined
+}
 
 async function hostTerminalSocket(connectionId: string): Promise<{ url: string; protocols: string[] }> {
   const bridge = window.hermesDesktop
@@ -56,11 +63,9 @@ async function hostTerminalSocket(connectionId: string): Promise<{ url: string; 
   const minted = await bridge
     .api<{ ticket?: string }>({ connectionId, method: 'POST', path: TICKET_PATH })
     .catch((error: unknown) => {
-      if (isUnsupportedSurface(error)) {
-        throw new HostTerminalUnsupportedSurface()
-      }
+      const reason = ticketRefusal(error)
 
-      throw isMissingRoute(error) ? new HostTerminalTooOld() : error
+      throw reason ? new HostTerminalUnavailable(reason) : error
     })
 
   if (!minted?.ticket) {
@@ -86,12 +91,8 @@ function createRemoteTerminalApi(connectionId: string): TerminalApi {
 
   const start: TerminalApi['start'] = async options =>
     api.start(options).catch((error: unknown): HermesTerminalSession => {
-      if (error instanceof HostTerminalUnsupportedSurface) {
-        return { connectionId, cwd: '', id: '', shell: '', unavailable: 'unsupported-surface' }
-      }
-
-      if (error instanceof HostTerminalTooOld) {
-        return { connectionId, cwd: '', id: '', shell: '', unavailable: 'too-old' }
+      if (error instanceof HostTerminalUnavailable) {
+        return { connectionId, cwd: '', id: '', shell: '', unavailable: error.reason }
       }
 
       throw error

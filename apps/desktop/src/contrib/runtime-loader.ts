@@ -1685,6 +1685,15 @@ export function unidentifiedPluginFile(rowId: string): null | string {
   return record && (!knownId(record) || (grantId(record) && !clearableId(record))) ? record.file : null
 }
 
+/** The file of row *rowId* and the id it exported last time, when uninstalling it clears another id's access or
+ *  none (its text declares another plugin by now); else null. */
+export function earlierPluginId(rowId: string): null | { file: string; id: string } {
+  const record = diskPluginOfRow(rowId)
+  const id = record && diskPluginFolders()[record.file]?.id
+
+  return id && id !== clearableId(record) ? { file: record.file, id } : null
+}
+
 export const isDiskPluginInstalled = (file: string): boolean => disk.has(file)
 
 /** How long to wait for a scan to end before going by what it found so far. */

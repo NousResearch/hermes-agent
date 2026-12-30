@@ -1510,6 +1510,83 @@ describe('access that is left when the id of a removed plugin cannot be told', (
     }
   )
 
+  describe.each(['package', 'plugin'] as const)('a %s whose file declares another id than it exported before', kind => {
+    /** `picker` exported alpha and was switched off; its file declares beta, which is off as well. */
+    async function replaced(others: typeof folders = {}): Promise<void> {
+      const picker = (id: string) => (kind === 'package' ? half(pluginSource(id)) : { source: pluginSource(id) })
+      saveChoices({ beta: false, old: false })
+      fileGrants = { alpha: ['/vault'], beta: ['/beta'], old: ['/old'] }
+      savePages('alpha', 'beta', 'old')
+      folders = { picker: picker('alpha') }
+      await launch()
+
+      if (kind === 'package') {
+        await store.setPluginEnabled('picker', true)
+      }
+
+      expect(g.__register).toEqual(['alpha'])
+      await store.setPluginEnabled('alpha', false)
+
+      folders = { picker: picker('beta'), ...others }
+      await loader.discoverRuntimePlugins()
+      expect(g.__register).not.toContain('beta')
+    }
+
+    it('its own access is cleared, and one notice offers what is left under the earlier id', async () => {
+      await replaced()
+      await uninstall(kind)
+
+      const [notice, ...others] = await notices()
+      expect(others).toEqual([])
+      expect(notice.message).toContain('saved for: alpha.')
+      expect(notice.message).not.toContain('may belong')
+      expect(notice.detail).toBe(`/vault\n${page}`)
+      expect(fileGrants).toEqual({ alpha: ['/vault'], old: ['/old'] })
+      expect(pages()).toEqual(['alpha', 'old'])
+
+      notice.action!.onClick()
+      await vi.waitFor(() => expect(fileGrants).toEqual({ old: ['/old'] }))
+      expect(pages()).toEqual(['old'])
+    })
+
+    it('the notice says it may belong to another plugin when the id of one cannot be told', async () => {
+      await replaced({ other: { marker: { package: 'other' }, source: computed('sample') } })
+      await uninstall(kind)
+
+      const [notice] = await notices()
+      expect(notice.message).toContain('alpha')
+      expect(notice.message).toContain('may belong')
+      expect(fileGrants.alpha).toEqual(['/vault'])
+    })
+
+    it('no notice when the earlier id is that of another installed plugin by now', async () => {
+      await replaced({ zeta: { source: pluginSource('alpha') } })
+      await uninstall(kind)
+
+      expect(await notices()).toEqual([])
+      expect(fileGrants).toEqual({ alpha: ['/vault'], old: ['/old'] })
+      expect(pages()).toEqual(['alpha', 'old'])
+    })
+  })
+
+  it.each(['known', 'unknown'])('the earlier id had no saved choice, and the id of another plugin is %s', async id => {
+    saveChoices({ beta: false })
+    fileGrants = { alpha: ['/vault'] }
+    folders = { picker: { source: pluginSource('alpha') } }
+    await launch()
+    folders = {
+      other: { marker: { package: 'other' }, source: id === 'known' ? pluginSource('other') : computed('sample') },
+      picker: { source: pluginSource('beta') }
+    }
+    await loader.discoverRuntimePlugins()
+    await uninstall('plugin')
+
+    const [notice] = await notices()
+    expect(notice.message).toContain('saved for: alpha.')
+    expect(notice.message.includes('may belong')).toBe(id === 'unknown')
+    expect(fileGrants).toEqual({ alpha: ['/vault'] })
+  })
+
   it('a revoke that fails is reported, with the button to try again', async () => {
     saveChoices({ accent: true })
     fileGrants = { accent: ['/vault'] }

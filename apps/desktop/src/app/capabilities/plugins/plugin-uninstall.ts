@@ -5,6 +5,7 @@ import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
 import type { PluginRecord } from '@/contrib/plugins-store'
 import {
   discoverRuntimePlugins,
+  earlierPluginId,
   removablePluginGrantId,
   unidentifiedPluginFile,
   uninstallDiskPlugin
@@ -56,10 +57,19 @@ export async function rescanAll(
   }
 }
 
-/** Say what access is left after removing a plugin whose id could not be told (*file*; null when it could). */
-const offerLeftoverAccess = async (file: null | string, name: string, p: PluginsCopy): Promise<void> => {
-  if (file) {
-    await offerUnclaimedAccess(file, name).catch(error => notifyError(error, p.folderAccess.loadFailed(name)))
+/** What removing row *rowId* can leave access behind for. Read while the row is still there. Returns how to say
+ *  so once it is gone: for a plugin whose id cannot be told, and for the id its file exported earlier. */
+function leftoverAccessOf(rowId: string, name: string, p: PluginsCopy): () => Promise<void> {
+  const unidentified = unidentifiedPluginFile(rowId)
+  const earlier = earlierPluginId(rowId)
+  const file = unidentified ?? earlier?.file
+
+  return async () => {
+    if (file) {
+      await offerUnclaimedAccess(file, name, earlier?.id, !unidentified).catch(error =>
+        notifyError(error, p.folderAccess.loadFailed(name))
+      )
+    }
   }
 }
 
@@ -87,7 +97,7 @@ export async function runAgentPluginUninstall(
 
   // Read while its row is still there: the row can be named after the folder, the grants never are.
   const grants = desktop ? removablePluginGrantId(desktop.id) : null
-  const unidentified = desktop ? unidentifiedPluginFile(desktop.id) : null
+  const offerLeftoverAccess = desktop ? leftoverAccessOf(desktop.id, row.name, p) : undefined
 
   // The row's canonical key names THIS plugin; two installs can share a manifest name.
   if (!(await removeAgentPlugin(request, row.key ?? row.name, p.uninstallFailed(row.name), scope))) {
@@ -98,7 +108,7 @@ export async function runAgentPluginUninstall(
   void rescanAll(request, scope, owner)
     .then(() => (grants === null ? false : revokeGrantsIfUninstalled(grants)))
     .catch(error => notifyError(error, p.folderAccess.revokeFailed(row.name)))
-    .then(() => offerLeftoverAccess(unidentified, row.name, p))
+    .then(offerLeftoverAccess)
 
   return true
 }
@@ -123,7 +133,7 @@ export async function runDesktopPluginUninstall(
   }
 
   // Read while its row is still there.
-  const unidentified = unidentifiedPluginFile(record.id)
+  const offerLeftoverAccess = leftoverAccessOf(record.id, record.name, p)
 
   const result = await uninstallDiskPlugin(
     record.id,
@@ -132,7 +142,7 @@ export async function runDesktopPluginUninstall(
 
   if (result.ok) {
     notify({ kind: 'success', message: p.uninstalledDesktop(record.name) })
-    void offerLeftoverAccess(unidentified, record.name, p)
+    void offerLeftoverAccess()
   } else {
     notifyError(result.error, p.uninstallFailed(record.name))
   }

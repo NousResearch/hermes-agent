@@ -13,12 +13,17 @@ import { isDiskPluginInstalled, pluginIdsInUse } from './runtime-loader'
 const COPY = 'skills.plugins.leftoverAccess'
 const NOTICE = 'plugin-leftover-access'
 
-/** The ids with saved access that no installed plugin is known to have, and what each may use. A plugin whose
- *  module was never read is off by default or switched off, so its id has a saved choice if it ever had access. */
-async function findUnclaimedAccess(): Promise<{ access: string[]; certain: boolean; ids: string[] }> {
+/** The ids with saved access that no installed plugin is known to have, and what each may use: *earlierId*, and
+ *  unless *onlyEarlier* every other one. A plugin whose module was never read is off by default or switched off, so
+ *  its id has a saved choice if it ever had access. */
+async function findUnclaimedAccess(
+  earlierId?: string,
+  onlyEarlier = false
+): Promise<{ access: string[]; certain: boolean; ids: string[] }> {
   const { certain, ids: used } = await pluginIdsInUse()
   const pages = $previewScriptGrants.get()
-  const candidates = new Set([...Object.keys($pluginDecisions.get()), ...Object.keys(pages)])
+  const others = onlyEarlier ? [] : [...Object.keys($pluginDecisions.get()), ...Object.keys(pages)]
+  const candidates = new Set([...(earlierId ? [earlierId] : []), ...others])
   const ids: string[] = []
   const access: string[] = []
 
@@ -73,14 +78,20 @@ async function clearAccess(ids: string[]): Promise<void> {
   }
 }
 
-/** After plugin *name*, whose id could not be told, was removed from *file*: tell the user about access that no
- *  installed plugin is known to have, and clear it only when they ask. */
-export async function offerUnclaimedAccess(file: string, name: string): Promise<void> {
+/** After plugin *name* was removed from *file*: tell the user about access that no installed plugin is known to
+ *  have, and clear it only when they ask. *earlierId*: what the file exported before it held this plugin.
+ *  *onlyEarlier*: this plugin's own id was known, so only access under *earlierId* can be left. */
+export async function offerUnclaimedAccess(
+  file: string,
+  name: string,
+  earlierId?: string,
+  onlyEarlier = false
+): Promise<void> {
   if (isDiskPluginInstalled(file)) {
     return // Another profile still has it.
   }
 
-  const { access, certain, ids } = await findUnclaimedAccess()
+  const { access, certain, ids } = await findUnclaimedAccess(earlierId, onlyEarlier)
 
   if (ids.length === 0) {
     return

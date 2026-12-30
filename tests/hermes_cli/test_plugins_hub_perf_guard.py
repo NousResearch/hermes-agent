@@ -202,3 +202,76 @@ def test_plugins_hub_cache_ttl_outlives_a_poll_interval():
     """Guard the constant itself: the dashboard polls on a tens-of-seconds timer, so a TTL shorter
     than a minute is a cache that never hits."""
     assert _web_server_dashboard._PLUGINS_HUB_CACHE_TTL_SECONDS >= 60.0
+
+
+def test_plugins_hub_concurrent_cold_requests_single_flight(monkeypatch, tmp_path):
+    """Concurrent cold fetches share one rebuild (a rebuild takes seconds and runs outside the
+    cache lock); the waiter returns the fresh payload once the builder stores it."""
+    tools_registry.invalidate_check_fn_cache()
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+
+    builds = {"n": 0}
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _discover():
+        builds["n"] += 1
+        entered.set()
+        assert release.wait(timeout=5)
+        return list(_PLUGIN_ROW)
+
+    _patch_minimal_hub_dependencies(monkeypatch, check_fn=lambda: False, discover_all_plugins=_discover)
+    monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: tmp_path)
+
+    first: dict = {}
+    builder = threading.Thread(target=lambda: first.update(_web_server_dashboard._merged_plugins_hub()))
+    builder.start()
+    assert entered.wait(timeout=5)
+
+    second: dict = {}
+    waiter = threading.Thread(target=lambda: second.update(_web_server_dashboard._merged_plugins_hub()))
+    waiter.start()
+    # The second request blocks on the rebuild in flight instead of starting a second one.
+    waiter.join(timeout=0.5)
+    assert waiter.is_alive()
+    assert builds["n"] == 1
+
+    release.set()
+    builder.join(timeout=5)
+    waiter.join(timeout=5)
+    assert builds["n"] == 1, "a concurrent cold request must not rebuild"
+    assert second["plugins"] == first["plugins"]
+
+
+def test_plugins_hub_invalidation_during_rebuild_is_not_cached(monkeypatch, tmp_path):
+    """An invalidation that lands while a rebuild is running must not be papered over by that
+    rebuild's (pre-mutation) payload being written to the cache."""
+    tools_registry.invalidate_check_fn_cache()
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+
+    builds = {"n": 0}
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _discover():
+        builds["n"] += 1
+        if builds["n"] == 1:
+            entered.set()
+            assert release.wait(timeout=5)
+        return list(_PLUGIN_ROW)
+
+    _patch_minimal_hub_dependencies(monkeypatch, check_fn=lambda: False, discover_all_plugins=_discover)
+    monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: tmp_path)
+
+    result: dict = {}
+    builder = threading.Thread(target=lambda: result.update(_web_server_dashboard._merged_plugins_hub()))
+    builder.start()
+    assert entered.wait(timeout=5)
+
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+    release.set()
+    builder.join(timeout=5)
+    assert result["plugins"][0]["name"] == "demo"
+
+    _web_server_dashboard._merged_plugins_hub()
+    assert builds["n"] == 2, "the mid-rebuild invalidation must force a fresh rebuild"

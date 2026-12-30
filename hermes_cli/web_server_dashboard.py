@@ -839,12 +839,24 @@ _PLUGINS_HUB_CACHE_TTL_SECONDS = 120.0
 _plugins_hub_cache: dict[str, dict[str, Any]] = {}
 _plugins_hub_cache_expires_at: dict[str, float] = {}
 _plugins_hub_cache_lock = threading.Lock()
+# Concurrent cold requests are single-flighted per profile (a rebuild runs outside the cache lock
+# and takes seconds): one worker builds while the rest wait, then take the fresh cache entry.
+# Invalidations bump the generation so a rebuild that raced one is not cached.
+_plugins_hub_cache_generation = 0
+_plugins_hub_rebuild_locks: dict[str, threading.Lock] = {}
+
+
+def _plugins_hub_rebuild_lock_for(cache_key: str) -> threading.Lock:
+    with _plugins_hub_cache_lock:
+        return _plugins_hub_rebuild_locks.setdefault(cache_key, threading.Lock())
 
 
 def _invalidate_plugins_hub_cache() -> None:
+    global _plugins_hub_cache_generation
     with _plugins_hub_cache_lock:
         _plugins_hub_cache.clear()
         _plugins_hub_cache_expires_at.clear()
+        _plugins_hub_cache_generation += 1
 
 
 _plugins_hub_probe_inflight: set = set()
@@ -922,18 +934,37 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     event loop). Only cached availability is consumed and the payload is memoized briefly to
     collapse the dashboard's bursty duplicate fetches.
     """
-    from hermes_cli.web_server_memory import _discover_memory_provider_statuses, _normalize_memory_provider_name
-    from hermes_cli.web_server import _get_dashboard_plugins
-    from hermes_cli.config import get_hermes_home, load_config
+    from hermes_cli.config import get_hermes_home
     from hermes_constants import hermes_home_key
 
     cache_key = hermes_home_key(get_hermes_home())
-    now = time.monotonic()
     if not force_refresh:
         with _plugins_hub_cache_lock:
             cached = _plugins_hub_cache.get(cache_key)
-            if cached is not None and now < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
+            if cached is not None and time.monotonic() < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
                 return cached
+
+    with _plugins_hub_rebuild_lock_for(cache_key):
+        with _plugins_hub_cache_lock:
+            if not force_refresh:
+                cached = _plugins_hub_cache.get(cache_key)
+                if cached is not None and time.monotonic() < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
+                    return cached
+            generation = _plugins_hub_cache_generation
+        payload = _rebuild_plugins_hub_payload()
+        with _plugins_hub_cache_lock:
+            # A mutation that invalidated mid-rebuild must not be overwritten by this payload.
+            if _plugins_hub_cache_generation == generation:
+                _plugins_hub_cache[cache_key] = payload
+                _plugins_hub_cache_expires_at[cache_key] = time.monotonic() + _PLUGINS_HUB_CACHE_TTL_SECONDS
+        return payload
+
+
+def _rebuild_plugins_hub_payload() -> dict[str, Any]:
+    """Build one hub payload from live state; the caller owns caching and single-flight."""
+    from hermes_cli.web_server_memory import _discover_memory_provider_statuses, _normalize_memory_provider_name
+    from hermes_cli.web_server import _get_dashboard_plugins
+    from hermes_cli.config import get_hermes_home, load_config
 
     started_at = time.monotonic()
     from hermes_cli.plugins_cmd import (
@@ -1008,7 +1039,7 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     memory_providers = _discover_memory_provider_statuses()
     try:
         context_engines = [{"name": n, "description": desc} for n, desc in _discover_context_engines()]
-    except Exception:
+    except Exception:  # health: allow BLE001 -- context-engine discovery is optional; a broken engine must not fail the whole hub
         context_engines = []
 
     payload = {
@@ -1026,9 +1057,6 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
         _log.info(
             "plugins/hub rebuilt in %.3fs (plugins=%d memory_options=%d)", duration, len(rows), len(memory_providers)
         )
-    with _plugins_hub_cache_lock:
-        _plugins_hub_cache[cache_key] = payload
-        _plugins_hub_cache_expires_at[cache_key] = time.monotonic() + _PLUGINS_HUB_CACHE_TTL_SECONDS
     return payload
 
 

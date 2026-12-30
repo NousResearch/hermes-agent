@@ -8537,6 +8537,8 @@ export interface BackendGatewayEventMap {
   'platforms.changed': ChangeSignalPayload
   /** A plugin posted a card into the session (a note, no model turn). */
   'plugin.card': PluginCardPayload
+  /** An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy. */
+  'plugins.changed': ChangeSignalPayload
   /** Close the preview pane or one tab. */
   'preview.close': PreviewClosePayload
   /** Open a URL / file in the desktop preview pane. */
@@ -8670,6 +8672,7 @@ export const GATEWAY_EVENT_TYPES = [
   'pet.hatch.progress',
   'platforms.changed',
   'plugin.card',
+  'plugins.changed',
   'preview.close',
   'preview.open',
   'preview.restart.complete',

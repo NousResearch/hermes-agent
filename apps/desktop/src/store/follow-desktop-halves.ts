@@ -96,8 +96,8 @@ export async function followDesktopHalves(
 
   if (updated) {
     // Loaded on use: the loader's module graph is the app's plugin host, not this list's.
-    const { discoverRuntimePlugins } = await import('@/contrib/runtime-loader')
+    const { resyncDiskPlugins } = await import('@/contrib/runtime-loader')
 
-    await discoverRuntimePlugins()
+    await resyncDiskPlugins()
   }
 }

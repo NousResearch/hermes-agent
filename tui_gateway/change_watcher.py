@@ -923,6 +923,20 @@ def _groups_changed_payload(before: dict, after: dict) -> dict:
     return {**scope, "broadcast_id": f"{replay_epoch()}:{next(_groups_broadcast_count)}"}
 
 
+def _plugins_sig() -> tuple:
+    """Every installed plugin that brings its own page, by the stat of its manifest and page, for each home this
+    gateway serves. An app runs a copy of that page, so it has to hear when a terminal or the daily auto-update
+    replaced the original."""
+    found = []
+    for home in _watched_homes():
+        with contextlib.suppress(OSError):  # no plugins folder yet, or one being swapped: the next probe reads it
+            for package in sorted(os.scandir(home / "plugins"), key=lambda entry: entry.name):
+                pages = _files_sig([Path(package.path, "desktop", "plugin.js"), Path(package.path, "plugin.js")])
+                if pages:
+                    found.append((package.path, pages, _files_sig([Path(package.path, "plugin.yaml")])))
+    return tuple(found)
+
+
 def _platforms_sig():
     """What the Messaging page lists moved (:func:`hermes_cli.catalog_platform_listing.platform_list_signature`;
     the dashboard polls the same digest)."""
@@ -987,6 +1001,7 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     # state.db movement, so sessions.changed never fires and the desktop Projects
     # sidebar goes stale until a manual refresh (#56757).
     "platforms.changed": (2.0, _platforms_sig, dict),
+    "plugins.changed": (2.0, _plugins_sig, dict),
     "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
     "pairing.changed": (2.0, _pairing_sig, dict),
     "skills.changed": (5.0, _skills_sig, dict, _skills_changed_payload),
@@ -1008,7 +1023,7 @@ _CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, 
 # ``_MAX_PROBE_BACKOFF_S``) after completion instead of spinning back-to-back on every 0.5 s tick.
 _PROBE_COST_BACKOFF_FACTOR = 20.0
 _MAX_PROBE_BACKOFF_S = 60.0
-_IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0}
+_IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0, "plugins.changed": 10.0}
 
 # Watches that act beyond the broadcast, so they run with nobody connected: ``skills.changed`` retires this process's
 # command catalogs, and ``groups.changed`` reads the stores ``_wake_room_drivers`` wakes a room's driver from.

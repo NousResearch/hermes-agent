@@ -80,8 +80,15 @@ def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
     private_headers = {name.lower() for name in headers or {} if name.lower() not in {"accept", "user-agent"}}
     private_headers.update({"authorization", "cookie", "proxy-authorization"})
 
+    def hop_origin(hop_url):
+        # httpx's own form (punycode host, trailing dot kept, default port folded): ``h.`` skips the
+        # resolver search list and NO_PROXY, so it is another recipient than ``h``.
+        return hop_url.scheme, hop_url.raw_host, hop_url.port
+
+    first_origin = hop_origin(httpx.URL(url))
+
     def scope_credentials(request):
-        if url_origin(str(request.url)) != origin:
+        if hop_origin(request.url) != first_origin:
             for name in private_headers:
                 request.headers.pop(name, None)
 

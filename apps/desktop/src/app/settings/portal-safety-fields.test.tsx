@@ -32,19 +32,28 @@ it('changes only the chosen approval field and keeps advanced controls available
     fields: [
       ['approvals.mode', { type: 'select', options: ['smart', 'manual', 'off'] }],
       ['approvals.timeout', { type: 'number' }],
-      ['security.redact_secrets', { type: 'boolean' }]
+      ['command_allowlist', { type: 'number' }],
+      ['security.redact_secrets', { type: 'boolean' }],
+      ['checkpoints.enabled', { type: 'boolean' }]
     ] as Parameters<typeof PortalSafetyFields>[0]['fields']
   }
 
   const view = render(<PortalSafetyFields {...props} advancedOpen={false} />)
+  // The command allowlist and checkpoints switch are everyday controls on the page.
+  for (const id of ['setting-field-command_allowlist', 'setting-field-checkpoints.enabled']) {
+    const field = view.container.querySelector(`[id="${id}"]`)
+    expect(field).toBeTruthy()
+    expect(field!.closest('details')).toBeNull()
+  }
+  const advanced = view.container.querySelector('details')!
+  expect(advanced.querySelector('#setting-field-approvals\\.timeout')).toBeTruthy()
   fireEvent.click(screen.getByRole('radio', { name: /^Manual/ }))
   expect(onChange).toHaveBeenCalledWith({ ...config, approvals: { mode: 'manual', timeout: 300 } })
-  const details = view.container.querySelector('details')!
-  expect(details.open).toBe(false)
+  expect(advanced.open).toBe(false)
   view.rerender(<PortalSafetyFields {...props} advancedOpen />)
-  expect(details.open).toBe(true)
+  expect(advanced.open).toBe(true)
   view.rerender(<PortalSafetyFields {...props} advancedOpen={false} />)
-  expect(details.open).toBe(true)
+  expect(advanced.open).toBe(true)
   fireEvent.click(screen.getByRole('button', { name: /Manage: Passwords/i }))
   expect(manage).toHaveBeenCalledOnce()
 })
@@ -60,7 +69,6 @@ it('keeps advanced deep links visible and preserves profile scope when opening p
         config={{ approvals: { timeout: 300 } }}
         fields={[['approvals.timeout', { type: 'number' }]]}
         onChange={vi.fn()}
-        subpage="approvals"
       />
       <Location />
     </MemoryRouter>
@@ -77,7 +85,7 @@ it('carries the usage-stats switch on the one Safety page only where its host as
 
   const global = render(
     <MemoryRouter initialEntries={['/?tab=config:safety&page=approvals']}>
-      <PortalSafetySettings {...props} subpage="approvals" usageStats />
+      <PortalSafetySettings {...props} usageStats />
     </MemoryRouter>
   )
 

@@ -151,12 +151,18 @@ _HASH_PREFIX_HEX_RE = re.compile(
 _HEX_RUN_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{7,64}(?![0-9a-fA-F])")
 _IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z0-9_./~@-]+")
 _DATE_TOKEN_RE = re.compile(r"\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?")
+_PHONE_TOKEN_RE = re.compile(r"(?:1[-.])?\d{3}[-.]\d{3}[-.]\d{4}\.?")
 
 
 def _is_dense_identifier(token: str) -> bool:
     """True for a machine token a voice would spell out character by character."""
     if "@" in token or _DATE_TOKEN_RE.fullmatch(token):
         return False  # email addresses, dates ("2026-09-28", "2026/06/02")
+    if _PHONE_TOKEN_RE.fullmatch(token):
+        return False  # phone numbers ("941-555-8319", "1-800.555.3135"); the two
+        # hyphens ARE the format, not an identifier — TTS backends speak them.
+        # One trailing period (sentence-final) is tolerated, matching speech-text.ts;
+        # "…" trailing dots stay identifier-silenced so both twins agree.
     if token.startswith(("~/", "./", "../", "/")):
         return True  # filesystem paths
     if "/" in token and (_FILENAME_EXT_RE.search(token) or any(char.isdigit() for char in token)):
@@ -248,18 +254,25 @@ def smooth_whitespace_for_tts(text: str) -> str:
 _THINK_BLOCK_RE = re.compile(r"<think[\s>].*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _THINK_BLOCK_OPEN_RE = re.compile(r"<think[\s>].*\Z", flags=re.DOTALL | re.IGNORECASE)
 
-# run_agent.py's turn-end file-mutation verifier footer (a ``⚠️ File-mutation verifier:``
-# header line plus indented ``•`` bullets) is a UI affordance, not speech.
+# The retired turn-end file-mutation verifier footer (a ``⚠️ File-mutation verifier:`` header
+# plus indented ``•`` bullets) still sits in replies stored before its removal: never speak it.
 _VERIFIER_FOOTER_RE = re.compile(r"^\s*⚠️?\s*File-mutation verifier:.*(?:\n[ \t]+•.*)*", flags=re.MULTILINE)
+
+# A line that is only ``::name{...}`` directives is a card on the Desktop/Webapp screen: silence aloud.
+# The first alternative consumes a fenced block whole, so an example inside one is left alone.
+# Mirrored by apps/desktop/src/lib/speech-text.ts (``DIRECTIVE_LINE_RE``).
+_DIRECTIVE_LINE_RE = re.compile(
+    r"(^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\2|\Z))"
+    r"|^ {0,3}(?:::[a-z][a-z0-9-]{0,63}\{[^{}]{0,2048}\}[ \t]*)+\r?$", flags=re.MULTILINE)
 
 
 def strip_nonspoken_blocks(text: str) -> str:
-    """Remove ``<think>`` reasoning blocks and the file-mutation verifier footer."""
+    """Remove ``<think>`` reasoning blocks, the file-mutation verifier footer and directive lines."""
     if not text:
         return ""
     for pattern in (_THINK_BLOCK_RE, _THINK_BLOCK_OPEN_RE, _VERIFIER_FOOTER_RE):
         text = pattern.sub(" ", text)
-    return text
+    return _DIRECTIVE_LINE_RE.sub(lambda m: m.group(1) or "", text)
 
 
 def flatten_newlines_for_payload(text: str) -> str:

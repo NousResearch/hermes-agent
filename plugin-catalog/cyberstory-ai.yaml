@@ -1,0 +1,18 @@
+name: cyberstory-ai
+title: CyberStory AI
+repo: https://github.com/PeacekeeperMCP/cyberstory-ai-mcp
+sha: a000635a613b3c73f8b5b3ac218ffb3088c9826b
+version: "1.0.1"
+description: "CyberStory AI's hosted MCP server (Streamable HTTP at https://cyberstory.ai/mcp): browse published interactive fiction and reading adventures, create and revise story drafts, pick cover/scene art styles, and submit stories for review (8 tools). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to cyberstory.ai, operated by Peacekeeper Enterprises, LLC (closed-source server), and the tool set is served at runtime and not covered by the pinned sha. Authentication uses OAuth 2.1 (dynamic client registration, PKCE) via `hermes mcp login cyberstory-ai`; Hermes stores the token. Browsing stories and creating drafts up to daily limits is free; submitting a story for publishing may spend Usage credits or require a membership plan. Write tools can create/revise drafts, set art styles, and queue stories for review; the package marks the server untrusted so all calls, including reads, require approval by default and unattended calls without a grant are refused."
+maintainer: PeacekeeperMCP
+tier: community
+category: tools
+docs_url: https://cyberstory.ai/connect
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -18,6 +18,7 @@ import importlib.metadata
 import json
 import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -161,7 +162,8 @@ def check_provenanced(
     row = prov.row or {}
     catalog_value = row.get("catalog")
     catalog: dict = catalog_value if isinstance(catalog_value, dict) else {}
-    catalog_name = catalog.get("name") or row.get("catalog_name")
+    from hermes_cli.plugins_cmd_catalog import recorded_catalog_name
+    catalog_name = recorded_catalog_name(prov.name, row)
     if catalog_name:
         from hermes_cli.plugin_catalog import find_removed, get_live_catalog_entry
 
@@ -180,6 +182,11 @@ def check_provenanced(
         result.latest = entry.sha
         result.update_available = result.current != entry.sha
         result.min_hermes = entry.requires_hermes or None
+        if result.update_available:
+            from hermes_cli.plugins_cmd_catalog import stale_catalog_pin
+            stale = stale_catalog_pin(prov.path, entry)
+            if stale:  # never offer (or auto-apply) a pin that may be older than the install
+                result.update_available, result.reason = None, stale
         return result
     result = check_local_provenance(prov)
     if result.reason or result.needs_fixing:
@@ -419,7 +426,12 @@ def default_ls_remote(source: str) -> str:
     if git is None:
         # A bare "git" would find the PATH's own: on a Mac without the tools, Apple's CLT stub.
         raise RuntimeError("git is not available")
-    proc = _run_plugin_git(git, Path.cwd(), "ls-remote", source, "HEAD", timeout=30, auth_url=source)
+    # Not from Path.cwd(): the repository holding the process cwd could rewrite *source* with its
+    # url.<base>.insteadOf. An empty directory as cwd and a git dir that does not exist load no
+    # repository config at all.
+    with tempfile.TemporaryDirectory(prefix="hermes-ls-remote-") as empty:
+        proc = _run_plugin_git(git, Path(empty), f"--git-dir={Path(empty) / 'none'}", "ls-remote", source, "HEAD",
+                               timeout=30, auth_url=source)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or "ls-remote failed").strip()[:200])
     # 'sha\trefs/heads/...' or empty
@@ -447,10 +459,12 @@ def run_checks(
         fetch = default_fetch
     if ls_remote is None:
         ls_remote = default_ls_remote
-    results = [
-        check_provenanced(p, fetch=fetch, ls_remote=ls_remote)
-        for p in plugins_provenance(plugins_dir)
-    ]
+    from hermes_cli.plugins_cmd_catalog import same_source_snapshot
+    with same_source_snapshot():  # one catalog read for every pinned repo-link row
+        results = [
+            check_provenanced(p, fetch=fetch, ls_remote=ls_remote)
+            for p in plugins_provenance(plugins_dir)
+        ]
     if include_pip:
         if pip_pypi_latest is None:
             pip_pypi_latest = _default_pypi_latest

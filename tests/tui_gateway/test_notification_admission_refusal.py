@@ -22,7 +22,8 @@ def test_refused_notification_retains_result_without_spending_attempts(tmp_path,
         'type': 'completion', 'session_id': 'owned-process', 'session_key': 'owned'}
     session = {'history_lock': threading.RLock(), '_closing': True, 'running': True}
     emitted = []
-    namespace = dict(time=time, logger=logging.getLogger(__name__),
+    from agent.interrupt_scope import InterruptScope
+    namespace = dict(time=time, logger=logging.getLogger(__name__), InterruptScope=InterruptScope,
         _emit=lambda *args: emitted.append(args),
         _session_turn_admission=_session_turn_admission,
         _ensure_active_session_slot=lambda *args: None,

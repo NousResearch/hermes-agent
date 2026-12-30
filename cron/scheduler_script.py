@@ -24,7 +24,7 @@ from cron.jobs import _ensure_cron_dir
 from pathlib import Path
 from typing import Any, Callable, Optional, TYPE_CHECKING
 
-from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli._startup_fast import project_root_str
 
 if TYPE_CHECKING:
@@ -367,7 +367,13 @@ def _resolve_script_path(script_path: str) -> tuple[Optional[Path], Optional[str
             f"Blocked: script path resolves outside the scripts directory "
             f"({scripts_dir_resolved}): {script_path!r}"
         )
-    if not path.exists():
+    try:
+        exists = path.exists()
+    except OSError:
+        # Before Python 3.14, Path.exists() raises ENAMETOOLONG instead of returning False — a script
+        # body stored as the path (#99988) then escaped every caller unprefixed, body included.
+        exists = False
+    if not exists:
         # Scripts resolve against THIS profile's scripts/ dir by design (profiles never share files),
         # which is the usual reason a copied job cannot find a script that exists elsewhere (#94821).
         return None, (
@@ -498,12 +504,15 @@ def _run_job_script(
         # env itself — no raw copy at the spawn site (test_subprocess_env_guard).
         env = build_subprocess_env(strip_launch_profile=True)
         env.update(env_overlay)
+        # Tells a `hermes kanban` command in the script that no person ran it. Not HERMES_CRON_SESSION: that
+        # would also put `hermes chat -q` in a script under approvals.cron_mode.
+        env["HERMES_CRON_SCRIPT"] = "1"
         # Subprocess cwd only (default: scripts-dir parent). NEVER os.chdir() the process.
         # Use the job's workdir as the subprocess cwd when configured, otherwise default to the scripts-dir
         # parent (back-compat). NEVER mutate the Python process cwd — that would leak into concurrent
         # gateway sessions (#69396).
         proc = subprocess.Popen(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*agent_job_prefix(program=argv[0]), *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             cwd=workdir or str(path.parent), env=env, **popen_kwargs)
         deadline = time.monotonic() + script_timeout
         while True:
@@ -557,14 +566,13 @@ def _run_job_script(
 
 def _start_heartbeat_thread(loop_fn, name: str, fail_log) -> Optional[threading.Thread]:
     """Start ``loop_fn`` on a daemon thread inside a copy of the current context (multiplexed
-    profile ContextVars). On failure calls ``fail_log()`` inside the except (traceback intact) and
-    returns None."""
+    profile ContextVars). On failure calls ``fail_log(exc)`` and returns None."""
     thread = threading.Thread(
         target=contextvars.copy_context().run, args=(loop_fn,), name=name, daemon=True)
     try:
         thread.start()
-    except Exception:
-        fail_log()
+    except Exception as exc:  # health: allow BLE001 -- RuntimeError or MemoryError: no heartbeat, so the caller must not run; fail_log logs the traceback
+        fail_log(exc)
         return None
     return thread
 
@@ -599,8 +607,8 @@ def _run_job_script_with_claim_heartbeat(
 
     heartbeat_thread = _start_heartbeat_thread(
         _heartbeat_loop, "cron-script-claim-heartbeat",
-        lambda: logger.debug(
-            "Job '%s': could not start script run_claim heartbeat", job_id, exc_info=True),
+        lambda exc: logger.debug(
+            "Job '%s': could not start script run_claim heartbeat", job_id, exc_info=exc),
     )
     if heartbeat_thread is None:
         return run()

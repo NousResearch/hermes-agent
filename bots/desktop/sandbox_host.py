@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
 import shlex
 import subprocess
@@ -353,11 +354,22 @@ def open_rfb_stream(env: Any, profile: str) -> subprocess.Popen:
     return streams.open_stream(env, ["python3", "-c", _RELAY, f"{rdir}/rfb.sock"], user=_user_for(env))
 
 
-def cua_mcp_invocation(env: Any, profile: str, published: dict[str, str]) -> tuple[str, list[str]]:
-    """``(command, args)`` for ``StdioServerParameters``: the backend's exec prefix running ``cua-driver mcp`` on
-    the sandbox display."""
-    argv = streams.remote_command(env, ["cua-driver", "mcp", "--no-overlay"], child_env=published,
-                                  user=_user_for(env), interactive=True)
-    if argv is None:
+def cua_invocation(env: Any, published: dict[str, str], argv: list[str], *, interactive: bool) -> tuple[str, list[str]]:
+    """``(command, args)`` running ``argv`` (a ``cua-driver`` command line) on the sandbox display: the backend's
+    exec prefix with ``published`` exported first. ``interactive`` holds stdin open for the stdio server
+    (``mcp``); a one-shot (``call``) does not need it."""
+    command = streams.remote_command(env, argv, child_env=published, user=_user_for(env), interactive=interactive)
+    if command is None:
         raise RuntimeError(f"{type(env).__name__} cannot host cua-driver")
-    return argv[0], argv[1:]
+    return command[0], command[1:]
+
+
+def cua_client_env(env: Any) -> dict[str, str]:
+    """Environment for the LOCAL client (``docker``, ``ssh``, a plugin's) of :func:`cua_invocation`: what every other
+    command into this sandbox gets, so a client that finds its daemon or agent through ``HOME``, ``DOCKER_HOST`` or
+    ``SSH_AUTH_SOCK`` reaches it for cua-driver too. Callers still strip Hermes secrets. The gateway's session type is
+    left out: a client that hands its environment on (singularity) would point the driver at a Wayland seat, and
+    unlike ``DISPLAY`` the published values do not override it."""
+    client_env = streams._client_env(env)
+    return {k: v for k, v in (os.environ if client_env is None else client_env).items()
+            if k not in {"WAYLAND_DISPLAY", "XDG_SESSION_TYPE"}}

@@ -8,6 +8,8 @@ import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isCronAuthError } from '@/store/cron'
+import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
 import { useJobFocus } from '../cron/use-job-focus'
 import { Panel } from '../overlays/panel'
@@ -17,11 +19,12 @@ import { RoutineDetail } from './routine-detail'
 import { $heldRoutine } from './routine-held-delete'
 import { neighbourInList, routinesInPanelOrder } from './routine-model'
 import { RoutineSheet } from './routine-sheet'
-import { type RoutineSource, useRailRoutineSource } from './routine-source'
+import { normalizeRoutineConnectionId, type RoutineSource, useRailRoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 import { RoutineGroups } from './routines-panel'
 import {
   $routineSelection,
+  $routineSheet,
   closeRoutineSheet,
   openRoutineSheet,
   refOf,
@@ -31,6 +34,7 @@ import {
 } from './routines-store'
 import { type HeldDelete, useHeldDelete } from './use-held-delete'
 import { type RoutineActions, useRoutineActions } from './use-routine-actions'
+import { useRoutinesLoadRetry } from './use-routines-load-retry'
 
 interface RoutinesPageProps {
   onClose: () => void
@@ -49,15 +53,26 @@ function useShownRoutine(source: RoutineSource): CronJob | null {
 
 let pendingListReset: ReturnType<typeof setTimeout> | undefined
 
-/** Leaving Routines with a routine open lands the next visit on the list. The reset waits a tick
- *  and a mount cancels it: React's development remount check (mount, cleanup, mount) must not drop
- *  the routine a link opened on the way in. */
+/** Leaving Routines with a routine or sheet open lands the next visit cleanly on the list. The reset
+ *  waits a tick and a mount cancels it: React's development remount check (mount, cleanup, mount)
+ *  must not drop a routine or create sheet that a link opened on the way in. */
 function useListOnNextVisit() {
   useEffect(() => {
     clearTimeout(pendingListReset)
 
     return () => {
-      pendingListReset = setTimeout(() => selectRoutine(null))
+      // A link can set the next visit's sheet or selection before that visit mounts.
+      const selection = $routineSelection.get()
+      const sheet = $routineSheet.get()
+      pendingListReset = setTimeout(() => {
+        if ($routineSelection.get() === selection) {
+          selectRoutine(null)
+        }
+
+        if ($routineSheet.get() === sheet) {
+          closeRoutineSheet()
+        }
+      })
     }
   }, [])
 }
@@ -75,9 +90,6 @@ export function RoutinesPage({ onClose, onOpenSession }: RoutinesPageProps) {
   // A one-shot "open this routine" (a notification, a sidebar link), by id or name.
   useJobFocus(source.jobs, !source.loading, openJob)
 
-  // The sheet is store state, not page state: leaving Routines with one open must not leave an empty
-  // create/edit sheet waiting to pop back up on the next visit.
-  useEffect(() => () => closeRoutineSheet(), [])
   useListOnNextVisit()
 
   const create = () => openRoutineSheet({ mode: 'create', profile: null })
@@ -118,6 +130,9 @@ interface RoutinesStageProps {
 function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: RoutinesStageProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
+  const listProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
+  const scopeKey = `${normalizeRoutineConnectionId(source.connectionId) ?? ''}\u0000${listProfile}`
+  const { retry: retryLoad, retrying: retryingHere } = useRoutinesLoadRetry(scopeKey, source.refresh)
 
   const newRoutine = (
     <Button onClick={onCreate}>
@@ -135,6 +150,25 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
         onOpenSession={onOpenSession}
         source={source}
       />
+    )
+  }
+
+  if (source.jobs.length === 0 && (Boolean(source.error) || retryingHere !== null)) {
+    const authFailed = source.error ? isCronAuthError(source.error) : retryingHere === 'auth'
+
+    return (
+      <div className="routines-detail">
+        <PageHeader title={t.cron.title} />
+        <EmptyState
+          action={
+            <Button disabled={retryingHere !== null} onClick={() => void retryLoad(authFailed)}>
+              {authFailed ? t.prompts.reconnect : t.common.retry}
+            </Button>
+          }
+          description={authFailed ? t.boot.failure.remoteDescription : undefined}
+          title={authFailed ? t.boot.failure.remoteTitle : t.cron.failedLoad}
+        />
+      </div>
     )
   }
 

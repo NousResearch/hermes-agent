@@ -33,7 +33,9 @@ export type BotsMessages = {
     modelSwitchFailed: string
     newDescription: string
     name: string
+    nameHint: string
     title: string
+    titleHint: string
     description: string
     createOn: string
     general: string
@@ -121,6 +123,7 @@ export type BotsMessages = {
     statusUnknown: string
     unavailable: string
     retryNow: string
+    loadingGatewayBots: string
     rosterUnavailable: (reason: string) => string
     waitingForGateway: string
   }
@@ -201,11 +204,13 @@ export type BotsMessages = {
     openChatFailedMessage: string
     /** One-line reasons a redesign agent row's failed open states in the toast body. */
     openReasonParked: (botName: string) => string
+    openReasonUpdating: (machine: string) => string
     openReasonUnreachable: string
     openReasonTimeout: (botName: string) => string
     openGateways: string
     /** Stands under the bot's name in a chat it has not spoken in yet. */
     chatEmpty: string
+    chatEmptyAsk: (name: string) => string
     /** First line of a brand-new bot's forever-chat — see `kickoffText`. */
     kickoff: string
   }

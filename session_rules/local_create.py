@@ -82,18 +82,74 @@ def client_request(request_json, derived=None):
     return request
 
 
+def _changed_request_fields(saved_json: str, retry_json: str) -> list[str]:
+    """The keys whose values differ between the frozen request and the retry, as
+    ``same_create_request`` compares them; empty when it matches. Names only: a value may be
+    a credential, and the refusal that carries them is logged and framed to the client."""
+    saved_raw, retry_raw = json.loads(saved_json), json.loads(retry_json)
+    derived = saved_raw.get('route_derived')
+    saved = client_request(saved_json, derived)
+    retry = client_request(retry_json, derived)
+    if saved == retry:
+        return []
+    fallback = dict(retry_raw)
+    if fallback.get('model_requested') == fallback.get('model'):
+        fallback.pop('model_requested', None)
+        fallback.pop('route_derived', None)
+    if saved_raw == fallback:
+        return []
+    # ``route_derived`` is the owner's provenance (the fields the route filled), not a field the
+    # client sent: naming it would send it chasing a value a retry cannot set. An explicit ``null``
+    # differs from an omitted key (the policy keeps both), so absence is its own value.
+    missing = object()
+    keys = {key for key in set(saved) | set(retry)
+            if key != 'route_derived' and saved.get(key, missing) != retry.get(key, missing)}
+    # A route field the owner derived on one side and the client sent on the other (an alias's
+    # ``provider`` sent explicitly) differs only in that provenance: name the field itself.
+    sent_derived = _sent_vs_derived(saved_json, retry_json) | _sent_vs_derived(retry_json, saved_json)
+    if 'base_url' in sent_derived and _same_typed_model(saved_raw, retry_raw):
+        # An explicit base_url skips alias resolution and its model_requested stamp: the model
+        # name the client typed is unchanged, only the endpoint's provenance moved.
+        keys.difference_update(('model', 'model_requested'))
+    # Owner-derived route values never pass for fields the client changed; only the ones whose
+    # client-vs-owner provenance differs are named.
+    keys.difference_update(_derived_names(saved_raw) | _derived_names(retry_raw))
+    return sorted(keys | sent_derived) or ['request']
+
+
+def _same_typed_model(a: dict, b: dict) -> bool:
+    """Whether one request's resolved alias was typed as the other's literal ``model``."""
+    return any(x.get('model_requested') is not None and x['model_requested'] == y.get('model')
+               for x, y in ((a, b), (b, a)))
+
+
+def _derived_names(request: dict) -> set[str]:
+    """The recognised route fields a frozen request's ``route_derived`` says the owner filled."""
+    derived = request.get('route_derived')
+    return {name for name in derived if name in ('provider', 'base_url')} if isinstance(derived, list) else set()
+
+
+def _sent_vs_derived(derived_json: str, sent_json: str) -> set[str]:
+    """Route fields the owner derived in one request that the client sent itself in the other."""
+    derived, sent = json.loads(derived_json), json.loads(sent_json)
+    return {name for name in _derived_names(derived) - _derived_names(sent) if name in sent}
+
+
 def same_create_request(saved_json, retry_json):
     """Whether a create retry carries the frozen request it resumes: one check for a retry that finds the
     session committed and one staged before it was. The saved receipt's provenance names the owner's
     fields; one from before a same-name alias got ``model_requested`` compares exactly, as it did."""
-    derived = json.loads(saved_json).get('route_derived')
-    if client_request(saved_json, derived) == client_request(retry_json, derived):
-        return True
-    retry = json.loads(retry_json)
-    if retry.get('model_requested') == retry.get('model'):
-        retry.pop('model_requested', None)
-        retry.pop('route_derived', None)
-    return json.loads(saved_json) == retry
+    return not _changed_request_fields(saved_json, retry_json)
+
+
+def refused_retry_detail(saved_policy, retry_json, retry_params):
+    """The ``detail`` of a refused exact retry (``same_create_retry`` said no): the frozen request's
+    changed keys, plus ``client_env`` when the retried map is not the one the session froze. Names
+    only — never a value, which may be a credential."""
+    fields = _changed_request_fields(saved_policy['request_json'], retry_json)
+    if not retry_matches(saved_policy, retry_params):
+        fields.append('client_env')
+    return f"a resumed request_id must carry the same frozen request; changed: {', '.join(fields)}"
 
 
 def same_create_retry(saved_policy, retry_json, client_request):

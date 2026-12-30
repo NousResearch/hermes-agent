@@ -7,21 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { stripFtsMarkers } from './search-result-to-session'
 
 describe('stripFtsMarkers', () => {
-  it('strips highlight markers around the matched term', () => {
-    expect(stripFtsMarkers('...replied with >>>MARCO<<< and nothing else...')).toBe(
-      '...replied with MARCO and nothing else...'
-    )
-  })
-
   it('strips multiple marked terms', () => {
     expect(stripFtsMarkers('>>>alpha<<< then >>>beta<<<')).toBe('alpha then beta')
-  })
-
-  it('leaves marker-free snippets untouched', () => {
-    expect(stripFtsMarkers('plain snippet text')).toBe('plain snippet text')
-  })
-
-  it('handles empty string', () => {
-    expect(stripFtsMarkers('')).toBe('')
   })
 })

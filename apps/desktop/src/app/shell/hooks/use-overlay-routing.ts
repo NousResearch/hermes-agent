@@ -20,6 +20,33 @@ import { usePortalShell } from '@/store/shell-variant'
 
 const SECTIONS = ['sessions', 'system', 'usage'] as const
 
+interface ViewLocation {
+  path: string
+  view: AppView
+}
+
+interface OverlayReturn {
+  from: ViewLocation
+  route: ViewLocation
+}
+
+function routeKey(view: AppView, path: string): string {
+  return view === 'extension' ? routePathname(path) : view
+}
+
+/** Keep the caller of each open overlay or contributed page. Revisiting an open page
+ * drops back to its first visit so Back cannot loop between two pages. */
+function enterRoute(stack: readonly OverlayReturn[], route: ViewLocation, from: ViewLocation): OverlayReturn[] {
+  if (route.view !== 'extension' && !isOverlayView(route.view)) {
+    return []
+  }
+
+  const key = routeKey(route.view, route.path)
+  const open = stack.findIndex(entry => routeKey(entry.route.view, entry.route.path) === key)
+
+  return open >= 0 ? stack.slice(0, open + 1) : [...stack, { from, route }]
+}
+
 export function useOverlayRouting() {
   const location = useLocation()
   const navigate = useNavigate()
@@ -29,6 +56,8 @@ export function useOverlayRouting() {
   const scope = `${connectionId ?? ''}\0${profile}`
 
   const currentView = appViewForPath(location.pathname)
+  const path = `${location.pathname}${location.search}${location.hash}`
+  const key = routeKey(currentView, path)
   const settingsOpen = currentView === 'settings'
   const commandCenterOpen = currentView === 'command-center'
   const agentsOpen = currentView === 'agents'
@@ -37,36 +66,28 @@ export function useOverlayRouting() {
   const profilesOpen = currentView === 'profiles'
   const webhooksOpen = currentView === 'webhooks'
   const chatOpen = currentView === 'chat'
-  const overlayOpen = isOverlayView(currentView)
 
-  // Keep the underlying route while an overlay is open. Contributed pages
-  // also retain their caller, so closing one doesn't switch chats or bots.
-  const returns = useRef({ scope, paths: [] as Array<{ path: string; view: AppView }> })
+  // Closing records nothing, so the page it lands on keeps its own way back (HADESK-717).
+  const returns = useRef({ scope, stack: [] as OverlayReturn[], last: null as null | ViewLocation, closing: false })
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    if (returns.current.scope !== scope) {
-      returns.current = { scope, paths: [] }
-    }
+    const route = { path, view: currentView }
+    const history = returns.current
 
-    if (overlayOpen) {
+    if (history.scope !== scope) {
+      returns.current = { scope, stack: [], last: route, closing: false }
+
       return
     }
 
-    const entry = { path: `${location.pathname}${location.search}${location.hash}`, view: currentView }
-    const paths = returns.current.paths
-    const index = paths.findIndex(item => routePathname(item.path) === location.pathname)
-
-    if (currentView !== 'extension') {
-      returns.current.paths = [entry]
-    } else if (index >= 0) {
-      // Returning from another page, or changing only a query: don't create
-      // a loop back to the page we just closed.
-      paths.splice(index, paths.length - index, entry)
-    } else {
-      paths.push(entry)
+    if (history.last && routeKey(history.last.view, history.last.path) !== key && !history.closing) {
+      history.stack = enterRoute(history.stack, route, history.last)
     }
-  }, [currentView, location.hash, location.pathname, location.search, overlayOpen, scope])
+
+    history.closing = false
+    history.last = route
+  }, [currentView, key, path, scope])
 
   const commandCenterInitialSection = useMemo<CommandCenterSection | undefined>(
     () => SECTIONS.find(value => value === new URLSearchParams(location.search).get('section')),
@@ -88,31 +109,25 @@ export function useOverlayRouting() {
   )
 
   const resetOverlayReturnRoute = useCallback(() => {
-    returns.current.paths = []
+    returns.current.stack = []
   }, [])
 
-  const closeToReturnRoute = useCallback(
-    (closePage: boolean) => {
-      const currentScope = `${$activeConnectionId.get() ?? ''}\0${$activeGatewayProfile.get()}`
-      const paths = returns.current.scope === currentScope ? returns.current.paths : []
+  const closeOverlayToPreviousRoute = useCallback(() => {
+    const currentScope = `${$activeConnectionId.get() ?? ''}\0${$activeGatewayProfile.get()}`
+    const history = returns.current
+    const stack = history.scope === currentScope ? history.stack : []
+    const open = stack.findIndex(entry => routeKey(entry.route.view, entry.route.path) === key)
 
-      if (closePage) {
-        paths.pop()
-      }
+    // An unloaded plugin's old pathname would be reinterpreted as a session ID.
+    const previous = stack.findLastIndex(
+      (entry, index) => index <= open && appViewForPath(entry.from.path) === entry.from.view
+    )
 
-      // A plugin may have unloaded since it supplied the return route. Don't
-      // reinterpret its old path as a session id.
-      while (paths.length && appViewForPath(paths.at(-1)!.path) !== paths.at(-1)!.view) {
-        paths.pop()
-      }
+    history.closing = true
+    history.stack = previous >= 0 ? stack.slice(0, previous) : []
 
-      void navigate(paths.at(-1)?.path ?? NEW_CHAT_ROUTE, { replace: true })
-    },
-    [navigate]
-  )
-
-  const closeOverlayToPreviousRoute = useCallback(() => closeToReturnRoute(false), [closeToReturnRoute])
-  const closeContributedRoute = useCallback(() => closeToReturnRoute(true), [closeToReturnRoute])
+    return navigate(previous >= 0 ? stack[previous].from.path : NEW_CHAT_ROUTE, { replace: true })
+  }, [key, navigate])
 
   const toggleCommandCenter = useCallback(() => {
     if (commandCenterOpen) {
@@ -128,7 +143,7 @@ export function useOverlayRouting() {
   return {
     agentsOpen,
     chatOpen,
-    closeContributedRoute,
+    closeContributedRoute: closeOverlayToPreviousRoute,
     closeOverlayToPreviousRoute,
     commandCenterInitialSection,
     commandCenterOpen,

@@ -16,6 +16,10 @@ export interface PreviewElement {
   disabled?: boolean
   /** Human-readable label (aria-label, text, placeholder, value …). */
   label: string
+  /** How many options a long dropdown has beyond the ones in `options`. */
+  moreOptions?: number
+  /** A native dropdown's choices, by the text `type` picks them with. */
+  options?: string[]
   /** Durable handle for as long as this page is open: 'btn-sign-in'. Legible on
    *  purpose — see the ref-minting note in `actInPage`. */
   ref: string
@@ -38,6 +42,9 @@ export interface PreviewElementChange {
   /** Present only when the control's availability flipped. */
   disabled?: boolean
   label?: string
+  moreOptions?: number
+  /** Present only when a dropdown now offers different choices. */
+  options?: string[]
   ref: string
   value?: string
 }
@@ -52,7 +59,7 @@ export interface PreviewActDelta {
   /** Handles that are gone from the page. */
   removed?: string[]
   /** Handles whose element was destroyed and recreated by a re-render. The
-   *  handle still works; nothing about them needs re-reading. */
+   *  handle still works, and anything that reads differently is in `changed`. */
   rebound?: string[]
   /** How many handles were on the page and untouched. */
   same?: number
@@ -120,6 +127,8 @@ export interface PreviewActBinding {
   name: string
   /** Whether the control was unavailable last time. */
   off: boolean
+  /** The dropdown choices last reported, one per line. */
+  options: string
   /** Nearest-landmark path plus position among same-role siblings. */
   path: string
   ref: string

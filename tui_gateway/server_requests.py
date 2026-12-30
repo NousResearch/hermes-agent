@@ -55,6 +55,7 @@ class ServerRequest:
         "answered",
         "created_at",
         "declined",
+        "error",
         "event",
         "id",
         "locked",
@@ -79,6 +80,7 @@ class ServerRequest:
         self.replayable = can_replay_request(method, params)
         self.event = threading.Event()
         self.result: dict | None = None
+        self.error: dict | None = None
         self.answered = False
         self.created_at = time.time()
         # Batch clarify: question ids still to lock, and the answers locked so far.
@@ -111,8 +113,9 @@ _open: dict[str, ServerRequest] = {}
 
 
 def can_replay_request(method: str, params: dict) -> bool:
-    """Secure page scripts belong only to the original live request, never a resume."""
-    return not (method == "preview.act" and params.get("action") == "vault")
+    """Secure page scripts belong only to the original live request, never a resume; nor does any ``device.*``
+    request (only the declaring socket may answer it, and its stdin can carry file content)."""
+    return not ((method == "preview.act" and params.get("action") == "vault") or method.startswith("device."))
 
 # Frame sinks, bound by ``bind_sinks`` from server.py at import time (like the method_ctx split
 # modules): importing server back from here would pick a different module object under the test
@@ -206,7 +209,8 @@ def _register(req: ServerRequest) -> None:
 
 
 def send(method: str, sid: str, params: dict, *, timeout: float | None,
-         qids: list[str] | None = None, transport: Any = None) -> dict | None:
+         qids: list[str] | None = None, transport: Any = None,
+         error_type: Callable[[int, str], Exception] | None = None) -> dict | None:
     """Send one request and block for the response ``result`` (a dict).
 
     Returns ``None`` when the renderer never answered (timeout, cancel, or an error response — e.g.
@@ -215,7 +219,8 @@ def send(method: str, sid: str, params: dict, *, timeout: float | None,
     ``{"answers": <locked so far>, "outcome"}`` (``submitted`` / ``cancelled`` / ``timed_out``).
     ``transport`` pins a session-less request to the client socket that asked for it (an RPC handler
     calling back into its own caller's window): the frame goes only there, only its response settles
-    it, and any error from it (a decline included) is a refusal.
+    it, and any error from it (a decline included) is a refusal. Pass ``error_type`` to raise
+    that refusal with its code and message instead of returning ``None``.
     """
     if transport is None and _unanswerable(method, sid):
         return None
@@ -241,6 +246,9 @@ def send(method: str, sid: str, params: dict, *, timeout: float | None,
         answered, result, locked = req.answered, req.result, dict(req.locked)
     if answered:
         return result
+    if error_type is not None and req.error is not None:
+        code = req.error.get("code")
+        raise error_type(code if isinstance(code, int) else 0, str(req.error.get("message") or "refused"))
     if timed_out:
         _emit_cancel(req, "timeout")
         if req.qids is not None:
@@ -326,6 +334,7 @@ def resolve_response(frame: dict, transport: Any = None) -> bool:
         _open.pop(rid, None)
         if "error" in frame:
             req.result, req.answered = None, False
+            req.error = frame["error"] if isinstance(frame["error"], dict) else {}
         else:
             result = frame.get("result")
             req.result = result if isinstance(result, dict) else {}
@@ -335,10 +344,9 @@ def resolve_response(frame: dict, transport: Any = None) -> bool:
                 # session owner's registry: ``approval.clarify_batch``).
                 req.result = settle_batch(req.locked, req.result)
             req.answered = True
-    if "error" in frame:
-        error = frame["error"] if isinstance(frame["error"], dict) else {}
+    if req.error is not None:
         logger.warning("server request %s (%s) answered with error %s: %s",
-                       rid, req.method, error.get("code"), error.get("message"))
+                       rid, req.method, req.error.get("code"), req.error.get("message"))
     if req.on_result is not None:
         req.on_result(req.result)
     req.event.set()

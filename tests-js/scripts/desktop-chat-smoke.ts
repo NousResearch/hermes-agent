@@ -245,6 +245,9 @@ async function probeDiscoveryState(page: Page): Promise<DiscoveryProbeState> {
   }, GUIDANCE_LEDGER_KEY)
 }
 
+/** The splash check decided against this launch; waiting longer cannot change that. */
+export class SplashVerdictError extends Error {}
+
 /**
  * Wait until the renderer has mounted, classify classic vs redesigned Portal from the rendered DOM
  * (never an unrendered `boot.html`), and on Portal ensure discovery splashes (`first-time` or
@@ -315,10 +318,101 @@ export async function settleDiscoverySplash(
   ).toBe('done')
 
   if (fatalError) {
-    throw new Error(fatalError)
+    throw new SplashVerdictError(fatalError)
   }
 
   return lastState
+}
+
+/** What Electron main last reported about starting the backend. */
+export interface BootReport { phase: string; progress: number; error: string | null }
+
+interface BootWindow extends Window {
+  hermesDesktop?: { getBootProgress?: () => Promise<BootReport> }
+}
+
+/** Playwright's poll gives up early when its next interval (up to 1 s) would pass the timeout. */
+const POLL_EARLY_EXIT_MS = 2_000
+
+/** Null when the page or its preload cannot answer with a numeric progress (an older desktop, a closing window). */
+async function readBootReport(page: Page): Promise<BootReport | null> {
+  return page.evaluate(async (): Promise<BootReport | null> => {
+    // SAFETY: the desktop preload owns this bridge; a missing method reads as "no report".
+    const report = await (window as BootWindow).hermesDesktop?.getBootProgress?.()
+
+    return report && Number.isFinite(report.progress)
+      ? { phase: report.phase, progress: report.progress, error: report.error }
+      : null
+  }).catch((): null => null)
+}
+
+/**
+ * Give `attempt` `stallMs`, counted again from each time the app's boot progress
+ * reaches a new high, and never past `maxMs` in total. A first launch on a slow
+ * machine installs plugins and starts the gateway for longer than one budget
+ * while every step completes; a boot that stops advancing, reports an error or
+ * cannot be read gets exactly `stallMs`, so a hang still fails.
+ */
+export async function whileBootAdvances<T>(
+  attempt: (timeoutMs: number) => Promise<T>,
+  readBoot: () => Promise<BootReport | null>,
+  { stallMs, maxMs }: { stallMs: number; maxMs: number },
+): Promise<T> {
+  const startedAt = Date.now()
+  let advancedAt = startedAt
+  let last: BootReport | null = null
+  let highest: number | null = null
+  let reading = false
+
+  const deadline = (): number => Math.min(advancedAt + stallMs, startedAt + maxMs)
+
+  // Never awaited: a blocked main process leaves the read pending forever.
+  const sampler = setInterval((): void => {
+    if (reading) { return }
+    reading = true
+    void readBoot().then((report): void => {
+      reading = false
+
+      if (!report) { return }
+      last = report
+
+      if (report.error || (highest !== null && report.progress <= highest)) { return }
+
+      // The first sample is where the boot already was, not an advance.
+      if (highest !== null) { advancedAt = Date.now() }
+      highest = report.progress
+    }, (): void => { reading = false })
+  }, 1_000)
+
+  try {
+    for (;;) {
+      const until = deadline()
+
+      try {
+        return await attempt(Math.max(1, until - Date.now()))
+      } catch (error) {
+        const verdict = error instanceof SplashVerdictError || (error as Error).cause instanceof SplashVerdictError
+
+        // A splash verdict, or any failure well before the deadline, is real and not a slow boot.
+        if (!verdict && Date.now() >= until - POLL_EARLY_EXIT_MS && deadline() > until) { continue }
+
+        // TypeScript cannot see the sampler's assignment.
+        const report = last as BootReport | null
+        const boot = report ? `phase=${report.phase}, progress=${report.progress}, error=${report.error ?? 'none'}` : 'unavailable'
+        const seconds = (from: number): number => Math.round((Date.now() - from) / 1000)
+        throw new Error(`${(error as Error).message} -- after ${seconds(startedAt)}s, ${seconds(advancedAt)}s since boot last advanced (${boot})`)
+      }
+    }
+  } finally {
+    clearInterval(sampler)
+  }
+}
+
+/** `waitForChatReady` for a launch whose backend may still be starting: see `whileBootAdvances`. */
+export async function waitForLaunchedChat(
+  page: Page, budget: { stallMs: number; maxMs: number }, options: WaitForChatReadyOptions = {},
+): Promise<Locator> {
+  return whileBootAdvances((timeoutMs) => waitForChatReady(page, timeoutMs, options), () => readBootReport(page), budget)
 }
 
 export async function waitForChatReady(
@@ -362,7 +456,7 @@ export async function waitForChatReady(
     throw new Error(`${(error as Error).message} -- composer not interactable `
       + `(composer-root=${await root.count()}, contenteditable=${await root.locator('[contenteditable]').count()}, `
       + `${formatDiscoveryState(latestDiscovery)}): `
-      + await composerDiagnostics(root))
+      + await composerDiagnostics(root), { cause: error })
   }
 
   return composer
@@ -510,6 +604,98 @@ async function waitForMockModel(page: Page, notes: string[], timeoutMs: number =
   }
 }
 
+export interface ComposerLocator {
+  locator: (selector: string) => ComposerLocator
+  count: () => Promise<number>
+  first: () => ComposerLocator
+  isVisible: () => Promise<boolean>
+}
+
+export interface ComposerPage {
+  locator: (selector: string) => ComposerLocator
+}
+
+const COMPOSER_ROOT_SELECTOR = '[data-slot="composer-root"]'
+const COMPOSER_STOP_SELECTOR = 'button[aria-label="Stop"]:visible, button.portal-composer-stop:visible'
+const COMPOSER_SEND_SELECTOR = 'button[type="submit"][aria-label="Send"]:visible'
+const COMPOSER_IDLE_PRIMARY_SELECTOR = [
+  'button.portal-composer-talk:visible',
+  'button[aria-label="Talk to Hermes"]:visible',
+  'button[aria-label="Start voice conversation"]:visible',
+  COMPOSER_SEND_SELECTOR,
+].join(', ')
+
+/**
+ * Wait until the active composer has no visible Stop button and exposes an
+ * idle primary control (Portal Talk, Classic voice, or legacy submit Send).
+ * Every locator chains off `[data-slot="composer-root"]` so buttons elsewhere
+ * in the page cannot satisfy turn completion.
+ */
+export async function waitForComposerIdle(page: ComposerPage, timeoutMs = 90_000): Promise<void> {
+  const root = page.locator(COMPOSER_ROOT_SELECTOR)
+  const stop = root.locator(COMPOSER_STOP_SELECTOR)
+  const idlePrimary = root.locator(COMPOSER_IDLE_PRIMARY_SELECTOR)
+
+  await expect.poll(
+    async (): Promise<{ stopCount: number; idlePrimaryVisible: boolean }> => ({
+      stopCount: await stop.count(),
+      idlePrimaryVisible: await idlePrimary.first().isVisible(),
+    }),
+    {
+      timeout: timeoutMs,
+      message: 'Composer must settle with 0 visible Stop controls and a visible idle primary control inside [data-slot="composer-root"]',
+    },
+  ).toEqual({ stopCount: 0, idlePrimaryVisible: true })
+}
+
+const SHIFTED_US_PUNCTUATION = new Set('~!@#$%^&*()_+{}|:"<>?')
+
+interface SmokeKeyboard {
+  down(key: string): Promise<void>
+  press(key: string): Promise<void>
+  type(text: string): Promise<void>
+  up(key: string): Promise<void>
+}
+
+/**
+ * Type a prompt into the focused composer while holding Shift for shifted US
+ * punctuation (notably `?`). Playwright's `keyboard.type('?')` dispatches
+ * `{ key: '?', code: 'Slash', shiftKey: false }`; if a cold-start session
+ * restore temporarily unmounts the composer mid-typing on an older release,
+ * global keybinds resolve that physical `Slash` with `shiftKey: false` to
+ * soft `/` (`composer.focus`) and rewrite `?` into `/`. Uppercase letters are
+ * intentionally left on `keyboard.type` so they never collide with `shift+`
+ * bindings (`shift+x`, legacy `shift+n`), and keeping real `keydown` typing
+ * preserves cold-start typeahead (`unclaimedTypedChars`) across route swaps.
+ */
+export async function typeComposerPrompt(keyboard: SmokeKeyboard, text: string): Promise<void> {
+  let run = ''
+
+  for (const ch of text) {
+    if (!SHIFTED_US_PUNCTUATION.has(ch)) {
+      run += ch
+      continue
+    }
+
+    if (run) {
+      await keyboard.type(run)
+      run = ''
+    }
+
+    await keyboard.down('Shift')
+
+    try {
+      await keyboard.press(ch)
+    } finally {
+      await keyboard.up('Shift')
+    }
+  }
+
+  if (run) {
+    await keyboard.type(run)
+  }
+}
+
 /** Lifecycle belongs to the caller, so this also runs inside the OLD update window. */
 export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeOptions): Promise<DesktopChatReceipt> {
   const { phase, outDir, expectCommit } = options
@@ -568,13 +754,17 @@ export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeO
     await expect.poll(async (): Promise<string> => composerText(composer), {
       timeout: 15_000, message: 'The composer must be empty before the checkpoint types (a restored draft must not survive)',
     }).toBe('')
-    await page.keyboard.type(prompt)
+    await typeComposerPrompt(page.keyboard, prompt)
     // The composer clears on submit whether or not a turn was ever started, so
     // the clear-poll below passes vacuously when the editor refused the input.
     // Prove the typing landed before trusting anything downstream of Enter.
     await expect.poll(async (): Promise<string> => composerText(composer), {
       timeout: 15_000, message: 'The composer must hold the typed prompt before Enter (did the editor accept input?)',
     }).toContain(prompt)
+    // A restored chat accepts typing while its runtime reconnects. Enter is
+    // deliberately ignored until Send is enabled; submit exactly once.
+    const send = page.locator(COMPOSER_ROOT_SELECTOR).locator(COMPOSER_SEND_SELECTOR)
+    await expect(send).toBeEnabled({ timeout: 90_000 })
     await page.keyboard.press('Enter')
     await expect.poll(async (): Promise<string> => composerText(composer),
     { timeout: 90_000, message: 'The submitted draft must clear before the idle control proves completion' }).toBe('')
@@ -589,16 +779,20 @@ export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeO
     }, { timeout: 90_000, message: 'The mock must receive this checkpoint prompt after the send' }).toBe(true)
     await expect.poll(async (): Promise<boolean> => newCompletedPair(await readTranscript(page), beforeIds, prompt) !== null,
       { timeout: 90_000, message: 'A new completed assistant reply must follow the new user message' }).toBe(true)
-    // An empty idle composer offers voice chat; older desktops retain Send.
-    // Stop and the streaming marker must settle even when all reply text arrived.
-    await expect(page.locator('[data-slot="composer-root"] button[aria-label="Start voice conversation"]:visible, [data-slot="composer-root"] button[type="submit"][aria-label="Send"]:visible')).toBeVisible({ timeout: 90_000 })
+    // An empty idle composer offers Portal Talk or Classic voice chat; older
+    // desktops retain submit Send. Stop and streaming must settle even after reply text arrives.
+    await waitForComposerIdle(page, 90_000)
     const pair = newCompletedPair(await readTranscript(page), beforeIds, prompt)
 
     if (!pair) {
       throw new Error('New transcript pair disappeared before the turn completed')
     }
 
-    await page.screenshot({ path: screenshot })
+    // The turn is already proven above; the picture is evidence, not a check. A stalled
+    // compositor frame on a macOS runner times this capture out after a passing chat.
+    await page.screenshot({ path: screenshot }).catch((error: unknown): void => {
+      console.warn(`desktop chat smoke: screenshot skipped after a passing turn: ${String(error)}`)
+    })
 
     const receipt: DesktopChatReceipt = {
       status: 'passed', phase, expectedCommit: expectCommit ?? null, identity, provenanceCommit: options.provenanceCommit ?? null, prompt,

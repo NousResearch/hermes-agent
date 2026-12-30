@@ -22,7 +22,6 @@ import {
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ColorSwatches } from '@/components/ui/color-swatches'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -33,6 +32,8 @@ import { ArchiveOff } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { exportSession } from '@/lib/session-export'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
+import { confirm } from '@/store/confirm'
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import {
@@ -53,6 +54,7 @@ import {
   portalSessionRowFor,
   restorePortalSessionMembershipSynced
 } from '@/store/portal-projects-sync'
+import { normalizeProfileKey } from '@/store/profile'
 import {
   $projectTree,
   applyRenamedSessionTitle,
@@ -75,7 +77,7 @@ import {
 } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
 import { ambientRequestFor } from '@/store/session-gone-latch'
-import type { SessionOwnerRoute } from '@/store/session-request-router'
+import { type SessionOwnerRoute, sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, closeAllOpenSessionTiles, requestForOwnedSession } from '@/store/session-states'
 import { ackStoredSessionId } from '@/store/session-unread'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
@@ -145,24 +147,29 @@ export async function renameSessionPreferringRpc(
   // slice, not recents — a recents-only lookup misses them and the rename
   // falls through to the active gateway profile instead of the owning bot
   // profile (#126732). Resolve across every sidebar slice.
-  const resolvedProfile =
-    (profile ?? '').trim() ||
-    ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId))?.profile ||
-    undefined
+  const requestedProfile = (profile ?? '').trim()
+  const matchedRow = ownerLookupSessionRows().find(
+    s =>
+      sessionMatchesStoredId(s, storedSessionId) && (!requestedProfile || (s.profile || 'default') === requestedProfile)
+  )
+  const resolvedProfile = requestedProfile || matchedRow?.profile || undefined
+  const resolvedOwner = ownerRoute ?? (matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined)
 
   const scope = $apiRequestScope.get()
-  const ambientOwner = matchesAmbientSessionOwner(ownerRoute, scope.profile)
+  const ambientOwner = matchesAmbientSessionOwner(resolvedOwner, { connectionId: ambientOwnerConnectionId(), profile: scope.profile }, resolvedProfile)
 
   const runtimeId = ambientOwner
     ? resolveRuntimeIdForStored(storedSessionId)
-    : $sessionTiles
-        .get()
-        .find(
-          tile =>
-            tile.storedSessionId === storedSessionId &&
-            tile.ownerRoute?.connectionId === ownerRoute?.connectionId &&
-            tile.ownerRoute?.profile === ownerRoute?.profile
-        )?.runtimeId
+    : resolvedOwner
+      ? $sessionTiles
+          .get()
+          .find(
+            tile =>
+              tile.storedSessionId === storedSessionId &&
+              tile.ownerRoute?.connectionId === resolvedOwner.connectionId &&
+              tile.ownerRoute?.profile === resolvedOwner.profile
+          )?.runtimeId
+      : undefined
 
   const gateway = activeGateway()
 
@@ -187,8 +194,8 @@ export async function renameSessionPreferringRpc(
     }
   }
 
-  return ownerRoute
-    ? mutateSessionHttp(storedSessionId, 'PATCH', { title }, ownerRoute)
+  return resolvedOwner
+    ? mutateSessionHttp(storedSessionId, 'PATCH', { title }, resolvedOwner)
     : renameSession(storedSessionId, title, resolvedProfile)
 }
 
@@ -227,6 +234,9 @@ interface SessionActions {
   /** The MAIN tab's escape hatch: hide the zone's tab bar (it sticky-shows
    *  once a tab is ever gained; this is the explicit off switch). */
   onHideTabBar?: () => void
+  /** Extra domain rows (a bot-mode agent chat tab's Hide/Show agent name) that
+   *  ride along with the session verbs. Renders nothing when absent. */
+  extraItems?: (kit: MenuKit) => React.ReactNode
 }
 
 // The color picker inside the session menu's Appearance submenu. Its own
@@ -329,10 +339,15 @@ function PortalMoveToProjectItems({
 
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
-  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)
+  const backendSupportsProjectId = ownerSupportsProjectMembership(
+    owner,
+    session ? [session] : undefined,
+    backendSupport
+  )
   const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
   const sessionProbe = {
     cwd: session?.cwd,
+    git_repo_root: session?.git_repo_root,
     id: sessionId,
     ...(session && Object.hasOwn(session, 'project_id') ? { project_id: session.project_id } : {})
   }
@@ -448,11 +463,26 @@ function PortalMoveToProjectItems({
     </>
   )
 }
-function matchesAmbientSessionOwner(ownerRoute: SessionOwnerRoute | undefined, profile: string | null): boolean {
-  return (
-    !ownerRoute ||
-    (ownerRoute.connectionId === ambientOwnerConnectionId() && ownerRoute.profile === (profile || 'default'))
-  )
+/** The machine and profile this window acts for. */
+interface AmbientScope {
+  connectionId: string | undefined
+  profile: string | null
+}
+
+/** Whether a row is the ambient owner. An untagged row rides the ambient CONNECTION, but only
+ *  when its own profile names the ambient profile: a search-only hit served by another profile is
+ *  a different backend profile, never this window's owner — treating it as ambient let Rename
+ *  resolve a same-id runtime from the active profile's tile and retitle the wrong chat (HADESK-608). */
+function matchesAmbientSessionOwner(
+  ownerRoute: SessionOwnerRoute | undefined,
+  scope: AmbientScope,
+  rowProfile?: string | null
+): boolean {
+  if (ownerRoute) {
+    return ownerRoute.connectionId === scope.connectionId && ownerRoute.profile === (scope.profile || 'default')
+  }
+
+  return !rowProfile || normalizeProfileKey(rowProfile) === normalizeProfileKey(scope.profile)
 }
 
 /** The redesign's list spans every profile and machine, so a row's terminal and project moves are
@@ -462,15 +492,67 @@ function sessionActionScope(
   ownerRoute: SessionOwnerRoute | undefined,
   profile: string | undefined,
   ambientOnly: boolean,
-  scopeProfile: string | null
+  scope: AmbientScope
 ) {
-  const ambient = !ambientOnly || matchesAmbientSessionOwner(ownerRoute, scopeProfile)
+  const ambient = !ambientOnly || matchesAmbientSessionOwner(ownerRoute, scope, profile)
 
   return {
     profile: ownerRoute ?? profile,
     ambient,
     canOpenTerminal: canOpenSessionInTerminal() && ambient,
     workspace: ownerRoute ? { workspaceMode: 'sessions' as const, ownerRoute } : undefined
+  }
+}
+
+/** The row menu always leads with this item; when the session is already a tab it stays in place,
+ *  disabled with the "Already open" hint so the rest of the menu never shifts. */
+function openInNewTabMenuItem({
+  alreadyOpen,
+  alreadyTabbed,
+  hint,
+  label,
+  onOpen,
+  sessionId
+}: {
+  alreadyOpen: string
+  alreadyTabbed: boolean
+  hint: string
+  label: string
+  onOpen: () => void
+  sessionId: string | null
+}): ActionItemSpec {
+  return {
+    ...(alreadyTabbed ? { ariaLabel: alreadyOpen, hint } : {}),
+    disabled: !sessionId || alreadyTabbed,
+    icon: 'browser',
+    label,
+    onSelect: () => {
+      triggerHaptic('selection')
+      onOpen()
+    }
+  }
+}
+
+/** The ONE pin/unpin menu item, shared by the full session menu and the
+ *  Unpin-only menu a pinned twin gets. Label, icon, disabled state, haptic
+ *  feedback and callback live here so both surfaces stay identical. */
+export function buildSessionPinActionItem({
+  labels,
+  onPin,
+  pinned
+}: {
+  labels: { pin: string; unpin: string }
+  onPin: (() => void) | undefined
+  pinned: boolean
+}): ActionItemSpec {
+  return {
+    disabled: !onPin,
+    icon: 'pin',
+    label: pinned ? labels.unpin : labels.pin,
+    onSelect: () => {
+      triggerHaptic('selection')
+      onPin?.()
+    }
   }
 }
 
@@ -489,17 +571,21 @@ function useSessionActions({
   onDelete,
   onClose,
   onHideTabBar,
+  extraItems,
   renameable = true,
   surface = 'row',
   tabPaneId
 }: SessionActions) {
   const { t } = useI18n()
   const r = t.sidebar.row
-  const scope = useStore($apiRequestScope)
+  // Two of these menus sit in every row and one in every tab, so each reads only what it shows:
+  // the whole scope and connection objects are republished by a chat switch that changes neither.
+  const scopeProfile = useStoreSelector($apiRequestScope, scope => scope.profile)
+  const scopeConnection = useStoreSelector($apiRequestScope, () => ambientOwnerConnectionId())
   const ambientOnly = useStore($sessionListSpansProfiles)
   const portal = usePortalShell()
 
-  const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, scope.profile)
+  const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, { connectionId: scopeConnection, profile: scopeProfile })
   const [renameOpen, setRenameOpen] = useState(false)
   // The rename item opens a Dialog. When a menu closes, Radix restores focus to
   // its trigger — for a sidebar row that trigger is the row's own <button>, so
@@ -509,36 +595,41 @@ function useSessionActions({
   // action leaves the restore alone (it's the correct behavior for them). Mirrors
   // the project menu's appearance-popover guard.
   const suppressCloseFocusRef = useRef(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const tiles = useStore($sessionTiles)
-  const selectedStoredSessionId = useStore($selectedStoredSessionId)
-  const isRemote = useStore($connection)?.mode === 'remote'
+  const isRemote = useStoreSelector($connection, connection => connection?.mode === 'remote')
   // The row's finished-unread dot is cleared by opening the session (main or
-  // tile) — this menu item is the explicit escape hatch for the rest.
-  const isUnread = useStore($unreadFinishedSessionIds).includes(sessionId)
+  // tile) — this menu item is the explicit escape hatch for the rest. Read as
+  // this row's own flag, so a click elsewhere re-renders no row's menus.
+  const isUnread = useStoreSelector($unreadFinishedSessionIds, ids => ids.includes(sessionId))
 
   // Already showing as a tab somewhere (a tile, or loaded in main — main IS
-  // a tab): offering "Open in new tab" again is noise.
-  const alreadyTabbed = sessionId === selectedStoredSessionId || tiles.some(tile => tile.storedSessionId === sessionId)
+  // a tab). The item stays in the row menu for a stable order, disabled with
+  // an "Already open" hint instead of vanishing.
+  const alreadyTabbed = useStoresSelector(
+    [$selectedStoredSessionId, $sessionTiles],
+    () =>
+      sessionId === $selectedStoredSessionId.get() ||
+      $sessionTiles.get().some(tile => tile.storedSessionId === sessionId)
+  )
 
   const spec = (partial: Omit<ActionItemSpec, 'onSelect'> & { onSelect: () => void }): ActionItemSpec => partial
 
-  // OPEN — where else this session can go. A tab surface IS a tab already,
-  // so it only offers the window hop (and its own Close, below).
+  // OPEN — where else this session can go. A row always leads with "Open in
+  // new tab"; when the session is already a tab it stays first but disabled,
+  // so the menu's order never shifts. A tab surface IS a tab already, so it
+  // only offers the window hop (and its own Close, below).
   const openItems: ActionItemSpec[] = [
-    ...(surface === 'row' && !alreadyTabbed
+    ...(surface === 'row'
       ? [
-          spec({
-            disabled: !sessionId,
-            icon: 'browser',
+          openInNewTabMenuItem({
+            alreadyOpen: r.openInNewTabAlreadyOpen,
+            alreadyTabbed,
+            hint: r.alreadyOpen,
             label: r.openInNewTab,
-            onSelect: () => {
-              triggerHaptic('selection')
-              // Stack into the MAIN zone as a tab (center dock; the strip
-              // sticky-shows on gain) — the door to the tab bar. Focuses first
-              // if the session is already on screen.
-              openSession(sessionId, () => undefined, 'tab', actionScope.workspace)
-            }
+            // Stack into the MAIN zone as a tab (center dock; the strip
+            // sticky-shows on gain) — the door to the tab bar. Focuses first
+            // if the session is already on screen.
+            onOpen: () => openSession(sessionId, () => undefined, 'tab', actionScope.workspace),
+            sessionId
           })
         ]
       : []),
@@ -601,15 +692,7 @@ function useSessionActions({
           })
         ]
       : []),
-    spec({
-      disabled: !onPin,
-      icon: 'pin',
-      label: pinned ? r.unpin : r.pin,
-      onSelect: () => {
-        triggerHaptic('selection')
-        onPin?.()
-      }
-    }),
+    buildSessionPinActionItem({ labels: r, onPin, pinned }),
     // One read-state item, driven by BOTH unread sources: the transient
     // finished-unread dot (isUnread) and the backend watermark (unread).
     // "Mark as read" clears whichever is lit; "Mark as unread" arms the
@@ -665,11 +748,13 @@ function useSessionActions({
     })
   ]
 
-  // TAB — verbs that act on the strip (tabs only; a row isn't a tab).
-  const closeTargets = surface === 'tab' && tabPaneId ? treeTabCloseTargets(tabPaneId) : null
+  // TAB — verbs that act on the strip (tabs only; a row isn't a tab). Built when the menu
+  // OPENS: every tab mounts this hook, and counting the strip's tabs in each one's render
+  // made a chat switch cost (tabs)² or worse (#157767).
+  const buildTabItems = (): ActionItemSpec[] => {
+    const closeTargets = surface === 'tab' && tabPaneId ? treeTabCloseTargets(tabPaneId) : null
 
-  const tabItems: ActionItemSpec[] =
-    surface === 'tab'
+    return surface === 'tab'
       ? [
           ...(tabPaneId
             ? [
@@ -733,6 +818,7 @@ function useSessionActions({
             : [])
         ]
       : []
+  }
 
   // DANGER — put it away / destroy it (delete stays last, destructive-red).
   const dangerItems: ActionItemSpec[] = [
@@ -765,82 +851,98 @@ function useSessionActions({
         // through this menu (sidebar rows, tab menus, the chat header) gets the
         // guard for free.
         if (onDelete) {
-          setDeleteOpen(true)
+          // The question lives in the shell-level confirm() host, not this
+          // menu: the sidebar unmounts at the narrow breakpoint, and a dialog
+          // owned here would vanish mid-resize. The host keeps it open.
+          void confirm({
+            busyLabel: r.deleting,
+            confirmLabel: t.common.delete,
+            description: r.deleteDesc(title),
+            destructive: true,
+            doneLabel: r.deleted,
+            onConfirm: async () => onDelete(),
+            title: r.deleteTitle
+          })
         }
       },
       variant: 'destructive'
     }
   ]
 
-  const renderItems = (kit: MenuKit) => (
-    <>
-      {openItems.map(item => renderActionItem(kit, item))}
-      {openItems.length > 0 && <kit.Separator />}
-      {identityItems.map(item => renderActionItem(kit, item))}
-      <kit.Sub>
-        <kit.SubTrigger disabled={!sessionId}>
-          <Codicon name="symbol-color" size="0.875rem" />
-          <span>{t.sidebar.projects.menuAppearance}</span>
-        </kit.SubTrigger>
-        <kit.SubContent className="p-2">
-          <SessionColorSwatches sessionId={sessionId} />
-        </kit.SubContent>
-      </kit.Sub>
-      <CopyButton
-        appearance={kit.copyAppearance}
-        disabled={!sessionId}
-        errorMessage={r.copyIdFailed}
-        iconClassName="size-3.5 text-current"
-        key={r.copyId}
-        label={r.copyId}
-        onCopyError={err => notifyError(err, r.copyIdFailed)}
-        text={sessionId}
-      />
-      <kit.Separator />
-      {workItems.map(item => renderActionItem(kit, item))}
-      <kit.Sub>
-        <kit.SubTrigger disabled={!sessionId || (!portal && !actionScope.ambient)}>
-          <Codicon name="folder" size="0.875rem" />
-          <span>{t.sidebar.projects.moveToProject}</span>
-        </kit.SubTrigger>
-        <kit.SubContent>
-          {portal ? (
-            <PortalMoveToProjectItems
-              kit={kit}
-              ownerRoute={ownerRoute}
-              profile={profile}
-              sessionId={sessionId}
-              title={title}
-            />
-          ) : (
-            <MoveToProjectItems kit={kit} profile={profile} sessionId={sessionId} />
-          )}
-        </kit.SubContent>
-      </kit.Sub>
-      {tabItems.length > 0 && (
-        <>
-          <kit.Separator />
-          {tabItems.map(item => renderActionItem(kit, item))}
-        </>
-      )}
-      <kit.Separator />
-      {dangerItems.map(item => renderActionItem(kit, item))}
-      {onHideTabBar && (
-        <>
-          <kit.Separator />
-          {renderActionItem(kit, {
-            disabled: false,
-            icon: 'eye-closed',
-            label: r.hideTabBar,
-            onSelect: () => {
-              triggerHaptic('selection')
-              onHideTabBar()
-            }
-          })}
-        </>
-      )}
-    </>
-  )
+  const renderItems = (kit: MenuKit) => {
+    const tabItems = buildTabItems()
+
+    return (
+      <>
+        {openItems.map(item => renderActionItem(kit, item))}
+        {openItems.length > 0 && <kit.Separator />}
+        {identityItems.map(item => renderActionItem(kit, item))}
+        <kit.Sub>
+          <kit.SubTrigger disabled={!sessionId}>
+            <Codicon name="symbol-color" size="0.875rem" />
+            <span>{t.sidebar.projects.menuAppearance}</span>
+          </kit.SubTrigger>
+          <kit.SubContent className="p-2">
+            <SessionColorSwatches sessionId={sessionId} />
+          </kit.SubContent>
+        </kit.Sub>
+        <CopyButton
+          appearance={kit.copyAppearance}
+          disabled={!sessionId}
+          errorMessage={r.copyIdFailed}
+          iconClassName="size-3.5 text-current"
+          key={r.copyId}
+          label={r.copyId}
+          onCopyError={err => notifyError(err, r.copyIdFailed)}
+          text={sessionId}
+        />
+        <kit.Separator />
+        {workItems.map(item => renderActionItem(kit, item))}
+        <kit.Sub>
+          <kit.SubTrigger disabled={!sessionId || (!portal && !actionScope.ambient)}>
+            <Codicon name="folder" size="0.875rem" />
+            <span>{t.sidebar.projects.moveToProject}</span>
+          </kit.SubTrigger>
+          <kit.SubContent>
+            {portal ? (
+              <PortalMoveToProjectItems
+                kit={kit}
+                ownerRoute={ownerRoute}
+                profile={profile}
+                sessionId={sessionId}
+                title={title}
+              />
+            ) : (
+              <MoveToProjectItems kit={kit} profile={profile} sessionId={sessionId} />
+            )}
+          </kit.SubContent>
+        </kit.Sub>
+        {tabItems.length > 0 && (
+          <>
+            <kit.Separator />
+            {tabItems.map(item => renderActionItem(kit, item))}
+          </>
+        )}
+        {extraItems?.(kit)}
+        <kit.Separator />
+        {dangerItems.map(item => renderActionItem(kit, item))}
+        {onHideTabBar && (
+          <>
+            <kit.Separator />
+            {renderActionItem(kit, {
+              disabled: false,
+              icon: 'eye-closed',
+              label: r.hideTabBar,
+              onSelect: () => {
+                triggerHaptic('selection')
+                onHideTabBar()
+              }
+            })}
+          </>
+        )}
+      </>
+    )
+  }
 
   const renameDialog = renameable ? (
     <RenameSessionDialog
@@ -862,71 +964,30 @@ function useSessionActions({
     }
   }
 
-  const deleteDialog = (
-    <DeleteSessionDialog
-      onConfirm={() => {
-        onDelete?.()
-      }}
-      onOpenChange={setDeleteOpen}
-      open={deleteOpen}
-      sessionTitle={title}
-    />
-  )
-
-  return { deleteDialog, onCloseAutoFocus, renameDialog, renderItems }
-}
-
-interface DeleteSessionDialogProps {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onConfirm: () => void
-  sessionTitle: string
-}
-
-// Thin wrapper over ConfirmDialog — the single choke point for every session
-// delete entry point (sidebar rows, tab menus, the chat header). Deleting a
-// session is irreversible and the desktop used to fire it instantly on click
-// (#61470); this mirrors the CLI's y/N guard. onConfirm is the fire-and-forget
-// delete call; ConfirmDialog owns the busy/done beat and Enter-to-confirm.
-function DeleteSessionDialog({ open, onOpenChange, onConfirm, sessionTitle }: DeleteSessionDialogProps) {
-  const { t } = useI18n()
-  const r = t.sidebar.row
-
-  return (
-    <ConfirmDialog
-      busyLabel={r.deleting}
-      confirmLabel={t.common.delete}
-      description={r.deleteDesc(sessionTitle)}
-      destructive
-      doneLabel={r.deleted}
-      onClose={() => onOpenChange(false)}
-      onConfirm={onConfirm}
-      open={open}
-      title={r.deleteTitle}
-    />
-  )
+  return { onCloseAutoFocus, renameDialog, renderItems }
 }
 
 interface SessionActionsMenuProps
   extends
     SessionActions,
-    Pick<React.ComponentProps<typeof ActionsMenu>, 'align' | 'onOpenChange' | 'open' | 'sideOffset'> {
+    Pick<React.ComponentProps<typeof ActionsMenu>, 'align' | 'onOpenChange' | 'open' | 'side' | 'sideOffset'> {
   children: React.ReactNode
 }
 
 /** The redesign's longer rows ("Move to project") keep one line: the menu grows past 160px. */
-const SESSION_MENU_WIDTH = { classic: 'w-40', portal: 'w-max min-w-40' } as const
+const SESSION_MENU_WIDTH = { classic: 'w-max min-w-40', portal: 'w-max min-w-40' } as const
 
 export function SessionActionsMenu({
   children,
   align = 'end',
   onOpenChange,
   open,
+  side,
   sideOffset = 6,
   ...actions
 }: SessionActionsMenuProps) {
   const { t } = useI18n()
-  const { deleteDialog, onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
   const menuWidth = SESSION_MENU_WIDTH[usePortalShell() ? 'portal' : 'classic']
 
   return (
@@ -939,12 +1000,12 @@ export function SessionActionsMenu({
         onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={onOpenChange}
         open={open}
+        side={side}
         sideOffset={sideOffset}
       >
         {children}
       </ActionsMenu>
       {renameDialog}
-      {deleteDialog}
     </>
   )
 }
@@ -955,7 +1016,7 @@ interface SessionContextMenuProps extends SessionActions {
 
 export function SessionContextMenu({ children, ...actions }: SessionContextMenuProps) {
   const { t } = useI18n()
-  const { deleteDialog, onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
   const menuWidth = SESSION_MENU_WIDTH[usePortalShell() ? 'portal' : 'classic']
 
   return (
@@ -969,7 +1030,6 @@ export function SessionContextMenu({ children, ...actions }: SessionContextMenuP
         {children}
       </ActionsContextMenu>
       {renameDialog}
-      {deleteDialog}
     </>
   )
 }
@@ -1025,7 +1085,9 @@ function RenameSessionDialog({
       // Same all-slices resolution as above: a messaging row's rename must
       // carry its owning bot profile, not the ambient gateway profile.
       const targetProfile =
-        (profile ?? '').trim() || ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile || undefined
+        (profile ?? '').trim() ||
+        ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile ||
+        undefined
 
       const result = await renameSessionPreferringRpc(sessionId, next, targetProfile, ownerRoute)
       const finalTitle = result.title || next || ''

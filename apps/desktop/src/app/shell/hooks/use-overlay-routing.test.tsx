@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
@@ -9,101 +9,119 @@ import { setConnection } from '@/store/session'
 
 import { useOverlayRouting } from './use-overlay-routing'
 
-let dispose: () => void
+let routing: ReturnType<typeof useOverlayRouting>
+let navigateTo: (to: string) => void
+let path = ''
 
-function Harness() {
-  const { closeContributedRoute, closeOverlayToPreviousRoute } = useOverlayRouting()
+function Driver() {
   const navigate = useNavigate()
   const location = useLocation()
+  routing = useOverlayRouting()
+  navigateTo = to => void navigate(to)
+  path = `${location.pathname}${location.search}${location.hash}`
 
-  return (
-    <>
-      <output>
-        {location.pathname}
-        {location.search}
-        {location.hash}
-      </output>
-      <button onClick={() => void navigate('/kanban')}>Board</button>
-      <button onClick={() => void navigate('/settings')}>Settings</button>
-      <button onClick={closeOverlayToPreviousRoute}>Close settings</button>
-      <button onClick={closeContributedRoute}>Close board</button>
-    </>
+  return null
+}
+
+function mount(initial: string) {
+  render(
+    <MemoryRouter initialEntries={[initial]}>
+      <Driver />
+    </MemoryRouter>
   )
 }
 
-beforeEach(() => {
-  setConnection(null)
-  $activeGatewayProfile.set('default')
-  dispose = registry.register({
-    area: ROUTES_AREA,
-    id: 'kanban-close-test',
-    data: { path: '/kanban' },
-    render: () => null
-  })
+const go = (to: string) => act(() => navigateTo(to))
+const close = () => act(() => void routing.closeOverlayToPreviousRoute())
+const closeBoard = () => act(() => void routing.closeContributedRoute())
+
+afterEach(cleanup)
+
+// HADESK-717: Settings' Back returns to the page it was opened from, an overlay page included.
+it('closing Settings opened from the Agents page returns to Agents, and Agents keeps its own way back', () => {
+  mount('/session-a')
+  go('/profiles')
+  go('/settings?tab=about')
+  close()
+  expect(path).toBe('/profiles')
+
+  close()
+  expect(path).toBe('/session-a')
 })
 
-afterEach(() => {
-  cleanup()
-  dispose()
-  setConnection(null)
-  $activeGatewayProfile.set('default')
+it('revisiting Settings over Agents never loops: Back runs out to the chat', () => {
+  mount('/session-a')
+  go('/settings')
+  go('/profiles')
+  go('/settings?tab=about')
+  close()
+  expect(path).toBe('/session-a')
 })
 
-const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
-const route = () => screen.getByRole('status').textContent
+it('a Settings deep link with nothing before it falls back to a new chat', () => {
+  mount('/settings')
+  close()
+  expect(path).toBe('/')
+})
 
 describe('closing contributed routes', () => {
-  it('returns to the full original route after a settings round trip, without a return loop', () => {
-    render(
-      <MemoryRouter initialEntries={['/conversation?panel=tools#item']}>
-        <Harness />
-      </MemoryRouter>
-    )
-    click('Board')
-    click('Settings')
-    click('Close settings')
-    expect(route()).toBe('/kanban')
-    click('Close board')
-    expect(route()).toBe('/conversation?panel=tools#item')
-    click('Board')
-    click('Close board')
-    expect(route()).toBe('/conversation?panel=tools#item')
+  let unregisterBoard: () => void
+
+  beforeEach(() => {
+    setConnection(null)
+    $activeGatewayProfile.set('default')
+    unregisterBoard = registry.register({
+      area: ROUTES_AREA,
+      id: 'kanban-close-test',
+      data: { path: '/kanban' },
+      render: () => null
+    })
   })
 
-  it('returns home when launched directly, including when its previous plugin unloads', () => {
-    const removePreviousPage = registry.register({
+  afterEach(() => {
+    unregisterBoard()
+    setConnection(null)
+    $activeGatewayProfile.set('default')
+  })
+
+  it('returns to the full original route after a settings round trip, without a return loop', () => {
+    mount('/conversation?panel=tools#item')
+    go('/kanban')
+    go('/settings')
+    close()
+    expect(path).toBe('/kanban')
+    closeBoard()
+    expect(path).toBe('/conversation?panel=tools#item')
+    go('/kanban')
+    closeBoard()
+    expect(path).toBe('/conversation?panel=tools#item')
+  })
+
+  it('skips a previous contributed page if its plugin has unloaded', () => {
+    const unregisterPrevious = registry.register({
       area: ROUTES_AREA,
       id: 'previous-page',
       data: { path: '/previous-plugin' },
       render: () => null
     })
 
-    render(
-      <MemoryRouter initialEntries={['/previous-plugin']}>
-        <Harness />
-      </MemoryRouter>
-    )
-    click('Board')
-    removePreviousPage()
-    click('Close board')
-    expect(route()).toBe('/')
-    cleanup()
-    render(
-      <MemoryRouter initialEntries={['/kanban']}>
-        <Harness />
-      </MemoryRouter>
-    )
-    click('Close board')
-    expect(route()).toBe('/')
+    mount('/conversation')
+    go('/previous-plugin')
+    go('/kanban')
+    unregisterPrevious()
+    closeBoard()
+    expect(path).toBe('/conversation')
+  })
+
+  it('returns home when launched directly', () => {
+    mount('/kanban')
+    closeBoard()
+    expect(path).toBe('/')
   })
 
   it.each(['profile', 'connection'] as const)('discards the return route after a %s switch', scope => {
-    render(
-      <MemoryRouter initialEntries={['/conversation']}>
-        <Harness />
-      </MemoryRouter>
-    )
-    click('Board')
+    mount('/conversation')
+    go('/kanban')
     act(() => {
       if (scope === 'profile') {
         $activeGatewayProfile.set('other')
@@ -120,7 +138,7 @@ describe('closing contributed routes', () => {
         })
       }
     })
-    click('Close board')
-    expect(route()).toBe('/')
+    closeBoard()
+    expect(path).toBe('/')
   })
 })

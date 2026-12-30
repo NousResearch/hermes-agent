@@ -19,7 +19,8 @@ import { PluginSettingsPane, usePluginSettingsRoute } from '../settings/plugin-s
 import { SettingsBreadcrumbContext } from '../settings/primitives'
 import { SettingsOwnerContext } from '../settings/profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from '../settings/providers-settings'
-import { SettingsDisclosure, SettingsOverview } from '../settings/settings-card'
+import { RareFieldsNotePage } from '../settings/rare-fields-note'
+import { SettingsCard, SettingsDisclosure, SettingsOverview } from '../settings/settings-card'
 import type { SettingsPageProps } from '../settings/types'
 import { VaultSettings } from '../settings/vault-settings'
 
@@ -37,12 +38,15 @@ import {
   type AgentSettingsSection,
   resolveAgentSettingsSection
 } from './settings-routes'
+import { AgentUserDeviceSetting } from './user-device-setting'
 
 interface AgentSettingsEditorProps extends SettingsPageProps {
   owner: AgentRouteOwner
   onProfileRenamed: (name: string) => Promise<void>
   /** Counts from data the agent page already holds; absent ones stay blank. */
   counts?: AgentCapabilityCounts
+  /** False for a page the new header already names: no vertical settings list and no second H2. */
+  chrome?: boolean
 }
 
 /** Mounted only by the redesign's owner gate. All embedded controls share that immutable owner. */
@@ -72,7 +76,9 @@ export function useOpenAgentSettingsSection() {
     navigate({ pathname: location.pathname, search: agentSettingsSearch(location.search, next) }, { replace: true })
 }
 
+// health: allow CC -- HADESK-380: the editor's section switch is the page table; the chrome flag adds one guarded wrapper, not a second renderer
 function AgentSettingsEditorContent({
+  chrome = true,
   owner,
   counts,
   onClose,
@@ -117,90 +123,101 @@ function AgentSettingsEditorContent({
 
     const next = new URLSearchParams(location.search)
     next.set(key, value)
-    navigate({ pathname: location.pathname, search: `?${next}` }, { replace: true })
+    void navigate({ pathname: location.pathname, search: `?${next}` }, { replace: true })
   }
 
   const { capability, config: configSection } = section ? AGENT_SETTINGS_PAGES[section] : {}
 
   return (
-    <div className="agent-settings-editor">
-      <AgentSettingsNavigation
-        ariaLabel={t.commandCenter.settings}
-        counts={counts?.nav}
-        labels={labels}
-        onOpen={open}
-        section={section}
-      />
-      <AgentSettingsSectionPicker counts={counts?.nav} labels={labels} onOpen={open} section={section} />
-      <section aria-label={t.commandCenter.settings} className="agent-settings-body" ref={bodyRef}>
-        <AgentSettingsHeading counts={counts} labels={labels} section={section} />
-        {section === 'general' && <AgentGeneralSettings onProfileRenamed={onProfileRenamed} owner={owner} />}
-        {section === 'instructions' && <AgentInstructionsSettings owner={owner} />}
-        {configSection && (
-          <ConfigSettings
-            activeSectionId={configSection}
-            agentLayout
-            agentModel={section === 'model'}
-            importInputRef={importInputRef}
-            onConfigSaved={onConfigSaved}
-            onMainModelChanged={onMainModelChanged}
-            subpage={section === 'model' ? page : undefined}
-          />
-        )}
-        {section && capability && (
-          <AgentCapabilitiesSettings
-            capability={capability}
-            onOpenAdvanced={() => open(section === 'tools-advanced' ? 'tools' : 'tools-advanced')}
-            owner={owner}
-            params={params}
+    <div className="agent-settings-editor" data-chrome={chrome ? undefined : 'page'}>
+      {chrome && (
+        <>
+          <AgentSettingsNavigation
+            ariaLabel={t.commandCenter.settings}
+            counts={counts?.nav}
+            labels={labels}
+            onOpen={open}
             section={section}
-          >
-            {(section === 'tools' || section === 'tools-advanced') && (
-              <>
-                <AgentToolKeys owner={owner} />
+          />
+          <AgentSettingsSectionPicker counts={counts?.nav} labels={labels} onOpen={open} section={section} />
+        </>
+      )}
+      <section aria-label={t.commandCenter.settings} className="agent-settings-body" ref={bodyRef}>
+        {chrome && <AgentSettingsHeading counts={counts} labels={labels} section={section} />}
+        <RareFieldsNotePage>
+          {section === 'general' && <AgentGeneralSettings onProfileRenamed={onProfileRenamed} owner={owner} />}
+          {section === 'instructions' && <AgentInstructionsSettings owner={owner} />}
+          {configSection && (
+            <ConfigSettings
+              activeSectionId={configSection}
+              agentLayout
+              agentModel={section === 'model'}
+              importInputRef={importInputRef}
+              onConfigSaved={onConfigSaved}
+              onMainModelChanged={onMainModelChanged}
+              subpage={section === 'model' ? page : undefined}
+            />
+          )}
+          {section && capability && (
+            <AgentCapabilitiesSettings
+              capability={capability}
+              onOpenAdvanced={() => open(section === 'tools-advanced' ? 'tools' : 'tools-advanced')}
+              owner={owner}
+              params={params}
+              primary={
+                section === 'tools' || section === 'tools-advanced' ? <AgentToolKeys owner={owner} /> : undefined
+              }
+              section={section}
+            >
+              {(section === 'tools' || section === 'tools-advanced') && (
                 <ConfigSettings
                   activeSectionId="advanced"
                   importInputRef={importInputRef}
                   onConfigSaved={onConfigSaved}
                   subpage="tools"
                 />
-              </>
-            )}
-          </AgentCapabilitiesSettings>
-        )}
-        {section === 'messaging' && <MessagingView className="agent-settings-messaging" />}
-        {section === 'schedules' && <AgentRoutines owner={owner} />}
-        {section === 'browser' && (
-          <VaultSettings
-            after={
-              <SettingsDisclosure
-                description={layout.summaries.browser}
-                open={tab === 'config:browser' && Boolean(page)}
-                title={t.settings.sections.advanced}
-              >
-                <BrowserRealProfilePanel profile={owner} />
-                <ConfigSettings
-                  activeSectionId="browser"
-                  importInputRef={importInputRef}
-                  onConfigSaved={onConfigSaved}
-                  subpage="network"
-                />
-              </SettingsDisclosure>
-            }
-            subpage={tab === 'vault' ? page : undefined}
-          />
-        )}
-        {section === 'providers' && (
-          <AgentProviderSettings
-            onClose={onClose}
-            onConfigSaved={onConfigSaved}
-            onMainModelChanged={onMainModelChanged}
-            onViewChange={view =>
-              view === 'local' ? navigate('/settings?tab=providers&pview=local') : openPage('pview', view)
-            }
-            params={params}
-          />
-        )}
+              )}
+            </AgentCapabilitiesSettings>
+          )}
+          {section === 'safety' && <AgentUserDeviceSetting owner={owner} />}
+          {section === 'messaging' && <MessagingView className="agent-settings-messaging" />}
+          {section === 'schedules' && <AgentRoutines owner={owner} />}
+          {section === 'browser' && (
+            <VaultSettings
+              after={
+                <>
+                  <SettingsCard>
+                    <BrowserRealProfilePanel profile={owner} />
+                  </SettingsCard>
+                  <SettingsDisclosure
+                    description={layout.summaries.browser}
+                    open={tab === 'config:browser' && page === 'network'}
+                    title={t.settings.sections.advanced}
+                  >
+                    <ConfigSettings
+                      activeSectionId="browser"
+                      importInputRef={importInputRef}
+                      onConfigSaved={onConfigSaved}
+                      subpage="network"
+                    />
+                  </SettingsDisclosure>
+                </>
+              }
+              subpage={tab === 'vault' ? page : undefined}
+            />
+          )}
+          {section === 'providers' && (
+            <AgentProviderSettings
+              onClose={onClose}
+              onConfigSaved={onConfigSaved}
+              onMainModelChanged={onMainModelChanged}
+              onViewChange={view =>
+                view === 'local' ? navigate('/settings?tab=providers&pview=local') : openPage('pview', view)
+              }
+              params={params}
+            />
+          )}
+        </RareFieldsNotePage>
       </section>
     </div>
   )
@@ -243,6 +260,8 @@ interface AgentCapabilitiesSettingsProps {
   section: AgentSettingsSection
   params: URLSearchParams
   onOpenAdvanced: () => void
+  /** Everyday controls rendered above Advanced (the Tools page's API keys). */
+  primary?: ReactNode
   children: ReactNode
 }
 
@@ -252,11 +271,16 @@ function AgentCapabilitiesSettings({
   section,
   params,
   onOpenAdvanced,
+  primary,
   children
 }: AgentCapabilitiesSettingsProps) {
   const { t } = useI18n()
   const layout = useAgentSettingsLayoutCopy()
   const tools = capability === 'toolsets'
+
+  if (section === 'plugins' && (params.get('agent') || params.get('plugin'))) {
+    return <AgentPluginSettings />
+  }
 
   return (
     <>
@@ -268,6 +292,7 @@ function AgentCapabilitiesSettings({
         fixedProfile={owner.profile}
         installedPluginsOnly
       />
+      {tools && primary}
       {tools && (
         // The route owns the expanded state (tab=agent:tools-advanced): opening follows a deep link,
         // and the user's toggle writes back to it.
@@ -280,13 +305,12 @@ function AgentCapabilitiesSettings({
           {children}
         </SettingsDisclosure>
       )}
-      {section === 'plugins' && (params.get('plugin') || params.get('agent')) && <AgentPluginSettings />}
     </>
   )
 }
 
 /** The tool API keys, grouped by the toolset that calls each (895:23456). */
-function AgentToolKeys({ owner }: { owner: AgentSettingsOwner }) {
+export function AgentToolKeys({ owner }: { owner: AgentSettingsOwner }) {
   const copy = useAgentCapabilityCopy()
   const { data: toolsets } = useToolsetsQuery(owner)
 

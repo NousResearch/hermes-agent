@@ -123,9 +123,21 @@ def write_goal(db: Any, key: str, state: Any, new_blocker: bool, *, expected: Op
     return True
 
 
+def adopt_lineage(row: Any, turns: int, last_turn_at: float) -> Any:
+    """Lay a manager's own unpersisted advances back on the row it just adopted.
+
+    The IDENTITY the guard compares must equal the STORED row exactly (or the conditional write can
+    never match); the WORKING state then gets these advances back, or a turn already spent is lost.
+    """
+    row.turns_used = max(row.turns_used, turns)
+    row.last_turn_at = last_turn_at
+    return row
+
+
 __all__ = [
     "GoalRowStatus",
     "WriteOutcome",
+    "adopt_lineage",
     "meta_key",
     "read_goal_strict",
     "write_goal",

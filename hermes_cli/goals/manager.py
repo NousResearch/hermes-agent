@@ -36,6 +36,7 @@ from hermes_cli.goals import rotation
 from hermes_cli.goals.row import (
     GoalRowStatus,
     WriteOutcome,
+    adopt_lineage,
     meta_key,
     read_goal_strict,
     write_goal,
@@ -976,20 +977,13 @@ class GoalManager:
         """Saves inside are skipped (``superseded`` set) once another writer replaced this goal, e.g. a
         local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it.
 
-        Re-entrant: a nested guard must not replace the OUTER snapshot. The
-        outer caller establishes the state a decision was made about; a
-        mutation performed inside it is judged against that same snapshot, not
-        against a fresher one captured a moment later.
+        Re-entrant: a nested guard must not replace the OUTER snapshot, which is the state the
+        enclosing decision was made about.
 
-        One exception: if THIS manager committed a write inside the block, ``_judged`` has
-        already advanced to the row that now stands. Restoring the pre-write snapshot would make
-        the next write compare against a row that is known to be gone, refusing a mutation that
-        is not stale at all.
-
-        The test is a commit counter, not snapshot equality: a refresh, a reconciliation or an
-        invalidation also moves ``_persisted_identity``, and none of those is evidence that this
-        manager persisted anything. Adopting a snapshot on that basis would hand the enclosing
-        operation authority over a row it did not write.
+        A write THIS manager committed leaves ``_judged`` on the row that now stands — restoring the
+        pre-write snapshot would refuse a mutation that is not stale at all. The test is a commit
+        counter, not snapshot equality: a refresh or reconciliation also moves ``_persisted_identity``
+        and is no evidence this manager persisted anything.
         """
         outermost = self._guard_depth == 0
         outer = self._judged
@@ -1242,11 +1236,10 @@ class GoalManager:
         return _decision("paused", False, None, verdict, reason, message)
 
     def set(self, goal: str, *, max_turns: Optional[int] = None, contract: Optional[GoalContract] = None) -> GoalState:
-        """Create or replace the goal. The replacement is published only after it is persisted.
+        """Create or replace the goal, published only after the write is confirmed.
 
-        A create and a modification have different concurrency semantics, so this does not use the
-        persisted-snapshot guard: replacing is an intentional overwrite. The goal is built as a
-        CANDIDATE, installed only once the write is confirmed and not refused as superseded.
+        Replacing is an intentional overwrite, so it does not use the persisted-snapshot guard. The
+        goal is built as a CANDIDATE and installed only once committed and not superseded.
         """
         goal = (goal or "").strip()
         if not goal:
@@ -1338,12 +1331,21 @@ class GoalManager:
             self.refresh()
             raise RuntimeError("Goal changed while saving. Try again.")
 
-    def _require_authority(self) -> None:
-        """Refuse to mutate while the manager holds no established authority over the row.
+    def _reestablish_lineage(self) -> None:
+        """Adopt the row a direct command is about; refuse only a different objective."""
+        held = self._state
+        if held is None or held.status == "cleared":
+            return
+        status, row = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
+        if status is GoalRowStatus.PRESENT and row is not None:
+            if row.created_at != held.created_at:
+                self._adopt_persisted_row(row)  # resynchronise to what stands
+                raise RuntimeError("Goal changed while saving. Try again.")
+            self._persisted_identity = _identity(row)
+            self._state = adopt_lineage(row, held.turns_used, held.last_turn_at)
 
-        A settlement that could not read the row back left the cache dropped; a write now would be
-        judged against nothing and could recreate a goal the store still holds.
-        """
+    def _require_authority(self) -> None:
+        """Refuse to mutate while the manager holds no established authority over the row."""
         if self._authority_invalid:
             raise GoalStoreUnavailable(
                 "Goal state could not be read back; refusing to mutate until it is re-established")
@@ -1375,7 +1377,7 @@ class GoalManager:
         return _decision("active", True, self.next_continuation_prompt(), "continue", "goal edited", "")
 
     def set_contract(self, contract: GoalContract) -> Optional[GoalState]:
-        """Attach or replace the completion contract. Raises ``RuntimeError`` if superseded."""
+        """Attach or replace the completion contract."""
         if self._state is None:
             return None
 
@@ -1386,14 +1388,11 @@ class GoalManager:
         return self._mutate(self._state, apply)
 
     def pause(self, reason: str = "user-paused") -> Optional[GoalState]:
-        """Pause the goal. Raises ``RuntimeError`` if another writer replaced it.
-
-        The conditional write is judged against the last PERSISTED identity, so
-        the caller's own unpersisted advances (a turn spent, a barrier set)
-        still land here rather than being mistaken for someone else's edit.
-        """
+        """Pause the goal, judged against the last PERSISTED identity so its own unpersisted advances
+        land rather than reading as someone else's edit."""
         if not self._state:
             return None
+        self._reestablish_lineage()
 
         def apply(goal: GoalState) -> None:
             goal.status = "paused"
@@ -1403,12 +1402,10 @@ class GoalManager:
         return self._mutate(self._state, apply)
 
     def resume(self, *, reset_budget: Optional[bool] = None, max_turns: Optional[int] = None) -> Optional[GoalState]:
-        """Reactivate with the remaining turns unless exhausted or given a new budget.
-
-        Raises ``RuntimeError`` if another writer replaced the goal meanwhile.
-        """
+        """Reactivate with the remaining turns unless exhausted or given a new budget."""
         if not self._state:
             return None
+        self._reestablish_lineage()
 
         def apply(goal: GoalState) -> None:
             if max_turns:
@@ -1442,6 +1439,8 @@ class GoalManager:
         state = self._state
         if state is None:
             return
+        # Deliberately NO ``_reestablish_lineage``: clearing is destructive, so a replaced goal
+        # must be refused, not resynchronised onto and wiped.
         # The guard snapshots the row as this manager loaded it; the conditional write
         # is judged against that, never against the live object.
         self._guarded_apply(lambda: setattr(state, "status", "cleared"))

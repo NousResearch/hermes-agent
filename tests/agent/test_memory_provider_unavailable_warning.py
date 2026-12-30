@@ -6,7 +6,9 @@ service that didn't inherit ``~/.hermes/.env``) used to be dropped silently.
 ``agent_init`` now emits a one-time, deduped warning instead.
 """
 
+import json
 import logging
+import sys
 
 import pytest
 
@@ -113,3 +115,78 @@ def test_an_installed_provider_that_fails_to_import_logs_the_import_error(caplog
     named = [r.getMessage() for r in caplog.records
              if r.levelno == logging.WARNING and "No module named 'hermes_removed_module_for_test'" in r.getMessage()]
     assert len(named) == 1 and "importfailmem" in named[0] and "\n" not in named[0]
+
+
+def test_a_provider_missing_its_declared_dependencies_names_them_and_the_repair(capsys):
+    """#134469: an update or repair rebuilt the environment without a provider's declared Python
+    dependency. Startup and `hermes memory status` say which one and how to get it back, instead of
+    "the log names the error" and "NOT installed"."""
+    from hermes_cli.memory_setup import cmd_status
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    plugin = home / "plugins" / "lostdeps"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(
+        "name: lostdeps\npip_dependencies:\n  - hermes-missing-package-for-test>=1\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(
+        "from agent.memory_provider import MemoryProvider\nimport hermes_missing_package_for_test\n", encoding="utf-8")
+    (home / "config.yaml").write_text("memory:\n  provider: lostdeps\n", encoding="utf-8")
+    agent_init._warned_unavailable_providers.clear()
+    said: list[str] = []
+
+    assert agent_init.resolve_memory_provider("lostdeps", say=said.append) is None
+    assert len(said) == 1 and "hermes-missing-package-for-test>=1" in said[0] and "`hermes pm repair`" in said[0], said
+
+    cmd_status(None)
+    status = capsys.readouterr().out
+    assert "dependencies missing" in status and "`hermes pm repair`" in status and "NOT installed" not in status, status
+
+
+def _lost_deps_provider(name: str, manifest_extra: str = "") -> None:
+    from hermes_constants import get_hermes_home
+    home = get_hermes_home()
+    plugin = home / "plugins" / name
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(
+        f"name: {name}\npip_dependencies:\n  - hermes-missing-package-for-test>=1\n{manifest_extra}", encoding="utf-8")
+    (plugin / "__init__.py").write_text(
+        "from agent.memory_provider import MemoryProvider\nimport hermes_missing_package_for_test\n", encoding="utf-8")
+    (home / "config.yaml").write_text(f"memory:\n  provider: {name}\n", encoding="utf-8")
+    agent_init._warned_unavailable_providers.clear()
+
+
+def test_a_provider_pm_leaves_out_for_its_hermes_requirement_is_not_sent_to_pm_repair(monkeypatch):
+    """PM's build leaves a provider this Hermes does not fit out (pm.workspace.hermes_fit_error),
+    so `hermes pm repair` can never install its dependencies: say why instead."""
+    from hermes_cli import plugins_manifest
+    monkeypatch.setattr(plugins_manifest, "running_hermes_version", lambda: "1.0.0")  # the test env has none
+    _lost_deps_provider("needsnewer", "requires_hermes: \">=999\"\n")
+    said: list[str] = []
+
+    assert agent_init.resolve_memory_provider("needsnewer", say=said.append) is None
+    assert len(said) == 1 and "requires hermes >=999" in said[0] and "pm repair" not in said[0], said
+
+
+def test_a_dependency_the_selected_environment_holds_asks_for_a_restart_not_a_repair():
+    """The generation PM selected already carries the dependency (installed after this process
+    booted): a running process never switches environments, so a restart loads it, not a rebuild."""
+    from pm.environments import install_key, site_packages
+    from pm.paths import repo_root
+    from hermes_constants import get_hermes_home
+
+    _lost_deps_provider("restartme")
+    state = get_hermes_home() / "installs" / install_key(repo_root())
+    venv = state / "environments" / "g1" / "venv"
+    venv.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(f"version = {sys.version_info[0]}.{sys.version_info[1]}.0\n", encoding="utf-8")
+    dist = site_packages(venv) / "hermes_missing_package_for_test-1.0.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: hermes-missing-package-for-test\nVersion: 1.0\n", encoding="utf-8")
+    (state / "facts.json").write_text(json.dumps({"packages": {"venv": {"environment": str(venv)}}}), encoding="utf-8")
+    said: list[str] = []
+
+    assert agent_init.resolve_memory_provider("restartme", say=said.append) is None
+    assert len(said) == 1 and "restart Hermes" in said[0] and "pm repair" not in said[0], said
+

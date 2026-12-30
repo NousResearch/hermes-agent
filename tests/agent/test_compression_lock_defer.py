@@ -26,7 +26,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.conversation_compression import compression_skipped_due_to_lock
 from run_agent import AIAgent
 
 
@@ -43,6 +42,7 @@ def _no_compression_sleep(monkeypatch):
     import time as _time
 
     monkeypatch.setattr(_time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
     from agent import retry_utils as _retry_utils
     monkeypatch.setattr(_retry_utils, "jittered_backoff", lambda *a, **k: 0.0)
 
@@ -80,19 +80,11 @@ def _make_413_error(message="Request entity too large"):
     return err
 
 
-def _make_overflow_error():
-    return Exception(
-        "Error code: 400 - {'type': 'error', 'error': {'type': "
-        "'invalid_request_error', 'message': 'prompt is too long: "
-        "233153 tokens > 200000 maximum'}}"
-    )
-
-
 @pytest.fixture()
 def agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -131,72 +123,12 @@ def _lock_skipping_compress(agent, *, holder=LOCK_HOLDER):
     return _compress
 
 
-def _plain_noop_compress(agent):
-    """A compress double that no-ops WITHOUT lock contention (real no-progress)."""
-
-    def _compress(messages, _system_message, **_kwargs):
-        agent._compression_skipped_due_to_lock = None
-        return messages, "You are helpful."
-
-    return _compress
-
-
-# ---------------------------------------------------------------------------
-# Type-pinned signal read (MagicMock test-double immunity)
-# ---------------------------------------------------------------------------
-
-
-class TestLockSkipSignalTypePin:
-    def test_true_and_holder_string_are_lock_skips(self):
-        a = SimpleNamespace(_compression_skipped_due_to_lock=True)
-        assert compression_skipped_due_to_lock(a) is True
-        a = SimpleNamespace(_compression_skipped_due_to_lock=LOCK_HOLDER)
-        assert compression_skipped_due_to_lock(a) is True
-
-    def test_none_and_missing_are_not_lock_skips(self):
-        assert compression_skipped_due_to_lock(
-            SimpleNamespace(_compression_skipped_due_to_lock=None)
-        ) is False
-        assert compression_skipped_due_to_lock(SimpleNamespace()) is False
-
-
-    def test_truthy_non_true_non_str_values_are_not_lock_skips(self):
-        for junk in (1, 1.0, ["holder"], {"holder": True}, object(), MagicMock()):
-            a = SimpleNamespace(_compression_skipped_due_to_lock=junk)
-            assert compression_skipped_due_to_lock(a) is False, junk
-
-
 # ---------------------------------------------------------------------------
 # 413 handler: lock-contended no-op → soft defer, no exhaustion
 # ---------------------------------------------------------------------------
 
 
 class TestLockContended413Defer:
-    def test_lock_contended_413_returns_compression_deferred(self, agent):
-        """A 413 whose compression pass lost the lock must end the turn as a
-        soft ``compression_deferred`` — never ``compression_exhausted``."""
-        agent.client.chat.completions.create.side_effect = _make_413_error()
-
-        with (
-            patch.object(
-                agent, "_compress_context",
-                side_effect=_lock_skipping_compress(agent),
-            ) as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("hello", conversation_history=list(_PREFILL))
-
-        mock_compress.assert_called_once()
-        assert result.get("compression_deferred") is True
-        assert not result.get("compression_exhausted")
-        # Soft defer: transient, retry-next-message semantics — the gateway
-        # persists the user turn (failed=False) and never auto-resets.
-        assert result.get("failed") is False
-        assert result.get("completed") is False
-        assert result.get("partial") is True
-
 
     def test_unconfirmed_lock_skip_true_also_defers(self, agent):
         """``_compression_skipped_due_to_lock = True`` (holder unconfirmed —

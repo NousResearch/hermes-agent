@@ -227,7 +227,7 @@ class _Router:
         self.reloads = 0
         self.models_max = 1
         self.proc = SimpleNamespace(poll=lambda: None)
-        self._refit_usable = None
+        self._refit_budget = None
         import threading
 
         self._lifecycle_lock = threading.RLock()
@@ -261,6 +261,32 @@ def test_idle_router_gets_windows_for_the_current_desktop(hermes_home, monkeypat
     assert presets.read_preset_decisions(path)[MODEL_ID].window == 216 * 1024
     # Nothing changed since: no rewrite, no reload.
     assert bootstrap.refit_idle_presets(router) is False and router.reloads == 1
+
+
+@pytest.mark.parametrize("drop", [11 * GIB, 128 << 20])
+def test_idle_cache_tracks_commit_room_at_fixed_device_capacity(hermes_home, monkeypatch, drop):
+    from hermes_cli.local_runtime import bootstrap, presets
+
+    capacity = replace(CARD_CAPACITY, uma=True)
+    monkeypatch.setattr(hardware, "probe_budget", lambda **kw: capacity)
+    room = 37 * GIB + drop
+    monkeypatch.setattr(hardware, "_windows_commit_room", lambda own_bytes: room)
+    mdir, _ = _stage_27b(hermes_home, monkeypatch)
+    path = hermes_home / "presets.ini"
+    bootstrap._generate_presets(mdir, path)
+    router = _Router(path, {MODEL_ID: "unloaded"})
+    assert bootstrap.refit_idle_presets(router) is False
+    before = presets.read_preset_decisions(path)[MODEL_ID]
+
+    room -= drop
+    live = hardware.launch_budget(capacity)
+    assert live is not None and live.usable_vram_bytes == capacity.usable_vram_bytes
+    assert bootstrap.refit_idle_presets(router) is True
+    after = presets.read_preset_decisions(path)[MODEL_ID]
+    assert after.window == before.window
+    assert before.keys is not None and after.keys is not None
+    assert int(after.keys["cache-ram"]) < int(before.keys["cache-ram"])
+    assert router.reloads == 1
 
 
 def test_a_replan_keeps_the_draft_the_serving_engine_loads(hermes_home, monkeypatch, capacity_probe):

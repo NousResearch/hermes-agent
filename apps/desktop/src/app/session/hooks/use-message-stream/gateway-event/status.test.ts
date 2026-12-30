@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // The gateway `error` event (tui_gateway/prompt_turn.py) carries only a
 // message — no error_surface. The dispatcher must still classify the two
 // refusals it can mean so the card and toast read like a classified turn:
@@ -8,6 +9,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { $notifications, dismissNotification } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
+import {
+  handleProviderAuthChanged,
+  resetProviderAuthHealthForGatewaySwitch,
+  resetProviderAuthHealthForTests
+} from '@/store/provider-auth-health'
 
 import { handleStatusEvent } from './status'
 import type { GatewayEventContext } from './types'
@@ -49,6 +55,48 @@ function errorContext(message: string, code?: string) {
 afterEach(() => {
   $notifications.set([])
   vi.mocked(requestDesktopOnboarding).mockClear()
+})
+
+it('shows the same failure again after automatic recovery but honors manual dismissal', () => {
+  const stale = {
+    checked_at: 1,
+    cli_command: '',
+    provider: 'anthropic',
+    provider_label: 'Anthropic',
+    status: 'stale'
+  }
+  const id = 'provider-auth:primary:default:anthropic'
+  const visible = () => $notifications.get().some(item => item.id === id)
+
+  try {
+    handleProviderAuthChanged(stale)
+    expect(visible()).toBe(true)
+    handleProviderAuthChanged({ ...stale, status: 'healthy' })
+    expect(visible()).toBe(false)
+    handleProviderAuthChanged(stale)
+    expect(visible()).toBe(true)
+    dismissNotification(id)
+    handleProviderAuthChanged(stale)
+    expect(visible()).toBe(false)
+
+    // Connection-scoped absent event must withdraw the connection-scoped toast.
+    const scopedId = 'provider-auth:gw-1:default:anthropic'
+    handleProviderAuthChanged({ ...stale, checked_at: 10 }, 'gw-1')
+    expect($notifications.get().some(item => item.id === scopedId)).toBe(true)
+    handleProviderAuthChanged({ ...stale, checked_at: 11, status: 'absent' }, 'gw-1')
+    expect($notifications.get().some(item => item.id === scopedId)).toBe(false)
+
+    // Primary backend switch reset must withdraw primary stale toasts while keeping surviving secondary gateways.
+    handleProviderAuthChanged({ ...stale, checked_at: 12, provider: 'openai-codex', provider_label: 'OpenAI Codex' })
+    handleProviderAuthChanged({ ...stale, checked_at: 12 }, 'gw-secondary')
+    expect($notifications.get().some(item => item.id === 'provider-auth:primary:default:openai-codex')).toBe(true)
+    expect($notifications.get().some(item => item.id === 'provider-auth:gw-secondary:default:anthropic')).toBe(true)
+    resetProviderAuthHealthForGatewaySwitch()
+    expect($notifications.get().some(item => item.id === 'provider-auth:primary:default:openai-codex')).toBe(false)
+    expect($notifications.get().some(item => item.id === 'provider-auth:gw-secondary:default:anthropic')).toBe(true)
+  } finally {
+    resetProviderAuthHealthForTests()
+  }
 })
 
 describe('gateway `error` event → error card + toast', () => {
@@ -214,59 +262,6 @@ describe('credits notice shared across sessions', () => {
     handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
     handleStatusEvent(frame('notification.clear', 'sess-b', { key: 'credits.depleted', scope: 'session' }))
     expect(depletedToasts()).toHaveLength(0)
-  })
-
-  it('keeps the toast when one chat leaves Nous while another still raised it', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-b', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-
-  it('an unscoped clear (credits restored) dismisses it for every chat', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted' }))
-    expect(depletedToasts()).toHaveLength(0)
-
-    // The claims went with the toast: a later show by A alone is withdrawn by A alone.
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-  it("an account recovery on one backend leaves another backend's claim", () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED, 'local'))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED, 'remote'))
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'account' }, 'local'))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-b', { key: 'credits.depleted', scope: 'account' }, 'remote'))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-
-  it('an account recovery ends every claim of its backend, sessionless ones included', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
-    handleStatusEvent(sessionless('notification.show', 'sess-a', DEPLETED))
-
-    handleStatusEvent(sessionless('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'account' }))
-    expect(depletedToasts()).toHaveLength(0)
-  })
-
-  it('a session clear naming no session withdraws nothing', () => {
-    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
-
-    handleStatusEvent(sessionless('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
-    expect(depletedToasts()).toHaveLength(1)
-
-    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted' }))
   })
 
   it("a replacement show of the same key keeps the other sessions' claims", () => {

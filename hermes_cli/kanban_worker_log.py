@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import contextlib
 import os
+import threading
 from pathlib import Path
 from typing import Optional
 
 DEFAULT_LOG_ROTATE_BYTES = 2 * 1024 * 1024   # 2 MiB
 DEFAULT_LOG_BACKUP_COUNT = 1
+
+# Exact post-rotation byte offsets captured when ``_default_spawn`` opens a worker log,
+# consumed once by ``_spawn_one`` so the respawn guard reads only the current attempt's slice.
+_SPAWN_LOG_OFFSETS_LOCK = threading.Lock()
+_SPAWN_LOG_OFFSETS: dict[tuple[str, str], int] = {}
 
 
 def worker_log_rotation_config(kanban_cfg: Optional[dict] = None) -> tuple[int, int]:
@@ -96,3 +102,57 @@ def open_task_worker_log(task, board: Optional[str]):
     log_path = _kb.worker_log_path(task.id, board=board)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     return open_worker_log(log_path)
+
+
+def worker_log_size(task_id: str, *, board: Optional[str] = None) -> int:
+    """Current byte size of ``task_id``'s worker log, or 0 when missing/unreadable."""
+    from hermes_cli import kanban_db as _kb
+    try:
+        return _kb.worker_log_path(task_id, board=board).stat().st_size
+    except OSError:
+        return 0
+
+
+def record_spawn_log_offset(task_id: str, board: Optional[str], offset: int) -> None:
+    """Stash the post-rotation launch byte offset for ``_spawn_one`` to persist."""
+    with _SPAWN_LOG_OFFSETS_LOCK:
+        _SPAWN_LOG_OFFSETS[(task_id, board or "")] = max(0, int(offset))
+
+
+def consume_spawn_log_offset(
+    task_id: str, board: Optional[str], *, fallback: Optional[int] = None,
+) -> Optional[int]:
+    """Pop the launch offset recorded by ``_default_spawn``, falling back to ``fallback``."""
+    with _SPAWN_LOG_OFFSETS_LOCK:
+        recorded = _SPAWN_LOG_OFFSETS.pop((task_id, board or ""), None)
+    if recorded is not None:
+        return recorded
+    return max(0, int(fallback)) if fallback is not None else None
+
+
+def read_worker_log_from_offset(
+    task_id: str, offset: int, *, tail_bytes: int = 4000, board: Optional[str] = None,
+) -> str:
+    """Read only the bytes written at or after ``offset`` (never prior attempts' output).
+
+    If the file rotated or shrank below ``offset``, reads from byte 0; if nothing was appended
+    after ``offset``, returns ``""``. Caps reads at the final ``tail_bytes`` of the current
+    attempt's slice so a large attempt log stays bounded without dipping below ``offset``.
+    """
+    from hermes_cli import kanban_db as _kb
+    path = _kb.worker_log_path(task_id, board=board)
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            start = 0 if offset < 0 or offset > size else offset
+            if start >= size:
+                return ""
+            read_start = max(start, size - tail_bytes) if tail_bytes > 0 else start
+            f.seek(read_start)
+            if read_start > start:
+                probe = f.tell()
+                if not f.readline().endswith(b"\n") and f.tell() >= size:
+                    f.seek(probe)
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""

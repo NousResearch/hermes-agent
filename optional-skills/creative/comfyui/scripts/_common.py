@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 import urllib.error
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 import urllib.request
 
 # Optional: prefer `requests` if installed (better redirects, streaming, header handling)
@@ -480,8 +480,10 @@ def http_request(
         connection, a failed redirect or any 5xx after sending is an unknown
         outcome — the job may be queued — so it is returned or raised, never replayed. Multipart uploads never retry: their file
         stream is consumed by the first attempt.
-      - For cross-host redirects, drops Authorization-style headers (so signed
-        URLs don't leak the API key to S3/CloudFront).
+      - For cross-origin redirects (scheme, host or port changes), drops
+        Authorization-style headers (so signed URLs don't leak the API key to
+        S3/CloudFront), and refuses a 307/308 that would re-send a request body
+        to another origin: the original 3xx response is returned instead.
       - When `stream=True` and `sink` is a Path, streams the response body to
         disk in 64 KiB chunks instead of buffering.
 
@@ -538,37 +540,63 @@ def http_request(
 _SENSITIVE_HEADERS = ("x-api-key", "authorization", "cookie")
 
 
+def _origin(url: str) -> tuple[str, str, int] | None:
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:  # bad IPv6 literal or port
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, parsed.hostname.lower(), port
+
+
+def _same_origin(old_url: str, new_url: str) -> bool:
+    """Credentials stay only on an equal HTTP(S) scheme/host/port; unparseable counts as different."""
+    old = _origin(old_url)
+    return old is not None and old == _origin(new_url)
+
+
 if HAS_REQUESTS:
     class _StripSensitiveOnRedirectSession(requests.Session):
-        """Session that drops sensitive headers on cross-host redirects.
+        """Session that keeps credentials and request bodies on the original origin.
 
         `requests` already strips `Authorization` cross-host (rebuild_auth),
-        but it does NOT strip custom headers like `X-API-Key`. We override
-        `rebuild_auth` to additionally strip every header in
-        `_SENSITIVE_HEADERS` when the destination is a different host —
-        critical when ComfyUI Cloud's `/api/view` redirects to a signed S3 URL.
+        but it does NOT strip custom headers like `X-API-Key`, and it re-sends
+        the body on 307/308. We override `rebuild_auth` to strip every header
+        in `_SENSITIVE_HEADERS` when the destination is a different origin —
+        critical when ComfyUI Cloud's `/api/view` redirects to a signed S3 URL —
+        and stop at a 307/308 that would carry a body (a submission can hold
+        the partner key) to another origin.
         """
 
         def __init__(self, trace: _Attempt | None = None):
             super().__init__()
             self.trace = trace or _Attempt()
 
+        def get_redirect_target(self, resp):  # type: ignore[override]
+            if resp.status_code not in (307, 308) or not resp.request.body:
+                return super().get_redirect_target(resp)
+            try:
+                target = super().get_redirect_target(resp)
+                if target is None:
+                    return None
+                destination = urljoin(resp.url, target)
+            except ValueError:
+                return None
+            return target if _same_origin(resp.request.url, destination) else None
+
         def rebuild_auth(self, prepared_request, response):  # type: ignore[override]
             self.trace.redirected = True
             super().rebuild_auth(prepared_request, response)
-            try:
-                old_url = response.request.url
-                new_url = prepared_request.url
-                old_host = (urlparse(old_url).hostname or "").lower()
-                new_host = (urlparse(new_url).hostname or "").lower()
-                if old_host and new_host and old_host != new_host:
-                    headers = prepared_request.headers
-                    for key in list(headers.keys()):
-                        if key.lower() in _SENSITIVE_HEADERS:
-                            del headers[key]
-            except Exception:
-                # Defensive: never let header stripping break a redirect.
-                pass
+            if not _same_origin(response.request.url, prepared_request.url):
+                headers = prepared_request.headers
+                for key in list(headers.keys()):
+                    if key.lower() in _SENSITIVE_HEADERS:
+                        del headers[key]
 
 
 def _http_once(
@@ -593,7 +621,7 @@ def _http_once(
         if stream:
             kwargs["stream"] = True
 
-        # Use the subclass that strips sensitive headers cross-host
+        # Use the subclass that strips sensitive headers cross-origin
         with _StripSensitiveOnRedirectSession(trace) as s:
             try:
                 r = s.request(**kwargs)
@@ -650,30 +678,34 @@ def _http_once_stdlib(
     req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
 
     # urllib follows redirects by default. We need to:
-    # 1) intercept cross-host redirects and drop X-API-Key
+    # 1) intercept cross-origin redirects and drop sensitive headers
     # 2) optionally NOT follow redirects when follow_redirects=False
     class _RedirectHandler(urllib.request.HTTPRedirectHandler):
-        def __init__(self, original_host: str, follow: bool):
-            self.original_host = original_host
+        def __init__(self, follow: bool):
             self.follow = follow
+
+        def http_error_307(self, req, fp, code, msg, headers):
+            # urllib parses Location before redirect_request can decline a POST.
+            # Leave it to the default HTTPError handler to preserve the status.
+            if req.get_method() == "POST":
+                return None
+            return super().http_error_302(req, fp, code, msg, headers)
+
+        http_error_308 = http_error_307
 
         def redirect_request(self, req2, fp, code, msg, hdrs, newurl):
             if not self.follow:
                 return None
             trace.redirected = True
-            new_host = (urlparse(newurl).hostname or "").lower()
-            if new_host != self.original_host:
-                # Build a new request with cleaned headers
-                clean_headers = {
-                    k: v for k, v in req2.header_items()
-                    if k.lower() not in {"x-api-key", "authorization", "cookie"}
-                }
-                new_req = urllib.request.Request(newurl, headers=clean_headers, method="GET")
-                return new_req
-            return super().redirect_request(req2, fp, code, msg, hdrs, newurl)
+            # urllib never re-sends the body and refuses a POST 307/308 by itself.
+            new_req = super().redirect_request(req2, fp, code, msg, hdrs, newurl)
+            if new_req is not None and not _same_origin(req2.full_url, new_req.full_url):
+                for key, _value in new_req.header_items():
+                    if key.lower() in _SENSITIVE_HEADERS:
+                        new_req.remove_header(key)
+            return new_req
 
-    original_host = (urlparse(url).hostname or "").lower()
-    redirects = _RedirectHandler(original_host, follow_redirects)
+    redirects = _RedirectHandler(follow_redirects)
     opener = urllib.request.build_opener(redirects)
 
     try:

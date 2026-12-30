@@ -94,3 +94,25 @@ async def test_process_entry_async_passes_non_dict_through():
     compressor = TrajectoryCompressor.__new__(TrajectoryCompressor)
     entry, _metrics = await compressor.process_entry_async(42)
     assert entry == 42
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+def test_tokenizer_remote_code_is_announced_before_it_runs(trusted, caplog):
+    """The constructor names the tokenizer repository before that repository's code can run."""
+    from trajectory_compressor import CompressionConfig, TrajectoryCompressor
+
+    warned_before_load = []
+
+    def load(name, *, trust_remote_code):
+        assert (name, trust_remote_code) == ("example/tokenizer", trusted)
+        warned_before_load.extend(r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+        return MagicMock()
+
+    transformers = SimpleNamespace(AutoTokenizer=SimpleNamespace(from_pretrained=load))
+    config = CompressionConfig(tokenizer_name="example/tokenizer", trust_remote_code=trusted)
+    with patch.dict("sys.modules", {"transformers": transformers}), \
+            patch.object(TrajectoryCompressor, "_init_summarizer"), \
+            caplog.at_level("WARNING", logger="trajectory_compressor"):
+        TrajectoryCompressor(config)
+
+    assert ["example/tokenizer" in message for message in warned_before_load] == ([True] if trusted else [])

@@ -1,13 +1,116 @@
 """Credential-bearing HTTP header masking for agent.redact.
 
-API-key style headers (``x-api-key``…) and Cookie / Set-Cookie headers in raw header lines,
-curl ``-H`` arguments, mid-line log text and JSON-serialized request dumps. Authorization
-headers stay in agent/redact.py (they carry a scheme word).
+Authorization / Proxy-Authorization headers (scheme word kept), API-key style headers
+(``x-api-key``…) and Cookie / Set-Cookie headers in raw header lines, curl ``-H`` arguments,
+mid-line log text and JSON-serialized request dumps.
 """
 
 import re
 
+from agent.redaction.gates import COOKIE_LITERALS, CURL_HEADER_LITERALS, SECRET_HEADER_LITERALS, FoldedText
 
+# A header value that only names where the credential lives (a shell or env reference, a
+# template expression, a docs placeholder) holds no secret bytes. Masking it corrupts the
+# command or config the agent reads back and then copies (#96529, #133402, #141960). A full
+# match keeps it fail-closed: ``${X}opaque…`` still masks. A bare ``$NAME`` counts only in
+# env-var case, because a ``$``-led mixed-case run in a log line is a value (``$opaqueValue…``).
+# ``${…}`` holds a name path only, never a ``:-default``. An expression body (``$(…)``,
+# ``{{ … }}``, ``<…>``) can embed the key itself, so it must carry no literal-looking run; a
+# name arm needs no such check (``${SERVICE1_API_KEY}``). A trailing run of closers (a JS
+# template's backtick, the enclosing literal's ``)``/``}``) carries no secret.
+_NAME_PATH = r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*"
+# ``$(…)`` counts only for a read-only operation that fetches a stored secret by name or path,
+# never for the tool alone: ``$(vault login ab-cd-ef)`` / ``$(gh auth login --with-token …)`` /
+# ``$(security add-generic-password -w …)`` and ``$(printf …)`` take the value as an argument.
+# The operation's arguments name a path or item only (``$HOME``/``${DIR}`` may spell it): a
+# redirect, pipe, separator or nested substitution (``$(cat <<<ab-cd-ef)``) can feed it a
+# literal, and a ``key=value`` data argument (``vault read auth/token/lookup token=…``) is one,
+# so those mask. Only ``$NAME`` / ``${NAME}`` expand there: ``${X:-ab-cd-ef}`` carries a default.
+_SECRET_READ_OPERATIONS = (
+    "cat", "printenv", "op read", "op item get", "pass show", "gopass show",
+    "gcloud secrets versions access", "gcloud auth print-access-token",
+    "gcloud auth print-identity-token", "gcloud auth application-default print-access-token",
+    "gh auth token", "vault kv get", "vault read", "vault print token",
+    "security find-generic-password", "security find-internet-password", "secret-tool lookup",
+)
+_SECRET_READER = "(?:{})(?![\\w.-])".format(
+    "|".join(re.escape(op).replace("\\ ", "[ \\t]+") for op in _SECRET_READ_OPERATIONS))
+_READER_ARG_CHAR = r"(?:[^()<>|&;$`=\s]|\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*+))"
+# An argument is a ``-option[=value]`` or a bare word with no ``=``; possessive, so no backtracking.
+_READER_ARGS = (rf"(?:[ \t]+(?:-{_READER_ARG_CHAR}*+(?:={_READER_ARG_CHAR}*+)?|(?!-){_READER_ARG_CHAR}++)){{0,24}}"
+                r"[ \t]*")
+# A template expression is a reference only when its body is a variable path (Helm's
+# ``.Values.key``, ``secrets['KEY']``, filters ``| b64enc``); a bare quoted literal
+# ``{{ 'ab-cd-ef' }}`` is the value. A quoted key only counts as a lookup on a name.
+_TEMPLATE_PATH = rf"\.?{_NAME_PATH}(?:\[\s*(?:'[\w.-]+'|\"[\w.-]+\"|\d+)\s*\])*"
+_TEMPLATE_BODY = rf"\s*{_TEMPLATE_PATH}(?:\s*\|\s*{_NAME_PATH})*\s*"
+_REFERENCE_VALUE_RE = re.compile(
+    rf"(?:(?P<name>\\?\$\{{(?:env:)?{_NAME_PATH}\}}"  # ${VAR}, ${env:VAR}, ${opts.key}, n8n ${$env.KEY}
+    r"|\$[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*"  # $API_KEY, PowerShell $env:KEY
+    r"|\{[A-Za-z_][\w.]*\}|%(?:\([A-Za-z_]\w*\))?s|%[A-Z_][A-Z0-9_]*%"  # f-string {token}, %s, %API_KEY%
+    r"|(?:\$env|process\.env|import\.meta\.env)\.[A-Za-z_]\w*)"
+    rf"|\$\({_SECRET_READER}{_READER_ARGS}\)"  # $(cat key.txt), $(op read op://…)
+    rf"|\{{\{{(?:{_TEMPLATE_BODY}\}}\}}|\.?(?:{_NAME_PATH})?)|<[A-Za-z][\w.-]*>"  # {{ secrets.KEY }}, <token>
+    r")[`)\]},;]*"
+)
+_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{8,}")
+
+
+def _is_reference(m: "re.Match[str] | None") -> bool:
+    """A 16+ alnum run, or an 8+ one with a digit, in an expression body is literal key
+    material (``$(printf …)``, ``{{ "…" }}``); variable names split at ``_`` and ``.``."""
+    return m is not None and (m.group("name") is not None or not any(
+        len(run) >= 16 or not run.isalpha() for run in _ALNUM_RUN_RE.findall(m.group(0))))
+
+
+def is_reference_value(value: str) -> bool:
+    """True when a header value is a reference or placeholder, not a literal credential."""
+    return _is_reference(_REFERENCE_VALUE_RE.fullmatch(value.strip().strip("\"'")))
+
+
+def _reference_at(text: str, pos: int) -> bool:
+    """A reference starts at ``pos`` and ends at a word boundary: the inline pass's value
+    class stops inside ``$(cat key.txt)`` and ``<token>`` before the reference does."""
+    m = _REFERENCE_VALUE_RE.match(text, pos)
+    return m is not None and _is_reference(m) and (m.end() == len(text) or text[m.end()] in " \t\r\n\"'")
+
+
+# Authorization / Proxy-Authorization, any scheme or bare credential; header
+# name and scheme word preserved. The credential class excludes quotes: pulling
+# a closing quote into the mask turns value corruption into SYNTAX corruption
+# (unterminated quote → shell EOF / SyntaxError). A scheme word with no token after it
+# (``"authorization: bearer "``, ``(Authorization: Basic)``) is not a credential: the optional
+# scheme group backs off and would otherwise mask the scheme word itself (#142574).
+# The scheme may open a JS template literal (`` `Bearer ${KEY}` ``), or the backtick
+# would become the masked "credential" and take the scheme word with it (#133402). A
+# regex whitespace class right after the colon is this pattern's own source, not a header.
+_AUTH_SCHEME_WORD = r"(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)(?=[`)\],.;:!?]*(?:[\s\"']|$))"
+_AUTH_HEADER_RE = re.compile(
+    rf"((?:Proxy-)?Authorization:\s*)(?!\\s[*+?])(`?[A-Za-z][\w.+-]*\s+)?(?!{_AUTH_SCHEME_WORD})([^\s\"']+)",
+    re.IGNORECASE)
+
+# Gate for _AUTH_HEADER_RE: the header-name substring in ANY casing. A mixed-case
+# name (aUtHoRiZaTiOn) contains neither the all-lower nor the all-upper run, so
+# plain substring checks would never reach the IGNORECASE regex (issue #108807).
+_AUTH_GATE_RE = re.compile(r"uthorization", re.IGNORECASE)
+
+
+def redact_authorization_headers(text: str, mask) -> str:
+    """Mask Authorization credentials with ``mask``; references and placeholders stay."""
+    if not _AUTH_GATE_RE.search(text):  # cheapest gate over every casing
+        return text
+
+    def sub(m: re.Match) -> str:
+        # The value class stops at a space, so ``$(gh auth token)`` is judged on the whole text.
+        if is_reference_value(m.group(3)) or (m.group(3).startswith("$(") and _reference_at(text, m.start(3))):
+            return m.group(0)
+        return m.group(1) + (m.group(2) or "") + mask(m.group(3))
+
+    return _AUTH_HEADER_RE.sub(sub, text)
+
+
+# NOTE(perf): value loops here and in agent/redact.py are possessive where what follows cannot start inside a
+# value: ``re`` otherwise stores 100 to 300 bytes per character of a long one, for the same match.
 # API-key style headers (single opaque value, no scheme word): non-vendor-prefix
 # values would otherwise leak when a curl command is echoed into tool output.
 SECRET_HEADER_NAME_LIST = ("x-api-key", "x-goog-api-key", "api-key", "apikey", "x-api-token", "x-auth-token", "x-access-token")
@@ -29,7 +132,7 @@ _SECRET_HEADER_DOUBLE_QUOTED_RE = re.compile(
     rf'((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)'
     rf'|--header(?:(?:[ \t]|\\\r?\n)+|=))")'
     rf'({_SECRET_HEADER_NAMES}:[ \t]*)'
-    r'((?:\\\r?\n|\\.|[^"\\\r\n])+)(")',
+    r'((?:\\\r?\n|\\.|[^"\\\r\n])++)(")',
     re.IGNORECASE,
 )
 _SECRET_HEADER_SINGLE_QUOTED_RE = re.compile(
@@ -41,7 +144,7 @@ _SECRET_HEADER_SINGLE_QUOTED_RE = re.compile(
 _SECRET_HEADER_UNQUOTED_CURL_RE = re.compile(
     rf"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
     rf"|--header(?:(?:[ \t]|\\\r?\n)+|=)){_SECRET_HEADER_NAMES}:)"
-    r"((?:\\[^\r\n]|[^ \t\r\n;&|<>()$`\\])+)",
+    r"((?:\\[^\r\n]|[^ \t\r\n;&|<>()$`\\])++)",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -56,7 +159,7 @@ _SECRET_HEADER_JSON_RE = re.compile(
     # ``(?:\\.|[^"\\])`` consumes JSON string contents escape-aware, so a value
     # containing an escaped quote (``"ab\"cd"``) is masked whole rather than
     # truncated at the embedded quote (which would leave the tail in cleartext).
-    rf'("{_SECRET_HEADER_NAMES}"\s*:\s*")((?:\\[^\r\n]|[^"\\\r\n])+)(")',
+    rf'("{_SECRET_HEADER_NAMES}"\s*:\s*")((?:\\[^\r\n]|[^"\\\r\n])++)(")',
     re.IGNORECASE,
 )
 
@@ -65,7 +168,7 @@ _SECRET_HEADER_JSON_RE = re.compile(
 # fallback is deliberately line-bounded and its alternatives are disjoint so
 # malformed diagnostic output cannot trigger unbounded backtracking.
 _SECRET_HEADER_JSON_UNTERMINATED_RE = re.compile(
-    rf'("{_SECRET_HEADER_NAMES}"\s*:\s*")((?:\\[^\r\n]|[^"\\\r\n])*(?:\\)?)(?=\r?\n|\Z)',
+    rf'("{_SECRET_HEADER_NAMES}"\s*:\s*")((?:\\[^\r\n]|[^"\\\r\n])*+(?:\\)?)(?=\r?\n|\Z)',
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -88,7 +191,7 @@ _COOKIE_HEADER_DOUBLE_QUOTED_RE = re.compile(
     r'((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)'
     r'|--header(?:(?:[ \t]|\\\r?\n)+|=))")'
     r'((?:Set-)?Cookie:[ \t]*)'
-    r'([!#$%&\'*+\-.^_`|~0-9A-Za-z]+=(?:\\\r?\n|\\.|[^"\\\r\n])*)(")',
+    r'([!#$%&\'*+\-.^_`|~0-9A-Za-z]+=(?:\\\r?\n|\\.|[^"\\\r\n])*+)(")',
     re.IGNORECASE,
 )
 _COOKIE_HEADER_SINGLE_QUOTED_RE = re.compile(
@@ -105,7 +208,7 @@ _COOKIE_HEADER_UNQUOTED_CURL_RE = re.compile(
     r"|--header(?:(?:[ \t]|\\\r?\n)+|=))"
     r"(?:Set-)?Cookie:[ \t]*)"
     r"([!#$%&'*+\-.^_`|~0-9A-Za-z]+="
-    r"(?:\\[^\r\n]|[^ \t\r\n;&|<>()$`\\])*)",
+    r"(?:\\[^\r\n]|[^ \t\r\n;&|<>()$`\\])*+)",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -119,12 +222,12 @@ _COOKIE_HEADER_JSON_RE = re.compile(
     # unambiguous group (no internal "=" split) avoids superlinear backtracking
     # on malformed/unterminated JSON. A JSON key literally named Cookie is a
     # strong-enough header signal that the "name=value" requirement is dropped.
-    r'("(?:Set-)?Cookie"\s*:\s*")((?:\\[^\r\n]|[^"\\\r\n])*)(")',
+    r'("(?:Set-)?Cookie"\s*:\s*")((?:\\[^\r\n]|[^"\\\r\n])*+)(")',
     re.IGNORECASE,
 )
 
 _COOKIE_HEADER_JSON_UNTERMINATED_RE = re.compile(
-    r'("(?:Set-)?Cookie"\s*:\s*")((?:\\[^\r\n]|[^"\\\r\n])*(?:\\)?)(?=\r?\n|\Z)',
+    r'("(?:Set-)?Cookie"\s*:\s*")((?:\\[^\r\n]|[^"\\\r\n])*+(?:\\)?)(?=\r?\n|\Z)',
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -148,6 +251,8 @@ def _redact_inline_secret_header(m: re.Match) -> str:
     before = m.string[max(0, m.start() - 32):m.start()]
     if re.search(r"(?:-H|--header)(?:[ \t]*|=)[\"']?$", before, re.IGNORECASE):
         return m.group(0)
+    if is_reference_value(m.group(2)) or _reference_at(m.string, m.start(2)):
+        return m.group(0)
     return m.group(1) + "***"
 
 
@@ -167,41 +272,49 @@ def _redact_header_line_value(m: re.Match) -> str:
     # re-masking it would make the redactor non-idempotent (``x-api-key: *** see docs``).
     if _MASKED_VALUE_RE.match(m.group(2)):
         return m.group(0)
+    # A Cookie line's ``name=value`` list never fullmatches a reference.
+    if is_reference_value(m.group(2)):
+        return m.group(0)
     return m.group(1) + "***"
 
 
-def redact_header_credentials(text: str) -> str:
+def _mask_quoted_header_value(m: re.Match) -> str:
+    if is_reference_value(m.group(3)):
+        return m.group(0)
+    return m.group(1) + m.group(2) + "***" + m.group(4)
+
+
+def _mask_unquoted_curl_header_value(m: re.Match) -> str:
+    if is_reference_value(m.group(2)):
+        return m.group(0)
+    return m.group(1) + "***"
+
+
+def redact_header_credentials(text: str, folded: FoldedText | None = None) -> str:
     """Mask secret-header and cookie-header values in raw, curl and inline forms; the JSON
     forms run with the assignment passes in agent/redact.py."""
-    text = _SECRET_HEADER_LINE_RE.sub(
-        _redact_header_line_value,
-        text,
-    )
-    for pattern in (
-        _SECRET_HEADER_DOUBLE_QUOTED_RE,
-        _SECRET_HEADER_SINGLE_QUOTED_RE,
-    ):
-        text = pattern.sub(
-            lambda m: m.group(1) + m.group(2) + "***" + m.group(4),
-            text,
-        )
-    text = _SECRET_HEADER_UNQUOTED_CURL_RE.sub(
-        lambda m: m.group(1) + "***",
-        text,
-    )
-    text = _SECRET_HEADER_INLINE_RE.sub(_redact_inline_secret_header, text)
+    folded = folded or FoldedText()
+    if folded.contains(text, SECRET_HEADER_LITERALS):
+        text = _SECRET_HEADER_LINE_RE.sub(_redact_header_line_value, text)
+        if folded.contains(text, CURL_HEADER_LITERALS):
+            for pattern in (_SECRET_HEADER_DOUBLE_QUOTED_RE, _SECRET_HEADER_SINGLE_QUOTED_RE):
+                text = pattern.sub(_mask_quoted_header_value, text)
+            text = _SECRET_HEADER_UNQUOTED_CURL_RE.sub(_mask_unquoted_curl_header_value, text)
+        text = _SECRET_HEADER_INLINE_RE.sub(_redact_inline_secret_header, text)
 
     # Cookie: / Set-Cookie: header values (session/auth/CSRF tokens), whole payload masked.
     # Not gated on ``code_file``: terminal output from ``curl -i`` is scrubbed with
     # code_file=True, and a raw ``Cookie: name=value`` line is a credential wherever it
     # appears, like the secret headers above. The JSON-fixture exemption lives in the
     # assignment passes. IGNORECASE is the filter, so ``CoOkie:`` cannot slip past.
+    if not folded.contains(text, ("cookie:",)):
+        return text
     text = _COOKIE_HEADER_LINE_RE.sub(_redact_header_line_value, text)
-    for pattern in (_COOKIE_HEADER_DOUBLE_QUOTED_RE, _COOKIE_HEADER_SINGLE_QUOTED_RE):
-        text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***" + m.group(4), text)
-    text = _COOKIE_HEADER_UNQUOTED_CURL_RE.sub(lambda m: m.group(1) + "***", text)
-    text = _COOKIE_HEADER_INLINE_RE.sub(lambda m: m.group(1) + "***", text)
-    return text
+    if folded.contains(text, CURL_HEADER_LITERALS):
+        for pattern in (_COOKIE_HEADER_DOUBLE_QUOTED_RE, _COOKIE_HEADER_SINGLE_QUOTED_RE):
+            text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***" + m.group(4), text)
+        text = _COOKIE_HEADER_UNQUOTED_CURL_RE.sub(lambda m: m.group(1) + "***", text)
+    return _COOKIE_HEADER_INLINE_RE.sub(lambda m: m.group(1) + "***", text)
 
 
 # Cookie credentials are bearer credentials, but ``cookie`` stays out of the shared
@@ -213,9 +326,9 @@ _COOKIE_ASSIGN_RE = re.compile(
     # A joined ``"…"`` piece holds no JSON punctuation, so a JSON string's closing quote never
     # starts one. A bare value ends at its own boundary: quotes, ``,``, whitespace, and a ``;`` /
     # ``&`` that is not followed by another cookie pair / value character.
-    r"(?:(?P<q>[\"'])(?P<quoted>(?:(?!(?P=q))[^\\\r\n]|\\.)*)(?P=q)"
+    r"(?:(?P<q>[\"'])(?P<quoted>(?:(?!(?P=q))[^\\\r\n]|\\.)*+)(?P=q)"
     r"(?P<tail>(?:\\.|'[^'\r\n]*+'|\"[^\"\s\\,:{}\[\]]*+\"|[^\s\"'\\;&|<>(),]++)*+)"
-    r"|(?P<bare>(?:[^\s\"'`\\;,&|<>()]|&(?![&\s]|$)|;(?=[!#$%'*+\-.^_|~0-9A-Za-z]+=))+))",
+    r"|(?P<bare>(?:[^\s\"'`\\;,&|<>()]|&(?![&\s]|$)|;(?=[!#$%'*+\-.^_|~0-9A-Za-z]+=))++))",
     re.IGNORECASE,
 )
 

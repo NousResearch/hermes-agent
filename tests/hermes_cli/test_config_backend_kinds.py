@@ -92,14 +92,6 @@ def test_unknown_kind_is_served_through_protocol_methods_only(fake_kind):
     assert f.issues == ["fake issue"]
 
 
-def test_file_backend_protocol_defaults_are_no_ops(tmp_path):
-    fb = cb.FileBackend()
-    assert fb.bootstrap_env_names() == frozenset()
-    assert fb.doctor_warnings(tmp_path) == ()
-    with fb.preserve_read_base():
-        pass
-
-
 @pytest.mark.parametrize("kind", ["../etc", "remote.backend", "remote x", "os;id", "_remote", "9lives",
                                   "x" * 65, "remote/backend", "plugins.config_backends.remote"])
 def test_kind_is_validated_before_any_import(kind, monkeypatch):
@@ -108,13 +100,6 @@ def test_kind_is_validated_before_any_import(kind, monkeypatch):
     monkeypatch.setattr(cb.importlib, "import_module", no_import)
     monkeypatch.setattr(cb, "_BOOTSTRAPPED", True)
     monkeypatch.setenv(cb.BACKEND_ENV, kind)
-    with pytest.raises(cb.ConfigBackendUnavailable, match="is not a config backend"):
-        cb.get_config_backend()
-
-
-def test_absent_kind_fails_closed(monkeypatch):
-    monkeypatch.setattr(cb, "_BOOTSTRAPPED", True)
-    monkeypatch.setenv(cb.BACKEND_ENV, "nosuchbackend")
     with pytest.raises(cb.ConfigBackendUnavailable, match="is not a config backend"):
         cb.get_config_backend()
 

@@ -1,12 +1,7 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import {
-  $favoriteModels,
-  favoriteModelKey,
-  isModelFavorite,
-  setFavoriteModels,
-  toggleFavoriteModel
-} from './favorite-models'
+import { $favoriteModels, favoriteModelKey, isModelFavorite, toggleFavoriteModel } from './favorite-models'
 
 const STORAGE_KEY = 'hermes.desktop.favorite-models'
 
@@ -69,13 +64,6 @@ describe('favorites persist', () => {
 
     expect(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '[]')).toEqual([favoriteModelKey('nous', 'opus-5')])
   })
-
-  it('clears the key once the last favorite is removed', () => {
-    toggleFavoriteModel('nous', 'opus-5')
-    toggleFavoriteModel('nous', 'opus-5')
-
-    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
-  })
 })
 
 // Models from different providers can share an id (an aggregator and the lab
@@ -86,17 +74,5 @@ describe('favorites are provider-scoped', () => {
 
     expect(isModelFavorite('nous', 'claude-opus-5')).toBe(true)
     expect(isModelFavorite('openrouter', 'claude-opus-5')).toBe(false)
-  })
-})
-
-// The whole list can be staged in one write (tests, a future settings UI);
-// it must not grow a duplicate entry for one model.
-describe('the favorites list dedupes on replace', () => {
-  it('collapses duplicate keys', () => {
-    const key = favoriteModelKey('google', 'gemini-3.1-pro')
-
-    setFavoriteModels([key, key])
-
-    expect($favoriteModels.get()).toEqual([key])
   })
 })

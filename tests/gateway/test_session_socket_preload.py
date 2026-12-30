@@ -1,5 +1,6 @@
 """The /api/ws handler is imported off the loop before READY, and a failed or hung import never holds READY."""
 import asyncio
+import contextlib
 import sys
 import threading
 from types import SimpleNamespace
@@ -137,3 +138,46 @@ async def test_a_drain_that_began_while_the_handler_loaded_refuses_the_attach(tm
         runner._draining = True
     handled, sent = await _attach_while_loading(tmp_path, monkeypatch, during_load=drain)
     assert not handled and sent[-1] == {'type': 'websocket.close', 'code': 1013, 'reason': ''}
+
+
+def test_the_first_request_of_a_socket_imports_no_handler_on_the_event_loop():
+    """``handlers()`` runs on the loop inside the first request: everything it imports is on the preload list."""
+    import subprocess
+
+    code = (
+        "import sys; from gateway import session_controls as sc; sc.preload_handler_modules(); before = set(sys.modules)\n"
+        "handlers = sc.AuthorityConnection.__new__(sc.AuthorityConnection).handlers()\n"
+        "assert 'session.resume' in handlers; print(sorted(set(sys.modules) - before))"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert run.stdout.strip().splitlines()[-1] == "[]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owned", [True, False], ids=["gateway", "standalone dashboard"])
+async def test_a_desktop_or_browser_attach_never_imports_the_handler_on_the_event_loop(monkeypatch, owned):
+    """Windows attach through the dashboard's route, not the native one: it loads the same modules."""
+    from hermes_cli.web_routers import chat_ws
+
+    loop_thread, loaded, served = threading.current_thread(), [], []
+
+    class Module(type(sys)):
+        def __getattr__(self, name):
+            if name != "handle_ws":
+                raise AttributeError(name)
+            loaded.append(threading.current_thread())
+
+            async def handle_ws(ws, **kwargs):
+                served.append(kwargs["operator"])
+            return handle_ws
+
+    monkeypatch.setitem(sys.modules, "tui_gateway.ws", Module("tui_gateway.ws"))
+    monkeypatch.setattr("hermes_cli.mcp_startup.start_deferred_mcp_discovery_now", lambda: None)
+    monkeypatch.setattr("gateway.session_controls.preload_handler_modules", lambda: loaded.append(threading.current_thread()))
+    monkeypatch.setattr("gateway.session_authorities.owner_scope", lambda authority: contextlib.nullcontext())
+    authority = SimpleNamespace(profile_id="p", instance_id="i") if owned else None
+    await chat_ws._gateway_ws_in_process(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(session_authority=authority))))
+
+    assert served == [True] and len(loaded) == (2 if owned else 1)
+    assert loop_thread not in loaded

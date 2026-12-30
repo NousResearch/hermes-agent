@@ -264,7 +264,7 @@ def _hard_exit(exit_code: int) -> None:
     own process group and would outlive the gateway, reparented to init."""
     # Only if already imported: a first import on a thrashing host could stall the kill, and a
     # process that never imported it has no foreground children to reap.
-    base = sys.modules.get("tools.environments.base")
+    base = sys.modules.get("terminal_backends.environment_foreground")
     if base is not None:
         with contextlib.suppress(Exception):
             base.kill_live_foreground_processes(now=True)

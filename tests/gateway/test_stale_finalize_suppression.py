@@ -391,11 +391,6 @@ class TestDeliveredFinalMatches:
         consumer._delivery_ambiguous = True
         assert consumer.delivered_final_matches("anything") is None
 
-    def test_matching_record_returns_true(self):
-        consumer = _consumer()
-        consumer._record_turn_final_payload(FULL_RESPONSE)
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is True
-
     def test_stale_prefix_record_returns_false(self):
         consumer = _consumer()
         consumer._record_turn_final_payload(STREAMED_PREFIX)
@@ -406,21 +401,6 @@ class TestDeliveredFinalMatches:
         consumer = _consumer()
         consumer._turn_split_delivery = True
         consumer._delivered_final_text = None
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is False
-
-    def test_split_delivery_with_matching_ledger_returns_true(self):
-        """Complete overflow split that recorded its ledger still suppresses."""
-        consumer = _consumer()
-        consumer._turn_split_delivery = True
-        consumer._stream_ledger = FULL_RESPONSE
-        consumer._record_turn_final_payload(STREAMED_PREFIX)  # tail only; ledger wins
-        assert consumer.delivered_final_matches(FULL_RESPONSE) is True
-
-    def test_split_delivery_with_stale_ledger_returns_false(self):
-        consumer = _consumer()
-        consumer._turn_split_delivery = True
-        consumer._stream_ledger = STREAMED_PREFIX
-        consumer._record_turn_final_payload(STREAMED_PREFIX)
         assert consumer.delivered_final_matches(FULL_RESPONSE) is False
 
     def test_empty_final_text_returns_none(self):

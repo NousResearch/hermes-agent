@@ -30,7 +30,8 @@ def cron_overview_lines() -> list[str]:
     from hermes_cli.cron import _next_run_row
     out += [f"  {_t('cron.current_jobs')}", "  " + "-" * 63]
     for job in jobs:
-        out.append(f"    {job['job_id'][:12]:<12} | {job['schedule']:<15} | {job.get('repeat', '?'):<8}")
+        paused = f" | {_t('cron.paused_tag')}" if job.get("state") == "paused" else ""
+        out.append(f"    {job['job_id'][:12]:<12} | {job['schedule']:<15} | {job.get('repeat', '?'):<8}{paused}")
         if job.get("skills"):
             out.append(f"      {_t('cron.skills', skills=', '.join(job['skills']))}")
         out.append(f"      {job.get('prompt_preview', '')}")
@@ -186,6 +187,8 @@ def _job_action_lines(subcommand: str, opts: dict) -> list[str]:
         return [_t(f"cron.{action}_failed", error=result.get("error"))]
     if action == "remove":
         removed = result.get("removed_job", {})
+        from cron.session_notes import note_undo_removal
+        note_undo_removal(str(removed.get("id") or job_id), str(removed.get("name") or ""))
         return [_t("cron.removed", name=removed.get("name", job_id), job_id=job_id)]
     job = result["job"]
     if action == "run" and job.get("execution_skipped"):

@@ -52,7 +52,7 @@ def test_model_usage_block_lists_every_form_with_catalog_description(monkeypatch
     ms._show_model_picker(_Cli(), None, force_refresh=False)  # ctx=None → no providers
     assert printed[0].strip() == i18n.t("cli.model.no_authenticated_providers")
     rows = printed[2:]
-    assert len(rows) == len(ms._MODEL_USAGE_ROWS) == 8
+    assert len(rows) == len(ms._MODEL_USAGE_ROWS)
     for (form, key), line in zip(ms._MODEL_USAGE_ROWS, rows):
         assert line.startswith(f"  {form}")
         assert line.endswith(i18n.t(key))

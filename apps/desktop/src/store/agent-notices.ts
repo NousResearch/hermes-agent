@@ -1,5 +1,8 @@
+import { agentPageHref } from '@/app/agent-settings/agent-page-route'
+import { translateNow } from '@/i18n'
 import type { NativeNotificationInput } from '@/store/native-notifications'
 import { dismissNotification, type NotificationInput, type NotificationKind, notify } from '@/store/notifications'
+import { requestRoute } from '@/store/recovery-requests'
 
 /**
  * Wire shape of a `notification.show` payload — the driver-agnostic
@@ -34,6 +37,7 @@ export interface AgentNoticePayload {
 
 /** Who raised (or withdrew) a notice: `backend` is the (connection, profile) scope key. */
 export interface NoticeOwner {
+  agent?: { connectionId: string; profile: string }
   backend: string
   sessionId: null | string
 }
@@ -82,8 +86,6 @@ function releaseNotice(backends: Map<string, Set<string>>, { owner, scope }: Not
 
 /** `credits.window_limit` (agent/credits_tracker.py CREDITS_WINDOW_LIMIT_KEY). */
 const WINDOW_LIMIT_KEY = 'credits.window_limit'
-/** `model.large_notice` (tui_gateway/model_switch.py LARGE_MODEL_NOTICE_KEY): switched to a Large model. */
-const LARGE_MODEL_NOTICE_KEY = 'model.large_notice'
 
 /** `credits.window.<gauge id>`: a window plan's 90% heads-up (CREDITS_WINDOW_APPROACH_PREFIX). */
 const WINDOW_APPROACH_PREFIX = 'credits.window.'
@@ -143,8 +145,8 @@ export function noticeAccent(payload: AgentNoticePayload | undefined): string | 
   }
 
   // A window plan's 90% heads-up (`credits.window.<id>`, agent/credits_tracker.py): orange, like the
-  // credits gauge past 75%. Same for the Large-model warning.
-  if (payload?.key?.startsWith(WINDOW_APPROACH_PREFIX) || payload?.key === LARGE_MODEL_NOTICE_KEY) {
+  // credits gauge past 75%.
+  if (payload?.key?.startsWith(WINDOW_APPROACH_PREFIX)) {
     return 'var(--ui-orange)'
   }
 
@@ -176,7 +178,10 @@ export function noticeAccent(payload: AgentNoticePayload | undefined): string | 
  *   REPLACES the prior toast — the credits 50→75→90 line escalates in place
  *   instead of stacking, and a key-matched `notification.clear` can dismiss it.
  */
-export function noticeToToast(payload: AgentNoticePayload | undefined): NotificationInput | null {
+export function noticeToToast(
+  payload: AgentNoticePayload | undefined,
+  agent?: NoticeOwner['agent']
+): NotificationInput | null {
   const text = payload?.text?.trim()
 
   // A window plan's limit line is said by the refused turn's error card (same
@@ -193,7 +198,15 @@ export function noticeToToast(payload: AgentNoticePayload | undefined): Notifica
   // status line that reads fine, but the toast follows the title-plus-description
   // convention (Sonner/shadcn): the primary status is the message and the detail
   // drops to a muted second line, instead of inlining a `·` separator.
-  const [primary, meta] = splitMeta(stripGlyph(text))
+  // Kept startup warnings are plain lines, including those queued before an upgrade.
+  // Only adapt the known cadence template; never run a command or derive a route from its text.
+  const review =
+    payload?.key?.startsWith('startup-warning.') && !payload.detail
+      ? /^(Plugin update for (\S+) needs your review; nothing was changed\.) Run `(hermes plugins update \2)` in a terminal\. \(([\s\S]*)\)$/.exec(
+          text
+        )
+      : null
+  const [primary, meta] = splitMeta(review?.[1] ?? stripGlyph(text))
 
   return {
     // Icon + text tint by usage band (muted → orange → red); undefined keeps
@@ -205,6 +218,15 @@ export function noticeToToast(payload: AgentNoticePayload | undefined): Notifica
     id: payload?.key || payload?.id,
     kind: LEVEL_TO_TOAST_KIND[payload?.level ?? 'info'] ?? 'info',
     message: primary,
+    ...(review ? { detail: `${review[4]}\n\n${review[3]}` } : {}),
+    ...(review && agent
+      ? {
+          action: {
+            label: translateNow('connectorsPage.dialog.openPlugins'),
+            onClick: () => requestRoute(agentPageHref(agent, { kind: 'collection', collection: 'plugins' }))
+          }
+        }
+      : {}),
     meta,
     ...(payload?.detail?.trim() ? { detail: payload.detail.trim() } : {})
   }
@@ -225,20 +247,16 @@ export function splitMeta(text: string): [primary: string, meta: string | undefi
   return [text.slice(0, at), text.slice(at + 3) || undefined]
 }
 
-/** Settings → Model's default-model apply returns the Large-model warning on its response (no session event). */
-export function showLargeModelNotice(text: string): void {
-  showAgentNotice({ key: LARGE_MODEL_NOTICE_KEY, kind: 'ttl', level: 'warn', text, ttl_ms: 8000 })
-}
-
 /** Render a `notification.show` notice as a toast (no-op when it has no text); `owner` is the raising session. */
 export function showAgentNotice(payload: AgentNoticePayload | undefined, owner?: NoticeOwner): void {
-  const toast = noticeToToast(payload)
+  const toast = noticeToToast(payload, owner?.agent)
 
   if (!toast) {
     return
   }
 
-  const id = toast.id
+  // Identical queued updates have the same text-derived key across machines, but distinct destinations.
+  const id = toast.action && owner ? `${toast.id}:plugins:${owner.backend}` : toast.id
 
   if (!id) {
     notify(toast)
@@ -247,7 +265,7 @@ export function showAgentNotice(payload: AgentNoticePayload | undefined, owner?:
   }
 
   claimNotice(id, owner)
-  notify({ ...toast, onDismiss: () => noticeOwners.delete(id) })
+  notify({ ...toast, id, onDismiss: () => noticeOwners.delete(id) })
 }
 
 /**
@@ -260,6 +278,17 @@ export function clearAgentNotice(key: string | undefined, ending?: NoticeEnding)
     return
   }
 
+  if (key.startsWith('startup-warning.')) {
+    for (const id of noticeOwners.keys()) {
+      if (id.startsWith(`${key}:plugins:`)) {
+        withdrawNotice(id, ending)
+      }
+    }
+  }
+  withdrawNotice(key, ending)
+}
+
+function withdrawNotice(key: string, ending?: NoticeEnding): void {
   const backends = noticeOwners.get(key)
 
   if (ending && backends && releaseNotice(backends, ending)) {

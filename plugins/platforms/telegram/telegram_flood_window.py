@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from gateway.platforms.base import SendResult, fit_prefix
 from plugins.platforms.telegram.telegram_draft_budget import claim_ai_action
+from plugins.platforms.telegram.telegram_markdown import fit_table_frame
 from plugins.platforms.telegram.telegram_media_flood import _MAX_WINDOW_WAITS, flood_wait_seconds
 
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
@@ -151,7 +152,7 @@ async def send_draft(adapter: Any, chat_id: str, draft_id: int, content: str, me
     for use_markdown in ((False,) if plain_preview else (True, False)):
         kwargs: dict[str, Any] = {
             "chat_id": normalize_telegram_chat_id(chat_id), "draft_id": int(draft_id),
-            "text": adapter.format_message(text) if use_markdown else text}
+            "text": fit_table_frame(text, adapter.format_message(text), adapter.MAX_MESSAGE_LENGTH) if use_markdown else text}
         if use_markdown:
             kwargs["parse_mode"] = ParseMode.MARKDOWN_V2
         kwargs.update(draft_thread_kwargs)
@@ -172,6 +173,6 @@ async def send_draft(adapter: Any, chat_id: str, draft_id: int, content: str, me
                 continue
             logger.debug("[%s] sendMessageDraft failed (chat=%s draft_id=%s): %s", adapter.name, chat_id, draft_id, e)
             if note_flood(adapter, chat_id, e):  # keep the draft transport; frames skip the window
-                return skipped_draft(adapter, chat_id)
+                return skipped_draft(adapter, chat_id) or SendResult(success=False, error=_redact_telegram_error_text(e))
             return SendResult(success=False, error=_redact_telegram_error_text(e))
     return SendResult(success=False, error="draft_rejected")

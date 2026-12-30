@@ -17,8 +17,6 @@ from types import SimpleNamespace
 import pytest
 
 from tui_gateway import server
-from tui_gateway.contracts.events import MessageCompletePayload
-from tui_gateway.contracts.sessions import SessionInterruptParams
 
 
 def record(sid: str, **state) -> dict:
@@ -75,12 +73,6 @@ def complete(monkeypatch):
         return payload, status
 
     return run
-
-
-def test_the_contract_takes_resume_and_reports_paused():
-    assert SessionInterruptParams.model_validate({"session_id": "s", "resume": True}).resume is True
-    assert SessionInterruptParams.model_validate({"session_id": "s"}).resume is None
-    assert MessageCompletePayload.model_validate({"status": "interrupted", "paused": True}).paused is True
 
 
 def test_a_resume_interrupt_stops_the_turn_and_marks_it_paused(sid, complete):

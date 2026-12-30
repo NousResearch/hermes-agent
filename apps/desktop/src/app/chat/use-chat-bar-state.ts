@@ -12,7 +12,6 @@ import type { ChatBarState } from './composer/types'
 interface ChatBarStateOptions {
   activeGatewayProfile: string
   activeSessionId: null | string
-  contextSuggestions: ChatBarState['tools']['suggestions']
   currentModel: string
   currentProvider: string
   gateway: HermesGateway | null
@@ -29,7 +28,6 @@ interface ChatBarStateOptions {
 export function useChatBarState({
   activeGatewayProfile,
   activeSessionId,
-  contextSuggestions,
   currentModel,
   currentProvider,
   gateway,
@@ -46,8 +44,9 @@ export function useChatBarState({
       activeSessionId,
       modelOptionsOwnerConnectionId
     ),
-    queryFn: () =>
+    queryFn: catalog =>
       requestModelOptions({
+        catalog,
         gateway: gateway || undefined,
         profile: modelOptionsProfile || activeGatewayProfile,
         request: requestModelOptionsForOwner,
@@ -65,6 +64,7 @@ export function useChatBarState({
   const supportsReasoning = caps?.reasoning
   const supportsFast = caps ? Boolean(caps.fast) : undefined
   const supportsUltrafast = caps ? Boolean(caps.ultrafast) : undefined
+  const contextWindow = caps?.context_window
 
   return useMemo<ChatBarState>(
     () => ({
@@ -72,6 +72,7 @@ export function useChatBarState({
         model: currentModel,
         provider: currentProvider,
         canSwitch: gatewayOpen,
+        contextWindow,
         loading: !gatewayOpen || (!currentModel && !currentProvider),
         modelMenuContent,
         quickModels,
@@ -82,8 +83,7 @@ export function useChatBarState({
       },
       tools: {
         enabled: true,
-        label: 'Add context',
-        suggestions: contextSuggestions
+        label: 'Add context'
       },
       voice: {
         enabled: true,
@@ -91,7 +91,7 @@ export function useChatBarState({
       }
     }),
     [
-      contextSuggestions,
+      contextWindow,
       currentModel,
       currentProvider,
       gatewayOpen,

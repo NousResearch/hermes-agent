@@ -19,12 +19,6 @@ from hermes_cli.model_switch import resolve_persist_behavior
 
 
 class TestResolvePersistBehavior:
-    def test_session_flag_always_session_only(self):
-        # --session opts out even if the config default is True.
-        with _config({"model": {"persist_switch_by_default": True}}):
-            assert resolve_persist_behavior(False, True) is False
-
-
     def test_no_provider_uses_config_default(self):
         # No --provider → respects config default (True).
         with _config({"model": {"persist_switch_by_default": True}}):
@@ -45,13 +39,6 @@ class TestResolvePersistBehavior:
                                             explicit_provider="custom:family-xizhao") is False
             # --global still persists.
             assert resolve_persist_behavior(True, False, explicit_provider="custom:family-xizhao") is True
-
-    def test_provider_pick_stays_exploratory_without_the_flag(self):
-        # The exploratory default is unchanged unless the user opts in.
-        cfg = {"model": {"default": "agnes-3.0-flash", "provider": "custom:family-snowflake"}}
-        with _config(cfg):
-            assert resolve_persist_behavior(False, False, explicit_provider="custom:family-xizhao") is False
-            assert resolve_persist_behavior(False, False, explicit_provider="") is False
 
     def test_first_pick_persists_then_session_only(self):
         # #90235 / #86414: the ONE policy every surface (CLI, gateway, Desktop

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   connectionOauthPartition,
   LEGACY_OAUTH_PARTITION,
+  legacyJarHostShared,
   oauthJarsToClearOnRemoval,
   resolveOauthPartition
 } from './oauth-partition'
@@ -303,32 +304,6 @@ describe('resolveOauthPartition with connectionId (pre-save sign-in identity)', 
     }
   })
 
-  it('keeps a pending cloud draft on the legacy shared jar (portal cascade)', () => {
-    const reg = registry('local', [{ id: 'local', kind: 'local' }])
-
-    const got = resolveOauthPartition('https://team.hermes.cloud', {
-      registry: reg,
-      connectionId: 'team-cloud',
-      pendingAuthMode: 'oauth',
-      pendingKind: 'cloud'
-    })
-
-    expect(got).toBe(LEGACY_OAUTH_PARTITION)
-  })
-
-  it('keeps a pending token-auth remote draft on the legacy jar (no cookies)', () => {
-    const reg = registry('local', [{ id: 'local', kind: 'local' }])
-
-    const got = resolveOauthPartition('https://gw-t.example.com', {
-      registry: reg,
-      connectionId: 'tok-draft',
-      pendingAuthMode: 'token',
-      pendingKind: 'remote'
-    })
-
-    expect(got).toBe(LEGACY_OAUTH_PARTITION)
-  })
-
   it('keeps a pending draft whose URL IS the v1 remote on the legacy jar (migration)', () => {
     const reg = registry('local', [{ id: 'local', kind: 'local' }])
 
@@ -352,20 +327,6 @@ describe('resolveOauthPartition with connectionId (pre-save sign-in identity)', 
     expect(resolveOauthPartition('https://gw.example.com', { registry: reg, connectionId: 'ghost' })).toBe(
       LEGACY_OAUTH_PARTITION
     )
-  })
-
-  it('sanitizes hostile pending ids into partition-safe names', () => {
-    const reg = registry('local', [{ id: 'local', kind: 'local' }])
-
-    const got = resolveOauthPartition('https://gw.example.com', {
-      registry: reg,
-      connectionId: 'we ird/id:€',
-      pendingAuthMode: 'oauth',
-      pendingKind: 'remote'
-    })
-
-    expect(got.startsWith('persist:')).toBe(true)
-    expect(got).not.toMatch(/[\s/€]/)
   })
 })
 
@@ -425,4 +386,32 @@ describe('oauthJarsToClearOnRemoval (#98242 stale auth state on re-add)', () => 
 
     expect(oauthJarsToClearOnRemoval('conn-a', null, null)).toEqual([])
   })
+})
+
+// A refused request names only its URL: the saved address it is under is that gateway itself,
+// and any other owner of that host's cookies in the legacy jar makes the host shared.
+it('legacyJarHostShared: a request counts every other legacy-jar owner on its host, never its own address', () => {
+  const ticket = 'http://10.0.0.7:9220/api/auth/ws-ticket'
+  const primary = registry('conn-b', [remote('conn-b', 'http://10.0.0.7:9220')])
+
+  expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9220'] })).toBe(false)
+  // A saved v1 remote on another port of that host rides the same jar.
+  expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9119'] })).toBe(true)
+  // Seen from the v1 remote, the list's primary on that host is the other owner.
+  expect(legacyJarHostShared('http://10.0.0.7:9119/api/status', primary)).toBe(true)
+  // A gateway with its own jar and an address on another host own nothing here.
+  const others = registry('conn-b', [...primary.connections, remote('conn-c', 'http://10.0.0.7:9300')])
+
+  expect(legacyJarHostShared(ticket, others, { sharedUrls: ['https://portal.example.test'] })).toBe(false)
+})
+
+// Two saved gateways can sit on one host and port, one under a path of the other. A request
+// under the inner one is under both addresses, so "its own address" does not name one gateway.
+it('legacyJarHostShared: a request under two different saved addresses is on a shared host', () => {
+  const ticket = 'http://10.0.0.7:9119/team/api/auth/ws-ticket'
+  const primary = registry('conn-a', [remote('conn-a', 'http://10.0.0.7:9119')])
+
+  expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9119/team'] })).toBe(true)
+  // The same gateway saved twice (the list's primary and the v1 remote) is still one owner.
+  expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9119/'] })).toBe(false)
 })

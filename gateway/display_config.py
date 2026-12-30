@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 # Settings configurable per-platform; other display settings are CLI-only.
 _GLOBAL_DEFAULTS: dict[str, Any] = {
     "tool_progress": "all",
-    "tool_progress_grouping": "accumulate",  # "accumulate" = edit one bubble; "separate" = one msg per tool
+    "tool_progress_grouping": "accumulate",  # "accumulate" = edit one bubble; "latest" = same, newest action only; "separate" = one msg per tool
     "show_reasoning": False,
     "reasoning_style": "code",  # "code" (💭 **Reasoning:** + fence), "blockquote" ("> "), "subtext" ("-# " Discord)
     "tool_preview_length": 0,
@@ -209,7 +209,7 @@ _NORMALISERS: dict[str, Any] = {
     "thinking_progress": _norm_bool,
     "cleanup_progress": _norm_cleanup_progress,
     "live_status": _norm_tristate("full", "off", {"full", "verb", "off"}, extra_truthy={"all"}),
-    "tool_progress_grouping": _norm_choice(("accumulate", "separate")),
+    "tool_progress_grouping": _norm_choice(("accumulate", "latest", "separate")),
     "reasoning_style": _norm_choice(("code", "blockquote", "subtext")),
     "tool_preview_length": _norm_int,
 }
@@ -236,7 +236,7 @@ def _warn_unsupported_value(platform_key: str, setting: str, value: Any) -> None
     logger.warning(
         "display.%s for platform %r is set to unsupported value %r; ignoring it and inheriting the "
         "platform default (accepted values are listed in "
-        "website/docs/user-guide/messaging/index.md)",
+        "apps/docs/content/en/user-guide/messaging/index.md)",
         setting, platform_key, value,
     )
 

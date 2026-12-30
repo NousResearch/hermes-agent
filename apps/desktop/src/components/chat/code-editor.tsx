@@ -64,6 +64,8 @@ interface CodeEditorProps {
   /** Fires with the primary cursor offset whenever the selection moves. */
   onCursorChange?: (pos: number) => void
   onSave?: () => void
+  /** Mod-Enter, in a host where that differs from Mod-S. Falls back to `onSave`. */
+  onSaveAndClose?: () => void
   /** Soft-wrap long lines in a pane editor. `framed` editors always wrap. */
   wrap?: boolean
 }
@@ -177,8 +179,9 @@ const FRAMED_THEME = EditorView.theme({
 // numbers, history, selection, bracket matching, syntax highlighting. No fold
 // gutter, autocomplete, or active-line chrome, so it reads like the preview it
 // replaces. It owns its own buffer; the parent tracks dirty via `onChange` and
-// resets by remounting. ⌘/Ctrl+S and ⌘/Ctrl+Enter save; Esc cancels; the app's
-// light/dark mode is followed live without losing the cursor.
+// resets by remounting. ⌘/Ctrl+S and ⌘/Ctrl+Enter save (a host can tell them
+// apart with `onSaveAndClose`); Esc cancels; the app's light/dark mode is followed
+// live without losing the cursor.
 export function CodeEditor({
   apiRef,
   className,
@@ -193,9 +196,10 @@ export function CodeEditor({
   onCursorChange,
   onFormatJsonError,
   onSave,
+  onSaveAndClose,
   wrap = false
 }: CodeEditorProps) {
-  const { resolvedMode } = useTheme()
+  const { renderedMode } = useTheme()
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   const languageConf = useRef(new Compartment())
@@ -208,12 +212,14 @@ export function CodeEditor({
   const onCursorChangeRef = useRef(onCursorChange)
   const onFormatJsonErrorRef = useRef(onFormatJsonError)
   const onSaveRef = useRef(onSave)
+  const onSaveAndCloseRef = useRef(onSaveAndClose)
   const formatJsonRef = useRef(formatJson)
   onCancelRef.current = onCancel
   onChangeRef.current = onChange
   onCursorChangeRef.current = onCursorChange
   onFormatJsonErrorRef.current = onFormatJsonError
   onSaveRef.current = onSave
+  onSaveAndCloseRef.current = onSaveAndClose
   formatJsonRef.current = formatJson
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -224,12 +230,22 @@ export function CodeEditor({
       return
     }
 
-    const isDark = resolvedMode === 'dark'
+    // The surface the theme actually painted, not the stored light/dark pref: a
+    // palette can render dark while the mode says light (renderedModeFor in
+    // themes/context), and the editor's token colours must match the surface.
+    const isDark = renderedMode === 'dark'
 
     const save = () => {
       onSaveRef.current?.()
 
       return true
+    }
+
+    const saveAndClose = () => {
+      const run = onSaveAndCloseRef.current ?? onSaveRef.current
+      run?.()
+
+      return Boolean(run)
     }
 
     const runFormatJson = () => {
@@ -255,11 +271,12 @@ export function CodeEditor({
         indentOnInput(),
         bracketMatching(),
         keymap.of([
+          // Ahead of the default keymap, whose own Mod-Enter inserts a blank line and would win.
+          { key: 'Mod-Enter', run: saveAndClose },
           ...defaultKeymap,
           ...historyKeymap,
           indentWithTab,
           { key: 'Mod-s', preventDefault: true, run: save },
-          { key: 'Mod-Enter', preventDefault: true, run: save },
           ...(formatJson ? [{ key: 'Mod-Shift-f', preventDefault: true, run: runFormatJson }] : []),
           {
             key: 'Escape',
@@ -362,9 +379,9 @@ export function CodeEditor({
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: themeConf.current.reconfigure(githubEditorTheme(resolvedMode === 'dark'))
+      effects: themeConf.current.reconfigure(githubEditorTheme(renderedMode === 'dark'))
     })
-  }, [resolvedMode])
+  }, [renderedMode])
 
   // A rename in place (notes.txt → notes.ts) changes `wrap` under a mounted editor.
   useEffect(() => {

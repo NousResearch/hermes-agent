@@ -16,13 +16,14 @@ import ctypes
 import os
 import signal
 import subprocess
+from collections.abc import Callable
 
 # TerminateProcess is asynchronous: bound the wait for the held handle to signal.
 _TARGET_EXIT_WAIT_MS = 5000
 _SYNCHRONIZE, _PROCESS_QUERY_LIMITED_INFORMATION, _WAIT_OBJECT_0 = 0x100000, 0x1000, 0
 
 
-def taskkill_tree(pid: int) -> None:
+def taskkill_tree(pid: int, *, still_owned: Callable[[], bool] | None = None) -> None:
     """Force-kill *pid* and its descendants; raise ``OSError`` unless the held target signals."""
     # Hide flags: a bare taskkill spawn from windowless pythonw.exe would flash a conhost window.
     from hermes_cli._subprocess_compat import windows_hide_flags
@@ -34,13 +35,16 @@ def taskkill_tree(pid: int) -> None:
     handle = kernel32.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     try:
         try:
+            if still_owned is not None and not still_owned():
+                return
             result = subprocess.run(
                 ["taskkill", "/PID", str(pid), "/T", "/F"], executable=system_tool("taskkill"), capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=10, creationflags=windows_hide_flags(),
                 check=False,
             )
         except FileNotFoundError:
-            os.kill(pid, signal.SIGTERM)
+            if still_owned is None or still_owned():
+                os.kill(pid, signal.SIGTERM)
             return
         if result.returncode == 0 or (handle and kernel32.WaitForSingleObject(
                 ctypes.c_void_p(handle), _TARGET_EXIT_WAIT_MS) == _WAIT_OBJECT_0):

@@ -14,6 +14,7 @@ from typing import Callable, Iterable
 
 from agent import secret_scope
 from terminal_backends.environment_session_env import _SHELL_ENV_NAME_RE
+from terminal_backends.foreground_cleanup import cleanup_active
 from terminal_backends.local_env_policy import (
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _plugin_terminal_env_strip_folded)
 from hermes_cli import profile_env
@@ -238,6 +239,8 @@ def launch_remote_kill(argv: list[str], *, timeout: float = REMOTE_KILL_TIMEOUT_
     A daemon thread reaps the client and kills it after ``timeout`` so a dead link cannot leave it
     behind; its own session lets it finish if this host exits first. ``env``: the client's
     environment (``None`` inherits this process's)."""
+    if not cleanup_active():
+        return None
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
                                 # its own session lets the kill land if this host hard-exits first

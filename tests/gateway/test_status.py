@@ -650,6 +650,21 @@ class TestGetProcessStartTime:
 
 
 class TestTerminatePid:
+    def test_retired_owner_does_not_signal_after_start_time_lookup(self, monkeypatch):
+        owns_target = True
+        signals = []
+
+        def read_start_time(_pid):
+            nonlocal owns_target
+            owns_target = False
+            return 456
+
+        monkeypatch.setattr(status, "_get_process_start_time", read_start_time)
+        monkeypatch.setattr(status.os, "kill", lambda *args: signals.append(args))
+        monkeypatch.setattr(status, "taskkill_tree", lambda *args, **kwargs: signals.append(args))
+        status.terminate_pid(123, force=True, expected_start_time=456, still_owned=lambda: owns_target)
+        assert signals == []
+
     @pytest.mark.platforms("windows")
     def test_force_uses_taskkill_on_windows(self, monkeypatch):
         # Faking _IS_WINDOWS on POSIX could not reproduce the real

@@ -404,15 +404,12 @@ def retained_gateway_state(runtime: Any) -> str:
 
 
 def terminate_pid(
-    pid: int, *, force: bool = False, expected_start_time: Optional[float] = None
+    pid: int, *, force: bool = False, expected_start_time: Optional[float] = None,
+    still_owned: Callable[[], bool] | None = None,
 ) -> None:
-    """Terminate a PID; POSIX SIGTERM/SIGKILL, Windows taskkill /T /F for force. Identity guard:
-    Windows ``force`` REQUIRES a matching ``expected_start_time`` (taskkill on a recycled PID has
-    killed svchost.exe); POSIX optional, but a provided mismatch refuses the kill everywhere.
+    """Signal a PID; Windows force uses taskkill /T /F and requires a matching birth time.
 
-    On POSIX an expectation is optional, but when the caller provides one and it no longer matches the live
-    process, the kill is refused on every platform — a mismatched fingerprint always means the PID was
-    recycled. See #89614.
+    A mismatch refuses the kill everywhere (#89614). ``still_owned`` is checked after lookup.
     """
     if force and (_IS_WINDOWS or expected_start_time is not None):
         if expected_start_time is None:
@@ -425,10 +422,15 @@ def terminate_pid(
                 raise OSError(f"refusing to force-kill PID {pid}; process identity changed")
         except (TypeError, ValueError) as exc:
             raise OSError(f"refusing to force-kill PID {pid}; malformed start time") from exc
+    if still_owned is not None and not still_owned():
+        return
     if not (force and _IS_WINDOWS):
         os.kill(pid, signal.SIGTERM if not force else getattr(signal, "SIGKILL", signal.SIGTERM))
         return
-    taskkill_tree(pid)
+    if still_owned is None:
+        taskkill_tree(pid)
+    else:
+        taskkill_tree(pid, still_owned=still_owned)
 
 
 def _start_times_agree(current: Any, *recorded: Any) -> bool:
@@ -460,22 +462,11 @@ def _get_scope_lock_path(scope: str, identity: str) -> Path:
 
 
 def _get_process_start_time(pid: int) -> Optional[int]:
-    """Return a stable per-process start-time fingerprint, or None.
+    """Return a same-host PID birth fingerprint, or None if unavailable.
 
-    Used as a PID-reuse guard: a ``(pid, start_time)`` pair uniquely identifies
-    a process, so a recycled PID (same number, different process) yields a
-    different value and is never mistaken for the original.
-
-    On Linux this is field 22 of ``/proc/<pid>/stat`` (start time in clock
-    ticks since boot, an int).  On platforms without ``/proc`` (macOS, Windows)
-    we fall back to ``psutil.Process(pid).create_time()`` — a float epoch
-    timestamp — quantized to an int (centiseconds) for stable equality.
-
-    The two sources are never mixed on a single platform: ``/proc`` always
-    succeeds first on Linux, and always fails on macOS/Windows so psutil is
-    always used there.  Because the guard only compares the value recorded at
-    spawn against the live value *on the same host*, the differing units across
-    platforms are irrelevant — only same-source equality matters.
+    Linux uses field 22 of ``/proc/<pid>/stat`` (boot-relative clock ticks).
+    Without procfs, use psutil's epoch start time in centiseconds. Compare
+    fingerprints from the same platform and source, not across hosts.
     """
     ticks = process_start_time_stdlib(pid)
     if ticks is not None:
@@ -1828,12 +1819,15 @@ def _terminate_verified_owner(
         return owner_pid
     if state != "same":
         return None
-    for attempts, delay, kwargs in (
-        (graceful_attempts, 0.5, {"force": False}),
-        (force_attempts, 0.25, {"force": True, "expected_start_time": owner_start_time}),
+    for attempts, delay, force in (
+        (graceful_attempts, 0.5, False),
+        (force_attempts, 0.25, True),
     ):
         try:
-            terminate_pid(owner_pid, **kwargs)
+            if force:
+                terminate_pid(owner_pid, force=True, expected_start_time=owner_start_time)
+            else:
+                terminate_pid(owner_pid, force=False)
         except ProcessLookupError:
             return owner_pid
         except OSError:

@@ -28,11 +28,13 @@ from terminal_backends.environment import BaseEnvironment, EnvironmentConnection
 from terminal_backends.environment_foreground import _finish_graceful_pending, _quiet_kill, _quiet_start_graceful
 from terminal_backends.environment_output import _popen_bash
 from terminal_backends.environment_processes import LongLivedProcessMixin
+from terminal_backends.foreground_cleanup import cleanup_active, has_cleanup_owner
 from terminal_backends.local import (
     _IS_WINDOWS,
     HostEnvShell,
     LocalEnvironment,
     _force_kill_group_posix,
+    _kill_process_group_posix,
     _make_run_env,
     _msys_to_windows_path,
     _start_posix_group_term,
@@ -400,7 +402,7 @@ class PrefixedShell(_GuardedServices, HostEnvShell):
     def _kill_in_sandbox(self, proc: ProcessHandle) -> None:
         """Start killing the command inside the sandbox: ending only its local client can leave it running."""
         teardown, pidfile = getattr(proc, "_hermes_teardown", None), getattr(proc, "_hermes_exec_pidfile", None)
-        if teardown is None or pidfile is None:
+        if teardown is None or pidfile is None or not cleanup_active():
             return
         killer = teardown.launch(exec_group_kill_script(pidfile), "shell-exec-kill")
         if killer is not None:
@@ -420,6 +422,13 @@ class PrefixedShell(_GuardedServices, HostEnvShell):
             return None
 
     def _kill_process(self, proc: ProcessHandle) -> None:
+        if has_cleanup_owner() and not _IS_WINDOWS:
+            self._kill_in_sandbox(proc)
+            try:
+                _kill_process_group_posix(proc)
+            except OSError:
+                super()._kill_process(proc)
+            return
         pending = self._start_graceful_kill(proc)
         if pending is not None:
             _finish_graceful_pending([pending])

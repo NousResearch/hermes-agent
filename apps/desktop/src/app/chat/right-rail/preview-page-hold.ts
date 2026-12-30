@@ -11,7 +11,8 @@ export interface HoldableGuest extends HTMLElement {
   isCurrentlyAudible?: () => boolean
 }
 
-/** A hidden page that has not answered by now is stuck, with nothing to save. */
+/** A hidden page that has not answered by now may only be busy: it counts as in
+ *  use until the next check. The held limit still lets a stuck one go. */
 const ANSWER_MS = 2_000
 
 /** Notes the fields a real key press or paste changed. A field's value is asked
@@ -67,9 +68,9 @@ async function pageInUse(guest: HoldableGuest): Promise<boolean> {
     }
 
     const answer = guest.executeJavaScript?.('Boolean(window.__hermesPageInUse?.())')
-    const stuck = new Promise(resolve => setTimeout(resolve, ANSWER_MS))
+    const noAnswer = new Promise(resolve => setTimeout(resolve, ANSWER_MS, true))
 
-    return (await Promise.race([answer, stuck])) === true
+    return (await Promise.race([answer, noAnswer])) === true
   } catch {
     // Not attached yet, or already gone.
     return false

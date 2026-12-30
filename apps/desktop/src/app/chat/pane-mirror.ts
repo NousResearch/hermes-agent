@@ -172,7 +172,11 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     }
   }
 
+  // A check that starts later knows more: it cancels the ones still waiting.
+  let limitCheck = 0
+
   const disposeOverLimit = () => {
+    const check = ++limitCheck
     const limit = cfg.retainLimit ?? 0
     const { held } = cfg
 
@@ -192,6 +196,10 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     const asked = keys.map(key => held(key))
 
     const settle = (answers: readonly (boolean | Promise<boolean>)[]) => {
+      if (check !== limitCheck) {
+        return
+      }
+
       const free = new Set(keys.filter((_, index) => answers[index] === false))
 
       disposeDownTo(limit, key => !free.has(key))

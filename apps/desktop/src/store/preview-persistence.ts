@@ -1,9 +1,11 @@
 /** What of a preview tab is saved, and how a saved list is read back. `preview.ts` owns the list itself. */
 
+import { forwardedPageUrl, rememberForward } from '@/lib/preview-origin'
 import { readJson, writeKey } from '@/lib/storage'
 
-import { $browserPages, shownPageUrl } from './browser-pages'
+import { $browserPages, addressToSave, shownPageUrl } from './browser-pages'
 import type { PreviewTab, PreviewTarget } from './preview'
+import { isBrowserWindow } from './windows'
 
 export const TABS_STORAGE_KEY = 'hermes.desktop.previewTabs.v2'
 
@@ -57,6 +59,7 @@ function isPdfFileTarget(target: PreviewTarget): boolean {
 
 export function parseTabList(parsed: unknown): PreviewTab[] {
   const pdfUpgraded = (Array.isArray(parsed) ? parsed.filter(isPreviewTab) : [])
+    .map(takeForward)
     .map(tab =>
       isPdfFileTarget(tab.target) && tab.target.previewKind === 'binary'
         ? { ...tab, target: { ...tab.target, previewKind: 'pdf' as const } }
@@ -91,23 +94,85 @@ export function persistableTabs(tabs: PreviewTab[]): PreviewTab[] {
  *  was: another window can have opened or closed tabs this one never heard of.
  *  A tab that is no longer stored was closed, and stays closed. */
 export function savePageAddress(tabId: string, url: string, title?: string): void {
-  const stored = readJson<Record<string, unknown> | unknown[]>(TABS_STORAGE_KEY)
+  const stored = readJson<StoredTabs>(TABS_STORAGE_KEY)
+  const target = storedBrowserTab(stored, tabId)?.target
+  const address = addressToSave(url)
 
-  if (!stored || typeof stored !== 'object') {
+  if (!target || !address || (target.url === address && (!title || target.label === title))) {
     return
+  }
+
+  target.url = address
+  target.label = title || target.label
+  writeKey(TABS_STORAGE_KEY, JSON.stringify(stored))
+}
+
+type StoredTabs = Record<string, unknown> | unknown[]
+
+/** A stored tab, with the forward (asked address, live address) its page is on
+ *  while it is handed to a pop-out window. */
+type StoredTab = PreviewTab & { forward?: [string, string] }
+
+function storedBrowserTab(stored: null | StoredTabs | undefined, tabId: string): StoredTab | undefined {
+  if (!stored || typeof stored !== 'object') {
+    return undefined
   }
 
   const lists: unknown[] = Array.isArray(stored) ? [stored] : Object.values(stored)
   const rows = lists.flatMap(list => (Array.isArray(list) ? list : []))
-  const target = rows.filter(isPreviewTab).find(tab => tab.id === tabId && tab.target.kind === 'url')?.target
 
-  if (!target || (target.url === url && (!title || target.label === title))) {
+  return rows.filter(isPreviewTab).find(tab => tab.id === tabId && tab.target.kind === 'url')
+}
+
+/** Put an open Browser tab where its pop-out window looks for it. Another window's
+ *  save can have dropped it from the stored list. Only the user's own pop-out may
+ *  add a tab back: `savePageAddress` never does. */
+export function savePoppedTab(profile: string, tab: PreviewTab): void {
+  const [row] = persistableTabs([tab])
+
+  if (!row) {
     return
   }
 
-  target.url = url
-  target.label = title || target.label
+  const stored = readJson<StoredTabs>(TABS_STORAGE_KEY) ?? {}
+  let entry = storedBrowserTab(stored, tab.id)
+
+  if (!entry) {
+    entry = row
+
+    if (Array.isArray(stored)) {
+      stored.push(entry)
+    } else {
+      stored[profile] = [...(Array.isArray(stored[profile]) ? stored[profile] : []), entry]
+    }
+  }
+
+  const { url } = entry.target
+  const live = forwardedPageUrl(url)
+
+  entry.forward = live === url ? undefined : [url, live]
   writeKey(TABS_STORAGE_KEY, JSON.stringify(stored))
+}
+
+/** Take the forward off a stored tab. It is live only for the pop-out it was handed
+ *  to, which keeps it across a reload: it has no connection to ask for another. */
+function takeForward({ forward, ...tab }: StoredTab): PreviewTab {
+  if (isBrowserWindow()) {
+    const key = `hermes.desktop.previewForward:${tab.id}`
+
+    try {
+      const kept = forward ?? (JSON.parse(window.sessionStorage.getItem(key) ?? 'null') as null | [string, string])
+
+      if (kept) {
+        rememberForward(...kept)
+        window.sessionStorage.setItem(key, JSON.stringify(kept))
+      }
+    } catch {
+      // The page then shows its own load error.
+    }
+  }
+
+  return tab
 }
 
 /** A crash loses at most this much of where a page went. */

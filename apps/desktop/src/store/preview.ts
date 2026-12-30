@@ -27,7 +27,7 @@ import {
 import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
-import { $browserPages, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
+import { $browserPages, addressToSave, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
@@ -50,7 +50,7 @@ import {
   setPendingRuntime,
   tabsOnSameMachine
 } from './preview-ownership'
-import { parseTabList, persistableTabs, savePageAddress, TABS_STORAGE_KEY, watchPageAddresses } from './preview-persistence'
+import { parseTabList, persistableTabs, savePageAddress, savePoppedTab, TABS_STORAGE_KEY, watchPageAddresses } from './preview-persistence'
 import { normalizeProfileKey } from './profile'
 import {
   $activeSessionId,
@@ -708,7 +708,7 @@ export const $previewTabSources = computed($visiblePreviewTabs, tabs => tabs.map
  *  webview is built from `target.url`, so this is for hand-off (pop-out /
  *  dock-back), not for every in-page hop — that would tear the guest down. */
 export function commitBrowserTabLocation(tabId: string, url: string, title?: string) {
-  const nextUrl = url.trim()
+  const nextUrl = addressToSave(url.trim())
 
   if (!tabId || !nextUrl) {
     return
@@ -831,6 +831,7 @@ export function popOutBrowserTab(tabId: string) {
   rememberPreviewAnnotateDestination(tabId, capturePreviewAnnotateDestination(anchor))
   markBrowserTabPopped(tabId, true)
   commitBrowserTabLocation(tabId, page?.url || tab.target.url, page?.title)
+  savePoppedTab(viewKey, tab)
   void openBrowserInNewWindow(tabId).then(ok => {
     if (!ok) {
       markBrowserTabPopped(tabId, false)

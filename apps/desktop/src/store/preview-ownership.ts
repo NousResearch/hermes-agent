@@ -95,13 +95,14 @@ export function sessionConnectionId(sessionId: null | string | undefined): strin
 export const chatMachine = (sessionId: null | string | undefined): string | undefined =>
   sessionId ? sessionConnectionId(sessionId) : ($draftMachine.get() ?? undefined)
 
-/** True when `tab` was opened for another machine than `machine`. The same agent
- *  name on two machines is two agents, so one never sees, takes over or reads the
- *  other's page. A tab or a chat whose machine is not recorded rules nothing out. */
+/** True when `tab` has no chat yet and was opened for another machine than
+ *  `machine`. The same agent name on two machines is two agents, so one never sees,
+ *  takes over or reads the page of the other's new chat. Once a tab names its chat,
+ *  the chat decides alone: older versions stamped the window's machine on it. */
 export function onOtherMachine(tab: PreviewTab, machine: null | string | undefined): boolean {
   const own = tab.connectionId?.trim()
 
-  return Boolean(own) && machine != null && own !== machine
+  return tab.sessionId == null && Boolean(own) && machine != null && own !== machine
 }
 
 /** True when `sessionId`'s drawer shows `tab`: its own tabs plus every pin.
@@ -119,11 +120,7 @@ function tabVisibleTo(
     return true
   }
 
-  if (onOtherMachine(tab, chatMachine(sessionId))) {
-    return false
-  }
-
-  if (tab.sessionId == null && pending.has(tab.id)) {
+  if (tab.sessionId == null && (pending.has(tab.id) || onOtherMachine(tab, $draftMachine.get()))) {
     return false
   }
 
@@ -148,8 +145,9 @@ export type PreviewOwner =
     }
 
 export interface OwnerIdentity {
-  /** The machine it runs on; undefined = not known. */
-  machine?: string
+  /** The machine it runs on; undefined = not known. Named as in `PreviewOwner`:
+   *  an identity is passed back in as an owner, and must not lose it. */
+  connectionId?: string
   /** Leave out the pins of other chats: a chat tab working in the background
    *  must not reach a pinned page the user may be using in another chat. */
   ownOnly?: boolean
@@ -163,7 +161,13 @@ export interface OwnerIdentity {
 
 export function ownerIdentity(owner: PreviewOwner): OwnerIdentity {
   if (owner === null || typeof owner !== 'object') {
-    return { machine: chatMachine(owner), profile: null, room: roomPageOwner(owner), runtimeId: null, sessionId: owner }
+    return {
+      connectionId: chatMachine(owner),
+      profile: null,
+      room: roomPageOwner(owner),
+      runtimeId: null,
+      sessionId: owner
+    }
   }
 
   // Only the new chat on screen speaks for the draft's machine: another runtime
@@ -171,7 +175,7 @@ export function ownerIdentity(owner: PreviewOwner): OwnerIdentity {
   const isDraft = owner.runtimeId === null || owner.runtimeId === $activeSessionId.get()
 
   return {
-    machine: owner.connectionId?.trim() || (owner.sessionId || isDraft ? chatMachine(owner.sessionId) : undefined),
+    connectionId: owner.connectionId?.trim() || (owner.sessionId || isDraft ? chatMachine(owner.sessionId) : undefined),
     ownOnly: owner.ownOnly,
     profile: owner.profile ? normalizeProfileKey(owner.profile) || 'default' : null,
     room: roomPageOwner(owner.runtimeId, owner.sessionId),
@@ -222,7 +226,7 @@ export function bucketTabsFor(
   return tabs.filter(tab =>
     tab.room || who.room
       ? tab.room === who.room
-      : !onOtherMachine(tab, who.machine) && ((tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey))
+      : !onOtherMachine(tab, who.connectionId) && ((tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey))
   )
 }
 

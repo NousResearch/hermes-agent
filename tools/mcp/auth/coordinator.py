@@ -24,13 +24,15 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlun
 import anyio
 
 from agent.redaction.cut import hidden_head
-from hermes_cli.version_info import hermes_user_agent
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home, profile_cli_selector, secure_parent_dir
 from tools.mcp.auth import early_renewal as _early_renewal
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.entra import entra_refresh_retry
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
+from tools.mcp.auth.request_headers import (
+    _default_auth_request_user_agent, forwarding_configured_headers, stamp_configured_headers, stamp_default_user_agent,
+)
 from tools.mcp.auth.storage import (
     HermesTokenStorage, _get_token_dir, _model_json, _safe_filename, _write_json, remove_oauth_tokens, served_by_advertised_server,
 )
@@ -130,32 +132,11 @@ def staged_sign_in(server_name: str) -> Generator[Callable[[], None], None, None
             get_manager().evict(server_name, hermes_home=staged_home)
 
 
-def _default_auth_request_user_agent() -> str:
-    """``Hermes-Agent/<version>`` for SDK-built OAuth requests that would otherwise carry no User-Agent at
-    all; versioned so an operator debugging a WAF block can tell which client they are looking at."""
-    return hermes_user_agent("Hermes-Agent")
-
-
 def __getattr__(name: str) -> str:
     """``DEFAULT_AUTH_REQUEST_USER_AGENT``, resolved when read: a source checkout asks git for the version."""
     if name == "DEFAULT_AUTH_REQUEST_USER_AGENT":
         return _default_auth_request_user_agent()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def stamp_default_user_agent(request):
-    """Give an SDK-built OAuth request (discovery, registration, token) a User-Agent if it has none.
-
-    The SDK builds those as bare ``httpx.Request`` objects and sends them through ``client.send()``,
-    which never merges the client's default headers, so they leave with NO ``User-Agent`` at all.
-    WAF-fronted authorization servers (www.tradingview.com, coda.io) answer 403 to header-less
-    requests while curl and a plain ``client.get()`` get 200 — the metadata document is then "not
-    found", the SDK falls back to guessing ``/register`` and ``/authorize`` on the MCP host, and the
-    user sees ``Registration failed: 404`` (#113771). Only an absent header is filled, so a
-    configured ``oauth.user_agent`` (token requests) still wins."""
-    if "user-agent" not in request.headers:
-        request.headers["User-Agent"] = _default_auth_request_user_agent()
-    return request
 
 
 async def fetch_server_metadata(client: Any, url: str, *, redirects: int = _MAX_DISCOVERY_REDIRECTS) -> tuple[Any, bool]:
@@ -171,31 +152,6 @@ async def fetch_server_metadata(client: Any, url: str, *, redirects: int = _MAX_
         url = str(following.url)
     status = response.status_code
     return response, not (300 <= status < 400 or status in (403, 408, 429) or status >= 500)
-
-
-# The SDK owns these on an OAuth request, or they belong to the MCP session; a configured value never replaces them.
-_UNFORWARDED_HEADERS = frozenset({"authorization", "content-type", "content-length", "host",
-                                  "mcp-session-id", "mcp-protocol-version"})
-
-
-def stamp_configured_headers(request, headers, server_url: str):
-    """Add a server's configured ``headers`` to an OAuth request bound for the MCP server's own origin.
-
-    An auth proxy in front of the MCP host (Cloudflare Access service tokens, an API-gateway key) turns
-    away every request without its headers, and the SDK-built discovery, registration and token requests
-    never carry the client's default headers (see ``stamp_default_user_agent``), so login died on the
-    proxy's 302 (#155708). Same origin only: the headers already go there on every MCP request, while an
-    authorization server elsewhere must never receive them. A header the request already has wins."""
-    if not headers:
-        return request
-    url = request.url
-    origin = type(url)(server_url)  # same URL type as the request, so default ports compare equal
-    if (url.scheme, url.host, url.port) != (origin.scheme, origin.host, origin.port):
-        return request
-    for name, value in headers.items():
-        if name.lower() not in _UNFORWARDED_HEADERS and name not in request.headers:
-            request.headers[name] = value
-    return request
 
 
 def _asm_discovery_failure(response) -> str | None:
@@ -1167,12 +1123,6 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         Set on every connect, so a rotated proxy credential reaches the cached provider too."""
         self._hermes_forward_headers = dict(headers)
 
-    def _hermes_stamp_outgoing(self, request):
-        """Prepare an SDK-built OAuth request: configured headers (own origin only), then the default
-        User-Agent, so a configured User-Agent outranks the default."""
-        stamp_configured_headers(request, self._hermes_forward_headers, self.context.server_url)
-        return stamp_default_user_agent(request)
-
     def _hermes_stamp_token_request(self, request):
         """Stamp a token/refresh request's User-Agent: the configured ``oauth.user_agent`` when set,
         else the shared ``Hermes-Agent/<version>`` default. These requests are built by hand — the
@@ -1185,7 +1135,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         if ua:
             request.headers["User-Agent"] = ua
         request.headers.setdefault("Accept", "application/json")
-        return stamp_default_user_agent(request)
+        return stamp_configured_headers(stamp_default_user_agent(request), self._hermes_forward_headers, self.context.server_url)
 
     def _coerce_client_secret_post(self) -> None:
         """Same rule as ``HermesTokenStorage._coerce_secret_auth_method``, applied to the
@@ -1532,7 +1482,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
         async def _confirmed_by_issuer(metadata, url):
             """The document of the MCP host that names an issuer elsewhere, or that issuer's own one."""
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as reader:
+            async with forwarding_configured_headers(
+                    httpx.AsyncClient(timeout=10.0, follow_redirects=False), self._hermes_forward_headers, server_url) as reader:
                 found, server, url = await _auth_flows._named_issuer_metadata(reader, server_url, metadata, url, owner=owner)
             if server:
                 self.context.auth_server_url = server
@@ -1555,7 +1506,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             return found
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with forwarding_configured_headers(
+                    httpx.AsyncClient(timeout=10.0), self._hermes_forward_headers, server_url) as client:
                 prm_urls = build_protected_resource_metadata_discovery_urls(None, server_url)
                 prm = await _first_valid(prm_urls, "PRM", _parse_prm)
                 saved = replacing[1] if replacing else None
@@ -1717,7 +1669,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                         except OAuthFlowError as exc:
                             thrown = exc
                             continue
-                        self._hermes_stamp_outgoing(out)
+                        stamp_default_user_agent(out)
                         # httpx applies a client's timeout only to the request handed to ``send()``, not to
                         # the ones an auth flow yields: a sign-in server that accepts the connection and
                         # then says nothing held this flow, and every call behind its lock, without limit.
@@ -1796,6 +1748,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     self.context.lock.release()
                     resource_lock_released = True
                 else:
+                    stamp_configured_headers(outgoing, self._hermes_forward_headers, self.context.server_url)
                     try:
                         await self._maybe_reject_fabricated_registration(outgoing)
                     except Exception:

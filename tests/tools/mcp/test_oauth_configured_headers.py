@@ -104,12 +104,12 @@ def test_browser_login_carries_configured_headers_on_every_oauth_request(tmp_pat
     reset_manager_for_tests()
     authorize_urls: list[str] = []  # stand in for the browser: remember the authorize URL, approve with its state
 
-    def redirect_handler(port, redirect_uri=None, redirect_host=None):
+    def redirect_handler(*_args, **_kwargs):
         async def _open(url):
             authorize_urls.append(url)
         return _open
 
-    def callback_waiter(port, cimd_url=None, timeout=300.0):
+    def callback_waiter(*_args, **_kwargs):
         async def _wait():
             return AuthorizationCodeResult(code="fixture-code", state=parse_qs(urlsplit(authorize_urls[-1]).query)["state"][0])
         return _wait
@@ -171,3 +171,44 @@ async def test_configured_headers_never_leave_the_mcp_origin(tmp_path, monkeypat
     assert "CF-Access-Client-Id" not in asm.headers and "CF-Access-Client-Secret" not in asm.headers
     assert asm.headers.get("user-agent")  # the default stamp still applies cross-origin
     await flow.aclose()
+
+
+def test_device_login_sends_the_configured_headers_to_the_mcp_origin_only(tmp_path, monkeypatch):
+    """A configured ``User-Agent`` beats the HTTP client's default, and a redirect to another host is not followed."""
+    from tools.mcp.auth import flows
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    seen: list = []
+    elsewhere: list = []
+
+    def other_host(h, path, raw):
+        elsewhere.append(path)
+        h.reply(404, {})
+
+    with _serve(other_host) as other:
+        def handle(h, path, raw):
+            base = f"http://127.0.0.1:{h.server.server_port}"
+            seen.append((path, h.headers.get("X-Gate"), h.headers.get("User-Agent"), h.headers.get("Accept")))
+            if path.startswith("/.well-known/oauth-protected-resource"):
+                return h.reply(307, headers={"Location": f"{other}{path}"})
+            if path.startswith("/.well-known/oauth-authorization-server"):
+                return h.reply(200, {
+                    "issuer": base, "authorization_endpoint": f"{base}/authorize", "token_endpoint": f"{base}/token",
+                    "registration_endpoint": f"{base}/register", "device_authorization_endpoint": f"{base}/device",
+                    "response_types_supported": ["code"]})
+            if path == "/register":
+                return h.reply(201, {**json.loads(raw), "client_id": "fixture-client"})
+            if path == "/device":
+                return h.reply(200, {"device_code": "d", "user_code": "U", "verification_uri": f"{base}/v",
+                                     "interval": 0.01, "expires_in": 30})
+            if path == "/token":
+                return h.reply(200, {"access_token": "at", "token_type": "Bearer", "expires_in": 3600})
+            return h.reply(401, {})
+
+        with _serve(handle) as base:
+            asyncio.run(flows.login_device("gated", f"{base}/mcp", {}, headers={
+                "X-Gate": "key", "User-Agent": "gate-ua", "Accept": "text/event-stream"}))
+    assert {"/register", "/device", "/token"} <= {path for path, *_ in seen}
+    assert {(gate, agent) for _, gate, agent, _ in seen} == {("key", "gate-ua")}, seen
+    assert "text/event-stream" not in {accept for *_, accept in seen}  # what the endpoint must answer with is ours
+    assert elsewhere == []

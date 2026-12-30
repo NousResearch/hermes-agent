@@ -45,11 +45,7 @@ import {
   setSessionOwnerHint
 } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
-import {
-  $focusedRuntimeId,
-  $sessionStates,
-  $sessionTiles
-} from '@/store/session-states'
+import { $focusedRuntimeId, $sessionStates, $sessionTiles } from '@/store/session-states'
 import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 import { parkSetupBeat, type SetupBeatCard } from '@/store/setup-beat'
 import { parkThemePick } from '@/store/theme-pick'
@@ -886,7 +882,8 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
   // tile must never act on the foreground profile's data.
   const profile = normalizeProfileKey(request.profile)
   const owner = `${request.connectionId ?? ''}|${profile}`
-  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const restOwner = (scope = $apiRequestScope.get()) =>
+    `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
   const inWindowScope = owner === restOwner()
 
   const windowShowsSession =

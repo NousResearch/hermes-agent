@@ -293,12 +293,7 @@ export function ReviewPane() {
       data-slot="review-pane"
     >
       {showHeader && (
-        <ReviewPaneHeader
-          canMutate={canMutate}
-          hasFiles={hasFiles}
-          loading={loading}
-          showGitChrome={showGitChrome}
-        />
+        <ReviewPaneHeader canMutate={canMutate} hasFiles={hasFiles} loading={loading} showGitChrome={showGitChrome} />
       )}
 
       {showHeader && <ReviewPinnedChat />}

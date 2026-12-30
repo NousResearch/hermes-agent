@@ -368,7 +368,10 @@ it('keeps daily snooze intact across boot discovery retries and schedules retrie
     mocks.activeProfile.set('default')
     window.localStorage.clear()
     // Pre-existing daily snooze for the broken native server.
-    window.localStorage.setItem('hermes:mcp-health-snooze-until:default::broken', String(Date.now() + 24 * 60 * 60 * 1000))
+    window.localStorage.setItem(
+      'hermes:mcp-health-snooze-until:default::broken',
+      String(Date.now() + 24 * 60 * 60 * 1000)
+    )
 
     mocks.getHermesConfigRecord.mockResolvedValue({
       mcp_servers: {
@@ -379,14 +382,41 @@ it('keeps daily snooze intact across boot discovery retries and schedules retrie
       .mockResolvedValueOnce({
         checked_at: 0,
         servers: [
-          { connected: false, disabled: false, name: 'broken', needs_auth: false, source: 'config', status: 'connecting', tools: 0, transport: 'http' },
-          { connected: false, disabled: false, name: 'edge-plugin', needs_auth: false, source: 'plugin', status: 'connecting', tools: 0, transport: 'http' }
+          {
+            connected: false,
+            disabled: false,
+            name: 'broken',
+            needs_auth: false,
+            source: 'config',
+            status: 'connecting',
+            tools: 0,
+            transport: 'http'
+          },
+          {
+            connected: false,
+            disabled: false,
+            name: 'edge-plugin',
+            needs_auth: false,
+            source: 'plugin',
+            status: 'connecting',
+            tools: 0,
+            transport: 'http'
+          }
         ]
       })
       .mockResolvedValueOnce({
         checked_at: 0,
         servers: [
-          { connected: false, disabled: false, name: 'broken', needs_auth: false, source: 'config', status: 'failed', tools: 0, transport: 'http' },
+          {
+            connected: false,
+            disabled: false,
+            name: 'broken',
+            needs_auth: false,
+            source: 'config',
+            status: 'failed',
+            tools: 0,
+            transport: 'http'
+          },
           {
             connected: true,
             disabled: false,

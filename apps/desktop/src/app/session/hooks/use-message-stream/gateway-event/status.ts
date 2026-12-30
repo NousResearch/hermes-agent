@@ -246,6 +246,39 @@ function notifyDeferredCompress(sessionId: string, outcome: GatewayEventPayload[
   notify({ ...(kind === 'error' ? {} : { durationMs: 5_000 }), id: `session-compress:${sessionId}`, kind, message })
 }
 
+function showNotice(ctx: GatewayEventContext): void {
+  // Driver-agnostic agent notice (credits usage/grant/depleted/restored
+  // from `agent/credits_tracker.py`). The Ink TUI renders these in its
+  // status bar; the desktop renders them as toasts. The notice key doubles
+  // as the toast id, so the escalating 50→75→90 credits line replaces in
+  // place instead of stacking. Account-wide signal — shown regardless of
+  // which session is focused.
+  const notice = ctx.event.payload as AgentNoticePayload | undefined
+
+  showAgentNotice(notice, noticeOwner(ctx))
+
+  // The urgent pair (access paused / restored) also breaks through as a
+  // native OS notification when Hermes is backgrounded; dispatch is gated
+  // by the user's notification prefs + backgrounded check.
+  const native = nativeNoticeInput(notice, translateNow('notifications.native.creditsTitle'))
+
+  if (native) {
+    dispatchNativeNotification(native)
+  }
+
+  // The account can pay again, whichever chat's reply said so.
+  if (notice?.key === 'credits.restored') {
+    endNousBillingBlocks(noticeOwner(ctx).backend)
+  }
+
+  // A credits crossing moves the account balance. Settings → Billing polls
+  // `billing.state` every 30s; nudge it so the page reflects the crossing
+  // immediately instead of up to 30s late.
+  if (notice?.key?.startsWith('credits.')) {
+    void ctx.deps.queryClient.invalidateQueries({ queryKey: ['billing', 'state'] })
+  }
+}
+
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
 
@@ -254,7 +287,6 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     failAssistantMessage,
     flushQueuedDeltas,
     hydrateFromStoredSession,
-    queryClient,
     sessionStateByRuntimeIdRef,
     updateSessionState
   } = deps
@@ -402,36 +434,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'notification.show') {
-    // Driver-agnostic agent notice (credits usage/grant/depleted/restored
-    // from `agent/credits_tracker.py`). The Ink TUI renders these in its
-    // status bar; the desktop renders them as toasts. The notice key doubles
-    // as the toast id, so the escalating 50→75→90 credits line replaces in
-    // place instead of stacking. Account-wide signal — shown regardless of
-    // which session is focused.
-    const notice = event.payload as AgentNoticePayload | undefined
-
-    showAgentNotice(notice, noticeOwner(ctx))
-
-    // The urgent pair (access paused / restored) also breaks through as a
-    // native OS notification when Hermes is backgrounded; dispatch is gated
-    // by the user's notification prefs + backgrounded check.
-    const native = nativeNoticeInput(notice, translateNow('notifications.native.creditsTitle'))
-
-    if (native) {
-      dispatchNativeNotification(native)
-    }
-
-    // The account can pay again, whichever chat's reply said so.
-    if (notice?.key === 'credits.restored') {
-      endNousBillingBlocks(noticeOwner(ctx).backend)
-    }
-
-    // A credits crossing moves the account balance. Settings → Billing polls
-    // `billing.state` every 30s; nudge it so the page reflects the crossing
-    // immediately instead of up to 30s late.
-    if (notice?.key?.startsWith('credits.')) {
-      void queryClient.invalidateQueries({ queryKey: ['billing', 'state'] })
-    }
+    showNotice(ctx)
 
     return true
   }

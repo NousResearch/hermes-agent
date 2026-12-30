@@ -74,8 +74,12 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
 }
 
 
-# Former names plugins still ask for: ensure_import("stt-whisper").
 _RENAMED = {"stt-whisper": "whisper"}
+
+
+def current_name(extra: str) -> str:
+    """*extra* under its present name: plugins and older instructions still say ``stt-whisper``."""
+    return _RENAMED.get(extra, extra)
 
 
 def _anchors(extra: str) -> tuple[str, ...]:
@@ -234,7 +238,7 @@ def ensure_import(extra: str) -> None:
     """Make an extra available: no-op when the anchor imports, otherwise
     sync the venv with the extra enabled. Raises InstallError on failure
     — including when a platform gate excludes this machine."""
-    extra = _RENAMED.get(extra, extra)
+    extra = current_name(extra)
     if available(extra):
         return
     if not extra_supported(extra):

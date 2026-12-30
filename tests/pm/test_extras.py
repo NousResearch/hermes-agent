@@ -189,6 +189,15 @@ def test_plugins_can_still_ask_for_whisper_by_its_former_name(monkeypatch):
     extras.ensure_import("stt-whisper")
     assert asked == ["whisper"]
 
+    # `pm.sync_venv(['stt-whisper'], explicit=True)` was the documented install command.
+    import pm.client
+    sent = []
+    monkeypatch.setattr("pm.environments.refuse_dependency_change", lambda: None)
+    monkeypatch.setattr(pm.client, "is_runtime", lambda: False)
+    monkeypatch.setattr(pm.client, "_request", lambda _op, body, **_kw: sent.append(body["extras"]))
+    pm.client.sync_venv(["stt-whisper"], explicit=True)
+    assert sent == [["whisper"]]
+
 
 def test_faster_whisper_carriers_pin_av_below_pyav19():
     """faster-whisper 1.2.1 passes ``metadata_errors`` to ``av.open()``, a kwarg

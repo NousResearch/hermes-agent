@@ -65,6 +65,7 @@ def test_whisper_picked_again_after_the_move_is_a_choice():
 
 @pytest.mark.parametrize(("written", "code"), [
     ("en_US.UTF-8", "en"), ("pt-BR", "pt"), ("zh_TW", "zh-Hant"), ("zh-CN", "zh-Hans"), ("nb-NO", "no-Bokmål"),
+    ("uz-Cyrl", "uz-Cyrl"), ("no-Nynorsk", "no-Nynorsk"), ("ku_sorani", "ku-Sorani"), ("uz", "uz-Latn"),
     ("C.UTF-8", None), ("ca", None), ("", None), (None, None),
 ])
 def test_language_tags_map_to_a_model(written, code):
@@ -120,6 +121,39 @@ def test_a_plugin_asking_for_a_whisper_size_gets_whisper_where_it_is_installed(e
                                     (True, None, "from tinyasr")):
         monkeypatch.setattr(tr, "_HAS_FASTER_WHISPER", installed)
         assert tr.transcribe_audio_local_fallback(engine["clip"], model)["transcript"] == heard
+
+
+def test_a_hook_language_tinyasr_lacks_goes_to_whisper(engine, monkeypatch):
+    from speech.transcription import transcriber as tr
+
+    engine["texts"] = {"es": "hola"}
+    monkeypatch.setattr(tr, "_load_stt_config", lambda: {"language": "en"})
+    monkeypatch.setattr(tr, "_HAS_FASTER_WHISPER", True)
+    monkeypatch.setattr(tr, "_get_or_load_local_model", lambda name, _cfg: (_ for _ in ()).throw(RuntimeError(name)))
+    assert tr._transcribe_local(engine["clip"], "tinyasr", language="es")["transcript"] == "hola"
+    assert "base" in tr._transcribe_local(engine["clip"], "tinyasr", language="ca")["error"]
+
+
+def test_setup_installs_the_engine_and_the_pinned_language(tmp_path, monkeypatch):
+    """Pressing "Run setup" is a request to install, so allow_lazy_installs: false does not refuse it."""
+    import pm
+    from hermes_cli.tools_config_post_setup import _post_setup_local_stt
+    from speech.transcription import whisper_cpp
+
+    installed, fetched = [], []
+    monkeypatch.setattr(pm, "ensure", lambda name, *, explicit=False: installed.append((name, explicit)))
+    monkeypatch.setattr(tinyasr, "engine_path", lambda: tmp_path if installed else None)
+    monkeypatch.setattr(tinyasr, "ensure_models", lambda *names, download=True: fetched.extend(names) or True)
+    monkeypatch.setattr(tinyasr, "_system_language", lambda: "en_US")
+    assert _post_setup_local_stt({"language": "ja"})
+    assert installed == [("hermes-asr", True)]
+    assert "ja.tzf" in fetched and "en-es-it-pt.tzf" not in fetched
+
+    # Windows ARM64 runs Whisper through whisper.cpp, not the Python package.
+    installed.clear()
+    monkeypatch.setattr(whisper_cpp, "supported", lambda: True)
+    assert _post_setup_local_stt({"local": {"model": "base"}})
+    assert installed == [("whispercpp-cpu", True)]
 
 
 def test_an_empty_transcript_is_retried_in_the_users_language_unless_they_set_one(engine):

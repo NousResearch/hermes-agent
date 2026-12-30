@@ -109,6 +109,12 @@ def _manual_compression_reply_lines(summary: dict, compression_state, focus_topi
     return lines
 
 
+def _masked_reply(source, text: str) -> str:
+    """A finished /compress reply as its chat may read it: the focus line repeats what the user typed."""
+    from gateway.run import _sanitize_gateway_final_response
+    return _sanitize_gateway_final_response(source.platform, text, replace_errors=False)
+
+
 def _compress_preview_reply(history, partial: bool, keep_last, focus_topic, agg_note: str) -> str:
     """``/compress --preview``: report what WOULD be compressed — no agent, no writes."""
     from agent.model_metadata import estimate_request_tokens_rough
@@ -962,9 +968,10 @@ class GatewaySessionCommandsMixin:
         if request.aggressive and not request.preview:
             return _agg_note
         if request.preview:
-            return _compress_preview_reply(history, request.partial, request.keep_last, request.focus_topic, _agg_note)
+            return _masked_reply(source, _compress_preview_reply(
+                history, request.partial, request.keep_last, request.focus_topic, _agg_note))
         try:
-            return await self._run_manual_compression(source, session_entry, history, request)
+            return _masked_reply(source, await self._run_manual_compression(source, session_entry, history, request))
         except Exception as e:
             logger.warning("Manual compress failed: %s", e)
             return t("gateway.compress.failed", error=redact_for_chat_egress(str(e)))

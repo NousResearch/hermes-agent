@@ -390,15 +390,43 @@ async def test_automatic_compaction_notice_masks_the_compression_model_error():
     assert len(sent) == 1 and "aux-model" in sent[0] and KEY not in sent[0], sent
 
 
-@pytest.mark.asyncio
-async def test_failed_compress_command_masks_the_exception():
-    runner = _make_runner()
-    entry = MagicMock(session_id="s1")
-    store = AsyncMock()
-    store.get_or_create_session.return_value = entry
+def _compress_runner():
+    runner, store = _make_runner(), AsyncMock()
+    store.get_or_create_session.return_value = MagicMock(session_id="s1", session_key="k")
     store.load_transcript.return_value = [{"role": "user", "content": str(i)} for i in range(8)]
     store._store = runner.session_store
     runner._async_session_store = store
+    return runner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["", "--preview "], ids=["run", "preview"])
+async def test_compress_reply_masks_a_key_in_the_focus(flag):
+    async def reply(platform):
+        runner = _compress_runner()
+        runner._resolve_session_agent_runtime = MagicMock(return_value=("m", {"api_key": "k"}))
+        runner._resolve_session_reasoning_config = MagicMock(return_value=None)
+        agent = MagicMock(session_id="s1", context_compressor=ContextCompressor(
+            model="gpt-4o", config_context_length=128_000, quiet_mode=True))
+        runner._build_manual_compression_agent = AsyncMock(return_value=agent)
+        runner._persist_manual_compression = AsyncMock(return_value=False)
+        runner._cleanup_agent_resources_off_loop = AsyncMock()
+        summary = {"headline": "Compressed", "token_line": "100 -> 60", "note": ""}
+        result = SimpleNamespace(status="compressed", summary=summary, committed=True, after_messages=[])
+        with patch("agent.compaction.modes.manual.compress_now", return_value=result) as compress:
+            text = str(await runner._handle_compress_command(
+                _make_event(text=f"/compress {flag}deploy with {KEY}", platform=platform)))
+        # The summariser gets the focus as typed.
+        assert flag or compress.call_args.args[2].focus_topic == f"deploy with {KEY}"
+        return text
+    text = await reply(Platform.TELEGRAM)
+    assert "deploy with" in text and KEY not in text, text
+    assert KEY in await reply(Platform.WEBHOOK)
+
+
+@pytest.mark.asyncio
+async def test_failed_compress_command_masks_the_exception():
+    runner = _compress_runner()
     runner._run_manual_compression = AsyncMock(side_effect=RuntimeError(f"rejected {KEY}"))
     text = str(await runner._handle_compress_command(_make_event(text="/compress")))
     assert "rejected" in text and KEY not in text, text

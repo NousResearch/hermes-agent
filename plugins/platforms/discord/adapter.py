@@ -4509,13 +4509,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         is_thread_channel = isinstance(channel, discord.Thread)
         has_unverified = False
         try:
-            def _keep(msg) -> Optional[str]:
+            def _keep(msg, starter: bool = False) -> Optional[str]:
                 """Format ``[name] content`` or None to skip; shared filter for both scans.
                 Does NOT enforce the self-message partition — callers decide where to stop."""
                 nonlocal has_unverified
                 if msg.type not in {discord.MessageType.default, discord.MessageType.reply}:
                     return None
-                content = _msg_text.message_text(msg)
+                # Our own embeds are pickers and prompts, not something we said.
+                content = _msg_text.message_text(msg, embeds=msg.author != self._client.user)
                 if (
                     str(getattr(msg, "id", "")) in self._nonconversational_messages
                     or _looks_like_nonconversational_history_message(content)
@@ -4523,7 +4524,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     return None
                 # DISCORD_ALLOW_BOTS: for history, "mentions" counts as "all" (context, not response).
                 is_bot_author = is_automated_message(msg)
-                if (is_bot_author and msg.author != self._client.user and not include_other_bots):
+                if (is_bot_author and msg.author != self._client.user and not include_other_bots and not starter):
                     return None
                 if not content and msg.attachments:
                     content = "(attachment)"
@@ -4605,7 +4606,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     if mid:
                         seen_ids.add(mid)
             # Newest-first here, so the thread starter lands on top after the reverse below.
-            collected.extend(await _msg_text.thread_starter_rows(channel, _keep, is_thread=is_thread_channel, warm=warm))
+            collected.extend(await _msg_text.thread_starter_rows(
+                channel, _keep, is_thread=is_thread_channel, warm=warm, known=seen_ids | {str(before.id)}))
             if not collected and not reply_collected:
                 return ""
             # history is newest-first; reverse each window, reply context (older) first.
@@ -5514,7 +5516,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     return False
         referenced = await _msg_text.replied_message(message)
         referenced_attachments, replied_to_self = replied_files_for_turn(self._client, referenced)
-        forwarded_files, quoted_forward = _msg_text.snapshot_attachments(message), _msg_text.snapshot_attachments(referenced)
+        forwarded_files, quoted_forward = _msg_text.snapshot_attachments(message), _msg_text.quoted_forward_files(referenced)
         others_files = files_not_the_senders(message, referenced, forwarded_files + quoted_forward, referenced_attachments)
         quoted_files = quoted_forward + referenced_attachments
         all_attachments = list(message.attachments) + forwarded_files + quoted_files
@@ -5604,7 +5606,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             reply_to_message_id=reply_to_id, reply_to_text=reply_to_text,
             reply_to_is_own_message=replied_to_self,
             timestamp=message.created_at, auto_skill=_skills, channel_prompt=_channel_prompt,
-            channel_context=_channel_context, allow_gateway_control=not borrowed_text,
+            channel_context=_channel_context, allow_gateway_control=not (borrowed_text or _msg_text.snapshot_attachments(message)),
         )
         if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
             event._bot_tag_debounce = True  # type: ignore[attr-defined]

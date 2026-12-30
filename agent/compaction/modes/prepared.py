@@ -950,9 +950,16 @@ class PreparedCompaction:
                 source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
                 worker = _worker_copy(compressor)  # the gating scan mutated the first copy
                 turns = worker._scan_window_handoffs(source, start, end, source[start:end]).turns_to_summarize
+                from agent.compaction.modes.warm_fork import allow_warm_compaction_fork, try_warm_fork_summary
+
+                warm_messages = copy.deepcopy(messages[:end]) if allow_warm_compaction_fork(agent, compressor) else None
+                warm_fn = (
+                    (lambda: try_warm_fork_summary(agent, compressor, warm_messages, focus_topic=focus))
+                    if warm_messages is not None else None
+                )
                 thread = spawn_context_thread(
                     self._run_pass, name="compaction-prepare",
-                    args=(worker, copy.deepcopy(turns), focus, token, origin),
+                    args=(worker, copy.deepcopy(turns), focus, token, origin, warm_fn),
                 )
             thread.start()
             _record("pass_started", origin=origin)
@@ -970,13 +977,22 @@ class PreparedCompaction:
 
     def _run_pass(
         self, worker: Any, turns: list[dict[str, Any]], focus: Optional[str], token: _PendingPass, origin: str,
+        warm_fork_fn: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         """Write the text summary of *turns* on *worker*."""
 
         def summarize() -> _Prepared:
             from agent.compaction.modes.summary_call_state import SummaryCallState, summary_failure_class
 
-            window, summary = token.window, worker._generate_summary(turns, focus_topic=focus)
+            window = token.window
+            summary: Optional[str] = None
+            if warm_fork_fn is not None:
+                fork_body = warm_fork_fn()
+                if fork_body:
+                    worker._previous_summary = fork_body
+                    summary = worker._with_summary_prefix(fork_body)
+            if not summary:
+                summary = worker._generate_summary(turns, focus_topic=focus)
             if not summary:
                 raise _PassFailed(
                     worker._last_summary_error or "summariser returned nothing", summary_failure_class(worker),

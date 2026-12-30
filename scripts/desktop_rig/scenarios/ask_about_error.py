@@ -105,7 +105,8 @@ def run(leg):
 
     leg.eval(RAISE % (json.dumps("The export stopped halfway"), json.dumps("Could not export")))
     leg.wait_for(f"!!({ASK})", 10, "the button")
-    os.kill(json.loads((home / "gateway.pid").read_text(encoding="utf-8"))["pid"], signal.SIGKILL)
+    gateway = json.loads((home / "gateway.pid").read_text(encoding="utf-8-sig"))["pid"]
+    os.kill(gateway, getattr(signal, "SIGKILL", signal.SIGTERM))
     leg.wait_for(f"!!({TOAST}) && !({ASK})", 20, "the button gone while disconnected")
     leg.record("offline_button", leg.eval(f"!!({ASK})"))
     leg.shot("offline")

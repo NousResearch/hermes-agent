@@ -63,10 +63,11 @@ class TestWriteOutcomeEvidence:
 
 
 class TestRetryThenPostCommitFailure:
-    def test_retry_success_then_error_is_not_reported_as_refusal(self, hermes_home, monkeypatch):
+    def test_retry_success_then_error_is_not_noncommit(self, hermes_home, monkeypatch):
         """The review's schedule: contention, retry that commits, then a post-commit error.
 
-        The command must not say the goal was not saved — the row holds the clear.
+        The command must not say the goal was not saved — the row holds the clear. An earlier
+        attempt's rollback is not evidence about the attempt whose outcome the caller sees.
         """
         mgr = GoalManager("w10b")
         mgr.set("A")

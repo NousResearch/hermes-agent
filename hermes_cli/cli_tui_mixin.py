@@ -19,6 +19,7 @@ from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
 from hermes_cli.cli_modal_mixin import (
     CONNECTION_MAX_LAUNCH_ROWS,
+    approval_drawn,
     connection_page_launch,
     connection_primary_label,
     connection_render_layout,
@@ -151,6 +152,7 @@ class CLITuiMixin:
         state = self._approval_state
         if not state:
             return []
+        approval_drawn(state)
         layout = approval_panel_layout(state, _approval_panel_rows())
         selected = state.get("selected", 0)
         # Title → command → choices → description; any overflow clips the least-critical content.
@@ -1056,20 +1058,20 @@ class CLITuiMixin:
             event.app.invalidate()
 
     def _tui_handle_ctrl_z(self, event):
-        """Ctrl+Z suspends the process (Unix only)."""
+        """Ctrl+Z suspends the process (Unix only). In the session leader's group (`tmux new-session hermes`,
+        `ssh -t host hermes`) no shell can `fg` it and the kernel drops SIGTSTP, so say that instead."""
         from cli import _DIM, _RST, _cprint
-        if sys.platform == 'win32':
-            _cprint(f"\n{_DIM}{t('cli.tui.suspend_unsupported')}{_RST}")
-            event.app.invalidate()
-            return
-        import signal as _sig
-        from prompt_toolkit.application import run_in_terminal
         from hermes_cli.skin_engine import get_active_skin
         agent_name = get_active_skin().get_branding("agent_name", "Hermes Agent")
-        msg = "\n" + t("cli.tui.suspended", agent_name=agent_name)
+        if sys.platform == 'win32' or os.getpgrp() == os.getsid(0):
+            key = 'cli.tui.suspend_unsupported' if sys.platform == 'win32' else 'cli.tui.suspend_no_job_control'
+            _cprint(f"\n{_DIM}{t(key, agent_name=agent_name)}{_RST}")
+            return event.app.invalidate()
+        import signal as _sig
+        from prompt_toolkit.application import run_in_terminal
 
         def _suspend():
-            os.write(1, msg.encode())
+            os.write(1, ("\n" + t("cli.tui.suspended", agent_name=agent_name)).encode())
             os.kill(0, _sig.SIGTSTP)
         run_in_terminal(_suspend)
 
@@ -1591,8 +1593,12 @@ class CLITuiMixin:
         return f"[Pasted text #{self._tui_paste_counter}: {line_count + 1} lines \u2192 {paste_file}]"
 
     def _tui_paste_over_threshold(self, text: str, line_count: int, threshold_key: str) -> bool:
-        threshold = self.config.get(threshold_key, 5)
-        char_threshold = self.config.get("paste_collapse_char_threshold", 2000)
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+        threshold, char_threshold = (self.config.get(key, DEFAULT_CONFIG[key])
+                                     for key in (threshold_key, "paste_collapse_char_threshold"))
+        if text.lstrip()[:1] in {"/", "!"}:  # as text, Enter would run it: a copied transcript or notebook cell
+            threshold = 5 if threshold == DEFAULT_CONFIG[threshold_key] else threshold
+            char_threshold = 2000 if char_threshold == DEFAULT_CONFIG["paste_collapse_char_threshold"] else char_threshold
         lines_hit = threshold > 0 and line_count >= threshold
         chars_hit = char_threshold > 0 and len(text) >= char_threshold
         return lines_hit or chars_hit

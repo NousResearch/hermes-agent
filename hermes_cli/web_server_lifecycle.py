@@ -283,6 +283,7 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
 
     from agent.memory_provider import spawn_context_thread
     from gateway.webapp_listener import _one_use_links_work
+    from hermes_cli.gateway_runtime_discovery import login_session_uid
     from hermes_cli.url_utils import format_url_host
     from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
     from hermes_cli.webapp_launcher import _open, _open_privately
@@ -291,6 +292,7 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
     origin = f"http://{format_url_host(host if host not in ('0.0.0.0', '::') else '127.0.0.1')}:{actual_port}"
     query = f"?profile={quote(initial_profile)}" if initial_profile else ""
     checked = _one_use_links_work()
+    login_uid = login_session_uid(os.getpid())
     out = _terminal_stdout()
     # Optional output: a closed or failing stream never aborts the start.
     with contextlib.suppress(OSError, ValueError):
@@ -301,9 +303,9 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
         else:
             print(f"  Open Hermes with this one-use link (valid for {LAUNCH_TICKET_TTL_SECONDS} seconds; "
                   "run `hermes dashboard` again for a new one):", file=out, flush=True)
-            print(f"  {launch_url(state, origin, query, checked=checked)}", file=out, flush=True)
+            print(f"  {launch_url(state, origin, query, checked=checked, login_uid=login_uid)}", file=out, flush=True)
     if open_browser:
-        url = launch_url(state, origin, query, checked=checked)
+        url = launch_url(state, origin, query, checked=checked, login_uid=login_uid)
         spawn_context_thread(lambda: _open(url) if checked else _open_privately(get_hermes_home(), url),
                              name="dashboard-launch-open").start()
 

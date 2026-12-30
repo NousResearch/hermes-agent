@@ -38,9 +38,12 @@ def source_built_gui_artifacts(hermes_home: Path) -> list[Path]:
     """GUI build artifacts produced by ``hermes desktop`` inside the checkout (same ``hermes-agent/`` layout
     install.sh uses). The workspace-root node_modules is shared with the TUI, dashboard and other
     workspaces, so only the desktop workspace's own dependencies belong to GUI removal."""
+    from hermes_cli.desktop_parked_update import parked_dir
+
     agent_root = hermes_home / "hermes-agent"
     desktop_dir = agent_root / "apps" / "desktop"
-    return [desktop_dir / "dist", desktop_dir / "release", desktop_dir / "node_modules",
+    return [desktop_dir / "dist", desktop_dir / "release", parked_dir(desktop_dir),
+            desktop_dir / "node_modules",
             hermes_home / "desktop-build-stamp.json"]
 
 

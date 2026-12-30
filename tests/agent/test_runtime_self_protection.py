@@ -117,6 +117,17 @@ def test_is_protected_path_covers_venv_children_and_base(fake_runtime):
     assert rsp.is_protected_path("/tmp/scratch.txt") is None
 
 
+@pytest.mark.platforms("macos")
+def test_another_letter_case_of_the_venv_is_protected(fake_runtime):
+    """macOS opens ``VENV`` as ``venv``, while ``realpath`` keeps the typed case."""
+    from agent.file_safety import _classify_write_denial
+
+    recased = os.path.join(os.path.dirname(fake_runtime["venv"]), "VENV")
+    assert rsp.command_deletes_runtime(f'rm -rf "{recased}"') is not None
+    assert _classify_write_denial(os.path.join(recased, "pyvenv.cfg")) == "credential"
+    assert rsp.command_deletes_runtime(f'rm -rf "{recased}-old"') is None
+
+
 def test_file_safety_denies_write_to_running_interpreter(fake_runtime):
     from agent.file_safety import _classify_write_denial
 

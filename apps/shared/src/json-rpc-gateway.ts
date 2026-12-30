@@ -12,7 +12,7 @@ import {
   type ServerRequestHandler,
   wireFrameText
 } from './json-rpc-channel.js'
-import type { UserDeviceDeclaration } from './user-device.js'
+import type { UserDeviceDescriptor } from './user-device.js'
 import { BROWSER_NATIVE_DIAL } from './websocket-url.js'
 
 export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
@@ -325,7 +325,7 @@ export class JsonRpcGatewayClient {
    * The user's own computer this client offers a backend on another machine
    * (`JsonRpcRequestChannelOptions.userDevice`); none by default. Only the Desktop's client offers one.
    */
-  protected userDevice(): UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null> {
+  protected userDevice(): UserDeviceDescriptor | null | Promise<UserDeviceDescriptor | null> {
     return null
   }
 
@@ -763,6 +763,16 @@ export class JsonRpcGatewayClient {
     if (seq > prev) {
       this.advanceCursor(sid, seq)
     }
+  }
+
+  /** An idle attachment may never see a live frame before disconnect. Its snapshot is
+   * a starting point (including zero), never permission to skip or rewind observed events. */
+  protected seedReplayCursor(sid: string, epoch: string, seq: unknown): void {
+    if (!this.options.replay || !epoch || this.lastSeenSeq.has(sid) || this.replayHold?.has(sid)) { return }
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) { return }
+
+    this.adoptSessionReplayEpoch(sid, epoch)
+    this.advanceCursor(sid, seq)
   }
 
   /** Move a session's cursor to `seq` as its most recent; retire the least recently advanced. */

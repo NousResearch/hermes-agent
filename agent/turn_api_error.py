@@ -19,14 +19,14 @@ from agent.api_error_summary import is_provider_stream_parse_error
 from agent.codex_persistent_turn import (
     PERSISTENT_REJECTED, leave_refused_persistent, refused_persistent_result, refused_request_status,
 )
-from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
 from agent.turn_interrupt_exit import end_turn_on_interrupt, interruptible_backoff_sleep, is_interrupt_requested
 from agent.turn_recovery import (
-    compute_error_backoff, free_tier_cooldown_ends_turn,
+    _pool_error_context, compute_error_backoff, free_tier_cooldown_ends_turn,
     log_api_error_attempt,
     max_retries_exhausted_result, nonretryable_client_error_result, recover_after_classification,
     recover_before_classification, route_classified_error, settle_delivered_partial,
@@ -112,7 +112,7 @@ def handle_api_error(
     if _recovered:
         return _verdict("continue")
 
-    status_code = getattr(api_error, "status_code", None)
+    status_code = _extract_status_code(api_error)
     error_context = agent._extract_api_error_context(api_error)
 
     # A Nous 402/403 carries the same x-nous-credits-* headers as a success, and a usage-window plan's
@@ -160,6 +160,8 @@ def handle_api_error(
         classified.retryable, classified.should_compress,
         classified.should_rotate_credential, classified.should_fallback,
     )
+    if (classified.error_context or {}).get("model_credits"):
+        error_context = _pool_error_context(agent, classified, error_context)  # its reset also times the fallback
     # The provider's own words for the switch notice, should this error end in a fallback.
     summarize = getattr(agent, "_summarize_api_error", None)
     from agent.fallback_notice import record_fallback_trigger
@@ -363,7 +365,8 @@ def settle_unrecovered_error(
         classified.reason == FailoverReason.reasoning_mandatory
         and getattr(_retry, "reasoning_mandatory_retry_visit", None) == route_visit(agent)
     )
-    _hook_declines_fallback = bool((getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"))
+    _err_ctx = getattr(classified, "error_context", None) or {}
+    _hook_declines_fallback = bool(_err_ctx.get("hook_declines_fallback"))
     is_client_error = (
         is_local_validation_error
         or shrink_spent
@@ -371,7 +374,7 @@ def settle_unrecovered_error(
         or (
             not classified.retryable
             and not classified.should_compress
-            and (classified.reason not in RETRYABLE_CLIENT_REASONS or _hook_declines_fallback)
+            and (classified.reason not in RETRYABLE_CLIENT_REASONS or _hook_declines_fallback or _err_ctx.get("model_credits"))
         )
     ) and not is_context_length_error
 
@@ -416,7 +419,7 @@ def settle_unrecovered_error(
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
-                active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+                _arm_fallback_restart(agent, _retry)
                 retry_count = compression_attempts = 0
                 return _verdict("break")
         # Terminal from here: collapse the continuation trail once, before the persist.
@@ -450,7 +453,7 @@ def settle_unrecovered_error(
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
-                active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+                _arm_fallback_restart(agent, _retry)
                 retry_count = compression_attempts = 0
                 return _verdict("break")
         if defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, max_retries):

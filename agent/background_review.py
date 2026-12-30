@@ -18,7 +18,9 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from agent.child_identity import ChildIdentity
 from agent.i18n import t
+from agent.memory_delta import dropped_changes_note
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
 from agent.thread_scoped_output import thread_scoped_silence
 from agent.turn_surface_tools import request_tools
@@ -70,6 +72,8 @@ class _BackgroundReviewRun:
     def __init__(self) -> None:
         self.cancel_requested = threading.Event()
         self.request_done = threading.Event()
+        self.stopped = False  # cancelled by Stop or teardown, not by a new live turn
+        self.owed_scope: Optional[tuple[bool, bool]] = None  # (memory, skills) a superseding live turn must review
         self._lock = threading.Lock()
         self._review_agent = None
         self._request_finished = self._cancel_dispatched = False
@@ -85,9 +89,10 @@ class _BackgroundReviewRun:
             self._review_agent = review_agent
             return True
 
-    def cancel(self) -> Any:
+    def cancel(self, *, stopped: bool = False) -> Any:
         """Fence startup and return the running fork, if one was admitted."""
         with self._lock:
+            self.stopped = self.stopped or stopped
             self.cancel_requested.set()
             if self._review_agent is None or self._cancel_dispatched:
                 return None
@@ -135,10 +140,34 @@ def finish_background_review_run(agent: Any, run: Optional[_BackgroundReviewRun]
     """Publish one run's request exit without clearing a successor (ABA-safe)."""
     if run is None or not run.mark_request_finished():
         return
+    if run.owed_scope and run.cancel_requested.is_set() and not (run.stopped or run.examined):
+        # Before the event releases the live turn: a quick one ends while this worker is still cleaning up.
+        owe_background_review(agent, *run.owed_scope)
     with _optional_lock(agent, "_background_review_lock"):
         if getattr(agent, "_background_review_run", None) is run:
             agent._background_review_run = None
     run.request_done.set()
+
+
+def _owed(agent: Any) -> tuple[bool, bool]:
+    # The instance slot, not getattr: stand-in agents (MagicMock) answer every attribute.
+    owed = vars(agent).get("_owed_background_review") if hasattr(agent, "__dict__") else None
+    return owed if isinstance(owed, tuple) and len(owed) == 2 else (False, False)
+
+
+def owe_background_review(agent: Any, review_memory: bool, review_skills: bool) -> None:
+    """Carry a review a live turn superseded to the end of that turn. Without it a conversation whose
+    turns follow each other closely (an editor or harness answering at once, a user typing ahead)
+    loses every review, and the one that would have seen the outcome is never run."""
+    memory, skills = _owed(agent)
+    agent._owed_background_review = (memory or review_memory, skills or review_skills)
+
+
+def with_owed_background_review(agent: Any, review_memory: bool, review_skills: bool) -> tuple[bool, bool]:
+    """This turn's review scope widened by any owed one. The debt is cleared only when a review is
+    actually spawned, so a turn that cannot review (interrupted, no reply) passes it on."""
+    memory, skills = _owed(agent)
+    return review_memory or memory, review_skills or skills
 
 
 def _interrupt_background_review(
@@ -196,11 +225,14 @@ def _await_background_work(agent: Any, wait: _TurnWait) -> None:
                 return
 
 
+_SUPERSEDED = "background review superseded"
+
+
 def cancel_background_review_for_live_turn(
     agent: Any,
     *,
     message: str = "superseded by a new live turn",
-    tool_reason: str = "background review superseded",
+    tool_reason: str = _SUPERSEDED,
 ) -> None:
     """Cancel the current review and await its request-phase acknowledgement. Foreground priority:
     past the bounded deadline, warn and let the live turn proceed — self-improvement work must
@@ -232,7 +264,7 @@ def cancel_background_review_for_live_turn(
     with _optional_lock(agent, "_background_review_lock"):
         run = getattr(agent, "_background_review_run", None)
         legacy_agent = getattr(agent, "_background_review_agent", None)
-    review_agent = legacy_agent if run is None else run.cancel()
+    review_agent = legacy_agent if run is None else run.cancel(stopped=tool_reason != _SUPERSEDED)
     # Attribute the review fork's usage to the PARENT session. Snapshot BEFORE unregister/close so counters
     # survive teardown. Placed in this finally so a fork that consumed tokens and THEN raised is still
     # attributed (issue #87250). Best-effort: the recorder never raises into the review thread.
@@ -409,10 +441,11 @@ def _msg_text(m: dict) -> str:
     return c.strip() if isinstance(c, str) else ""
 
 
-def _digest_history(messages_snapshot: list[dict], tail: int = 24) -> list[dict]:
+def _digest_history(messages_snapshot: list[dict], tail: int = 24, memory_prompt: Optional[str] = None) -> list[dict]:
     """Compact replay for the routed (different-model) path only: keep the recent ``tail``
     messages verbatim (extended so the kept run never starts on a tool result) and collapse older
-    turns into one synthetic user-role digest, preserving role alternation."""
+    turns into one synthetic user-role digest, preserving role alternation. ``memory_prompt`` (the
+    parent's system prompt, for a review that may change memory) also keeps what those turns changed there."""
     msgs = list(messages_snapshot or [])
     while len(msgs) > tail:
         keep = msgs[-tail:]
@@ -439,6 +472,12 @@ def _digest_history(messages_snapshot: list[dict], tail: int = 24) -> list[dict]
         "review's cold-write cost on the routed aux model. Recent turns "
         "follow verbatim below.]\n" + "\n".join(lines)
     )
+    if memory_prompt:
+        # Replay repair joins two adjacent user rows and drops what rode on them, so join them here first.
+        joined = keep[0].get("role") == "user" and isinstance(keep[0].get("content"), str)
+        text, rest = (f"{digest}\n\n{keep[0]['content']}", keep[1:]) if joined else (digest, keep)
+        if note := dropped_changes_note(memory_prompt, msgs[:-len(rest)]):
+            return [{"role": "user", "content": text, "api_content": f"{text}\n\n{note}"}] + rest
     return [{"role": "user", "content": digest}] + keep
 
 
@@ -1068,9 +1107,34 @@ def _inherit_parent_tool_surface(review_agent: Any, agent: Any) -> None:
 
 
 
+def _fork_identity(agent: Any, routed: bool, write_origin: str, cache_fork_tag: Optional[str]) -> ChildIdentity:
+    """The fork's identity, bound at construction so its context engine and hooks see a fork from the start."""
+    if not routed and cache_fork_tag is None and write_origin == "background_review":
+        # Slot-keyed caches (xAI): once the review's OWN compaction rewrites its transcript, its
+        # divergent stream would evict the parent's server slot, so the resolver then derives
+        # ``<scope>::review``. /btw never tags: one prefix-extension call cannot diverge.
+        cache_fork_tag = "review"
+    return ChildIdentity(
+        # Fork-turn log tag: the fork shares the parent's session_id (and model on the same-model path), so its
+        # turn-start/turn-exit log lines are otherwise indistinguishable from live turns (#118693).
+        write_origin=write_origin, write_context=write_origin, turn_origin=write_origin,
+        # No DB, so the fork can't walk to the root itself: plugin tool hooks get the parent's conversation.
+        conversation_id=conversation_id(agent),
+        # Cache-scope parity (#109964): the fork shares the parent's physical session_id and byte-identical
+        # prefix, but is _persist_disabled (declared scope fails closed) and _session_db=None (lineage walk
+        # skipped) — so BOTH cache-identity resolvers keyed it into a different bucket than the gateway parent,
+        # costing one cold ~full-context request per review. Inherit the parent's ALREADY-RESOLVED scope once:
+        # no DB access from the fork, persistence stays fully detached, and both consumers (the affinity header
+        # via set_affinity_scope and the body prompt_cache_key via cache_scope_id) resolve the parent's bucket
+        # together. Routed (different-model) forks do NOT inherit: their prefix is cache-cold anyway.
+        cache_scope=None if routed else (resolve_prompt_cache_scope_safe(agent) or None),
+        cache_fork_tag=None if routed else cache_fork_tag,
+    )
+
+
 def build_cache_parity_fork(
     agent: Any, task_cfg: Optional[dict[str, Any]] = None, *, max_iterations: int,
-    write_origin: str = "background_review",
+    write_origin: str = "background_review", cache_fork_tag: Optional[str] = None,
 ) -> tuple[Any, dict[str, Any], bool]:
     """Construct a detached AIAgent fork with warm prompt-cache parity (shared with ``/btw``): same
     runtime/credentials as the parent, byte-identical system prompt / tools[] / reasoning config on
@@ -1078,7 +1142,8 @@ def build_cache_parity_fork(
     state.db writes, rotation, or external memory providers; in-place-only compaction). Returns
     ``(fork_agent, runtime_dict, routed)``; ``routed`` means a different model (cache cold —
     replay a digest). The caller owns registration, whitelisting, running, usage attribution and
-    teardown."""
+    teardown. ``cache_fork_tag`` names a same-model fork's slot-keyed cache suffix (default ``review`` for a
+    background review, none otherwise)."""
     from run_agent import AIAgent  # local: avoids a circular import at load
     # Inherit the parent's live runtime: AIAgent.__init__'s env auto-resolution fails for
     # OAuth-only providers, session-scoped creds and credential pools.
@@ -1090,10 +1155,12 @@ def build_cache_parity_fork(
     if not _routed and write_origin == "background_review":
         _warn_ignored_reasoning_effort(agent, task_cfg)
     # Read once: the effort and the route verdicts that decide its wire form must come from one capture.
+    from agent.anthropic_thinking_replay import inherit_rejected_thinking
     from agent.native_video import inherit_videos
     from agent.voice_turn_route import review_reasoning
     voice = None if _routed else review_reasoning(agent)
-    review_agent: Any = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg, voice))
+    review_agent: Any = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg, voice),
+                                child_identity=_fork_identity(agent, _routed, write_origin, cache_fork_tag))
     if voice:
         from agent.route_verdicts import apply_route_verdicts
         apply_route_verdicts(review_agent, copy.deepcopy(voice["verdicts"]))
@@ -1105,11 +1172,6 @@ def build_cache_parity_fork(
     elif not _routed and getattr(agent, "_cache_ttl_adaptive", False):
         # The parent's markers as they are now (5m before its first pause, 1h after): same bytes, same cache.
         review_agent._cache_ttl = agent._cache_ttl
-    review_agent._memory_write_origin = review_agent._memory_write_context = write_origin
-    # Fork-turn log tag: the fork shares the parent's session_id (and model on the
-    # same-model path), so its turn-start/turn-exit log lines are otherwise
-    # indistinguishable from live turns (#118693).
-    review_agent._turn_origin = write_origin
     review_agent._memory_store = agent._memory_store
     review_agent._memory_enabled = agent._memory_enabled
     review_agent._user_profile_enabled = agent._user_profile_enabled
@@ -1124,8 +1186,9 @@ def build_cache_parity_fork(
     review_agent._end_session_on_close = False
     review_agent._session_db = review_agent.persistence = None
     review_agent.session_id = agent.session_id
-    # No DB, so the fork can't walk to the root itself: plugin tool hooks get the parent's conversation.
-    review_agent._inherited_conversation_id = conversation_id(agent)
+    # Routed or not, the fork replays the parent's rows: the signed blocks the parent retired or had refused stay
+    # out (a copy), and the request's own route decides whether any suppression applies.
+    inherit_rejected_thinking(review_agent, agent)
     # Same model only: share the warm cached system prompt (~26% cost cut; a rebuilt prompt misses
     # the byte-exact prefix key) and pin session_start so any re-render (compression, plugin
     # hooks) stays byte-identical.
@@ -1144,25 +1207,8 @@ def build_cache_parity_fork(
         review_agent._static_rebuild_failed_for = getattr(agent, "_static_rebuild_failed_for", None)
         review_agent.session_start = agent.session_start
         inherit_videos(review_agent, agent)
-        # Cache-scope parity (#109964): the fork shares the parent's physical session_id and
-        # byte-identical prefix, but is _persist_disabled (declared scope fails closed) and
-        # _session_db=None (lineage walk skipped) — so BOTH cache-identity resolvers keyed it
-        # into a different bucket than the gateway parent, costing one cold ~full-context
-        # request per review. Inherit the parent's ALREADY-RESOLVED scope once, here: no DB
-        # access from the fork, persistence stays fully detached, and both consumers (the
-        # affinity header via set_affinity_scope and the body prompt_cache_key via
-        # cache_scope_id) resolve the parent's bucket together. Routed (different-model)
-        # forks do NOT inherit: their prefix is cache-cold anyway.
-        inherited_scope = resolve_prompt_cache_scope_safe(agent)
-        if inherited_scope:
-            review_agent._inherited_cache_scope = inherited_scope
-        # Slot-keyed caches (xAI): once the review's OWN compaction rewrites its transcript, its
-        # divergent stream would evict the parent's server slot, so the resolver then derives
-        # ``<scope>::review``. /btw never tags: one prefix-extension call cannot diverge.
-        if write_origin == "background_review":
-            review_agent._prompt_cache_fork_tag = "review"
-        # Same reason for the Portal ``conversation=`` tag: with no DB the fork's own
-        # _conversation_root_id() falls back to the parent's PHYSICAL id, so after a compression
+        # Same reason as the inherited cache scope (_fork_identity), for the Portal ``conversation=`` tag: with no
+        # DB the fork's own _conversation_root_id() falls back to the parent's PHYSICAL id, so after a compression
         # rotation the review's usage was attributed to a different conversation than its parent.
         review_agent._cached_conversation_root = agent._conversation_root_id()
         _inherit_parent_tool_surface(review_agent, agent)
@@ -1522,7 +1568,10 @@ def _run_review_fork(
                     "management tools. Other tools will be denied "
                     "at runtime — do not attempt them." + prompt_extra
                 ), media),
-                conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
+                conversation_history=_digest_history(
+                    messages_snapshot,
+                    memory_prompt=getattr(agent, "_cached_system_prompt", None) if review_memory else None,
+                ) if _routed else messages_snapshot,
             )
             if review_run is not None and isinstance(result, dict) and result.get("completed"):
                 review_run.examined = True
@@ -1534,6 +1583,10 @@ def _run_review_fork(
         if st.review_agent is not None:
             st.review_usage.update(_snapshot_review_usage(st.review_agent))
             _record_review_usage_to_parent(agent, st.review_usage, store=st.store)
+        if review_run is not None and st.review_usage.get("api_calls"):
+            # It got a model reply and may have written: owing it again could repeat the edit, and a fast
+            # conversation would pay for a new partial review every turn.
+            review_run.owed_scope = None
         # Publish completion as soon as the provider-capable phase has returned or startup
         # cancellation has fenced it out (unregister + finish are identity-scoped and idempotent).
         _track_review_fork(agent, st.review_agent, register=False)
@@ -1599,6 +1652,8 @@ def _run_review_in_thread(
         with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
             _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit,
                              media=media)
+        # Muting controls delivery, not the outcome recorded in the completion log.
+        mode = str(getattr(agent, "memory_notifications", "on") or "on").lower()
         # A buggy/legacy tool response shape must NOT take down the whole review (the outer
         # except would discard every action the fork DID complete), so coerce to an empty list.
         try:
@@ -1612,8 +1667,7 @@ def _run_review_in_thread(
             # empty actions list so the partial valid actions from earlier in the messages are returned
             # instead.
             actions = summarize_background_review_actions(
-                st.review_messages, messages_snapshot,
-                notification_mode=getattr(agent, "memory_notifications", "on"),
+                st.review_messages, messages_snapshot, notification_mode="on" if mode == "off" else mode,
             )
         except Exception as e:
             logger.warning(
@@ -1624,7 +1678,7 @@ def _run_review_in_thread(
             )
             actions = []
         _log_review_completion(st.review_usage, _classify_review_result(actions))
-        if actions:
+        if actions and mode != "off":
             _publish_review_summary(agent, actions)
     except Exception as e:
         logger.warning("Background memory/skill review failed: %s", e)

@@ -8,7 +8,10 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Dict, List
 
+from tools.skill_manager_guards import background_review_digest
 from tools.skills_tool_setup import SkillReadinessStatus
+from utils.files import read_regular_text
+from utils.path_safety import has_traversal_component, validate_within_dir
 
 logger = logging.getLogger("tools.skills_tool")
 
@@ -33,7 +36,7 @@ def _fail(error: str, **extra) -> str:
 def _read_skill_text(path: Path) -> str:
     """utf-8-sig + errors="replace": user-authored SKILL.md may carry a Notepad BOM or stray
     bytes; pinning UTF-8 keeps skill_view deterministic across host locales."""
-    return path.read_text(encoding="utf-8-sig", errors="replace")
+    return read_regular_text(path, errors="replace")
 
 
 def _truncate_description(description: str) -> str:
@@ -59,7 +62,8 @@ def _available_skill_files(skill_dir: Path) -> dict[str, list[str]]:
     elsewhere); empty groups dropped."""
     groups: dict[str, list[str]] = {}
     for f in skill_dir.rglob("*"):
-        if not f.is_file() or f.name == "SKILL.md":
+        # A link that leaves the skill is not listed: _serve_skill_file refuses to read it.
+        if not f.is_file() or f.name == "SKILL.md" or validate_within_dir(f, skill_dir):
             continue
         rel = f.relative_to(skill_dir).as_posix()
         top = rel.split("/", 1)[0] if "/" in rel else None
@@ -81,7 +85,6 @@ def _serve_skill_file(
     decorates traversal/containment errors; ``list_available`` adds the available-files listing
     on not-found (local); ``read_error_prefix`` wraps non-decode read errors (plugin) instead
     of propagating to the caller's handler."""
-    from utils.path_safety import has_traversal_component, validate_within_dir
     extra = {"hint": hint} if hint else {}
     if has_traversal_component(file_path):
         return _fail("Path traversal ('..') is not allowed.", **extra)
@@ -98,6 +101,7 @@ def _serve_skill_file(
             "available_files": _available_skill_files(skill_root),
             "hint": "Use one of the available file paths listed above"}
         return _fail(f"File '{file_path}' not found in skill '{label}'.", **listing)
+    seen = background_review_digest(source) if mark_read else None
     try:
         content = _read_skill_text(source)
     except UnicodeDecodeError:
@@ -111,7 +115,7 @@ def _serve_skill_file(
             raise
         return _fail(f"Failed to read '{file_path}': {exc}")
     if mark_read:
-        _mark_background_review_read(target)
+        _mark_background_review_read(target, seen)
     result = _LinkedFileResult(_json({
         "success": True, "name": label, "file": file_path, "content": content,
         "file_type": target.suffix}))
@@ -119,10 +123,10 @@ def _serve_skill_file(
     return result
 
 
-def _mark_background_review_read(path: Path) -> None:
+def _mark_background_review_read(path: Path, digest: str | None = None) -> None:
     try:
         from tools.skill_manager_guards import mark_background_review_skill_read
-        mark_background_review_skill_read(path)
+        mark_background_review_skill_read(path, digest)
     except Exception:
         logger.debug("Could not record background-review skill read for %s", path, exc_info=True)
 
@@ -180,7 +184,6 @@ def _serve_plugin_skill(
 
 
 def _plugin_skill_linked_files(skill_root: Path) -> dict[str, list[str]] | None:
-    from utils.path_safety import validate_within_dir
     linked: dict[str, list[str]] = {}
     for category in _SUPPORT_DIRS:
         files = [

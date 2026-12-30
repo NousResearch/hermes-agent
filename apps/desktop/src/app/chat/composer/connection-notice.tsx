@@ -1,14 +1,17 @@
 import { useStore } from '@nanostores/react'
 
+import type { ChatSignIn } from '@/app/chat/connection-status'
 import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { AlertCircle, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $hermesStarting } from '@/store/boot'
+import { $windowMachineUpdating } from '@/store/machine-updating'
 import { $remoteLaunchActive } from '@/store/remote-launch'
 import { $gatewayState } from '@/store/session'
 
+import { useStartingText } from './hooks/use-starting-text'
 import { SLOW_START_MS } from './portal/portal-placeholder'
 
 /**
@@ -17,11 +20,13 @@ import { SLOW_START_MS } from './portal/portal-placeholder'
  * editable, and only Send (and its controls) are held.
  */
 export function ComposerConnectionNotice({
+  historySignIn,
   machine,
   message,
   onRetry,
   reconnecting = false
 }: {
+  historySignIn?: ChatSignIn
   machine: null | string
   /** The connection's own line when it has one (a failed resume is not always an
    *  unreachable machine); otherwise the machine-unreachable copy. */
@@ -31,6 +36,14 @@ export function ComposerConnectionNotice({
   reconnecting?: boolean
 }) {
   const { t } = useI18n()
+  const updating = useStore($windowMachineUpdating)
+
+  // Its own update, not a fault: wait calmly, with no Retry or sign-in that could only be refused.
+  if (updating && machine === updating.machine && !reconnecting) {
+    return <ComposerConnectionNotice machine={null} message={t.boot.errors.machineUpdating(machine)} reconnecting />
+  }
+
+  const retry = historySignIn?.signIn ?? onRetry
 
   return (
     <div
@@ -51,9 +64,16 @@ export function ComposerConnectionNotice({
         {message || t.desktop.machineUnreachable(machine ?? '')}
         {!reconnecting && message !== t.desktop.chatUpdatesPaused && ` · ${t.desktop.chatUpdatesPaused}`}
       </span>
-      {onRetry && (
-        <Button className="h-6 shrink-0 px-2 text-xs" onClick={onRetry} size="sm" type="button" variant="outline">
-          {t.desktop.resumeRetry}
+      {retry && (
+        <Button
+          className="h-6 shrink-0 px-2 text-xs"
+          disabled={historySignIn?.pending}
+          onClick={retry}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {historySignIn ? t.boot.errors.signInAgain : t.desktop.resumeRetry}
         </Button>
       )}
     </div>
@@ -67,6 +87,7 @@ export function ComposerConnectionNotice({
  */
 export function ComposerStartingNotice({ visible }: { visible: boolean }) {
   const { t } = useI18n()
+  const startingText = useStartingText()
   const remoteActive = useStore($remoteLaunchActive)
   const gatewayState = useStore($gatewayState)
   const remoteLaunchActive = remoteActive && gatewayState !== 'open'
@@ -79,7 +100,7 @@ export function ComposerStartingNotice({ visible }: { visible: boolean }) {
   return (
     <ComposerConnectionNotice
       machine={null}
-      message={remoteLaunchActive ? t.shell.gatewayMenu.connecting : t.composer.placeholderStarting}
+      message={remoteLaunchActive ? t.shell.gatewayMenu.connecting : startingText}
       reconnecting
     />
   )

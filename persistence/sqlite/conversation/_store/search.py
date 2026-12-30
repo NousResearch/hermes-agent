@@ -20,7 +20,8 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
-from persistence.sqlite.conversation._store.uid_projection import has_uid_index, recall_visible_sql, search_representative_sql, search_timestamp_sql
+from persistence.sqlite.conversation._store.uid_projection import recall_visible_sql, search_representative_sql, search_timestamp_sql
+from persistence.sqlite.conversation._store.uid_rows import uid_source
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import (
     MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like, sender_scope_sql,
@@ -252,8 +253,8 @@ def _one_copy_terms(where: list[str], conn) -> list[str]:
     """The one-hit-per-message filter for the scope *where* selects; applied before LIMIT so copies can't fill it."""
     if not (shown := _displayed(where)) and not any(SUPERSEDED_ORIGINAL_SQL in term for term in where):
         return []
-    # An undone message's archived copies are no hits either; without the uid index that check would rescan the session per match.
-    return [search_representative_sql(conn, left_live=not shown), *([recall_visible_sql(conn)] if has_uid_index(conn) else [])]
+    # An undone message's archived copies are no hits either; without a uid lookup that check would rescan the session per match.
+    return [search_representative_sql(conn, left_live=not shown), *([recall_visible_sql(conn)] if uid_source(conn) else [])]
 
 
 _SEARCH_MESSAGE_RESULT_FIELDS = (
@@ -591,15 +592,24 @@ def _detach_fts_for_search(holder: StoreHolder, exc: sqlite3.DatabaseError) -> b
     return True
 
 
+def _store_unreadable(exc: sqlite3.OperationalError) -> bool:
+    """The store could not be read (busy, disk trouble), as opposed to a query FTS5 rejects, which
+    SQLite reports as plain ``SQLITE_ERROR``. The code decides: the text repeats the query's words."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF != sqlite3.SQLITE_ERROR
+
+
 def _match_rows(holder: StoreHolder, table: str, match_query: str, order_by_sql: str, *, fail_open: Optional[str] = None,
                 operational_debug: Optional[str] = None, **kwargs) -> Optional[list[dict[str, Any]]]:
     """Run one MATCH against *table*; ``None`` when the query cannot execute (tokenizer /
-    syntax, or any other ``OperationalError``) and, with *fail_open*, after a corruption-class
-    ``DatabaseError`` detached the derived indexes; the caller decides the fallback. A live
-    search never runs the unbounded rebuild. Other ``DatabaseError``s propagate."""
+    syntax) and, with *fail_open*, after a corruption-class ``DatabaseError`` detached the
+    derived indexes; the caller decides the fallback. A live search never runs the unbounded
+    rebuild. An unreadable store and other ``DatabaseError``s propagate."""
     try:
         return _fts_match_read(holder, table, match_query, order_by_sql, **kwargs)
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as exc:
+        if _store_unreadable(exc):
+            raise  # not a tokenizer/syntax miss: falling back would report "no matches"
         if operational_debug:
             logger.debug(operational_debug, exc_info=True)
         return None
@@ -956,7 +966,9 @@ def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> lis
     else:
         try:
             matches = _fts_match_read(holder, "messages_fts", query, **route)
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as exc:
+            if _store_unreadable(exc):
+                raise  # "could not search", never "no matches"
             return []  # FTS5 syntax error despite sanitization
         except sqlite3.DatabaseError as exc:
             # Corruption parent class: detach the derived indexes and answer from

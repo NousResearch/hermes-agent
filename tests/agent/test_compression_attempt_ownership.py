@@ -25,7 +25,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import (
+from agent.compaction.attempt import _attempt_slots
+
+from agent.compaction.conversation_compression import (
     _COMPRESSOR_ATTEMPT_GENERATION,
     _claim_compressor_attempt,
     _clear_compression_cancelled_check_if_owner,
@@ -34,6 +36,13 @@ from agent.conversation_compression import (
     _restore_compressor_attempt_state,
     _snapshot_compressor_attempt_state,
 )
+
+
+class _BareEngine:
+    """A plain engine carrying only attempt-state fields; its attempt ownership is kept beside it."""
+
+    def __init__(self, **fields):
+        vars(self).update(fields)
 
 
 def _compressor(**overrides):
@@ -45,7 +54,7 @@ def _compressor(**overrides):
         "_cooldown_persist_failed": False,
     }
     base.update(overrides)
-    return SimpleNamespace(**base)
+    return _BareEngine(**base)
 
 
 class TestCallerAttemptOwnership:
@@ -120,20 +129,21 @@ class TestCancelledCheckOwnership:
             compressor, primary_gen
         )
 
+        slots = _attempt_slots(compressor)
         assert cleared is False
-        assert compressor._compression_cancelled_check is fallback_check
+        assert slots is not None and slots._compression_cancelled_check is fallback_check
 
         # The owner can still clear its own callback afterwards.
         assert _clear_compression_cancelled_check_if_owner(
             compressor, fallback_gen
         ) is True
-        assert compressor._compression_cancelled_check is None
+        assert slots._compression_cancelled_check is None
 
 class TestMidRestoreClaimRace:
     """TOCTOU: a claim landing between entry check and write must void the restore."""
 
     def test_claim_during_restore_body_voids_the_write(self, monkeypatch):
-        import agent.conversation_compression as cc
+        import agent.compaction.conversation_compression as cc
 
         compressor = _compressor()
         snapshot = _snapshot_compressor_attempt_state(compressor)
@@ -169,7 +179,7 @@ class TestStaleAttemptEndToEnd:
     ``compress()``, and the stale unwind propagating as a cancellation."""
 
     def _compressor(self):
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         compressor = ContextCompressor(
             model="test/model", quiet_mode=True,
@@ -198,7 +208,7 @@ class TestStaleAttemptEndToEnd:
     def test_outer_attempt_can_use_never_claimed_inner_compressor(self):
         from unittest.mock import patch
 
-        from agent.conversation_compression import _run_summary_dispatch
+        from agent.compaction.conversation_compression import _run_summary_dispatch
 
         inner = self._compressor()
 
@@ -212,7 +222,7 @@ class TestStaleAttemptEndToEnd:
         generation = _claim_compressor_attempt(engine)
 
         with patch(
-            "agent.context_compressor.call_llm",
+            "agent.compaction.context_compressor.call_llm",
             return_value=self._llm_response("## Goal\ndelegated summary"),
         ):
             compressed = _run_summary_dispatch(
@@ -229,7 +239,7 @@ class TestStaleAttemptEndToEnd:
         from unittest.mock import patch
 
         from agent.auxiliary_client import AuxiliaryExplicitCancellation
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             _claim_compressor_attempt,
             _run_summary_dispatch,
         )
@@ -267,7 +277,7 @@ class TestStaleAttemptEndToEnd:
 
         gen1 = _claim_compressor_attempt(cc)
         assert gen1 == 1
-        with patch("agent.context_compressor.call_llm", side_effect=fake_call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", side_effect=fake_call_llm):
             t = threading.Thread(target=attempt_a, daemon=True)
             thread_a[0] = t
             t.start()
@@ -300,7 +310,7 @@ class TestStaleAttemptEndToEnd:
         from unittest.mock import patch
 
         from agent.auxiliary_client import AuxiliaryExplicitCancellation
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             _claim_compressor_attempt,
             _run_summary_dispatch,
         )
@@ -338,7 +348,7 @@ class TestStaleAttemptEndToEnd:
                 a_done.set()
 
         _claim_compressor_attempt(cc)
-        with patch("agent.context_compressor.call_llm", side_effect=fake_call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", side_effect=fake_call_llm):
             t = threading.Thread(target=attempt_a, daemon=True)
             thread_a[0] = t
             t.start()

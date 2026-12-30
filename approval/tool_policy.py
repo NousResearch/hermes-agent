@@ -206,7 +206,11 @@ def _policy_rules() -> list[ToolRule]:
 def evaluate_tool_policy(tool_name: str, args: Any) -> tuple[str | None, list[ToolRule], list[ToolRule]]:
     """``(verb, deciding_rules, matched_rules)``: the strictest verb among the matching rules (None when
     no rule matches), the rules carrying that verb, and every matching rule in config order."""
-    matched = [rule for rule in _policy_rules() if rule.matches(tool_name, args)]
+    names: tuple[str, ...] = (tool_name,)
+    if tool_name.startswith("mcp__"):
+        from tools.mcp.schema import names_for_user_rules  # health: allow PLC0415 -- heavy import, already loaded once an MCP tool exists
+        names = names_for_user_rules(tool_name)
+    matched = [rule for rule in _policy_rules() if any(rule.matches(name, args) for name in names)]
     if not matched:
         return None, [], []
     verb = max((rule.verb for rule in matched), key=_STRICTNESS.__getitem__)

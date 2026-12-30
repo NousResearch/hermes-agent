@@ -155,6 +155,48 @@ it('clips only visible covered siblings, follows resize, and releases styles and
   expect(disconnect).toHaveBeenCalledTimes(2)
 })
 
+it('reuses measured group rectangles to skip distant prompt reads', () => {
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  viewport.append(content)
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
+
+  const group = window.document.createElement('div')
+  group.dataset.slot = 'aui_message-group'
+  const prompt = window.document.createElement('div')
+  prompt.dataset.slot = 'aui_user-message-root'
+  const reply = window.document.createElement('div')
+  group.append(prompt, reply)
+  content.append(group)
+
+  const groupRect = vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(200, 500))
+  const promptRect = vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(200, 40))
+  vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(240, 400))
+
+  const Observer = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  vi.stubGlobal('IntersectionObserver', Observer)
+  vi.stubGlobal('ResizeObserver', Observer)
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+
+  renderHook(() =>
+    useStickyPromptClip({
+      contentRef: { current: content },
+      paneVisible: true,
+      rows: 'rows',
+      scrollRef: { current: viewport }
+    })
+  )
+
+  expect(groupRect).toHaveBeenCalled()
+  expect(promptRect).not.toHaveBeenCalled()
+})
+
 it('publishes the edge of a prompt at rest, and withdraws it while the prompt is pushed out', () => {
   const viewport = window.document.createElement('div')
   const content = window.document.createElement('div')

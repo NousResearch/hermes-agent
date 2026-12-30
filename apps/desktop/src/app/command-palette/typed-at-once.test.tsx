@@ -15,7 +15,7 @@ import { registry } from '@/contrib/registry'
 import type * as HermesApi from '@/hermes'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { type PluginAppActionId, runPluginAppAction } from '@/lib/keybinds/plugin-actions'
-import { $commandPaletteOpen, closeCommandPalette } from '@/store/command-palette'
+import { $commandPaletteOpen, closeCommandPalette, openCommandPalettePage } from '@/store/command-palette'
 import { closeFindBar } from '@/store/find-in-page'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -148,6 +148,45 @@ it('has its box focused before the shortcut ends, so the next letter cannot go e
   expect(doc.activeElement).toBe(box())
   expect(box()?.value).toBe('go')
   expect(composer.textContent).toBe('')
+})
+
+it('focuses a seeded page synchronously with the caret at the end', () => {
+  openCommandPalettePage('settings', 'seed')
+
+  expect(doc.activeElement).toBe(box())
+  expect(box()?.value).toBe('seed')
+  expect(box()?.selectionStart).toBe(4)
+  expect(box()?.selectionEnd).toBe(4)
+
+  press('x')
+  expect(box()?.value).toBe('seedx')
+})
+
+it('keeps Tab and Shift+Tab inside the modal palette', () => {
+  openCommandPalettePage('settings')
+
+  const back = doc.querySelector<HTMLButtonElement>('[role="dialog"] button')
+  expect(back).not.toBeNull()
+  expect(doc.activeElement).toBe(box())
+
+  press('Tab', { code: 'Tab' })
+  expect(doc.activeElement).toBe(back)
+
+  press('Tab', { code: 'Tab', shiftKey: true })
+  expect(doc.activeElement).toBe(box())
+
+  press('Tab', { code: 'Tab', shiftKey: true })
+  expect(doc.activeElement).toBe(back)
+})
+
+it('keeps the fixed palette outside a layout-contained portal host', () => {
+  pressShortcut()
+
+  const host = doc.querySelector<HTMLElement>('[data-slot="command-palette-portal"]')
+  const dialog = doc.querySelector<HTMLElement>('[role="dialog"]')
+  expect(host).not.toBeNull()
+  expect(dialog?.parentElement).toBe(host)
+  expect(host?.style.contain).not.toContain('layout')
 })
 
 it('keeps what is typed when the chat behind it asks for focus, and gives focus back on Escape', async () => {

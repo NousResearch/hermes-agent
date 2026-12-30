@@ -161,6 +161,26 @@ describe('requestTheme', () => {
     }
   })
 
+  it('cancels a pending transition release when the identical theme fast path runs', () => {
+    vi.useFakeTimers()
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame')
+
+    try {
+      skinPref.assign('default', 'noir')
+      modePref.assign('default', 'dark')
+      renderProbe()
+
+      act(() => ctx.setTheme('midnight'))
+      expect(window.document.documentElement.dataset.themeSwitching).toBeDefined()
+
+      act(() => ctx.setTheme('midnight'))
+      expect(cancel).toHaveBeenCalled()
+      expect(window.document.documentElement.dataset.themeSwitching).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([null, 'noir'])('keeps a late Marketplace pick in Work with fallback %s', fallback => {
     const work = 'saved-work-chat'
     $connection.set({ mode: 'local', sharedPrimary: true } as HermesConnection)

@@ -3,6 +3,12 @@ import type { HermesSkin } from '@hermes/shared/skin'
 import type { TranslucencyState } from '@hermes/shared/translucency'
 
 import type { ChallengeOutcome } from '../electron/challenge-window'
+import type {
+  ChatLockActionResult,
+  ChatLockErrorCode,
+  ChatLockSettings,
+  ChatLockSnapshot
+} from '../electron/chat-lock'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
 import type { RemoteLaunchTarget } from '../electron/feature-flags'
@@ -38,6 +44,25 @@ import type {
 import type { UpdateActiveWorkUnit } from './types/hermes'
 
 export {}
+
+export type { ChatLockActionResult, ChatLockErrorCode, ChatLockSettings, ChatLockSnapshot }
+
+export interface DesktopChatLockBridge {
+  snapshot?: ChatLockSnapshot | null
+  status: () => Promise<ChatLockSnapshot>
+  setPasscode: (passcode: string, recoveryPassphrase?: string) => Promise<ChatLockActionResult>
+  changePasscode: (currentPasscode: string, nextPasscode: string) => Promise<ChatLockActionResult>
+  regenerateRecoveryPassphrase: (currentPasscode: string, recoveryPassphrase: string) => Promise<ChatLockActionResult>
+  resetPasscode: (recoveryPassphrase: string) => Promise<ChatLockActionResult>
+  lockSession: (sessionId: string) => Promise<ChatLockActionResult>
+  unlockSession: (sessionId: string, passcode: string) => Promise<ChatLockActionResult>
+  removeLock: (sessionId: string, passcode: string) => Promise<ChatLockActionResult>
+  lockAll: () => Promise<ChatLockSnapshot>
+  updateSettings: (patch: Partial<ChatLockSettings>) => Promise<ChatLockSnapshot>
+  /** Reveal chat-lock.json in the OS file manager (unreadable-state recovery UI). */
+  revealLockFile: () => Promise<boolean>
+  onChanged: (callback: (snapshot: ChatLockSnapshot) => void) => () => void
+}
 
 export type DesktopMachineProfile = MachineProfile
 
@@ -526,6 +551,8 @@ declare global {
       /** This machine's shared UI preferences store (#145213): preload IPC natively,
        *  `/api/ui-preferences` on the Webapp. */
       uiPreferences?: UiPreferencesBridge
+      /** Desktop-only per-chat passcode lock (walk-away privacy, zero safeStorage). */
+      chatLock?: DesktopChatLockBridge
       setTranslucency?: (payload: TranslucencyState) => void
       setKeepAwake?: (mode: KeepAwakeMode) => void
       onKeepAwakeOffer?: (callback: () => void) => () => void

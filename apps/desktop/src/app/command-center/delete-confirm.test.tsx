@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
 import type { SessionInfo } from '@/hermes'
+import { $chatLock, DEFAULT_CHAT_LOCK_SETTINGS, resetChatLockForTests } from '@/store/chat-lock'
 import { $sessions } from '@/store/session'
 
 import { CommandCenterView } from './index'
@@ -81,5 +82,32 @@ describe('Command Center session delete confirmation (#99410)', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(onDeleteSession).not.toHaveBeenCalled()
+  })
+
+  it('masks locked session titles in the list, search, and delete confirmation dialog', async () => {
+    $chatLock.set({
+      cooldownUntil: null,
+      failedAttempts: 0,
+      hasPasscode: true,
+      hasRecoveryPassphrase: true,
+      lockedSessionIds: ['sess-1'],
+      settings: { ...DEFAULT_CHAT_LOCK_SETTINGS },
+      stateError: null,
+      unlockedSessionIds: []
+    })
+
+    try {
+      const { container } = renderCommandCenter(vi.fn(() => Promise.resolve()))
+
+      expect(container.textContent).not.toContain('Precious conversation')
+      expect(container.textContent).toContain('Locked chat')
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete session' }))
+      const dialog = await screen.findByRole('dialog')
+      expect(dialog.textContent).not.toContain('Precious conversation')
+      expect(dialog.textContent).toContain('Locked chat')
+    } finally {
+      resetChatLockForTests()
+    }
   })
 })

@@ -10,9 +10,46 @@ import type { HermesNotification } from './notification-types'
 interface NotificationHost {
   getMainWindow: () => BrowserWindow | null
   focusWindow: (window: BrowserWindow) => void
+  isSessionLocked?: (sessionId: string | undefined) => boolean
   platform?: NodeJS.Platform
   windowsStore?: boolean
   execPath?: string
+}
+
+export const REDACTED_LOCKED_NOTIFICATION_TEXT = 'New message in a locked chat'
+
+function resolveNotificationLockState(
+  payload: HermesNotification,
+  isSessionLocked?: (sessionId: string | undefined) => boolean
+): { focusSessionId: string | undefined; locked: boolean } {
+  // The renderer masks locked chats (lineage-aware) before dispatch; this exact-id
+  // check is defense-in-depth — main has no session-lineage lookup of its own.
+  const candidates = [payload?.focusSessionId, payload?.sessionId]
+  const locked = Boolean(isSessionLocked && candidates.some(id => Boolean(id) && isSessionLocked(id)))
+  const focusSessionId = payload?.focusSessionId || payload?.sessionId
+
+  return { focusSessionId, locked }
+}
+
+function buildNativeNotificationOptions(
+  payload: HermesNotification,
+  isSessionLocked?: (sessionId: string | undefined) => boolean
+) {
+  const { focusSessionId, locked } = resolveNotificationLockState(payload, isSessionLocked)
+  const actions = !locked && Array.isArray(payload?.actions) ? payload.actions : []
+  const icon = typeof payload?.icon === 'string' && payload.icon.trim() ? payload.icon.trim() : undefined
+
+  return {
+    actions,
+    focusSessionId,
+    options: {
+      title: locked ? 'Hermes' : payload?.title || 'Hermes',
+      body: locked ? REDACTED_LOCKED_NOTIFICATION_TEXT : payload?.body || '',
+      silent: Boolean(payload?.silent),
+      ...(icon ? { icon } : {}),
+      actions: actions.map(action => ({ type: 'button' as const, text: String(action?.text || '') }))
+    }
+  }
 }
 
 interface NativeNotifications {
@@ -42,6 +79,7 @@ export function requestAttention(window: BrowserWindow | null | undefined): void
 export function registerNativeNotifications({
   getMainWindow,
   focusWindow,
+  isSessionLocked,
   platform = process.platform,
   windowsStore = Boolean(process.windowsStore),
   execPath = process.execPath
@@ -103,21 +141,15 @@ export function registerNativeNotifications({
       return deliveries.get(key) ?? false
     }
 
-    const actions = Array.isArray(payload?.actions) ? payload.actions : []
-    const icon = typeof payload?.icon === 'string' && payload.icon.trim() ? payload.icon.trim() : undefined
-
-    const options = {
-      title: payload?.title || 'Hermes',
-      body: payload?.body || '',
-      silent: Boolean(payload?.silent),
-      ...(icon ? { icon } : {}),
-      actions: actions.map(action => ({ type: 'button' as const, text: String(action?.text || '') }))
-    }
+    const { actions, focusSessionId: resolvedFocusId, options } = buildNativeNotificationOptions(
+      payload,
+      isSessionLocked
+    )
 
     // Register the shared delivery promise synchronously before any async import so
     // concurrent peer renderers on the first Linux toast await the same outcome.
     const delivery = (async () => {
-      const launch = isMsix ? launches.describe(options, payload?.focusSessionId) : undefined
+      const launch = isMsix ? launches.describe(options, resolvedFocusId) : undefined
 
       const notification = isLinux
         ? (await getLinuxNotifications()).create(options)
@@ -132,10 +164,8 @@ export function registerNativeNotifications({
 
         focusWindow(window)
 
-        const focusSessionId = payload?.focusSessionId || payload?.sessionId
-
-        if (focusSessionId) {
-          window.webContents.send('hermes:focus-session', focusSessionId)
+        if (resolvedFocusId) {
+          window.webContents.send('hermes:focus-session', resolvedFocusId)
         }
 
         if (payload?.activate || payload?.notifyId) {

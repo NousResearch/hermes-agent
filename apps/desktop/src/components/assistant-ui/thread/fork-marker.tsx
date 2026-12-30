@@ -4,9 +4,9 @@ import { cloneElement, type MouseEvent, type ReactElement, useContext, useMemo }
 import { usePortalBranchCopy } from '@/app/chat/sidebar/portal/portal-branch-copy'
 import { openSession, openSessionIntentFromModifiers } from '@/app/open-session'
 import { StableNavigateContext } from '@/app/stable-navigate'
-import { sessionTitle } from '@/lib/chat-runtime'
 import { forkParentId } from '@/lib/session-branch-tree'
 import { useStoresSelector } from '@/lib/use-session-slice'
+import { $lockedHiddenSessionIds, maskedSessionTitle } from '@/store/chat-lock'
 import {
   $cronSessions,
   $messagingSessions,
@@ -250,7 +250,7 @@ export function useBranchForkInfo(
   sessionKey: string | null | undefined,
   enabled: boolean
 ): BranchForkInfo | null {
-  const serialized = useStoresSelector([$sessions, $messagingSessions, $cronSessions], () => {
+  const serialized = useStoresSelector([$sessions, $messagingSessions, $cronSessions, $lockedHiddenSessionIds], () => {
     if (!enabled) {
       return ''
     }
@@ -275,7 +275,7 @@ export function useBranchForkInfo(
     }
 
     const parent = findParentInPool(pool, parentId, current)
-    const parentTitle = parent ? sessionTitle(parent) : ''
+    const parentTitle = parent ? maskedSessionTitle(parent) : ''
     const owner = sessionOwnerRouteFromRow(parent ?? current)
     const forkAfterRowId =
       typeof current.fork_after_row_id === 'number' &&

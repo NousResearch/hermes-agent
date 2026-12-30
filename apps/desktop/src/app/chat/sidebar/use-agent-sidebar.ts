@@ -8,6 +8,7 @@ import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/sess
 import { useRowHandlers } from '@/lib/use-row-handlers'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
+import { $lockedHiddenSessionIds, isSessionLockedHidden } from '@/store/chat-lock'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -199,6 +200,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const messaging = useStore($messagingSessions)
   const cron = useStore($cronSessions)
   const removed = useStore($removedSessionIds)
+  const lockedHidden = useStore($lockedHiddenSessionIds)
   const carried = useStore($portalCarriedSessions)
   const portalProjectSessions = useStore($portalProjectSessions)
   const portalNonExplicitShelf = useStore($portalNonExplicitShelfSessions)
@@ -338,11 +340,21 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   )
 
   const matches = useCallback(
-    (row: SessionInfo) =>
-      !trimmedQuery ||
-      sessionMatchesSearch(row, trimmedQuery) ||
-      (row.profile ?? 'default').toLowerCase().includes(trimmedQuery.toLowerCase()),
-    [trimmedQuery]
+    (row: SessionInfo) => {
+      if (!trimmedQuery) {
+        return true
+      }
+
+      if (lockedHidden.size > 0 && isSessionLockedHidden(row.id, row._lineage_root_id)) {
+        return false
+      }
+
+      return (
+        sessionMatchesSearch(row, trimmedQuery) ||
+        (row.profile ?? 'default').toLowerCase().includes(trimmedQuery.toLowerCase())
+      )
+    },
+    [lockedHidden, trimmedQuery]
   )
 
   const search = useSimplifiedSessionSearch(trimmedQuery)
@@ -360,7 +372,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         [
           ...searchHitsWithoutCopies(search.rows, shown, listed, ambientOwner, installIdOf),
           ...shown.map(row => withReportedActivity(row, search.reportedActivity))
-        ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
+        ]
+          .filter(row => lockedHidden.size === 0 || !isSessionLockedHidden(row.id, row._lineage_root_id))
+          .map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
       ).values()
     ]
   }, [
@@ -369,6 +383,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     archivedCandidates,
     installIdOf,
     isSearching,
+    lockedHidden,
     matches,
     restingPool,
     search.reportedActivity,

@@ -52,6 +52,7 @@ import { primaryRouteSelectedSessionId, routeSessionId } from '../routes'
 
 import { ChatDropOverlay } from './chat-drop-overlay'
 import { ChatHeader } from './chat-header'
+import { ChatLockGate, useChatViewLockState } from './chat-lock-view'
 import {
   composerAcceptsDrops,
   composerShowsEmpty,
@@ -656,6 +657,7 @@ const ChatViewContent = memo(function ChatViewContent({
   // A tile IS its session — no route involved, never "mismatched".
   const routedSessionId = isPrimary ? routeSessionId(location.pathname) : selectedSessionId
   const isRoutedSessionView = Boolean(routedSessionId)
+  const chatLock = useChatViewLockState(selectedSessionId, transcriptStoredSessionId, routedSessionId, sessions)
 
   // The URL points at a session the store hasn't loaded yet (sidebar / cmd-K /
   // direct nav). Derived in render so the swap reads instantly: the same frame
@@ -739,7 +741,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
   const { dragKind, dropHandlers } = useConversationFileDrop({
     cwd: currentCwd,
-    enabled: composerAcceptsDrops(showChatBar, readOnlyByFreeTier),
+    enabled: composerAcceptsDrops(showChatBar, readOnlyByFreeTier || chatLock.locked),
     target: composerScope.target
   })
 
@@ -775,103 +777,107 @@ const ChatViewContent = memo(function ChatViewContent({
         />
       )}
 
-      {/* Profile switch status (rail picks, bot wakes, paint-first sync). In
-          flow above the thread — never over it — and primary-only: a switch
-          re-homes the primary surface; a tile keeps showing its own session. */}
-      {isPrimary && (
-        <ChatSwitchIndicator failure={profileSwitchFailure} syncing={hydrationSyncProfile} target={switchTarget} />
-      )}
-
-      {/* Mounted for the primary AND every tile, each scoped to its own session
-          so a tiled/background session's blocking prompt surfaces instead of
-          stalling to timeout. Sessionless prompts render in the window shell. */}
-      <PromptOverlays sessionId={activeSessionId} />
-
-      <ChatRuntimeBoundary
-        busy={busy}
-        onCancel={haltRun}
-        onEdit={onEdit}
-        onReload={onReload}
-        onThreadMessagesChange={onThreadMessagesChange}
-        readOnly={readOnlyByFreeTier || Boolean(connection.notice)}
-        routeOwner={routeOwner}
-        sessionKey={composerSessionKey(queueSessionKey, activeSessionId)}
-        suppressMessages={routeSessionMismatch}
-      >
-        <div
-          className="relative min-h-0 max-w-full flex-1 overflow-hidden bg-(--ui-chat-surface-background) contain-[style]"
-          data-intro-holding={introHoldsThread ? '' : undefined}
-          data-slot="composer-bounds"
-          {...dropHandlers}
-        >
-          <Thread
-            clampToComposer={showChatBar}
-            cwd={currentCwd}
-            gateway={gateway}
-            intro={landing.intro}
-            loading={threadLoading}
-            {...writableActions(writable, { onBranchInNewChat, onRestoreToMessage, onRetryFailedTurn: onReload })}
-            onCancel={haltRun}
-            onDismissError={onDismissError}
-            scrollProfile={modelOptionsProfile || activeGatewayProfile}
-            sessionId={activeSessionId}
-            sessionKey={threadKey}
-          />
-          {classicPrimary && <IntroCopy />}
-          <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
-          {connection.blocksFullPane && routedSessionId && (
-            <ResumeExhaustedOverlay historySignIn={connection.historySignIn} onRetryResume={onRetryResume} sessionId={routedSessionId} />
+      <ChatLockGate lock={chatLock} renderUnlocked={() => (
+          <>
+          {/* Profile switch status (rail picks, bot wakes, paint-first sync). In
+              flow above the thread — never over it — and primary-only: a switch
+              re-homes the primary surface; a tile keeps showing its own session. */}
+          {isPrimary && (
+            <ChatSwitchIndicator failure={profileSwitchFailure} syncing={hydrationSyncProfile} target={switchTarget} />
           )}
-          {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
-          <ClassicComposerHeartField />
-          {/* A session drag hovering an EDGE hands the visual to the zone
-              target; the link overlay shows only for the center region. */}
-          <ChatDropOverlay kind={overlayKind} />
-        </div>
-        {/* The slot is the surface's own child, so a trial-ended notice is never clipped off-screen with the popped-out dock. */}
-        {showChatBar && (
-          <ComposerSlot awaitingInput={awaitingInput} busy={busy} empty={composerEmpty} fallback={<ChatBarFallback />} focused={surfaceFocused} onCancel={haltRun} ownerConnectionId={ownerConnectionId}>
-            <FloatingComposerSurface
-              overlay={{ busy, focused: surfaceFocused, landing: landing.centered, sessionId: activeSessionId }}
-              suppressOverlay={routeSessionMismatch}
+
+          {/* Mounted for the primary AND every tile, each scoped to its own session
+              so a tiled/background session's blocking prompt surfaces instead of
+              stalling to timeout. Sessionless prompts render in the window shell. */}
+          <PromptOverlays sessionId={activeSessionId} />
+
+          <ChatRuntimeBoundary
+            busy={busy}
+            onCancel={haltRun}
+            onEdit={onEdit}
+            onReload={onReload}
+            onThreadMessagesChange={onThreadMessagesChange}
+            readOnly={readOnlyByFreeTier || Boolean(connection.notice)}
+            routeOwner={routeOwner}
+            sessionKey={composerSessionKey(queueSessionKey, activeSessionId)}
+            suppressMessages={routeSessionMismatch}
+          >
+            <div
+              className="relative min-h-0 max-w-full flex-1 overflow-hidden bg-(--ui-chat-surface-background) contain-[style]"
+              data-intro-holding={introHoldsThread ? '' : undefined}
+              data-slot="composer-bounds"
+              {...dropHandlers}
             >
-              <ChatBar
-                busy={busy}
-                connection={connection}
+              <Thread
+                clampToComposer={showChatBar}
                 cwd={currentCwd}
-                disabled={composerLanding.disabled}
-                focusKey={activeSessionId}
-                freshDraftKey={freshDraftKey}
                 gateway={gateway}
-                landing={composerLanding.around}
-                onAddContextRef={onAddContextRef}
-                onAddUrl={onAddUrl}
-                onAttachDroppedItems={onAttachDroppedItems}
-                onAttachImageBlob={onAttachImageBlob}
-                onAttachPastedText={onAttachPastedText}
-                onCancel={onCancel}
-                onChangeCwd={onChangeCwd}
-                onPasteClipboardImage={onPasteClipboardImage}
-                onPickFiles={onPickFiles}
-                onPickFilesOrPhotos={onPickFilesOrPhotos}
-                onPickFolders={onPickFolders}
-                onPickImages={onPickImages}
-                onRemoveAttachment={onRemoveAttachment}
-                onStartVoiceChat={onStartVoiceChat}
-                onSteer={onSteer}
-                onSteerHidden={onSteerHidden}
-                onSubmit={onSubmit}
-                onTranscribeAudio={onTranscribeAudio}
-                profile={modelOptionsProfile || activeGatewayProfile}
-                queueSessionKey={queueSessionKey}
+                intro={landing.intro}
+                loading={threadLoading}
+                {...writableActions(writable, { onBranchInNewChat, onRestoreToMessage, onRetryFailedTurn: onReload })}
+                onCancel={haltRun}
+                onDismissError={onDismissError}
+                scrollProfile={modelOptionsProfile || activeGatewayProfile}
                 sessionId={activeSessionId}
-                sessionLoading={holdComposer(loadingSession, awaitingBinding, connection.connectionUnusable)}
-                state={chatBarState}
+                sessionKey={threadKey}
               />
-            </FloatingComposerSurface>
-          </ComposerSlot>
-        )}
-      </ChatRuntimeBoundary>
+              {classicPrimary && <IntroCopy />}
+              <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
+              {connection.blocksFullPane && routedSessionId && (
+                <ResumeExhaustedOverlay historySignIn={connection.historySignIn} onRetryResume={onRetryResume} sessionId={routedSessionId} />
+              )}
+              {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
+              <ClassicComposerHeartField />
+              {/* A session drag hovering an EDGE hands the visual to the zone
+                  target; the link overlay shows only for the center region. */}
+              <ChatDropOverlay kind={overlayKind} />
+            </div>
+            {/* The slot is the surface's own child, so a trial-ended notice is never clipped off-screen with the popped-out dock. */}
+            {showChatBar && (
+              <ComposerSlot awaitingInput={awaitingInput} busy={busy} empty={composerEmpty} fallback={<ChatBarFallback />} focused={surfaceFocused} onCancel={haltRun} ownerConnectionId={ownerConnectionId}>
+                <FloatingComposerSurface
+                  overlay={{ busy, focused: surfaceFocused, landing: landing.centered, sessionId: activeSessionId }}
+                  suppressOverlay={routeSessionMismatch}
+                >
+                  <ChatBar
+                    busy={busy}
+                    connection={connection}
+                    cwd={currentCwd}
+                    disabled={composerLanding.disabled}
+                    focusKey={activeSessionId}
+                    freshDraftKey={freshDraftKey}
+                    gateway={gateway}
+                    landing={composerLanding.around}
+                    onAddContextRef={onAddContextRef}
+                    onAddUrl={onAddUrl}
+                    onAttachDroppedItems={onAttachDroppedItems}
+                    onAttachImageBlob={onAttachImageBlob}
+                    onAttachPastedText={onAttachPastedText}
+                    onCancel={onCancel}
+                    onChangeCwd={onChangeCwd}
+                    onPasteClipboardImage={onPasteClipboardImage}
+                    onPickFiles={onPickFiles}
+                    onPickFilesOrPhotos={onPickFilesOrPhotos}
+                    onPickFolders={onPickFolders}
+                    onPickImages={onPickImages}
+                    onRemoveAttachment={onRemoveAttachment}
+                    onStartVoiceChat={onStartVoiceChat}
+                    onSteer={onSteer}
+                    onSteerHidden={onSteerHidden}
+                    onSubmit={onSubmit}
+                    onTranscribeAudio={onTranscribeAudio}
+                    profile={modelOptionsProfile || activeGatewayProfile}
+                    queueSessionKey={queueSessionKey}
+                    sessionId={activeSessionId}
+                    sessionLoading={holdComposer(loadingSession, awaitingBinding, connection.connectionUnusable)}
+                    state={chatBarState}
+                  />
+                </FloatingComposerSurface>
+              </ComposerSlot>
+            )}
+          </ChatRuntimeBoundary>
+          </>
+        )} />
     </div>
   )
 })

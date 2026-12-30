@@ -9,7 +9,6 @@ import { getPendingMemoryWrites, getProfiles } from '@/hermes'
 import type { Translations } from '@/i18n'
 import { translateNow } from '@/i18n/runtime'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
-import { sessionTitle } from '@/lib/chat-runtime'
 import { mergeCompressedTranscript } from '@/lib/compressed-transcript'
 import {
   type CommandsCatalogLike,
@@ -30,6 +29,7 @@ import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/
 import { isMissingPendingMemoryEndpoint } from '@/lib/pending-memory-endpoint'
 import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning-slash'
 import { setSessionYolo } from '@/lib/yolo-session'
+import { matchUnlockedResumeSession } from '@/store/chat-lock'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
 import type { ComposerAttachment } from '@/store/composer'
@@ -1838,12 +1838,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         }
 
         const sessions = $sessions.get()
-        const lower = query.toLowerCase()
-
-        const match =
-          sessions.find(session => session.id === query) ||
-          sessions.find(session => sessionTitle(session).toLowerCase().includes(lower)) ||
-          sessions.find(session => (session.preview ?? '').toLowerCase().includes(lower))
+        const match = matchUnlockedResumeSession(sessions, query)
 
         if (!match) {
           const focused = $focusedStoredSessionId.get()

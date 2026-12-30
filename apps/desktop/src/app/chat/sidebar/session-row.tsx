@@ -15,6 +15,7 @@ import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
+import { enChatLock } from '@/i18n/en_chat_lock'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { pathLeaf } from '@/lib/display-path'
 import { triggerHaptic } from '@/lib/haptics'
@@ -26,6 +27,7 @@ import { handoffOriginSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { useIsSessionLockedHidden } from '@/store/chat-lock'
 import { $sidebarRowMeta } from '@/store/layout'
 import { normalizeProfileKey } from '@/store/profile'
 import { $projects } from '@/store/projects'
@@ -126,6 +128,42 @@ function formatAge(seconds: number, r: Translations['sidebar']['row']): string {
   return unit === 'second' ? r.ageNow : `${value}${r[AGE_KEY[unit]]}`
 }
 
+function sessionRowLeadGlyph(lockedHidden: boolean, archived: boolean | undefined) {
+  if (lockedHidden) {
+    return (
+      <SidebarRowLeadGlyph className="text-(--ui-text-tertiary)">
+        <Codicon data-slot="session-lock-icon" name="lock" size="0.75rem" />
+      </SidebarRowLeadGlyph>
+    )
+  }
+
+  if (archived) {
+    return (
+      <SidebarRowLeadGlyph className="text-(--ui-text-quaternary)">
+        <Codicon name="archive" size="0.75rem" />
+      </SidebarRowLeadGlyph>
+    )
+  }
+
+  return null
+}
+
+function sessionRowCardPreview(session: SessionInfo, rowMeta: readonly string[], lockedHidden: boolean) {
+  if (lockedHidden || !session.preview || !rowMeta.includes('preview')) {
+    return null
+  }
+
+  return (
+    <span className={cn('min-w-0 truncate text-[0.625rem] text-(--ui-text-quaternary)', SIDEBAR_TRUNCATED_LEADING)}>
+      {session.preview}
+    </span>
+  )
+}
+
+function sessionRowDisplayTitle(session: SessionInfo, lockedHidden: boolean, t: Translations): string {
+  return lockedHidden ? (t.chatLock ?? enChatLock).lockedChatTitle : sessionTitle(session)
+}
+
 function SidebarSessionRowImpl({
   session,
   branchStem,
@@ -151,13 +189,18 @@ function SidebarSessionRowImpl({
   const { t } = useI18n()
   const r = t.sidebar.row
   const { cancelPrewarm, notePointerMove, startPrewarm } = useProfilePrewarm(session.profile)
-  const title = sessionTitle(session)
+  const lockedHidden = useIsSessionLockedHidden(session.id, session._lineage_root_id)
+  const title = sessionRowDisplayTitle(session, lockedHidden, t)
   const density = useStore($sessionListDensity)
 
-  const details = sessionRowDetails(session, {
-    messageCount: t.sidebar.messageCount,
-    toolCallCount: t.sidebar.toolCallCount
-  })
+  const details = sessionRowDetails(
+    session,
+    {
+      messageCount: t.sidebar.messageCount,
+      toolCallCount: t.sidebar.toolCallCount
+    },
+    { locked: lockedHidden }
+  )
 
   const timestamp = session.last_active || session.started_at
   const age = formatAge(timestamp, r)
@@ -280,13 +323,8 @@ function SidebarSessionRowImpl({
   // this row: only rows whose own fraction changes repaint on todo events.
   const todoProgress = useStoreSelector($todoProgressBySession, progress => (card ? progress[session.id] : undefined))
 
-  // An archived session has no live status to paint, so the archive glyph takes
-  // the lead slot the dot would occupy instead of adding a column of its own.
-  const lead = session.archived ? (
-    <SidebarRowLeadGlyph className="text-(--ui-text-quaternary)">
-      <Codicon name="archive" size="0.75rem" />
-    </SidebarRowLeadGlyph>
-  ) : null
+  // An archived or locked session has a dedicated lead glyph instead of adding a column.
+  const lead = sessionRowLeadGlyph(lockedHidden, session.archived)
 
   // The trailing metadata sits in normal flow and the kebab lifts out of it,
   // so this cluster's intrinsic width IS the metadata's. In the one-line row
@@ -626,16 +664,7 @@ function SidebarSessionRowImpl({
                       </SidebarRowLabel>
                     </OverflowTip>
                   </RowButton>
-                  {session.preview && rowMeta.includes('preview') ? (
-                    <span
-                      className={cn(
-                        'min-w-0 truncate text-[0.625rem] text-(--ui-text-quaternary)',
-                        SIDEBAR_TRUNCATED_LEADING
-                      )}
-                    >
-                      {session.preview}
-                    </span>
-                  ) : null}
+                  {sessionRowCardPreview(session, rowMeta, lockedHidden)}
                 </div>
                 {model || size || todoProgress ? (
                   <span

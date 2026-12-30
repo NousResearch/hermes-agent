@@ -8,8 +8,8 @@ import { $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/p
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { runtimeTranslations } from '@/i18n/runtime'
-import { sessionTitle } from '@/lib/chat-runtime'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
+import { maskedSessionTitle } from '@/store/chat-lock'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
@@ -354,7 +354,7 @@ export function deleteProvisionalChat(
   void confirm({
     busyLabel: r.deleting,
     confirmLabel: t.common.delete,
-    description: r.deleteDesc(sessionTitle(row)),
+    description: r.deleteDesc(maskedSessionTitle(row, t)),
     destructive: true,
     doneLabel: r.deleted,
     onConfirm: async () => {

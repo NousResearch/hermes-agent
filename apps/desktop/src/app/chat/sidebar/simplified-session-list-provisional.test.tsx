@@ -8,6 +8,7 @@ import { HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $chatLock, DEFAULT_CHAT_LOCK_SETTINGS, resetChatLockForTests } from '@/store/chat-lock'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -352,4 +353,50 @@ describe('deleting a provisional new-chat row', () => {
       expect(collectCurrentProvisionalChats('Untitled chat')).toEqual([])
     }
   )
+
+  it('masks locked provisional rows and locked branch-of parent titles in accessible labels', () => {
+    const lockedProvisional = makeSessionInfo({
+      connection_id: 'local',
+      id: 'draft-locked',
+      profile: 'default',
+      provisional: true,
+      title: 'Secret Draft Title'
+    })
+    const lockedParent = makeSessionInfo({
+      connection_id: 'local',
+      id: 'parent-locked',
+      profile: 'default',
+      title: 'Secret Parent Chat'
+    })
+    const childBranch = makeSessionInfo({
+      _branched_from: 'parent-locked',
+      connection_id: 'local',
+      id: 'child-open',
+      parent_session_id: 'parent-locked',
+      profile: 'default',
+      title: 'Visible Branch'
+    })
+
+    $chatLock.set({
+      cooldownUntil: null,
+      failedAttempts: 0,
+      hasPasscode: true,
+      hasRecoveryPassphrase: true,
+      lockedSessionIds: ['draft-locked', 'parent-locked'],
+      settings: { ...DEFAULT_CHAT_LOCK_SETTINGS },
+      stateError: null,
+      unlockedSessionIds: []
+    })
+
+    try {
+      const { container } = mount([lockedProvisional, lockedParent, childBranch])
+      expect(container.textContent).not.toContain('Secret Draft Title')
+      expect(container.textContent).not.toContain('Secret Parent Chat')
+      expect(container.innerHTML).not.toContain('Secret Draft Title')
+      expect(container.innerHTML).not.toContain('Secret Parent Chat')
+      expect(container.textContent).toContain('Locked chat')
+    } finally {
+      resetChatLockForTests()
+    }
+  })
 })

@@ -1,9 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/client'
 import type { SessionInfo, SessionSearchResponse } from '@/hermes'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
+import { $lockedHiddenSessionIds, isSessionLockedHidden } from '@/store/chat-lock'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { useMachineLinkCheck } from '@/store/machine-status'
 import { $profiles } from '@/store/profile'
@@ -61,6 +62,7 @@ function mergeHits(results: PromiseSettledResult<SearchHit[]>[], pending: boolea
 export function useSimplifiedSessionSearch(query: string) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
+  const lockedHidden = useStore($lockedHiddenSessionIds)
   const owner = useSimplifiedOwner()
   const linkOpen = useMachineLinkCheck({ liveOnly: true })
   const [state, setState] = useState({
@@ -162,7 +164,7 @@ export function useSimplifiedSessionSearch(query: string) {
 
       // Canonical chats have their own row and opening flow; never expose ordinary session actions.
       return response.results
-        .filter(hit => hit.title !== CANONICAL_CHAT_TITLE)
+        .filter(hit => hit.title !== CANONICAL_CHAT_TITLE && !isSessionLockedHidden(hit.session_id))
         .map(hit => ({
           connectionId,
           profile: (hit.profile ?? '').trim() || scope.profile,
@@ -206,5 +208,13 @@ export function useSimplifiedSessionSearch(query: string) {
     })
   }
 
-  return { ...state, saveUnread }
+  const visibleRows = useMemo(
+    () =>
+      lockedHidden.size === 0
+        ? state.rows
+        : state.rows.filter(row => !isSessionLockedHidden(row.id, row._lineage_root_id)),
+    [lockedHidden, state.rows]
+  )
+
+  return { ...state, rows: visibleRows, saveUnread }
 }

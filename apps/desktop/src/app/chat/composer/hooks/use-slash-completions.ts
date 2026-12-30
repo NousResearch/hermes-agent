@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import { $appLocaleVersion, translateNow, useI18n } from '@/i18n'
-import { sessionTitle } from '@/lib/chat-runtime'
 import {
   type CommandsCatalogLike,
   desktopSkinSlashCompletions,
@@ -19,6 +18,7 @@ import {
 } from '@/lib/desktop-slash-commands'
 import { $slashCompletionsEpoch, cachedSlashCompletion, hasCachedSlashCompletion } from '@/lib/slash-completion-cache'
 import { normalize } from '@/lib/text'
+import { isSessionLockedHidden, maskedSessionTitle } from '@/store/chat-lock'
 import { onboardingChatStore } from '@/store/onboarding-session'
 import { $sessions } from '@/store/session'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
@@ -69,9 +69,10 @@ function sessionCompletions(search: string): CompletionEntry[] {
           .get()
           .filter(
             session =>
-              sessionTitle(session).toLowerCase().includes(needle) ||
-              (session.preview ?? '').toLowerCase().includes(needle) ||
-              session.id.toLowerCase().includes(needle)
+              !isSessionLockedHidden(session.id, session._lineage_root_id) &&
+              (maskedSessionTitle(session).toLowerCase().includes(needle) ||
+                (session.preview ?? '').toLowerCase().includes(needle) ||
+                session.id.toLowerCase().includes(needle))
           )
       : $sessions.get()
   ).slice(0, SESSION_INLINE_LIMIT)
@@ -81,12 +82,16 @@ function sessionCompletions(search: string): CompletionEntry[] {
     return []
   }
 
-  const items: CompletionEntry[] = matches.map(session => ({
-    text: `/resume ${session.id}`,
-    display: sessionTitle(session),
-    meta: (session.preview ?? '').trim(),
-    group: translateNow('sidebar.sessions')
-  }))
+  const items: CompletionEntry[] = matches.map(session => {
+    const locked = isSessionLockedHidden(session.id, session._lineage_root_id)
+
+    return {
+      text: `/resume ${session.id}`,
+      display: maskedSessionTitle(session),
+      meta: locked ? '' : (session.preview ?? '').trim(),
+      group: translateNow('sidebar.sessions')
+    }
+  })
 
   // Trailing "more" affordance (Cursor-style): picking it opens the full
   // session picker overlay directly. `text` stays a bare `/resume` so that

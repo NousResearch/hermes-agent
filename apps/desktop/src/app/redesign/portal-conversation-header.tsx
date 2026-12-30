@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { PortalChatLockButton } from '@/app/chat/chat-lock-button'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView } from '@/app/routes'
@@ -402,6 +403,7 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
         ref={publishHost}
       />
       {!compact && <PortalChatsToggle variant="simple" />}
+      <PortalChatLockButton paneId={paneId} variant="portal-simple" />
       <PortalSimplePanelToggle />
     </div>
   )
@@ -444,6 +446,7 @@ function PortalSimpleStackedTools({ paneId }: { paneId: string }) {
   return (
     <div className="portal-chat-bar-tools" data-slot="portal-simple-stacked-tools">
       <PortalChatsToggle />
+      <PortalChatLockButton paneId={paneId} />
       <PortalSidePanelToggle />
     </div>
   )
@@ -463,6 +466,7 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
   return (
     <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
       <PortalChatsToggle />
+      <PortalChatLockButton paneId={paneId} />
       <PortalTerminalToggle />
       <PortalSidePanelToggle />
       <PortalViewMenu />

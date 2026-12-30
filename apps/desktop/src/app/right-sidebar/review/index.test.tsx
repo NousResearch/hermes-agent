@@ -5,6 +5,7 @@ import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
+import { $chatLock, DEFAULT_CHAT_LOCK_SETTINGS, resetChatLockForTests } from '@/store/chat-lock'
 import { $panesFlipped } from '@/store/layout'
 import {
   $reviewDetectedRepos,
@@ -278,5 +279,31 @@ describe('ReviewPane pinned chat', () => {
     expect(container.querySelector('[data-slot="review-pinned-chat"]')?.textContent).toBe(
       'Pinned to Nightly cron repo-b'
     )
+  })
+
+  it('masks a locked pinned chat title in the review header', () => {
+    $sessions.set([{ id: 'chat-a', title: 'Chat A repo-a' } as never, { id: 'chat-b', title: 'Secret Board Memo' } as never])
+    $chatLock.set({
+      cooldownUntil: null,
+      failedAttempts: 0,
+      hasPasscode: true,
+      hasRecoveryPassphrase: true,
+      lockedSessionIds: ['chat-b'],
+      settings: { ...DEFAULT_CHAT_LOCK_SETTINGS },
+      stateError: null,
+      unlockedSessionIds: []
+    })
+
+    try {
+      $reviewScopeTarget.set('tile:chat-b')
+      focus('workspace')
+      const { container } = renderPane()
+
+      const banner = container.querySelector('[data-slot="review-pinned-chat"]')?.textContent ?? ''
+      expect(banner).not.toContain('Secret Board Memo')
+      expect(banner).toContain('Locked chat')
+    } finally {
+      resetChatLockForTests()
+    }
   })
 })

@@ -46,6 +46,7 @@ import { subscribeRuntimeI18nLocale } from '@/i18n/runtime'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useStoresSelector } from '@/lib/use-session-slice'
+import { $lockedHiddenSessionIds, isSessionLockedHidden } from '@/store/chat-lock'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds, pinSession } from '@/store/layout'
@@ -1000,7 +1001,14 @@ export function tileStoredRow(storedSessionId: string): SessionInfo | undefined 
 
 /** What `tileStoredRow` reads. A tab only re-renders for its own changes, so a part of it that
  *  shows the stored row has to hear about the row itself. */
-const TILE_ROW_STORES = [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows, $projectTree]
+const TILE_ROW_STORES = [
+  $sessions,
+  $cronSessions,
+  $messagingSessions,
+  $unlistedSessionOwnerRows,
+  $projectTree,
+  $lockedHiddenSessionIds
+]
 
 /** One-shot by-id title fill for restored tiles that never mount (#94167).
  *  A restored background tab has no runtimeId and does not mount its pane, so
@@ -1107,6 +1115,11 @@ export function startTileBackendIdentityGuard(activeConnection = () => $connecti
  *  skipping the re-register that hands the tab back to this string. */
 export function tileTitle(storedSessionId: string): string {
   const stored = tileStoredRow(storedSessionId)
+
+  if (isSessionLockedHidden(storedSessionId, stored?._lineage_root_id)) {
+    return runtimeTranslations().chatLock.lockedChatTitle
+  }
+
   const explicit = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.workspaceTabTitle
 
   if (!stored) {
@@ -1152,6 +1165,12 @@ function tileWorkspaceScope(storedSessionId: string): Parameters<typeof workspac
 /** The tab's CAPTION: a bot chat's owner name over the canonical stored title
  *  (#99152). The menu keeps `tileTitle` — rename/delete show the real row. */
 function tileCaption(storedSessionId: string): string {
+  const stored = tileStoredRow(storedSessionId)
+
+  if (isSessionLockedHidden(storedSessionId, stored?._lineage_root_id)) {
+    return runtimeTranslations().chatLock.lockedChatTitle
+  }
+
   return workspaceOwnerTitle(
     tileTitle(storedSessionId),
     $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId),
@@ -1163,6 +1182,15 @@ function tileCaption(storedSessionId: string): string {
  *  Resolved at drag time, so an unsent tab drags under its draft name. */
 function tileDragPayload(storedSessionId: string): SessionDragPayload {
   const stored = tileStoredRow(storedSessionId)
+
+  if (isSessionLockedHidden(storedSessionId, stored?._lineage_root_id)) {
+    return {
+      id: storedSessionId,
+      profile: stored?.profile ?? '',
+      title: runtimeTranslations().chatLock.lockedChatTitle
+    }
+  }
+
   const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
 
   const title =
@@ -1484,7 +1512,8 @@ export const watchSessionTiles = paneMirror<SessionTile>({
     $portalShell,
     $projectTree,
     $workspaceOwnerLabels,
-    $workspaceOwnerChats
+    $workspaceOwnerChats,
+    $lockedHiddenSessionIds
   ],
   key: t => t.storedSessionId,
   prefix: 'session-tile',
@@ -1503,6 +1532,11 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   // send lists the chat; classic keeps the registered placeholder exactly as before.
   tabTitle: storedSessionId => {
     const stored = tileStoredRow(storedSessionId)
+
+    if (isSessionLockedHidden(storedSessionId, stored?._lineage_root_id)) {
+      return null
+    }
+
     const explicit = $sessionTiles.get().some(
       tile => tile.storedSessionId === storedSessionId && tile.workspaceTabTitle
     )

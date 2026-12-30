@@ -12,7 +12,6 @@ import { Tip } from '@/components/ui/tooltip'
 import { getActionStatus, getLogs, getStatus, getUsageAnalytics, restartGateway, updateHermes } from '@/hermes'
 import type { ActionStatusResponse, AnalyticsResponse, SessionInfo, StatusResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { sessionTitle } from '@/lib/chat-runtime'
 import {
   Activity,
   AlertCircle,
@@ -30,6 +29,7 @@ import { fmtDateTime } from '@/lib/time'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { upsertDesktopActionTask } from '@/store/activity'
+import { $lockedHiddenSessionIds, isSessionLockedHidden, maskedSessionTitle } from '@/store/chat-lock'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
 import { $pinnedSessionIds, pinSession, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
 import { notify } from '@/store/notifications'
@@ -58,6 +58,26 @@ const LOG_LEVELS = ['ALL', 'INFO', 'WARNING', 'ERROR'] as const
 // not on the Sessions tab — useStoreSelector bails out on Object.is, so the
 // component never re-renders from $sessions ticks while on System/Usage/etc.
 const EMPTY_SESSIONS: readonly never[] = []
+
+function filterCommandCenterSessions(
+  sessions: readonly SessionInfo[],
+  needle: string,
+  lockedHiddenIds: ReadonlySet<string>
+): readonly SessionInfo[] {
+  if (!needle) {
+    return sessions
+  }
+
+  return sessions.filter(session => {
+    if (lockedHiddenIds.size > 0 && isSessionLockedHidden(session.id, session._lineage_root_id)) {
+      return false
+    }
+
+    const haystack = `${maskedSessionTitle(session)} ${session.id}`.toLowerCase()
+
+    return haystack.includes(needle)
+  })
+}
 const EMPTY_PINNED: readonly string[] = []
 const EMPTY_TRUNCATED: Record<string, boolean> = {}
 
@@ -198,6 +218,7 @@ export function CommandCenterView({
   const [usageError, setUsageError] = useState('')
   const usageRequestRef = useRef(0)
 
+  const lockedHiddenIds = useStore($lockedHiddenSessionIds)
   const debouncedQuery = useDebouncedValue(query.trim(), 180)
 
   const sortedSessions = useMemo(
@@ -205,19 +226,10 @@ export function CommandCenterView({
     [sessions]
   )
 
-  const filteredSessions = useMemo(() => {
-    const needle = debouncedQuery.toLowerCase()
-
-    if (!needle) {
-      return sortedSessions
-    }
-
-    return sortedSessions.filter(session => {
-      const haystack = `${sessionTitle(session)} ${session.id}`.toLowerCase()
-
-      return haystack.includes(needle)
-    })
-  }, [debouncedQuery, sortedSessions])
+  const filteredSessions = useMemo(
+    () => filterCommandCenterSessions(sortedSessions, debouncedQuery.toLowerCase(), lockedHiddenIds),
+    [debouncedQuery, lockedHiddenIds, sortedSessions]
+  )
 
   const refreshSystem = useCallback(async () => {
     setSystemLoading(true)
@@ -421,7 +433,7 @@ export function CommandCenterView({
                               type="button"
                             >
                               <div className="truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
-                                {sessionTitle(session)}
+                                {maskedSessionTitle(session, t)}
                               </div>
                               <div className="truncate text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
                                 {formatTimestamp(session.last_active || session.started_at)}
@@ -436,7 +448,7 @@ export function CommandCenterView({
                               </RowIconButton>
                               <RowIconButton
                                 onClick={() =>
-                                  void exportSession(session.id, { session, title: sessionTitle(session) })
+                                  void exportSession(session.id, { session, title: maskedSessionTitle(session, t) })
                                 }
                                 title={cc.exportSession}
                               >
@@ -573,7 +585,7 @@ export function CommandCenterView({
         <ConfirmDialog
           busyLabel={t.sidebar.row.deleting}
           confirmLabel={t.common.delete}
-          description={t.sidebar.row.deleteDesc(sessionTitle(pendingDelete))}
+          description={t.sidebar.row.deleteDesc(maskedSessionTitle(pendingDelete, t))}
           destructive
           doneLabel={t.sidebar.row.deleted}
           onClose={() => setPendingDelete(null)}

@@ -10,9 +10,9 @@ import { Tip } from '@/components/ui/tooltip'
 import type { HermesReviewFile } from '@/global'
 import { useDelayedTrue } from '@/hooks/use-delayed-true'
 import { useI18n } from '@/i18n'
-import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
 import { cn } from '@/lib/utils'
+import { $lockedHiddenSessionIds, maskedSessionTitle } from '@/store/chat-lock'
 import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $projectTree } from '@/store/project-tree'
@@ -426,8 +426,9 @@ function useLoadedSessionTitle(storedSessionId: null | string): null | string {
   useStore($messagingSessions)
   useStore($unlistedSessionOwnerRows)
   useStore($projectTree)
+  useStore($lockedHiddenSessionIds)
 
   const row = storedSessionId ? loadedSessionRow(storedSessionId) : undefined
 
-  return row ? sessionTitle(row) : null
+  return row ? maskedSessionTitle(row) : null
 }

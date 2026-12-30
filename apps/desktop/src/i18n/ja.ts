@@ -6,6 +6,7 @@ import { introJa } from './intro-ja'
 import { jaApproval } from './ja_approval'
 import { jaBoot } from './ja_boot'
 import { jaCatalog, jaSkillDeepLink } from './ja_catalog'
+import { jaChatLock } from './ja_chat_lock'
 import { jaClarify } from './ja_clarify'
 import { jaConnectors } from './ja_connectors'
 import { jaCronControl } from './ja_cron_control'
@@ -64,6 +65,7 @@ export const jaOverrides = {
     labels: 'ラベル'
   },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
+  chatLock: jaChatLock,
   keybinds: {
     categories: {
       editor: 'ファイルエディター（固定キー）'

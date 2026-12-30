@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
-import { sessionTitle } from '@/lib/chat-runtime'
+import { maskedSessionTitle } from '@/store/chat-lock'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
@@ -84,7 +84,7 @@ export function PortalSidebarLiveRegion({ sessions }: { sessions: readonly Sessi
         const candidate = resolveSidebarAnnouncement(
           previous.get(session.id),
           currentState,
-          sessionTitle(session),
+          maskedSessionTitle(session, t),
           summaries[session.id]?.activeCount ?? 0,
           mode,
           t.sidebar.row
@@ -107,7 +107,7 @@ export function PortalSidebarLiveRegion({ sessions }: { sessions: readonly Sessi
           : { seq: (current?.seq ?? 0) + 1, urgent, rest }
       )
     })
-  }, [sessions, t.sidebar.row])
+  }, [sessions, t])
 
   return (
     <div aria-atomic="true" aria-live="polite" className="sr-only" data-slot="sidebar-live-region">

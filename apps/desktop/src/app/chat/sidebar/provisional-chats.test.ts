@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $workspaceIsPage } from '@/app/routes'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $chatLock, DEFAULT_CHAT_LOCK_SETTINGS, resetChatLockForTests } from '@/store/chat-lock'
 import { $draftTitles } from '@/store/composer'
+import { $confirmRequest } from '@/store/confirm'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
@@ -281,5 +283,41 @@ describe('a draft tab row is filed by the folder the tab was asked to use (HADES
 
     expect(cwdOf('home-tab')).toBe('')
     expect(cwdOf('project-tab')).toBe('/work/atlas')
+  })
+
+  it('masks locked provisional session titles in the delete confirmation prompt', () => {
+    const row = makeSessionInfo({
+      id: 'draft-locked-history',
+      message_count: 2,
+      profile: 'default',
+      title: 'Secret Provisional History'
+    })
+    $sessionStates.set({
+      'rt-draft-locked': {
+        ...createClientSessionState('draft-locked-history'),
+        messages: [{ id: 'm1', parts: [{ text: 'hi', type: 'text' }], role: 'user', timestamp: 1 }]
+      }
+    })
+    $sessionTiles.set([{ runtimeId: 'rt-draft-locked', storedSessionId: 'draft-locked-history' }])
+    $chatLock.set({
+      cooldownUntil: null,
+      failedAttempts: 0,
+      hasPasscode: true,
+      hasRecoveryPassphrase: true,
+      lockedSessionIds: ['draft-locked-history'],
+      settings: { ...DEFAULT_CHAT_LOCK_SETTINGS },
+      stateError: null,
+      unlockedSessionIds: []
+    })
+
+    try {
+      deleteProvisionalChat(row, vi.fn())
+      const req = $confirmRequest.get()
+      expect(req?.description).toContain('Locked chat')
+      expect(req?.description).not.toContain('Secret Provisional History')
+    } finally {
+      $confirmRequest.set(null)
+      resetChatLockForTests()
+    }
   })
 })

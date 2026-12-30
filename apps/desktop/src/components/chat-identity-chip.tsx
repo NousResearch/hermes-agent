@@ -23,6 +23,7 @@ import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { $simpleChatChipHosts, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
+import { useIsSessionLockedHidden } from '@/store/chat-lock'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
@@ -73,7 +74,9 @@ function useChatIdentityChipInput({
   return {
     botChatScope: sessionTabScope(resolvedSessionId, sessionTiles, botChatScopes),
     enabled: enabled ?? !messagesEmpty,
-    identity: contributed ?? coreIdentity
+    identity: contributed ?? coreIdentity,
+    lineageRootId: row?._lineage_root_id,
+    sessionId: resolvedSessionId
   }
 }
 
@@ -205,9 +208,10 @@ export function ChatIdentityChip({
   const portal = usePortalShell()
   const compactChatTabs = useCompactChatTabs()
   const input = useChatIdentityChipInput({ enabled, sessionId, title })
+  const lockedHidden = useIsSessionLockedHidden(input.sessionId, input.lineageRootId)
   const band = useChatChipBandHost()
 
-  if (!portal || !input.enabled || !input.identity) {
+  if (!portal || !input.enabled || !input.identity || lockedHidden) {
     return null
   }
 

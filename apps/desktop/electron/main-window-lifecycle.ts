@@ -115,6 +115,20 @@ export function shouldQuitOnLastChatClosed({
 }
 
 /**
+ * Whether closing the last chat window should clear in-memory unlocked chat
+ * locks (covers macOS where closing every window keeps the process alive).
+ */
+export function shouldLockChatsOnWindowClose({
+  lockOnClose,
+  remainingChatWindows
+}: {
+  lockOnClose: boolean
+  remainingChatWindows: number
+}): boolean {
+  return Boolean(lockOnClose) && remainingChatWindows === 0
+}
+
+/**
  * Explicit-activation restore for a user-invoked relaunch (#130810).
  *
  * Unlike the ambient `focusWindow` in main.ts (showInactive, never steal

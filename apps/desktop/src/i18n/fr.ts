@@ -5,6 +5,7 @@ import { defineLocale, type TranslationOverrides } from './define-locale'
 import { frApproval } from './fr_approval'
 import { frBoot } from './fr_boot'
 import { frCatalog } from './fr_catalog'
+import { frChatLock } from './fr_chat_lock'
 import { frClarify } from './fr_clarify'
 import { frCloudSignIn } from './fr_cloud_sign_in'
 import { frConnectorAccounts } from './fr_connector_accounts'
@@ -74,6 +75,7 @@ export const frOverrides = {
     labels: 'Étiquettes'
   },
   simplifiedAgents: simplifiedAgentsCopy['fr'],
+  chatLock: frChatLock,
   gatewayGroupOpen: {
     opening: 'Ouverture de la discussion de groupe…',
     lookupFailed: "Impossible de retrouver ce groupe sur la passerelle. Réessayez.",

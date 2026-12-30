@@ -27,12 +27,14 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Input } from '@/components/ui/input'
 import { renameSession } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { enChatLock } from '@/i18n/en_chat_lock'
 import { triggerHaptic } from '@/lib/haptics'
 import { ArchiveOff } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { exportSession } from '@/lib/session-export'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
+import { useSessionLockState } from '@/store/chat-lock'
 import { confirm } from '@/store/confirm'
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
@@ -85,6 +87,10 @@ import { usePortalShell } from '@/store/shell-variant'
 import { canOpenSessionInTerminal, canOpenSessionWindow, openSessionInTerminal } from '@/store/windows'
 
 import type { SessionTitleResponse } from '../../types'
+
+import { buildSessionLockActionItems } from './session-lock-menu-items'
+
+export { buildSessionLockActionItems }
 
 // Rename a session, preferring the gateway's session.title RPC over REST.
 //
@@ -584,6 +590,8 @@ function useSessionActions({
   const scopeConnection = useStoreSelector($apiRequestScope, () => ambientOwnerConnectionId())
   const ambientOnly = useStore($sessionListSpansProfiles)
   const portal = usePortalShell()
+  const lockState = useSessionLockState(sessionId)
+  const displayTitle = lockState.hidden ? (t.chatLock ?? enChatLock).lockedChatTitle : title
 
   const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, { connectionId: scopeConnection, profile: scopeProfile })
   const [renameOpen, setRenameOpen] = useState(false)
@@ -677,7 +685,7 @@ function useSessionActions({
   // disabled) for a session whose title is not its name — a canonical Bot
   // Chat — so the menu never offers a verb whose result the user cannot see.
   const identityItems: ActionItemSpec[] = [
-    ...(renameable
+    ...(renameable && !lockState.hidden
       ? [
           spec({
             disabled: !sessionId,
@@ -693,6 +701,16 @@ function useSessionActions({
         ]
       : []),
     buildSessionPinActionItem({ labels: r, onPin, pinned }),
+    ...buildSessionLockActionItems({
+      configured: lockState.configured,
+      hasPasscode: lockState.hasPasscode,
+      hidden: lockState.hidden,
+      labels: t.chatLock,
+      onOpenDialog: () => {
+        suppressCloseFocusRef.current = true
+      },
+      sessionId
+    }),
     // One read-state item, driven by BOTH unread sources: the transient
     // finished-unread dot (isUnread) and the backend watermark (unread).
     // "Mark as read" clears whichever is lit; "Mark as unread" arms the
@@ -738,12 +756,12 @@ function useSessionActions({
       }
     }),
     spec({
-      disabled: !sessionId,
+      disabled: !sessionId || lockState.hidden,
       icon: 'cloud-download',
       label: r.export,
       onSelect: () => {
         triggerHaptic('selection')
-        void exportSession(sessionId, { profile: actionScope.profile, title })
+        void exportSession(sessionId, { profile: actionScope.profile, title: displayTitle })
       }
     })
   ]
@@ -857,7 +875,7 @@ function useSessionActions({
           void confirm({
             busyLabel: r.deleting,
             confirmLabel: t.common.delete,
-            description: r.deleteDesc(title),
+            description: r.deleteDesc(displayTitle),
             destructive: true,
             doneLabel: r.deleted,
             onConfirm: async () => onDelete(),

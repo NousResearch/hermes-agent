@@ -5,6 +5,7 @@ import { defineLocale, type TranslationOverrides } from './define-locale'
 import { esApproval } from './es_approval'
 import { esBoot } from './es_boot'
 import { esCatalog } from './es_catalog'
+import { esChatLock } from './es_chat_lock'
 import { esClarify } from './es_clarify'
 import { esCloudSignIn } from './es_cloud_sign_in'
 import { esConnectorAccounts } from './es_connector_accounts'
@@ -74,6 +75,7 @@ export const esOverrides = {
     labels: 'Etiquetas'
   },
   simplifiedAgents: simplifiedAgentsCopy['es'],
+  chatLock: esChatLock,
   gatewayGroupOpen: {
     opening: 'Abriendo el chat de grupo…',
     lookupFailed: "No se pudo encontrar este grupo en la pasarela. Inténtalo de nuevo.",

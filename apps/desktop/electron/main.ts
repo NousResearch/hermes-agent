@@ -62,7 +62,7 @@ import {
   withRequestDeadline,
   withRetry
 } from './api-transport'
-import { installAppEntryNavigationGuard } from './app-entry-navigation'
+import { installAppEntryNavigationGuard, isAppEntryUrl } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
 import {
@@ -143,6 +143,7 @@ import {
 } from './bundle-swap'
 import { CHALLENGE_PARTITION } from './challenge-window'
 import { registerChallengeWindowIpc } from './challenge-window-ipc'
+import { registerChatLock, withChatLockNativeDialog } from './chat-lock-ipc'
 import { readClipboardImagePng } from './clipboard-image'
 import { registerClipboardTextIpc } from './clipboard-ipc'
 import { createWindowFocusClock, deliverCloseRequest } from './close-request-route'
@@ -240,6 +241,7 @@ import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
 import { parseDataUrl } from './data-url'
+import { registerDataUrlReadMaxIpc } from './data-url-read-max-ipc'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS, defaultPluginsBootStep } from './default-plugins-preflight'
 import { looksLikeDesktopAppBinary } from './desktop-app-binary'
@@ -326,10 +328,8 @@ import { registerGitIpc } from './git-ipc'
 import {
   assertExistingPathForOpen,
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
-  clampDataUrlReadMaxMb,
   composerImageBufferFromIpc,
   composerPasteTextFromIpc,
-  DATA_URL_READ_DEFAULT_MAX_MB,
   dataUrlReadMaxBytesFromMb,
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
@@ -405,7 +405,13 @@ import { createMachineNotes } from './machine-notes'
 import { registerMachineProfile } from './machine-profile'
 import { resolveMainHermesHome } from './main-hermes-home'
 import { createMainProcessLagWatchdog } from './main-process-lag-watchdog'
-import { activateWindow, ensureMainWindow, handleSecondInstance, shouldQuitOnLastChatClosed } from './main-window-lifecycle'
+import {
+  activateWindow,
+  ensureMainWindow,
+  handleSecondInstance,
+  shouldLockChatsOnWindowClose,
+  shouldQuitOnLastChatClosed
+} from './main-window-lifecycle'
 import { managedSshUpdateBlockers, remoteUpdateTargetFromState } from './managed-ssh-live-state'
 import { createManagedSshRecoveryJournal } from './managed-ssh-recovery-journal'
 import {
@@ -5202,7 +5208,9 @@ async function saveImageFromUrl(rawUrl) {
     defaultPath: downloadsDir ? path.join(downloadsDir, fallbackName) : fallbackName,
     filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'] }, { name: 'All Files', extensions: ['*'] }]
   }
-  const result = await (mainWindow ? dialog.showSaveDialog(mainWindow, saveOpts) : dialog.showSaveDialog(saveOpts))
+  const result = await withChatLockNativeDialog(() =>
+    mainWindow ? dialog.showSaveDialog(mainWindow, saveOpts) : dialog.showSaveDialog(saveOpts)
+  )
 
   if (result.canceled || !result.filePath) {
     return false
@@ -6921,7 +6929,7 @@ const downloadFromGateway = createGatewayDownloader<Session>({
 })
 
 const showGatewaySaveDialog = (options: GatewaySaveDialogOptions): Promise<GatewaySaveDialogResult> =>
-  mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
+  withChatLockNativeDialog(() => (mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)))
 
 async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<GatewayFileSaveResult> {
   const filePath = gatewayFilePath(payload.path)
@@ -14793,56 +14801,18 @@ ipcMain.handle('hermes:ambient:claim', (_event: IpcMainInvokeEvent, key: unknown
   ownsAmbientCue(String(key ?? ''))
 )
 
-const nativeNotifications = registerNativeNotifications({
-  getMainWindow: (): BrowserWindow | null => mainWindow,
-  focusWindow: activateWindow
+const chatLock = registerChatLock(app.getPath('userData'), {
+  isTrustedSenderUrl: url => isAppEntryUrl(url, appEntry())
 })
 
-// Data-URL file load cap (composer attach + local previews). Main owns the
-// persisted MB value so every IPC read honours Settings → Chat without the
-// renderer having to pass maxBytes on each call. Default is 16 MB; clamp
-// lives in hardening.ts.
-const DATA_URL_READ_MAX_CONFIG_PATH = path.join(app.getPath('userData'), 'data-url-read-max.json')
+const nativeNotifications = registerNativeNotifications({
+  getMainWindow: (): BrowserWindow | null => mainWindow,
+  focusWindow: activateWindow,
+  isSessionLocked: sessionId => chatLock.isSessionLocked(sessionId)
+})
 
-function readPersistedDataUrlReadMaxMb() {
-  try {
-    return clampDataUrlReadMaxMb(JSON.parse(fs.readFileSync(DATA_URL_READ_MAX_CONFIG_PATH, 'utf8')).maxMb)
-  } catch {
-    return DATA_URL_READ_DEFAULT_MAX_MB
-  }
-}
-
-let dataUrlReadMaxMb = readPersistedDataUrlReadMaxMb()
-
-function persistDataUrlReadMaxMb(maxMb) {
-  const next = clampDataUrlReadMaxMb(maxMb)
-  dataUrlReadMaxMb = next
-
-  try {
-    fs.mkdirSync(path.dirname(DATA_URL_READ_MAX_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(DATA_URL_READ_MAX_CONFIG_PATH, JSON.stringify({ maxMb: next }, null, 2), 'utf8')
-  } catch (error) {
-    rememberLog(`[data-url-read-max] write failed: ${errorMessage(error)}`)
-  }
-
-  return next
-}
-
-ipcMain.handle('hermes:data-url-read-max:get', () => ({
-  maxMb: dataUrlReadMaxMb,
-  // Keep the default bytes constant visible for tests / diagnostics.
-  defaultMaxMb: DATA_URL_READ_DEFAULT_MAX_MB,
-  maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb)
-}))
-
-ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => {
-  const next = persistDataUrlReadMaxMb(maxMb)
-
-  return {
-    maxMb: next,
-    defaultMaxMb: DATA_URL_READ_DEFAULT_MAX_MB,
-    maxBytes: dataUrlReadMaxBytesFromMb(next)
-  }
+const dataUrlReadMax = registerDataUrlReadMaxIpc(app.getPath('userData'), error => {
+  rememberLog(`[data-url-read-max] write failed: ${errorMessage(error)}`)
 })
 
 ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
@@ -14853,7 +14823,7 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   try {
     return await readBridged(bridgedPath, readPath => readFileDataUrlForIpc(readPath, {
       automatic: mode === 'automatic',
-      maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
+      maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMax.getMaxMb()),
       mimeType: mimeTypeForPath(resolveRequestedPathForIpc(readPath, { purpose: 'File preview' })),
       purpose: 'File preview'
     }))
@@ -14868,7 +14838,7 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
 
 ipcMain.handle('hermes:uploadLocalFile', withCloudSignInSentinel(createLocalFileUploader({
   destination: (profile, path) => profileRequestSource(profile, path, profileRouteOptions, remoteRouteFor),
-  imageMaxBytes: () => dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
+  imageMaxBytes: () => dataUrlReadMaxBytesFromMb(dataUrlReadMax.getMaxMb()),
   log: line => {
     rememberLog(line)
     scheduleDesktopLogFlush()
@@ -14984,7 +14954,9 @@ ipcMain.handle('hermes:selectPaths', async (_event, options: any = {}) => {
     properties: properties as any,
     filters: Array.isArray(options?.filters) ? options.filters : undefined
   }
-  const result = await (mainWindow ? dialog.showOpenDialog(mainWindow, openOpts) : dialog.showOpenDialog(openOpts))
+  const result = await withChatLockNativeDialog(() =>
+    mainWindow ? dialog.showOpenDialog(mainWindow, openOpts) : dialog.showOpenDialog(openOpts)
+  )
 
   if (result.canceled) {
     return []
@@ -14999,7 +14971,10 @@ registerClipboardTextIpc(ipcMain, clipboard)
 // Save dialogs: the path picker (profile export) and /save's main-process write (save-text-file.ts).
 registerSaveDialogIpc(ipcMain, {
   defaultDir: () => app.getPath('documents'),
-  showSaveDialog: options => (mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options))
+  showSaveDialog: options =>
+    withChatLockNativeDialog(() =>
+      mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
+    )
 })
 
 ipcMain.handle('hermes:saveGatewayFile', (_event, payload) => saveGatewayFile(payload))
@@ -15565,11 +15540,13 @@ ipcMain.handle('hermes:setting:defaultProjectDir:set', async (_event, dir) => {
 })
 
 ipcMain.handle('hermes:setting:defaultProjectDir:pick', async () => {
-  const result = await dialog.showOpenDialog({
-    title: 'Choose default project directory',
-    properties: ['openDirectory', 'createDirectory'],
-    defaultPath: readDefaultProjectDir() || app.getPath('home')
-  })
+  const result = await withChatLockNativeDialog(() =>
+    dialog.showOpenDialog({
+      title: 'Choose default project directory',
+      properties: ['openDirectory', 'createDirectory'],
+      defaultPath: readDefaultProjectDir() || app.getPath('home')
+    })
+  )
 
   if (result.canceled || result.filePaths.length === 0) {
     return { canceled: true, dir: null }
@@ -16721,6 +16698,15 @@ function registerChatWindow(window: BrowserWindow) {
 // Browser window closes: popped-out Browser windows are user-visible surfaces
 // too, so they keep the app alive — and closing the last one must quit.
 function quitIfNoSurfaceLeft() {
+  if (
+    shouldLockChatsOnWindowClose({
+      lockOnClose: chatLock.status().settings.lockOnClose,
+      remainingChatWindows: chatWindows.size
+    })
+  ) {
+    chatLock.lockAll()
+  }
+
   if (
     shouldQuitOnLastChatClosed({
       platform: process.platform,

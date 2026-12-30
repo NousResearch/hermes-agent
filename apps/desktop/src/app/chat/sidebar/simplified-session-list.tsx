@@ -43,6 +43,7 @@ import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
+import { maskedSessionTitle, useIsSessionLockedHidden } from '@/store/chat-lock'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $newChatShown } from '@/store/launch-restore'
@@ -93,6 +94,7 @@ import { PortalTypeLabel } from './portal/portal-type-label'
 import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { LockedPortalRowMark, maskPortalRowTitle } from './session-lock-row'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
@@ -424,7 +426,7 @@ function sessionRowAccessibleName(
 
   return [
     title,
-    branchParent ? branchCopy.branchOf(sessionTitle(branchParent)) : undefined,
+    branchParent ? branchCopy.branchOf(maskedSessionTitle(branchParent, t)) : undefined,
     branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : undefined,
     messagingPlatform,
     stateLabel
@@ -804,12 +806,14 @@ function StoredSessionRow({
   const branchCopy = usePortalBranchCopy()
   const navigate = useStableNavigate()
   const rowRef = useRef<HTMLDivElement | null>(null)
+  const lockedHidden = useIsSessionLockedHidden(row.id, row._lineage_root_id)
   const liveBranchMessage = useStoreSelector($messages, messages =>
     branchParent && selected && !row.first_branch_message ? firstNewUserMessageText(row, messages) : null
   )
-  const title = branchParent
+  const rawTitle = branchParent
     ? branchDisplayTitle(liveBranchMessage ? { ...row, first_branch_message: liveBranchMessage } : row, branchParent)
     : sessionTitle(row)
+  const title = maskPortalRowTitle(lockedHidden, rawTitle, t)
   // Search and project rows may not be in the loaded slices that feed the global dots.
   const unread = useStoreSelector($unreadWriteGuard, guard => guardedUnread(row, guard.get(row.id)))
   const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? (unread ? 'unread' : 'idle'))
@@ -822,7 +826,7 @@ function StoredSessionRow({
   const popoverId = subagentPopoverIdFor(row.id)
   const stateLabel =
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
-  const branchTag = props.branchTags?.get(row.id)
+  const branchTag = lockedHidden ? undefined : props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
   const archived = archivedRowMark(row, props.markArchived, t)
   const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
@@ -960,7 +964,7 @@ function StoredSessionRow({
       }
       ref={attachRow}
     >
-      <SessionRowMark row={row} state={dotState} />
+      {lockedHidden ? <LockedPortalRowMark /> : <SessionRowMark row={row} state={dotState} />}
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
@@ -1080,7 +1084,8 @@ function ProvisionalSessionRow({
   selected: boolean
 }) {
   const { t } = useI18n()
-  const title = sessionTitle(row)
+  useIsSessionLockedHidden(row.id, row._lineage_root_id)
+  const title = maskedSessionTitle(row, t)
   const menu = useRowMenuPlacement()
 
   const items = (kit: MenuKit) =>

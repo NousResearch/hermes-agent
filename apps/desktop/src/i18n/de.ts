@@ -4,6 +4,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { deApproval } from './de_approval'
 import { deBoot } from './de_boot'
 import { deCatalog } from './de_catalog'
+import { deChatLock } from './de_chat_lock'
 import { deClarify } from './de_clarify'
 import { deCloudSignIn } from './de_cloud_sign_in'
 import { deConnectorAccounts } from './de_connector_accounts'
@@ -74,6 +75,7 @@ export const deOverrides = {
     labels: 'Labels'
   },
   simplifiedAgents: simplifiedAgentsCopy['de'],
+  chatLock: deChatLock,
   gatewayGroupOpen: {
     opening: 'Gruppenchat wird geöffnet…',
     lookupFailed: "Diese Gruppe konnte auf dem Gateway nicht gefunden werden. Versuche es erneut.",

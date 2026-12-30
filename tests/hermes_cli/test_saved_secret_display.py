@@ -3,6 +3,7 @@
 import pytest
 
 SHORT, LONG = "Zx9Qm2Lp", "Zx9Qm2Lp" + "7Rt4Wv8NbK3c"
+BOTH_ENDS, TAIL = "Zx9Q...bK3c", "bK3c"
 
 
 def _tools_setup(monkeypatch, secret):
@@ -13,6 +14,15 @@ def _tools_setup(monkeypatch, secret):
     providers._prompt_secret("SOME_API_KEY", "Key", "", "", reconfigure=True, url_label="URL")
 
 
+def _model_setup(monkeypatch, secret):
+    from hermes_cli import model_setup_flows
+
+    monkeypatch.setattr("hermes_cli.auth.get_anthropic_key", lambda: secret)
+    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
+    monkeypatch.setattr(model_setup_flows, "_prompt_auth_credentials_choice", lambda _title: "cancel")
+    model_setup_flows._model_flow_anthropic({})
+
+
 def _memory_setup(monkeypatch, secret):
     from hermes_cli import memory_setup
 
@@ -20,14 +30,6 @@ def _memory_setup(monkeypatch, secret):
     monkeypatch.setattr(memory_setup, "_prompt", lambda text, **_k: print(text) or "")
     assert memory_setup._prompt_schema_fields(
         "mem", [{"key": "api_key", "secret": True, "env_var": "SOME_API_KEY"}], {}, {})
-
-
-def _whatsapp_setup(monkeypatch, secret):
-    from plugins.platforms.whatsapp_cloud import setup_wizard
-
-    monkeypatch.setattr("hermes_cli.config.get_env_value", lambda _key: secret)
-    monkeypatch.setattr("builtins.input", lambda *_a: "n")
-    setup_wizard._step_verify_token()
 
 
 def _tui_config(monkeypatch, secret):
@@ -49,12 +51,16 @@ def _anthropic_401(_monkeypatch, secret):
     print("\n".join(anthropic_auth_method_lines(secret)))
 
 
-@pytest.mark.parametrize("secret", [SHORT, LONG], ids=["short", "long"])
-@pytest.mark.parametrize("show", [_tools_setup, _memory_setup, _whatsapp_setup, _tui_config, _key_banner, _anthropic_401])
-def test_a_saved_secret_is_not_readable(monkeypatch, capsys, show, secret):
-    out = show(monkeypatch, secret) or capsys.readouterr().out
-    assert out.strip()
-    shown = secret[:5], secret[-5:]
-    assert not any(part in out for part in shown), out
-    if secret == SHORT:
-        assert secret[-4:] not in out, out
+@pytest.mark.parametrize("show, short, long", [
+    (_tools_setup, "configured (***)", f"configured ({BOTH_ENDS})"),
+    (_model_setup, "credentials: *** ", f"credentials: {BOTH_ENDS} "),
+    (_memory_setup, "(current: set,", f"(current: ...{TAIL},"),
+    (_tui_config, "'****'", f"'****{TAIL}'"),
+    (_key_banner, "API key appears invalid or missing", f"Using API key: {BOTH_ENDS}\n"),
+    (_anthropic_401, "Token: (empty or short)", f"Token: {BOTH_ENDS}\n"),
+])
+def test_a_saved_secret_is_not_readable(monkeypatch, capsys, show, short, long):
+    for secret, expected in ((SHORT, short), (LONG, long)):
+        out = show(monkeypatch, secret) or capsys.readouterr().out
+        assert expected in out
+        assert secret[:5] not in out

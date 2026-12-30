@@ -34,7 +34,7 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
-import { $botChatSessionIds } from '@/store/session-states'
+import { $botChatSessionIds, markSelectionRestore } from '@/store/session-states'
 import { isSidebarSnapshotRow } from '@/store/sidebar-snapshot'
 import {
   isBrowserWindow,
@@ -133,6 +133,8 @@ function tryRestoreFocusedChat({ navigate, sessions }: ColdStartRestoreContext, 
   setSessionOwnerHint(chat.id, ownerRoute)
   requestSessionResume(chat.id, ownerRoute)
   announceNewSessionDraftKey(resolveComposerSessionKey(chat.id, sessions))
+  // A chat its agent had to confirm first opens late: the tab in front at quit still stays in front.
+  markSelectionRestore(chat.id)
   navigate(sessionRoute(chat.id), { replace: true })
 
   return true

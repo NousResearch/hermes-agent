@@ -156,6 +156,28 @@ def test_setup_installs_the_engine_and_the_pinned_language(tmp_path, monkeypatch
     assert installed == [("whispercpp-cpu", True)]
 
 
+@pytest.mark.parametrize("stt", [{"local": {"model": "small"}}, {"provider": "local", "local": {"model": "small"}}])
+def test_a_whisper_size_that_cannot_install_names_the_way_out(tmp_path, monkeypatch, stt):
+    from speech.transcription import transcriber as tr
+
+    monkeypatch.setattr(tr, "read_selection", lambda _section: stt.get("provider"))
+    monkeypatch.setattr(tr, "lazy_install_failure", lambda: None)
+    monkeypatch.setattr(tinyasr, "engine_path", lambda: tmp_path)
+    assert "stt.local.model tinyasr" in tr._no_provider_error("none", stt)["error"]
+
+
+@pytest.mark.parametrize("before", [None, "stt:\n  enabled: true\n", "_config_version: 66\nstt:\n  enabled: true\n"])
+def test_picking_whisper_base_survives_the_migration(tmp_path, monkeypatch, before):
+    from hermes_cli.config import migrate_config, read_raw_config, set_config_value
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    if before is not None:
+        (tmp_path / "config.yaml").write_text(before, encoding="utf-8")
+    set_config_value("stt.local.model", "base")
+    migrate_config(interactive=False, quiet=True)
+    assert read_raw_config()["stt"]["local"]["model"] == "base"
+
+
 def test_an_empty_transcript_is_retried_in_the_users_language_unless_they_set_one(engine):
     engine["heard"], engine["texts"] = {"language": "ja", "p": 0.99, "speech": 8.0}, {"de": "guten Tag"}
     assert tinyasr.transcribe(engine["clip"], {"language": "en"})["transcript"] == "guten Tag"

@@ -626,17 +626,17 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
         reason = _openai_audio_unavailable_reason()
         if reason is not None:
             return _error_result(reason)
+    whisper = not _uses_tinyasr(stt_config)
+    if (whisper and explicit in (None, "local", "local_command") and not lazy_install_failure()
+            and tinyasr.covers(stt_config) and (tinyasr.engine_path() is not None or tinyasr.installable())):
+        return _error_result("Whisper can't be installed here. Use the default local engine instead: "
+                             "`hermes config set stt.local.model tinyasr`", provider="local")
     if explicit in ("local", "local_command"):
         return _error_result(_local_stt_unavailable(), provider="local")
     reason = (_CLOUD_PROVIDER_SPECS.get(explicit or "") or (None, None))[1]
     if reason:
         return _error_result(reason, provider=explicit)
-    engine = "Local transcription"
-    if not _uses_tinyasr(stt_config):
-        engine = "Whisper, which your stt.local.model or language needs,"
-        if tinyasr.covers(stt_config) and tinyasr.installable():
-            return _error_result("Whisper can't be installed here. Use the default local engine instead: "
-                                 "`hermes config set stt.local.model tinyasr`", provider="local")
+    engine = "Whisper, which your stt.local.model or language needs," if whisper else "Local transcription"
     return _error_result(
         f"No STT provider available: {engine} can't be installed here. "
         f"Configure {LOCAL_STT_COMMAND_ENV} or a local whisper CLI, sign in to Nous Portal, or pick "

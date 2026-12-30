@@ -140,7 +140,15 @@ def _requires_lsp_migration(key: str, value: str) -> bool:
     return key == "lsp"
 
 
-def _validate_lsp_edit(key: str, value: str, force: bool) -> None:
+def _version_before_choice(key: str, value: str) -> int:
+    """The config version a file must reach before this choice is written: that step resets the same value
+    when it is an old default, and would undo the choice later. 0 for every other key."""
+    if key == "stt.local.model" and value.strip() == "base":
+        return 67
+    return 60 if _requires_lsp_migration(key, value) else 0
+
+
+def _validate_edit(key: str, value: str, force: bool) -> None:
     """Do not commit a migration for a refused edit. Check again under the normal write lock."""
     from copy import deepcopy
     from hermes_cli.config import (
@@ -169,21 +177,21 @@ def edit_for_config_set(path, key: str, value: str, force: bool):
     from hermes_cli.config import InvalidUserConfigError, migrate_config, user_config_edit
     from hermes_cli.config_backend import config_exists, supports_file_tooling
 
-    lsp_choice = supports_file_tooling() and _requires_lsp_migration(key, value)
-    if lsp_choice:
+    needed = _version_before_choice(key, value) if supports_file_tooling() else 0
+    if needed:
         stamp, _ = read_config_version_stamp(raise_on_parse_error=True)
-        if stamp is None or stamp < 60:
-            _validate_lsp_edit(key, value, force)
+        if stamp is None or stamp < needed:
+            _validate_edit(key, value, force)
             migrate_config(interactive=False, quiet=True)
     with user_config_edit(path) as doc:
-        if lsp_choice:
+        if needed:
             # Check the actual document under the write lock: migration can refuse
             # a below-floor config or stop at an earlier step without raising.
             if not doc and not config_exists(path):
                 stamp_new_config(path.parent, doc)
-            elif "_config_version" not in doc or lsp_reset_pending(doc):
+            elif "_config_version" not in doc or _coerce_config_version(doc["_config_version"]) < needed:
                 raise InvalidUserConfigError(
-                    f"Cannot set {key} until config migration reaches version 60. "
+                    f"Cannot set {key} until config migration reaches version {needed}. "
                     "Resolve any migration warnings and run `hermes config migrate` first."
                 )
         yield doc

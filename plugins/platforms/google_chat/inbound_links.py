@@ -11,36 +11,32 @@ _LINK_RE = re.compile(r"<(https?://[^|<>\s]+)\|([^<>]+)>")
 _MENTION_RE = re.compile(r"<users/[^<>\s]+>")
 
 
-def _find_nth(text: str, label: str, n: int) -> int:
-    """Start of the ``n``-th (0-based) non-overlapping ``label`` in ``text``, or -1."""
-    at = text.find(label)
-    while n and at >= 0:
-        at = text.find(label, at + len(label))
-        n -= 1
-    return at
-
-
 def restore_link_urls(text: str, formatted: Optional[str]) -> str:
     """Rewrite each labelled link in ``text`` to ``[label](url)``.
 
     A link written in the Chat UI reaches ``text``/``argumentText`` as its label only; the URL
     survives solely in ``formattedText``. The label may also occur as ordinary words ("not Docs, use
-    <url|Docs>"), so a link is placed at the same occurrence it has in ``formattedText``. A URL whose
-    label the plain text does not carry there is appended, never attached to other words.
+    <url|Docs>"), so a link is placed at the same occurrence it has in ``formattedText``. When the two
+    texts do not hold the label equally often (Chat strips the bot's mention from one of them), its place
+    is a guess: the link is appended instead, never attached to other words.
     """
     formatted = formatted or ""
-    rendered, end, links, unplaced = "", 0, [], []
+    rendered, end, found = "", 0, []
     for match in _LINK_RE.finditer(formatted):
         url, label = match.groups()
         rendered += _MENTION_RE.sub("", formatted[end:match.start()])
         end = match.end()
         if label != url:
-            at = _find_nth(text, label, rendered.count(label))
-            if at < 0:
-                unplaced.append(url)
-            else:
-                links.append((at, label, url))
+            found.append((rendered.count(label), label, url))
         rendered += label
-    for at, label, url in reversed(links):
+    rendered += _MENTION_RE.sub("", formatted[end:])
+    placed, unplaced = [], []
+    for nth, label, url in found:
+        spots = [m.start() for m in re.finditer(re.escape(label), text)]
+        if nth < len(spots) == rendered.count(label):
+            placed.append((spots[nth], label, url))
+        else:
+            unplaced.append(f"[{label}]({url})")
+    for at, label, url in reversed(placed):
         text = f"{text[:at]}[{label}]({url}){text[at + len(label):]}"
     return f"{text}\n{' '.join(unplaced)}".strip() if unplaced else text

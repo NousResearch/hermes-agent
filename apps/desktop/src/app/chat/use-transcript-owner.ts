@@ -15,7 +15,11 @@ import {
   ownerLookupSessionRows,
   sessionMatchesStoredId
 } from '@/store/session'
-import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
+import {
+  isSessionOwnerRoute,
+  profileScopeForSessionOwner,
+  type SessionOwnerScope
+} from '@/store/session-request-router'
 import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from '@/store/session-runtime-owners'
 import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 
@@ -26,7 +30,9 @@ function exactOwner(owner: SessionOwnerScope): null | TranscriptOwner {
   const scope = profileScopeForSessionOwner(owner)
 
   const { connectionId, profile } =
-    typeof scope === 'string' ? { connectionId: $primaryGatewayRoute.get().connectionId, profile: scope } : (scope ?? {})
+    typeof scope === 'string'
+      ? { connectionId: $primaryGatewayRoute.get().connectionId, profile: scope }
+      : (scope ?? {})
 
   return connectionId?.trim() && profile?.trim() ? { connectionId: connectionId.trim(), profile: profile.trim() } : null
 }
@@ -85,7 +91,9 @@ export function useTranscriptOwner(): null | TranscriptOwner {
       $primaryGatewayRoute
     ],
     () =>
-      JSON.stringify(given === undefined ? transcriptOwner(view.$transcriptStoredId.get(), view.$runtimeId.get()) : given)
+      JSON.stringify(
+        given === undefined ? transcriptOwner(view.$transcriptStoredId.get(), view.$runtimeId.get()) : given
+      )
   )
 
   return useMemo(() => JSON.parse(key) as null | TranscriptOwner, [key])

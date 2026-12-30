@@ -519,7 +519,9 @@ export function SidebarSessionsSection({
             renderRows={renderRowsDated}
             repoWorktrees={projectRepoWorktrees}
           />
-        ) : emptyState}
+        ) : (
+          emptyState
+        )}
       </>
     )
   } else if (showEmptyState) {

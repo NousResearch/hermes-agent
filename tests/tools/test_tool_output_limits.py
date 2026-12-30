@@ -34,6 +34,13 @@ def _reset_limits_cache():
 
 class TestDefaults:
 
+    def test_limit_caches_are_bypassed_when_profile_key_is_unavailable(self):
+        configs = [{"tool_output": {"max_bytes": n}} for n in (111, 222, 333)]
+        with (
+            patch.object(tol, "hermes_home_key", side_effect=["a", OSError(), OSError(), "a"]),
+            patch("hermes_cli.config.load_config", side_effect=configs),
+        ):
+            assert [tol.get_max_bytes() for _ in range(4)] == [111, 222, 333, 111]
 
     def test_get_limits_returns_defaults_when_load_config_raises(self):
         def _boom():

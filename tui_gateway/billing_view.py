@@ -38,11 +38,14 @@ def _serialize_billing_error(exc) -> dict:
         error = getattr(exc, "error", None)
         fallback = "rate_limited" if isinstance(exc, BillingTransient) else "error"
         kind = str(error) if error else fallback
+    payload = dict(getattr(exc, "payload", None) or {})
+    if payload.get("message"):  # the portal's own copy of the text in ``message``
+        payload["message"] = safe_error_text(payload["message"])
     return {
         "ok": False, "error": kind, "message": safe_error_text(exc),
         "portal_url": getattr(exc, "portal_url", None),
         "retry_after": getattr(exc, "retry_after", None),
-        "payload": getattr(exc, "payload", {}) or {},
+        "payload": payload,
         # Remote-Spending contract extras: the TUI renders actor-aware copy + recovery from these.
         "actor": getattr(exc, "actor", None), "code": getattr(exc, "code", None),
         "recovery": getattr(exc, "recovery", None)}

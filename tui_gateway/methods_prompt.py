@@ -1694,10 +1694,8 @@ def _pdf_page_range(rid, params):
 # ── side agents (background / btw / preview.restart) ────────────────────────
 
 def _final_response_text(result) -> str:
-    text = result.get("final_response", str(result)) if isinstance(result, dict) else str(result)
-    # A failed run answers with the provider's own error text; a partial answer is the model's.
-    failed = isinstance(result, dict) and result.get("failed") and not result.get("partial")
-    return safe_error_text(text) if failed else text
+    from agent.turn_failure_copy import safe_failed_reply
+    return safe_failed_reply(result, result.get("final_response", str(result))) if isinstance(result, dict) else str(result)
 
 
 def _preview_restart_prompt(url: str, cwd: str, context: str, has_history: bool) -> str:

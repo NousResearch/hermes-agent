@@ -1851,6 +1851,7 @@ def _failed_turn_display_metadata(agent, result: dict) -> dict:
     string is redacted with ``force=True``: the error came from a provider/tool, so a
     secret echoed in it must not reach the durable store (the redaction e2e boundary)."""
     from agent.error_surface import build_error_surface_from_result
+    from agent.redact import redact_for_egress
 
     try:
         surface = build_error_surface_from_result(
@@ -1859,7 +1860,8 @@ def _failed_turn_display_metadata(agent, result: dict) -> dict:
     except Exception:
         logger.debug("failed-turn error surface unavailable", exc_info=True)
         surface = None
-    error = str(result.get("error") or "").strip()[:_FAILED_TURN_ERROR_MAX_CHARS]
+    # Masked before the cut, which could leave half a credential that no pattern matches.
+    error = redact_for_egress(str(result.get("error") or "").strip(), urls=True)[:_FAILED_TURN_ERROR_MAX_CHARS]
     metadata = {k: v for k, v in (("error", error), ("error_surface", surface)) if v}
     return _redact_display_metadata(metadata)
 

@@ -1203,8 +1203,8 @@ def _pause_mark(session: dict, status: str) -> dict:
 
 
 def _safe_failed_reply(result: dict, raw: Any, status: str) -> Any:
-    """The agent answers a failed turn with the provider's own error text; a partial answer is the model's."""
-    return safe_error_text(raw) if status == "error" and not result.get("partial") else raw
+    from agent.turn_failure_copy import safe_failed_reply
+    return safe_failed_reply(result, raw) if status == "error" else raw
 
 
 def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None, cols: int):
@@ -1332,7 +1332,7 @@ def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseExcept
         st.error_detail = _turn_failure_detail(e, error_type_name(e), st.prompt_text)
     except Exception as emit_exc:
         print(
-            f"[gateway-turn] terminal error emit failed: {type(emit_exc).__name__}: {emit_exc}",
+            f"[gateway-turn] terminal error emit failed: {type(emit_exc).__name__}: {safe_error_text(emit_exc)}",
             file=sys.stderr, flush=True)
         _emit("error", sid, {"message": str(e)})
 

@@ -375,6 +375,18 @@ def _remember_tool_call_args(tool_calls: list, tool_call_args: dict) -> None:
             tool_call_args[tc_id] = (fn["name"], args)
 
 
+def _shown_display_metadata(display_kind: str | None, stored: Any) -> Any:
+    """A row's display metadata for the wire. A failed turn's error is masked here too: rows stored before URL
+    keys were masked still hold them."""
+    from session_rules.turns import FAILED_TURN_DISPLAY_KIND
+    from tui_gateway.display_bounds import bounded_display_metadata
+
+    metadata = bounded_display_metadata(stored)
+    if display_kind == FAILED_TURN_DISPLAY_KIND and isinstance(metadata, dict) and metadata.get("error"):
+        metadata["error"] = safe_error_text(metadata["error"])
+    return metadata
+
+
 def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: bool = True) -> list[dict]:
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
@@ -382,7 +394,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     from session_rules.bot_chat_cron import cron_notice_view
     from session_rules.typed_ask import typed_ask_view
     from session_rules.turns import withheld_prompt_text
-    from tui_gateway.display_bounds import bounded_display_metadata, bounded_display_text
+    from tui_gateway.display_bounds import bounded_display_text
 
     messages = []
     tool_call_args = {}
@@ -459,7 +471,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         if display_kind:
             msg["display_kind"] = display_kind
         if m.get("display_metadata"):
-            msg["display_metadata"] = bounded_display_metadata(m["display_metadata"])
+            msg["display_metadata"] = _shown_display_metadata(display_kind, m["display_metadata"])
         messages.append(msg)
     return project_history_commentary(messages, home=profile_home)
 
@@ -620,7 +632,7 @@ def _turn_failure_detail(error: Any, reason: Any = None, prompt: Any = None) -> 
         return ""
     try:
         from agent.redact import redact_sensitive_text
-        message = redact_sensitive_text(message, force=True)
+        message = redact_sensitive_text(message, force=True, redact_url_credentials=True)
     except Exception:
         message = "<unredactable>"  # never fail open
     message = " ".join(message.split())

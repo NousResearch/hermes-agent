@@ -285,6 +285,21 @@ def without_stream_notices(text: str) -> str:
     return _STREAM_NOTICES_RE.sub("\n\n", text).strip() if _STREAM_NOTICES_RE.search(text) else text
 
 
+def safe_failed_reply(result: dict[str, Any], text: Any) -> Any:
+    """*text*, the reply of an unfinished turn, as a client may show it. A failed turn answers with the provider's
+    own error text, which can quote a credential; ``partial`` alone does not make it the model's, because the
+    Codex runtime and a cut-off stream put the error into a ``partial`` reply too. Only a partial reply without
+    the result's error in it, and any reply of a turn that did not fail, keeps the model's text as written."""
+    from agent.redact import redact_for_egress
+
+    error = str(result.get("error") or "").strip()
+    if not (error or result.get("failed")):
+        return text
+    if result.get("partial") and not (error and error in str(text)):
+        return text
+    return redact_for_egress(text, urls=True, keep_phone_numbers=True)
+
+
 def is_goal_evidence_turn(result: Any) -> bool:
     """Whether the turn's reply is an answer the ``/goal`` and ``/loop --until`` judges may grade."""
     return classify_turn_outcome(result) in ("complete", "budget_handoff")

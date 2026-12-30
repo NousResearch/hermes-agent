@@ -125,6 +125,7 @@ from agent.turn_facade import TurnFacadeMixin
 from agent.turn_surface_tools import TurnSurfaceToolsMixin
 from agent.vision_message_prep import VisionMessagePrepMixin
 from agent.reasoning_params import ReasoningParamsMixin
+from agent.redact import redact_for_egress
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 from agent.session_activity import ActivityProvenance, reset_session_activity_persist_window
 from agent.process_transport import implicit_non_stream_stale_timeout
@@ -554,7 +555,8 @@ class AIAgent(
             detail = self._summarize_api_error(exc)
         except Exception:
             detail = str(exc)
-        detail = (detail or exc.__class__.__name__).strip()
+        # Masked before the cut, which could leave half a credential that no pattern matches.
+        detail = redact_for_egress(detail or exc.__class__.__name__, urls=True, keep_phone_numbers=True).strip()
         if len(detail) > 220:
             detail = detail[:217].rstrip() + "..."
         self._emit_warning(f"⚠ Auxiliary {task} failed: {detail}")

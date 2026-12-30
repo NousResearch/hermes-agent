@@ -75,6 +75,16 @@ def test_ordinary_error_text_is_unchanged(client):
     assert server._err("1", 4009, text)["error"]["message"] == text
 
 
+@pytest.mark.parametrize("link, shown", [
+    ("https://docs.test/a?page=2&topic=models#setup", True),
+    ("https://docs.test/lookup?key=intro", False),  # a credential name decides, not whether the value looks secret
+], ids=["ordinary field", "credential-named field"])
+def test_only_a_credential_named_link_field_is_masked(client, link, shown):
+    message = server._err("1", 4009, f"unknown model, see {link}")["error"]["message"]
+    assert message.startswith("unknown model, see https://docs.test/")
+    assert (link in message) is shown
+
+
 def test_failed_agent_build_hides_the_credential(client, session, monkeypatch):
     def fail(*_a, **_k):
         raise RuntimeError(LEAK)
@@ -136,6 +146,37 @@ def test_a_partly_answered_turn_keeps_the_text_of_the_model(client, session):
 
     assert (status, payload["text"]) == ("error", "see https://docs.test/a?key=intro")
     assert BODY not in payload["error"]
+
+
+def _codex_failure(error):
+    """The Codex runtime's result for a turn that raised: ``partial``, no ``failed``, the error inside the reply."""
+    from agent.codex_runtime import _turn_result
+    return _turn_result((False, None), [], api_calls=0, completed=False, error=error,
+                        final_response=f"Codex app-server turn failed: {error}. Use /model.")
+
+
+def _cut_off(error):
+    from agent.conversation_loop import _partial_turn_result
+    return _partial_turn_result(error, [], 1)
+
+
+@pytest.mark.parametrize("text", FORMS.values(), ids=FORMS.keys())
+@pytest.mark.parametrize("build", [_codex_failure, _cut_off])
+def test_an_error_inside_a_partial_reply_is_masked(client, session, monkeypatch, build, text):
+    from agent import background_review, side_question
+
+    result, receipts = build(text), []
+    turn = server._TurnRun(agent=None, one_turn_restore=None, terminal_callback=receipts.append, receipt_committed=False)
+    turn.result = result
+    payload, _raw, status = server._complete_turn_payload(session, turn, None, 80)
+    fork = types.SimpleNamespace(run_conversation=lambda **_k: result)
+    monkeypatch.setattr(background_review, "build_cache_parity_fork", lambda *_a, **_k: (fork, {}, False))
+    monkeypatch.setattr(background_review, "release_cache_parity_fork", lambda *_a, **_k: None)
+
+    shown = {"frame": str(payload), "receipt": str(receipts), "resume": str(session["inflight_turn"]),
+             "background": server._final_response_text(result), "btw": side_question._answer_via_fork(None, "why?", [])}
+    assert status == "error" and all(text.split()[0] in value for value in shown.values()), shown
+    assert [where for where, value in shown.items() if BODY in value] == []
 
 
 def test_failed_side_agent_hides_the_credential(client, session):
@@ -237,3 +278,117 @@ def test_thread_crash_hides_the_credential(client, monkeypatch, tmp_path, capsys
     logged, summary = crash_log.read_text(encoding="utf-8"), capsys.readouterr().err
     assert "Traceback" in logged and "[gateway-crash] thread t raised RuntimeError: 401 for key" in summary
     assert BODY not in logged + summary
+
+
+@pytest.mark.parametrize("text", FORMS.values(), ids=FORMS.keys())
+def test_a_reopened_failed_turn_hides_the_credential(client, text):
+    row = {"role": "assistant", "content": "The turn failed.", "display_kind": "failed_turn",
+           "display_metadata": {"error": text, "error_surface": {"code": "auth"}}}  # as stored by an older version
+    (shown,) = server._history_to_messages([row])
+
+    assert shown["display_metadata"]["error"].startswith(text.split()[0])
+    assert shown["display_metadata"]["error_surface"] == {"code": "auth"}
+    assert BODY not in str(shown)
+    assert row["display_metadata"]["error"] == text  # the caller's row is not rewritten
+
+
+@pytest.mark.parametrize("text", [
+    FORMS["url query"], "x" * 1960 + f" https://user:{BODY}@api.test",  # cut inside the password when stored
+], ids=["url query", "long error"])
+def test_a_stored_failed_turn_holds_no_credential(client, text):
+    from agent.conversation_loop import _failed_turn_display_metadata
+
+    stored = _failed_turn_display_metadata(types.SimpleNamespace(provider="p", model="m"), {"error": text, "failed": True})
+    assert stored["error"][:3] == text[:3] and BODY[:8] not in stored["error"]
+
+
+_CUT_AT_220 = "401 " + "x" * 170 + f" https://user:{BODY}@api.test"  # the cut drops the ``@`` the rule needs
+
+
+@pytest.mark.parametrize("text", [*FORMS.values(), _CUT_AT_220], ids=[*FORMS, "cut inside the password"])
+def test_agent_warnings_hide_the_credential(client, session, monkeypatch, text):
+    """A failed compression summary, a failed auxiliary call and a fallback notice reach the client as status text."""
+    from unittest.mock import patch
+
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.conversation_compression import _warn_summary_or_aux_fallback
+    from run_agent import AIAgent
+
+    callbacks = server._agent_cbs("sid")
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
+        compressor = ContextCompressor(model="m", provider="p", quiet_mode=True, protect_first_n=2, protect_last_n=2)
+    turns = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(12)]
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=RuntimeError(text)):
+        compressor.compress(turns, current_tokens=999_999, force=True)
+    agent = types.SimpleNamespace(
+        context_compressor=compressor, _last_compression_summary_warning=None,
+        _emit_warning=lambda message: callbacks["status_callback"]("warn", message),
+        _summarize_api_error=lambda exc: str(exc))
+    _warn_summary_or_aux_fallback(agent)
+    AIAgent._emit_auxiliary_failure(agent, "vision", RuntimeError(text))
+    callbacks["status_callback"]("lifecycle", f"Trying fallback after: {text}")
+    callbacks["thinking_callback"](f"waiting: {text}")
+    callbacks["notice_callback"](types.SimpleNamespace(text=text, level="warn", kind="ttl", ttl_ms=1, key="k", id="k"))
+
+    shown = [f["params"]["payload"]["text"] for f in client.frames]
+    assert len(shown) == 5 and all("401" in s or text.split()[0] in s for s in shown), shown
+    assert "Compression summary failed" in shown[0] and "Auxiliary vision failed" in shown[1]
+    assert [s for s in shown if BODY[:8] in s] == []
+
+
+def test_ordinary_status_and_notice_text_is_unchanged(client, session):
+    text = "Switched to m2 (see https://docs.test/a?page=2), call +14155550123"
+    link = "Sign in: https://portal.test/start?code=ABCD"  # an info notice may carry a link the user has to open
+    callbacks = server._agent_cbs("sid")
+    callbacks["status_callback"]("lifecycle", text)
+    callbacks["thinking_callback"](text)
+    callbacks["notice_callback"](types.SimpleNamespace(text=link, level="info", kind="sticky", ttl_ms=None, key="k", id="k"))
+
+    assert [f["params"]["payload"]["text"] for f in client.frames] == [text, text, link]
+
+
+def test_failed_slash_side_effects_hide_the_credential(client, session, monkeypatch):
+    def fail(*_a, **_k):
+        raise RuntimeError(LEAK)
+
+    monkeypatch.setitem(server._SLASH_MIRRORS, "zzsync", fail)
+    shown = {"sync": server._mirror_slash_side_effects("sid", session, "/zzsync")}
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
+    for how, control in {"raised": fail, "rejected": lambda *_a, **_k: {"type": "control.error", "message": LEAK}}.items():
+        monkeypatch.setattr(server, "_send_compute_host_control", control)
+        shown[f"refine {how}"] = server._format_live_refine_output("sid", session, "")
+        shown[f"command {how}"] = server._mirror_slash_side_effects("sid", session, "/personality x")
+
+    assert all("401 for key" in text for text in shown.values()), shown
+    assert [name for name, text in shown.items() if BODY in text] == []
+
+
+def test_a_failure_while_reporting_a_failed_turn_hides_the_credential(client, session, monkeypatch, tmp_path, capsys):
+    def fail(*_a, **_k):
+        raise RuntimeError(LEAK)
+
+    monkeypatch.setattr(server, "_CRASH_LOG", str(tmp_path / "crash.log"))
+    monkeypatch.setattr(server, "_emit_terminal_turn_error", fail)
+    turn = server._TurnRun(agent=None, one_turn_restore=None, terminal_callback=None, receipt_committed=False)
+    server._recover_turn_exception("sid", session, turn, RuntimeError("first"))
+
+    err = capsys.readouterr().err
+    assert "terminal error emit failed: RuntimeError: 401 for key" in err and BODY not in err
+
+
+def test_the_turn_finished_log_line_hides_a_url_key(client):
+    detail = server._turn_failure_detail(FORMS["url query"])
+    assert "401 for url" in detail and BODY not in detail
+
+
+def test_a_billing_refusal_hides_the_credential_in_both_copies(client):
+    from hermes_cli.nous_billing import BillingError, _raise_for_error
+
+    body = {"error": "role_required", "message": LEAK, "code": "role_required", "recovery": "ask_admin"}
+    with pytest.raises(BillingError) as refused:
+        _raise_for_error(403, body)
+    shown = billing_view._serialize_billing_error(refused.value)
+
+    assert BODY not in str(shown)
+    assert shown["message"].startswith("401 for key") and shown["payload"]["message"] == shown["message"]
+    assert {**shown["payload"], "message": LEAK} == body == refused.value.payload

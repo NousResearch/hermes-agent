@@ -195,12 +195,13 @@ def heredoc_scan_sources(command: str, shell_names_re: str, *, floors: bool = Fa
     run, a variable, `make`, git hooks, a bin dir, rc files), so recognizing runs cannot keep a body
     off the floors; only the dangerous-prompt layer, where a miss costs a prompt, drops it. The
     dropped copies still expose a command after the terminator that a body quote hid (#140704). One more copy
-    drops every body, whoever reads it (`mysql <<EOF`, an unquoted delimiter), when a body holds a quote or `)`.
+    drops every body, whoever reads it (`mysql <<EOF`, an unquoted delimiter), when a body holds a quote or `)`;
+    two when bash and sh find different bodies.
     """
     data_dropped = mask_heredoc_bodies_for_shell_scan(command, code_consumers=False)
-    bodies = heredoc_bodies_in_code(command)
-    quoteless = ((_replace_ranges(command, bodies, keep_newlines=False),)
-                 if any(quote in command[start:end] for start, end in bodies for quote in "'\")") else ())
+    quoteless = tuple(_replace_ranges(command, bodies, keep_newlines=False)
+                      for bodies in (heredoc_bodies_in_code(command, bash=bash) for bash in (True, False))
+                      if any(quote in command[start:end] for start, end in bodies for quote in "'\")"))
     if floors:
         code_dropped = mask_heredoc_bodies_for_shell_scan(command, code_consumers=True)
         return tuple(dict.fromkeys((data_dropped, code_dropped, *quoteless, command)))

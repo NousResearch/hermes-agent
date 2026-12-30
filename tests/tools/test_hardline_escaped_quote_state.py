@@ -390,6 +390,11 @@ def test_an_apostrophe_in_any_heredoc_body_hides_nothing_after_it(opener):
     "echo \"$(( (1 << bits) - 1 ))\"\ngit commit -m 'v\nbits\nreboot'",
     "(( x = 1 << bits ))\ngit commit -m 'v\nbits\nreboot'",
     "a[1<<3]=1\ngit commit -m 'v\n3\nreboot'",
+    "a[ 1 << 3 ]=1\ngit commit -m 'v\n3\nreboot'",
+    "a[1<<n+1]+=1\ngit commit -m 'v\nn\nreboot'",
+    "echo $[ 1<<3 ]\ngit commit -m 'v\n3\nreboot'",
+    "echo ${s:1<<2:1}\ngit commit -m 'v\n2\nreboot'",
+    'echo "${s:1<<2:1}"\ngit commit -m \'v\n2\nreboot\'',
 ])
 def test_text_that_looks_like_a_heredoc_opener_is_not_one(command):
     assert detect_hardline_command(command) == (False, None)
@@ -404,6 +409,35 @@ def test_text_that_looks_like_a_heredoc_opener_is_not_one(command):
     "(cd a); ((i++)); ",
     "mysql a <<A\nit's <<B\nA\n",
     """echo "costs 5$'"; """,
+    "echo ${v/ #/x}; ",
+    "echo ${v:- #}; ",
+    "x=\"$(echo ${v%(} a)\"; ",
+    'echo "${v:-" # "}"; ',
+    'echo "${v:-"a #"}"; ',
+    'echo "${v/x/" #"}"; ',
+    'echo "${a:-${b:-" #"}}"; ',
+    """echo "${v:-it's}"; """,  # sh and zsh run this; bash reads the apostrophe as a quote and finds no end
+    """echo "${v:-it's}"; echo 'ok'; """,
+    """echo "${v:-it's\na}"; echo 'ok'; """,
+    """echo "${v:-it's} a" 'ok'; """,
+    """x="${1:-'a\nb'}"; echo 'x'; """,
+    """x="${1:-'{"a": {}, "b": "Fix #1"}'}"; """,
+    """echo "('${v:-don't}')"; """,
+    """echo "${v:-'tis}"; echo 'ok'; """,
+    """x="${1:-'{"user": "'$USER'"}'}"; """,
+    """echo "${v//\\'/'\\''}"; """,
+    """echo ${v:-'}'" #"}; """,
+    "x=${v:-$(cat <<A\nit's }\nA\n)}; ",
+    "echo $[ $(cat <<A\n1 ]\nA\n) ]; ",
+    """echo "${v#'"'}${w#'"'}" ${v/ #/x}; """,
+    """echo "${v#a'"'}${w#a'"'}" ${v/ #/x}; """,
+    """echo "${a:-${b:-it's}}" ${v/ #/x}; """,
+    "echo $${a ${v/ #/x}; ",
+    "echo a[ ${v/ #/x}; ",
+    "echo a[; b[1]=2; echo ${v/ #/x}; ",
+    "n=${s#item[} a[1]=2; ",
+    'echo "a[" b]= ${v/ #/x}; ',
+    "x=${ cat <<A\nsay \"\nA\n}; ",
 ])
 @pytest.mark.parametrize("delimiter", ["B", "42", "!"])
 def test_a_heredoc_after_such_text_is_still_found(before, delimiter):

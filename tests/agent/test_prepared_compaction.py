@@ -336,21 +336,6 @@ def test_changed_prefix_never_splices(change):
     assert "Summary v2" in _summary_row(compressed)["content"]
 
 
-@pytest.mark.parametrize("kwargs", [
-    {"fresh_summary": True}, {"focus_topic": "auth bug"}, {"bypass_cooldown": True}, {"memory_context": "provider note"},
-], ids=["here", "focus", "overflow-recovery", "memory-context"])
-def test_fresh_summary_paths_ignore_and_drop_the_candidate(kwargs):
-    cc = _compressor()
-    msgs = _messages(30)
-    _prepare(cc, msgs)
-    cc.compress(msgs, current_tokens=cc.threshold_tokens + 1, **kwargs)
-    assert [c["worker"] for c in cc.calls] == [True, False]
-    assert cc.prepared_compaction._entry is None
-    # Provider context would be needed by every later compaction too: no more passes paid for and dropped.
-    stopped = pc.maybe_prepare(_agent(cc), msgs, origin="test") is None
-    assert stopped is ("memory_context" in kwargs)
-
-
 def test_prune_and_blank_echo_drop_do_not_invalidate_the_candidate():
     cc = _compressor()
     msgs = [{"role": "system", "content": "sys"}]

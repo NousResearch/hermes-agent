@@ -33,6 +33,7 @@ from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context, preapproved
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
+from approval.batch_run import in_batch_run
 from approval.boundary import card_boundary
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
@@ -57,7 +58,9 @@ from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
-from approval.unattended import _CRON_CTX, _HERMES_LAUNCHED_SINGLE_QUERY_CTX, _SINGLE_QUERY_CTX, _Unattended
+from approval.unattended import (
+    _BATCH_CTX, _CRON_CTX, _HERMES_LAUNCHED_SINGLE_QUERY_CTX, _SINGLE_QUERY_CTX, _Unattended,
+)
 from gateway.session_finite import hermes_launched_turn, unattended_turn
 
 logger = logging.getLogger(__name__)
@@ -981,6 +984,8 @@ def _unattended_contexts() -> list[_Unattended]:
     if _is_single_query_approval_context():
         contexts.append(_HERMES_LAUNCHED_SINGLE_QUERY_CTX if approval_context._is_hermes_launched_single_query()
                         else _SINGLE_QUERY_CTX)
+    if in_batch_run():
+        contexts.append(_BATCH_CTX)
     if _is_cron_approval_context():
         contexts.append(_CRON_CTX)
     elif _is_unattended_platform_approval_context():
@@ -1512,9 +1517,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
 def _presence(approval_callback=None) -> tuple:
     """``(approval_callback, is_cli, is_gateway, is_ask)`` for the current context.
 
-    Single-query ``-q`` and cron clear the presence trio: ``hermes chat -q`` exports
+    Single-query ``-q``, batch runs and cron clear the presence trio: ``hermes chat -q`` exports
     HERMES_INTERACTIVE=1 for sudo prompts, and a gateway sets HERMES_EXEC_ASK=1 at startup and
-    passes its environ to every external cron worker (#110932) — in neither can a human answer
+    passes its environ to every external cron worker (#110932) — in none of them can a human answer
     the card, so the gate must resolve from ``approvals.<ctx>_mode`` instead of parking on a
     pending approval. Unattended *platforms* keep ``is_ask`` only while a client on the session
     could actually answer: ``/v1/runs`` and streaming chat completions bridge an approval
@@ -1527,7 +1532,8 @@ def _presence(approval_callback=None) -> tuple:
     approval_callback = _resolve_cli_approval_callback(approval_callback)
     is_cli, is_gateway = _is_interactive_cli(), _is_gateway_approval_context()
     is_ask = env_var_enabled("HERMES_EXEC_ASK")
-    if _is_single_query_approval_context() or _is_cron_approval_context() or _is_unattended_turn_approval_context():
+    if (_is_single_query_approval_context() or in_batch_run() or _is_cron_approval_context()
+            or _is_unattended_turn_approval_context()):
         is_cli = is_gateway = is_ask = False
     elif is_ask and _is_unattended_platform_approval_context() \
             and (_gateway_notify_cb(get_current_session_key()) is None
@@ -1550,6 +1556,7 @@ def _run_approval_gate(
     subject: str = "", noun: str = "flagged actions",
     advice: str = "Find an alternative approach that avoids this action.",
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
+    batch_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
     pattern_keys: list[str] | None = None, require_human: bool = False, effect=None, once_only=False, preview=None,
 ) -> dict:
@@ -1592,7 +1599,7 @@ def _run_approval_gate(
         # Any deny blocks, including one listed after an approve (#156677).
         deny_messages = {
             "single_query": single_query_deny_message, "cron": cron_deny_message,
-            "unattended": unattended_deny_message,
+            "unattended": unattended_deny_message, "batch": batch_deny_message,
         }
         contexts, denial = _unattended_scan()
         if denial is not None:
@@ -1741,6 +1748,7 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
+        batch_deny_message=plugin_deny(_BATCH_CTX.clause),
         unattended_deny_message=plugin_deny(_unattended_clause()),
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
         no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "

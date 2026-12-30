@@ -110,6 +110,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `approvals.approvers_only` | `false` |  |  | [Security](../user-guide/security.md) |
 | `approvals.ask_in_local_turns.browser_exec` | `false` |  |  | [Security](../user-guide/security.md) |
 | `approvals.ask_in_local_turns.execute_code` | `false` |  |  | [Code Execution](../user-guide/features/code-execution.md) |
+| `approvals.batch_mode` | `"deny"` |  |  | [Batch Processing](../user-guide/features/batch-processing.md) |
 | `approvals.cron_mode` | `"deny"` |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `approvals.denial_breaker_threshold` | `3` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `approvals.deny` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

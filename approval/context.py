@@ -13,6 +13,7 @@ from typing import Any
 
 from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
+from approval.batch_run import in_batch_run
 from gateway.session_context import bound_turn_origin
 from gateway.session_finite import finite_turn_required, hermes_launched_turn
 from hermes_cli.config import cfg_get, get_config_path
@@ -335,9 +336,9 @@ def _is_hermes_launched_single_query() -> bool:
 
 
 def _no_user_can_answer() -> bool:
-    """True in single-query (-q), cron and unattended-platform sessions. `hermes chat -q` still registers the
+    """True in single-query (-q), batch, cron and unattended-platform sessions. `hermes chat -q` still registers the
     CLI panel callback, so a prompt that only checks for a callback would wait the full timeout for nobody."""
-    return (_is_single_query_approval_context() or _is_cron_approval_context()
+    return (_is_single_query_approval_context() or in_batch_run() or _is_cron_approval_context()
             or _is_unattended_platform_approval_context())
 
 
@@ -534,6 +535,11 @@ def _binary_approval_mode(key: str) -> str:
 def _get_cron_approval_mode() -> str:
     """Read the cron approval mode from config. Returns 'deny' or 'approve'."""
     return _binary_approval_mode("cron_mode")
+
+
+def _get_batch_approval_mode() -> str:
+    """Read the batch-run approval mode from config. Returns 'deny' or 'approve'."""
+    return _binary_approval_mode("batch_mode")
 
 
 def _get_single_query_approval_mode() -> str:

@@ -94,6 +94,17 @@ Entries can optionally include:
 | `--log_prefix_chars` | Characters to show in log previews (default: 100) |
 | `--prefill_messages_file` | Path to JSON file with prefill messages for few-shot priming |
 
+## Dangerous Commands
+
+Nobody watches a batch run, so nobody can answer an approval prompt. On the `local` and `ssh` terminal backends a [flagged command](../security.md#dangerous-command-approval) or an `execute_code` script is refused, and the refusal is part of the trajectory. Either give the prompts a container backend, where these checks are skipped (see [Per-Prompt Container Images](#per-prompt-container-images)), or let batch runs use such commands on your machine:
+
+```yaml
+approvals:
+  batch_mode: approve   # default: deny
+```
+
+The hardline blocklist and your `approvals.deny` rules apply either way.
+
 ## Toolset Distributions
 
 Each prompt gets a randomly sampled set of toolsets from a **distribution**. This ensures training data covers diverse tool combinations. Use `--list_distributions` to see all available distributions.

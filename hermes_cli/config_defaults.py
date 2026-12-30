@@ -1561,8 +1561,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     # Approvals for dangerous commands.
     # mode: manual (always prompt) | smart (aux LLM auto-approves low-risk) | off (= --yolo)
-    # cron_mode / single_query_mode / unattended_mode: deny | approve — what to do when a
-    #   cron job, a -q session (HERMES_INTERACTIVE=1 but nobody to answer), an unattended platform
+    # cron_mode / batch_mode / single_query_mode / unattended_mode: deny | approve — what to do when a
+    #   cron job, a batch_runner.py run, a -q session (HERMES_INTERACTIVE=1, nobody to answer), an unattended platform
     #   (webhook, msgraph_webhook, api_server) or a Kanban/process/delegation wake turn hits one. deny
     #   blocks instantly (and, except a person's own -q, refuses gh pr merge, gh api writes, a push to main) instead of
     #   waiting out the timeout and failing closed.
@@ -1582,7 +1582,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "mode": "smart",
         "timeout": 300,
         "discord_prompt_timeout": 300,  # Discord buttons stay clickable (min 30 s, cap MAX_SAFE_TIMEOUT_S)
-        "cron_mode": "deny",
+        "cron_mode": "deny", "batch_mode": "deny",
         "single_query_mode": "deny",
         "unattended_mode": "deny",
         # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE commands touching /etc".

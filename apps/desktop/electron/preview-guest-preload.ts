@@ -4,53 +4,68 @@
 //
 // Mirrored by `PREVIEW_EXTERNAL_CHANNEL` in src/lib/preview-external.ts — the
 // renderer tsconfig cannot import from electron/.
+import type { PressKind } from './preview-guest-gesture'
+
 export const GUEST_EXTERNAL_CHANNEL = 'preview-open-external'
 
 export interface GuestPressEvent {
   button?: number
   composedPath(): unknown[]
   isTrusted?: boolean
+  pointerType?: string
+  timeStamp: number
   type: string
 }
 
+/** The address of the link an event landed on, through shadow roots; an SVG link keeps its own as an object. */
+function linkOf(event: { composedPath(): unknown[] }): string | undefined {
+  const link = event.composedPath().find(node => (node as { localName?: string }).localName === 'a') as
+    | undefined
+    | { baseURI: string; href?: string | { animVal: string } }
+
+  const href = link?.href
+
+  return typeof href === 'object' ? URL.parse(href.animVal, link!.baseURI)?.href : href
+}
+
 /**
- * Tell the main process which frame a real press landed in, and which link it was on. The message
- * names no frame: main reads that off the sender (preview-guest-gesture.ts). Window capture, so it
- * goes out before the page's own handlers can ask for a window.
+ * Tell the main process which frame a real press landed in, when, and which link it was on. The
+ * message names no frame: main reads that off the sender (preview-guest-gesture.ts). Window capture,
+ * so it goes out before the page's own handlers can ask for a window.
  */
 export function installGuestPressReport(host: {
   addEventListener(type: string, listener: (event: GuestPressEvent) => void, capture: boolean): void
-  report(kind: string, link?: string): void
+  report(kind: PressKind, at: number, link?: string): void
 }): void {
-  for (const type of ['pointerdown', 'keydown', 'click', 'auxclick']) {
+  for (const type of ['pointerdown', 'keydown', 'click']) {
     host.addEventListener(
       type,
       event => {
-        if (event.isTrusted !== true || (event.button ?? 0) > 1) {
+        const touch = event.pointerType === 'touch'
+
+        // A finger going down may still be a scroll; its tap is the click.
+        if (event.isTrusted !== true || (event.button ?? 0) > 1 || (type !== 'keydown' && touch !== (type === 'click'))) {
           return
         }
 
-        const link = event.composedPath().find(node => (node as { localName?: string }).localName === 'a')
-        host.report(event.type, (link as undefined | { href?: string })?.href)
+        // On today's clock: a page's `timeOrigin` is wrong once the machine has slept.
+        const at = Date.now() - (performance.now() - event.timeStamp)
+        host.report(type === 'keydown' ? 'key' : touch ? 'touch' : 'mouse', at, linkOf(event))
       },
       true
     )
   }
 }
 
-interface GuestEventTarget {
-  closest(selector: string): { href: string } | null
-}
-
 export interface GuestClickEvent {
   button?: number
+  composedPath(): unknown[]
   ctrlKey?: boolean
   defaultPrevented?: boolean
   isTrusted?: boolean
   metaKey?: boolean
   preventDefault?: () => void
   shiftKey?: boolean
-  target?: unknown
 }
 
 export interface GuestHandoffHost {
@@ -78,13 +93,9 @@ export function installGuestExternalHandoff(host: GuestHandoffHost): void {
       return
     }
 
-    const target = event.target as GuestEventTarget | null
+    const href = linkOf(event)
 
-    // `anchor.href` is the browser-resolved absolute URL, so relative addresses arrive fully
-    // qualified for the host's scheme admission check.
-    const href = typeof target?.closest === 'function' ? target.closest('a[href]')?.href : undefined
-
-    if (typeof href !== 'string' || !/^https?:/i.test(href)) {
+    if (!href || !/^https?:/i.test(href)) {
       return
     }
 

@@ -13,6 +13,17 @@ import { createWindowOpenHandler, describeDeniedUrl } from './window-open-policy
  */
 
 export const PREVIEW_GUEST_TAB_CHANNEL = 'hermes:preview-guest-open-tab'
+/** Main asks whether the page behind a new popup is in front; the renderer answers only when it is. */
+export const PREVIEW_GUEST_POPUP_CHANNEL = 'hermes:preview-guest-popup'
+
+const popups = new WeakSet<BrowserWindow>()
+
+/** The Hermes window in use: a focused sign-in popup is a web page, so its own window stands for it. */
+export function focusedAppWindow(): BrowserWindow | null {
+  const focused = BrowserWindow.getFocusedWindow()
+
+  return focused && popups.has(focused) ? focused.getParentWindow() : focused
+}
 
 const MIN_POPUP = { height: 360, width: 360 }
 const MAX_POPUP = { height: 900, width: 1100 }
@@ -147,6 +158,9 @@ function openPopup(
   } as BrowserWindowConstructorOptions)
 
   const contents = popup.webContents
+  popups.add(popup)
+  // App broadcasts go to every window. None of them belongs in a third-party page's process.
+  contents.send = () => {}
   popup.setMenu(null)
 
   // There is no address bar, so the title says who is asking for the password, never the page's own text.
@@ -161,16 +175,24 @@ function openPopup(
   // Electron shows no "Leave site?" prompt, so a page with one would make the window impossible to close.
   contents.on('will-prevent-unload', event => event.preventDefault())
 
-  const closeWithOpener = () => popup.destroy()
-  opener.once('destroyed', closeWithOpener)
-  popup.once('closed', () => opener.removeListener('destroyed', closeWithOpener))
-
-  // An agent can click in a page while the user works elsewhere: do not take their focus.
-  if (parent?.isFocused()) {
-    popup.show()
-  } else {
-    popup.showInactive()
+  const bringToFront = (_event: unknown, guestId: unknown) => {
+    if (guestId === opener.id && parent?.isFocused()) {
+      popup.focus()
+    }
   }
+
+  const closeWithOpener = () => popup.destroy()
+  embedder.ipc.on(PREVIEW_GUEST_POPUP_CHANNEL, bringToFront)
+  opener.once('destroyed', closeWithOpener)
+  popup.once('closed', () => {
+    opener.removeListener('destroyed', closeWithOpener)
+    embedder.ipc.removeListener(PREVIEW_GUEST_POPUP_CHANNEL, bringToFront)
+  })
+
+  // An agent can click in a page while the user works elsewhere: never take their focus unasked. Only
+  // the renderer knows which chat is in front.
+  popup.showInactive()
+  embedder.send(PREVIEW_GUEST_POPUP_CHANNEL, opener.id)
 
   return contents
 }

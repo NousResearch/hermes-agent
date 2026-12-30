@@ -7,7 +7,8 @@ import type { WebContents, WebFrameMain } from 'electron'
  * Chromium hands the main process (`before-mouse-event` / `before-input-event`). Which frame got it
  * comes from our preload, which runs isolated in every frame and reports trusted events only; the
  * frame is `senderFrame`, never something the message says. `focusedFrame` would not do: an ad can
- * call `window.focus()`.
+ * call `window.focus()`. A stalled ad can deliver its report late, so a report also says when its event
+ * happened, and only counts for the press of that moment.
  *
  * As in Chromium, a press counts for the frame that got it, the frames around that one, and frames
  * of its origin. It admits one opening, whichever way that leaves the page.
@@ -19,7 +20,22 @@ export const GUEST_SPEND_CHANNEL = 'hermes:preview-guest-spend-press'
 /** Chromium's own transient-activation lifetime: sites fetch a token before opening the popup. */
 export const GESTURE_LIFE_MS = 5_000
 
+/** How far the page's clock and ours may disagree about one event (measured: under 1 ms, plus rounding). */
+const CLOCK_SPREAD_MS = 2
+
 const OPAQUE = 'null'
+
+export type PressKind = 'key' | 'mouse' | 'touch'
+
+interface Press {
+  /** When main saw the input before this one: this press's own report is from later than that. */
+  after: number
+  at: number
+  expires: number
+  /** The button or key that is down; only its own release extends the press. */
+  hold?: string
+  kind: PressKind
+}
 
 interface PressedFrame {
   id: number
@@ -36,6 +52,7 @@ export interface PreviewGesture {
 
 interface KeyInput {
   alt?: boolean
+  code?: string
   control?: boolean
   isAutoRepeat?: boolean
   key: string
@@ -62,63 +79,74 @@ function describeFrame(frame: WebFrameMain, link: unknown): PressedFrame {
 }
 
 export function watchPreviewGesture(contents: WebContents): PreviewGesture {
-  let expires = 0
+  let press: null | Press = null
   let pressed: null | PressedFrame = null
+  let lastInput = 0
 
-  const live = () => Date.now() < expires
+  const live = () => press !== null && Date.now() < press.expires
 
   const clear = () => {
-    expires = 0
+    press = null
     pressed = null
   }
 
-  const press = () => {
-    expires = Date.now() + GESTURE_LIFE_MS
-    pressed = null
+  const saw = (kind: PressKind, activates: boolean, hold?: string) => {
+    const at = Date.now()
+
+    if (activates) {
+      press = { after: lastInput, at, expires: at + GESTURE_LIFE_MS, hold, kind }
+      pressed = null
+    }
+
+    lastInput = at
   }
 
-  // A release extends its own press, and never revives a spent one.
-  const release = () => {
-    if (expires) {
-      expires = Date.now() + GESTURE_LIFE_MS
+  const release = (hold: string) => {
+    if (press?.hold === hold && live()) {
+      press.expires = Date.now() + GESTURE_LIFE_MS
     }
   }
 
   contents.on('before-mouse-event', (_event, { button, type }) => {
-    if (button !== 'left' && button !== 'middle') {
-      return
-    }
-
     if (type === 'mouseDown') {
-      press()
+      saw('mouse', button === 'left' || button === 'middle', `mouse ${button}`)
     } else if (type === 'mouseUp') {
-      release()
+      release(`mouse ${button}`)
     }
   })
   contents.on('before-input-event', (_event, input) => {
     if (input.type === 'keyUp') {
-      release()
-    } else if (isActivatingKey(input)) {
-      press()
+      release(`key ${input.code}`)
+    } else {
+      saw('key', isActivatingKey(input), `key ${input.code}`)
     }
   })
   // A touchscreen tap never becomes a browser-side mouse event.
   contents.on('input-event', (_event, input) => {
     if (input.type === 'gestureTap') {
-      press()
+      saw('touch', true)
     }
   })
 
-  contents.ipc.on(GUEST_PRESS_CHANNEL, ({ senderFrame }, kind: unknown, link: unknown) => {
-    // Input reaches main before the page, so a report with no press behind it is stale.
-    if (!live() || !senderFrame) {
+  contents.ipc.on(GUEST_PRESS_CHANNEL, ({ senderFrame }, kind: unknown, at: unknown, link: unknown) => {
+    // An event is never later than main's own sight of it, but may be much earlier when main was busy.
+    // So this press's report lies between the previous input and this one; any other is stale.
+    if (
+      !press ||
+      !senderFrame ||
+      kind !== press.kind ||
+      typeof at !== 'number' ||
+      !(at > press.after + CLOCK_SPREAD_MS && at <= press.at + CLOCK_SPREAD_MS)
+    ) {
       return
     }
 
-    // A pointer press names its frame; the click or key that follows may only fill in what is missing.
-    if (!pressed || kind === 'pointerdown' || pressed.id === senderFrame.frameTreeNodeId) {
-      pressed = describeFrame(senderFrame, link)
+    // Main sees taps in the page's own process only, so a tap it saw was not in any other.
+    if (kind === 'touch' && senderFrame.processId !== contents.mainFrame.processId) {
+      return
     }
+
+    pressed = describeFrame(senderFrame, link)
   })
 
   // The press belonged to the page that was left, not to the one it led to.
@@ -135,8 +163,8 @@ export function watchPreviewGesture(contents: WebContents): PreviewGesture {
 
   const qualifies = (frame: WebFrameMain): boolean => {
     if (!pressed) {
-      // No frame reported the press (scripts are off there, or the page rewrote itself): only a page
-      // with a single party in it leaves no doubt.
+      // No frame could be placed (scripts are off there, or two inputs ran together): only a page with
+      // a single party in it leaves no doubt.
       const { mainFrame } = contents
 
       return (

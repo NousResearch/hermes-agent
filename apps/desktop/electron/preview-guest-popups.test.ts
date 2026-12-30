@@ -48,8 +48,12 @@ class FakeContents extends EventEmitter {
 }
 
 class FakeWindow extends EventEmitter {
-  static fromWebContents = () => null
+  static focused: FakeWindow | null = null
+  static fromWebContents = (): FakeWindow | null => null
+  static getFocusedWindow = () => FakeWindow.focused
   destroyed = false
+  focus = vi.fn()
+  getParentWindow = () => this.options.parent
   setMenu = vi.fn()
   show = vi.fn()
   showInactive = vi.fn()
@@ -75,7 +79,8 @@ vi.mock('electron', () => ({
   screen: { getDisplayMatching: () => ({ workArea }), getPrimaryDisplay: () => ({ workArea }) }
 }))
 
-const { installPreviewGuestPopups, PREVIEW_GUEST_TAB_CHANNEL } = await import('./preview-guest-popups')
+const { focusedAppWindow, installPreviewGuestPopups, PREVIEW_GUEST_POPUP_CHANNEL, PREVIEW_GUEST_TAB_CHANNEL } =
+  await import('./preview-guest-popups')
 const { GESTURE_LIFE_MS, GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } = await import('./preview-guest-gesture')
 const { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION } = await import('./preview-guest-throttle')
 
@@ -109,12 +114,11 @@ const key = (contents: FakeContents, input: object) => contents.emit('before-inp
 
 describe('installPreviewGuestPopups', () => {
   beforeEach(() => {
-    vi.useRealTimers()
+    vi.useFakeTimers()
     windows.length = 0
   })
 
   test('nothing opens without a press, twice for one, after it expired, or on the page it led to', () => {
-    vi.useFakeTimers()
     const { embedder, guest } = rig()
     const opens = () => guest.handler(POPUP).action === 'allow'
 
@@ -126,9 +130,21 @@ describe('installPreviewGuestPopups', () => {
     guest.emit('before-mouse-event', {}, { button: 'left', type: 'mouseUp' })
     assert.equal(opens(), false, 'the release of a spent press')
 
+    // Shift goes down, the click opens nothing, and Shift comes up after the click ran out.
+    key(guest, { code: 'ShiftLeft', key: 'Shift' })
     click(guest)
-    vi.advanceTimersByTime(GESTURE_LIFE_MS)
-    assert.equal(opens(), false, 'a timer long after the click')
+    vi.advanceTimersByTime(GESTURE_LIFE_MS - 1)
+    key(guest, { code: 'ShiftLeft', key: 'Shift', type: 'keyUp' })
+    vi.advanceTimersByTime(1)
+    assert.equal(opens(), false, 'another key coming up')
+    guest.emit('before-mouse-event', {}, { button: 'left', type: 'mouseUp' })
+    assert.equal(opens(), false, 'its own button coming up after it expired')
+
+    guest.emit('before-mouse-event', {}, { button: 'left', type: 'mouseDown' })
+    vi.advanceTimersByTime(GESTURE_LIFE_MS - 1)
+    guest.emit('before-mouse-event', {}, { button: 'left', type: 'mouseUp' })
+    vi.advanceTimersByTime(GESTURE_LIFE_MS - 1)
+    assert.equal(opens(), true, 'a long press, from its release')
 
     click(guest)
     guest.emit('did-navigate')
@@ -143,9 +159,13 @@ describe('installPreviewGuestPopups', () => {
 
   // Real presses reach main first; the isolated preload in the pressed frame reports next.
   function pressIn(guest: FakeContents, senderFrame: Frame, link?: string) {
+    vi.advanceTimersByTime(100)
     click(guest)
-    guest.ipc.emit(GUEST_PRESS_CHANNEL, { senderFrame }, 'pointerdown', link)
+    report(guest, senderFrame, 'mouse', Date.now(), link)
   }
+
+  const report = (guest: FakeContents, senderFrame: Frame, kind: string, at: number, link?: string) =>
+    guest.ipc.emit(GUEST_PRESS_CHANNEL, { senderFrame }, kind, at, link)
 
   const from = (origin: string) => ({ ...POPUP, referrer: { url: origin && `${origin}/` } })
 
@@ -164,8 +184,56 @@ describe('installPreviewGuestPopups', () => {
     assert.equal(opens(from(SHOP)), false)
     // A report with no press behind it is worth nothing.
     guest.emit('did-navigate')
-    guest.ipc.emit(GUEST_PRESS_CHANNEL, { senderFrame: guest.mainFrame }, 'click')
+    report(guest, guest.mainFrame, 'mouse', Date.now())
     assert.equal(opens(from(SHOP)), false)
+  })
+
+  // The ad was pressed first and stalls, so its report arrives during the page's own press.
+  test.each(['mouse', 'key'])('a late %s report from a stalled ad cannot claim a newer press', kind => {
+    const { guest } = rig()
+    const ad = frame('https://ads.example', guest.mainFrame)
+    const opens = (origin: string) => guest.handler(from(origin)).action === 'allow'
+
+    const pressAdThenPage = () => {
+      vi.advanceTimersByTime(100)
+      const at = Date.now()
+      kind === 'key' ? key(guest, { code: 'KeyA', key: 'a' }) : click(guest)
+      vi.advanceTimersByTime(100)
+      click(guest)
+
+      return () => report(guest, ad, kind, at)
+    }
+
+    const lateAfterPage = pressAdThenPage()
+    report(guest, guest.mainFrame, 'mouse', Date.now())
+    lateAfterPage()
+    assert.equal(opens('https://ads.example'), false)
+    assert.equal(opens(SHOP), true)
+
+    pressAdThenPage()()
+    assert.equal(opens('https://ads.example'), false, 'before the page has reported')
+    report(guest, guest.mainFrame, 'mouse', Date.now())
+    assert.equal(opens(SHOP), true)
+  })
+
+  test('main being busy does not cost the page its press, and a tap in another process is not the one main saw', () => {
+    const { guest } = rig()
+    const ad = { ...frame('https://ads.example', guest.mainFrame), processId: 2 }
+    const opens = () => guest.handler(from(SHOP)).action === 'allow'
+
+    vi.advanceTimersByTime(1000)
+    const pressedAt = Date.now()
+    vi.advanceTimersByTime(300)
+    click(guest)
+    report(guest, guest.mainFrame, 'mouse', pressedAt)
+    assert.equal(opens(), true)
+
+    vi.advanceTimersByTime(100)
+    guest.emit('input-event', {}, { type: 'gestureTap' })
+    report(guest, ad, 'touch', Date.now())
+    assert.equal(opens(), false)
+    report(guest, guest.mainFrame, 'touch', Date.now())
+    assert.equal(opens(), true)
   })
 
   test('a press inside a frame counts for it, the page around it and its origin, not for its neighbours', () => {
@@ -274,10 +342,46 @@ describe('installPreviewGuestPopups', () => {
     assert.deepEqual(child.handler(POPUP), { action: 'deny' })
     click(child)
     child.handler(LINK)
-    assert.equal(embedder.sent.length, 1)
+    assert.deepEqual(embedder.sent, [
+      [PREVIEW_GUEST_POPUP_CHANNEL, guest.id],
+      [PREVIEW_GUEST_TAB_CHANNEL, { guestId: guest.id, url: LINK.url }]
+    ])
 
     guest.emit('destroyed')
     assert.equal(popup.destroyed, true)
+  })
+
+  test('a popup takes the focus only when its page is in front, and never stands in for a Hermes window', () => {
+    const { embedder, guest } = rig()
+    const app = Object.assign(new FakeWindow({ webContents: embedder }), {
+      getBounds: () => workArea,
+      isFocused: () => true
+    })
+    vi.spyOn(FakeWindow, 'fromWebContents').mockReturnValue(app)
+    const child = new FakeContents()
+
+    click(guest)
+    guest.handler(POPUP).createWindow?.({ webContents: child })
+    const popup = windows[1]
+    assert.equal(popup.show.mock.calls.length, 0)
+    assert.equal(popup.showInactive.mock.calls.length, 1)
+
+    // The renderer answers for the page's own chat (src/store/preview-page-tab.ts).
+    embedder.ipc.emit(PREVIEW_GUEST_POPUP_CHANNEL, {}, guest.id + 1)
+    assert.equal(popup.focus.mock.calls.length, 0)
+    embedder.ipc.emit(PREVIEW_GUEST_POPUP_CHANNEL, {}, guest.id)
+    assert.equal(popup.focus.mock.calls.length, 1)
+
+    FakeWindow.focused = popup
+    assert.equal(focusedAppWindow(), app)
+    FakeWindow.focused = app
+    assert.equal(focusedAppWindow(), app)
+
+    child.send('hermes:anything', {})
+    assert.deepEqual(child.sent, [])
+
+    popup.destroy()
+    assert.equal(embedder.ipc.listenerCount(PREVIEW_GUEST_POPUP_CHANNEL), 0)
   })
 
   test('a guest outside the preview family opens nothing, click or not', () => {

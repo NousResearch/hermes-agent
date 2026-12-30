@@ -24,7 +24,7 @@ const { ipcRenderer } = require('electron') as {
 installGuestPressReport({
   addEventListener: (type, listener, capture) =>
     window.addEventListener(type, listener as unknown as EventListener, capture),
-  report: (kind, link) => ipcRenderer.send(GUEST_PRESS_CHANNEL, kind, link)
+  report: (kind, at, link) => ipcRenderer.send(GUEST_PRESS_CHANNEL, kind, at, link)
 })
 
 installGuestExternalHandoff({

@@ -265,17 +265,25 @@ In-app Browser pages do open things, through `electron/preview-guest-popups.ts`:
   referrer, which Chromium fills from that frame's address. A page can blank it
   but not name another origin; a blank one passes only when every frame in the
   page qualifies, or for the very link the user clicked.
+- A stalled ad can deliver its report during a later press, so a report carries
+  its event's own time and counts only between the previous input main saw and
+  this press. No tolerance would do: main itself can lag by hundreds of ms.
 - One press admits one opening by any route, expires after Chromium's own 5
-  seconds, and is dropped when the page navigates. A refusal spends nothing.
+  seconds (counted from the release of that same button or key), and is dropped
+  when the page navigates. A refusal spends nothing.
 - A popup with window features becomes a real child window: `window.opener`,
   the cookie partition and the preview permission policy stay the page's, there
   is no Node and no preload, and it closes with its tab. We build that window
   ourselves, because Electron also reads `frame=no` and `kiosk=yes` from the
   page's feature string. The title is always the origin, never the page's title.
   A blank popup and a `_blank` form also get a window: a tab could not keep the
-  opener's handle or the form's body.
+  opener's handle or the form's body. To the rest of the app it is no Hermes
+  window: `focusedAppWindow()` answers with its parent, and app broadcasts sent
+  to it go nowhere.
 - Any other request becomes a Browser tab beside its opener
-  (`src/store/preview-page-tab.ts`). Ctrl/Cmd+click and middle-click go to the
+  (`src/store/preview-page-tab.ts`). `pageIsInFront()` there decides whether a
+  tab or popup may come to the front: only when the page's own chat is on screen,
+  even if the page is pinned. Ctrl/Cmd+click and middle-click go to the
   system browser through `openExternalUrl`. The click kind is Chromium's
   `disposition`, taken from the input event, so a synthetic Ctrl-click has none.
   Ctrl/Cmd+Shift+click looks like a plain new tab there, so the guest preload

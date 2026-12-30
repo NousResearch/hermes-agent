@@ -1,30 +1,36 @@
 import { type RefObject, useEffect } from 'react'
 
 import { openExternalLink } from '@/lib/external-link'
-import { openTabFromPage } from '@/store/preview-page-tab'
+import { openTabFromPage, pageIsInFront } from '@/store/preview-page-tab'
 
 interface GuestElement {
   getWebContentsId?: () => number
 }
 
-/** Open the tabs this pane's page asks for. The main process already checked the click and the
- *  address (electron/preview-guest-popups.ts); every pane hears the request, its own guest answers. */
+/** Answer for this pane's page when it opens a tab or a popup. The main process already checked the
+ *  click and the address (electron/preview-guest-popups.ts); every pane hears it, its own guest answers. */
 export function usePreviewGuestTabs(webviewRef: RefObject<GuestElement | null>, tabId: string | undefined): void {
-  useEffect(
-    () =>
-      window.hermesDesktop?.onPreviewGuestOpenTab?.(({ guestId, url }) => {
-        let own: number | undefined
+  useEffect(() => {
+    const isOwn = (guestId: number) => {
+      try {
+        return webviewRef.current?.getWebContentsId?.() === guestId
+      } catch {
+        // Electron throws until the guest is attached, and such a guest asked for nothing.
+        return false
+      }
+    }
 
-        try {
-          own = webviewRef.current?.getWebContentsId?.()
-        } catch {
-          // Electron throws until the guest is attached, and such a guest asked for nothing.
-        }
+    const stopTabs = window.hermesDesktop?.onPreviewGuestOpenTab?.(({ guestId, url }) => {
+      if (isOwn(guestId) && !openTabFromPage(tabId, url)) {
+        openExternalLink(url)
+      }
+    })
 
-        if (own === guestId && !openTabFromPage(tabId, url)) {
-          openExternalLink(url)
-        }
-      }),
-    [tabId, webviewRef]
-  )
+    const stopPopups = window.hermesDesktop?.onPreviewGuestPopup?.(guestId => isOwn(guestId) && pageIsInFront(tabId))
+
+    return () => {
+      stopTabs?.()
+      stopPopups?.()
+    }
+  }, [tabId, webviewRef])
 }

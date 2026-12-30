@@ -290,7 +290,7 @@ def test_fallback_api_keys_are_redacted_and_survive_reorder_removal_and_clear(cl
     for forbidden in (expanded_secret, "${H1_TEST_REF}", literal_secret):
         assert forbidden not in shown_text
     fbs = shown["fallback_providers"]
-    assert fbs[1]["base_url"] == "${H1_TEST_URL}"
+    assert fbs[1]["base_url"] == "https://gw.example/v1"
     assert is_redacted_credential_preview(fbs[1]["api_key"])
     assert is_redacted_credential_preview(fbs[2]["api_key"])
 
@@ -635,3 +635,97 @@ def test_deleting_colliding_fallback_and_editing_remaining_model_keeps_original_
     assert stored_fbs == [{
         "provider": "custom", "model": "m2", "base_url": "https://gw.example/v1", "api_key": "${K1}",
     }]
+
+
+def test_env_referenced_effort_and_tier_display_effectively_allow_unrelated_edits_and_preserve_raw_refs(
+    client, homes, monkeypatch,
+):
+    """Valid ${VAR} references in reasoning_effort/service_tier/base_url display their effective values,
+    allow unrelated edits without 400, preserve unedited raw templates on disk (including across renames),
+    write edited values literally, and still reject invalid or unresolved references."""
+    from hermes_cli.web_routers._common import is_redacted_credential_preview
+
+    _root, work = homes
+    route_secret = "synthetic-route-secret-4242"
+    (work / ".env").write_text(
+        f"TEST_EFFORT=low\nTEST_TIER=fast\nTEST_ROUTE_URL=https://route.example/v1\nTEST_ROUTE_KEY={route_secret}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TEST_EFFORT", "low")
+    monkeypatch.setenv("TEST_TIER", "fast")
+    monkeypatch.setenv("TEST_ROUTE_URL", "https://route.example/v1")
+    monkeypatch.setenv("TEST_ROUTE_KEY", route_secret)
+
+    _write_work_routes(work, [
+        {
+            "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+            "base_url": "${TEST_ROUTE_URL}", "api_key": "${TEST_ROUTE_KEY}",
+            "reasoning_effort": "${TEST_EFFORT}", "service_tier": "${TEST_TIER}",
+        },
+        {"name": "deep", "description": "Careful", "provider": "anthropic", "model": "m-deep"},
+    ], default="fast")
+
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]
+    shown_fast, shown_deep = shown["options"]
+    assert shown_fast["reasoning_effort"] == "low"
+    assert shown_fast["service_tier"] == "fast"
+    assert shown_fast["base_url"] == "https://route.example/v1"
+    assert is_redacted_credential_preview(shown_fast["api_key"])
+    for forbidden in (route_secret, "${TEST_ROUTE_KEY}"):
+        assert forbidden not in str(shown)
+
+    # Unrelated description edit on another route + rename of the templated route succeeds and keeps raw refs.
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [
+            {**shown_fast, "name": "speedy", "original_name": "fast"},
+            {**shown_deep, "original_name": "deep", "description": "Careful v2"},
+        ],
+        "default": "speedy",
+    })
+    assert resp.status_code == 200, resp.text
+    for forbidden in (route_secret, "${TEST_ROUTE_KEY}"):
+        assert forbidden not in resp.text
+    resp_fast = resp.json()["model_map"]["options"][0]
+    assert resp_fast["reasoning_effort"] == "low"
+    assert resp_fast["service_tier"] == "fast"
+    assert resp_fast["base_url"] == "https://route.example/v1"
+
+    stored_opts = _delegation(work)["backends"]["model_map"]["options"]
+    assert stored_opts[0]["reasoning_effort"] == "${TEST_EFFORT}"
+    assert stored_opts[0]["service_tier"] == "${TEST_TIER}"
+    assert stored_opts[0]["base_url"] == "${TEST_ROUTE_URL}"
+    assert stored_opts[0]["api_key"] == "${TEST_ROUTE_KEY}"
+    assert stored_opts[1]["description"] == "Careful v2"
+
+    # Editing reasoning_effort overwrites only that field; untouched service_tier keeps its raw template.
+    resp2 = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [
+            {**resp_fast, "original_name": "speedy", "reasoning_effort": "high"},
+            resp.json()["model_map"]["options"][1],
+        ],
+        "default": "speedy",
+    })
+    assert resp2.status_code == 200, resp2.text
+    stored_opts = _delegation(work)["backends"]["model_map"]["options"]
+    assert stored_opts[0]["reasoning_effort"] == "high"
+    assert stored_opts[0]["service_tier"] == "${TEST_TIER}"
+
+    # Direct raw valid ref is accepted; invalid or unresolved env refs are rejected with 400.
+    before = (work / "config.yaml").read_text(encoding="utf-8")
+    monkeypatch.setenv("BAD_TIER", "warp")
+    for bad_fields in (
+        {"reasoning_effort": "${UNSET_EFFORT_VAR}"},
+        {"service_tier": "${BAD_TIER}"},
+    ):
+        bad = client.put("/api/delegation/backends/model_map?profile=work", json={
+            "options": [{**resp2.json()["model_map"]["options"][0], "original_name": "speedy", **bad_fields}],
+        })
+        assert bad.status_code == 400
+        assert (work / "config.yaml").read_text(encoding="utf-8") == before
+
+    direct_raw = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**resp2.json()["model_map"]["options"][0], "original_name": "speedy",
+                     "reasoning_effort": "${TEST_EFFORT}"}],
+    })
+    assert direct_raw.status_code == 200, direct_raw.text
+    assert _delegation(work)["backends"]["model_map"]["options"][0]["reasoning_effort"] == "${TEST_EFFORT}"

@@ -18,7 +18,7 @@ from agent.i18n import t
 from approval.slash_confirm import gate_on, persist_opt_out, typed_choice
 from hermes_cli.callbacks import prompt_for_secret
 from hermes_cli.cli_approval_kinds import BatchJob, approval_card, batch_answer
-from hermes_cli.cli_approval_panel import LONG_COMMAND, approval_panel_layout, print_full_approval_text
+from hermes_cli.cli_approval_panel import LONG_COMMAND, fit_approval_panel, print_full_approval_text
 from typing import Any, Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
@@ -1283,13 +1283,10 @@ class CLIModalMixin:
             # The job goes to scrollback only when the panel's row budget cuts it (a short pane cuts even one
             # long line), so it is shown once, never above the panel and again inside it. ``body_printed``
             # records it, because a resize re-lays the panel and only a printed job may be "printed above".
-            layout = approval_panel_layout(state, _approval_panel_rows())
+            layout = fit_approval_panel(state, _approval_panel_rows())
             if card.body_is_description and layout.body_cut:
                 _cprint(f"\n{subject}\n")
                 state["body_printed"] = True
-            elif (layout.body_cut or layout.description_cut) and not card.body_is_description \
-                    and "view" not in state["choices"]:
-                state["choices"].append("view")  # short, but the panel cuts it: many lines, a long description
             # Published only now, so no paint sees the panel before ``body_printed`` is settled.
             self._approval_state = state
             self._approval_deadline = _time.monotonic() + timeout

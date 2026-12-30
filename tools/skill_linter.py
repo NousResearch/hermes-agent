@@ -65,6 +65,10 @@ _MAX_REFERENCE_FILES = 60
 # this budget is ~3x that (bundled skills average ~20k chars). The hard cap in skill_manager_tool
 # (100k) is a safety stop, not a target — agent-authored skills grew to sit right under it.
 _BODY_SOFT_BUDGET_CHARS = 24_000
+# oversized-body, HARD ceiling: the same 95,000-byte limit ~/AppData/Local/hermes/scripts/
+# skill-health-check.py enforces across the library. The soft budget above is advice; this one is a
+# violation, because a SKILL.md past it is paid in context on every turn of every later session.
+_BODY_HARD_CEILING_CHARS = 95_000
 
 ERROR = "error"
 WARNING = "warning"
@@ -137,7 +141,13 @@ def _check_frontmatter(frontmatter: dict[str, Any], skill_dir: Optional[Path]) -
 
 
 def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
-    if len(body) > _BODY_SOFT_BUDGET_CHARS:
+    if len(body) > _BODY_HARD_CEILING_CHARS:
+        yield _err("oversized-body",
+                   f"SKILL.md body is {len(body):,} chars, past the {_BODY_HARD_CEILING_CHARS:,}-char hard "
+                   f"ceiling (skill-health-check.py enforces the same limit library-wide). Move topic depth "
+                   f"into references/<topic>.md and link it from the body; skill_manage refuses any write "
+                   f"that makes such a file LARGER, while allowing writes that shrink it.")
+    elif len(body) > _BODY_SOFT_BUDGET_CHARS:
         yield _warn("oversized-body",
                     f"SKILL.md body is {len(body):,} chars (~{len(body) // 4:,} tokens); skill_view loads "
                     f"all of it and it stays in context for every later call of the session. Keep the "
@@ -204,6 +214,28 @@ def _check_files(frontmatter: dict[str, Any], skill_dir: Path) -> Iterator[LintF
             yield _warn("references-sprawl",
                         f"{n_refs} files under references/; that is a per-session log, not topical depth. "
                         "Merge same-topic files into one rule set and drop incident narration.")
+        # reference-not-indexed: INDEX.md is what makes a reference file reachable, and adding one
+        # without an entry is the drift that left 13 files orphaned across 10 skills. Checked as a SET
+        # both ways, plus the declared count, because a count that disagrees with its own list is the
+        # signature of a file that arrived after the index was written.
+        index = refs_dir / "INDEX.md"
+        if index.is_file():
+            text = index.read_text(encoding="utf-8-sig", errors="ignore")
+            listed = set(re.findall(r"\[`([^`]+\.md)`\]", text))
+            present = {p.name for p in refs_dir.glob("*.md") if p.name != "INDEX.md"}
+            unlisted = sorted(present - listed)
+            if unlisted:
+                yield _err("reference-not-indexed",
+                           f"{len(unlisted)} reference file(s) exist but are NOT named in "
+                           f"references/INDEX.md: {', '.join(unlisted[:6])}"
+                           f"{' …' if len(unlisted) > 6 else ''}. A file nothing indexes is loaded by "
+                           f"nobody. Add each entry to INDEX.md, or merge the file into a topic file.")
+            declared = re.search(r"^(\d+) file\(s\)\.?$", text, re.MULTILINE)
+            if declared and int(declared.group(1)) != len(present):
+                yield _err("reference-count-mismatch",
+                           f"references/INDEX.md declares {declared.group(1)} file(s) but the directory "
+                           f"holds {len(present)}. The entries are what load; the count is the line a "
+                           f"reader trusts, so correct it in the same edit that adds the entry.")
 
 
 def lint_content(content: str, *, skill_dir: Optional[Path] = None) -> list[LintFinding]:

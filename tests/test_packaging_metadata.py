@@ -53,6 +53,20 @@ def test_starlette_server_pins_and_lock_exclude_cve_2026_48710():
     assert versions and all(version >= floor for version in versions)
 
 
+def test_core_and_web_extra_pin_the_same_fastapi_and_starlette():
+    """An install without the web extra or the lock must not resolve a newer web framework."""
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+
+    def pins(specs):
+        return {req.name: str(req.specifier) for req in map(Requirement, specs)
+                if req.name in {"fastapi", "starlette"}}
+
+    core = pins(project["dependencies"])
+    assert core.keys() == {"fastapi", "starlette"}
+    assert all(spec.startswith("==") and "*" not in spec for spec in core.values()), core
+    assert core == pins(project["optional-dependencies"]["web"])
+
+
 CA_TRUST_PACKAGES = {"certifi"}
 # Temporary quarantine exemptions for reviewed releases inside the 3-day window.
 # Each entry maps package -> (reviewed_version, fixed_utc_cutoff_rfc3339).

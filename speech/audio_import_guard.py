@@ -23,29 +23,18 @@ class AudioImportCrash(ImportError):
     """The audio libraries end the process that loads them, so they were not loaded here."""
 
 
-def _probe_command() -> list[str]:
-    """The interpreter that sees this process's packages."""
-    if sys.prefix != sys.base_prefix:
-        return [sys.executable, "-I"]
-    from pm.environments import committed_venv, project_python, selected_venv, venv_command
-    from pm.paths import repo_root
-
-    root = repo_root()
-    if committed_venv(root) is not None or project_python(root).is_file():
-        return venv_command(root, selected_venv(root), ("-I",))
-    return [sys.executable, "-I"]
-
-
 def _try_in_child(modules: tuple[str, ...]) -> tuple[str, bool]:
     """``(problem, settled)``. An ordinary import error is no problem: the caller's own import raises it.
-    A child that never answered may answer next time, so that verdict is not kept."""
+    A child that never answered may answer next time, so that verdict is not kept. It searches this process's
+    own ``sys.path``: startup and a first-use install change that without changing the interpreter."""
     from hermes_cli._subprocess_compat import windows_hide_flags
     from terminal_backends.local import build_subprocess_env
 
-    code = "".join(f"try: import {name}\nexcept Exception: pass\n" for name in modules) + "print('alive')"
+    code = f"import sys\nsys.path[:] = {[str(entry) for entry in sys.path]!a}\n"
+    code += "".join(f"try: import {name}\nexcept Exception: pass\n" for name in modules) + "print('alive')"
     try:
         done = subprocess.run(
-            [*_probe_command(), "-c", code], check=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            [sys.executable, "-I", "-c", code], check=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, env=build_subprocess_env(strip_launch_profile=True),
             timeout=_PROBE_TIMEOUT_SECONDS, creationflags=windows_hide_flags())
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:

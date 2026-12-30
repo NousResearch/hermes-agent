@@ -26,9 +26,9 @@ raise ImportError("numpy loaded in the gateway")
 
 @pytest.fixture
 def fatal_numpy(tmp_path, monkeypatch):
-    """Returns the pids that imported NumPy so far."""
+    """Returns the pids that imported NumPy so far. It is only on this process's ``sys.path``, as after a
+    first-use install."""
     import pm
-    from terminal_backends import local
 
     log = tmp_path / "imports"
     log.touch()
@@ -38,9 +38,6 @@ def fatal_numpy(tmp_path, monkeypatch):
     for name in ("numpy", "sounddevice", "pyopen_wakeword"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.syspath_prepend(str(tmp_path))
-    child_env = local.build_subprocess_env
-    monkeypatch.setattr(local, "build_subprocess_env", lambda **kw: {**child_env(**kw), "PYTHONPATH": str(tmp_path)})
-    monkeypatch.setattr(guard, "_probe_command", lambda: [sys.executable])
     monkeypatch.setattr(guard, "_verdicts", {})
     monkeypatch.setattr(pm, "available", lambda _extra: True)
     monkeypatch.setattr(listener, "_stt_ready", lambda: True)

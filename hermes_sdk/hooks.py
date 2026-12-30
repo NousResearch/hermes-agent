@@ -664,7 +664,7 @@ def _action_fields(token: Hook[object, object], result: object) -> dict[str, obj
             if type(value) is not FailoverReason:
                 raise InvalidResult("expected SDK FailoverReason")
             value = value.value
-        elif type(value) is not (bool if key in _HINTS else str):
+        elif type(value) is not (bool if key in _BOOLS else str):
             raise InvalidResult(f"{token.name}: invalid field type")
         args[key] = value
     return args
@@ -714,4 +714,4 @@ def lower(token: Hook[object, object], result: object) -> str | dict[str, object
     raise InvalidResult("missing action lowerer")
 
 
-_HINTS = frozenset(("retryable", "should_compress", "should_rotate_credential", "should_fallback"))
+_BOOLS = frozenset(("retryable", "should_compress", "should_rotate_credential", "should_fallback", "require_human"))

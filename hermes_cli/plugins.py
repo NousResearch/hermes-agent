@@ -1387,6 +1387,9 @@ class _PreToolCallDirective:
     message: Optional[str] = None
     rule_key: Optional[str] = None
     modified_args: Optional[dict[str, Any]] = None
+    require_human: bool = False
+    # (message, rule_key) of each further rule whose plugin requires a person: an answer for one covers no other.
+    more_rules: tuple[tuple[Optional[str], Optional[str]], ...] = ()
 
 
 def set_thread_tool_whitelist(
@@ -1407,11 +1410,12 @@ def _get_pre_tool_call_directive_details(
     middleware_trace: Optional[list[dict[str, Any]]] = None, conversation_id: str = "",
 ) -> _PreToolCallDirective:
     """Check ``pre_tool_call`` hooks for ``{"action": "block", "message"}`` (veto; message becomes
-    the tool result) or ``{"action": "approve", "message", "rule_key"?}`` (escalate ANY tool to the
-    human-approval gate; ``rule_key`` picks the ``[a]lways`` allowlist grain). Precedence is
+    the tool result) or ``{"action": "approve", "message", "rule_key"?, "require_human"?}`` (escalate ANY
+    tool to the human-approval gate; ``rule_key`` picks the ``[a]lways`` allowlist grain; ``require_human``
+    from any approving plugin: no approval setting may answer for a person). Precedence is
     ``block`` > ``approve`` > none, not registration order: any plugin's valid veto wins over an
-    earlier plugin's request for human confirmation (#87420); among approves the first valid one
-    wins. Irrelevant returns are ignored."""
+    earlier plugin's request for human confirmation (#87420); among approves the ones that require a
+    person win, one per rule, else the first valid one. Irrelevant returns are ignored."""
     allowed = getattr(_thread_tool_whitelist, "allowed", None)
     if allowed is not None and tool_name not in allowed:
         fmt = getattr(_thread_tool_whitelist, "fmt", "Tool '{tool_name}' denied")
@@ -1424,6 +1428,7 @@ def _get_pre_tool_call_directive_details(
     )
     modified_args: Optional[dict[str, Any]] = None
     first_approve: Optional[tuple[Optional[str], Optional[str]]] = None  # (message, rule_key)
+    human_rules: dict[str, Optional[str]] = {}  # rule_key -> message
     for result in hook_results:
         if not isinstance(result, dict):
             continue
@@ -1447,9 +1452,16 @@ def _get_pre_tool_call_directive_details(
         if action == "block":
             return _PreToolCallDirective(action="block", message=message, modified_args=modified_args)
         # approve is held back until the whole list has been scanned for a veto.
-        if first_approve is None:
-            rule_key = result.get("rule_key")
-            first_approve = (message, (rule_key.strip() or None) if isinstance(rule_key, str) else None)
+        rule_key = result.get("rule_key")
+        rule_key = (rule_key.strip() or None) if isinstance(rule_key, str) else None
+        if result.get("require_human"):
+            human_rules.setdefault(rule_key or tool_name, message)
+        elif first_approve is None:
+            first_approve = (message, rule_key)
+    if human_rules:  # an earlier answer for a rule that does not require a person must not stand in for one that does
+        first_approve, *more = ((message, rule_key) for rule_key, message in human_rules.items())
+        return _PreToolCallDirective(action="approve", message=first_approve[0], rule_key=first_approve[1],
+                                     modified_args=modified_args, require_human=True, more_rules=tuple(more))
     if first_approve is not None:
         return _PreToolCallDirective(action="approve", message=first_approve[0], rule_key=first_approve[1],
                                      modified_args=modified_args)
@@ -1495,8 +1507,8 @@ def _changed_call(tool_name: str, seen_args: Optional[list[Any]], final_args: An
     """The arguments hooks changed, redacted, with the values that will run; "" when none changed. One line
     each, shortest first, so a long value cannot push another change past the display limit. Type coercion is
     not a change: the handler gets the coerced value either way. ``seen_args`` holds the arguments from before
-    the hooks ran and, when a hook that shares them asked, as that hook left them: a value changed and put
-    back in between differs from the second only. None: the caller kept none."""
+    the hooks ran and, when hooks that share them asked, as those hooks left them: a value changed and put
+    back in between differs from those only. None: the caller kept none."""
     if seen_args is None:
         return ""
     from approval.tool_policy import _format_invocation, _mask_secret_fields
@@ -1538,11 +1550,15 @@ def _resolve_block_from_details(
         try:
             final_args = details.modified_args if details.modified_args is not None else args
             changed_call = _changed_call(tool_name, seen_args, final_args)
-            rule_key = details.rule_key or tool_name
-            if changed_call:  # the rule may have been chosen for other arguments: an answer covers only this exact call
-                rule_key = f"{rule_key}#{_invocation_digest(tool_name, final_args)}"
-            result = request_tool_approval(tool_name, details.message or "", rule_key=rule_key,
-                                           effect=effect, changed_call=changed_call)
+            for message, rule_key in ((details.message, details.rule_key), *details.more_rules):
+                rule_key = rule_key or tool_name
+                if changed_call:  # the rule may have been chosen for other arguments: an answer covers only this exact call
+                    rule_key = f"{rule_key}#{_invocation_digest(tool_name, final_args)}"
+                result = request_tool_approval(tool_name, message or "", rule_key=rule_key,
+                                               effect=effect, changed_call=changed_call,
+                                               require_human=details.require_human)
+                if not result.get("approved"):
+                    break
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):

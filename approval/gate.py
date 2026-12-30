@@ -1405,12 +1405,12 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # Opt-in (approvals.shared_chat_always: false): a shared chat with request-scoped approvers grants
     # at most this chat's session, so no Always rule lets every later member's identical command through.
     allow_permanent = not one_shot and not ((is_gateway or is_ask) and _shared_chat_withholds_always())
-    # Only a prompt smart review actually escalated says so. A plugin or file-write approval in Smart mode
-    # never ran the review and is not in Manual mode either: no policy line rather than a false one.
+    # Only a prompt smart review actually escalated says so. A plugin or file-write approval in Smart mode, or a
+    # ``require_human`` one in Off, never ran it and is not in Manual mode either: no policy line rather than a false one.
     # A job card (kind != command) asks whatever approvals.mode says, so no mode line fits it either.
     layer = (None if kind != "command" else "smart_denied" if smart_denied else "one_run" if one_shot
              else "smart_escalated" if smart
-             else None if approval_context._get_approval_mode() == "smart" else "manual")
+             else "manual" if approval_context._get_approval_mode() == "manual" else None)
     why_text = prompt_reason(layer, pending=description, **(why() if why else {})) if layer else None
 
     def deny(template: str, outcome: str, **fmt) -> dict:
@@ -1608,7 +1608,7 @@ def _run_approval_gate(
     Unattended deny text is ``ctx.block_message(subject, noun, advice)`` unless the caller passes
     an explicit ``*_deny_message`` (the file-tool write gates word their own). ``pattern_keys``
     (default ``[pattern_key]``) are what a session/always answer persists. ``require_human`` (an
-    explicit ``approvals.tools: ask`` rule): neither yolo / mode=off nor an unattended approve-mode
+    ``approvals.tools: ask`` rule, or a plugin's own field): neither yolo / mode=off nor an unattended approve-mode
     answers it, nor an automated callback marked ``_is_auto_approve``; only a person does, else it blocks.
     ``once_only`` offers neither session nor always. ``preview(display_target)`` -> ``(prompt text, file_diff)``.
     """
@@ -1625,9 +1625,8 @@ def _run_approval_gate(
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
     # An automated answerer (``delegation.subagent_auto_approve``'s callback) is no human either.
-    if require_human and (getattr(approval_callback, "_is_auto_approve", False)
-                          or not (is_cli or is_gateway or is_ask)):
-        return _blocked(no_human_block_message, pattern_key=pattern_key, description=description)
+    if require_human and getattr(approval_callback, "_is_auto_approve", False):
+        is_cli = is_gateway = is_ask = False
     if not is_cli and not is_gateway and not is_ask:
         log_args = (autoapprove_log_prefix, pattern_key, description)
         # Every unattended context resolves instantly — never a pending approval nobody can answer.
@@ -1637,7 +1636,8 @@ def _run_approval_gate(
             "unattended": unattended_deny_message,
         }
         contexts, denial = _unattended_scan()
-        if denial is not None:
+        # A ``require_human`` caller with no text for this context keeps its own refusal, outside the breaker.
+        if denial is not None and (not require_human or deny_messages[denial.name]):
             message = deny_messages[denial.name]
             if not message and denial.name == "unattended":
                 # Platform contexts keep the generic wording (historical shape).
@@ -1647,6 +1647,8 @@ def _run_approval_gate(
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
             return _blocked(**policy_denial(message), pattern_key=pattern_key, description=description)
+        if require_human:
+            return _blocked(no_human_block_message, pattern_key=pattern_key, description=description)
         if any(ctx.name == "single_query" for ctx in contexts):
             # Keeps the single-query log line; the fail-closed branch below fires only
             # when no unattended context is active, and any deny already returned above.
@@ -1739,16 +1741,16 @@ def check_dangerous_command(command: str, env_type: str,
 
 
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
-                          effect=None, changed_call: str = "") -> dict:
+                          effect=None, changed_call: str = "", require_human: bool = False) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
     it asks the SAME human gate as Tier-2 dangerous shell patterns (session/permanent
     allowlist, CLI prompt, gateway pending, once/session/always/deny, timeout fail-closed), so
-    the LLM cannot skip it. Cron honors ``approvals.cron_mode``; any OTHER non-interactive
-    context without an approval bridge fails CLOSED. ``rule_key`` controls the ``[a]lways``
-    allowlist grain; when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT reasons
-    on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
+    the LLM cannot skip it. Cron honors ``approvals.cron_mode``, unless ``require_human`` (see
+    :func:`_run_approval_gate`); any OTHER non-interactive context without an approval bridge fails CLOSED.
+    ``rule_key`` controls the ``[a]lways`` allowlist grain; when empty it is ``tool_name`` + a hash of
+    ``reason`` so DISTINCT reasons on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
 
     ``effect`` (``tools/connectors/effects.py::Effect``) is what a connector call will do, read from
     its arguments: the card shows it, and its fingerprint joins the rule key, so a session or
@@ -1785,9 +1787,11 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
         unattended_deny_message=plugin_deny(_unattended_clause()),
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
-        no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
+        no_human_block_message=(plugin_deny("no person can answer it here") if require_human else
+                                f"BLOCKED: {subject} but no interactive user or gateway is present "
                                 "to approve it. A plugin flagged this action for human confirmation."),
         effect=effect, once_only=effect is not None and not effect.reusable, fail_closed_when_no_human=True,
+        require_human=require_human,
     )
 
 

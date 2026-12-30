@@ -583,9 +583,13 @@ def my_callback(tool_name: str, args: dict, task_id: str, **kwargs):
 return {"action": "block", "message": "Reason the tool call was blocked"}
 # or
 return {"action": "approve", "message": "Why approval is required", "rule_key": "optional:scope"}
+# or, when only a person may decide:
+return {"action": "approve", "message": "Why a person must decide", "require_human": True}
 ```
 
-Precedence is `block` > `approve` > no directive, regardless of registration order: any plugin's valid `block` wins over an earlier plugin's `approve`, and among `approve` directives the first valid one wins (Python plugins are registered first, then shell hooks). `block` requires a non-empty `message` and short-circuits the tool with that text as the error returned to the model. `approve` escalates the call to the existing human-approval gate; `message` and `rule_key` are optional, and denial, timeout, or gate error fails closed. If a `pre_tool_call` hook also changed the arguments, the prompt shows the changed arguments with the values that will run (secrets masked, long values cut), because `message` may describe the arguments the asking plugin saw. An earlier session or always answer for `rule_key` does not cover such a call, whichever plugin made the change: it is asked about on its own, and a session or always answer to it covers only a call with exactly the same final arguments. Other return values are ignored, so existing observer-only callbacks keep working unchanged.
+Precedence is `block` > `approve` > no directive, regardless of registration order: any plugin's valid `block` wins over an earlier plugin's `approve`, and among `approve` directives the first valid one wins (Python plugins are registered first, then shell hooks), unless one sets `require_human` (below). `block` requires a non-empty `message` and short-circuits the tool with that text as the error returned to the model. `approve` escalates the call to the existing human-approval gate; `message` and `rule_key` are optional, and denial, timeout, or gate error fails closed. If a `pre_tool_call` hook also changed the arguments, the prompt shows the changed arguments with the values that will run (secrets masked, long values cut), because `message` may describe the arguments the asking plugin saw. An earlier session or always answer for `rule_key` does not cover such a call, whichever plugin made the change: it is asked about on its own, and a session or always answer to it covers only a call with exactly the same final arguments. Other return values are ignored, so existing observer-only callbacks keep working unchanged.
+
+Without `require_human`, the user's approval settings can answer `approve` for them: `--yolo`, `/yolo`, `approvals.mode: off`, and `cron_mode`, `single_query_mode` or `unattended_mode` set to `approve` let the call through without a prompt, and so does `delegation.subagent_auto_approve` in a subagent of a CLI session. With `require_human: True`, none of these answers. A person who is there to answer is asked, and otherwise the call is refused and the model is told to ask the user. A subagent under `delegation.subagent_auto_approve: true` is refused, as for an [`approvals.tools` ask rule](../security.md#per-tool-approval-policy-approvalstools). An earlier session or always answer for the same rule still covers the call, because a person gave it. When several plugins answer `approve`, the ones that set the field decide: their message and `rule_key` are used, and the user is not asked about a plugin that answered without it. If they name different rules, each rule needs its own answer. Answers without a `rule_key` share one rule for the whole tool. Hermes versions that do not know the field ignore it in a returned dict; the SDK's `RequestApproval(require_human=...)` raises an error there, which blocks the call.
 
 **Return value — rewrite the tool's arguments:**
 
@@ -2176,9 +2180,9 @@ The same field is included by the shared outbound-webhook payload builder.
 {"action": "modify", "args": {"new_string": "fixed content"}}         // Hermes-canonical
 {"decision": "modify", "tool_input": {"new_string": "fixed content"}} // Claude-Code style
 
-// Escalate a pre_tool_call to the human-approval gate (Hermes-only; `message` and `rule_key`
-// are optional). Claude-Code's `{"decision": "approve"}` means auto-allow and is NOT mapped here:
-{"action": "approve", "message": "Why approval is required", "rule_key": "optional:scope"}
+// Escalate a pre_tool_call to the human-approval gate (Hermes-only; `message`, `rule_key`
+// and `require_human` are optional; with `require_human`, approval settings never answer for a person). Claude-Code's `{"decision": "approve"}` means auto-allow and is NOT mapped here:
+{"action": "approve", "message": "Why approval is required", "rule_key": "optional:scope", "require_human": true}
 
 // Inject context for pre_llm_call:
 {"context": "Today is Friday, 2026-04-17"}

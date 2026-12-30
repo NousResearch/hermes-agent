@@ -1148,12 +1148,13 @@ ReplaceResult(text: str)
 
 ## RequestApproval [#request-approval]
 
-Ask the user to approve the tool call. `rule_key` sets what an "always" answer covers.
+Ask the user to approve the tool call. `rule_key` sets what an "always" answer covers. With
+`require_human`, no approval setting answers for the user, and the call is refused when nobody can be asked.
 
 `from hermes_sdk.hooks import RequestApproval`
 
 ```python
-RequestApproval(message: str | None = None, rule_key: str | None = None)
+RequestApproval(message: str | None = None, rule_key: str | None = None, require_human: bool = False)
 ```
 
 ## RequestId [#request-id]

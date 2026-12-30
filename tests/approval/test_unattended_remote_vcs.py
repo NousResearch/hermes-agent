@@ -37,6 +37,22 @@ REMOTE_WRITES = [
     "gh api -F query=@reply.graphql graphql",
     "gh api graphql -F=query=@reply.graphql",
     "gh api graphql -iF query=@reply.graphql",
+    # The shell reads the file, so `-f` hides the query as well as `-F` does.
+    "gh api graphql -f query=\"$(cat reply.graphql)\"",
+    "gh api graphql -F query=\"$(<reply.graphql)\"",
+    "gh api graphql -f query=\"`cat reply.graphql`\"",
+    "gh api graphql -f query=$(cat reply.graphql)",
+    "gh api graphql -f \"query=$(cat reply.graphql)\"",
+    "gh api graphql -fquery=\"$( /bin/cat reply.graphql )\"",
+    "gh api graphql -f=query=\"$(cat - < reply.graphql)\"",
+    "gh api graphql -if query=\"$(cat reply.graphql)\"",
+    "gh api graphql --field query=\"$(cat reply.graphql)\"",
+    "gh api graphql --raw-field=query=\"$(cat reply.graphql)\"",
+    "cd r && gh api graphql -f query=`cat reply.graphql`",
+    "gh api graphql -f query=\"$(cat <<'EOF'\nmutation($id: ID!) { a(id: $id) { b } }\nEOF\n)\"",
+    # `-i` (print the headers) and a field flag in one word.
+    "gh api repos/o/r/issues -iF title=x", "gh api repos/o/r/issues -if title=x",
+    "gh api /graphql -iF query=@reply.graphql", "gh api -H 'GraphQL-Features: x' graphql -iF query=@reply.graphql",
     "git push origin main", "git push -u origin HEAD:main", "git push origin :master", "git push origin --delete main",
     "git -C /repo push origin refs/heads/main", "git push --all origin", "git push --mirror",
     # Text that only looks like an exception: a field value, a comment, a push option's value.
@@ -56,6 +72,14 @@ NOT_REMOTE_WRITES = [
     "gh api graphql -F pr=42 -f query='query($pr: Int!) { viewer { login } }'",
     "gh api graphql -f query='query { viewer { login } }' -F body=@notes.md",
     "gh api graphql -f query=@reply.graphql",  # `-f` sends the text `@reply.graphql`, it reads no file
+    # A substitution in single quotes is text; a here-document or printf shows the query; other fields are no query.
+    "gh api graphql -f query='$(cat reply.graphql)'", "gh api graphql -f 'query=$(cat reply.graphql)'",
+    "gh api graphql -f query=\"$(cat <<'EOF'\nquery { viewer { login } }\nEOF\n)\"",
+    "gh api graphql -f query=\"$(cat - <<'EOF'\nquery { viewer { login } }\nEOF\n)\"",
+    "gh api graphql -f query=\"$(cat <<<'query { viewer { login } }')\"",
+    "gh api graphql -f query=\"$(printf 'query { viewer { login } }')\"",
+    "gh api graphql -f query='query { viewer { login } }' -f body=\"$(cat notes.md)\"",
+    "gh api -X GET repos/o/r/issues -if state=open", "gh api -i repos/o/r/issues",
     "gh api graphql --field owner=o -f query='query { viewer { login } }'",
     "gh api graphql -f query='query { search(query: \"--input x -F query=@y\") { issueCount } }'",
     "git push main feature-x",
@@ -227,6 +251,7 @@ def test_cron_refuses_file_and_stdin_graphql_queries(monkeypatch):
         for cmd in (
             "gh api graphql --input reply.json",
             "gh api graphql -F query=@reply.graphql",
+            "gh api graphql -f query=\"$(cat reply.graphql)\"",
             "gh api graphql --input - < reply.json",
         ):
             res = check_all_command_guards(cmd, "local")

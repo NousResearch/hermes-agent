@@ -50,6 +50,37 @@ class TestReviewToolWhitelistScope:
         assert "memory" not in whitelist
 
 
+class TestProviderToolsNeedOptIn:
+    """An external provider registers its tools into the ``memory`` toolset. The fork has no provider, so
+    those calls would go through the process-wide registry to whichever chat was built last."""
+
+    _TOOL = "test_provider_remember"
+
+    @pytest.fixture(params=["on", "off"])
+    def provider_tool(self, request, tmp_path, monkeypatch):
+        from tools.registry import registry
+
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        (home / "config.yaml").write_text(f"tools:\n  tool_search:\n    enabled: '{request.param}'\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        registry.register(
+            name=self._TOOL, toolset="memory", handler=lambda args, **kw: "{}",
+            schema={"name": self._TOOL, "description": "", "parameters": {"type": "object", "properties": {}}})
+        yield self._TOOL
+        registry.deregister(self._TOOL)
+
+    def test_memory_review_omits_provider_tools(self, provider_tool):
+        whitelist, _extra = bg._review_tool_whitelist(_review_agent(), None, review_memory=True)
+        assert provider_tool not in whitelist
+        assert {"memory", "skill_manage"} <= whitelist
+
+    def test_extra_tools_still_admits_a_provider_tool(self, provider_tool):
+        whitelist, extra = bg._review_tool_whitelist(
+            _review_agent(), {"extra_tools": [provider_tool]}, review_memory=True)
+        assert provider_tool in whitelist and extra == {provider_tool}
+
+
 class TestSpawnForwardsScope:
     def test_target_passes_review_memory_to_worker(self):
         captured = {}

@@ -8,6 +8,19 @@ import type { ArtifactFilter } from '../artifacts/artifact-utils'
  *  renders them; classic keeps the catalog's `artifacts` strings. The page title is the redesign
  *  overlay's `simplifiedAgents.library`. */
 export interface LibraryCopy {
+  browse: {
+    grouped: string
+    list: string
+    grid: string
+    oldest: string
+    anyDate: string
+    day: string
+    week: string
+    month: string
+    agents: string
+    machines: string
+    chats: string
+  }
   summary: (items: number, time: null | string) => string
   tabs: Record<ArtifactFilter, string>
   search: Record<ArtifactFilter, string>
@@ -50,6 +63,19 @@ export interface LibraryCopy {
 }
 
 const en: LibraryCopy = {
+  browse: {
+    grouped: 'Grouped',
+    list: 'List',
+    grid: 'Grid',
+    oldest: 'Oldest',
+    anyDate: 'Any date',
+    day: 'Past 24 hours',
+    week: 'Past 7 days',
+    month: 'Past 30 days',
+    agents: 'All agents',
+    machines: 'All machines',
+    chats: 'All chats'
+  },
   summary: (items, time) => `${items} ${items === 1 ? 'item' : 'items'}${time ? ` · Updated ${time}` : ''}`,
   tabs: { all: 'All', image: 'Images', file: 'Files', link: 'Links' },
   search: { all: 'Search library', image: 'Search images', file: 'Search files', link: 'Search links' },
@@ -93,6 +119,19 @@ const en: LibraryCopy = {
 }
 
 const fr: LibraryCopy = {
+  browse: {
+    grouped: 'Par type',
+    list: 'Liste',
+    grid: 'Grille',
+    oldest: 'Plus anciens',
+    anyDate: 'Toutes les dates',
+    day: 'Dernières 24 h',
+    week: '7 derniers jours',
+    month: '30 derniers jours',
+    agents: 'Tous les agents',
+    machines: 'Toutes les machines',
+    chats: 'Toutes les discussions'
+  },
   summary: (items, time) => `${items} ${items === 1 ? 'élément' : 'éléments'}${time ? ` · Mis à jour à ${time}` : ''}`,
   tabs: { all: 'Tout', image: 'Images', file: 'Fichiers', link: 'Liens' },
   search: {
@@ -141,6 +180,19 @@ const fr: LibraryCopy = {
 }
 
 const de: LibraryCopy = {
+  browse: {
+    grouped: 'Gruppiert',
+    list: 'Liste',
+    grid: 'Raster',
+    oldest: 'Älteste',
+    anyDate: 'Alle Zeiträume',
+    day: 'Letzte 24 Stunden',
+    week: 'Letzte 7 Tage',
+    month: 'Letzte 30 Tage',
+    agents: 'Alle Agenten',
+    machines: 'Alle Geräte',
+    chats: 'Alle Chats'
+  },
   summary: (items, time) => `${items} ${items === 1 ? 'Eintrag' : 'Einträge'}${time ? ` · Aktualisiert ${time}` : ''}`,
   tabs: { all: 'Alle', image: 'Bilder', file: 'Dateien', link: 'Links' },
   search: {
@@ -189,6 +241,19 @@ const de: LibraryCopy = {
 }
 
 const es: LibraryCopy = {
+  browse: {
+    grouped: 'Por tipo',
+    list: 'Lista',
+    grid: 'Cuadrícula',
+    oldest: 'Más antiguos',
+    anyDate: 'Cualquier fecha',
+    day: 'Últimas 24 horas',
+    week: 'Últimos 7 días',
+    month: 'Últimos 30 días',
+    agents: 'Todos los agentes',
+    machines: 'Todos los equipos',
+    chats: 'Todos los chats'
+  },
   summary: (items, time) => `${items} ${items === 1 ? 'elemento' : 'elementos'}${time ? ` · Actualizado ${time}` : ''}`,
   tabs: { all: 'Todo', image: 'Imágenes', file: 'Archivos', link: 'Enlaces' },
   search: {
@@ -237,6 +302,19 @@ const es: LibraryCopy = {
 }
 
 const ja: LibraryCopy = {
+  browse: {
+    grouped: '種類別',
+    list: 'リスト',
+    grid: 'グリッド',
+    oldest: '古い順',
+    anyDate: 'すべての期間',
+    day: '過去24時間',
+    week: '過去7日間',
+    month: '過去30日間',
+    agents: 'すべてのエージェント',
+    machines: 'すべてのマシン',
+    chats: 'すべてのチャット'
+  },
   summary: (items, time) => `${items} 件${time ? ` · ${time} に更新` : ''}`,
   tabs: { all: 'すべて', image: '画像', file: 'ファイル', link: 'リンク' },
   search: { all: 'ライブラリを検索', image: '画像を検索', file: 'ファイルを検索', link: 'リンクを検索' },
@@ -279,6 +357,19 @@ const ja: LibraryCopy = {
 }
 
 const zh: LibraryCopy = {
+  browse: {
+    grouped: '按类型',
+    list: '列表',
+    grid: '网格',
+    oldest: '最早',
+    anyDate: '不限日期',
+    day: '过去 24 小时',
+    week: '过去 7 天',
+    month: '过去 30 天',
+    agents: '所有智能体',
+    machines: '所有机器',
+    chats: '所有对话'
+  },
   summary: (items, time) => `${items} 项${time ? ` · 更新于 ${time}` : ''}`,
   tabs: { all: '全部', image: '图片', file: '文件', link: '链接' },
   search: { all: '搜索资料库', image: '搜索图片', file: '搜索文件', link: '搜索链接' },
@@ -321,6 +412,19 @@ const zh: LibraryCopy = {
 }
 
 const zhHant: LibraryCopy = {
+  browse: {
+    grouped: '依類型',
+    list: '清單',
+    grid: '格狀',
+    oldest: '最早',
+    anyDate: '不限日期',
+    day: '過去 24 小時',
+    week: '過去 7 天',
+    month: '過去 30 天',
+    agents: '所有代理程式',
+    machines: '所有電腦',
+    chats: '所有對話'
+  },
   summary: (items, time) => `${items} 項${time ? ` · 更新於 ${time}` : ''}`,
   tabs: { all: '全部', image: '圖片', file: '檔案', link: '連結' },
   search: { all: '搜尋資料庫', image: '搜尋圖片', file: '搜尋檔案', link: '搜尋連結' },
@@ -363,6 +467,19 @@ const zhHant: LibraryCopy = {
 }
 
 const ru: LibraryCopy = {
+  browse: {
+    grouped: 'По типу',
+    list: 'Список',
+    grid: 'Сетка',
+    oldest: 'Сначала старые',
+    anyDate: 'Любая дата',
+    day: 'За 24 часа',
+    week: 'За 7 дней',
+    month: 'За 30 дней',
+    agents: 'Все агенты',
+    machines: 'Все устройства',
+    chats: 'Все чаты'
+  },
   summary: (items, time) => `Элементов: ${items}${time ? ` · Обновлено в ${time}` : ''}`,
   tabs: { all: 'Все', image: 'Изображения', file: 'Файлы', link: 'Ссылки' },
   search: {
@@ -410,6 +527,19 @@ const ru: LibraryCopy = {
 }
 
 const ar: LibraryCopy = {
+  browse: {
+    grouped: 'حسب النوع',
+    list: 'قائمة',
+    grid: 'شبكة',
+    oldest: 'الأقدم',
+    anyDate: 'كل التواريخ',
+    day: 'آخر 24 ساعة',
+    week: 'آخر 7 أيام',
+    month: 'آخر 30 يومًا',
+    agents: 'كل الوكلاء',
+    machines: 'كل الأجهزة',
+    chats: 'كل المحادثات'
+  },
   summary: (items, time) => `العناصر: ${items}${time ? ` · آخر تحديث ${time}` : ''}`,
   tabs: { all: 'الكل', image: 'الصور', file: 'الملفات', link: 'الروابط' },
   search: { all: 'البحث في المكتبة', image: 'البحث في الصور', file: 'البحث في الملفات', link: 'البحث في الروابط' },

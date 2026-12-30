@@ -232,6 +232,19 @@ it('keeps the same matches from All through View all and across tabs', async () 
   await screen.findByText('1–24 of 30 images')
 })
 
+it('can browse a single timeline, switch to a grid without losing search', async () => {
+  mount()
+  await screen.findByRole('button', { name: 'brief.md' })
+  fireEvent.click(screen.getByRole('button', { name: 'List' }))
+  const list = await screen.findByRole('table')
+  expect(within(list).getAllByRole('row')).toHaveLength(33)
+  expect(within(list).getAllByRole('button')[0]?.textContent).toBe('brief.md')
+  fireEvent.change(screen.getByPlaceholderText('Search library'), { target: { value: 'shot-2' } })
+  await screen.findByText('1–10 of 10 items')
+  fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
+  expect(await screen.findAllByRole('button', { name: /^shot-2/ })).toHaveLength(10)
+})
+
 it('closes a preview whose image went away, and opens the next image on the stage', async () => {
   mount('/?tab=image')
 

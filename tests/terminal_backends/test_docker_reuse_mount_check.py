@@ -13,6 +13,8 @@ import pytest
 
 from terminal_backends import docker as docker_env
 
+_real_run = subprocess.run
+
 
 class FakeDocker:
     """``subprocess.run`` stand-in for pre-existing labeled containers.
@@ -27,6 +29,8 @@ class FakeDocker:
         self.calls = []
         self.containers: list[tuple] = []
         self.same_fingerprint = False
+        self.created_with: str | None = "null"  # ``.Config.Env`` of each of them; ``None`` makes that inspect fail
+        self.image_env = "null"  # the same of a container started here
 
     def _mounts(self, cmd):
         binds = {cid: b for cid, _, b in self.containers}.get(cmd[-1])
@@ -52,6 +56,10 @@ class FakeDocker:
             return self._mounts(cmd)
         elif sub == "inspect" and "{{.Config.Image}}" in cmd:
             out = "python:3.11\n"
+        elif sub == "inspect" and "{{json .Config.Env}}" in cmd:
+            out = self.created_with if cmd[-1] in [cid for cid, *_ in self.containers] else self.image_env
+            if out is None:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Error: No such object")
         return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
 
     def ran(self, sub):
@@ -88,12 +96,12 @@ def layout(tmp_path, monkeypatch):
 
 @pytest.fixture
 def make_env(docker, layout):
-    def build(*, volumes=None, shared_key="team", extra_args=None):
+    def build(*, volumes=None, shared_key="team", extra_args=None, **settings):
         docker.calls.clear()
         return docker_env.DockerEnvironment(
             image="python:3.11", cwd="/workspace", task_id="reuse-check", volumes=volumes or [],
             host_cwd=layout["project"], auto_mount_cwd=True, persist_across_processes=True,
-            shared_container_key=shared_key, extra_args=extra_args or [])
+            shared_container_key=shared_key, extra_args=extra_args or [], **settings)
 
     return build
 
@@ -330,3 +338,123 @@ def test_container_mounts_keep_the_spelling_of_the_setting(docker, make_env, lay
     docker.same_fingerprint = True
     env = make_env(volumes=["/mnt/c/share:/data"], shared_key="")
     assert env._container_id == "own" and ("/mnt/c/share", "/data") in env.container_mounts()
+
+
+def test_real_paths_are_the_containers_own_answers(docker, make_env, monkeypatch):
+    env = make_env()
+    asked = ["/root/.netrc", "/root/loop", "/root/my docs"]
+    seen, answer = [], subprocess.CompletedProcess([], 0, "/root/.netrc\0/data/ne trc\0/root/loop\0\0/root/my docs\0/root/my docs\0", "")
+
+    def answered(cmd, **kwargs):
+        if any("\0" in arg or "\ud800" in arg for arg in cmd):
+            raise ValueError("no argument can spell it")
+        seen.append((cmd[:5], cmd[-len(asked):], kwargs["timeout"] <= 10))
+        return answer
+
+    monkeypatch.setattr(docker_env.subprocess, "run", answered)
+    assert env.real_paths(asked) == {asked[0]: "/data/ne trc", asked[2]: "/root/my docs"}  # "" is no answer
+    # in ``/``: an exec in the container's own start folder fails once that folder is gone
+    assert seen == [(["/usr/bin/docker", "exec", "-w", "/", env._container_id], asked, True)]
+    assert env.real_paths(["/a\0b"]) == {} and env.real_paths(["/a\ud800b"]) == {}
+    for answer in (subprocess.CompletedProcess([], 1, "/x\0/x\0/x\0", "gone"), subprocess.CompletedProcess([], 0, "/x\0", "")):
+        assert env.real_paths(asked) == {}  # it failed; half an answer
+    seen.clear()
+    env._container_id = None
+    assert env.real_paths(asked) == {} and not seen
+
+
+def test_real_paths_of_a_container_removed_during_the_call(docker, make_env, monkeypatch):
+    """Idle cleanup on another thread clears the id at any moment; an argument that is None raises TypeError."""
+    env = make_env()
+    ids = iter(["own"])
+    monkeypatch.setattr(type(env), "_container_id", property(lambda self: next(ids, None)), raising=False)
+    env.real_paths(["/root/.netrc"])
+    assert docker.ran("exec")[-1][4] == "own"
+
+
+@pytest.mark.platforms("linux")
+def test_real_paths_script_follows_links(docker, make_env, tmp_path, monkeypatch):
+    """``sh`` here in place of ``docker exec``: a container is Linux, and macOS ``readlink`` answers a loop or a
+    missing folder in another way."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "ne trc").write_text("x", encoding="utf-8")
+    (tmp_path / ".netrc").symlink_to(tmp_path / "data" / "ne trc")
+    (tmp_path / ".ssh").symlink_to(tmp_path / "missing" / "keys")
+    (tmp_path / "loop").symlink_to("loop")
+    (tmp_path / "gone").symlink_to("data/gone")
+    for name in ("profiles/my work", "profiles/.staged", "empty"):
+        (tmp_path / name / "auth").mkdir(parents=True)
+    (tmp_path / "profiles" / "my work" / "auth.json").symlink_to("../../data/ne trc")
+    (tmp_path / "link").symlink_to("profiles")
+    env = make_env()
+    asked = [str(tmp_path / name) for name in (".netrc", "report.pdf", ".ssh", "loop", "data", "gone")]
+    monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: _real_run(cmd[5:], **kwargs))
+    real = str(tmp_path.resolve())
+    assert env.real_paths(asked) == {
+        asked[0]: f"{real}/data/ne trc", asked[4]: f"{real}/data", asked[5]: f"{real}/data/gone"}  # nothing for what is not there
+    assert env.real_paths([f"{tmp_path}/{name}/" for name in ("link", "missing", "empty/auth")], ["auth.json", "auth"]) == {
+        f"{tmp_path}/link/my work/auth.json": f"{real}/data/ne trc", f"{tmp_path}/link/my work/auth": f"{real}/profiles/my work/auth",
+        f"{tmp_path}/link/.staged/auth": f"{real}/profiles/.staged/auth"}
+
+
+@pytest.mark.parametrize("started_with, homes", [
+    ({"env": {"HOME": "/workspace"}}, ["/workspace"]),
+    ({"forward_env": ["HOME"]}, ["/home/forwarded"]),
+    ({"env": {"HOME": "/workspace"}, "forward_env": ["HOME"]}, ["/workspace", "/home/forwarded"]),
+    ({"extra_args": ["-e", "HOME=/a", "--env", "HOME=/b", "--env=HOME=/c", "-e", "HOMEPAGE=/d"]}, ["/a", "/b", "/c"]),
+    ({}, []),
+])
+def test_container_homes_are_those_it_was_started_with(docker, make_env, monkeypatch, started_with, homes):
+    monkeypatch.setenv("HOME", "/home/forwarded")
+    env = make_env(**started_with)
+    monkeypatch.setenv("HOME", "/home/later")
+    assert env.container_homes() == homes
+
+
+@PATHS
+@pytest.mark.parametrize("created_with, homes", [
+    ('["PATH=/bin", "HOME=/workspace", "HOMEPAGE=/d"]', ["/workspace"]), ("null", []), ("[1]", []), ("7", []), ("", []),
+    (None, []),
+])
+def test_container_homes_of_an_attached_container_are_its_own(docker, make_env, layout, path, created_with, homes):
+    """``docker_env`` was edited and Hermes restarted: the container taken over keeps the home it was created with."""
+    docker.containers, docker.created_with = [("owner", "running", [(layout["project"], "/workspace")])], created_with
+    env = make_env() if path == "attach" else None
+    if env is None:
+        listed, docker.containers = docker.containers, []
+        env = make_env()
+        assert env.container_homes() == []
+        docker.containers = listed
+        assert env._recreate_container()
+    assert env._container_id == "owner" and env.container_homes() == homes
+    env._container_id = "fresh-container"  # it was replaced
+    assert env.container_homes() == []
+
+
+@pytest.mark.parametrize("recreated", [False, True])
+def test_container_homes_of_a_fresh_container_include_the_images(docker, make_env, layout, recreated):
+    docker.image_env = '["PATH=/bin", "HOME=/workspace"]'
+    docker.containers = [("owner", "running", [(layout["project"], "/workspace")])] if recreated else []
+    env = make_env()
+    if recreated:
+        assert env._container_id == "owner" and env.container_homes() == []
+        docker.containers = []
+        assert env._recreate_container()
+    docker.calls.clear()  # asked at the start, not during a check
+    assert env._container_id == "fresh-container" and env.container_homes() == ["/workspace"]
+    assert not docker.calls
+
+
+def test_a_failed_look_at_the_containers_home_is_repeated_later(docker, make_env, layout, monkeypatch):
+    """The daemon stalled once. One that keeps failing is not asked at every check: it runs on the event loop."""
+    docker.containers, docker.created_with = [("owner", "running", [(layout["project"], "/workspace")])], None
+    env, now = make_env(), docker_env.time.monotonic()
+    docker.calls.clear()
+    assert env.container_homes() == env.container_homes() == [] and not docker.calls
+    monkeypatch.setattr(docker_env.time, "monotonic", lambda: now + 3600)
+    assert env.container_homes() == env.container_homes() == [] and len(docker.calls) == 1
+    docker.created_with = '["HOME=/workspace"]'
+    monkeypatch.setattr(docker_env.time, "monotonic", lambda: now + 7200)
+    assert env.container_homes() == ["/workspace"] and len(docker.calls) == 2
+    monkeypatch.setattr(docker_env.time, "monotonic", lambda: now + 10800)  # an answer is kept
+    assert env.container_homes() == ["/workspace"] and len(docker.calls) == 2

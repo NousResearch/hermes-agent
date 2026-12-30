@@ -256,16 +256,20 @@ def live_container_mounts(env) -> list[tuple[Path | None, Path]]:
     return [(Path(host) if host else None, Path(container)) for host, container in (recorded() if recorded else ())]
 
 
-def _running_container_mounts() -> list[tuple[Path, Path]]:
-    """Host folders mounted into the containers this process runs now. All of them: a reply is checked after its turn has
-    let go of the session, so there is no telling which container was the turn's own."""
+def _running_containers() -> list:
+    """The containers this process runs now. All of them: a reply is checked after its turn has let go of the
+    session, so there is no telling which container was the turn's own."""
     from gateway.platforms.base import _docker_env_active
     from tools.terminal_tool import _active_environments, _env_lock
 
     if not _docker_env_active():
         return []
     with _env_lock:
-        envs = list(_active_environments.values())
+        return list(_active_environments.values())
+
+
+def _running_container_mounts(envs: list) -> list[tuple[Path, Path]]:
+    """Host folders mounted into the running containers ``envs``."""
     return [(host, container) for env in envs for host, container in live_container_mounts(env) if host is not None]
 
 
@@ -411,24 +415,87 @@ def _credential_stores(homes: list[Path], mounts: list[tuple[Path, Path]]) -> li
     return stores + [home / rel for home in hermes_homes for rel in _ROOT_CREDENTIAL_PATHS]
 
 
+def _on_link(path: Path, mounts: list[tuple[Path, Path]]) -> bool:
+    """True when this machine sees a symlink on container ``path`` in one of the ``mounts`` that hold it, or cannot
+    tell: a root container's private folder is closed to this process."""
+    for host, container in mounts:
+        at = str(host)
+        for name in path.parts[len(container.parts):] if container in path.parents else ():
+            at = os.path.join(at, name)
+            try:
+                info = os.lstat(at)
+                # Windows stores a container's link as a reparse point that Python does not report as a symlink.
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    return True
+            except PermissionError:
+                return True
+            except (OSError, ValueError):  # missing; ValueError: a configured home or folder no file name can spell
+                break
+    return False
+
+
+def _container_link_targets(env, homes: list[Path]) -> list[Path]:
+    """Host places the credential stores of running container ``env`` lead to through links, as the container follows
+    them: a link made in there has a container path as its target, which is another place on this machine. The
+    container is asked, and only about paths this machine sees a link on, or may not look at, in one of its folders.
+    A container that is gone cannot be asked and no host path says what it mounted: its links lead where this machine
+    follows them."""
+    seen = [(host, _container_path(str(container))) for host, container in live_container_mounts(env)]
+    mounts = [(host, container) for host, container in seen if host is not None]
+    profiles = [home / ".hermes" / "profiles" for home in homes]  # a link there hides the names from this machine
+    linked = [spelled for path in (*_credential_stores(homes, mounts), *profiles)
+              if "\0" not in (spelled := path.as_posix()) and _on_link(path, mounts)]  # a NUL in the configured home
+    # Looked up with a name in there, whatever it is: that also fails when only the folder itself is closed.
+    unlisted = [f"{spelled}/" for path in profiles
+                if "\0" not in (spelled := path.as_posix()) and _on_link(path / "name", mounts)]
+    below = [store.relative_to("/.hermes").as_posix() for store in _credential_stores([Path("/")], [])
+             if Path("/.hermes") in store.parents]  # the stores of one profile; the container knows the profiles
+    ask = getattr(env, "real_paths", None)  # only the Docker backend has links this machine reads another way
+    led: list[Path] = []
+    # Asked apart: going through many profiles can run into the time limit, and must not cost the other answers.
+    answers = {**(ask(linked) if linked else {}), **(ask(unlisted, below) if unlisted else {})} if ask else {}
+    for path, to in ((Path(p), Path(real)) for p, real in answers.items()):
+        holding = [(host, container) for host, container in seen if container == to or container in to.parents]
+        deepest = max((len(container.parts) for _, container in holding), default=0)  # a named volume hides what is below
+        at = [host.joinpath(*to.parts[len(container.parts):]) for host, container in holding
+              if host is not None and len(container.parts) == deepest]
+        if path in profiles:
+            led += [host.joinpath(*store.parts[len(path.parts):]) for host in at
+                    for store in _credential_stores(homes, [(host, path)]) if path in store.parents]
+        else:  # and what is mounted inside the folder it leads to
+            led += at + [host for host, container in mounts if to in container.parents]
+    return led
+
+
+def _stores_on_host(homes: list[Path], mounts: list[tuple[Path, Path]]) -> list[Path]:
+    """Host side of the credential stores in the container ``homes``, in each of the ``mounts`` that holds one."""
+    mounts = list(dict.fromkeys((host, _container_path(str(container))) for host, container in mounts))
+    # One path holds the other when the shorter one's parts lead the longer one's.
+    return [host.joinpath(*store.parts[len(container.parts):])
+            for store in _credential_stores(homes, mounts) for host, container in mounts
+            if all(a == b for a, b in zip(container.parts, store.parts))]
+
+
 def docker_volume_credential_paths(target: Path | None = None) -> list[Path]:
     """Host side of the container home's credential stores in every mount a container path is looked up in, and in what
     a running container was started with, which stays readable there after the setting is edited; or only those that
     matter for the resolved host path ``target``."""
     try:
-        known = (*_configured_volume_mounts(), *_running_container_mounts())
+        running = _running_containers()
+        known = (*_configured_volume_mounts(), *_running_container_mounts(running))
         inferred = _inferred_docker_mounts()
     except TerminalPolicyUnavailable:  # no container runs under a refused policy
         return []
     homes = _container_homes()
     if target is not None:
         inferred = _mounts_for_target(target, inferred, homes)
-    mounts = list(dict.fromkeys(
-        (host, _container_path(str(container))) for host, container in (*known, *inferred)))
-    # One path holds the other when the shorter one's parts lead the longer one's.
-    return [host.joinpath(*store.parts[len(container.parts):])
-            for store in _credential_stores(homes, mounts) for host, container in mounts
-            if all(a == b for a, b in zip(container.parts, store.parts))]
+    paths = _stores_on_host(homes, [*known, *inferred])
+    for env in running:
+        recorded = getattr(env, "container_homes", None)  # the settings of this turn can name another home
+        own = [home for home in map(_container_path, recorded() if recorded else ()) if home not in homes]
+        paths += _stores_on_host(own, _running_container_mounts([env]))
+        paths += _container_link_targets(env, [*homes, *own])
+    return paths
 
 
 async def stage_docker_media(

@@ -5,6 +5,7 @@ resource limits (CPU, memory, disk), and optional filesystem persistence via
 bind mounts.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -19,6 +20,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from itertools import pairwise
 from pathlib import Path
 from typing import Optional
@@ -650,6 +652,9 @@ _HOST_CWD_FALLBACK_MOUNTS = ("/host-cwd", "/host-cwd-2", "/host-cwd-3")
 # total time; a candidate past the cap is not tried even if it would pass.
 _REUSE_CANDIDATE_LIMIT = 5
 
+# Seconds before a container whose environment could not be read is asked for it again.
+_HOMES_RETRY_S = 60.0
+
 
 def _volume_spec_parts(spec: str) -> tuple[str, str, str] | None:
     """``host:container[:mode]`` → ``(host, container, mode)`` (mode ``""`` when absent).
@@ -759,6 +764,8 @@ class DockerEnvironment(BaseEnvironment):
         self._sandbox_mounts: list[tuple[str, str]] = []
         # The last existing container whose mounts were read, and those mounts.
         self._inspected_mounts: tuple[str, tuple[MountEntry, ...] | None] = ("", None)
+        # The container last asked for the ``HOME`` it was created with, the answer (None: it failed), when to ask again.
+        self._inspected_homes: tuple[str, list[str] | None, float] = ("", None, 0.0)
         logger.info("DockerEnvironment volumes: %s", volumes)
         if volumes is not None and not isinstance(volumes, list):
             logger.warning("docker_volumes config is not a list: %r", volumes)
@@ -845,6 +852,7 @@ class DockerEnvironment(BaseEnvironment):
             self._container_id = self._docker_run(cwd)
         else:  # it never stopped, so no teardown stripped what it left
             strip_sandbox_privileges(self._docker_exe, self._container_id)
+        self._created_homes()  # asked now, so that the attachment check need not
         reclaim_sandbox_files(self._docker_exe, self._container_id, self._sandbox_mounts)
 
         # Init-time env forwarding args seed the snapshot.
@@ -1275,6 +1283,7 @@ class DockerEnvironment(BaseEnvironment):
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
                 logger.error("Recovery: failed to create new container: %s", e)
                 return False
+        self._created_homes()
 
         try:
             self._snapshot_ready = False
@@ -1376,6 +1385,58 @@ class DockerEnvironment(BaseEnvironment):
                 hosts += [host for host, container in requested if container.rstrip("/") == mount.destination]
             mounts += [(host, mount.destination) for host in hosts or [None]]
         return mounts
+
+    def container_homes(self) -> list[str]:
+        """Each ``HOME`` the container was started with, whatever the settings say by now: from ``docker_extra_args``
+        and ``docker_env``, the one its session got, and the one the container was created with."""
+        given = [value for flag, value in pairwise(self._all_run_args) if flag in ("-e", "--env")]
+        given += [arg.removeprefix("--env=") for arg in self._all_run_args if arg.startswith("--env=")]
+        homes = [value.removeprefix("HOME=") for value in given if value.startswith("HOME=")]
+        homes += [self._run_env_values.get("HOME", ""), self._init_env_values.get("HOME", "")]
+        return [home for home in dict.fromkeys([*homes, *self._created_homes()]) if home]
+
+    def _created_homes(self) -> list[str]:
+        """``HOME`` in the environment the current container was created with: its commands keep it, and it can come
+        from the image or from settings edited since. The answer is kept. An inspect that failed is asked again,
+        but not at every call: the attachment check runs on the event loop."""
+        container_id = self._container_id  # read once: cleanup on another thread sets it to None
+        if not container_id:
+            return []
+        asked, homes, retry_at = self._inspected_homes
+        if asked == container_id and (homes is not None or time.monotonic() < retry_at):
+            return homes or []
+        homes = None
+        result = _docker_query(
+            [self._docker_exe, "inspect", "--format", "{{json .Config.Env}}", container_id], timeout=5,
+            fail="docker inspect Env failed: %s", nonzero="docker inspect Env returned %d: %s")
+        if result is not None:
+            with contextlib.suppress(ValueError):  # not JSON: as if it had failed
+                env = json.loads(result.stdout)
+                homes = [entry.removeprefix("HOME=") for entry in (env if isinstance(env, list) else ())
+                         if isinstance(entry, str) and entry.startswith("HOME=")]
+        self._inspected_homes = (container_id, homes, time.monotonic() + _HOMES_RETRY_S)
+        return homes or []
+
+    def real_paths(self, paths: list[str], below: Iterable[str] = ()) -> dict[str, str]:
+        """Where the running container's own links lead each of ``paths`` that is there (``readlink -f`` in there).
+        One that ends in ``/`` stands for the paths ``below`` in every folder in it, for a folder this process
+        cannot list. One bounded ``docker exec`` beside the session: ``execute`` would move its cwd and start a
+        container that is gone again. A container that is gone or does not answer gives no answers. ``-w /`` as in
+        ``_run_bash``."""
+        container_id = self._container_id  # read once: cleanup on another thread sets it to None
+        if not container_id or not paths:
+            return {}
+        # The shell's own tests come first: a readlink process for each path takes seconds with many profiles.
+        script = (
+            'real() { if [ -e "$1" ] || [ -L "$1" ]; then printf "%s\\0%s\\0" "$1" "$(readlink -f -- "$1" 2>/dev/null)"; fi; }; '
+            'for p; do case "$p" in */) for d in "$p"*/ "$p".[!.]*/; do '
+            f'for b in {shlex.join(below)}; do real "$d$b"; done; done;; *) real "$p";; esac; done')
+        result = _docker_query(
+            [self._docker_exe, "exec", "-w", "/", container_id, "sh", "-c", script, "sh", *paths], timeout=5,
+            fail="docker exec readlink failed: %s", nonzero="docker exec readlink returned %d: %s",
+            exc_types=(subprocess.TimeoutExpired, OSError, ValueError))  # ValueError: a path no argument can spell
+        answers = result.stdout.split("\0")[:-1] if result is not None else []
+        return {path: real for path, real in zip(answers[::2], answers[1::2]) if real.startswith("/")}
 
     def _container_network_mode(self, container_id: str) -> Optional[str]:
         """``HostConfig.NetworkMode`` of a container, or ``None`` when inspection fails (callers

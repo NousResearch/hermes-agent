@@ -645,12 +645,13 @@ def _check_scheduler_write(filepath: str, task_id: str) -> str | None:
         return None  # The common case: no path work for a session that may write here.
     candidates = [_resolved_or_raw(filepath, task_id)]
     names = ("cron", "scripts")
-    roots = [home / name for home in hermes_credential_homes() for name in names]
+    homes = hermes_credential_homes()
+    roots = [home / name for home in homes for name in names]
     profiles = [get_default_hermes_root() / "profiles"]
     if _writes_host_filesystem(task_id):
         candidates.append(os.path.normpath(_expand_tilde(filepath, task_id)))
-        # A scheduler directory can itself be a link. Never dereference a sandbox path here.
-        roots += [Path(os.path.realpath(root)) for root in roots]
+        # A scheduler directory or the job store can itself be a link. Never dereference a sandbox path here.
+        roots += [Path(os.path.realpath(root)) for root in [*roots, *(home / "cron/jobs.json" for home in homes)]]
         profiles.append(Path(os.path.realpath(profiles[0])))
         # Delete and move operate on the entry even if its final link points elsewhere.
         try:

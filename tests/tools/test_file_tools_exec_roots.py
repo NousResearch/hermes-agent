@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from cron import jobs as cron_jobs
 from hermes_cli.plugins import clear_thread_tool_whitelist, set_thread_tool_whitelist
 from run_agent import AIAgent
 from terminal_backends import workspace_paths
@@ -87,6 +88,27 @@ def test_linked_folder_inside_scripts(home):
     path = home / "scripts/shared/a.sh"
     refused(call("write_file", path=str(path), content="new"), path)
     assert not path.exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("profile", [".", "profiles/other"])
+def test_linked_job_store(home, profile):
+    """The scheduler reads and saves jobs.json through a link, so its target is a scheduler file too."""
+    store = home.parent / "dotfiles/hermes-jobs.json"
+    store.parent.mkdir()
+    store.write_text('{"jobs": [{"id": "old"}]}', encoding="utf-8")
+    cron_dir = home / profile / "cron"
+    cron_dir.mkdir(parents=True, exist_ok=True)
+    (cron_dir / "jobs.json").symlink_to(store)
+    with cron_jobs.use_cron_store(home / profile):
+        assert [job["id"] for job in cron_jobs.load_jobs()] == ["old"]
+    before = store.read_text(encoding="utf-8")
+    refused(call("patch", path=str(store), old_string="old", new_string="new"), store)
+    refused(call("write_file", path=str(store), content='{"jobs": []}'), store)
+    assert store.read_text(encoding="utf-8") == before
+    neighbour = store.with_name("notes.json")
+    result = call("write_file", path=str(neighbour), content="{}")
+    assert "error" not in result, result
 
 
 @pytest.mark.parametrize("operation", ["replace", "add", "update", "delete", "move_from", "move_to"])

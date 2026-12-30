@@ -28,8 +28,7 @@ import {
   type ArtifactLoadFailure,
   type ArtifactRecord,
   artifactSessionTitle,
-  collectArtifactsForSession,
-  readSessionArtifacts
+  collectArtifactsForSession
 } from '@/app/artifacts/artifact-utils'
 import {
   capChatItems,
@@ -45,11 +44,12 @@ import {
   mergeSnapshots,
   sessionMarker
 } from '@/app/artifacts/item-index-snapshot'
-import { getSessionMessages, listAllProfileSessions } from '@/hermes'
+import { listAllProfileSessions } from '@/hermes'
 import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
+import { readChatItems } from './chat-item-read'
 import { $activeConnectionId } from './connections'
 import {
   clearLiveBaselines,
@@ -95,6 +95,8 @@ export interface OwnerIndex {
   error: unknown
   /** Chats the last refresh could not read (their previous items stay). */
   failures: ArtifactLoadFailure[]
+  /** Every chat the list counted, inside the window or past it (null until a list named it). */
+  listed?: null | number
 }
 
 /** Every owner this window has opened, by owner key. */
@@ -358,33 +360,21 @@ interface SingleFlightOutcome {
 const inFlight = new Map<string, Promise<void>>()
 // Match browser HTTP/1.1 per-origin connection concurrency so a cold Library
 // scan overlaps transcript reads across chats without saturating the gateway.
-const REFRESH_CONCURRENCY = 6
+export const REFRESH_CONCURRENCY = 6
 const chatReadsInFlight = new Map<string, Promise<SingleFlightOutcome>>()
 const chatWriteEpochs = new Map<string, number>()
 const liveWriteEpochs = new Map<string, number>()
 
-function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
+export function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
   const connectionId = ownerKeyOf(row.connection_id ?? owner)
   const profile = row.profile || 'default'
 
   return { connectionId, key: chatKey(connectionId, profile, row.id), profile }
 }
 
-/** Read one chat's transcript (incrementally when continuity cursor exists), pinned to its row's connection. */
-async function readChat(row: SessionInfo, previous?: Pick<IndexedChat, 'indexedCount' | 'lastRowId'>) {
-  const profile = row.profile || 'default'
-  const scope = row.connection_id ? { connectionId: row.connection_id, profile } : profile
-
-  return readSessionArtifacts(
-    row,
-    (session, page) => getSessionMessages(session.id, scope, { ...page, includeCompacted: true, order: 'oldest' }),
-    { cursor: previous }
-  )
-}
-
 const lastActiveMs = (row: SessionInfo) => (row.last_active ?? 0) * 1000
 
-function indexedFromRow(
+export function indexedFromRow(
   owner: string,
   row: SessionInfo,
   items: ArtifactRecord[],
@@ -495,7 +485,11 @@ async function indexChatSingleFlight(
     ? { indexedCount: preLiveBase.indexedCount, lastRowId: preLiveBase.lastRowId }
     : incrementalCursorFor(heldSnapshot, reconcileFull)
   const run = (async (): Promise<SingleFlightOutcome> => {
-    const result = await readChat(row, cursorBefore)
+    const result = await readChatItems(
+      row,
+      () => Boolean(row.connection_id) || activeItemIndexOwner() === owner,
+      cursorBefore
+    )
 
     if (result.failures.length) {
       return { failures: result.failures, status: 'failed' }
@@ -638,7 +632,7 @@ function commitSingleFlightResult(args: {
   preLiveBase?: ConfirmedChatBase
   readLiveEpoch: number
   readStartedAt: number
-  result: Awaited<ReturnType<typeof readChat>>
+  result: Awaited<ReturnType<typeof readChatItems>>
   row: SessionInfo
 }): SingleFlightOutcome {
   const { key, marker, owner, preLiveBase, readLiveEpoch, readStartedAt, result, row } = args
@@ -675,7 +669,7 @@ function commitSingleFlightResult(args: {
   return discarded ? { failures: [], status: 'discarded' } : { failures: [], status: 'written' }
 }
 /** Profiles the list could not read this time keep their chats rather than losing them. */
-function failedProfiles(errors: undefined | Array<{ profile: string }>): Set<string> {
+export function failedProfiles(errors: undefined | Array<{ profile: string }>): Set<string> {
   return new Set((errors ?? []).map(error => error.profile || 'default'))
 }
 
@@ -692,6 +686,8 @@ async function runRefresh(owner: string): Promise<void> {
     if (!stillOwner()) {
       return
     }
+
+    setOwner(owner, { listed: list.total ?? null })
 
     const rows = list.sessions
     const listed = new Set(rows.map(row => chatFromRow(owner, row).key))

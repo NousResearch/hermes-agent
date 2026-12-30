@@ -1,0 +1,250 @@
+/**
+ * Older chats for the Library, past the item index's window of recent ones. Nothing here runs on its own: each
+ * ask lists one more page of chats and reads the ones not read yet (from the gateway's kept items when it has
+ * them, `chat-item-read.ts`). Held for this window only, apart from the stored index, so a long history neither
+ * fills its storage nor is dropped when another window refreshes the recent chats.
+ */
+import { atom } from 'nanostores'
+
+import type { ArtifactLoadFailure } from '@/app/artifacts/artifact-utils'
+import { artifactSessionTitle } from '@/app/artifacts/artifact-utils'
+import { type IndexedChat, sessionMarker } from '@/app/artifacts/item-index-snapshot'
+import { listAllProfileSessions } from '@/hermes'
+import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
+import type { SessionInfo } from '@/types/hermes'
+
+import { readChatItems } from './chat-item-read'
+import {
+  activeItemIndexOwner,
+  chatFromRow,
+  failedProfiles,
+  INDEXED_CHAT_WINDOW,
+  indexedFromRow,
+  ownerIndex,
+  REFRESH_CONCURRENCY,
+  refreshItemIndex
+} from './item-index'
+import { $removedSessionIds } from './session-removal'
+
+export interface ItemHistory {
+  /** Older chats already read, by chat key. */
+  chats: Record<string, IndexedChat>
+  /** Pages of older chats listed so far. */
+  pages: number
+  /** The list ended: every chat has been looked at. */
+  complete: boolean
+  /** Chats read of those this run has to read; null while idle or still listing. */
+  progress: null | { done: number; total: number }
+  loading: boolean
+  /** The list of older chats could not be fetched, or not from every profile. */
+  error: unknown
+  /** Older chats whose items could not be read. */
+  failures: ArtifactLoadFailure[]
+}
+
+export const EMPTY_HISTORY: ItemHistory = {
+  chats: {},
+  pages: 0,
+  complete: false,
+  progress: null,
+  loading: false,
+  error: null,
+  failures: []
+}
+
+/** By owner (a connection), as the item index is. */
+export const $itemHistory = atom<Record<string, ItemHistory>>({})
+
+const running = new Map<string, Promise<void>>()
+
+const historyOf = (owner: string) => $itemHistory.get()[owner] ?? EMPTY_HISTORY
+
+function patch(owner: string, change: Partial<ItemHistory>): void {
+  $itemHistory.set({ ...$itemHistory.get(), [owner]: { ...historyOf(owner), ...change } })
+}
+
+$removedSessionIds.listen(ids => {
+  for (const [owner, history] of Object.entries($itemHistory.get())) {
+    const chats = Object.fromEntries(Object.entries(history.chats).filter(([, chat]) => !ids.has(chat.sessionId)))
+
+    if (Object.keys(chats).length < Object.keys(history.chats).length) {
+      patch(owner, { chats })
+    }
+  }
+})
+
+interface OlderRows {
+  complete: boolean
+  /** Profiles the list could not read: their chats already held stay. */
+  failed: Set<string>
+  pages: number
+  rows: Map<string, SessionInfo>
+}
+
+/** The rows of the first `pages` pages past the recent window. With several connected machines the window holds
+ *  the newest chats of each, so a page can repeat it: `further` lists on until a chat not held yet shows up. */
+async function listOlder(owner: string, pages: number, further: boolean): Promise<OlderRows> {
+  const found: OlderRows = { complete: false, failed: new Set(), pages: 0, rows: new Map() }
+  const held = { ...historyOf(owner).chats, ...ownerIndex(owner).snapshot.chats }
+  const nothingNew = () => further && [...found.rows.keys()].every(key => key in held)
+
+  for (let page = 1; !found.complete && (page <= pages || nothingNew()); page += 1) {
+    const offset = page * INDEXED_CHAT_WINDOW
+
+    const list = await listAllProfileSessions(
+      INDEXED_CHAT_WINDOW,
+      1,
+      'exclude',
+      'recent',
+      'all',
+      { excludeSources: libraryExcludedSessionSourceIds() },
+      offset
+    )
+
+    for (const row of list.sessions) {
+      found.rows.set(chatFromRow(owner, row).key, row)
+    }
+
+    failedProfiles(list.errors).forEach(profile => found.failed.add(profile))
+    found.complete = offset + INDEXED_CHAT_WINDOW >= (list.total ?? 0)
+    found.pages = page
+  }
+
+  return found
+}
+
+/** Reads the listed chats this window does not hold as they are now, publishing each as it lands. */
+async function readOlder(owner: string, rows: Map<string, SessionInfo>): Promise<ArtifactLoadFailure[]> {
+  const recent = ownerIndex(owner).snapshot.chats
+  const held = historyOf(owner).chats
+
+  const unread = [...rows].filter(
+    ([key, row]) => recent[key]?.marker !== sessionMarker(row) && held[key]?.marker !== sessionMarker(row)
+  )
+
+  const failures: ArtifactLoadFailure[] = []
+  let next = 0
+  let done = 0
+
+  patch(owner, { progress: { done, total: unread.length } })
+
+  const worker = async () => {
+    // A switch of machine stops the reads: a row without its own connection would dial the new one.
+    while (next < unread.length && activeItemIndexOwner() === owner) {
+      const [key, row] = unread[next++]!
+      const read = await readChatItems(row, () => activeItemIndexOwner() === owner)
+
+      if (activeItemIndexOwner() !== owner) {
+        return
+      }
+
+      done += 1
+      failures.push(...read.failures)
+
+      const chat = read.failures.length ? null : indexedFromRow(owner, row, read.artifacts, sessionMarker(row))
+      const keep = chat && !$removedSessionIds.get().has(row.id)
+
+      patch(owner, {
+        progress: { done, total: unread.length },
+        ...(keep ? { chats: { ...historyOf(owner).chats, [key]: chat } } : {})
+      })
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(REFRESH_CONCURRENCY, unread.length) }, worker))
+
+  return failures
+}
+
+/** Keeps what the list still names, under its current title; a chat deleted or archived elsewhere goes. */
+function reconcile(owner: string, { failed, rows }: OlderRows): Record<string, IndexedChat> {
+  const chats: Record<string, IndexedChat> = {}
+
+  for (const [key, chat] of Object.entries(historyOf(owner).chats)) {
+    const row = rows.get(key)
+
+    if (row) {
+      const title = artifactSessionTitle(row)
+
+      chats[key] =
+        chat.title === title
+          ? chat
+          : { ...chat, title, items: chat.items.map(item => ({ ...item, sessionTitle: title })) }
+    } else if (failed.has(chat.profile)) {
+      chats[key] = chat
+    }
+  }
+
+  return chats
+}
+
+async function run(owner: string, pages: number, further: boolean): Promise<void> {
+  patch(owner, { error: null, failures: [], loading: true, progress: null })
+
+  try {
+    const listed = await listOlder(owner, pages, further)
+
+    if (activeItemIndexOwner() !== owner) {
+      return
+    }
+
+    patch(owner, { chats: reconcile(owner, listed) })
+    const failures = await readOlder(owner, listed.rows)
+
+    if (activeItemIndexOwner() !== owner) {
+      return
+    }
+
+    patch(owner, {
+      failures,
+      // A profile that could not be listed leaves the page unfinished: the next ask lists it again.
+      ...(listed.failed.size
+        ? { error: new Error([...listed.failed].join(', ')) }
+        : { complete: listed.complete, pages: listed.pages })
+    })
+  } catch (error) {
+    patch(owner, { error })
+  } finally {
+    patch(owner, { loading: false, progress: null })
+  }
+}
+
+function start(owner: string, pages: number, further = false): Promise<void> {
+  const current = running.get(owner)
+
+  if (current) {
+    return current
+  }
+
+  const next = run(owner, pages, further).finally(() => running.delete(owner))
+
+  running.set(owner, next)
+
+  return next
+}
+
+/** Look through the next page of older chats. A page that failed is asked for again, not skipped. */
+export function loadOlderItems(): Promise<void> {
+  const owner = activeItemIndexOwner()
+
+  return start(owner, historyOf(owner).pages + 1, true)
+}
+
+/** Check the recent chats, then the older ones already looked through: a chat that left the recent window since
+ *  is found among them, and an older chat that could not be read is tried again. */
+export async function refreshAllItems(): Promise<void> {
+  const owner = activeItemIndexOwner()
+
+  await refreshItemIndex()
+
+  const { pages } = historyOf(owner)
+
+  if (pages > 0 && activeItemIndexOwner() === owner) {
+    await start(owner, pages)
+  }
+}
+
+export function _resetItemHistoryForTests(): void {
+  running.clear()
+  $itemHistory.set({})
+}

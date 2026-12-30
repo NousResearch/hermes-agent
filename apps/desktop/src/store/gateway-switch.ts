@@ -3,7 +3,7 @@ import { atom } from 'nanostores'
 import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import { resetPromptHistoryCache } from '@/app/chat/composer/prompt-history'
 import { resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
-import { resetSidebarBatchCapability } from '@/hermes'
+import { resetLibraryItemsCapability, resetSidebarBatchCapability } from '@/hermes'
 import { resetGithubPrPreviews } from '@/lib/github-pr-links'
 import { resetLinearIssuePreviews } from '@/lib/linear-issue-links'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
@@ -226,6 +226,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // The next backend is a different runtime — don't carry the old one's
   // "batched sidebar endpoint missing" capability verdict across the switch.
   resetSidebarBatchCapability()
+  resetLibraryItemsCapability()
   resetPromptHistoryCache()
   // Strand any in-flight /api/profiles fetch from the PREVIOUS backend. The
   // rail's $profiles cache is deliberately NOT wiped (an empty list flickers

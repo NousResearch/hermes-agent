@@ -36,7 +36,7 @@ _COPY = r'(?<![-\w])(?:cp|mv)\b'  # `-cp` is another program's option (a Java cl
 # a quoted word that starts like the text between two others, a `}` that ends a block, a backtick or `#` inside a word.
 # One detection variant breaks the line after the `&` of `2>&1`.
 _CP_WORD = (r'(?:(?!' + _COPY + r'|(?<=[ \t])(?:\}(?=[\s;&|)"\']|$)|:::|\*>))'
-            r'(?:"(?![ \t<>])[^"\n]*(?<![<>])"|\'(?![ \t<>])[^\'\n]*(?<![<>])\''
+            r'(?:"(?![ \t<>])[^"\n]*(?<![<> \t])"|\'(?![ \t<>])[^\'\n]*(?<![<> \t])\''
             r'|\([^\s()]*\)|(?<![ \t])#|[^\s;&|"\'<>()`#]))++')
 _CP_OPTIONS = (r'(?:[ \t]++(?:(?-i:-[abdfHilLnPpRrsTuvxZ]++|--(?![st]|no-p[a-z-]*+[ \t])[a-z-]*+(?:=[^\s;&|"\'<>()`#]*+)?))'
                r'(?![^\s;&|)<>`"\']))*')

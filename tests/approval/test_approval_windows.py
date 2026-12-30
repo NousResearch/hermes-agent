@@ -554,6 +554,7 @@ class TestWindowsSystemFolderWrites:
         ("ssh host \"cp x C:/ProgramData/app/y\" > 'my log'", _WIN_COPY),
         ('ssh host "cp x C:/ProgramData/app/y" > "my log"', _WIN_COPY),
         (r'ssh host "cp x \"C:/ProgramData/app/y\"" >"my log"', _WIN_COPY),
+        (r'ssh host "cp x \"C:/ProgramData/app/y\"" 2> "my log"', _WIN_COPY),
         ("ssh host 'cp x C:/ProgramData/app/y' > 'my log'", _WIN_COPY),
         ("ssh host 'if (Test-Path x) { cp x C:/ProgramData/y }'", _WIN_COPY),
         ("cp x C:/ProgramData/y *>$null", _WIN_COPY),

@@ -61,10 +61,14 @@ def test_signs_are_read_from_what_the_last_turn_did(messages, signs):
     assert learnable_evidence(messages) == signs
 
 
+def _need(iterations, messages):
+    return skill_review_due(types.SimpleNamespace(
+        _skill_nudge_interval=10, _iters_since_skill=iterations, valid_tool_names={"skill_manage"}), messages)
+
+
 def test_short_chats_are_reviewed_early_and_long_ones_only_for_a_reason():
     def due(iterations, messages):
-        return skill_review_due(types.SimpleNamespace(
-            _skill_nudge_interval=10, _iters_since_skill=iterations, valid_tool_names={"skill_manage"}), messages)
+        return _need(iterations, messages)[0]
 
     redo, filler = [_user(), *WRITE, _user(), *WRITE], [_user(), {"role": "assistant", "content": "ok"}] * 50
     one_request, answered = [_user(), *WRITE], [_user(), *WRITE, _user("in the shed it is 40"), *FAILED]
@@ -74,6 +78,16 @@ def test_short_chats_are_reviewed_early_and_long_ones_only_for_a_reason():
     assert not due(5, [_user(), *WRITE, _user(GOAL_STEP), *FAILED])  # nobody answered
     assert not due(9, filler + redo) and due(10, filler + redo)
     assert not due(39, filler + one_request) and due(40, filler + one_request)
+
+
+def test_only_a_reply_without_a_sign_in_a_short_chat_asks_a_model_before_the_review():
+    redo, filler = [_user(), *WRITE, _user(), *WRITE], [_user(), {"role": "assistant", "content": "ok"}] * 50
+    answered, recovered = [_user(), *WRITE, _user("thanks")], [*FAILED, *FAILED, *_call("terminal", command="push b")]
+    assert _need(5, answered) == (True, True)
+    assert _need(1, redo) == (True, False)
+    assert _need(10, redo) == _need(10, answered) == _need(10, filler + redo) == (True, False)
+    assert _need(5, answered + recovered) == _need(1, redo + recovered) == (True, False)
+    assert _need(1, answered) == (False, False)
 
 
 def test_only_a_short_chat_takes_memory_along_in_its_skill_review():

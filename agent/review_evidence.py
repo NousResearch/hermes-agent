@@ -39,6 +39,16 @@ def user_wrote(message: Mapping[str, Any]) -> bool:
     return is_real_user_message(message) and _GOAL_STEP not in _message_text(message)[:200]  # may follow a timestamp
 
 
+def user_lines(messages: Iterable[Mapping[str, Any]]) -> str:
+    """What the person wrote in this chat, one ``- `` entry per message: the last 20, each cut to 1,500 characters."""
+    from agent.compaction.row_kinds import _message_text
+    from session_rules.turns import extract_user_instruction_from_skill_message
+
+    # A /skill command carries the whole skill: only the words the user added to it count.
+    texts = [extract_user_instruction_from_skill_message(_message_text(m)) for m in messages if user_wrote(m)]
+    return "\n".join(f"- {text[:1500]}" for text in [text for text in texts if text][-20:])
+
+
 def _calls(message: Mapping[str, Any]) -> Iterable[tuple[str, str, dict[str, Any]]]:
     if message.get("role") != "assistant":
         return

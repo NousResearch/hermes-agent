@@ -735,11 +735,16 @@ def test_normalize_usage_clamps_inconsistent_cache_total():
         ({"prompt_tokens": 60000, "completion_tokens": 100, "total_tokens": 60600,
           "prompt_tokens_details": {"cached_tokens": 500},
           "completion_tokens_details": {"reasoning_tokens": 500}}, 59500, 60000),
-        # ollama-cloud: a cumulative cache counter; the total does not vouch for it.
+        # ollama-cloud: a cumulative cache counter; the total does not vouch for it
+        # and the cache-overflow guard clamps the read to the prompt.
         ({"prompt_tokens": 1689, "completion_tokens": 10, "total_tokens": 1699,
-          "prompt_tokens_details": {"cached_tokens": 106240}}, 0, 106240),
+          "prompt_tokens_details": {"cached_tokens": 106240}}, 0, 1689),
+        # No prompt total at all: unknown, not zero — the guard must not erase the read.
+        ({"completion_tokens": 10,
+          "prompt_tokens_details": {"cached_tokens": 5000}}, 0, 5000),
     ],
-    ids=["exclusive", "exclusive-read-and-write", "openai", "reasoning-in-total", "cumulative-counter"],
+    ids=["exclusive", "exclusive-read-and-write", "openai", "reasoning-in-total", "cumulative-counter",
+         "missing-prompt-total"],
 )
 def test_normalize_usage_adds_cache_only_when_the_total_proves_it_was_left_out(usage, input_tokens, prompt_tokens):
     normalized = normalize_usage(usage, provider="custom", api_mode="chat_completions")

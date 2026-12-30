@@ -432,9 +432,9 @@ class TestMemoryManager:
     def test_initialize_failure_drops_provider_and_preserves_builtin(
         self, tmp_path, monkeypatch, caplog
     ):
-        """Failed providers lose their hooks and tools while builtin memory stays active."""
+        """Failed providers lose their hooks, tools and history binding while builtin stays active."""
         import logging
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
 
         class FailingMemoryProvider(FakeMemoryProvider):
             def __init__(self):
@@ -443,6 +443,10 @@ class TestMemoryManager:
                     tools=[{"name": "ext_tool", "description": "External", "parameters": {}}],
                 )
                 self.shutdown_calls = 0
+                self.bound_store = None
+
+            def bind_store(self, store):
+                self.bound_store = store
 
             def initialize(self, session_id, **kwargs):
                 raise RuntimeError("secret initialization detail")
@@ -452,7 +456,7 @@ class TestMemoryManager:
                 raise ValueError("secret cleanup detail")
 
         monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"memory": {}})
-        monkeypatch.setattr(mm, "get_spill_config", lambda: {"max_chars": 100})
+        monkeypatch.setattr(mm, "get_spill_config", lambda **_kwargs: {"max_chars": 100})
         manager = MemoryManager()
         external = FailingMemoryProvider()
         builtin = FakeMemoryProvider(
@@ -463,12 +467,15 @@ class TestMemoryManager:
         manager.add_provider(builtin)
         home = tmp_path / "hermes_test"
 
-        with caplog.at_level(logging.ERROR, logger="agent.memory_manager"):
+        with caplog.at_level(logging.ERROR, logger="agent.memory_manager.manager"):
             manager.initialize_all("session", hermes_home=str(home))
 
         assert external not in manager._providers
         assert builtin in manager._providers and builtin.initialized
         assert manager._has_external is False
+        assert manager._history is None
+        assert external.bound_store is not None
+        assert external.bound_store.recent() == ()
         assert not manager.has_tool("ext_tool")
         assert "ext_tool" not in manager._tool_to_provider
         assert manager.provider_initialization_failures == {
@@ -492,14 +499,14 @@ class TestMemoryManager:
     def test_initialize_for_agent_reports_failure_without_exception_text(
         self, tmp_path, monkeypatch
     ):
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
 
         class FailingMemoryProvider(FakeMemoryProvider):
             def initialize(self, session_id, **kwargs):
                 raise RuntimeError("secret initialization detail")
 
         monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"memory": {}})
-        monkeypatch.setattr(mm, "get_spill_config", lambda: {"max_chars": 100})
+        monkeypatch.setattr(mm, "get_spill_config", lambda **_kwargs: {"max_chars": 100})
         manager = MemoryManager()
         manager.add_provider(FailingMemoryProvider("external"))
         manager.add_provider(FakeMemoryProvider("builtin"))

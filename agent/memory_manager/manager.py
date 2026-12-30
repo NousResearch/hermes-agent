@@ -1211,3 +1211,9 @@ class MemoryManager:
             else:
                 with self._provider_initialization_failures_lock:
                     self._provider_initialization_failures.pop(provider.name, None)
+        if self._history is not None and not any(
+            getattr(type(p), "bind_store", MemoryProvider.bind_store) is not MemoryProvider.bind_store
+            for p in self._providers
+        ):
+            self._history.session_id = ""
+            self._history = None

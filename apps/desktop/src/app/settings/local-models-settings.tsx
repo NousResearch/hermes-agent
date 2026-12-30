@@ -3,6 +3,7 @@ import { type ReactElement, type ReactNode, useEffect, useRef, useState } from '
 import { useNavigate } from 'react-router'
 
 import { NEW_CHAT_ROUTE } from '@/app/routes'
+import { prepareNewSessionFor } from '@/app/session/new-session-route'
 import {
   localModelsCatalogOptions,
   localModelsHardwareOptions,
@@ -46,6 +47,7 @@ export function LocalModelsSettings({ header }: LocalModelsSettingsProps = {}): 
 function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactElement {
   const redesign = usePortalShell()
   const owner: LocalModelsOwner = useScopedLocalModelsOwner()
+  const pinned = Boolean(useSettingsOwner())
   const installStarting: boolean = useIsMutating({ mutationKey: localModelsKey(owner, 'install') }) > 0
   useEffect(() => showLocalModelsOwner(owner), [owner])
   const { data: status } = useLocalModelsStatus(owner, true, true)
@@ -85,10 +87,19 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
         seen.add(j.job_id)
       } else if (j.status === 'done' && seen.has(j.job_id)) {
         seen.delete(j.job_id)
+
+        // A page pinned to one agent set the model up for THAT agent, not for the one the window is on.
+        if (pinned) {
+          prepareNewSessionFor({
+            profile: owner.profile,
+            route: owner.connectionId ? { connectionId: owner.connectionId, profile: owner.profile } : null
+          })
+        }
+
         navigate(NEW_CHAT_ROUTE)
       }
     }
-  }, [jobs, navigate])
+  }, [jobs, navigate, owner, pinned])
 
   if (!status || !catalog) {
     return <SettingsSkeleton sections={[{ rows: 2 }, { rows: 4 }]} />

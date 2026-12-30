@@ -1,7 +1,7 @@
 import './global-overviews.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ComponentProps, type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -48,6 +48,7 @@ import { $localModelsEnabled } from '@/store/local-models-flag'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { agentRouteOwner } from '../agent-settings/overview-queries'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { OverlayIconButton } from '../overlays/overlay-chrome'
 import { OverlayMain, OverlayNav, type OverlayNavGroup, OverlaySplitLayout } from '../overlays/overlay-split-layout'
@@ -334,19 +335,24 @@ function ClassicCommandCenterTabRedirect({ simplified, view }: { simplified: boo
 
 const LINKED_OWNER_PARAMS = ['agentProfile', 'connection', 'panel']
 
-/** Classic has no agent page: a link into one agent's providers (provider-settings-route.ts) pins them here. */
-function LinkedProvidersSettings({
-  onMainModelChanged,
-  search,
-  ...props
-}: ComponentProps<typeof ProvidersSettings> & { search: string }) {
-  const params = new URLSearchParams(search)
-  const profile = params.get('agentProfile')
-  const connectionId = params.get('connection') || undefined
+interface LinkedProvidersProps extends ComponentProps<typeof ProvidersSettings> {
+  connectionId: null | string
+  profile: null | string
+}
 
-  const owner = useMemo<SettingsOwner | undefined>(
-    () => (profile ? { connectionId, profile } : undefined),
-    [connectionId, profile]
+/** Classic has no agent page: a link into one agent's providers (provider-settings-route.ts) pins them here. */
+function LinkedProvidersSettings({ search, ...props }: ComponentProps<typeof ProvidersSettings> & { search: string }) {
+  const params = new URLSearchParams(search)
+  const link = { connectionId: params.get('connection'), profile: params.get('agentProfile') }
+
+  return <PinnedProvidersSettings key={JSON.stringify(link)} {...props} {...link} />
+}
+
+function PinnedProvidersSettings({ connectionId, onMainModelChanged, profile, ...props }: LinkedProvidersProps) {
+  // Pinned on entry like the agent page (entry.tsx), machine included: without one, reads follow the window and
+  // saves go to the primary machine.
+  const [owner] = useState<SettingsOwner | undefined>(() =>
+    profile ? agentRouteOwner(connectionId, profile) : undefined
   )
 
   return (

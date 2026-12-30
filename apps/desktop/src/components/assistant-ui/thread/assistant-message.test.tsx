@@ -1060,6 +1060,20 @@ describe('expired OAuth grant recovery', () => {
     ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: 'bot-b' })
   })
+
+  it.each([
+    ['default', 'default'],
+    [null, null]
+  ])('keeps an agent named %s apart from an unnamed one', async (profile, sent) => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: sent })
+  })
 })
 
 describe('message timeline timestamps', () => {

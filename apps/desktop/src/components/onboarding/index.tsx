@@ -15,7 +15,7 @@ import { connectsWithApiKey } from '@/lib/model-options'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { cn } from '@/lib/utils'
 import { $desktopBoot, type DesktopBootState } from '@/store/boot'
-import { useLoginOwnerName } from '@/store/connection-names'
+import { useSetupTargetName } from '@/store/connection-names'
 import { $freeTierStatus, FREE_TIER_MODEL, freeTierSetupFailure } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { $setupReadyTick } from '@/store/live-sync'
@@ -550,7 +550,7 @@ export function FreeTierReadyPanel({
 /** "Applies to research (Studio)": the agent whose accounts, keys and endpoints this sheet writes. */
 function SetupTarget({ manual, scope }: { manual: boolean; scope: OnboardingScope }) {
   const { t } = useI18n()
-  const name = useLoginOwnerName(scope.connectionId, scope.profile)
+  const name = useSetupTargetName(scope.connectionId, scope.profile)
 
   return manual && name ? (
     <p className="text-[0.8125rem] leading-5 text-(--ui-text-tertiary)" data-slot="onboarding-target">

@@ -1,18 +1,23 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type { HermesApiRequest } from '@/global'
+import { setupTargetName } from '@/store/connection-names'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $settingsScopeOverride } from '@/store/settings-scope'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { CustomEndpointsSettings } from './custom-endpoints-settings'
 import { LocalModelsHardwareSection } from './local-models-hardware-section'
 import { LocalModelsOwnerProvider } from './local-models-owner'
 import { providerSettingsRoute } from './provider-settings-route'
 import { ProvidersSettings } from './providers-settings'
+
+import { SettingsView } from './index'
 
 const active = vi.hoisted(() => ({ connectionId: 'local' }))
 
@@ -127,6 +132,32 @@ describe('provider pages on two machines with an agent of the same name', () => 
   })
 })
 
+describe('a classic link that names an agent and no machine', () => {
+  it('reads and saves keys on the one machine it was opened on', async () => {
+    $shellChoice.set(false)
+    await moveWindowTo('studio')
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/settings?tab=providers&pview=keys&agentProfile=default']}>
+          <SettingsView onClose={vi.fn()} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    fireEvent.change(await screen.findByPlaceholderText(/DeepSeek/), { target: { value: 'typed-for-studio' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(writes()).toHaveLength(1))
+
+    const keys = requests.filter(request => request.path.startsWith('/api/env'))
+
+    expect(new Set(keys.map(request => `${request.connectionId}/${request.profile}`))).toEqual(
+      new Set(['studio/default'])
+    )
+    $shellChoice.set(null)
+  })
+})
+
 describe('Local Models hardware', () => {
   it.each([
     ['studio', /Studio/],
@@ -159,5 +190,24 @@ describe('providerSettingsRoute', () => {
       pview: 'keys'
     })
     expect($settingsScopeOverride.get()).toBeNull()
+  })
+
+  it('pins an explicit default agent, and nobody when the chat names none', () => {
+    setApiRequestProfile('research')
+    $activeGatewayProfile.set('research')
+
+    const link = (profile: null | string) =>
+      providerSettingsRoute({ connectionId: 'local', profile }, { view: 'local' })
+
+    expect(link(null)).toBe('/settings?tab=providers&pview=local')
+    expect($settingsScopeOverride.get()).toBeNull()
+    expect(link('default')).toContain('agentProfile=default')
+  })
+})
+
+describe('setupTargetName', () => {
+  it('names an explicit default agent, and only the machine when no agent is named', () => {
+    expect(setupTargetName('studio', 'default')).toBe('Hermes (Studio)')
+    expect(setupTargetName('studio', null)).toBe('Studio')
   })
 })

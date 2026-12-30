@@ -1,7 +1,7 @@
 import { getApiRequestProfile } from '@/api/client'
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { normalizeProfileKey } from '@/store/profile'
-import { setSettingsScope } from '@/store/settings-scope'
+import { $settingsScopeOverride, setSettingsScope } from '@/store/settings-scope'
 
 import { settingsOwnerElsewhere } from './profile-scope'
 import type { ProviderView } from './providers-settings'
@@ -13,13 +13,12 @@ export interface ProviderSettingsOwner {
 
 /** The provider settings of one agent on one machine, for links that start in its chat. App Settings follows the
  *  window: it can show another agent of the window's machine ("Applies to"), but never another machine, and Local
- *  Models only the window's own agent. Anything else opens the page pinned to that agent, which names it. */
+ *  Models only the window's own agent. Anything else opens the page pinned to that agent, which names it. A blank
+ *  profile is not the agent called default: it pins nobody, and the page follows the window. */
 export function providerSettingsRoute(
   { connectionId, profile }: ProviderSettingsOwner,
   { key, view }: { key?: string; view?: ProviderView } = {}
 ): string {
-  const agent = normalizeProfileKey(profile)
-  const owner = { connectionId: connectionId ?? undefined, profile: agent }
   const params = new URLSearchParams({ tab: 'providers' })
 
   if (view) {
@@ -29,6 +28,16 @@ export function providerSettingsRoute(
   if (key) {
     params.set('key', key)
   }
+
+  const agent = profile?.trim() && normalizeProfileKey(profile)
+
+  if (!agent) {
+    $settingsScopeOverride.set(null)
+
+    return `${SETTINGS_ROUTE}?${params}`
+  }
+
+  const owner = { connectionId: connectionId ?? undefined, profile: agent }
 
   if (settingsOwnerElsewhere(owner) || (view === 'local' && agent !== normalizeProfileKey(getApiRequestProfile()))) {
     params.set('panel', 'settings')

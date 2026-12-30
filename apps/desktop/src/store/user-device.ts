@@ -64,7 +64,7 @@ function adopt(state: UserDeviceState) {
     return
   }
 
-  const answered = JSON.stringify(previous.agents) !== JSON.stringify(state.agents)
+  const answered = JSON.stringify(previous.agents) !== JSON.stringify(state.agents) || previous.mayAsk !== state.mayAsk
 
   // A tool downloaded or removed changes what this computer offers without touching any setting.
   if (answered || JSON.stringify(previous.descriptor) !== JSON.stringify(state.descriptor)) {
@@ -139,6 +139,16 @@ export async function setUserDeviceMode(
   const displayedTarget = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
 
   await adoptReply(() => bridge.setMode(agent, mode, displayedTarget))
+}
+
+/** Desktop's switch for all agents: off answers every open card with No and withdraws the computer. */
+export async function setUserDeviceMayAsk(mayAsk: boolean): Promise<void> {
+  const bridge = userDeviceBridge()
+
+  if (bridge) {
+    await loadUserDevice()
+    await adoptReply(() => bridge.setMayAsk(mayAsk))
+  }
 }
 
 /**

@@ -13,7 +13,13 @@ import { $fleetRoster, agentBackendProfile, refreshFleetRoster } from '@/store/f
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
-import { $userDevice, loadUserDevice, setUserDeviceMode, userDeviceBridge } from '@/store/user-device'
+import {
+  $userDevice,
+  loadUserDevice,
+  setUserDeviceMayAsk,
+  setUserDeviceMode,
+  userDeviceBridge
+} from '@/store/user-device'
 
 import { DEVICE_TARGET_CHANGED, userDeviceTargetKey } from '../../../electron/user-device/target'
 import { connectionAddress } from '../settings/connection-status'
@@ -156,6 +162,7 @@ export function useAgentUserDevice(owner: AgentRouteOwner) {
     notAsked: mode === 'unset' && agent.profile !== null,
     on: mode === 'on',
     pending: agent.profile === null,
+    setMayAsk: (mayAsk: boolean) => void setUserDeviceMayAsk(mayAsk).catch(failed),
     setOn: (on: boolean) => void setUserDeviceMode(agent, on ? 'on' : 'off', on ? targetKey : undefined).catch(failed),
     state
   }
@@ -184,8 +191,9 @@ export function UserDeviceSwitch({
 /**
  * Agent settings ▸ Safety ▸ This computer: whether THIS agent, running on another machine (remote, SSH,
  * Hermes Cloud), may act on this computer. Desktop asks on first use; Light requires an explicit opt-in
- * here. Once On, the agent's own command approvals still apply. Electron only, and only for an
- * agent on another machine: one on this computer already acts here, and the Webapp has no bridge.
+ * here, and so does Desktop once the all-agents switch below it is off. Once On, the agent's own command
+ * approvals still apply. Electron only, and only for an agent on another machine: one on this computer
+ * already acts here, and the Webapp has no bridge.
  */
 export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
   const { t } = useI18n()
@@ -209,6 +217,21 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
           title={copy.title}
           wide={redesign}
         />
+        {device.state.defaultMode === 'unset' && (
+          <ListRow
+            action={
+              <Switch
+                aria-label={copy.mayAskTitle}
+                checked={device.state.mayAsk !== false}
+                data-slot="user-device-may-ask"
+                onCheckedChange={device.setMayAsk}
+              />
+            }
+            description={copy.mayAskDescription}
+            title={copy.mayAskTitle}
+            wide={redesign}
+          />
+        )}
         <LightToolsSetting offer={device.on} />
         <LightRipgrepSetting />
       </SettingsCard>

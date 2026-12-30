@@ -86,6 +86,29 @@ describe('Remote execution for an SSH alias', () => {
     expect(await deviceDeclaration('box')).toMatchObject({ off_profiles: ['default'] })
   })
 
+  it('offers the all-agents switch in Desktop: off, this agent reads Off without the first-use note', async () => {
+    const setMayAsk = vi.fn(async (mayAsk: boolean) => ({ ...$userDevice.get()!, mayAsk }))
+
+    Object.assign(window.hermesDesktop!.userDevice!, { setMayAsk })
+    $connectionsRegistry.set(registry)
+    $userDevice.set({ agents: {}, defaultMode: 'unset', descriptor, mayAsk: true })
+
+    await act(async () => {
+      render(<AgentUserDeviceSetting owner={owner} />)
+    })
+    const all = screen.getByRole('switch', { name: 'Remote agents may ask to use this computer' })
+
+    expect(all.getAttribute('aria-checked')).toBe('true')
+    await act(async () => {
+      fireEvent.click(all)
+    })
+    expect(setMayAsk).toHaveBeenCalledWith(false)
+    await waitFor(() => expect(all.getAttribute('aria-checked')).toBe('false'))
+    expect(screen.getByRole('switch', { name: 'Remote execution' }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByText(/Not asked yet/)).toBeNull()
+    expect(await deviceDeclaration('box')).toEqual({ connection_id: 'box', device_id: 'dev-1', mode: 'off' })
+  })
+
   it('starts Off in Lite and opts in only the SSH backend profile', async () => {
     $connectionsRegistry.set(registry)
     $userDevice.set({ agents: {}, defaultMode: 'off', descriptor })
@@ -97,6 +120,7 @@ describe('Remote execution for an SSH alias', () => {
 
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(screen.queryByText(/Not asked yet/)).toBeNull()
+    expect(screen.queryByRole('switch', { name: /may ask/ })).toBeNull()
     await act(async () => {
       fireEvent.click(toggle)
     })

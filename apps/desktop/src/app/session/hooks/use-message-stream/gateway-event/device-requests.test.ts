@@ -89,6 +89,7 @@ function installBridge(agents: UserDevicePolicy['agents'], defaultMode: UserDevi
     exec: (params, agent) => authority.exec(params, agent),
     onChanged: () => () => undefined,
     release: (params, agent) => answer(authority.release(params, agent)),
+    setMayAsk: async () => $userDevice.get()!,
     setMode: async (agent, next) => {
       authority.setMode(agent, next)
 

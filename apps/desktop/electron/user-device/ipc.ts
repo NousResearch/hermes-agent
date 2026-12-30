@@ -138,6 +138,7 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     }),
     agents: settings.agents,
     defaultMode,
+    mayAsk: settings.mayAsk,
     run: runDeviceExec,
     shell: () => currentFacts().shellExecutable
   })
@@ -147,7 +148,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   const state = (): UserDeviceState => ({
     agents: authority.agents,
     defaultMode,
-    descriptor: currentFacts().descriptor
+    descriptor: currentFacts().descriptor,
+    ...(light ? {} : { mayAsk: authority.mayAsk })
   })
 
   const broadcast = () => {
@@ -174,12 +176,12 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     }
   })
 
-  const save = (agents: Record<string, UserDeviceMode>, apply: () => void) => {
+  const save = (agents: Record<string, UserDeviceMode>, apply: () => void, mayAsk = authority.mayAsk) => {
     try {
       writeUserDeviceSettings(settingsFile, {
         deviceId: settings.deviceId,
         agents,
-        ...(light ? { targets: Object.fromEntries(targets) } : {})
+        ...(light ? { targets: Object.fromEntries(targets) } : mayAsk ? {} : { mayAsk })
       })
     } catch (error) {
       // Lite: even a failed save must revoke live access, but must never add a new consent.
@@ -308,6 +310,16 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       if (mode === 'on') {
         void unpackGit()
       }
+    }
+
+    return state()
+  })
+
+  // Desktop's one switch for all agents; Light never asks. A save that fails leaves it where it was.
+  ipcMain.handle('hermes:user-device:set-may-ask', (_event, value: unknown) => {
+    if (!light && typeof value === 'boolean' && value !== authority.mayAsk) {
+      save(authority.agents, () => authority.setMayAsk(value), value)
+      rememberLog(`[user-device] remote agents may ask to use this computer: ${value}`)
     }
 
     return state()

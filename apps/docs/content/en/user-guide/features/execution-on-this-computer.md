@@ -16,7 +16,8 @@ or want something done there, or when the task needs your local machine.
 
 ## The first time an agent reaches for your computer
 
-You do not need to turn anything on. Every agent on another machine is offered your computer, and the
+You do not need to turn anything on. Every agent on another machine is offered your computer (unless you
+[switched asking off](#keeping-every-agent-from-asking)), and the
 first time one actually tries to use it, a card in the chat asks **Let <agent> use this computer?**,
 showing what it wants to do:
 
@@ -27,6 +28,26 @@ showing what it wants to do:
 
 Until you answer, nothing runs on your computer. If the agent stops or the chat is stopped while the
 card is open, the card goes away and nothing is saved, so you are asked again next time.
+
+## Keeping every agent from asking
+
+If no remote agent should be offered your computer unless you say so first, switch **Remote agents may
+ask to use this computer** off. It is in the Desktop app under **Agents**, then any agent on another
+machine, then **Ask before acting → More settings → This computer**, below that agent's own switch (in
+the classic interface: **Settings → Gateways → Primary gateway**). It applies to all agents and is on by
+default. While it is off:
+
+- No card appears. An agent you have not switched **On** is treated as **Off**.
+- Nothing about your computer (hostname, user name, home folder, OS, hardware) is sent to a gateway,
+  unless an agent on that gateway is switched **On**.
+- Only agents you switched **On** yourself, or allowed earlier on a card, can use your computer. Their
+  switches keep working as before.
+
+Switching it off answers any open card with no, and ends access that was allowed for one chat only,
+together with the commands that chat is running in the foreground. Switching it back on returns
+unanswered agents to asking on first use. A gateway too old to accept a list of allowed agents is told
+nothing while the switch is off, so an agent you switched **On** there cannot use your computer until
+that gateway is updated.
 
 ## Turning it on or off later
 

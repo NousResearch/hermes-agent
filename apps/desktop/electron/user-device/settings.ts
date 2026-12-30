@@ -12,6 +12,8 @@ import { userDeviceTargetKey } from './target'
 export interface UserDeviceSettings {
   agents: Record<string, UserDeviceMode>
   deviceId: string
+  /** Desktop only, saved only as `false`: remote agents may not ask to use this computer. */
+  mayAsk?: boolean
   targets?: Record<string, string>
 }
 
@@ -69,14 +71,15 @@ export function readUserDeviceSettings(file: string, defaultMode: UserDevicePoli
   const saved = typeof raw.deviceId === 'string' && /^[a-z0-9-]{8,64}$/.test(raw.deviceId) ? raw.deviceId : ''
 
   const agents = !saved && defaultMode === 'off' ? {} : readAgents(raw.agents, defaultMode)
+  const asking = raw.mayAsk === false ? { mayAsk: false } : {}
 
   if (saved) {
     const targets = raw.targets && typeof raw.targets === 'object' ? (raw.targets as Record<string, string>) : {}
 
-    return { agents, deviceId: saved, ...(defaultMode === 'off' ? { targets } : {}) }
+    return { agents, deviceId: saved, ...asking, ...(defaultMode === 'off' ? { targets } : {}) }
   }
 
-  const settings = { agents, deviceId: crypto.randomUUID() }
+  const settings = { agents, deviceId: crypto.randomUUID(), ...asking }
 
   writeUserDeviceSettings(file, settings)
 

@@ -13,7 +13,8 @@ const electron = vi.hoisted(() => ({
   exposeInMainWorld: vi.fn(),
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   light: false,
-  userData: ''
+  userData: '',
+  windows: [] as unknown[]
 }))
 
 vi.mock('../install-stamp', () => ({ isLightVariant: () => electron.light }))
@@ -33,7 +34,7 @@ vi.mock('./executor', () => ({
 
 vi.mock('electron', () => ({
   app: { getName: () => 'Hermes Light', getPath: () => electron.userData, getVersion: () => '0.0.0' },
-  BrowserWindow: { fromWebContents: (webContents: unknown) => ({ webContents }), getAllWindows: () => [] },
+  BrowserWindow: { fromWebContents: (webContents: unknown) => ({ webContents }), getAllWindows: () => electron.windows },
   contextBridge: { exposeInMainWorld: electron.exposeInMainWorld },
   ipcRenderer: {
     invoke: async (channel: string, ...args: unknown[]) => electron.handlers.get(channel)!({}, ...args),
@@ -141,6 +142,139 @@ describe('hermes:user-device:set-mode', () => {
     expect(call('authorize', authorize, agent, true)).toMatchObject({ ok: true, result: { scope: 'session' } })
 
     api.dispose()
+  })
+})
+
+describe('hermes:user-device:set-may-ask', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'user-device-may-ask-'))
+  const DEVICE = 'device-dddd-4444'
+  const file = path.join(dir, USER_DEVICE_SETTINGS_FILE)
+
+  afterAll(() => fs.rmSync(dir, { force: true, recursive: true }))
+
+  it('is saved, survives later saves and a restart, and refuses agents that were only asked', async () => {
+    electron.userData = dir
+    fs.writeFileSync(file, JSON.stringify({ deviceId: DEVICE }))
+
+    const start = () =>
+      registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
+    const api = start()
+    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const agent = (profile: string) => ({ connectionId: 'spark', profile })
+    const authorize = (profile: string) =>
+      call('authorize', { device_id: DEVICE, profile, session_id: 's1', summary: 'ls', tool: 'terminal' }, agent(profile), true)
+
+    expect(call('state')).toMatchObject({ mayAsk: true })
+    call('set-mode', agent('coder'), 'on')
+
+    // Allowed on its card, nothing saved: this chat's grant ends with the switch.
+    const { result } = authorize('asked') as { result: { grant: string } }
+    const exec = () =>
+      call('exec', { command: 'true', device_id: DEVICE, exec_id: 'x', grant: result.grant, profile: 'asked', session_id: 's1' }, agent('asked'))
+
+    expect(call('set-may-ask', false)).toMatchObject({ mayAsk: false })
+    expect(await exec()).toMatchObject({ code: 4403, ok: false })
+    expect(authorize('asked')).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
+    expect(authorize('coder')).toMatchObject({ ok: true, result: { scope: 'session' } })
+
+    // A later save of another setting keeps it.
+    call('set-mode', agent('other'), 'on')
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ mayAsk: false })
+    // Anything but a boolean changes nothing.
+    expect(call('set-may-ask', 'yes')).toMatchObject({ mayAsk: false })
+
+    api.dispose()
+    const restarted = start()
+
+    expect(call('state')).toMatchObject({ mayAsk: false })
+    expect(authorize('asked')).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
+    expect(authorize('other')).toMatchObject({ ok: true, result: { scope: 'session' } })
+
+    expect(call('set-may-ask', true)).toMatchObject({ mayAsk: true })
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).not.toHaveProperty('mayAsk')
+    expect(authorize('asked')).toMatchObject({ ok: true, result: { scope: 'session' } })
+    restarted.dispose()
+  })
+
+  it('stays off when the file lost its device id, as the saved answers next to it do', () => {
+    const noId = fs.mkdtempSync(path.join(dir, 'no-id-'))
+
+    electron.userData = noId
+    fs.writeFileSync(
+      path.join(noId, USER_DEVICE_SETTINGS_FILE),
+      JSON.stringify({ agents: { [JSON.stringify(['spark', 'coder'])]: 'on' }, mayAsk: false })
+    )
+
+    const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: noId, host, rememberLog: () => undefined })
+    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+
+    expect(call('state')).toMatchObject({ agents: { [JSON.stringify(['spark', 'coder'])]: 'on' }, mayAsk: false })
+    expect(JSON.parse(fs.readFileSync(path.join(noId, USER_DEVICE_SETTINGS_FILE), 'utf8'))).toMatchObject({ mayAsk: false })
+    api.dispose()
+  })
+
+  it('a save that fails leaves agents able to ask, as the renderer still shows', () => {
+    const broken = fs.mkdtempSync(path.join(dir, 'broken-'))
+
+    electron.userData = broken
+    fs.writeFileSync(path.join(broken, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: DEVICE }))
+
+    const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: broken, host, rememberLog: () => undefined })
+    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+
+    fs.rmSync(path.join(broken, USER_DEVICE_SETTINGS_FILE))
+    fs.mkdirSync(path.join(broken, USER_DEVICE_SETTINGS_FILE))
+
+    expect(() => call('set-may-ask', false)).toThrow()
+    expect(call('state')).toMatchObject({ mayAsk: true })
+    api.dispose()
+  })
+
+  it('a window that cannot be told still leaves one answer: saved, enforced and reported off', () => {
+    const closing = fs.mkdtempSync(path.join(dir, 'closing-'))
+    const file = path.join(closing, USER_DEVICE_SETTINGS_FILE)
+
+    electron.userData = closing
+    fs.writeFileSync(file, JSON.stringify({ deviceId: DEVICE }))
+
+    const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: closing, host, rememberLog: () => undefined })
+    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const send = () => {
+      throw new Error('window is closing')
+    }
+
+    electron.windows = [{ isDestroyed: () => false, webContents: { isDestroyed: () => false, send } }]
+
+    try {
+      expect(() => call('set-may-ask', false)).toThrow('window is closing')
+    } finally {
+      electron.windows = []
+    }
+
+    expect(call('state')).toMatchObject({ mayAsk: false })
+    call('set-mode', { connectionId: 'spark', profile: 'coder' }, 'on')
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ mayAsk: false })
+    api.dispose()
+  })
+
+  it('does nothing in Light, which never asks', () => {
+    const lite = fs.mkdtempSync(path.join(dir, 'lite-'))
+
+    electron.userData = lite
+    electron.light = true
+
+    try {
+      const rememberLog = vi.fn()
+      const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: lite, host, rememberLog })
+      const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+
+      expect(call('set-may-ask', false)).not.toHaveProperty('mayAsk')
+      expect(rememberLog).not.toHaveBeenCalled()
+      expect(JSON.parse(fs.readFileSync(path.join(lite, LIGHT_USER_DEVICE_SETTINGS_FILE), 'utf8'))).not.toHaveProperty('mayAsk')
+      api.dispose()
+    } finally {
+      electron.light = false
+    }
   })
 })
 

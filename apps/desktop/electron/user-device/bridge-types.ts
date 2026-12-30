@@ -52,6 +52,8 @@ export interface UserDeviceBridge {
   state: () => Promise<UserDeviceState>
   /** Light opt-in requires the digest of the gateway shown alongside the switch. */
   setMode: (agent: UserDeviceAgent, mode: UserDeviceMode, displayedTarget?: string) => Promise<UserDeviceState>
+  /** Desktop: whether remote agents the user has not answered for may ask to use this computer. */
+  setMayAsk: (mayAsk: boolean) => Promise<UserDeviceState>
   /** The agent was deleted (its setting goes) or renamed to *renamedTo* (its setting follows it). */
   forgetAgent: (agent: UserDeviceAgent, renamedTo?: string) => Promise<UserDeviceState>
   /**

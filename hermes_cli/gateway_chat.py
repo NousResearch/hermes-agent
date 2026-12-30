@@ -12,6 +12,7 @@ import uuid
 
 from hermes_cli.gateway_client import RESUME_KEY_MISMATCH, GatewayClientError, GatewayUnavailableError, connect_gateway
 from hermes_cli.gateway_connection import RESUME_REFUSALS
+from utils.text import terminal_text
 
 logger = logging.getLogger(__name__)
 
@@ -269,7 +270,7 @@ async def run_gateway_chat(args, emitter=None):
                 metadata = row.get("display_metadata")
                 merged = isinstance(metadata, dict) and metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY)
                 if row.get("role") in {"user", "assistant"} and isinstance(row.get("content"), str) and not merged:
-                    print(f"{row['role']}: {row['content']}")
+                    print(terminal_text(f"{row['role']}: {row['content']}"))
         return await view.run(query, oneshot=oneshot)
 
 

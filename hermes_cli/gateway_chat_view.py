@@ -7,6 +7,7 @@ import uuid
 
 from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, cli_reply_surface
+from utils.text import TerminalText, terminal_text
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +143,7 @@ class GatewayChatView:
         self.finite_admission = None
         self._finite_events = []
         self.streams = {}
+        self.shown = {}  # admission -> the TerminalText its deltas went through
         self.completions = {}
         # ``gateway_replay_gap``: admission -> the reply segment shown when a gap cut it; own unsettled turns.
         self.cut, self.mine, self.gaps, self._attaching = {}, {}, 0, asyncio.Lock()
@@ -318,15 +320,16 @@ class GatewayChatView:
     def _notice(self, admission, payload):
         # The owner already applied display.warning_notifications; it publishes only what shows.
         if not self.quiet and str(payload.get("text") or "").strip():
-            print(str(payload["text"]).strip(), file=sys.stderr, flush=True)
+            print(terminal_text(str(payload["text"]).strip(), sys.stderr), file=sys.stderr, flush=True)
 
     def _tool_start(self, admission, payload):
         # Deltas before a tool call are interim commentary the final reply does not repeat;
         # close that segment so `_complete` measures only the final's own stream.
         if admission in self.cut:
             self.cut[admission] = ""
+        shown = self.shown.pop(admission, None)
         if self.streams.pop(admission, None) and not self.quiet:
-            print(flush=True)
+            print(shown.feed("", final=True) if shown else "", flush=True)
         if self.emitter is not None:
             self.emitter.on_tool_progress("tool.started", payload.get("tool_name"), None, payload.get("args"),
                                           tool_call_id=payload.get("tool_call_id") or None)
@@ -335,7 +338,7 @@ class GatewayChatView:
             from agent.display import build_tool_preview, get_tool_emoji
             name = payload.get("tool_name") or payload.get("name") or "tool"
             preview = build_tool_preview(name, payload.get("args") or {}, max_len=0)
-            print(f"{get_tool_emoji(name)} {name}{f': {preview}' if preview else ''}", flush=True)
+            print(terminal_text(f"{get_tool_emoji(name)} {name}{f': {preview}' if preview else ''}"), flush=True)
 
     def _tool_complete(self, admission, payload):
         if self.emitter is not None:
@@ -354,29 +357,30 @@ class GatewayChatView:
             # No flush: under the live composer, patch_stdout line-buffers this so a redraw
             # (a resize mid-stream) never interleaves with a half-written line. Complete lines
             # still appear as they stream; the last one lands with `_complete`.
-            print(text, end="")
+            print(self.shown.setdefault(admission, TerminalText()).feed(text), end="")
 
     def _complete(self, admission, payload):
         text = payload.get("text") or payload.get("content") or ""
         streamed, cut = self.streams.pop(admission, ""), self.cut.pop(admission, None)
         self.mine.pop(admission, None)
+        shown = self.shown.pop(admission, None) or TerminalText()
         if cut is not None:
             from hermes_cli.gateway_replay_gap import owed_reply
             payload = {**payload, "replay_gap": True}
             if not self.quiet and text:
-                print(owed_reply(cut, text), flush=True)
+                print(shown.feed(owed_reply(cut, text), final=True), flush=True)
         elif not self.quiet:
             # The final's deltas carry the agent's segment break (leading blank lines after a
             # tool call) that the settled text has trimmed; a match modulo that edge whitespace
             # is the same reply already on screen.
             if not streamed:
-                print(text, flush=True)
+                print(terminal_text(text), flush=True)
             elif text.startswith(streamed):
-                print(text[len(streamed):], flush=True)
+                print(shown.feed(text[len(streamed):], final=True), flush=True)
             elif text.strip() == streamed.strip():
-                print(flush=True)
+                print(shown.feed("", final=True), flush=True)
             else:
-                print("\n" + text, flush=True)
+                print("\n" + terminal_text(text), flush=True)
         # A turn the owner's restart/stop interrupted names that cause (#134889 F1), and a reply a full
         # disk left unsaved says so; other message.complete warnings stay Ink/Desktop-only as before.
         warning = payload.get("warning")
@@ -699,7 +703,7 @@ class GatewayChatView:
                                                      "replay_gap": bool(terminal.get("replay_gap"))},
                                                     session_id=self.session_id, exit_code=exit_code)
                 self._report_silent_interrupt(text, result)
-                print(text, flush=True)
+                print(terminal_text(text), flush=True)
                 self._report_no_reply(exit_code)
                 # Same stderr exit contract as the legacy -Q path: automation wrappers read the
                 # durable id from this line, and it names the physical row (a compaction may have

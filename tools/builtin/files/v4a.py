@@ -260,7 +260,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     # keyed by _overlay_key so path aliases share one entry.
     pending_content: dict = {}
     removed_paths: set = set()
-    moved_from: dict = {}  # new key -> the path on disk: a moved file keeps its owner and mode
+    moved_from: dict = {}  # new key -> the host paths it had, oldest first: a moved file keeps its owner and mode
     links: dict = {}  # native.uses_changed_link: what these reach is only known once the patch has run
 
     def _read_checked(path: str) -> tuple[Optional[str], Optional[str], bool]:
@@ -297,13 +297,13 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     def _validate_update(op: PatchOperation) -> None:
         nonlocal real_change_count
         key = _overlay_key(op.file_path, file_ops)
-        on_disk = moved_from.get(key) or (None if key in pending_content else op.file_path)
+        moved = moved_from.get(key, [])
+        host_path = _host_path(op.file_path, file_ops) if moved or key not in pending_content else None
         simulated, read_err = _read(op.file_path)
         if read_err or simulated is None:
             errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
             return
-        host_path = _host_path(on_disk, file_ops) if on_disk else None
-        if host_path and (refusal := native.write_refusal(host_path)):
+        if host_path and (refusal := native.write_refusal(host_path, moved)):
             errors.append(f"{op.file_path}: {refusal}")
             return
         for hunk_index, hunk in enumerate(op.hunks, start=1):
@@ -384,7 +384,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
             elif not src_err:  # only a cleanly-validated move updates the overlay
                 src_key, new_key = _overlay_key(op.file_path, file_ops), _overlay_key(op.new_path, file_ops)
                 if src_key in moved_from or src_key not in pending_content:
-                    moved_from[new_key] = moved_from.pop(src_key, op.file_path)
+                    moved_from[new_key] = [*moved_from.pop(src_key, []), _host_path(op.file_path, file_ops)]
                 pending_content[new_key] = src_content if src_content is not None else ""
                 _remove(op.file_path, op.new_path)
         elif op.operation == OperationType.ADD:

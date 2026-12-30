@@ -124,7 +124,7 @@ def _foreign(root, someone_elses, name="shared/foreign.txt"):
 @not_root
 @pytest.mark.parametrize("folder_mode, written", [(0o755, True), (0o555, False), (0o1777, False)],
                          ids=["own-folder", "locked-folder", "sticky-folder"])
-@pytest.mark.parametrize("moved", [False], ids=["in-place"])
+@pytest.mark.parametrize("moved", [False, True], ids=["in-place", "moved-there"])
 def test_a_file_someone_else_owns_is_written_where_its_final_folder_allows_it(root, someone_elses, folder_mode, written,
                                                                                moved):
     """A container leaves root's files in the user's project. Nobody marked them read-only, so they are replaced;
@@ -146,6 +146,16 @@ def test_a_file_someone_else_owns_is_written_where_its_final_folder_allows_it(ro
 
 
 @not_root
+def test_a_moved_file_does_not_depend_on_the_folder_it_leaves(root, someone_elses):
+    """A sticky folder of someone else's stops this move itself, so only the check of the edit is asked here."""
+    from tools.builtin.files.native import write_refusal
+    foreign = _foreign(root, someone_elses)
+    someone_elses(root / "shared")
+    (root / "shared").chmod(0o1777)
+    assert write_refusal(str(foreign)) and write_refusal(str(root / "b/f"), [str(foreign)]) is None
+
+
+@not_root
 @pytest.mark.parametrize("tool", ["write", "replace", "patch"])
 def test_someone_elses_read_only_file_can_be_edited_twice(root, someone_elses, tool):
     """The replacement is this user's, but kept the other owner's 0444, so the second edit was refused."""
@@ -160,6 +170,20 @@ def test_someone_elses_read_only_file_can_be_edited_twice(root, someone_elses, t
             assert not result.get("error"), result
     assert foreign.read_text(encoding="utf-8") == "new\n"
     assert stat.S_IMODE(foreign.stat().st_mode) == 0o644
+
+
+@not_root
+@pytest.mark.parametrize("target", ["b/f", "b/new/f"], ids=["existing-folder", "folder-the-patch-creates"])
+@pytest.mark.parametrize("back", [False, True], ids=["one-move", "there-and-back"])
+def test_a_read_only_copy_on_another_file_system_is_refused_up_front(root, someone_elses, target, back):
+    """There ``mv`` leaves a 0444 copy that belongs to this user, which the edit then has to refuse."""
+    _foreign(root, someone_elses)
+    someone_elses(root / "b", device=1)
+    before = _files(root)
+    error = _patch("*** Add File: b/new/other\n+x\n", _move("shared/foreign.txt", target),
+                   _move(target, "a/f") if back else "", _update("a/f" if back else target))
+    assert "no files were modified" in error and "chmod u+w" in error
+    assert _files(root) == before
 
 
 _THROUGH_A_CHANGED_LINK = {

@@ -14,7 +14,8 @@ import os
 import secrets
 import stat
 import subprocess
-from typing import Mapping, Optional
+from pathlib import Path
+from typing import Mapping, Optional, Sequence
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 # What both write lanes say after a directory target's path.
@@ -77,25 +78,30 @@ def read_capped(path: str, limit: int) -> Optional[bytes]:
     return data if len(data) == st.st_size else None
 
 
-def write_refusal(path: str) -> Optional[str]:
-    """Why ``atomic_write`` will not replace the existing file at ``path``, or None.
+def write_refusal(path: str, moved: Sequence[str] = ()) -> Optional[str]:
+    """Why ``atomic_write`` will not replace the file at ``path``, or None. ``moved``: the paths a patch moves it
+    from first, oldest first. Its owner and mode are read there; the folder it ends up in decides the rest.
 
     Only the owner's own read-only mark counts. A file someone else owns (a container's leftover in the user's
     project) carries no such wish, so it is replaced wherever the folder lets this user replace it."""
+    source = moved[0] if moved else path
     try:
-        st = os.stat(path)
-        if os.access(path, os.W_OK):
-            return None
+        st, writable = os.stat(source), os.access(source, os.W_OK)
         me = os.geteuid()  # windows-footgun: ok (this writer runs on POSIX only)
-        if st.st_uid == me and not st.st_mode & stat.S_IWUSR:
-            return f"Permission denied: {path} {READ_ONLY_TARGET_ERROR}"
-        if st.st_uid == me or os.statvfs(path).f_flag & os.ST_RDONLY:  # e.g. a file mounted read-only on its own
-            return f"{os.strerror(errno.EACCES)}: {path}"
+        if st.st_uid == me and not writable and not st.st_mode & stat.S_IWUSR:
+            return f"Permission denied: {source} {READ_ONLY_TARGET_ERROR}"
+        if writable and not moved:
+            return None
         # Asked here so a multi-file patch learns it before its first change, not from the failed rename.
-        folder = os.path.dirname(os.path.realpath(path))
-        parent = os.stat(folder)
-        sticky = parent.st_mode & stat.S_ISVTX and me not in (st.st_uid, parent.st_uid)
-        if sticky or not os.access(folder, os.W_OK | os.X_OK):
+        folders = [next(folder for folder in Path(entry_path(name)).parents if folder.is_dir())
+                   for name in (*moved, path if moved else os.path.realpath(path))]
+        parent = os.stat(folders[-1])
+        copied = me != 0 and len({os.stat(folder).st_dev for folder in folders}) > 1  # `mv` leaves this user's copy
+        if copied and not st.st_mode & stat.S_IWUSR:
+            return f"Permission denied: {path} stays read-only after this move. Move it first, then `chmod u+w` it."
+        sticky = parent.st_mode & stat.S_ISVTX and not copied and me not in (0, st.st_uid, parent.st_uid)
+        read_only_mount = not writable and (st.st_uid == me or os.statvfs(source).f_flag & os.ST_RDONLY)
+        if sticky or read_only_mount or not os.access(folders[-1], os.W_OK | os.X_OK):
             return f"{os.strerror(errno.EACCES)}: {path}"
     except OSError:
         pass  # missing, or in a folder this user cannot enter: the write itself reports it

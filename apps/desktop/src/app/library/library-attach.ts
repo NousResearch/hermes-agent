@@ -1,6 +1,7 @@
 import { ambientOwnerConnectionId, sessionFileOwnerScope } from '@/api/client'
 import { type ArtifactRecord } from '@/app/artifacts/artifact-utils'
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import { chatReturnTile } from '@/app/chat/sidebar/chat-return'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { attachmentId } from '@/lib/chat-runtime'
@@ -205,10 +206,31 @@ function noteAttached(chips: readonly ComposerAttachment[]): void {
   })
 }
 
-/** Commit pinned chips to the main composer's draft if it is still the destination they were
- *  checked for (another chat may have been selected while a stat or dialog was out). */
-function commitToMainDraft(chips: readonly ComposerAttachment[], key: null | string, owner: Route): boolean {
-  const now = mainDraftTarget()
+/** A draft and the composer that shows it when mounted. */
+interface DraftDestination extends ReturnType<typeof draftTarget> {
+  composer: string
+}
+
+const mainDestination = (): DraftDestination => ({ ...mainDraftTarget(), composer: 'main' })
+
+/** The chat the Chats rail returns to: the split or tab it would front, else the main chat. */
+function returnDestination(): DraftDestination {
+  const tile = chatReturnTile()
+
+  return tile
+    ? { ...draftTarget(tile.storedSessionId), composer: `tile:${tile.storedSessionId}` }
+    : mainDestination()
+}
+
+/** Commit pinned chips to `destination`'s draft if it is still the one they were checked for
+ *  (another chat may have come to the front while a stat or dialog was out). */
+function commitToDraft(
+  chips: readonly ComposerAttachment[],
+  key: null | string,
+  owner: Route,
+  destination: () => DraftDestination
+): boolean {
+  const now = destination()
 
   if (now.key !== key || routeKey(now.route) !== routeKey(owner)) {
     notify({ kind: 'warning', message: libraryCopy(getRuntimeI18nLocale()).attach.otherOwner(owner.profile) })
@@ -216,7 +238,7 @@ function commitToMainDraft(chips: readonly ComposerAttachment[], key: null | str
     return false
   }
 
-  addToDraft(key, chips, ['main'])
+  addToDraft(key, chips, [now.composer])
   noteAttached(chips)
 
   return true
@@ -224,13 +246,13 @@ function commitToMainDraft(chips: readonly ComposerAttachment[], key: null | str
 
 const attachable = (picks: readonly LibraryPick[]) => picks.filter(({ item }) => canAttachLibraryItem(item))
 
-/** Attach Library files to the current unsent draft. No bytes move until the send stages them
- *  (`libraryChipDataUrl`). Refuses files another machine or profile owns, warns before attaching a later revision, and
- *  never sends. */
+/** Attach Library files to the unsent draft of the chat the user returns to. No bytes move until the
+ *  send stages them (`libraryChipDataUrl`). Refuses files another machine or profile owns, warns
+ *  before attaching a later revision, and never sends. */
 export async function attachLibraryPicksToDraft(picks: readonly LibraryPick[]): Promise<boolean> {
   const files = attachable(picks)
   const owner = sharedOwner(files)
-  const target = mainDraftTarget()
+  const target = returnDestination()
 
   if (!owner) {
     return false
@@ -244,7 +266,7 @@ export async function attachLibraryPicksToDraft(picks: readonly LibraryPick[]): 
 
   const chips = await pinPicks(files, owner)
 
-  return chips ? commitToMainDraft(chips, target.key, owner) : false
+  return chips ? commitToDraft(chips, target.key, owner, returnDestination) : false
 }
 
 /** An image model input takes these bytes; an SVG or icon is a file the agent reads instead. */
@@ -347,7 +369,7 @@ export async function askAboutLibraryPicks(picks: readonly LibraryPick[]): Promi
 
   await freshSessionServed()
 
-  return commitToMainDraft(chips, null, owner)
+  return commitToDraft(chips, null, owner, mainDestination)
 }
 
 /** Put the files in the draft of the chat they came from, beside anything typed there, then `open`

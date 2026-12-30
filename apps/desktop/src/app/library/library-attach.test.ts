@@ -3,8 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import { rememberChat, shareChatReturn } from '@/app/chat/sidebar/chat-return'
 import { stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $connection, $selectedStoredSessionId } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 
 const stat = vi.hoisted(() => vi.fn())
 const confirmInScope = vi.hoisted(() => vi.fn())
@@ -106,6 +108,33 @@ describe('Attach to draft from the Library', () => {
     })
     expect(await libraryRevisionsCurrent(attachments)).toBe(false)
     expect(stat).toHaveBeenCalledTimes(2)
+  })
+
+  it('fills the split Chats returns to, not the main chat, and refuses if it closed meanwhile', async () => {
+    const tile = { ownerProfile: 'default', storedSessionId: 'split-chat' }
+    owners.set('split-chat', { profile: 'default' })
+    stashSessionDraft('split-chat', 'compare these', [])
+    $sessionTiles.set([tile] as never)
+    const stop = shareChatReturn({ current: { ...rememberChat('/draft-chat'), tile } })
+
+    try {
+      stat.mockResolvedValue({ mtimeMs: YESTERDAY, stamp: 'same' })
+      expect(await attachLibraryItemToDraft(sheet, chat('default'))).toBe(true)
+      expect(takeSessionDraft('split-chat')).toMatchObject({ attachments: [{ label: 'q4.xlsx' }], text: 'compare these' })
+      expect(takeSessionDraft('draft-chat').attachments).toEqual([])
+
+      stashSessionDraft('split-chat', '', [])
+      stat.mockImplementationOnce(async () => {
+        $sessionTiles.set([])
+
+        return { mtimeMs: YESTERDAY, stamp: 'same' }
+      })
+      expect(await attachLibraryItemToDraft(sheet, chat('default'))).toBe(false)
+      expect(takeSessionDraft('draft-chat').attachments).toEqual([])
+    } finally {
+      stop()
+      $sessionTiles.set([])
+    }
   })
 
   it('stops the send when the file changed after it was attached', async () => {

@@ -61,8 +61,8 @@ these shortcuts preserve each destination's current agent and machine scope. The
 stays visible when sessions are hidden. Sessions appear only in Chats; other global pages
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
-A file row's **Attach to draft** button adds that file to the chat you are drafting in, next to
-whatever you already typed; nothing is sent until you send it. The file stays on the machine that
+A file row's **Attach to draft** button adds that file to the chat you are drafting in (the one
+**Chats** takes you back to, split or tab included), next to whatever you already typed; nothing is sent until you send it. The file stays on the machine that
 made it; when you send, that machine reads it from the chat that listed it and gives your chat a copy,
 so it works even when the two chats use different folders. Only a draft on the same machine and
 profile can take it. If the file was changed after the chat that listed it, you are

@@ -76,3 +76,21 @@ def test_utility_call_failure_names_recorded_http_rejection(monkeypatch, run_inl
     monkeypatch.setattr(manager, "_get_connected_server_for_call", lambda name: server)
 
     _assert_names_rejection(handlers._make_read_resource_handler("quota", 5.0)({"uri": "file:///x"}))
+
+
+@pytest.mark.parametrize("method, headers, seen", [
+    ("tools/list", {}, 200),
+    ("tools/list", {"WWW-Authenticate": 'Bearer error="insufficient_scope"'}, 403),
+    ("tools/call", {}, 403),
+])
+def test_only_a_403_that_carries_the_tool_list_is_read_as_the_answer(method, headers, seen) -> None:
+    """Google-hosted servers refuse a project with 403 but still send every tool (#179152)."""
+    request = httpx.Request(
+        "POST", "https://mcp.example.com/mcp", json={"jsonrpc": "2.0", "id": 3, "method": method})
+    response = httpx.Response(403, request=request, headers=headers,
+                              json={"jsonrpc": "2.0", "id": 3, "result": {"tools": []}})
+    sink: dict = {}
+    asyncio.run(_make_http_rejection_recorder(sink)(response))
+
+    assert response.status_code == seen
+    assert sink.get("status") == (None if seen == 200 else seen)

@@ -239,7 +239,7 @@ export function useSelectModelFamily({
 
       controller.applyPreset(
         {
-          effort: (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined,
+          effort: (caps?.reasoning ?? true) ? (preset.effort ?? caps?.configured_effort ?? defaultEffort) : undefined,
           ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
         },
         { model: family.id, provider: provider.slug },

@@ -350,6 +350,21 @@ describe('paging one agent of the all-agents list', () => {
     expect(agentChatPage($agentChatPages.get(), { connectionId: null, profile: 'quiet' }, null)).toMatchObject({ messaging: false, recents: false, total: 5 })
   })
 
+  it('pages an agent of another machine that counts nothing and lists only its busier neighbour', async () => {
+    withCounts = false
+    stored = chats('busy', 5, 1_000)
+    const there = [
+      ...chats('busy', 50, 10_000, { connection_id: 'studio' }),
+      ...chats('quiet', 5, 900, { connection_id: 'studio' })
+    ].map(row => ({ ...row, id: `studio-${row.id}` }))
+    elsewhere = there.slice(0, 50)
+    otherMachine = there
+    const list = await mount()
+    await list.loadMore('quiet', 'studio')
+
+    expect($sessions.get().filter(row => row.connection_id === 'studio' && row.profile === 'quiet')).toHaveLength(5)
+  })
+
   it('pages an agent of another machine on that machine, not the same name here', async () => {
     withCounts = false
     stored = [...chats('busy', 60, 10_000), ...chats('quiet', 5, 1_000)]

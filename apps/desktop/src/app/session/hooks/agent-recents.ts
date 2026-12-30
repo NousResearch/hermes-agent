@@ -162,6 +162,7 @@ type ScanErrors = NonNullable<SidebarSessionSlice['errors']>
 /** The agents the user opened past the shared page that this answer does not already complete. */
 function pendingReads(pages: AgentPages, errors: ScanErrors, uncovered: readonly string[], request: AgentPagesRequest) {
   const { owner, scope } = request
+  const answered = new Set(Object.keys(pages).map(at => (JSON.parse(at) as [null | string, string])[0]))
 
   return Object.entries($agentChatDepths.get()).flatMap(([key, depth]): AgentRead[] => {
     const [machine, profile] = JSON.parse(key) as [null | string, string]
@@ -169,10 +170,11 @@ function pendingReads(pages: AgentPages, errors: ScanErrors, uncovered: readonly
     const connectionId = own ? undefined : (machine ?? 'local')
     const at = own ? agentChatPageKey(owner, profile) : key
     const page = pages[at]
-    // Another machine is asked only while this answer covers it: it is connected.
+    // Another machine is asked only while this answer covers it: it is connected. One that does not
+    // count its agents' chats may list none of this agent's, only its busier neighbours'.
     const reachable = own
       ? scope === 'all' || scope === profile
-      : scope === 'all' && page && !uncovered.includes(connectionId!)
+      : scope === 'all' && answered.has(machine) && !uncovered.includes(connectionId!)
     const failed = errors.some(
       error => error.profile === profile && isOwnAgent({ connectionId: error.connection_id ?? owner, profile }, connectionId ?? owner)
     )

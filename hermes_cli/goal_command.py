@@ -13,6 +13,7 @@ from typing import Callable
 
 from hermes_cli import goals
 from persistence.core.errors import PersistenceError
+from session_rules.automation import goal_round_key
 
 logger = logging.getLogger(__name__)
 
@@ -67,15 +68,15 @@ def _show(mgr, arg, render):
 
 
 def _pause(mgr, arg, render):
-    # The round is captured BEFORE the mutation: afterwards the manager holds the paused
-    # state, and the cleanup below must name the round the pause actually landed on.
-    round_key = mgr.target_round()
+    # The round comes from the state the pause actually COMMITTED, not from a read taken before it:
+    # pausing re-establishes the row, so the goal may move to a newer round in between and a
+    # pre-captured round would ask cleanup to remove a continuation that no longer describes it.
     state = mgr.pause(reason="user-paused")
     return GoalCommandResult(
         render("gateway.goal.paused", "⏸ Goal paused: {goal}", goal=state.goal) if state
         else render("gateway.goal.no_goal_set", "No goal set."),
         clear_pending="pause" if state else None,
-        target_round=round_key if state else None,
+        target_round=goal_round_key(state) if state else None,
     )
 
 

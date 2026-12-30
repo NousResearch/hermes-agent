@@ -337,3 +337,145 @@ class TestAdoptionDoesNotCrossRoundBoundary:
 
         stale.pause()
         assert _durable("t")[1].last_turn_at == 2000.0
+
+
+@pytest.mark.parametrize("terminal", ["cleared", "done"])
+class TestTerminalGoalCannotBeResurrected:
+    """HGA-27: a terminal row must refuse every mutation, not only the first attempt.
+
+    The first correction returned early from ``_reestablish_lineage`` once the manager's cache
+    already held the terminal row, which left the caller free to set ``active`` again. The refusal
+    belongs at the mutation boundary, so repeated attempts are refused identically.
+    """
+
+    def _make_terminal(self, session, terminal):
+        manager = GoalManager(session)
+        manager.set("finish the report")
+        if terminal == "cleared":
+            GoalManager(session).clear()
+        else:
+            GoalManager(session).mark_done("finished")
+
+    def test_repeated_resume_cannot_resurrect(self, store, terminal):
+        self._make_terminal("t", terminal)
+        keeper = GoalManager("t")
+
+        for attempt in range(1, 4):
+            with pytest.raises(RuntimeError):
+                keeper.resume()
+            assert _durable("t")[1].status == terminal, f"resurrected on attempt {attempt}"
+
+    def test_repeated_pause_cannot_resurrect(self, store, terminal):
+        self._make_terminal("t", terminal)
+        keeper = GoalManager("t")
+
+        with pytest.raises(RuntimeError):
+            keeper.pause()
+        assert _durable("t")[1].status == terminal
+
+    def test_pause_then_resume_cannot_resurrect(self, store, terminal):
+        self._make_terminal("t", terminal)
+        keeper = GoalManager("t")
+
+        with pytest.raises(RuntimeError):
+            keeper.pause()
+        with pytest.raises(RuntimeError):
+            keeper.resume()
+        assert _durable("t")[1].status == terminal
+
+    def test_continue_with_budget_cannot_resurrect(self, store, terminal):
+        self._make_terminal("t", terminal)
+        keeper = GoalManager("t")
+
+        with pytest.raises(RuntimeError):
+            keeper.resume(max_turns=30)
+        assert _durable("t")[1].status == terminal
+
+    def test_fresh_manager_cannot_resume(self, store, terminal):
+        self._make_terminal("t", terminal)
+
+        with pytest.raises(RuntimeError):
+            GoalManager("t").resume()
+        assert _durable("t")[1].status == terminal
+
+    def test_refreshed_manager_cannot_resume(self, store, terminal):
+        self._make_terminal("t", terminal)
+        refreshed = GoalManager("t")
+        refreshed.refresh()
+
+        with pytest.raises(RuntimeError):
+            refreshed.resume()
+        assert _durable("t")[1].status == terminal
+
+    def test_terminal_refusal_emits_no_continuation(self, store, terminal):
+        self._make_terminal("t", terminal)
+        keeper = GoalManager("t")
+
+        result = _run(keeper, "resume")
+
+        assert result.error is True
+        assert result.prompt is None
+        assert result.kickoff is False
+        assert result.clear_pending is None
+        assert result.target_round is None
+
+    def test_explicit_new_goal_after_terminal_still_works(self, store, terminal):
+        """The refusal must not block deliberately establishing a genuinely new goal."""
+        self._make_terminal("t", terminal)
+
+        GoalManager("t").set("a brand new objective")
+
+        assert _durable("t")[1].status == "active"
+        assert _durable("t")[1].goal == "a brand new objective"
+
+
+class TestPauseCleanupNamesTheCommittedRound:
+    """HGA-28: cleanup authority must describe the round the pause actually landed on.
+
+    ``pause`` re-establishes the row, so it can adopt a newer round than the manager started with.
+    A round captured before the mutation then asks cleanup to remove a continuation for a round the
+    command did not touch — and leaves the paused round's real continuation alive.
+    """
+
+    def test_pause_after_round_adoption_targets_committed_round(self, store):
+        holder = GoalManager("t")
+        holder.set("finish the report")
+        earlier_round = holder.target_round()
+
+        # Another manager starts a fresh round.
+        GoalManager("t").resume(reset_budget=True, max_turns=30)
+        assert holder.target_round() == earlier_round
+
+        result = _run(holder, "pause")
+
+        committed = _durable("t")[1]
+        assert committed.status == "paused"
+        assert result.error is False
+        assert result.clear_pending == "pause"
+        assert result.target_round != earlier_round
+        assert result.target_round == goals.goal_round_key(committed)
+
+    def test_pause_after_continue_preserves_new_round_budget(self, store):
+        holder = GoalManager("t")
+        holder.set("finish the report")
+
+        GoalManager("t").resume(reset_budget=True, max_turns=30)
+        _run(holder, "pause")
+
+        committed = _durable("t")[1]
+        assert committed.round == 1
+        assert committed.max_turns == 30
+
+    def test_refused_pause_authorizes_no_cleanup(self, store, terminal="cleared"):
+        GoalManager("t").set("finish the report")
+        if terminal == "cleared":
+            GoalManager("t").clear()
+        else:
+            GoalManager("t").mark_done("finished")
+        keeper = GoalManager("t")
+
+        result = _run(keeper, "pause")
+
+        assert result.error is True
+        assert result.clear_pending is None
+        assert result.target_round is None

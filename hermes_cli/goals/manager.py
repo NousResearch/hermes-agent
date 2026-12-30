@@ -913,9 +913,6 @@ _JUDGE_CONFIG_HINT = (
 
 _identity = asdict  # Snapshot every field, including concurrent gate and progress edits.
 
-# Terminal statuses: a goal another manager ended is over, not merely paused.
-_TERMINAL = frozenset(("cleared", "done"))
-
 
 class GoalStoreUnavailable(RuntimeError):
     """A goal mutation whose write did not commit because the store refused it.
@@ -1335,20 +1332,22 @@ class GoalManager:
             raise RuntimeError("Goal changed while saving. Try again.")
 
     def _reestablish_lineage(self) -> None:
-        """Adopt the command's row. A pause may be adopted; a cleared/done goal may not."""
+        """Adopt the command's row, or refuse it — including a terminal row already cached."""
         held = self._state
-        if held is None or held.status in _TERMINAL:
+        if held is None:
             return
+        if held.status in ("cleared", "done"):  # ended, not paused — refuse even when cached
+            raise RuntimeError("Goal changed while saving. Try again.")
         status, row = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
         if status is GoalRowStatus.PRESENT and row is not None:
-            if row.created_at != held.created_at or row.status in _TERMINAL:
+            if row.created_at != held.created_at or row.status in ("cleared", "done"):
                 self._adopt_persisted_row(row)  # resynchronise to what stands
                 raise RuntimeError("Goal changed while saving. Try again.")
             self._persisted_identity = _identity(row)
             self._state = adopt_lineage(row, held)
 
     def _require_authority(self) -> None:
-        """Refuse to mutate while the manager holds no established authority over the row."""
+        """Refuse to mutate without established authority over the row."""
         if self._authority_invalid:
             raise GoalStoreUnavailable(
                 "Goal state could not be read back; refusing to mutate until it is re-established")

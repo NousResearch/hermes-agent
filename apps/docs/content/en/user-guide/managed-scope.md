@@ -167,7 +167,7 @@ Servers an editor attaches to its own session (ACP) run under a generated
 per-session name (`editor_<name>_<tag>`), not the name the editor shows. Listing
 the editor's name does not match them, so with a list set they are left out and
 the session runs without them. A session that already had such servers drops them
-at its next turn.
+at the first turn that would have to start them again.
 
 An empty list (`[]`) allows no server, and so does a value that is neither a list
 nor empty, such as a single name. Without the key, or with the key left without a

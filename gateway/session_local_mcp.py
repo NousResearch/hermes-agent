@@ -459,11 +459,13 @@ async def _refreeze(authority, ref):
                 held.retry_failed(data['fingerprint'])
             # A server the administrator's list refuses never comes back on a retry: go on without it.
             missing = {name for i, name in frozen.items() if i not in connected}
-            complete = len(mcp_server_refusals(missing)) == len(missing)
+            refused = mcp_server_refusals(frozen.values())
+            complete = missing <= refused.keys()
             # A held connection keeps the registry schemas it was discovered with: ask the server.
             grown = set(connected) != set(frozen)
             drifted = complete and bool(connected) and _live_tools_changed(data['scope'], frozen)
-            return schemas, connected, complete, grown, drifted, bool(missing)
+            # Drift discovers every server again, which drops a refused one that was still connected.
+            return schemas, connected, complete, grown, drifted, bool(refused if drifted else missing)
     schemas, connected, complete, grown, drifted, narrowed = await asyncio.to_thread(probe)
     # A server that is down right now is the execution's discovery failure, never a narrowed manifest.
     if not complete or (schemas == data['schemas'] and not grown and not drifted):

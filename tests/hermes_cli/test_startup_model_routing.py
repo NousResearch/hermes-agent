@@ -249,39 +249,25 @@ def test_startup_route_pin_keeps_custom_qualified_syntax(monkeypatch):
     assert route == model_switch.StartupModelRoute("nemotron-nano-30b", "custom:jetson-vllm")
 
 
-def test_startup_route_unresolvable_pin_warns_and_routes_on_prefix(monkeypatch, caplog):
-    """A typo pin (``custom:typ0`` — no such configured entry) must not suppress a resolvable
-    prefix route and then die downstream on the missing entry: warn and keep the split."""
+def test_startup_route_unknown_pin_still_keeps_prefix(monkeypatch):
+    """A pin naming no provider (``custom:typ0``) still keeps the prefix in the model id: the
+    runtime resolver then refuses the pin by name instead of the prompt going to the prefix's
+    vendor (``huggingface`` here), which the user never chose."""
     monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
-    with caplog.at_level("WARNING", logger="hermes_cli.model_switch"):
-        route = model_switch.resolve_startup_model_route(
-            "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom:typ0",
-            user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}})
-    assert route == model_switch.StartupModelRoute("zai-org/GLM-5.3-Flash", "huggingface")
-    assert "custom:typ0" in caplog.text
-
-
-def test_startup_route_resolvable_pins_raise_no_warning(monkeypatch, caplog):
-    """Pins naming a configured entry or a built-in slug stay silent (the #125578 guard)."""
-    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
-    with caplog.at_level("WARNING", logger="hermes_cli.model_switch"):
-        configured = model_switch.resolve_startup_model_route(
-            "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom:synthetic",
-            user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}})
-        builtin = model_switch.resolve_startup_model_route(
-            "openai-api:gpt-4o", pinned_provider="anthropic")
-    assert configured == model_switch.StartupModelRoute("hf:zai-org/GLM-5.3-Flash", "")
-    assert builtin == model_switch.StartupModelRoute("openai-api:gpt-4o", "")
-    assert caplog.text == ""
-
-
-def test_startup_route_bare_config_key_pin_is_resolvable(monkeypatch, caplog):
-    """A pin written as a bare ``providers:`` key (no ``custom:`` prefix) still names a real
-    entry and must not be discarded as a typo."""
-    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
-    with caplog.at_level("WARNING", logger="hermes_cli.model_switch"):
-        route = model_switch.resolve_startup_model_route(
-            "hf:zai-org/GLM-5.3-Flash", pinned_provider="synthetic",
-            user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}})
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom:typ0",
+        user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}})
     assert route == model_switch.StartupModelRoute("hf:zai-org/GLM-5.3-Flash", "")
-    assert caplog.text == ""
+
+
+@pytest.mark.parametrize("pin", ["custom:synthetic", "synthetic", "anthropic", "gemini", "openai"])
+def test_startup_route_pin_keeps_prefix_for_every_pin_shape(monkeypatch, pin):
+    """Configured entries (``custom:<name>`` or the bare key) and built-in ids alike, including
+    ones outside the static catalog such as ``gemini`` / ``openai``, keep the prefix."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider=pin,
+        user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}})
+    assert route == model_switch.StartupModelRoute("hf:zai-org/GLM-5.3-Flash", "")
+    assert model_switch.resolve_startup_model_route(
+        "openai-api:gpt-4o", pinned_provider=pin) == model_switch.StartupModelRoute("openai-api:gpt-4o", "")

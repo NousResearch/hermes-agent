@@ -26,7 +26,7 @@ import { type SessionInfo, setSessionUnreadRemote } from '@/hermes'
 import { isMessagingSource } from '@/lib/session-source'
 
 import { nextDeltaFenceTick } from './delta-refresh-watermarks'
-import { ownerLookupSessionRows, setCronSessions, setMessagingSessions, setSessions } from './session'
+import { ownerLookupSessionRows, sessionMatchesStoredId, setCronSessions, setMessagingSessions, setSessions } from './session'
 
 export const UNREAD_WRITE_GUARD_MS = 10_000
 
@@ -102,7 +102,13 @@ function rowFor(storedId: string, owned: (row: SessionInfo) => boolean = () => t
   // slice or their unread toggle silently no-ops (#126732).
   const matches = (row: SessionInfo) => row.id === storedId && owned(row)
 
-  return ownerLookupSessionRows().find(matches) ?? listedRows().find(matches) ?? hiddenChatRows().find(matches)
+  return (
+    // A hidden chat is in no list; its only other copy is the stub an open leaves, older than the
+    // roster page. A tab can name it by any id it had (its registry root, an id from before a reset).
+    hiddenChatRows().find(row => sessionMatchesStoredId(row, storedId) && owned(row)) ??
+    ownerLookupSessionRows().find(matches) ??
+    listedRows().find(matches)
+  )
 }
 
 /** The watermark a write leaves on the row, until a page brings the gateway's own. */
@@ -202,7 +208,7 @@ const neverTracked = (row: SessionInfo) => row.last_read_at === null && !isMessa
 export async function clearUnreadOnOpen(storedId: string, owned?: (row: SessionInfo) => boolean): Promise<void> {
   const row = rowFor(storedId, owned)
 
-  if (row && (guardedUnread(row, $unreadWriteGuard.get().get(storedId)) || neverTracked(row))) {
+  if (row && (guardedUnread(row, $unreadWriteGuard.get().get(row.id)) || neverTracked(row))) {
     await stampRead(row)
   }
 }
@@ -228,7 +234,8 @@ const stampState = (row: SessionInfo) => `${row.last_read_at}:${row.message_coun
 export function keepOpenChatRead(isOpen: (row: SessionInfo) => boolean): void {
   const seen = new Set<string>()
 
-  for (const row of [...ownerLookupSessionRows(), ...listedRows(), ...hiddenChatRows()]) {
+  // A hidden chat's roster row is newer than the stub its open left in the loaded rows.
+  for (const row of [...hiddenChatRows(), ...ownerLookupSessionRows(), ...listedRows()]) {
     const key = stampKey(row)
 
     // A list's own copy can be older than the loaded row.

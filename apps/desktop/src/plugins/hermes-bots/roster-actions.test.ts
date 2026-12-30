@@ -18,7 +18,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
 
-const { ackMock, hiddenMock, hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
+const { ackMock, hiddenMock, hostMock, markUnreadMock, ownersMock, storageMock, viewMock } = vi.hoisted(() => {
   let focused = ''
   let focusedOwner: { connectionId: string; profile: string } | null = null
 
@@ -41,7 +41,9 @@ const { ackMock, hiddenMock, hostMock, markUnreadMock, storageMock } = vi.hoiste
       }
     },
     markUnreadMock: vi.fn(),
-    storageMock: { get: vi.fn(), set: vi.fn() }
+    ownersMock: vi.fn(),
+    storageMock: { get: vi.fn(), set: vi.fn() },
+    viewMock: vi.fn((_id: null | string) => true)
   }
 })
 
@@ -51,11 +53,13 @@ vi.mock('@hermes/plugin-sdk', async () => {
   return {
     ackStoredSessionId: ackMock,
     atom,
+    chatInView: viewMock,
     haptic: vi.fn(),
     host: hostMock,
+    listenChatInView: () => () => {},
     markSessionUnreadFinished: markUnreadMock,
     queryClient: { invalidateQueries: vi.fn() },
-    setBotChatUnreadOwners: vi.fn(),
+    setBotChatUnreadOwners: ownersMock,
     setHiddenChatReadRows: hiddenMock,
     useQuery: vi.fn(),
     useValue: vi.fn(),
@@ -106,6 +110,7 @@ async function loadActions() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  viewMock.mockReturnValue(true)
   hostMock.setFocused('')
 })
 
@@ -155,6 +160,84 @@ describe('backend read state shared across devices', () => {
     $lastRoster.set([hub({ last_active: 300, message_count: 8 })])
 
     expect(markUnreadMock).not.toHaveBeenCalled()
+    stop()
+  })
+})
+
+describe('one rule for what this window has seen', () => {
+  const page = (canonical: Record<string, unknown>, row: Partial<RosterRow> = {}) =>
+    ({ canonical_session: { id: 'hub-chat', ...canonical }, name: 'hub', ...row }) as RosterRow
+
+  it.each([{}, { connectionId: 'remote-a' }])(
+    'a reply read on another device before the next page lights nothing here (%o)',
+    async row => {
+      const { bindRosterReads, trackInboundActivity } = await loadActions()
+      const { $lastRoster } = await import('./data')
+      const stop = bindRosterReads()
+      const publish = (bot: RosterRow) => {
+        $lastRoster.set([bot])
+        trackInboundActivity([bot])
+      }
+
+      publish(page({ last_active: 100, last_read_at: 110, message_count: 2, unread: false }, row))
+      // The window was away: one page brings the reply and the read made on the phone.
+      publish(page({ last_active: 200, last_read_at: 210, message_count: 4, unread: false }, row))
+      publish(page({ last_active: 200, last_read_at: 210, message_count: 4, unread: false }, row))
+      expect(markUnreadMock).not.toHaveBeenCalled()
+      expect(hostMock.notify).not.toHaveBeenCalled()
+
+      // A later reply nobody has read still lights it.
+      publish(page({ last_active: 300, last_read_at: 210, message_count: 6, unread: true }, row))
+      expect(markUnreadMock).toHaveBeenCalled()
+      stop()
+    }
+  )
+
+  it('lights a reply to the focused Bot Chat while a page covers it, and keeps it lit', async () => {
+    const { bindRosterReads } = await loadActions()
+    const { $lastRoster } = await import('./data')
+
+    hostMock.setFocused('hub-chat', { connectionId: 'local', profile: 'hub' })
+    viewMock.mockReturnValue(false)
+    const stop = bindRosterReads()
+    $lastRoster.set([page({ last_active: 200, last_read_at: 120, message_count: 4, unread: true }, { connectionId: 'local' })])
+
+    expect(markUnreadMock).toHaveBeenCalledWith('hub-chat', 'hub', 'local')
+    expect(ackMock).not.toHaveBeenCalled()
+    expect(ownersMock).toHaveBeenLastCalledWith([expect.objectContaining({ focused: false, id: 'hub-chat' })])
+    stop()
+  })
+
+  it('never applies a page older than the one applied, and keeps its read row', async () => {
+    const { bindRosterReads } = await loadActions()
+    const { $lastRoster } = await import('./data')
+
+    const stop = bindRosterReads()
+    $lastRoster.set([page({ last_read_at: 120, message_count: 4, unread: true }, { rosterRevision: 5 })])
+    expect(markUnreadMock).toHaveBeenCalledTimes(1)
+
+    $lastRoster.set([page({ last_read_at: 130, message_count: 4, unread: false }, { rosterRevision: 3 })])
+    expect(ackMock).not.toHaveBeenCalled()
+    expect(hiddenMock).toHaveBeenLastCalledWith('hermes-bots', [expect.objectContaining({ lastReadAt: 120, unread: true })])
+
+    $lastRoster.set([page({ last_read_at: 130, message_count: 4, unread: false }, { rosterRevision: 6 })])
+    expect(ackMock).toHaveBeenCalledWith('hub-chat', 'hub')
+    stop()
+  })
+
+  it('never applies a page issued before a live turn edge here', async () => {
+    const { bindRosterReads } = await loadActions()
+    const { $lastRoster } = await import('./data')
+
+    const stop = bindRosterReads()
+    $lastRoster.set([page({ last_read_at: 120, message_count: 4, unread: true }, { connectionId: 'local', rosterRevision: 0 })])
+    const [owner] = ownersMock.mock.lastCall![0]
+    owner.onStart()
+    owner.consumePolledFinish()
+
+    // In flight since before the turn: its read predates the reply this window just saw finish.
+    $lastRoster.set([page({ last_read_at: 130, message_count: 4, unread: false }, { connectionId: 'local', rosterRevision: 0 })])
+    expect(ackMock).not.toHaveBeenCalled()
     stop()
   })
 })

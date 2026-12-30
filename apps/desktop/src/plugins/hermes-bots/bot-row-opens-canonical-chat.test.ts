@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * A bot row click lands on the bot's canonical Bot Chat — the session the row
  * previews (`canonical_session`, resolved by name on every roster poll).
@@ -41,6 +42,8 @@ const bot = { connectionId: 'local', name: 'alpha' } as RosterRow
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // The chat the user watches is in a focused window.
+  vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
   prepareBotSource.mockResolvedValue(undefined)
   openBotCanonicalChat.mockResolvedValue({ openedId: 'bot-chat-tip', registryId: 'bot-chat' })
   _resetSessionOwnerHintsForTests()

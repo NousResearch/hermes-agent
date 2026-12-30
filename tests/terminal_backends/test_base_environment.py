@@ -224,9 +224,9 @@ def test_a_do_nothing_editor_the_user_chose_still_amends(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("via_env", [False, True])
 def test_a_profiles_git_editor_does_not_bring_the_hang_back_in_the_background(tmp_path, monkeypatch, via_env):
     """Background shells are login shells: ``export GIT_EDITOR=vim`` in a profile runs after the inherited environment."""
-    import time
     from terminal_backends.local import LocalEnvironment
     from terminal_backends.process_registry import ProcessRegistry
+    from tests.waiting import wait_until
 
     (tmp_path / "ed").write_text(f"#!/bin/sh\ntouch {tmp_path}/opened\nsleep 30\n")
     (tmp_path / "ed").chmod(0o755)
@@ -239,10 +239,8 @@ def test_a_profiles_git_editor_does_not_bring_the_hang_back_in_the_background(tm
     try:
         session = (registry.spawn_via_env(env, command, cwd=str(tmp_path)) if via_env
                    else registry.spawn_local(command, cwd=str(tmp_path)))
-        deadline = time.monotonic() + 20
-        while not session.exited and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert session.exited and session.exit_code != 0
+        wait_until(lambda: session.exited, timeout=20)
+        assert session.exit_code != 0
         assert not (tmp_path / "opened").exists()
     finally:
         registry.kill_all()

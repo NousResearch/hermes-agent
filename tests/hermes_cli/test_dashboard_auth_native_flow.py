@@ -190,6 +190,7 @@ def test_repeated_native_callback_points_back_to_the_app_without_redeeming_again
     repeat = gated_client.get("/auth/callback", params=params)
     assert repeat.status_code == 200, repeat.text
     assert "return to the app" in repeat.text.lower() and "signed in" not in repeat.text.lower()
+    assert repeat.headers["content-security-policy"] == "frame-ancestors 'self'"
     assert "location" not in repeat.headers and "hermes_session_at" not in repeat.headers.get("set-cookie", "")
 
     gw_code = parse_qs(urlparse(first.headers["location"]).query)["code"][0]
@@ -281,6 +282,7 @@ def test_native_authorize_mixed_providers_offers_both_choices(gated_client):
     q = parse_qs(urlparse(html.unescape(hrefs[0])).query)
     assert q["code_challenge"] == [challenge] and q["code_challenge_method"] == ["S256"]
     assert "set-cookie" not in r.headers
+    assert r.headers["content-security-policy"] == "frame-ancestors 'self'"
 
 
 def test_native_authorize_chooser_link_completes_the_native_flow(gated_client):

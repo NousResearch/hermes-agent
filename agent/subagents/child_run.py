@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
+from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compaction.stubs import elide
@@ -142,10 +143,9 @@ def _fabricated_entry(idx: int, status: str, error: str, child: Any, duration: f
     return entry
 
 def _append_missed_steer(entry: dict[str, Any], late_steer: Optional[str]) -> None:
-    """Record steer text that won the race with the child's failure/timeout."""
+    """Record steer text that won the race with the child's failure/timeout as the typed fact; consumers render it."""
     if late_steer:
         entry["missed_steer"] = late_steer
-        entry["error"] += (" [steer did not land before the subagent stopped: " f"{late_steer}]")
 
 def _close_child(child: Any, log_message: str) -> None:
     """Best-effort ``child.close()`` (tool sandboxes, browser daemons, httpx clients)."""
@@ -658,13 +658,14 @@ def _validate_child_output_schema(
     _output_schema = getattr(child, "_delegate_output_schema", None)
     if not isinstance(_output_schema, dict):
         return _SchemaOutcome(_output_schema, None, [], 0)
-    from agent.subagents.output_schema import append_output_contract, build_retry_message, validate_output
+    from agent.subagents.output_schema import append_output_contract, build_retry_message, check_output, validate_output
     _first_text = result.get("final_response") or ""
-    _schema_valid, _schema_errors = validate_output(_first_text, _output_schema)
+    _schema_valid, _schema_errors, _correctable = check_output(_first_text, _output_schema)
     # A summary written at the iteration limit is still an answer to correct. Auto-resume requires a literal
     # BLOCKED: report when the last tool effect is unknown.
     _answered = _has_schema_answer(result) or (is_max_iteration_handoff(result) and not result.get("error"))
-    if _schema_valid or not _first_text.strip() or _first_text.lstrip().startswith("BLOCKED:") or not _answered:
+    _settled = _schema_valid or not _correctable
+    if _settled or not _first_text.strip() or _first_text.lstrip().startswith("BLOCKED:") or not _answered:
         return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 0)
 
     # Exactly one retry turn, continuing the child's conversation. The contract is pasted again:
@@ -801,6 +802,48 @@ def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> No
             release(session_id)
 
 
+def _unfailed_exit_reason(result: dict[str, Any]) -> str:
+    """How a turn with no failure or interrupt ended. ``finalize_turn`` and the codex runtime record a
+    ``turn_exit_reason`` for every unfinished turn; a legacy result without one keeps the older reading, budget
+    exhaustion."""
+    if result.get("completed", False):
+        return "completed"
+    reason = result.get("turn_exit_reason")
+    budget = not reason or str(reason).startswith(("max_iterations_reached(", "budget_exhausted"))
+    return "max_iterations" if budget else "incomplete"
+
+
+def _stop_cause(child: Any, result: dict[str, Any]) -> str:
+    """The recorded stop reason without its detail text, plus the spent iteration budget when the stop came on the
+    last allowed call: the parent learns both why it stopped and that it has no calls left."""
+    stop = str(result["turn_exit_reason"]).partition("(")[0]
+    limit, calls = getattr(child, "max_iterations", None), result.get("api_calls")
+    spent = type(limit) is int and type(calls) is int and 0 < limit <= calls
+    return f"{stop}, on its last allowed call {calls}/{limit}" if spent else stop
+
+
+def _apply_stop_metadata(
+    entry: dict[str, Any], child: Any, result: dict[str, Any], status: str, exit_reason: str, schema: _SchemaOutcome,
+) -> None:
+    """Attach incomplete summary note and classified failure metadata for failed/incomplete exits."""
+    if exit_reason == "incomplete" and status == "completed" and not schema.valid:
+        entry["summary"] = (f"{entry['summary']}\n\n[subagent stopped before finishing ({_stop_cause(child, result)}); "
+                            "the work above may be incomplete]")
+    if status == "failed":
+        entry["error"] = (result.get("error") or f"Subagent stopped before finishing ({_stop_cause(child, result)}) "
+                          "without a usable response.") if exit_reason == "incomplete" else result.get(
+            "error", "Subagent did not produce a response.")
+    if status == "failed" or exit_reason == "incomplete":
+        _failure_reason = result.get("failure_reason")
+        if isinstance(_failure_reason, str) and _failure_reason:
+            entry["failure_reason"] = _failure_reason
+        _resets_at = result.get("failure_resets_at")
+        if isinstance(_resets_at, (int, float)) and not isinstance(_resets_at, bool):
+            entry["failure_resets_at"] = _resets_at
+        if isinstance(result.get("usage_limit"), dict):
+            entry["usage_limit"] = result["usage_limit"]
+
+
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
@@ -852,13 +895,12 @@ def _build_result_entry(
         # provider rejection as "max_iterations" — that is only truthful for real budget exhaustion.
         status, exit_reason = "failed", "error"
     else:
-        # exit_reason ("completed" vs "max_iterations") tells the parent HOW the task ended; completed=False with no
-        # failure = budget exhaustion. A declared schema still violated after the bounded retry does NOT fail the
-        # run: the child's raw final text is the deliverable (audits of up to 68 min were written off as "failed"
-        # over a stray code fence or one missing field); ``schema_valid: false`` + ``schema_errors`` carry the
-        # contract verdict, and the summary is prefixed with a notice so a status-only reader cannot mistake it
-        # for validated output.
-        exit_reason = "completed" if result.get("completed", False) else "max_iterations"
+        # exit_reason tells the parent HOW the task ended. A declared schema still violated after the bounded retry
+        # does NOT fail the run: the child's raw final text is the deliverable (audits of up to 68 min were written
+        # off as "failed" over a stray code fence or one missing field); ``schema_valid: false`` + ``schema_errors``
+        # carry the contract verdict, and the summary is prefixed with a notice so a status-only reader cannot
+        # mistake it for validated output.
+        exit_reason = _unfailed_exit_reason(result)
         status = "completed" if usable_summary else "failed"
 
     _cost = getattr(child, "session_estimated_cost_usd", 0.0)
@@ -890,20 +932,8 @@ def _build_result_entry(
     if _route is not None:
         entry["route"] = _route
     _mark_fenced_attempt(entry, getattr(child, "session_id", None))
-    if status == "failed":
-        entry["error"] = result.get("error", "Subagent did not produce a response.")
-        # Classified reason from the child loop (e.g. "rate_limit", "billing")
-        # lets the parent tell a quota wall from a task error without parsing prose.
-        _failure_reason = result.get("failure_reason")
-        if isinstance(_failure_reason, str) and _failure_reason:
-            entry["failure_reason"] = _failure_reason
-        # When the limit resets (and the plan window it hit): what a resume is scheduled from.
-        _resets_at = result.get("failure_resets_at")
-        if isinstance(_resets_at, (int, float)) and not isinstance(_resets_at, bool):
-            entry["failure_resets_at"] = _resets_at
-        if isinstance(result.get("usage_limit"), dict):
-            entry["usage_limit"] = result["usage_limit"]
-    elif interrupt_note:
+    _apply_stop_metadata(entry, child, result, status, exit_reason, schema)
+    if interrupt_note:
         entry["error"] = interrupt_note
     if stopped_by:
         entry["stopped_by"] = stopped_by
@@ -924,13 +954,12 @@ def _build_result_entry(
                 "yourself (see schema_errors) rather than re-running the task."
             )
 
-    # A steer queued after the final assistant turn had no tool batch to land
-    # in; name it so the parent sees it was MISSED rather than silently absorbed.
+    # A steer queued after the final assistant turn had no tool batch to land in; name it so the parent sees it was
+    # MISSED rather than silently absorbed. Only the typed field: the summary stays the child's text (exact when
+    # schema-valid), and every consumer renders the note from this field (``steer_notice``).
     _missed_steer = result.get("pending_steer")
     if isinstance(_missed_steer, str) and _missed_steer.strip():
         entry["missed_steer"] = _missed_steer
-        _miss_note = ("[steer did not land — the subagent finished before it could " f"be delivered: {_missed_steer}]")
-        entry["summary"] = f"{summary}\n\n{_miss_note}" if summary else _miss_note
     return entry
 
 
@@ -1106,10 +1135,11 @@ class _ChildRun:
     ) -> dict[str, Any]:
         """Shared tail of every failure path: emit ``subagent.complete`` (``status`` defaults to the entry's), note
         the steer text that won the race with the failure, report the worktree."""
+        steer = redact_child_text(late_steer, force=False) if late_steer else None
         _safe_progress(
-            self.child_progress_cb, "subagent.complete", preview=redact_child_text(preview, force=False), status=status or entry["status"],
-            duration_seconds=entry["duration_seconds"],
-            summary=redact_child_text(summary, force=False) if summary is not None else None,
+            self.child_progress_cb, "subagent.complete", preview=with_missed_steer_note(redact_child_text(preview, force=False), steer),
+            status=status or entry["status"], duration_seconds=entry["duration_seconds"],
+            summary=with_missed_steer_note(redact_child_text(summary, force=False), steer) if summary is not None else None,
         )
         _append_missed_steer(entry, late_steer)
         return self.attach_worktree(entry)
@@ -1362,7 +1392,7 @@ class _ChildRun:
         child = self.child
         # Parent copy + live progress: honour security.redact_secrets=false (persistence boundaries force).
         entry.update(redact_child_result(entry, getattr(child, "_delegate_output_schema", None), force=False))
-        summary = entry["summary"]
+        summary, steer = entry["summary"], missed_steer_of(entry)  # both redacted above
         _files_read: list = []
         with _quiet(None):
             _files_read = list(file_state.known_reads(self.child_task_id))[:40]
@@ -1370,10 +1400,12 @@ class _ChildRun:
         with _quiet(None):
             _files_written_map = file_state.writes_since("", self.wall_start, [])  # all writes since wall_start
         complete_kwargs: dict[str, Any] = {
-            "preview": summary[:160] if summary else entry.get("error", ""),
+            # The missed-steer note rides after the clipped text (never inside ``entry['summary']``), so the clip
+            # cannot cut it off.
+            "preview": with_missed_steer_note(summary[:160] if summary else entry.get("error", ""), steer),
             "status": entry["status"],
             "duration_seconds": duration,
-            "summary": summary[:500] if summary else entry.get("error", ""),
+            "summary": with_missed_steer_note(summary[:500] if summary else entry.get("error", ""), steer),
             "input_tokens": _num(getattr(child, "session_prompt_tokens", 0)),
             "output_tokens": _num(getattr(child, "session_completion_tokens", 0)),
             "reasoning_tokens": _num(getattr(child, "session_reasoning_tokens", 0)),

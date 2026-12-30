@@ -290,14 +290,11 @@ _MULTIMODAL_TOOL_CONTENT_PATTERNS = (
 )
 
 # Local-inference memory/resource-ceiling rejections (oMLX/MLX memory guard, llama.cpp/vLLM OOM, Metal/CUDA
-# allocation ceilings). The server aborts on a prefill memory PEAK, not a window limit, yet its remediation
-# tail says "reduce context length" — so without this list the request routes into compression, which cannot
-# lower a prefill peak: it burns the compression budget, re-hits the wedged server each attempt and ends in a
-# session reset. Every token names memory/allocation in BYTES, never a token count, so the list is disjoint
-# from _CONTEXT_OVERFLOW_PATTERNS. Must be checked BEFORE both overflow AND the usage-limit disambiguation
-# ("memory limit exceeded" contains "limit exceeded", which would otherwise read as billing). oMLX reworded
-# the accounting sentence in 0.5.7 ("predicted peak would require / exceed"); the 0.5.6 wording is still in
-# the field, so both stay. (#52261)
+# allocation ceilings). The server aborts on a prefill memory PEAK, not a window limit, yet its tail says "reduce
+# context length": compression cannot lower a prefill peak, so it would burn its budget re-hitting the wedged
+# server and end in a session reset. Every token names memory in BYTES, never tokens (disjoint from
+# _CONTEXT_OVERFLOW_PATTERNS). Checked BEFORE overflow AND usage limits ("memory limit exceeded" contains "limit
+# exceeded"). oMLX 0.5.7 reworded "predicted peak would require / exceed"; 0.5.6 wording persists: both stay (#52261)
 _MEMORY_CEILING_PATTERNS = (
     "memory guard", "memory limit exceeded", "memory_guard_tier", "dynamic ceiling",
     "memory ceiling", "available memory", "out of memory", "insufficient memory",
@@ -527,7 +524,7 @@ _CONNECTION_MESSAGE_PATTERNS = (
 _TRANSPORT_ERROR_TYPES = frozenset({
     "ReadTimeout", "ConnectTimeout", "PoolTimeout", "ConnectError", "RemoteProtocolError",
     "ConnectionError", "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError",
-    "TimeoutError", "ReadError", "ServerDisconnectedError",
+    "TimeoutError", "ReadError", "ServerDisconnectedError", "ProtocolError",  # urllib3: connection cut mid-body
     "SSLError", "SSLZeroReturnError", "SSLWantReadError", "SSLWantWriteError", "SSLEOFError", "SSLSyscallError",
     "APIConnectionError", "APITimeoutError",
 })
@@ -822,11 +819,14 @@ _MESSAGE_TAIL_RULES = (
     (_TIMEOUT_MESSAGE_PATTERNS, _V_TIMEOUT), (_CONNECTION_MESSAGE_PATTERNS, _V_TIMEOUT),
 )
 
-# Structured error code → verdict. The error-code rate_limit verdict rotates
-# but does not set should_fallback (unlike the message/status paths).
+# Structured error code → verdict; the code rate_limit verdict rotates but sets no should_fallback (unlike the
+# message/status paths). A botocore ``EventStreamError`` (ConverseStream fault frame) has no HTTP status: only its
+# ``…exception`` code tells a blip (``throttlingException`` already reads as a rate limit by its text).
 _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
     **dict.fromkeys(("resource_exhausted", "throttled", "rate_limit_exceeded"),
                     _v(_R.rate_limit, should_rotate_credential=True)),
+    "serviceunavailableexception": _V_OVERLOADED,
+    **dict.fromkeys(("internalserverexception", "modelstreamerrorexception"), _V_SERVER_ERROR),
     **dict.fromkeys(_BILLING_ERROR_CODES, _V_BILLING),
     **dict.fromkeys(("model_not_found", "model_not_available", "invalid_model"), _V_MODEL_NOT_FOUND),
     **dict.fromkeys((*_CONTEXT_OVERFLOW_ERROR_CODES, "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
@@ -1886,9 +1886,9 @@ def _body_of(exc: Any) -> Optional[dict]:
     if isinstance(body, dict):
         return body
     response = getattr(exc, "response", None)
-    if isinstance(response, dict):  # botocore ClientError
+    if isinstance(response, dict):  # botocore ClientError (and its EventStreamError): keep the code
         err = response.get("Error")
-        return {"error": {"message": err.get("Message")}} if isinstance(err, dict) else None
+        return {"error": {"message": err.get("Message"), "code": err.get("Code")}} if isinstance(err, dict) else None
     try:
         json_body = unwrap_error_list(response.json()) if response is not None else None
     except Exception:

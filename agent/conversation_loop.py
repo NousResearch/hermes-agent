@@ -758,7 +758,8 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
 def _restore_pinned_tools(agent, session_row) -> list:
     """Pin ``agent.tools`` to the session's persisted array (tools freeze); returns the names
     this surface built BEFORE the pin merged a previous surface's tools back in."""
-    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names
+    from gateway.session_surface import restore_tools_and_note
     built_for_this_surface = agent_tool_names(agent)
     saved_tools = session_row.get("tool_names") if session_row else None
     try:
@@ -767,7 +768,7 @@ def _restore_pinned_tools(agent, session_row) -> list:
         pin = None  # a pin hash whose row an older build's cleanup swept resolves to itself
     try:
         if pin:
-            restore_agent_tool_prefix(agent, pin)
+            restore_tools_and_note(agent, pin)
         elif session_row is not None and not getattr(agent, "_persist_disabled", False):
             # No usable pin (swept row, a session from before pins): pin what this turn sends,
             # or every later hop re-derives tools[] until the next compaction.
@@ -885,20 +886,19 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # Continuing session — reuse the exact system prompt from the
         # previous turn so the Anthropic cache prefix matches.
         agent._cached_system_prompt = stored_prompt
-        # The reused bytes may describe the surface this conversation STARTED on; correct that
-        # at the tail of the request instead of rebuilding the prompt in front of it (#104414).
-        announced_switch = stage_surface_switch_note(agent, stored_prompt, conversation_history)
         # Same contract for tools[]: pin the array to the order this session already
         # sent (tools freeze) instead of re-probing every check_fn on a fresh AIAgent.
         # The pin holds ON the announcing turn too.  tools[] is serialized AHEAD of the system
         # prompt this branch just preserved, so dropping the previous surface's toolset would
         # change the request at token 0 and re-prefill everything behind it — the exact cost
-        # #104414 is about, paid on the exact turn we are here to make cheap.  The merge still
-        # ADDS what the new surface brought (a tui -> desktop switch pays a break no freeze can
-        # avoid), and what it carries FORWARD is named in the note instead, so a tool that can
-        # only answer ``tool_error("desktop only")`` here does not read as a live capability.
+        # #104414 is about, paid on the exact turn we are here to make cheap.  Nor does the merge
+        # add what the Desktop brings to a terminal chat: its deferred tools answer through
+        # ``tool_call`` at once, the others wait for compaction (``joined_surface_names``).  What the
+        # pin carries FORWARD is named in the note, so a tool that can only answer
+        # ``tool_error("desktop only")`` here does not read as a live capability.
         built_for_this_surface = _restore_pinned_tools(agent, session_row)
-        if announced_switch:
+        # Correct the surface the reused prompt names at the request's tail (#104414), from the restored tools.
+        if stage_surface_switch_note(agent, stored_prompt, conversation_history):
             note_inert_pinned_tools(agent, built_for_this_surface)
         # Prompt-section callbacks are new-session-only; recover their frozen bytes
         # from the persisted prompt so a compression rebuild keeps them. The static

@@ -988,7 +988,7 @@ A provider plugin that drives Claude Code itself (for example the Claude Code su
 
 | Sandbox | Default Filter | Passthrough Override |
 |---------|---------------|---------------------|
-| **execute_code** | Blocks vars containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, `AUTH` in name and the secrets installed plugins declare (`type: secret` settings; for plugins other than platform plugins also `requires_env` entries marked `secret`/`password`); only allows safe-prefix vars through | ✅ Passthrough vars bypass these checks |
+| **execute_code** | Blocks vars containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, `AUTH` in name, names ending in `_PASS`, database URLs with a password in them, and the secrets installed plugins declare (`type: secret` settings; for plugins other than platform plugins also `requires_env` entries marked `secret`/`password`); only allows safe-prefix vars through | ✅ Passthrough vars bypass these checks |
 | **terminal** (local) | Blocks explicit Hermes infrastructure vars (provider keys, gateway tokens, tool API keys) and the secrets installed plugins declare (`type: secret` settings, `requires_env` entries marked `secret`/`password`) | ✅ Passthrough vars bypass the blocklist |
 | **terminal** (Docker) | No host env vars by default | ✅ Passthrough vars + `docker_forward_env` forwarded via `-e` |
 | **terminal** (SSH) | No host env vars by default | ✅ Passthrough vars forwarded via `SendEnv`; the remote `sshd_config` needs a matching `AcceptEnv` (see [SSH backend](configuration.mdx#ssh-backend)) |
@@ -1195,6 +1195,11 @@ keep working; if you did not write the flagged text, treat the warning as a sign
 the file. The exception does not extend to a `SOUL.md` shipped by an agent distribution: `hermes profile
 install <git-url>` and `hermes profile update` copy a third party's `SOUL.md` into the agent home without
 a scan or an approval prompt, so when `distribution.yaml` owns the file a scanner hit still blocks it.
+
+Skill names and descriptions in the system prompt's skills list are scanned too. A flagged description is
+replaced by `[BLOCKED: description contained potential prompt injection]` and the skill still loads by name.
+A skill with a flagged name is listed by its path, or left out if the path cannot be used. Hermes logs a
+warning with the original text.
 
 ## Best Practices for Production Deployment
 

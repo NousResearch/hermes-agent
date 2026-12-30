@@ -259,15 +259,30 @@ def _configured_tool_names() -> Optional[set[str]]:
     registry gate alone rather than advertising nothing.
     """
     try:
+        from agent.delegation_context import owned_kanban_task
         from agent.skill_utils import parse_config_string_list
         from hermes_cli.config import load_config_readonly
         from tools.schemas import get_tool_definitions
 
         agent_cfg = load_config_readonly().get("agent") or {}
         disabled = parse_config_string_list(agent_cfg.get("disabled_toolsets")) or None
-        defs = get_tool_definitions(
-            disabled_toolsets=disabled, quiet_mode=True, skip_tool_search_assembly=True
-        ) or []
+        # A card's own worker keeps its kanban tools even when the profile disables
+        # them: without them it cannot report its result. They are read without Tool
+        # Search deferral, since Codex has no tool_search to reach a deferred tool with.
+        card_defs = (
+            get_tool_definitions(
+                enabled_toolsets=["kanban"], quiet_mode=True, skip_tool_search_assembly=True
+            )
+            if owned_kanban_task()
+            else []
+        )
+        defs = [
+            *card_defs,
+            *(
+                get_tool_definitions(disabled_toolsets=disabled, quiet_mode=True)
+                or []
+            ),
+        ]
     except Exception:
         logger.debug("configured toolset filter unavailable", exc_info=True)
         return None
@@ -303,6 +318,7 @@ def _build_server() -> Any:
     except ImportError as exc:  # pragma: no cover - install hint
         raise ImportError(f"hermes-tools MCP server requires the 'mcp' package: {exc}") from exc
 
+    from agent.delegation_context import owned_kanban_task
     from agent.transports import mcp_schema
     from agent.transports.delegated_mcp_tools import SESSION_TOOL_NAMES
 

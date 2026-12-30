@@ -12,7 +12,7 @@ import { translateNow } from '@/i18n/runtime'
 import { queryClient } from '@/lib/query-client'
 import { notify } from '@/store/notifications'
 
-import { $pluginRecords } from './plugins-store'
+import { $pluginRecords, pluginGrantId } from './plugins-store'
 
 export const PLUGIN_FOLDER_GRANTS_KEY = ['plugin-folder-grants'] as const
 
@@ -81,9 +81,11 @@ const refreshGrantList = () => void queryClient.invalidateQueries({ queryKey: PL
 /** Drop a desktop plugin's folder grants once it is really gone. Removing a
  *  package's agent half from one profile leaves the app-wide desktop half
  *  (and its grants) in place while another profile still installs it. A
- *  failed revoke rejects, so the caller can tell the user. */
+ *  failed revoke rejects, so the caller can tell the user. *pluginId* is the
+ *  id the grants are kept under (`pluginGrantId`); the row that remains can be
+ *  named after its folder instead. */
 export async function revokeGrantsIfUninstalled(pluginId: string): Promise<boolean> {
-  if ($pluginRecords.get()[pluginId]) {
+  if (Object.keys($pluginRecords.get()).some(row => (pluginGrantId(row) ?? row) === pluginId)) {
     return false
   }
 

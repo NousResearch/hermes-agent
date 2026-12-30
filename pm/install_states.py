@@ -137,20 +137,21 @@ def _unlink_locks(state: Path) -> None:
         (state / "locks").rmdir()
 
 
-def _remove_contents(state: Path) -> bool:
-    """Remove everything but the record and the held lock; True when nothing else is left.
+def _remove_contents(state: Path, keep: frozenset[str] = frozenset()) -> bool:
+    """Remove everything but the record, the held lock and *keep*; True when nothing else is left.
     The record goes last, and only once everything else is gone: the startup prune runs on a
     daemon thread and a removal can fail part-way (an open file on Windows, a read-only dir), and
     a dir that lost its record first would never be recognised again."""
+    keep |= _KEPT_UNTIL_LAST
     for child in state.iterdir():
-        if child.name in _KEPT_UNTIL_LAST:
+        if child.name in keep:
             continue
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(long_root(child), ignore_errors=True)
         else:
             with contextlib.suppress(OSError):
                 child.unlink()
-    return not any(child.name not in _KEPT_UNTIL_LAST for child in state.iterdir())
+    return not any(child.name not in keep for child in state.iterdir())
 
 
 def collect_orphan_install_states(installs: Path) -> list[Path]:

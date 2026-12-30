@@ -184,3 +184,41 @@ it('stops the fast check when the host unmounts', async () => {
   expect(api).toHaveBeenCalledTimes(calls)
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it('does not run the 1s update timer on remote connections, sleeps across the 60s cache when up to date, and pauses on blur/hidden', async () => {
+  // Remote connection: zero update-timer wakes and zero elementFromPoint hits over 30s.
+  $connection.set({ mode: 'remote' } as never)
+  const hitTest = vi.spyOn(window.document, 'elementFromPoint')
+  const remoteView = mount()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(29_000)
+  })
+  expect(hitTest).not.toHaveBeenCalled()
+  expect(api).not.toHaveBeenCalled()
+  remoteView.unmount()
+
+  // Local connection with update_available: false -> sleeps across the 60s cache instead of hitting DOM every 1s.
+  $connection.set({ mode: 'local' } as never)
+  api.mockImplementation(async request =>
+    request.path.endsWith('/jobs')
+      ? { jobs: [] }
+      : { enabled: true, runtime_installed: true, update_available: false, configured_tag: 'target' }
+  )
+  const localView = mount()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000)
+  })
+  hitTest.mockClear()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(50_000)
+  })
+  // Was ~50 calls (1/s); now <= 2 (at most one re-check at expiry).
+  expect(hitTest.mock.calls.length).toBeLessThanOrEqual(2)
+
+  // Explicit blur pauses all timers cleanly.
+  act(() => {
+    window.dispatchEvent(new Event('blur'))
+  })
+  expect(vi.getTimerCount()).toBe(0)
+  localView.unmount()
+})

@@ -22,7 +22,7 @@ import { removeWorktreePath } from '@/store/projects'
 
 import { SidebarRowStack } from '../chrome'
 
-import { ownedNewSessionHandlers, projectOwnerRoute } from './gateway-project-rows'
+import { type NewSessionOwner, ownedNewSessionHandlers, projectOwnerRoute } from './gateway-project-rows'
 import { PROJECT_SESSION_PAGE, useRevealedRows, useWorkspaceNodeOpen } from './model'
 import { SidebarWorkspaceGroup } from './workspace-group'
 import {
@@ -53,7 +53,7 @@ export function EnteredProjectContent({
   project: SidebarProjectTree
   renderRows: (sessions: SessionInfo[]) => React.ReactNode
   /** `owner` is set for a project another gateway owns: the session starts there. */
-  onNewSession?: (path: null | string, owner?: AgentProfileRoute) => void
+  onNewSession?: (path: null | string, owner?: NewSessionOwner) => void
   onNewSessionSplit?: NewSessionSplitHandler
   repoWorktrees?: Record<string, HermesGitWorktree[]>
   liveSessions?: SessionInfo[]

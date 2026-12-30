@@ -45,6 +45,7 @@ async def _relay(tmp_path, monkeypatch, media=None):
     from gateway.run import GatewayRunner
     from gateway.session_authority import SessionAuthority, initialize_session_authority
 
+    monkeypatch.setattr("utils.url_safety._global_allow_private_urls", lambda: True)  # the media host is loopback
     monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)  # rows stay queued
     outgoing, ready, admissions = [], asyncio.Queue(), []
     descriptor = CapabilityDescriptor(1, "telegram", "Fixture", 4096, False, True, False, "plain", "chars")
@@ -282,7 +283,7 @@ async def test_passthrough_read_before_stop_but_decoded_after_is_fenced(tmp_path
                 await task
 
         transport.set_passthrough_handler(delayed)
-        handling = asyncio.create_task(transport._on_passthrough_forward({"forward": {}}))
+        handling = asyncio.create_task(transport._on_passthrough_forward({"forward": {"platform": "telegram"}}))
         await asyncio.wait_for(read.wait(), 5)
         authority.fence_route(authority.runner._session_key_for_source(_event_from_wire(wire).source))
         decode.set()

@@ -134,7 +134,7 @@ def test_shutdown_drains_queued_writes_and_boundary_in_fifo_order():
 
 def test_shutdown_timeout_abandons_queued_write_with_state_and_log(monkeypatch, caplog):
     """A wedged active write bounds shutdown and reports queued data loss."""
-    import agent.memory_manager as memory_manager_module
+    import agent.memory_manager.manager as memory_manager_module
 
     started = threading.Event()
     release = threading.Event()

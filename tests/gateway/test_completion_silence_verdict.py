@@ -16,7 +16,7 @@ def test_silenced_receipt_never_refills_from_raw_stored_prose(transformed):
             {'admission_id': 'wake', 'request_id': 'wake-input'},
             {'outcome': 'completed'}, response, captured)
         assert complete['text'] == complete['content'] == ''
-        assert complete['status'] == 'complete'
+        assert complete['status'] == 'complete' and complete['silent'] is True
 
 
 def test_non_silent_local_stream_still_carries_its_final():
@@ -28,3 +28,4 @@ def test_non_silent_local_stream_still_carries_its_final():
         {'admission_id': 'human', 'request_id': 'human-input'},
         {'outcome': 'completed'}, None, captured)
     assert complete['text'] == complete['content'] == 'A useful normal reply.'
+    assert 'silent' not in complete

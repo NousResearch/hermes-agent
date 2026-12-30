@@ -50,8 +50,8 @@ def test_compression_evicts_the_bodies_the_summary_replaced(tmp_path, monkeypatc
     import os
     from unittest.mock import MagicMock, patch
 
-    from agent import conversation_compression
-    from agent.conversation_compression import CompressionCommitFence
+    from agent.compaction import conversation_compression
+    from agent.compaction.conversation_compression import CompressionCommitFence
     from tests.fixtures.storage_seed import seed_session
 
     db = storage_handle(tmp_path)
@@ -90,7 +90,7 @@ def test_close_evicts_the_system_prompt_the_history_never_holds():
 
 
 def test_compression_telemetry_does_not_pin_the_one_shot_summary_prompt():
-    from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
+    from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 
     recorder = CompressionTelemetryMixin()
     recorder._active_compression_telemetry = {"effective_aux_context": None}

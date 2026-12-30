@@ -155,16 +155,14 @@ function renderToolbar(roster: RosterRow[]) {
   return setGroupCreateOpen
 }
 
-it('New Group Chat is disabled, with the reason, when every seatable bot is on one other connection', async () => {
+it('New Group Chat is offered when every seatable bot is on one other connection: it is created there', async () => {
   // This connection's only bot is one the authority will not seat.
   const setGroupCreateOpen = renderToolbar([{ name: 'parked', connectionId: 'local' }, remote('scout'), remote('scribe')])
-  const note = botsText().crossGateway.selectionElsewhere('Other box')
 
-  const item = await screen.findByRole('menuitem', { name: new RegExp(botsText().group.newTitle) })
-  await waitFor(() => expect(item.hasAttribute('data-disabled')).toBe(true))
-  expect(item.textContent).toContain(note)
+  const item = await screen.findByRole('menuitem', { name: botsText().group.newTitle })
+  await waitFor(() => expect(item.hasAttribute('data-disabled')).toBe(false))
   fireEvent.click(item)
-  expect(setGroupCreateOpen).not.toHaveBeenCalled()
+  expect(setGroupCreateOpen).toHaveBeenCalledOnce()
 })
 
 it('New Group Chat stays offered for a selection that can span connections', async () => {

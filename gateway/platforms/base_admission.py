@@ -54,13 +54,14 @@ async def dispatch_inline_handler(handler, event):
     """Run an inline (active-session bypass) handler. A plugin rewrite may turn the command into
     a FIFO turn: that admission settles at the row's commit (``admit_message`` returns without a
     waiter; the drain delivers the turn's reply), and the event ACKs then — never over a recorded
-    DROP or transient RETRY."""
-    from gateway.session_ingress import inline_commit_only
-    token = inline_commit_only.set(True)
+    DROP or transient RETRY. Marked on the event for this task only, so tasks the handler spawns
+    (a shared-busy observer, a drain) admit normally."""
+    root = event._gateway_root_event()
+    root._inline_dispatch_task = asyncio.current_task()
     try:
         response = await handler(event)
     finally:
-        inline_commit_only.reset(token)
+        root._inline_dispatch_task = None
     if event._gateway_drop_reason is None and not event._gateway_retry:
         event._gateway_accept()
     return response

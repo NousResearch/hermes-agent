@@ -216,6 +216,10 @@ class MessageEvent:
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     _gateway_drop_reason: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     _gateway_retry: bool = field(default=False, init=False, repr=False, compare=False)
+    # The task that ran an inline (active-session bypass) handler for this input: only its own
+    # admit_message settles a command rewritten into a FIFO turn at commit; tasks it spawns
+    # (a shared-busy observer, a drain) admit normally.
+    _inline_dispatch_task: Optional[object] = field(default=None, init=False, repr=False, compare=False)
     # Set when ``admit_internal_event`` hands its producer a receipt before any drain began. The
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
@@ -317,6 +321,8 @@ class MessageEvent:
         (including a scheduled task), DROP ends delivery, RETRY retains the input.
         This is not a turn outcome. A later policy check cannot revoke admission.
         """
+        if self._gateway_retry and not self._gateway_drop_reason:
+            return "RETRY"
         if self._gateway_accepted:
             return "ACK"
         return "DROP" if self._gateway_drop_reason else "RETRY"

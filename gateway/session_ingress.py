@@ -40,9 +40,6 @@ busy_commit: ContextVar[asyncio.Future | None] = ContextVar('busy_commit', defau
 # settled (a handled effect ran or an in-process turn was claimed), so the transport gets its
 # verdict without waiting for the task; never resolved by cancellation or bare task completion.
 idle_receipt_settled: ContextVar[asyncio.Future | None] = ContextVar('idle_receipt_settled', default=None)
-# Set by an inline (active-session bypass) handler call: a command a plugin rewrites into a FIFO
-# turn settles at the row's commit — no waiter registered here; the drain delivers its reply.
-inline_commit_only: ContextVar[bool] = ContextVar('inline_commit_only', default=False)
 
 
 def settle_idle_receipt() -> None:
@@ -135,12 +132,13 @@ async def admit_message(authority, event):
             return (f'⚠️ Hermes refused this message ({named}), so it was not saved '
                     'or answered. Ask the operator to check gateway.log.')
         runner = authority.runner
-        if exc.reason == 'runtime_draining' and runner._draining:
-            # A restart's after-turn wait or a stop refused it before commit: the same notice the
-            # in-process path gives, not a turn error that offers a /retry into the drain (#152410).
+        if exc.reason == 'runtime_draining':
             event._gateway_retry_later()  # transient refusal: nothing ran, the receipt stays RETRY
-            from agent.i18n import t
-            return t('gateway.busy.drain_rejected_new_work', action=runner._status_action_gerund())
+            if runner._draining:
+                # A restart's after-turn wait or a stop refused it before commit: the same notice the
+                # in-process path gives, not a turn error that offers a /retry into the drain (#152410).
+                from agent.i18n import t
+                return t('gateway.busy.drain_rejected_new_work', action=runner._status_action_gerund())
         if exc.reason == 'admission_conflict' and exc.field == ADMITTED_REQUEST_CONFLICT['field']:
             event._gateway_drop("admission_conflict")
             # The provider id is already admitted with other content (a redelivery of the same message
@@ -157,8 +155,17 @@ async def admit_message(authority, event):
         messaging_admission.reset(ingress)
     if receipt.status == 'terminal':
         return None
-    if inline_commit_only.get():
-        return None  # an inline command rewritten into a FIFO turn: the drain delivers the reply
+    # A drain already running can claim, run and settle the row before this caller resumes; one
+    # that settled it already sent (or owes) the reply itself and resolves no waiter registered now.
+    admissions = authority_persistence(authority).admissions
+    row = admissions.get(admission_id=receipt.admission_id)
+    status = 'terminal' if row is None else row.status  # None: deleted with its chat, nothing owed
+    note_busy_admitted(event, receipt.admission_id, status, None if row is None else row.outcome)
+    if (status not in ('terminal', 'unknown')
+            and getattr(event._gateway_root_event(), '_inline_dispatch_task', None) is asyncio.current_task()):
+        # An inline command a plugin rewrote into a FIFO turn: settle at the commit, no waiter —
+        # the drain delivers the queued turn's reply (pending_deliveries / deliver_settled).
+        return None
     # Only the delivery waiter is process-local; execution reads the committed snapshot.
     authority.native_waiters.add(receipt.admission_id)
     waiter = authority.waiters.setdefault(receipt.admission_id, asyncio.get_running_loop().create_future())
@@ -167,12 +174,6 @@ async def admit_message(authority, event):
         # The adapter lifecycle that sends this reply releases the turn's crash marker only once
         # the reply is in the delivery ledger; the drain hands its marker to this event.
         adopters[receipt.admission_id] = event
-    # A drain already running can claim, run and settle the row before this caller resumes; one
-    # that settled it already sent (or owes) the reply itself and resolves no waiter registered now.
-    admissions = authority_persistence(authority).admissions
-    row = admissions.get(admission_id=receipt.admission_id)
-    status = 'terminal' if row is None else row.status  # None: deleted with its chat, nothing owed
-    note_busy_admitted(event, receipt.admission_id, status, None if row is None else row.outcome)
     if status in ('terminal', 'unknown'):
         authority.native_waiters.discard(receipt.admission_id)
         if authority.waiters.get(receipt.admission_id) is waiter:

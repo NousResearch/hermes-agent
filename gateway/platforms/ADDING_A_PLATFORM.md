@@ -169,7 +169,9 @@ def check_<platform>_requirements() -> bool:
   `/queue <payload>` or a skill becomes a FIFO turn, and text a plugin rewrote into a
   command is handled as an effect) and busy input (a busy commit behind a pending media
   capture included) then settles on what actually owns the input, not on its raw syntax
-  and not on the moment a background task exists. The receipt follows the resolved path: a
+  and not on the moment a background task exists. A busy slash command a plugin rewrites into
+  plain text is a FIFO follow-up: it `ACK`s at its row's commit, and that turn's reply is
+  delivered by the drain once it runs. The receipt follows the resolved path: a
   FIFO row settles on the authority's verdict; a command handled as an effect `ACK`s once
   it has run and before its reply is sent — never on bare task completion, which a refusal
   also reaches, and never over an explicit `DROP`. Serial burst readers return before a

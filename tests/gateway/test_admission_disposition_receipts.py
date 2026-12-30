@@ -724,8 +724,8 @@ async def _matrix_setup(lane, monkeypatch, instance):
         if event.message_id == 'A':
             running.set()
             await finish.wait()
-        execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
-        return 'ok'
+        execution_result.get()['result'] = {'final_response': f'ok-{event.message_id}', 'messages': []}
+        return f'ok-{event.message_id}'
     monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
     if lane != 'idle':
         await adapter.handle_message(MessageEvent(text='A', source=source, message_id='A'))
@@ -883,11 +883,87 @@ async def test_a_busy_command_rewritten_to_text_settles_at_commit_not_turn_end(m
         assert getattr(row['status'], 'value', row['status']) == 'queued'
         finish.set()
         await async_wait_until(lambda: seen.count('w2') == 1, timeout=20, what='the follow-up turn runs once')
-        await async_wait_until(lambda: adapter.sent == ['ok'], timeout=20, what='the queued turn reply once')
+        await async_wait_until(lambda: adapter.sent.count('ok-w2') == 1, timeout=20,
+                               what='the queued turn reply once')
+        await async_wait_until(lambda: not authority.pending_deliveries, timeout=20, what='delivery settled')
+        assert adapter.sent.count('ok-w2') == 1, adapter.sent  # a second delivery would show up here
     finally:
         finish.set()
         await adapter.cancel_background_tasks()
         close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_busy_command_rewritten_into_a_queued_command_runs_once(monkeypatch):
+    """The other rewrite direction in a busy chat: ``/status`` becomes ``/queue <payload>``.
+    The command lane hands the turn to shared busy dispatch; the command ACKs, the payload runs
+    once after the running turn, and its reply is delivered once."""
+    async def rewrite(name, **kwargs):
+        if name == 'pre_gateway_dispatch' and kwargs['event'].text == '/status':
+            return [{'action': 'rewrite', 'text': '/queue payload text'}]
+        return []
+    monkeypatch.setattr('hermes_cli.plugins.ainvoke_hook', rewrite)
+
+    _runner, adapter, authority, source, _key, seen, finish = await _matrix_setup(
+        'adapter-busy', monkeypatch, 'rewrite-busy-queue')
+    try:
+        event = MessageEvent(text='/status', source=source, message_id='w3')
+        await asyncio.wait_for(adapter.handle_message(event), 5)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('ACK', None)
+        finish.set()
+        await async_wait_until(lambda: seen.count('w3') == 1, timeout=20, what='the queued command turn runs once')
+        await async_wait_until(lambda: adapter.sent.count('ok-w3') == 1, timeout=20,
+                               what='the queued command reply once')
+        await async_wait_until(lambda: not authority.pending_deliveries, timeout=20, what='delivery settled')
+        assert adapter.sent.count('ok-w3') == 1, adapter.sent
+    finally:
+        finish.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_busy_rewrite_refused_by_draining_stays_retry(monkeypatch):
+    """A draining authority refusing the rewritten busy follow-up returns its notice, and the
+    refusal is marked transient: the inline caller stays RETRY, never ACK."""
+    from persistence.core.errors import AuthorityRefusal
+
+    async def rewrite(name, **kwargs):
+        if name == 'pre_gateway_dispatch' and kwargs['event'].text == '/status':
+            return [{'action': 'rewrite', 'text': 'two'}]
+        return []
+    monkeypatch.setattr('hermes_cli.plugins.ainvoke_hook', rewrite)
+
+    runner, adapter, authority, source, _key, _seen, finish = await _matrix_setup(
+        'adapter-busy', monkeypatch, 'rewrite-busy-draining')
+    try:
+        runner._draining = True
+
+        async def refuse(event):
+            raise AuthorityRefusal('runtime_draining')
+        monkeypatch.setattr(authority, 'admit_native', refuse)
+        event = MessageEvent(text='/status', source=source, message_id='w4')
+        await asyncio.wait_for(adapter.handle_message(event), 5)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('RETRY', None)
+        assert any('not accepting new work' in str(text) for text in adapter.sent), adapter.sent
+    finally:
+        runner._draining = False
+        finish.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+def test_gateway_status_prefers_a_transient_refusal_over_a_stale_accept():
+    """A transient refusal can never be masked by an earlier accept on the same event."""
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id='c1', chat_type='dm', user_id=SOURCE_USER)
+    event = MessageEvent(text='hello', source=source, message_id='s1')
+    event._gateway_accept()
+    event._gateway_retry_later()
+    assert (event.gateway_status, event.gateway_drop_reason) == ('RETRY', None)
+    dropped = MessageEvent(text='hello', source=source, message_id='s2')
+    dropped._gateway_drop('muted')
+    dropped._gateway_retry_later()
+    assert (dropped.gateway_status, dropped.gateway_drop_reason) == ('DROP', 'muted')
 
 
 @pytest.mark.asyncio

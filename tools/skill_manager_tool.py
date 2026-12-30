@@ -53,6 +53,7 @@ from tools.skills_guard import scan_skill, should_allow_install, format_scan_rep
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
 from utils.files import read_regular_text
+from utils.path_safety import validate_within_dir
 
 logger = logging.getLogger(__name__)
 
@@ -443,7 +444,6 @@ def _validate_file_path(file_path: str, *, writing: bool = True) -> Optional[str
 def _resolve_supporting_file(skill_dir: Path, file_path: str, *, writing: bool = True):
     """Validate ``file_path`` and resolve it inside ``skill_dir``
     -> ``(target, None)`` | ``(None, error_dict)``."""
-    from utils.path_safety import validate_within_dir
     target = skill_dir / (file_path or "")
     err = _validate_file_path(file_path, writing=writing) or validate_within_dir(target, skill_dir)
     return (None, _err(err)) if err else (target, None)
@@ -763,8 +763,10 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     if err:
         return err
     if not target.exists():  # list what IS there so the model can pick the right path
-        available = [str(f.relative_to(skill_dir)) for subdir in ALLOWED_SUBDIRS
-                     if (skill_dir / subdir).exists() for f in (skill_dir / subdir).rglob("*") if f.is_file()]
+        available = [  # only what is inside the skill: a subdir linked elsewhere holds another place's names
+            str(f.relative_to(skill_dir)) for subdir in ALLOWED_SUBDIRS
+            if (skill_dir / subdir).exists() and not validate_within_dir(skill_dir / subdir, skill_dir)
+            for f in (skill_dir / subdir).rglob("*") if f.is_file() and not validate_within_dir(f, skill_dir)]
         return _err(f"File '{file_path}' not found in skill '{name}'.", available_files=available or None)
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard

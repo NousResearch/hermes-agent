@@ -46,7 +46,11 @@ export function useComposerScreenshot({ sessionKey, focusKey, onAttachImageBlob 
     })
 
     const offRequest = api.onRequest(requestId => {
-      if (busy || getActiveComposer('screenshot') !== scope.target || getVisibleComposerSurfaceId(scope.target) !== surfaceId) {
+      if (
+        busy ||
+        getActiveComposer('screenshot') !== scope.target ||
+        getVisibleComposerSurfaceId(scope.target) !== surfaceId
+      ) {
         return
       }
 

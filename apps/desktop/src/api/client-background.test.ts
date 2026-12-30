@@ -9,7 +9,15 @@ import { hermesApi, setConnectionAnswering } from './client'
 const REGISTRY = {
   connections: [
     { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
-    { cloudAccountId: 'a', cloudMachineId: 'm1', id: 'owl', kind: 'cloud', label: 'Night owl', tokenPreview: null, tokenSet: false }
+    {
+      cloudAccountId: 'a',
+      cloudMachineId: 'm1',
+      id: 'owl',
+      kind: 'cloud',
+      label: 'Night owl',
+      tokenPreview: null,
+      tokenSet: false
+    }
   ],
   lastUsed: 'local',
   launchMode: 'primary',

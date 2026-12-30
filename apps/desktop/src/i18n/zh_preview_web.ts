@@ -15,7 +15,8 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInSubmit: '登录',
   certificateTitle: '此网站的证书不受信任',
   certificateBody: '这台计算机上没有任何证书能证明此网站的身份，因此未打开该页面。',
-  certificateLocalBody: '这台计算机上没有任何证书能为此证书担保。对于你自己电脑或网络上的服务器，这很常见。仅在你了解该服务器时才打开；此许可在退出应用前有效。',
+  certificateLocalBody:
+    '这台计算机上没有任何证书能为此证书担保。对于你自己电脑或网络上的服务器，这很常见。仅在你了解该服务器时才打开；此许可在退出应用前有效。',
   certificateOpenAnyway: '仍然打开',
   remoteLoopback:
     '该地址指向运行代理的那台机器，而不是本机。浏览器面板在本地加载页面，因此远程开发服务器需要端口转发或可访问的主机名。',

@@ -608,40 +608,49 @@ describe('work that starts while the update downloads', () => {
     return work
   }
 
-  const downloading = (calls: string[], takes = 60_000) => async () => {
-    calls.push('stage')
-    await Promise.resolve()
-    now += takes
+  const downloading =
+    (calls: string[], takes = 60_000) =>
+    async () => {
+      calls.push('stage')
+      await Promise.resolve()
+      now += takes
 
-    return { stagedFullName: 'Hermes_2', version: '2.0.0.0' }
-  }
+      return { stagedFullName: 'Hermes_2', version: '2.0.0.0' }
+    }
 
   it.each([
     ['this press started', 60_000, async () => null],
     ['this press started and finished at once', 0, async () => null],
     ['was already under way', 60_000, (strategy: AppInstallerStrategy) => strategy.prepare()],
     ['was almost done', 500, (strategy: AppInstallerStrategy) => strategy.prepare()]
-  ])('stops the install before anything is torn down, and the confirmed one does not download again: a download %s', async (_case, takes, begin) => {
-    const stages: string[] = []
-    const { deps, calls } = makeDeps({ emitUpdateProgress: event => void stages.push(event.stage) })
-    const strategy = new AppInstallerStrategy({ ...deps, activeWork: asks(calls, [chat]), stagePackage: downloading(calls, takes) })
-    const background = begin(strategy)
+  ])(
+    'stops the install before anything is torn down, and the confirmed one does not download again: a download %s',
+    async (_case, takes, begin) => {
+      const stages: string[] = []
+      const { deps, calls } = makeDeps({ emitUpdateProgress: event => void stages.push(event.stage) })
+      const strategy = new AppInstallerStrategy({
+        ...deps,
+        activeWork: asks(calls, [chat]),
+        stagePackage: downloading(calls, takes)
+      })
+      const background = begin(strategy)
 
-    await expect(strategy.apply()).resolves.toEqual({
-      ok: false,
-      mechanism: 'app-installer',
-      error: 'active-work',
-      activeWork: [chat]
-    })
-    await background
-    expect(calls).toEqual(['prepare', 'stage', 'ask'])
-    // Every window followed the download; this one takes them all back.
-    expect(stages.at(-1)).toBe('activeWork')
+      await expect(strategy.apply()).resolves.toEqual({
+        ok: false,
+        mechanism: 'app-installer',
+        error: 'active-work',
+        activeWork: [chat]
+      })
+      await background
+      expect(calls).toEqual(['prepare', 'stage', 'ask'])
+      // Every window followed the download; this one takes them all back.
+      expect(stages.at(-1)).toBe('activeWork')
 
-    calls.length = 0
-    await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ handedOff: true })
-    expect(calls).toEqual(['relaunch-marker', 'teardown', 'quit'])
-  })
+      calls.length = 0
+      await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ handedOff: true })
+      expect(calls).toEqual(['relaunch-marker', 'teardown', 'quit'])
+    }
+  )
 
   it('stops one downloaded before when looking for a newer one took a while', async () => {
     const { deps, calls } = makeDeps()
@@ -677,9 +686,11 @@ describe('work that starts while the update downloads', () => {
       }
     })
 
-    await expect(new AppInstallerStrategy({ ...deps, activeWork: asks(calls, [chat]) }).apply()).resolves.toMatchObject({
-      error: 'active-work'
-    })
+    await expect(new AppInstallerStrategy({ ...deps, activeWork: asks(calls, [chat]) }).apply()).resolves.toMatchObject(
+      {
+        error: 'active-work'
+      }
+    )
     expect(calls).toEqual(['prepare', 'verify', 'ask'])
   })
 
@@ -690,14 +701,24 @@ describe('work that starts while the update downloads', () => {
     expect(idle.calls).toEqual(['prepare', 'stage', 'ask', 'relaunch-marker', 'teardown', 'quit'])
 
     const quick = makeDeps()
-    const staged = new AppInstallerStrategy({ ...quick.deps, activeWork: asks(quick.calls, [chat]), stagePackage: downloading(quick.calls) })
+    const staged = new AppInstallerStrategy({
+      ...quick.deps,
+      activeWork: asks(quick.calls, [chat]),
+      stagePackage: downloading(quick.calls)
+    })
     await staged.prepare()
     await expect(staged.apply()).resolves.toMatchObject({ handedOff: true })
     expect(quick.calls).not.toContain('ask')
 
     const confirmed = makeDeps()
-    const sure = { ...confirmed.deps, activeWork: asks(confirmed.calls, [chat]), stagePackage: downloading(confirmed.calls) }
-    await expect(new AppInstallerStrategy(sure).apply({ confirmActiveWork: true })).resolves.toMatchObject({ handedOff: true })
+    const sure = {
+      ...confirmed.deps,
+      activeWork: asks(confirmed.calls, [chat]),
+      stagePackage: downloading(confirmed.calls)
+    }
+    await expect(new AppInstallerStrategy(sure).apply({ confirmActiveWork: true })).resolves.toMatchObject({
+      handedOff: true
+    })
     expect(confirmed.calls).not.toContain('ask')
   })
 })
@@ -705,8 +726,13 @@ describe('work that starts while the update downloads', () => {
 describe('AppInstallerStrategy.activeWork', () => {
   const client = (activeWork?: AppInstallerStrategyDeps['activeWork']) =>
     createAppInstallerStrategy({
-      ...makeDeps().deps, activeWork, app: { getPath: () => '', quit: () => {} }, openPath: async () => '',
-      identityName: 'Hermes', resourcesPath: '', log: () => {}
+      ...makeDeps().deps,
+      activeWork,
+      app: { getPath: () => '', quit: () => {} },
+      openPath: async () => '',
+      identityName: 'Hermes',
+      resourcesPath: '',
+      log: () => {}
     })
 
   it('names what the package gateways are doing, and nothing for Light, which runs none', async () => {

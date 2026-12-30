@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const revealTreePane = vi.hoisted(() => vi.fn())
 
-vi.mock('@/components/pane-shell/tree/store', () => ({
+vi.mock('@/components/pane-shell/tree/store', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   revealTreePane: (...args: unknown[]) => revealTreePane(...args)
 }))
 

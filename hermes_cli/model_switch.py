@@ -358,9 +358,8 @@ def resolve_startup_model_route(
     (``anthropic/claude-opus-4.6`` on OpenRouter) the input stays on the aggregator — a
     ``providers:`` block for the same vendor must not steal the route. ``alias_config`` is a
     caller's config snapshot to read aliases from instead of the process-global cache. ``pinned_provider``
-    is the provider a config-sourced model came with: a non-``custom`` prefix naming another provider
-    stays in the model id (an endpoint may require ``hf:`` on the wire) and the pin falls through to
-    the caller's ladder, where the runtime refuses an unknown pin by name (#125578)."""
+    is a config-sourced model's provider: a prefix naming another provider (not ``custom:``/``moa:``) stays
+    in the model id, as ``hf:`` must on some endpoints, and the runtime refuses an unknown pin (#125578)."""
     raw = _clean(raw_model)
     if not raw:
         return None
@@ -385,15 +384,16 @@ def resolve_startup_model_route(
     # accepts. Left undecoded, the configured default provider receives the unsplit string as
     # the model name and the whole prompt goes to its endpoint before it 404s (#73943). The
     # configured ids come from the caller's config, the same source the ``/`` branch below uses.
-    from hermes_cli.models import normalize_provider, parse_model_input
-    from hermes_cli.providers import custom_provider_slug
+    from hermes_cli.models import parse_model_input
+    from hermes_cli.providers import custom_provider_slug, provider_identity
     custom_ids = {custom_provider_slug(str(entry.get("name") or key), str(key))
                   for key, entry in (user_providers or {}).items() if isinstance(entry, dict)}
     custom_ids.update(custom_provider_slug(str(entry.get("name") or ""))
                       for entry in (custom_providers or []) if isinstance(entry, dict) and _clean(entry.get("name")))
     qualified_provider, qualified_model = parse_model_input(raw, "", custom_ids=custom_ids)
-    pin = normalize_provider(pinned_provider) if _clean(pinned_provider) else "auto"
-    if qualified_provider and pin != "auto" and not qualified_provider.startswith("custom") and qualified_provider != pin:
+    pin = provider_identity(pinned_provider) if _clean(pinned_provider) else "auto"
+    if (qualified_provider and pin != "auto" and raw.split(":", 1)[0].strip().lower() not in ("custom", "moa")
+            and provider_identity(qualified_provider) != pin):
         return StartupModelRoute(model=raw)
     if qualified_provider:
         return StartupModelRoute(model=qualified_model, provider=qualified_provider)

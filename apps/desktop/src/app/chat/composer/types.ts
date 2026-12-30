@@ -67,9 +67,9 @@ export interface ChatBarProps {
   /** The tile's routed profile: scopes the slash palette while a draft has no session yet. */
   profile?: string | null
   cwd?: string | null
-  /** The redesign's empty-chat landing around the composer: the greeting that sits above it and
-   *  optional agent starter pills below it, moving with it wherever it docks. */
-  landing?: { above: ReactNode; below?: ReactNode }
+  /** The redesign's empty-chat landing around the composer: the greeting that sits above it, moving
+   *  with it wherever it docks. */
+  landing?: { above: ReactNode }
   // `advance`: an interrupt that exists to reach the queue (Send now), not a person's Stop.
   onCancel: (intent?: 'advance') => Promise<void> | void
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>

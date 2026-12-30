@@ -1143,7 +1143,7 @@ class CheckpointManager:
 
     def list_checkpoints(self, working_dir: str) -> list[dict]:
         """List available checkpoints for a directory (most recent first)."""
-        abs_dir = str(_normalize_path(working_dir))
+        abs_dir = self.checkpoint_dir_for(working_dir)
         store = _store_path()
 
         if not (store / "HEAD").exists():
@@ -1233,7 +1233,7 @@ class CheckpointManager:
         if hash_err:
             return {"success": False, "error": hash_err}
 
-        abs_dir = str(_normalize_path(working_dir))
+        abs_dir = self.checkpoint_dir_for(working_dir)
         store = _store_path()
 
         if not (store / "HEAD").exists():
@@ -1345,12 +1345,16 @@ class CheckpointManager:
         if hash_err:
             return {"success": False, "error": hash_err}
 
-        abs_dir = str(_normalize_path(working_dir))
+        # The caller names files relative to its own cwd, which may be a subdirectory of the
+        # project root the checkpoint was filed under.
+        cwd_dir = str(_normalize_path(working_dir))
+        abs_dir = self.checkpoint_dir_for(working_dir)
 
         if file_path:
-            path_err = _validate_file_path(file_path, abs_dir)
+            path_err = _validate_file_path(file_path, cwd_dir)
             if path_err:
                 return {"success": False, "error": path_err}
+            file_path = os.path.relpath(os.path.join(cwd_dir, file_path), abs_dir)
 
         store = _store_path()
 
@@ -1597,13 +1601,19 @@ class CheckpointManager:
     def get_working_dir_for_path(self, file_path: str) -> str:
         """Resolve a file path to its working directory for checkpointing."""
         path = _normalize_path(file_path)
-        if path.is_dir():
-            candidate = path
-        else:
-            candidate = path.parent
+        return self.checkpoint_dir_for(str(path if path.is_dir() else path.parent))
+
+    def checkpoint_dir_for(self, directory: str) -> str:
+        """The project directory a chat's ``cwd`` checkpoints under.
+
+        Creation files a file's snapshot under its nearest marker project root
+        (``get_working_dir_for_path``); reads asked with a chat's cwd resolve the same root here, so
+        a chat working in a project subfolder lists, diffs and restores the checkpoints its edits made.
+        """
+        candidate = _normalize_path(directory)
 
         # An explicitly checkpointed root owns its ledger even when an
-        # ancestor carries a project marker. Prefer the nearest owner.
+        # ancestor carries a project marker; otherwise the nearest marker wins.
         roots = [Path(meta["workdir"]) for meta in _list_projects(_store_path()) if meta.get("workdir")]
         owners = [root for root in roots if candidate.is_relative_to(root)]
         if owners:

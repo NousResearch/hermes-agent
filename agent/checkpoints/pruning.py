@@ -133,10 +133,10 @@ class Pruner:
         if len(commits) > keep_count + slack:
             self._rewrite(ref, commits, commits[-keep_count:], gc=False)
 
-    def _drop_headroom(self, refs: list[str], keep_count: int) -> bool:
-        """A known caller policy enables the optimization, but never sets another ref's limit."""
-        if keep_count <= 0:
-            return False
+    def _drop_headroom(self, refs: list[str]) -> bool:
+        """Cut each ref back to the one limit its whole history records. The caller's own count has no
+        say: it may be missing, invalid or another writer's, and passing over proven slack for that
+        costs a listed snapshot instead. Unproven history reads as limit 0, which no length satisfies."""
         dropped = False
         for ref in refs:
             commits, limit = self._history(ref)
@@ -145,7 +145,7 @@ class Pruner:
                 dropped = True
         return dropped
 
-    def drop_one_round(self, cap_bytes: int, keep_count: int) -> bool:
+    def drop_one_round(self, cap_bytes: int) -> bool:
         """Over the cap on the take path: drop the oldest snapshot of every project once and
         defer the gc. A rewrite's objects stay on disk until that gc, so while one is pending
         the size cannot have moved and another round is judged on a stale number: dropping
@@ -156,7 +156,7 @@ class Pruner:
         if cap_bytes <= 0 or self.gc_pending() or self.dir_size(self.store) <= cap_bytes:
             return False
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
-        if self._drop_headroom(refs, keep_count):
+        if self._drop_headroom(refs):
             return False
         changed = False
         for ref in refs:
@@ -168,15 +168,15 @@ class Pruner:
 
     def enforce_size(self, cap_bytes: int, keep_count: int = 0) -> bool:
         """Periodic prune: gc per round (the measurement only moves after a repack) until the
-        store fits. Returns whether it did; a failed Git step raises immediately. ``keep_count`` is
-        the caller's count budget; 0 disables preferential headroom removal."""
+        store fits. Returns whether it did; a failed Git step raises immediately. ``keep_count``, the
+        caller's configured count, decides nothing: each ref's own record says what is headroom."""
         if cap_bytes <= 0 or self.dir_size(self.store) <= cap_bytes:
             return True
         self.reclaim()
         if self.dir_size(self.store) <= cap_bytes:
             return True
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
-        if self._drop_headroom(refs, keep_count):
+        if self._drop_headroom(refs):
             self.reclaim()
             if self.dir_size(self.store) <= cap_bytes:
                 return True

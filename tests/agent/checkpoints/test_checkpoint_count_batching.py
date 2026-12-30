@@ -148,7 +148,7 @@ def _prune_command():
 
 @pytest.mark.parametrize("prune", [maintenance.auto_prune_from_config, _prune_command])
 def test_maintenance_gives_up_hidden_history_before_any_listed_snapshot(base, crowded, prune):
-    """Both callers pass on the configured limit; without it the hidden snapshot counts like any other."""
+    """Both callers give up the snapshot ``busy`` itself records as past its limit, and nothing of ``quiet``."""
     manager, quiet, busy = crowded
     (base.parent / "config.yaml").write_text(
         "checkpoints: {enabled: true, max_snapshots: 5, max_total_size_mb: 1, retention_days: 0}\n", encoding="utf-8")
@@ -298,6 +298,56 @@ def test_optional_count_does_not_block_cleanup(tmp_path, base, monkeypatch, capl
     assert budgets == [budget]
     if not budget:
         assert "max_snapshots" in caplog.text
+
+
+@pytest.mark.parametrize("prune", [maintenance.auto_prune_from_config, _prune_command])
+@pytest.mark.parametrize("value,quiet_limits", [
+    *(pytest.param(value, [10] * 3, id=str(value)) for value in ("bad", "null", "0", "-1", None, "5")),
+    # Control: the limit rose from five to ten, so all six are listed and mixed writers prove no slack.
+    *(pytest.param(value, [5] * 5 + [10], id=f"{value}-mixed-quiet") for value in ("null", "5")),
+])
+def test_proven_slack_goes_first_whatever_count_is_configured(tmp_path, base, prune, value, quiet_limits):
+    """Maintenance also runs with creation off and the count omitted or unusable. ``hot`` itself proves that
+    its large snapshot is unlisted; ``quiet`` sorts first, so a plain round would take from it first."""
+    quiet, hot = sorted((tmp_path / name for name in ("a", "b")), key=lambda p: checkpoints._project_hash(str(p)))
+    quiet.mkdir()
+    hot.mkdir()
+    writers = {limit: checkpoints.CheckpointManager(enabled=True, max_snapshots=limit, max_total_size_mb=0)
+               for limit in (5, 10)}
+    (hot / "large.bin").write_bytes(os.urandom(1_300_000))
+    _take(writers[10], hot, "hidden")
+    (hot / "large.bin").unlink()
+    for i in range(10):
+        _take(writers[10], hot, f"hot-{i}", small=f"hot {i}")
+    for i, limit in enumerate(quiet_limits):
+        _take(writers[limit], quiet, f"quiet-{i}", small=f"quiet {i}")
+    store = checkpoints._store_path()
+
+    def listed():
+        return _reasons(writers[10], quiet), _reasons(writers[10], hot)
+
+    def oldest_blob(project, name):
+        ref = checkpoints._ref_name(checkpoints._project_hash(str(project)))
+        ok, blob, error = checkpoints._run_git(["rev-parse", f"{ref}~{_kept(project) - 1}:{name}"], store, str(project))
+        assert ok, error
+        return blob
+
+    before, unique, hidden = listed(), oldest_blob(quiet, "small.txt"), oldest_blob(hot, "large.bin")
+    assert [len(rows) for rows in before] == [len(quiet_limits), 10] and "hidden" not in before[1]
+    assert (_kept(quiet), _kept(hot)) == (len(quiet_limits), 11)
+    assert checkpoints._dir_size_bytes(store) > 1024 * 1024
+    count = "" if value is None else f"  max_snapshots: {value}\n"
+    (base.parent / "config.yaml").write_text(
+        "checkpoints:\n  enabled: false\n  auto_prune: true\n  max_total_size_mb: 1\n"
+        f"  retention_days: 0\n  min_interval_hours: 0\n{count}", encoding="utf-8")
+    prune()
+
+    assert listed() == before
+    assert (_kept(quiet), _kept(hot)) == (len(quiet_limits), 10)
+    assert checkpoints._dir_size_bytes(store) <= 1024 * 1024
+    survives = [checkpoints._run_git(["cat-file", "-e", blob], store, str(quiet), allowed_returncodes={1, 128})[0]
+                for blob in (unique, hidden)]
+    assert survives == [True, False]  # a real gc ran and took only the unlisted payload
 
 
 @pytest.mark.parametrize("cap_mb", [0, 1, 500])

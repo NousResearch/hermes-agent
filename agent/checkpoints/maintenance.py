@@ -163,9 +163,9 @@ def prune_checkpoints(
 
     Additionally, if ``max_total_size_mb > 0`` and the store exceeds that
     after orphan/stale pruning, the oldest commit per remaining project is
-    dropped until the store is under the cap. When ``max_snapshots`` is positive,
-    reclaim each project's proven batching headroom first. Zero means the
-    caller's policy is unknown, so only ordinary size pruning applies.
+    dropped until the store is under the cap. Each project's proven batching
+    headroom goes first, by the limit its own snapshots record. The caller's
+    ``max_snapshots`` (0 when unknown) neither enables nor bounds that.
 
     Legacy-archive dirs (``legacy-*``) older than ``retention_days`` are
     also deleted.
@@ -429,7 +429,8 @@ def maybe_auto_prune_checkpoints(
 
 
 def maintenance_snapshot_limit(cfg: object) -> int:
-    """Unknown count disables only headroom priority, not age or size maintenance.
+    """The configured count, or 0 with a warning when it is not a positive integer. Pruning does not
+    depend on it: what counts as headroom follows the limit each project's own snapshots record.
 
     The config loader supplies the writer default for an omitted setting.
     """
@@ -441,7 +442,7 @@ def maintenance_snapshot_limit(cfg: object) -> int:
             pass
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
-    logger.warning("Invalid checkpoints.max_snapshots; pruning without count headroom priority")
+    logger.warning("Invalid checkpoints.max_snapshots; pruning by the limit each project's snapshots record")
     return 0
 
 

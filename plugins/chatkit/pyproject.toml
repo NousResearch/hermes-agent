@@ -1,0 +1,19 @@
+[project]
+name = "hermes-chatkit"
+version = "0.1.0"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "anyio==4.16.0",
+    "httpx==0.28.1",
+    "openai-chatkit==1.6.5",
+    "starlette==1.10.0",
+    "sse-starlette==3.7.0",
+    "uvicorn==0.54.0",
+    "websockets==17.4",
+]
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

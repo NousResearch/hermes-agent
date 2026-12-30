@@ -20,11 +20,12 @@ from __future__ import annotations
 from typing import Any, Optional
 
 
-def _is_sent_row(msg: Any) -> bool:
+def _is_sent_row(msg: Any, is_codex_interim) -> bool:
     """An assistant row the model did not write in this turn, e.g. a ``gateway.mirror`` copy of ``hermes send``.
-    Mirror metadata is not stored; what tells the row apart is that a model reply carries a finish reason."""
+    Mirror metadata is not stored; what tells the row apart is plain assistant text with no finish reason."""
     return (isinstance(msg, dict) and msg.get("role") == "assistant"
-            and not msg.get("tool_calls") and not msg.get("finish_reason"))
+            and not msg.get("tool_calls") and not msg.get("finish_reason")
+            and not is_codex_interim(msg) and isinstance(msg.get("content"), str))
 
 
 def rejoin_results_behind_sent_rows(messages: list[dict]) -> tuple[list[dict], int]:
@@ -34,8 +35,8 @@ def rejoin_results_behind_sent_rows(messages: list[dict]) -> tuple[list[dict], i
     passes read only the run directly behind the calls, so B would replay as UNKNOWN or vanish with its call.
     The search ends at the first row that is neither a result nor a sent row, and only a result that answers
     a still unanswered call moves. Runs before the batch projection, which would write B's notice."""
-    from session_rules.recovery import _run_ownership, tool_run_end
-    from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids
+    from session_rules.recovery import _run_ownership, is_projected_orphan, tool_run_end
+    from session_rules.turns import TOOL_CALL_UIDS, _is_codex_interim, ordered_tool_call_uids
 
     rejoined: Optional[list[dict]] = None
     repairs = 0
@@ -47,16 +48,17 @@ def rejoin_results_behind_sent_rows(messages: list[dict]) -> tuple[list[dict], i
             continue
         start = index
         run_end = index = tool_run_end(messages, start)
-        while index < len(messages) and _is_sent_row(messages[index]):
+        while index < len(messages) and _is_sent_row(messages[index], _is_codex_interim):
             index = tool_run_end(messages, index + 1)
-        if not any(row["role"] == "tool" for row in messages[run_end:index]):
+        if not any(row["role"] == "tool" and not is_projected_orphan(row) for row in messages[run_end:index]):
             continue  # nothing was cut off: the usual batch, followed by its reply
         calls = msg["tool_calls"]
         uids = ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS))
         run, behind = messages[start:run_end], []
         answered = _run_ownership(calls, uids, run)[5]
         for row in messages[run_end:index]:
-            owned = _run_ownership(calls, uids, [*run, row])[5] if row["role"] == "tool" else answered
+            is_real_tool = row["role"] == "tool" and not is_projected_orphan(row)
+            owned = _run_ownership(calls, uids, [*run, row])[5] if is_real_tool else answered
             if len(owned) > len(answered):
                 run.append(row)
                 answered = owned

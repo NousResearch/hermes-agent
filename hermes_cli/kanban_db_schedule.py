@@ -155,15 +155,21 @@ def check_reason_time_drift(reason: Optional[str], deadline: int, *,
     if not reason or deadline is None:
         return []
     hits: list[dict] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for match in _REASON_TIME_RE.finditer(reason):
         stated = f"{match.group('hh')}:{match.group('mm')}"
-        if stated in seen:
+        # Dedupe on time + zone spec, not time alone: "18:06 PT" and
+        # "18:06 UTC" share an hh:mm but are different instants, so each
+        # spec must be checked (a drift in one must not hide the other).
+        spec = (match.group("off") or "").replace(":", "").upper() or \
+            (match.group("zone") or "").upper()
+        key = (stated, spec)
+        if key in seen:
             continue
         candidates = _reason_time_candidates(match, deadline)
         if not candidates:
             continue
-        seen.add(stated)
+        seen.add(key)
         closest = min(candidates, key=lambda c: abs(c - deadline))
         drift = abs(closest - deadline)
         if drift > tolerance:

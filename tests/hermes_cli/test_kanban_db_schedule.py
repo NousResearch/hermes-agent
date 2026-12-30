@@ -351,6 +351,20 @@ def test_reason_time_drift_offset_and_utc_forms():
     assert len(kbs.check_reason_time_drift("Retry at 02:06 UTC", stored + 3600)) == 1
 
 
+def test_reason_time_drift_same_time_two_zones_both_checked():
+    # Same hh:mm in two zones are different instants: the second must not be
+    # swallowed by hh:mm-only dedup. Stored = 18:06 UTC, which agrees with
+    # "18:06 UTC" but is 8h from "18:06 PT".
+    stored = int(datetime.datetime(2026, 12, 29, 18, 6, tzinfo=datetime.UTC).timestamp())
+    hits = kbs.check_reason_time_drift("Retry at 18:06 UTC or 18:06 PT", stored)
+    assert len(hits) == 1
+    assert hits[0]["stated"] == "18:06"
+    assert hits[0]["drift_seconds"] == 8 * 3600
+    # Exact duplicate spec still dedupes to one hit.
+    assert len(kbs.check_reason_time_drift("Retry at 18:06 PT, again 18:06 PT",
+                                           stored)) == 1
+
+
 def test_scheduled_drift_report_scans_parked_tasks(kanban_home):
     with kbc.connect() as conn:
         t = kb.create_task(conn, title="wait", assignee="ops")

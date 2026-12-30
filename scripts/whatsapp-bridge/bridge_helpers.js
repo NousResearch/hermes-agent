@@ -23,27 +23,30 @@ export function normalizeWhatsAppId(value) {
   return String(value).replace(/:\d+(?=@)/, '').replace(/:\d+$/, '');
 }
 
-// Carry an inner message but are not a new message to answer: an edit, a comment,
-// a status post, a picture that belongs to an event or a poll option.
-const UNPEELED_WRAPPERS = new Set([
-  'editedMessage', 'commentMessage', 'groupStatusMessage', 'groupStatusMessageV2',
-  'statusAddYours', 'eventCoverImage', 'pollCreationOptionImageMessage',
-]);
+// Wrappers around an ordinary message, outermost first when one message carries several.
+// View-once voice notes (viewOnceMessageV2Extension) are left out on purpose: peeling one saves
+// a recording meant to disappear.
+const MESSAGE_WRAPPERS = [
+  'ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'documentWithCaptionMessage',
+  'associatedChildMessage', 'groupMentionedMessage', 'botInvokeMessage', 'questionMessage',
+  'lottieStickerMessage', 'pollCreationMessageV4',
+];
+
+// The message and every layer inside its wrappers, outermost first. They nest; a decoded
+// wrapper with nothing inside holds null and stays as it came.
+function messageLayers(content) {
+  const layers = [content];
+  for (let i = 0; i < 8; i++) {
+    const outer = layers.at(-1);
+    const wrapper = MESSAGE_WRAPPERS.find((key) => outer?.[key]?.message);
+    if (!wrapper) break;
+    layers.push(outer[wrapper].message);
+  }
+  return layers;
+}
 
 function unwrapMessageEnvelopes(content) {
-  let cur = content;
-  // WhatsApp keeps adding wrappers (view-once, @group mention, animated sticker, HD copy),
-  // all shaped `{ message: <inner> }`: peel by shape, because a wrapper missing from a list
-  // reads as an empty message and is dropped. They nest; a decoded wrapper with nothing
-  // inside holds null and stays as it came.
-  for (let i = 0; i < 8 && cur; i++) {
-    const wrapper = Object.entries(cur).find(([key, value]) => (
-      value?.message && typeof value.message === 'object' && !UNPEELED_WRAPPERS.has(key)
-    ));
-    if (!wrapper) break;
-    cur = wrapper[1].message;
-  }
-  return cur;
+  return messageLayers(content).at(-1);
 }
 
 // messageAssociation types whose child is a better copy of the parent's own photo or video:
@@ -52,9 +55,11 @@ const SAME_MEDIA_ASSOCIATIONS = new Set([5, 10, 19]);
 
 /** Id of the message this one is only a higher-quality copy of, or null. */
 export function duplicateMediaParentId(msg) {
-  const association = msg?.message?.messageContextInfo?.messageAssociation
-    || getMessageContent(msg).messageContextInfo?.messageAssociation;
-  return SAME_MEDIA_ASSOCIATIONS.has(association?.associationType) ? association.parentMessageKey?.id || null : null;
+  for (const layer of messageLayers(msg?.message)) {
+    const association = layer?.messageContextInfo?.messageAssociation;
+    if (SAME_MEDIA_ASSOCIATIONS.has(association?.associationType)) return association.parentMessageKey?.id || null;
+  }
+  return null;
 }
 
 export function getMessageContent(msg) {

@@ -311,9 +311,9 @@ const messageStore = createBoundedMessageStore(512);
 // uncaptioned photo/video/document/voice note can still surface the original
 // file — see createQuotedMediaCache's doc comment in bridge_helpers.js.
 const quotedMediaCache = createQuotedMediaCache(512);
-// Inbound extractions by message id, stored before their download finishes: the HD copy of a
+// Inbound extractions, stored before their download finishes: the HD copy of a
 // photo can arrive while the normal copy is still downloading.
-const inboundExtractions = createBoundedMessageStore(512);
+const inboundExtractions = createBoundedMessageStore(512); // by chat and message id
 
 function normalizePollUpdateOptions(aggregation, pollUpdateMessage, meId) {
   const selected = [];
@@ -877,7 +877,7 @@ async function startSocket() {
 
       // One photo, one turn: skip the HD copy when the normal copy was delivered.
       // Await only then: yielding here would let the copy overtake its own parent's registration below.
-      const normalCopy = inboundExtractions.get(duplicateMediaParentId(msg));
+      const normalCopy = inboundExtractions.get(`${chatId}:${duplicateMediaParentId(msg)}`);
       if (normalCopy && (await normalCopy.extraction).mediaUrls.length) {
         emitDebugEvent({ stage: 'ignored', reason: 'hd_copy_of_delivered_media', chatId: redactWhatsAppId(chatId) });
         continue;
@@ -898,7 +898,7 @@ async function startSocket() {
         },
         lookupQuotedMedia: (quotedChatId, quotedMessageId) => quotedMediaCache.get(quotedChatId, quotedMessageId),
       });
-      inboundExtractions.remember({ key: msg.key, extraction });
+      inboundExtractions.remember({ key: { id: `${chatId}:${msg.key.id}` }, extraction });
       const event = await extraction;
       event.fromOwner = fromOwner;
 

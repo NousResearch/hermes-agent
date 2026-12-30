@@ -7,6 +7,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 // WhatsApp sends an HD photo twice: a normal copy, then the HD copy naming it as parent.
+// Message ids are only unique within a chat, so the same id in another chat is another photo.
 test('bridge.js delivers an HD photo once, and the HD copy when the normal copy failed', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'hermes-hd-copy-'));
   const bridge = new URL('./bridge.js', import.meta.url);
@@ -33,14 +34,14 @@ test('bridge.js delivers an HD photo once, and the HD copy when the normal copy 
       export function makeWASocket({ auth }) {
         const socket = { ev: new EventEmitter(), ws: new EventEmitter(), authState: auth, user: { id: '1:1@s.whatsapp.net' } };
         const upsert = (...messages) => socket.ev.emit('messages.upsert', { type: 'notify',
-          messages: messages.map(([id, message]) => ({ key: { id, remoteJid: '2@lid', fromMe: false }, message })) });
+          messages: messages.map(([id, message, remoteJid = '2@lid']) => ({ key: { id, remoteJid, fromMe: false }, message })) });
         const photo = { imageMessage: { mimetype: 'image/jpeg' } };
         const hdCopy = (parent) => [parent + '-hd', { associatedChildMessage: { message: photo },
           messageContextInfo: { messageAssociation: { associationType: 10, parentMessageKey: { id: parent } } } }];
         setImmediate(() => {
           upsert(['ok', photo]);
           upsert(['broken', photo]);
-          upsert(hdCopy('ok'), hdCopy('broken'), ['last', { conversation: 'done' }]);
+          upsert(hdCopy('ok'), hdCopy('broken'), [...hdCopy('ok'), '3@lid'], ['last', { conversation: 'done' }]);
           setImmediate(() => { settle.ok.resolve(Buffer.from('sd')); settle.broken.reject(new Error('gone')); });
         });
         return socket;
@@ -75,7 +76,7 @@ test('bridge.js delivers an HD photo once, and the HD copy when the normal copy 
       child.once('exit', () => reject(new Error(output)));
     });
     assert.deepEqual(lines.map(event => event.reason || event.mediaType || 'text').sort(),
-      ['hd_copy_of_delivered_media', 'image', 'image', 'image', 'text'], output);
+      ['hd_copy_of_delivered_media', 'image', 'image', 'image', 'image', 'text'], output);
   } finally {
     if (child && child.exitCode === null) {
       const exited = new Promise(resolve => child.once('exit', resolve));

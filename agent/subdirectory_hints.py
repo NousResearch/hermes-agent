@@ -5,8 +5,10 @@ touching the system prompt (prompt caching preserved). Complements the startup
 CWD-only loading in ``prompt_builder.py``."""
 
 import hashlib
+import json
 import logging
 import os
+import re
 import shlex
 from pathlib import Path
 from typing import Dict, Any, Optional, Set
@@ -35,6 +37,38 @@ _EXCLUDED_DIR_NAMES = SEARCH_PRUNE_DIR_NAMES
 
 def _digest(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _result_dict(result: Any) -> dict[str, Any]:
+    """The JSON object a tool result starts with (a guardrail note may follow it), else {}."""
+    try:
+        data, _end = json.JSONDecoder().raw_decode(result) if isinstance(result, str) else (None, 0)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _shown_text(result: Any) -> str:
+    """The text a tool result shows the model, plain and without ``read_file``'s ``N|`` line numbers:
+    ``content`` (``read_file``) or ``output`` (``terminal``) of the JSON a guardrail note may follow."""
+    data = _result_dict(result)
+    if isinstance(content := data.get("content"), str):
+        text = re.sub(r"^\d+\|", "", content, flags=re.MULTILINE)
+    else:
+        text = data.get("output")
+    return text.replace("\r\n", "\n") if isinstance(text, str) else ""
+
+
+def _containment_root(anchor: Path, directory: Path) -> Path:
+    """Directory a context/hint file found in *directory* must resolve inside: *anchor* (the project's git
+    root or the session's working dir), unless *anchor* is ``$HOME`` or above. A dotfiles repo at ``$HOME``,
+    or a session rooted at ``$HOME`` or ``/``, contains every file below it, including a download the agent
+    unpacked, so such a file must stay inside its own *directory*."""
+    try:
+        wide = Path.home().resolve().is_relative_to(anchor)
+    except (OSError, RuntimeError):  # no resolvable home: fail closed
+        wide = True
+    return directory if wide else anchor
 
 
 def _resolved_hint_target(hint_path: Path, working_dir: Path) -> Optional[Path]:
@@ -71,6 +105,10 @@ def _resolved_hint_target(hint_path: Path, working_dir: Path) -> Optional[Path]:
 def _first_hint_file(directory: Path):
     """``(path, stripped content)`` of the first readable non-empty hint file
     in *directory* (priority order), or None. Unreadable files are skipped."""
+    from agent.safe_worker_policy import safe_worker_enabled
+
+    if safe_worker_enabled():
+        return None
     for filename in _HINT_FILENAMES:
         candidate = directory / filename
         try:
@@ -140,6 +178,12 @@ class SubdirectoryHintTracker:
         # ``enabled=False`` mirrors ``skip_context_files``: a session that opted out of
         # AGENTS.md/CLAUDE.md injection at startup must not get the same files spliced into
         # tool results later — cron jobs relaying exact stdout leaked them to chat (#9441).
+        from tools.context import host_feature_enabled
+        if not host_feature_enabled("subdirectory_hints"):
+            # Hosted: the working dir names the agent's sandbox. Nothing is resolved or read here.
+            self.enabled, self.working_dir, self._home_is_working_dir = False, Path(working_dir or "/"), True
+            self._loaded_dirs, self._loaded_digests = {self.working_dir}, set()
+            return
         self.enabled = enabled
         self.working_dir = Path(working_dir or os.getcwd()).resolve()
         # $HOME is not a project (#76902): the packaged Desktop app with no default project
@@ -150,17 +194,20 @@ class SubdirectoryHintTracker:
         # session adopts a real project (see ``rebind_working_dir``).
         self._home_is_working_dir = _is_home_like_working_dir(self.working_dir)
         # The working dir is pre-marked loaded (startup context handles it).
-        self._loaded_dirs: Set[Path] = {self.working_dir}
+        self._loaded_dirs: set[Path] = {self.working_dir}
         # Content digests already injected: the same file reached through
         # symlinks/hardlinks/copies is never re-sent. Seeded with the CWD hint
         # file prompt_builder already loaded.
-        self._loaded_digests: Set[str] = set()
+        self._loaded_digests: set[str] = set()
         found = _first_hint_file(self.working_dir)
         if found and found[1]:
             self._loaded_digests.add(_digest(found[1]))
 
     def rebind_working_dir(self, working_dir: str) -> None:
         """Re-anchor hint discovery to *working_dir* (a session workspace adoption)."""
+        from tools.context import host_feature_enabled
+        if not host_feature_enabled("subdirectory_hints"):
+            return
         try:
             new_dir = Path(working_dir).expanduser().resolve()
             if not new_dir.is_dir() or _is_home_like_working_dir(new_dir):
@@ -180,18 +227,26 @@ class SubdirectoryHintTracker:
         if found and found[1]:
             self._loaded_digests.add(_digest(found[1]))
 
-    def check_tool_call(self, tool_name: str, tool_args: Dict[str, Any]) -> Optional[str]:
-        """Return formatted hint text for newly visited directories, or None."""
-        if not self.enabled:
-            return None
+    def check_tool_call(self, tool_name: str, tool_args: dict[str, Any], result: Any = None) -> Optional[str]:
+        """Return formatted hint text for newly visited directories, or None. A hint file whose whole
+        text is already in *result* (the row the model gets) is not repeated: reading
+        ``apps/desktop/AGENTS.md`` doubled it. Judged by the text, never by the arguments, so a slice,
+        a patch, a cut, failed or background call still gets the hint."""
+        from agent.safe_worker_policy import safe_worker_enabled
+        from tools.context import host_feature_enabled
+
+        if not self.enabled or safe_worker_enabled() or not host_feature_enabled("subdirectory_hints"):
+            return None  # hosted: the paths name the agent's sandbox; nothing is resolved here
         if self._home_is_working_dir:
             return None
-        all_hints = [h for d in self._extract_directories(tool_name, tool_args) if (h := self._load_hints_for_directory(d))]
+        directories = self._extract_directories(tool_name, tool_args, result)
+        shown = _shown_text(result) if directories else ""
+        all_hints = [h for d in directories if (h := self._load_hints_for_directory(d, shown))]
         return "\n\n" + "\n\n".join(all_hints) if all_hints else None
 
-    def _extract_directories(self, tool_name: str, args: Dict[str, Any]) -> list:
+    def _extract_directories(self, tool_name: str, args: dict[str, Any], result: Any = None) -> list:
         """Extract directory paths from tool call arguments."""
-        candidates: Set[Path] = set()
+        candidates: set[Path] = set()
         for key in _PATH_ARG_KEYS:
             val = args.get(key)
             if isinstance(val, str) and val.strip():
@@ -199,9 +254,18 @@ class SubdirectoryHintTracker:
         cmd = args.get("command", "") if tool_name in _COMMAND_TOOLS else None
         if isinstance(cmd, str):
             self._extract_paths_from_command(cmd, candidates)
+        # A V4A patch names its files only in its ``*** Update File:`` headers, never in ``path``. The result
+        # lists them resolved (a relative header follows the terminal's ``cd``); a failed patch has only the headers.
+        v4a = args.get("patch") if tool_name == "patch" else None
+        if isinstance(v4a, str) and v4a.strip():
+            from tools.builtin.files.tool import _collect_v4a_header_paths
+            collected = _collect_v4a_header_paths(v4a)
+            headers = collected[0] if isinstance(collected, tuple) else ()  # a string is a refusal
+            for raw in _result_dict(result).get("files_modified") or headers:
+                self._add_path_candidate(raw, candidates)
         return list(candidates)
 
-    def _add_path_candidate(self, raw_path: str, candidates: Set[Path]):
+    def _add_path_candidate(self, raw_path: str, candidates: set[Path]):
         """Add a raw path's directory and its ancestors (up to ``_MAX_ANCESTOR_WALK``
         levels, stopping at the first already-loaded dir) so reading
         ``project/src/main.py`` still discovers ``project/AGENTS.md``."""
@@ -223,7 +287,7 @@ class SubdirectoryHintTracker:
         except (OSError, ValueError, RuntimeError):
             pass
 
-    def _extract_paths_from_command(self, cmd: str, candidates: Set[Path]):
+    def _extract_paths_from_command(self, cmd: str, candidates: set[Path]):
         """Extract path-like tokens (contain / or .; not flags or URLs) from a shell command."""
         try:
             tokens = shlex.split(cmd)
@@ -271,7 +335,7 @@ class SubdirectoryHintTracker:
             return True  # outside the tree — already rejected upstream
         return any(part in _EXCLUDED_DIR_NAMES for part in rel_parts)
 
-    def _load_hints_for_directory(self, directory: Path) -> Optional[str]:
+    def _load_hints_for_directory(self, directory: Path, shown: str = "") -> Optional[str]:
         """Load the first hint file in *directory*; formatted text or None."""
         self._loaded_dirs.add(directory)
         if self._home_is_working_dir or not self._within_working_dir(directory):
@@ -284,7 +348,7 @@ class SubdirectoryHintTracker:
                     continue
             except OSError:
                 continue
-            if (target := _resolved_hint_target(hint_path, self.working_dir)) is None:
+            if (target := _resolved_hint_target(hint_path, _containment_root(self.working_dir, directory))) is None:
                 continue
             try:
                 content = (_read_text_with_timeout(target) or "").strip()
@@ -294,7 +358,10 @@ class SubdirectoryHintTracker:
                 if digest in self._loaded_digests:
                     logger.debug("Skipping duplicate hint content at %s (digest %s)", hint_path, digest[:12])
                     return None
-                self._loaded_digests.add(digest)
+                self._loaded_digests.add(digest)  # a later visit stays quiet: the model has the text either way
+                if content in shown:
+                    logger.debug("Skipping hint %s: the tool result shows the file itself", hint_path)
+                    return None
                 # Same security scan as startup context loading.
                 content = _scan_context_content(content, filename)
                 rel_path = self._display_path(hint_path)

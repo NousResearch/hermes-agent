@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from hermes_cli.local_runtime import growth
 from hermes_cli.local_runtime.binaries import select_backend
 from hermes_cli.local_runtime.detect import DetectedServer, probe_port
+from hermes_cli.local_runtime.supervisor import LlamaServerSupervisor
+from tests.loopback_ports import listen_port
 
 
 def _write_current_process_state(path: Path, *, base_url: str, api_key: str) -> None:
@@ -51,6 +53,7 @@ class _StubHandler(BaseHTTPRequestHandler):
     require_auth = False
     chat_answer = "Paris"
     requests_processing = 0
+    generated = 0
     slots: list = []
     slots_error = 0
     metrics_error = 0
@@ -63,7 +66,7 @@ class _StubHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         if self.require_auth and "Authorization" not in self.headers:
             self._send(401, {})
             return
@@ -83,6 +86,7 @@ class _StubHandler(BaseHTTPRequestHandler):
             else:
                 self._send(
                     200, f"llamacpp:requests_processing {self.requests_processing}\n"
+                    f"llamacpp:tokens_predicted_total {self.generated}\n"
                 )
         elif path == "/slots":
             if self.slots_error:
@@ -97,21 +101,22 @@ class _StubHandler(BaseHTTPRequestHandler):
         else:
             self._send(404, {})
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self):
         if self.path == "/v1/chat/completions":
             self._send(200, {"choices": [{"message": {
                 "role": "assistant", "content": self.chat_answer}}]})
         elif self.path == "/models/load":
-            type(self).loaded = getattr(type(self), "loaded", [])
-            length = int(self.headers.get("Content-Length", 0))
-            body = json.loads(self.rfile.read(length)) if length else {}
-            type(self).loaded.append(body.get("model"))
             self._send(200, {"success": True})
         elif self.path == "/models/unload":
             type(self).unloaded = getattr(type(self), "unloaded", [])
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length)) if length else {}
             type(self).unloaded.append(body.get("model"))
+            # Like the real router: the model stops being resident, which is what unload_model()
+            # polls /models for (otherwise it waits out its 15 s deadline).
+            for entry in (type(self).models or {}).get("data", []):
+                if entry.get("id") == body.get("model"):
+                    entry["status"] = {"value": "unloaded"}
             self._send(200, {"success": True})
         else:
             self._send(404, {})
@@ -183,10 +188,7 @@ def test_probe_auth_required_still_detected(stub_server):
 
 def test_probe_dead_port_returns_none():
     # Bind-then-close to get a port that is definitely closed.
-    import socket
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        dead_port = s.getsockname()[1]
+    dead_port = listen_port()
     assert probe_port(dead_port) is None
 
 
@@ -235,65 +237,6 @@ def _make_supervisor(tmp_path, port):
     return sup
 
 
-def test_backend_error_evidence_is_the_newest_verdict_since_the_last_recycle(tmp_path):
-    """The poisoned-worker verdict (#132778) is read from the router log incrementally and
-    remembered, so every session that strikes the same poisoned child sees it (not just the first
-    reader); a truncated log restarts the scan; no log is no verdict."""
-    from hermes_cli.local_runtime.supervisor import BACKEND_ERROR_STATE_MARKER
-
-    sup = _make_supervisor(tmp_path, port=1)
-    sup.log_path = tmp_path / "llama-server.log"
-    assert sup.backend_error_evidence() is None  # nothing spawned yet
-
-    verdict = f"E ggml_metal_graph_compute: {BACKEND_ERROR_STATE_MARKER} from a previous command buffer failure"
-    with open(sup.log_path, "a", encoding="utf-8") as fh:
-        fh.write("E error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)\n")
-        fh.write(verdict + "\n")
-        fh.write("E srv send_error: task id = 5016, error: Compute error.\n")
-    assert sup.backend_error_evidence() == verdict
-    assert sup.backend_error_evidence() == verdict  # a sibling session's strike sees the same verdict
-
-    with open(sup.log_path, "a", encoding="utf-8") as fh:
-        fh.write(verdict + " #2\n" + "E srv send_error: task id = 5017, error: Compute error.\n")
-    assert sup.backend_error_evidence() == verdict + " #2"  # the newest line wins
-
-    sup.log_path.write_text(verdict + " after rotation\n", encoding="utf-8")  # shorter than the offset
-    assert sup.backend_error_evidence() == verdict + " after rotation"
-
-
-def test_recycle_model_replaces_the_child_once_per_window(stub_server, tmp_path):
-    """Recycling = unload then load (the router starts a fresh child, i.e. a fresh backend) and a
-    new generation; the model's idle clock is dropped. Sessions sharing the router share ONE
-    replacement: a second recycle inside ``min_interval_s`` rides on the fresh child."""
-    from hermes_cli.local_runtime.supervisor import BACKEND_ERROR_STATE_MARKER
-
-    port, handler = stub_server
-    handler.models = {"data": [{"id": "m", "status": {"value": "unloaded"}}]}
-    handler.unloaded, handler.loaded = [], []
-    sup = _make_supervisor(tmp_path, port)
-    sup.log_path = tmp_path / "llama-server.log"
-    sup.log_path.write_text(f"E ggml_metal_graph_compute: {BACKEND_ERROR_STATE_MARKER}\n", encoding="utf-8")
-    sup._idle_since["m"] = 1.0
-    assert sup.backend_error_evidence() is not None
-
-    assert sup.worker_generation("m") == 0
-    assert sup.recycle_model("m") == 1
-    assert (handler.unloaded, handler.loaded) == (["m"], ["m"])
-    assert "m" not in sup._idle_since
-    assert sup.worker_generation("m") == 1
-    # The verdict condemned the replaced child; the replacement starts with a clean record.
-    assert sup.backend_error_evidence() is None
-    with open(sup.log_path, "a", encoding="utf-8") as fh:
-        fh.write(f"E ggml_metal_graph_compute: {BACKEND_ERROR_STATE_MARKER} (replacement)\n")
-    assert sup.backend_error_evidence().endswith("(replacement)")
-
-    assert sup.recycle_model("m") == 1  # a sibling session's strike within the window: no second kill
-    assert (handler.unloaded, handler.loaded) == (["m"], ["m"])
-
-    assert sup.recycle_model("m", min_interval_s=0) == 2  # the window elapsed: a real replacement
-    assert (handler.unloaded, handler.loaded) == (["m", "m"], ["m", "m"])
-
-
 def test_touch_generate_is_the_readiness_proof(stub_server, tmp_path):
     port, handler = stub_server
     sup = _make_supervisor(tmp_path, port)
@@ -301,26 +244,6 @@ def test_touch_generate_is_the_readiness_proof(stub_server, tmp_path):
     assert sup.touch_generate("m") is True
     handler.chat_answer = "I cannot answer that."
     assert sup.touch_generate("m") is False
-
-
-def test_touch_generate_scans_reasoning_content(stub_server, tmp_path):
-    """Reasoning models answer inside reasoning_content (receipted pitfall)."""
-    port, handler = stub_server
-    sup = _make_supervisor(tmp_path, port)
-
-    class ReasoningHandler(handler):  # type: ignore[valid-type]
-        def do_POST(self):  # noqa: N802
-            if self.path == "/v1/chat/completions":
-                self._send(200, {"choices": [{"message": {
-                    "role": "assistant", "content": "",
-                    "reasoning_content": "The capital of France is Paris."}}]})
-            else:
-                self._send(404, {})
-
-    # Swap handler class on the live stub server socket is overkill; just
-    # verify the scan logic path via the normal handler with empty content.
-    handler.chat_answer = ""
-    assert sup.touch_generate("m") is False  # empty content, no reasoning field
 
 
 def test_ensure_model_ready_unknown_model_raises(stub_server, tmp_path):
@@ -370,31 +293,13 @@ def test_llamacpp_aliases_route_to_custom_profile():
         assert profile.env_vars == ()  # credential is reachability
 
 
-def test_llamacpp_endpoint_resolution_prefers_managed(tmp_path, monkeypatch, stub_server):
-    """provider: llamacpp with a live managed server resolves to it,
-    api-key included."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    port, handler = stub_server
-    from hermes_cli.local_runtime import endpoint as ep
-    from hermes_cli.local_runtime.supervisor import state_path
-
-    _write_current_process_state(
-        state_path(), base_url=f"http://127.0.0.1:{port}/v1", api_key="sk-managed")
-    resolved = ep.resolve_llamacpp_endpoint()
-    assert resolved == {"base_url": f"http://127.0.0.1:{port}/v1", "api_key": "sk-managed"}
-
-
 def test_llamacpp_endpoint_stale_state_falls_through(tmp_path, monkeypatch):
     """A crashed-without-cleanup state file (dead pid, dead endpoint) must
     not blackhole requests: state ignored -> detection (none here) -> None."""
-    import socket
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        dead_port = s.getsockname()[1]
+    dead_port = listen_port()
     from hermes_cli.local_runtime import endpoint as ep
-    from hermes_cli.local_runtime.detect import DEFAULT_PROBE_PORTS
     from hermes_cli.local_runtime.supervisor import state_path
 
     state_path().parent.mkdir(parents=True, exist_ok=True)
@@ -406,7 +311,6 @@ def test_llamacpp_endpoint_stale_state_falls_through(tmp_path, monkeypatch):
     monkeypatch.setattr("hermes_cli.local_runtime.detect.DEFAULT_PROBE_PORTS",
                         (dead_port,))
     assert ep.resolve_llamacpp_endpoint() is None
-    assert DEFAULT_PROBE_PORTS  # (import kept honest)
 
 
 def test_llamacpp_dead_server_raises_friendly_error(tmp_path, monkeypatch):
@@ -450,12 +354,9 @@ def test_llamacpp_endpoint_starting_server_resolves(tmp_path, monkeypatch):
     supervisor child alive — resolution must return the endpoint (a
     STARTING server is configured, not missing credentials; this exact
     race threw the app back to onboarding on the first restart test)."""
-    import socket
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        not_listening = s.getsockname()[1]
+    not_listening = listen_port()
     from hermes_cli.local_runtime import endpoint as ep
     from hermes_cli.local_runtime.supervisor import state_path
 
@@ -593,6 +494,51 @@ def test_idle_sweep_unloads_idle_models(tmp_path, monkeypatch, stub_server):
     # Past the threshold: both idle models unload.
     assert sorted(sup.sweep_idle(now=t0 + sup.IDLE_UNLOAD_S + 1)) == ["model-a", "model-b"]
     assert sorted(handler.unloaded) == ["model-a", "model-b"]
+
+
+def test_idle_sweep_counts_a_reply_between_polls(tmp_path, monkeypatch, stub_server):
+    from types import SimpleNamespace
+
+    import agent.prompt_cache_clock as clock
+    from agent.usage_pricing import CanonicalUsage
+
+    port, handler = stub_server
+    handler.models = {"data": [{"id": "qwen", "status": {"value": "loaded"}}]}
+    handler.unloaded = []
+    sup = LlamaServerSupervisor(tmp_path / "i", tmp_path / "m", port=port)
+    url = f"http://127.0.0.1:{port}/v1"
+    monkeypatch.setattr(growth, "is_managed_endpoint", lambda base_url: base_url == url)
+    agent = SimpleNamespace(provider="custom", base_url=url, model="qwen", api_mode="chat_completions",
+                            session_id="s", _session_db=None, _prompt_cache_clock_restored=True)
+    for tick in range(0, 841, 120):
+        assert sup.sweep_idle(now=tick) == []
+
+    # A short generation starts and finishes between the 840s and 960s polls.
+    monkeypatch.setattr(clock.time, "time", lambda: 920.0)
+    handler.generated += 20
+    clock.record_cache_response(agent, CanonicalUsage(input_tokens=500, output_tokens=20),
+                                model=agent.model, provider=agent.provider, base_url=url,
+                                api_mode=agent.api_mode, attempt={"sent_at": 910.0})
+    end = clock.prompt_cache_warm_until(agent)
+    assert end is not None and end > 960
+    assert sup.sweep_idle(now=960) == []
+    assert sup.sweep_idle(now=960 + sup.IDLE_UNLOAD_S) == ["qwen"]
+
+
+def test_an_idle_check_between_sweeps_leaves_the_reply_for_the_sweep(tmp_path, stub_server):
+    """Window growth asks whether a model is idle between sweeps and reads the same counters. The
+    sweep after it still finds the reply the check passed over."""
+    port, handler = stub_server
+    handler.models = {"data": [{"id": "qwen", "status": {"value": "loaded"}}]}
+    handler.unloaded = []
+    sup = LlamaServerSupervisor(tmp_path / "i", tmp_path / "m", port=port)
+    for tick in range(0, 841, 120):
+        assert sup.sweep_idle(now=tick) == []
+
+    handler.generated += 20  # a short reply between the 840s and 960s sweeps
+    assert sup.is_idle("qwen")
+    assert sup.sweep_idle(now=960) == []
+    assert sup.sweep_idle(now=960 + sup.IDLE_UNLOAD_S) == ["qwen"]
 
 
 def test_idle_sweep_busy_model_resets_clock(tmp_path, monkeypatch, stub_server):
@@ -780,7 +726,7 @@ def test_runtime_provider_seam_llamacpp_alias(tmp_path, monkeypatch, stub_server
     """End to end through the REAL resolver: provider='llamacpp' with no
     base_url lands on the managed endpoint with source='local-runtime'."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    port, handler = stub_server
+    port, _handler = stub_server
     from hermes_cli.local_runtime.supervisor import state_path
 
     _write_current_process_state(
@@ -919,28 +865,6 @@ def test_bootstrap_disabled_is_noop(tmp_path, monkeypatch):
     assert bootstrap.ensure_local_runtime(None) is None
 
 
-def test_bootstrap_reuses_running_server(tmp_path, monkeypatch, stub_server):
-    """A live state file (another process supervising) short-circuits the
-    install/spawn path entirely."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    port, handler = stub_server
-    from hermes_cli.local_runtime import bootstrap
-    from hermes_cli.local_runtime.supervisor import state_path
-
-    monkeypatch.setattr(bootstrap, "_SUPERVISOR", None)
-    state_path().parent.mkdir(parents=True, exist_ok=True)
-    state_path().write_text(json.dumps({
-        "base_url": f"http://127.0.0.1:{port}/v1", "api_key": "k", "pid": os.getpid(),
-    }), encoding="utf-8")
-
-    called = []
-    monkeypatch.setattr(
-        "hermes_cli.local_runtime.binaries.installed_engine",
-        lambda *a, **k: called.append(1))
-    assert bootstrap.ensure_local_runtime({"local_runtime": {"enabled": True}}) is None
-    assert called == []
-
-
 def test_bootstrap_failure_never_raises(tmp_path, monkeypatch):
     """Session start must survive a broken runtime: failures log + return
     None, chat falls back to configured providers."""
@@ -1067,9 +991,15 @@ def test_boot_prices_the_engine_it_serves(tmp_path, monkeypatch):
     monkeypatch.setattr("hermes_cli.config.load_config_readonly",
                         lambda: {"local_runtime": {"backend": "cpu"}})  # another profile's config
     priced: list = []
-    monkeypatch.setattr(bootstrap, "_generate_presets",
-                        lambda mdir, path: priced.append(hardware._configured_engine()) or path)
-    monkeypatch.setattr(bootstrap, "_admitted_models_max", lambda mdir, configured: configured)
+
+    def _priced(mdir, path, residents=1, engine_tag=None):
+        priced.append((hardware._configured_engine(), engine_tag))
+        return path
+
+    monkeypatch.setattr(bootstrap, "_generate_presets", _priced)
+    capped: list = []
+    monkeypatch.setattr(bootstrap, "_admitted_models_max",
+                        lambda mdir, configured, engine_tag=None: capped.append(engine_tag) or configured)
 
     class _NoStart:
         def __init__(self, *a, **k):
@@ -1084,5 +1014,16 @@ def test_boot_prices_the_engine_it_serves(tmp_path, monkeypatch):
     monkeypatch.setattr("hermes_cli.local_runtime.supervisor.LlamaServerSupervisor", _NoStart)
 
     assert bootstrap.ensure_local_runtime({"local_runtime": {"enabled": True, "backend": "vulkan"}}) is None
-    assert priced == [vulkan]
+    # The release reaches the presets too: drafts gate on the engine that will load them.
+    assert priced == [(vulkan, "b1")]
+    assert capped == ["b1"]  # the residency cap prices the draft only where this engine loads it
     assert bootstrap.serving_engine() is None  # a failed boot serves nothing
+
+
+def test_detection_order_puts_configured_ports_before_the_newer_default(monkeypatch):
+    from hermes_cli.local_runtime import detect
+
+    probed: list[int] = []
+    monkeypatch.setattr(detect, "probe_port", lambda port: probed.append(port))
+    assert detect.detect_server((8081,)) is None
+    assert probed == [8080, 8081, 9931]

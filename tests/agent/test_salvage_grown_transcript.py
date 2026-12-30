@@ -1,6 +1,6 @@
 """Mechanical salvage for compression candidates that would grow."""
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     _SUMMARY_END_MARKER,
     salvage_grown_transcript,
@@ -66,7 +66,7 @@ def test_salvage_drops_todo_only_as_last_resort():
 
 def test_salvage_last_resort_preserves_pruned_skill_reload_notice():
     """7a16840add couples the reload notice into the snapshot — it survives."""
-    from agent.conversation_compression import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
+    from agent.compaction.transcript_anchors import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
 
     notice = (
         f"{_PRUNED_SKILL_RELOAD_NOTICE_HEADER}\n"
@@ -176,3 +176,29 @@ def test_salvage_never_caps_unmarked_summary_shaped_live_user_text():
 
     assert out is not None
     assert out[0]["content"] == live_user_text
+
+
+def test_salvage_never_strips_reasoning_from_retained_turns():
+    """The salvaged list is committed as canonical history and replayed by default, so older assistant
+    turns must keep every reasoning carrier; only tool output and summaries are shrink targets."""
+    reasoning = {
+        "reasoning": "r" * 300,
+        "reasoning_content": "rc" * 150,
+        "reasoning_details": [{"type": "reasoning.text", "text": "d" * 300, "signature": "s", "index": 0}],
+    }
+    original = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "a"}], **reasoning},
+        {"role": "tool", "tool_call_id": "a", "content": "A" * 6000},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "b"}], **reasoning},
+        {"role": "tool", "tool_call_id": "b", "content": "B" * 6000},
+        {"role": "tool", "tool_call_id": "c", "content": "C" * 6000},
+        {"role": "tool", "tool_call_id": "d", "content": "keep-latest"},
+    ]
+    grown = original + [{"role": "user", "content": "Current todos:\n- [ ] x", "_todo_snapshot_synthetic": True}]
+
+    out = salvage_grown_transcript(original, grown)
+
+    assert out is not None
+    for msg in (m for m in out if m.get("role") == "assistant"):
+        assert {k: msg[k] for k in reasoning} == reasoning

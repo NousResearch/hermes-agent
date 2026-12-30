@@ -6,8 +6,9 @@
  * shows through:
  *
  * - 'clear' — the main process maps the lever to native window opacity
- *   (`setOpacity`), so the whole window fades, text included. macOS + Windows;
- *   `setOpacity` is a no-op on Linux.
+ *   (`setOpacity`), so the whole window fades, text included. macOS + Windows
+ *   only: Linux hides the setting, so it must never fade a Linux window, even
+ *   though Electron 44 does honour `setOpacity` there.
  * - 'glass' — the window stays fully opaque at the native level and the
  *   renderer thins its page surfaces instead, letting a platform material
  *   read as a matte blur while text keeps full contrast. macOS rides
@@ -144,9 +145,19 @@ const DEFAULT_VALUES: Record<'mac' | 'windows', Record<Appearance, TranslucencyV
 /**
  * The untouched values for an appearance on this platform. Linux never reaches
  * here — translucency is unsupported there, so nothing resolves.
+ *
+ * The default tint is a glass tint. Without a glass material (Windows before
+ * 11 22H2) the window runs Clear, where the same number would fade the whole
+ * window, text included, so nobody's untouched window starts see-through.
  */
-export function defaultTranslucencyValues(appearance: Appearance, isWindows: boolean): TranslucencyValues {
-  return DEFAULT_VALUES[isWindows ? 'windows' : 'mac'][appearance]
+export function defaultTranslucencyValues(
+  appearance: Appearance,
+  isWindows: boolean,
+  glassSupported = true
+): TranslucencyValues {
+  const values = DEFAULT_VALUES[isWindows ? 'windows' : 'mac'][appearance]
+
+  return glassSupported ? values : { ...values, intensity: TRANSLUCENCY_MIN }
 }
 
 /**
@@ -194,10 +205,9 @@ export function clampIntensity(value: unknown): number {
 }
 
 /**
- * Whether this OS can do ANY translucency. Clear rides `setOpacity`, which
- * Electron documents as doing nothing on Linux, and glass needs a native
- * material Linux does not have — so the whole setting is dead there and the
- * row should not be shown at all.
+ * Whether this OS offers translucency at all. Glass needs a native material
+ * Linux does not have, so Settings hides the row there — and a hidden setting
+ * must also have no effect, so both processes resolve it to off on Linux.
  */
 export function translucencySupportedOn(platform: string): boolean {
   return platform === 'darwin' || platform === 'win32'
@@ -287,7 +297,7 @@ export function defaultTranslucencyState(
   isWindows: boolean
 ): TranslucencyState {
   return {
-    ...defaultTranslucencyValues(appearance, isWindows),
+    ...defaultTranslucencyValues(appearance, isWindows, glassSupported),
     mode: normalizeMode(undefined, glassSupported)
   }
 }
@@ -350,9 +360,10 @@ export function normalizeBook(payload: unknown, glassSupported: boolean): Transl
 export function resolveTranslucency(
   book: TranslucencyBook,
   appearance: Appearance,
-  isWindows: boolean
+  isWindows: boolean,
+  glassSupported = true
 ): TranslucencyState {
-  const fallback = defaultTranslucencyValues(appearance, isWindows)
+  const fallback = defaultTranslucencyValues(appearance, isWindows, glassSupported)
   const slot = book[appearance]
 
   return {

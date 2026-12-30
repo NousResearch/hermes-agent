@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
 import httpx
+from agent.image_replay import retain_tool_image
+from hermes_dir_acl import make_user_dir
 
 # ``agent.auxiliary_client`` costs ~50 ms cold; only the handlers need it. Both names stay
 # module attributes so tests can patch ``tools.vision_tools.async_call_llm`` (truthy-skip: mocks win).
@@ -33,7 +35,9 @@ def _load_auxiliary_client() -> None:
         extract_content_or_reasoning = extract_content_or_reasoning or _aux.extract_content_or_reasoning
 
 
+from agent.message_sanitization import normalize_finish_reason
 from hermes_constants import get_hermes_dir
+from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.debug_helpers import DebugSession
 from tools.website_policy import check_website_access
 from tools.vision_tools_history_budget import (
@@ -48,10 +52,16 @@ from tools.vision_tools_image_prep import (
     _VISION_MAX_VALIDATED_AGGREGATE_PIXELS,
     _VISION_MAX_VALIDATED_FRAME_COUNT,
     _crop_image_region,
+    _detect_image_mime_type_from_bytes,
     _determine_mime_type,
     _image_exceeds_dimension,
     _normalize_to_supported_image,
     _validate_raster_image_decodable)
+from tools.vision_tools_video_prep import (
+    analyze_video_via_hosted_read,
+    analyze_video_via_sampled_media,
+    is_codex_video_unsupported_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +102,7 @@ _VISION_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 # CPU-burst cap: a turn can fan out dozens of vision_analyze calls (base64 encode + Pillow
 # resize each) that would saturate every core and starve the shared event loop. Only the CPU
 # burst is capped (LLM calls stay concurrent), on a dedicated executor sized to usable cores.
-# Must be a threading primitive — each call runs via model_tools._run_async on a PER-THREAD
+# Must be a threading primitive — each call runs via tools.context.run_async on a PER-THREAD
 # loop, so an asyncio semaphore cannot coordinate; the default executor is shared with the
 # gateway/web server and is deliberately NOT used.
 def _detect_host_cpus() -> int:
@@ -120,7 +130,8 @@ async def _run_encode_on_cpu_executor(fn, *args, **kwargs):
     """Run a sync encode/resize callable on the bounded vision CPU executor (never the LLM call)."""
     import functools
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_vision_cpu_executor, functools.partial(fn, *args, **kwargs))
+    from agent.memory_provider import ctx_bound
+    return await loop.run_in_executor(_vision_cpu_executor, ctx_bound(functools.partial(fn, *args, **kwargs)))
 
 
 async def _validate_image_url_async(url: str) -> bool:
@@ -128,7 +139,7 @@ async def _validate_image_url_async(url: str) -> bool:
     off the event loop."""
     if not (isinstance(url, str) and url.startswith(("http://", "https://")) and urlparse(url).netloc):
         return False
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     return await async_is_safe_url(url)
 
 
@@ -215,7 +226,7 @@ def _secure_cache_dir(new_subpath: str, old_name: str) -> Path:
         return cache_dir
     # mode= is honored only for the leaf and is not further masked by umask
     # for the bits we care about; _secure_dir reconciles anything unusual.
-    cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    make_user_dir(cache_dir, parents=True, exist_ok=True, mode=0o700)
     try:
         from hermes_cli.config import _secure_dir
 
@@ -249,7 +260,7 @@ def _write_private_bytes(path: Path, data: bytes) -> None:
 async def _ssrf_redirect_guard(response):
     """Re-validate each redirect target (a public URL 302ing to 169.254.169.254 would otherwise
     bypass the pre-flight check). Async because httpx.AsyncClient awaits hooks."""
-    from tools.url_safety import async_is_safe_url, redirect_target_from_response
+    from utils.url_safety import async_is_safe_url, redirect_target_from_response
     redirect_url = redirect_target_from_response(response)
     if redirect_url and not await async_is_safe_url(redirect_url):
         raise ValueError(f"Blocked redirect to private/internal address: {redirect_url}")
@@ -261,7 +272,7 @@ async def _download_media(
     """SSRF-safe streaming download with exponential backoff (2s/4s/8s). ``retry_all=False`` (images)
     retries only :func:`_is_retryable_download_error` errors — a 404/403 never succeeds on retry."""
     from utils import atomic_replace
-    from tools.url_safety import create_ssrf_safe_async_client
+    from utils.url_safety import create_ssrf_safe_async_client
     destination.parent.mkdir(parents=True, exist_ok=True)
     last_error = None
     for attempt in range(max_retries):
@@ -344,9 +355,14 @@ async def _download_image(image_url: str, destination: Path, max_retries: int = 
 
 
 def _image_to_base64_data_url(image_path: Path, mime_type: Optional[str] = None) -> str:
-    """``data:<mime>;base64,...`` for a file (MIME from extension when not given)."""
-    mime = mime_type or _determine_mime_type(image_path)
-    return f"data:{mime};base64,{base64.b64encode(image_path.read_bytes()).decode('ascii')}"
+    """``data:<mime>;base64,...`` for a file. Magic bytes win over ``mime_type`` and the extension.
+
+    Callers pass a hint (the screenshot paths hardcode ``image/png``) that can be wrong for the file
+    on disk; Anthropic 400s a JPEG labelled ``image/png`` and the label is replayed every later turn.
+    """
+    raw = image_path.read_bytes()
+    mime = _detect_image_mime_type_from_bytes(raw) or mime_type or _determine_mime_type(image_path)
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
 # Absolute hard ceiling for vision payloads (20 MB): no major provider accepts more.
@@ -556,11 +572,11 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
         return False
 
 
-def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[Dict[str, Any]]) -> bool:
+def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
     """One gate for both native lanes — the ``vision_analyze`` fast path and the ``computer_use`` capture route
     (#115248): the profile's ``supports_vision_tool_messages=False`` veto first, then either the provider's tool
-    results are known to carry media or the capability lookup (config override → catalog → probes → profile)
-    attests the model as vision-capable."""
+    results are known to carry media or the per-model capability lookup (config override → catalog incl. the
+    profile's ``model_capabilities`` → local probes) attests the model as vision-capable."""
     if _profile_rejects_tool_media(provider, model):
         return False
     if _supports_media_in_tool_results(provider, model):
@@ -569,20 +585,22 @@ def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[Dict[st
     return _lookup_supports_vision(provider, model, cfg) is True
 
 
+def _native_tool_result_images(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
+    """THE gate for every tool that can hand the main model pixels (``vision_analyze``, browser and
+    ``computer_use`` screenshots, MCP ``ImageContent``): image routing resolves to ``native``
+    (``agent.image_input_mode``, an explicit ``auxiliary.vision`` backend, the catalog) AND the
+    route accepts images inside tool results. One predicate, so the lane never depends on which
+    tool produced the image."""
+    from agent.image_routing import decide_image_input_mode
+    return decide_image_input_mode(provider, model, cfg) == "native" and _accepts_tool_result_images(provider, model, cfg)
+
+
 def _should_use_native_vision_fast_path() -> bool:
-    """True when image routing resolves to ``native`` AND the provider accepts images in tool
-    results, or the user set the ``model.supports_vision`` override (escape hatch for
-    custom/local providers). Any failure → False."""
+    """:func:`_native_tool_result_images` for the active main model; any failure → False."""
     try:
         from agent.auxiliary_client import _read_main_provider, _read_main_model
-        from agent.image_routing import decide_image_input_mode
         from hermes_cli.config import load_config
-        provider = _read_main_provider()
-        model = _read_main_model()
-        cfg = load_config()
-        if decide_image_input_mode(provider, model, cfg) != "native":
-            return False
-        return _accepts_tool_result_images(provider, model, cfg)
+        return _native_tool_result_images(_read_main_provider(), _read_main_model(), load_config())
     except Exception as exc:
         logger.debug("Native vision fast-path check failed: %s", exc)
         return False
@@ -590,10 +608,12 @@ def _should_use_native_vision_fast_path() -> bool:
 
 def _build_native_vision_tool_result(
     image_url: str, question: str, image_data_url: str, image_size_bytes: int,
-    scale_note: Optional[str] = None,
-) -> Dict[str, Any]:
+    scale_note: Optional[str] = None, replay_hint: Optional[str] = None,
+) -> dict[str, Any]:
     """Multimodal tool-result envelope. The text part is intentionally minimal (the model already
-    has the question); ``text_summary`` is the fallback for providers without multimodal tool results."""
+    has the question); ``text_summary`` is the fallback for providers without multimodal tool results.
+    ``replay_hint`` names the retained copy (``agent.image_replay.retain_tool_image``) so a turn rebuilt
+    from the session DB sends the same image again."""
     text_part = (
         "Image loaded into your context — you can see it natively now. "
         "Use your built-in vision to answer the user.")
@@ -601,6 +621,8 @@ def _build_native_vision_tool_result(
         text_part += f"\n\nQuestion: {question.strip()}"
     if scale_note:
         text_part += f"\n\nNote: {scale_note}"
+    if replay_hint:
+        text_part += f"\n\n{replay_hint}"
     return {
         "_multimodal": True,
         "content": [
@@ -624,6 +646,10 @@ class _ImagePrepError(ValueError):
     """Raised by :func:`_prepare_image`; the message is user-facing."""
 
 
+class _ImageSourceError(_ImagePrepError):
+    """Resolution failed before decoding or calling the provider."""
+
+
 class _PreparedImage(NamedTuple):
     """Temp image ready to encode; ``path`` is owned by the caller (delete it)."""
     path: Path
@@ -640,10 +666,14 @@ async def _prepare_image(
     into immutable history would 400 on every resume. The crop runs BEFORE any downscale so the
     region keeps the full resolution budget. On error no temp file is left."""
     from tools.image_source import ImageResolutionError, ResolveContext, resolve_image_source
+    from tools.context import host_feature_enabled
+    if not host_feature_enabled("media_processing"):
+        # Hosted: decoding, conversion and the temp file would all happen on this host.
+        raise _ImagePrepError("Image processing is not available to a hosted agent.")
     try:
         resolved = await resolve_image_source(image_url, ResolveContext(task_id=task_id))
     except ImageResolutionError as exc:
-        raise _ImagePrepError(str(exc)) from exc
+        raise _ImageSourceError(str(exc)) from exc
     temp_dir = _secure_cache_dir("cache/vision", "temp_vision_images")
     path = temp_dir / f"temp_image_{uuid.uuid4()}.img"
     await asyncio.to_thread(_write_private_bytes, path, resolved.data)
@@ -707,7 +737,7 @@ async def _vision_analyze_native(
     prepared: Optional[_PreparedImage] = None
     embedded = False
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         try:
@@ -732,13 +762,16 @@ async def _vision_analyze_native(
             # Reject rather than embed a session-wedging payload.
             if len(image_data_url) > _MAX_BASE64_BYTES:
                 return tool_error(_too_large_message(image_data_url), success=False)
+        # The embed rides every later request; turns rebuilt from the session DB re-attach this copy.
+        image_data_url, replay_hint = await asyncio.to_thread(retain_tool_image, image_data_url)
         embedded = True
         if not reserved:
             _record_embed(image_url)
         return _build_native_vision_tool_result(
             image_url=image_url, question=question, image_data_url=image_data_url,
             image_size_bytes=prepared.size_bytes,
-            scale_note=_build_scale_note(_scale_info or None, prepared.crop_offset or None))
+            scale_note=_build_scale_note(_scale_info or None, prepared.crop_offset or None),
+            replay_hint=replay_hint)
     except Exception as exc:
         logger.warning("Native vision fast path failed: %s", exc)
         return tool_error(f"Native vision failed: {exc}", success=False)
@@ -814,6 +847,12 @@ def _debug_call_data(kind: str, source: str, user_prompt: str, model) -> dict:
         "error": None, "success": False, "analysis_length": 0, "model_used": model, f"{kind}_size_bytes": 0}
 
 
+_LENGTH_CUT_NOTE = (
+    "\n\n[Incomplete: the vision model hit its output limit (finish_reason=length) before "
+    "finishing, so the analysis above is cut off. Ask a narrower question, or crop an image "
+    "with `region`, to get the rest.]")
+
+
 async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     """Aux vision LLM analysis text, retrying once on empty content (reasoning-only response).
     ``response``: an already-made first call (the image path handles size-error retries itself)."""
@@ -821,10 +860,22 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     if response is None:
         response = await async_call_llm(**call_kwargs)
     analysis = extract_content_or_reasoning(response)
-    if not analysis:
+    if not analysis or not analysis.strip():
         logger.warning(empty_log)
-        analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))
-    return analysis
+        response = await async_call_llm(**call_kwargs)
+        analysis = extract_content_or_reasoning(response)
+    choices = getattr(response, "choices", None) or [None]
+    cut = normalize_finish_reason(getattr(choices[0], "finish_reason", None)) == "length"
+    if cut:
+        logger.warning("Vision LLM stopped at its output limit (finish_reason=length)")
+    if not analysis or not analysis.strip():
+        if cut:  # hidden reasoning can spend the whole budget: name the limit, not an "empty response"
+            raise RuntimeError(
+                "the vision model hit its output limit (finish_reason=length) before writing any visible "
+                "text. Ask a narrower question")
+        return ""
+    # A reply cut at the output limit reads like a finished one: say so, keep the partial text.
+    return analysis + _LENGTH_CUT_NOTE if cut else analysis
 
 
 async def _run_analysis(
@@ -848,7 +899,7 @@ async def _run_analysis(
         return json.dumps(result, indent=2, ensure_ascii=False)
 
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         logger.info("Analyzing %s: %s", kind, source[:60])
@@ -856,14 +907,15 @@ async def _run_analysis(
         analysis, scale_note = await stage(user_prompt, debug_call_data, temp_paths)
         analysis_length = len(analysis) if analysis else 0
         logger.info("%s analysis completed (%s characters)", kind.capitalize(), analysis_length)
-        analysis = analysis or f"There was a problem with the request and the {kind} could not be analyzed."
+        if not analysis:  # nothing was described: a failure, never filler text under ``success: true``
+            raise RuntimeError("the vision model returned an empty response")
         result = {"success": True, "analysis": f"[{scale_note}] {analysis}" if scale_note else analysis}
         if scale_note:
             result["scale_note"] = scale_note
         debug_call_data.update(success=True, analysis_length=analysis_length)
         return finish(result)
     except Exception as e:
-        error_msg = f"Error analyzing {kind}: {str(e)}"
+        error_msg = f"Error analyzing {kind}: {e!s}"
         logger.error("%s", error_msg, exc_info=True)
         err_str = str(e).lower()
         template = next(
@@ -871,7 +923,12 @@ async def _run_analysis(
             f"There was a problem with the request and the {kind} could not be analyzed. Error: {{e}}")
         analysis = template.format(e=e, model=model)
         debug_call_data["error"] = error_msg
-        return finish({"success": False, "error": error_msg, "analysis": analysis})
+        failure = {"success": False, "error": error_msg, "analysis": analysis}
+        # A provider failure after a successful read does not invalidate the image path.
+        if (isinstance(e, _ImageSourceError) and os.path.isabs(source)
+                and not to_agent_visible_cache_path(source, host_spill=True)):
+            failure["source_unavailable"] = True
+        return finish(failure)
     finally:
         for path in temp_paths:
             if path and path.exists():
@@ -883,7 +940,7 @@ async def _run_analysis(
 
 
 async def vision_analyze_tool(
-    image_url: str, user_prompt: str, model: str = None,
+    image_url: str, user_prompt: str, model: str | None = None,
     task_id: Optional[str] = None, region: Optional[list] = None) -> str:
     """Describe an image (URL, local path, data: URL) with the auxiliary vision LLM. ``user_prompt``
     is pre-formatted by the caller. Temp images live under $HERMES_HOME/cache/vision/."""
@@ -936,14 +993,15 @@ def check_video_requirements() -> bool:
     # No blanket except: a resolver crash must reach the registry, which logs it with a
     # traceback; a swallowed exception reads as "no vision backend configured" (#87950).
     with aux_probe_mode():
-        return any(
-            resolve_vision_provider_client(**kw)[1] is not None for kw in ({}, {"provider": "auto"})
+        return (
+            resolve_vision_provider_client()[1] is not None
+            or resolve_vision_provider_client(provider="auto")[1] is not None
         )
 
 
 def check_vision_requirements() -> bool:
-    """Image gate (``vision_analyze``, ``browser_vision``): an aux vision client OR the native fast
-    path. Both handlers attach pixels straight to a vision-capable main model, so a main model on a
+    """Image gate (``vision_analyze``): an aux vision client OR the native fast
+    path. The handler attaches pixels straight to a vision-capable main model, so a main model on a
     provider the aux resolver does not know (OAuth, local vLLM) must not hide a working tool (#47149).
     ``video_analyze`` keeps the aux-only gate — its handler has no native path.
     """
@@ -1007,7 +1065,7 @@ def _configured_aux_model(sections: tuple, env_vars: tuple) -> Optional[str]:
     return next((v for v in (os.getenv(e, "").strip() for e in env_vars) if v), None)
 
 
-async def _handle_vision_analyze(args: Dict[str, Any], **kw: Any) -> str:
+async def _handle_vision_analyze(args: dict[str, Any], **kw: Any) -> str:
     image_url, question, region = args.get("image_url", ""), args.get("question", ""), args.get("region")
     task_id = kw.get("task_id")
     # No concurrency gate around the whole analysis — the CPU burst is bounded inside the
@@ -1031,7 +1089,8 @@ registry.register(
     handler=_handle_vision_analyze,
     check_fn=check_vision_requirements,
     is_async=True,
-    emoji="👁️")
+    emoji="👁️",
+    self_checked_args=("question",))  # the native-image route loads the image without one
 
 
 # --- video_analyze --------------------------------------------------------
@@ -1068,10 +1127,14 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
     """Local video path for a terminal-backend path, local file, or HTTP(S) URL. Only files created
     here are appended to ``temp_paths`` — never user-provided paths. Terminal-backend reads use the
     shared media resolver with ``permitted=("video",)`` — the exact pipeline vision_analyze uses
-    (media-cache host reads, bounded in-sandbox exec-read, credential-read guard, 50MB cap)."""
+    (media-cache host reads, bounded in-sandbox exec-read, credential-read guard, ingest cap)."""
     from tools.image_source import (
-        ImageResolutionError, ResolveContext, _is_local_terminal_backend, resolve_image_source,
+        ImageResolutionError, ResolveContext, _is_local_terminal_backend, local_source_spelling,
+        resolve_image_source,
     )
+    from tools.context import host_feature_enabled
+    if not host_feature_enabled("media_processing"):
+        raise ValueError("Video processing is not available to a hosted agent.")  # it would cache here
     source = video_url.removeprefix("file://")
     local_path = Path(os.path.expanduser(source))
     lowered = (video_url or "").strip().lower()
@@ -1091,6 +1154,8 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
         _write_private_bytes(path, resolved.data)
         temp_paths.append(path)
         return path
+    if path_like:
+        local_path = Path(await asyncio.to_thread(local_source_spelling, str(local_path)))
     if local_path.is_file():
         from agent.file_safety import raise_if_read_blocked
         raise_if_read_blocked(str(local_path))
@@ -1117,7 +1182,7 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
 
 
 async def video_analyze_tool(
-    video_url: str, user_prompt: str, model: str = None, task_id: Optional[str] = None) -> str:
+    video_url: str, user_prompt: str, model: str | None = None, task_id: Optional[str] = None) -> str:
     """Analyze a video via multimodal LLM. Returns JSON {success, analysis}."""
     async def stage(prompt: str, debug_call_data: dict, temp_paths: list) -> tuple:
         temp_video_path = await _materialize_video(video_url, task_id, temp_paths)
@@ -1129,6 +1194,8 @@ async def video_analyze_tool(
             raise ValueError(_unsupported_video_format(temp_video_path.suffix))
         if video_size_bytes > _VIDEO_SIZE_WARN_BYTES:
             logger.warning("Video is %.1f MB — may be slow or rejected", video_size_mb)
+        if hosted := await analyze_video_via_hosted_read(temp_video_path, prompt, model):
+            return hosted, None
         video_data_url = _video_to_base64_data_url(temp_video_path, mime_type=detected_mime)
         if len(video_data_url) > _MAX_VIDEO_BASE64_BYTES:
             raise ValueError(
@@ -1138,7 +1205,14 @@ async def video_analyze_tool(
         debug_call_data["video_size_bytes"] = video_size_bytes
         messages = _media_messages(prompt, "video_url", video_data_url)
         call_kwargs = _aux_call_kwargs(messages, model, 180.0, min_timeout=180.0)
-        analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+        try:
+            analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+        except Exception as exc:
+            if not is_codex_video_unsupported_error(exc):
+                raise
+            return await analyze_video_via_sampled_media(
+                temp_video_path, prompt, model, _call_vision_llm, _aux_call_kwargs,
+            )
         return analysis, None
     return await _run_analysis("video", video_url, user_prompt, model, stage)
 
@@ -1169,7 +1243,7 @@ VIDEO_ANALYZE_SCHEMA = {
 }
 
 
-def _handle_video_analyze(args: Dict[str, Any], **kw: Any) -> Awaitable[str]:
+def _handle_video_analyze(args: dict[str, Any], **kw: Any) -> Awaitable[str]:
     video_url, question = args.get("video_url", ""), args.get("question", "")
     full_prompt = (
         "Fully describe and explain everything happening in this video, "
@@ -1186,4 +1260,5 @@ registry.register(
     handler=_handle_video_analyze,
     check_fn=check_video_requirements,
     is_async=True,
-    emoji="🎬")
+    emoji="🎬",
+    self_checked_args=("question",))

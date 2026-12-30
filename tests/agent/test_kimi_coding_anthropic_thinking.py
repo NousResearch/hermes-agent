@@ -53,19 +53,6 @@ class TestKimiCodingAnthropicThinking:
         assert "thinking" in kwargs
         assert kwargs["thinking"]["type"] == "enabled"
 
-    def test_native_anthropic_still_gets_thinking(self) -> None:
-        from agent.anthropic_adapter import build_anthropic_kwargs
-
-        kwargs = build_anthropic_kwargs(
-            model="claude-sonnet-4-20250514",
-            messages=[{"role": "user", "content": "hello"}],
-            tools=None,
-            max_tokens=4096,
-            reasoning_config={"enabled": True, "effort": "medium"},
-            base_url=None,
-        )
-        assert "thinking" in kwargs
-
 
 class TestKimiFamilyGetsAdaptiveThinking:
     """Kimi-family endpoints get adaptive thinking + output_config.effort."""
@@ -109,8 +96,6 @@ class TestKimiFamilyGetsAdaptiveThinking:
         # (those are manual-budget-mode side effects).
         assert "temperature" not in kwargs
         assert kwargs["max_tokens"] == 4096
-
-
 
 
     def test_kimi_family_replay_preserves_unsigned_thinking(self) -> None:

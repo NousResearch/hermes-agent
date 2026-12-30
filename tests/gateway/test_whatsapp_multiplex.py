@@ -1,6 +1,9 @@
 """Profile-local WhatsApp credentials and non-destructive secondary startup."""
 import socket
 import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import AsyncMock
 
 import pytest
@@ -89,6 +92,37 @@ def _hold_port():
     sock.bind(("127.0.0.1", 0))
     sock.listen()
     return sock, sock.getsockname()[1]
+
+
+@pytest.mark.platforms("posix")  # POSIX TIME-WAIT bind semantics
+def test_time_wait_leftovers_are_not_a_foreign_listener(tmp_path):
+    """Real kernel TIME-WAIT, no mocks: the stopped bridge closed its accepted connection first, so
+    the port carries a TIME-WAIT entry and no listener. The ownership check must call it free (#139425),
+    while a real listener on the same port still fails closed."""
+    from plugins.platforms.whatsapp.bridge_ownership import check_secondary_ownership, port_is_free
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    client = socket.create_connection(("127.0.0.1", port))
+    accepted, _ = listener.accept()
+    accepted.close()  # server side closes first -> TIME-WAIT lands on the bridge port
+    client.recv(1)
+    client.close()
+    listener.close()
+    session = tmp_path / "session"
+    session.mkdir()
+    assert port_is_free(port)
+    assert check_secondary_ownership(session, port) == "free"
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", port))
+    sock.listen()
+    with sock:
+        assert not port_is_free(port)
+        with pytest.raises(ValueError, match="does not own"):
+            check_secondary_ownership(session, port)
 
 
 def test_allocation_skips_ports_recorded_by_siblings(tmp_path):
@@ -223,3 +257,103 @@ async def test_launch_startup_and_standalone_send_agree_after_role_change(tmp_pa
     monkeypatch.setattr(default_like, "_preflight", lambda: False)
     await default_like.connect()
     assert default_like._bridge_port == 3000 == standalone_bridge_port(fresh, None)  # no record: unchanged
+
+
+@pytest.mark.parametrize("move", ("delete", "rename"))
+def test_secondary_bridge_port_refuses_a_deleted_or_renamed_profile_home(tmp_path, monkeypatch, move):
+    """A late port allocation for a dead secondary fails instead of recreating it (#155595 U3)."""
+    from plugins.platforms.whatsapp.bridge_ownership import secondary_bridge_port
+    from tests.fixtures.dead_profile_home import dead_named_home
+
+    home = dead_named_home(tmp_path, move)
+    with pytest.raises(FileNotFoundError, match="Named profile home does not exist"):
+        secondary_bridge_port(home, None)
+    assert not home.exists()
+
+
+@pytest.mark.asyncio
+async def test_ensure_bridge_deps_runs_off_the_event_loop(tmp_path, monkeypatch):
+    """WhatsApp bridge dependency install runs off the loop so sibling connects in a wave do not time out."""
+    import threading
+    import plugins.platforms.whatsapp.adapter as module
+
+    monkeypatch.setattr(module, "find_node_executable", lambda name: f"/usr/bin/{name}")
+    home = tmp_path / "wa-offloop"
+    home.mkdir()
+    with _profile_runtime_scope(home, hydrate_secrets=False):
+        adapter = WhatsAppAdapter(PlatformConfig())
+    monkeypatch.setattr(adapter, "_preflight", lambda: True)
+    main_thread = threading.current_thread()
+    seen: list[threading.Thread] = []
+
+    def fake_ensure_deps(_bridge_dir):
+        seen.append(threading.current_thread())
+        return False
+
+    monkeypatch.setattr(adapter, "_ensure_bridge_deps", fake_ensure_deps)
+    assert await adapter.connect() is False
+    assert len(seen) == 1
+    assert seen[0] is not main_thread
+
+
+def test_concurrent_bridge_workers_install_once(tmp_path, monkeypatch):
+    """A timed-out connect leaves its install worker running when the next profile starts."""
+    import plugins.platforms.whatsapp.adapter as module
+
+    (tmp_path / "package.json").write_text("{}")
+    first, second = (WhatsAppAdapter(PlatformConfig()) for _ in range(2))
+    installing, second_reached = Event(), Event()
+    installs = []
+    lock = module._bridge_token_lock
+
+    def observe_lock(path):
+        if installing.is_set():
+            second_reached.set()
+        return lock(path)
+
+    def install(argv, **kwargs):
+        installs.append(argv)
+        if installing.is_set():  # Without serialization the second worker reaches npm instead.
+            second_reached.set()
+        installing.set()
+        assert second_reached.wait(5)
+        (tmp_path / "node_modules").mkdir(exist_ok=True)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(module, "_bridge_token_lock", observe_lock)
+    monkeypatch.setattr("pm.npm_command", lambda: ("npm", {}))
+    monkeypatch.setattr(subprocess, "run", install)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        worker = pool.submit(first._ensure_bridge_deps, tmp_path)
+        assert installing.wait(5)
+        assert second._ensure_bridge_deps(tmp_path) is True
+        assert worker.result(timeout=5) is True
+    assert len(installs) == 1
+
+
+@pytest.mark.parametrize("failure, current", [("open", True), ("open", False), ("acquire", True), ("acquire", False)])
+def test_bridge_lock_failure_never_installs_unlocked(tmp_path, monkeypatch, failure, current):
+    import plugins.platforms.whatsapp.adapter as module
+
+    adapter = WhatsAppAdapter(PlatformConfig())
+    package = tmp_path / "package.json"
+    package.write_text("{}")
+    modules = tmp_path / "node_modules"
+    modules.mkdir()
+    stamp = module._file_content_hash(package) if current else "stale"
+    (modules / ".hermes-pkg-hash").write_text(stamp)
+    lock_path = tmp_path / ".hermes-npm-install.lock"
+    if failure == "open":
+        lock_path.mkdir()  # Cannot open as a file, even though its parent is writable.
+    else:
+        def busy(_lock):
+            raise OSError("lock busy")
+
+        monkeypatch.setattr(module, "_bridge_token_lock", busy)
+    monkeypatch.setattr("pm.npm_command", lambda: pytest.fail("must not install unlocked"))
+
+    ready = adapter._ensure_bridge_deps(tmp_path)
+    assert ready is (current and failure == "open")
+    if not ready:
+        assert adapter.has_fatal_error and adapter.fatal_error_retryable is (failure == "acquire")
+        assert ("lock busy" if failure == "acquire" else lock_path.name) in adapter.fatal_error_message

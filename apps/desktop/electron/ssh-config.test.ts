@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 import { test } from 'vitest'
@@ -78,6 +80,32 @@ test('collectSshConfigHosts expands globbed includes via injected globSync', () 
   })
 
   assert.deepEqual(hosts.sort(), ['home', 'root', 'work'].sort())
+})
+
+test('collectSshConfigHosts reads a config split into config.d files on disk', () => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-config-'))
+
+  try {
+    fs.mkdirSync(path.join(homeDir, '.ssh', 'config.d'), { recursive: true })
+    fs.writeFileSync(
+      path.join(homeDir, '.ssh', 'config'),
+      'Include config.d/*.conf\nInclude missing.d/*\nHost laptop\n'
+    )
+    fs.writeFileSync(path.join(homeDir, '.ssh', 'config.d', '10-work.conf'), 'Host work\n')
+    fs.writeFileSync(path.join(homeDir, '.ssh', 'config.d', '20-lab.conf'), 'Host lab\n')
+    fs.writeFileSync(path.join(homeDir, '.ssh', 'config.d', 'notes.txt'), 'Host not-included\n')
+
+    assert.deepEqual(collectSshConfigHosts('', { homeDir }), ['laptop', 'work', 'lab'])
+  } finally {
+    fs.rmSync(homeDir, { force: true, recursive: true })
+  }
+})
+
+test('Keyword=value, quoted arguments, trailing comments and CRLF parse like OpenSSH', () => {
+  const cfg = 'Host = build\r\nHost=ci "nas" # old-name\r\n  HostName=10.0.0.5\r\n'
+
+  assert.deepEqual(parseSshConfigHosts(cfg), ['build', 'ci', 'nas'])
+  assert.deepEqual(parseSshConfigIncludes('Include="~/My Configs/ssh" extra'), ['~/My Configs/ssh', 'extra'])
 })
 
 test('parseSshGOutput pulls hostname/user/port/identityfile', () => {

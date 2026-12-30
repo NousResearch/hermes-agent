@@ -193,6 +193,26 @@ def test_redacted_support_egress_scrubs_structured_values_and_errors(
     # Prose after an already-masked value is not a key: kept, and a fixed point.
     benign = real_redact("x-api-key: *** see docs")
     assert benign.endswith(" see docs") and real_redact(benign) == benign
+    for prose in ("see: documentation", "time: 12:30:45"):
+        kept = real_redact(f"x-api-key: *** {prose}")
+        assert kept.endswith(f" {prose}") and real_redact(kept) == kept
+    # An RFC 6750 challenge is auth-params, not a token.
+    assert real_redact('Bearer realm="api"') == 'Bearer realm="api"'
+    # Short, colon-bearing and double-encoded keys are keys, not prose.
+    for leaky, key in (
+        ("x-api-key: Bearer abc1234", "abc1234"),
+        ("-H 'x-auth-token: *** s3cr3t'", "s3cr3t"),
+        ('Bearer qwertyuiopas="v"', "qwertyuiopas"),
+        ("x-api-key: *** qwertyuiopas", "qwertyuiopas"),
+        ("--header x-api-key *** abc1234", "abc1234"),
+        ("x-api-key: *** " + "q" * 32, "q" * 32),
+        ("--header x-api-key *** " + "Q" * 32, "Q" * 32),
+        ("x-api-key: *** sk-abc:xyz123456", "xyz123456"),
+        ("Basic user:passw0rd", "passw0rd"),
+        ("Bearer abcd1234=efgh5678 x", "efgh5678"),
+        ("?r=x%2526access_token%253Dtok123456789", "tok123456789"),
+    ):
+        assert key not in real_redact(leaky)
 
 
 def test_share_nous_linkless_success_is_a_failure(monkeypatch):
@@ -247,3 +267,41 @@ def test_share_nous_upload_failure_is_structured(monkeypatch):
     payload = result["result"]
     assert payload["ok"] is False
     assert "NAS unavailable" in payload["error"]
+
+
+def test_share_nous_redacts_browser_client_log_tickets_and_session_headers(captured_upload):
+    """Browser client logs attached via extra_files must get server-side redaction for
+    Webapp tickets, ws_ticket, session_token, and X-Hermes-Session-Token headers too."""
+    canaries = {
+        "ticket": "h158_ticket_canary_9876543210",
+        "ws_ticket": "h158_wsticket_canary_9876543210",
+        "session_token": "h158_sesstok_canary_9876543210",
+        "enc_ticket": "h158_encticket_canary_9876543210",
+        "dbl_ws": "h158_dblws_canary_9876543210",
+        "hdr_bare": "h158_hdrbare_canary_9876543210",
+        "hdr_json": "h158_hdrjson_canary_9876543210",
+    }
+    browser_log = "\n".join(
+        [
+            f"2026-12-06 01:02:03,004 [browser error] ws dial failed wss://host.invalid/api/ws?ticket={canaries['ticket']}&ws_ticket={canaries['ws_ticket']}",
+            f"2026-12-06 01:02:03,005 [browser warn] auth redirect https://host.invalid/?session_token={canaries['session_token']}&next=%2Fapi%2Fws%3Fticket%3D{canaries['enc_ticket']}",
+            f"2026-12-06 01:02:03,006 [browser warn] nested https://host.invalid/?r=x%2526ws_ticket%253D{canaries['dbl_ws']}",
+            f"2026-12-06 01:02:03,007 [browser error] X-Hermes-Session-Token: {canaries['hdr_bare']}",
+            f'2026-12-06 01:02:03,008 [browser error] headers={{"X-Hermes-Session-Token": "{canaries["hdr_json"]}"}}',
+        ]
+    )
+
+    result = _handler()("rid-browser-1", {"extra_files": {"browser-client.log": browser_log}})
+    assert result["result"]["ok"] is True
+
+    files = _envelope(captured_upload["blob"])["files"]
+    uploaded = files.get("client/browser-client.log", "")
+    assert "ws dial failed" in uploaded
+    leaked = [name for name, val in canaries.items() if val in uploaded]
+    assert not leaked, f"browser log secrets leaked server-side: {leaked}"
+
+    # Oversized browser-client.log is strictly capped to 512 KiB server-side.
+    oversized = ("2026-12-06 01:02:03,009 [browser warn] " + "a" * 200 + "\n") * 4_000
+    assert _handler()("rid-browser-big", {"extra_files": {"browser-client.log": oversized}})["result"]["ok"] is True
+    capped = _envelope(captured_upload["blob"])["files"]["client/browser-client.log"]
+    assert len(capped) <= 524_288

@@ -25,7 +25,10 @@ import urllib.request
 from pathlib import Path
 
 from hermes_cli.local_runtime.binaries import runtimes_root
+from hermes_cli.local_runtime.endpoint import child_query
 from hermes_cli.local_runtime.processes import server_child_env, spawn_server
+from hermes_cli.local_runtime.router_log import RouterLog
+from hermes_cli.process_identity import release_process_group_once_empty, stop_owned_group_survivors
 
 logger = logging.getLogger(__name__)
 
@@ -33,10 +36,6 @@ TOUCH_PROMPT = "Reply with exactly one word: the capital of France."
 TOUCH_EXPECT = "paris"
 _RESTART_BACKOFF_S = (1, 5, 15, 60)
 _RESIDENT = ("loaded", "ready")
-# ggml's verdict once a Metal command buffer has failed (an OOM, typically): every later decode on
-# that child answers HTTP 500 "Compute error" until the backend is recreated, i.e. the child is
-# replaced. The router does not do that on its own (#132778).
-BACKEND_ERROR_STATE_MARKER = "backend is in error state"
 
 # Chosen once and reused across restarts: sessions persist the resolved base_url as a snapshot, and
 # every resume path re-resolves llamacpp-alias sessions to the live endpoint (a stale port is
@@ -77,6 +76,11 @@ def _stable_port() -> int:
         return _free_port()
 
 
+def api_key_path() -> Path:
+    """Where the endpoint key lives on disk; handed to llama-server via --api-key-file."""
+    return runtimes_root() / ".api_key"
+
+
 def _stable_api_key() -> str:
     """One key for the life of the install, persisted beside the runtimes.
 
@@ -84,15 +88,20 @@ def _stable_api_key() -> str:
     per-boot key strands every resumed session on HTTP 401 exactly as a per-boot port would on
     connection errors.
     """
-    key_path = runtimes_root() / ".api_key"
+    key_path = api_key_path()
     with suppress(OSError):
         existing = key_path.read_text(encoding="utf-8-sig").strip()
         if len(existing) >= 16:
+            # Keys persisted before the file was created owner-only keep their umask mode.
+            with suppress(OSError):
+                os.chmod(key_path, 0o600)
             return existing
     key = secrets.token_urlsafe(24)
     try:
-        key_path.parent.mkdir(parents=True, exist_ok=True)
-        key_path.write_text(key, encoding="utf-8")
+        from utils import atomic_write_text
+
+        # mkstemp creates the temp file 0600, so the key is never readable at the process umask.
+        atomic_write_text(key_path, key, tmp_prefix=f".{key_path.name}_", mode=0o600)
     except OSError as exc:
         logger.warning("could not persist api key (%s); sessions will need "
                        "a re-pick after restart", exc)
@@ -100,15 +109,42 @@ def _stable_api_key() -> str:
 
 
 @lru_cache(maxsize=16)
-def _direct_io_args(executable: Path) -> tuple[str, ...]:
-    """Select the loading option supported by this engine, including older pinned builds."""
+def _engine_help(executable: Path) -> str:
     result = subprocess.run([str(executable), "--help"], capture_output=True,
                             text=True, encoding="utf-8", errors="replace", check=True,
                             timeout=15, cwd=str(executable.parent))
-    help_text = result.stdout + result.stderr
+    return result.stdout + result.stderr
+
+
+@lru_cache(maxsize=16)
+def _direct_io_args(executable: Path) -> tuple[str, ...]:
+    """Select the loading option supported by this engine, including older pinned builds."""
+    help_text = _engine_help(executable)
     if "--load-mode" in help_text:
         return ("--load-mode", "dio")
     return ("-dio",) if "--direct-io" in help_text else ()
+
+
+def _api_key_file_supported(executable: Path) -> bool:
+    """Older pinned builds predate --api-key-file; a failed probe falls back to argv.
+
+    Deliberately uncached: ``_engine_help`` caches only a successful probe, so a transient
+    ``--help`` failure is retried on the next spawn instead of pinning the key in argv."""
+    try:
+        return "--api-key-file" in _engine_help(executable)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _mask_argv_secrets(cmd: list[str]) -> list[str]:
+    """Mask the --api-key value (separate or `=`-joined) for the spawn log; it must never reach disk."""
+    masked = list(cmd)
+    for i, arg in enumerate(masked):
+        if arg == "--api-key" and i + 1 < len(masked):
+            masked[i + 1] = "***"
+        elif arg.startswith("--api-key="):
+            masked[i] = "--api-key=***"
+    return masked
 
 
 class LlamaServerSupervisor:
@@ -136,6 +172,8 @@ class LlamaServerSupervisor:
         self.extra_args = list(extra_args or [])
         self.log_path = log_path or (self.models_dir.parent / "logs" / "llama-server.log")
         self.preset_path = preset_path
+        self.router_log = RouterLog(self.log_path)
+        self._recycle_lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
         self._job = None
         self.primary_model: str | None = None
@@ -147,16 +185,9 @@ class LlamaServerSupervisor:
         self._watchdog: threading.Thread | None = None
         self._log_handle = None
         self._idle_since: dict[str, float] = {}
+        self._idle_totals: dict[str, tuple[str, ...]] = {}
         # Launch budget the preset file was last planned against (bootstrap.refit_idle_presets).
-        self._refit_usable: int | None = None
-        # Poisoned-worker recycling (#132778): the router log is scanned from here for the
-        # backend-error marker, each model's child generation counts replacements, and the
-        # timestamp lets concurrent sessions share one replacement instead of racing.
-        self._log_scan_offset = 0
-        self._backend_verdict: str | None = None
-        self._recycle_lock = threading.Lock()
-        self._worker_generation: dict[str, int] = {}
-        self._recycled_at: dict[str, float] = {}
+        self._refit_budget: tuple[int, int | None] | None = None
 
     # ── endpoints ────────────────────────────────────────────
 
@@ -185,11 +216,24 @@ class LlamaServerSupervisor:
 
     def _spawn(self) -> None:
         exe = self.binary
+        key_path = api_key_path()
+        try:
+            # llama-server reads each line of the file verbatim (no BOM/whitespace strip), so the
+            # file is used only when its bytes ARE the key; a hand-edited copy (CRLF, BOM, spaces)
+            # falls back to argv rather than locking every client out with 401.
+            key_on_disk = key_path.read_bytes() in {self.api_key.encode(), self.api_key.encode() + b"\n"}
+        except OSError:
+            key_on_disk = False  # persistence failed earlier: nothing on disk to point at
+        # The file keeps the key out of argv (visible to `ps`) and out of the spawn line below.
+        if key_on_disk and _api_key_file_supported(exe):
+            key_args = ("--api-key-file", str(key_path))
+        else:
+            key_args = ("--api-key", self.api_key)
         cmd = [
             str(exe),
             "--host", "127.0.0.1",
             "--port", str(self.port),
-            "--api-key", self.api_key,
+            *key_args,
             "--models-max", str(self.models_max),
             # Residency contract: a chat request to a staged-but-unloaded model loads it (slow
             # first token) instead of a bare 400/404 after an eject.
@@ -212,13 +256,13 @@ class LlamaServerSupervisor:
             # The crash-restart loop calls _spawn repeatedly; each restart would leak one fd.
             _quiet(self._log_handle.close)
         self._log_handle = open(self.log_path, "a", encoding="utf-8", errors="replace")
-        self._log_handle.write(f"\n# spawn: {cmd}\n")
+        self._log_handle.write(f"\n# spawn: {_mask_argv_secrets(cmd)}\n")
         self._log_handle.flush()
-        # An older router's verdicts are not this one's: scan from here, forget what was seen.
-        self._log_scan_offset = self._log_handle.tell()
-        self._backend_verdict = None
-        # list-args, never a shell: spaced paths (user homes) must survive.
-        self.proc, self._job = spawn_server(cmd, stdout=self._log_handle, stderr=subprocess.STDOUT,
+        # An older router's children are not this one's: attribute from here on.
+        self.router_log.restart(self._log_handle.tell())
+        # list-args, never a shell: spaced paths (user homes) must survive. owned: the router
+        # tree dies with this process on every OS, however this process dies (#126631).
+        self.proc, self._job = spawn_server(cmd, owned=True, stdout=self._log_handle, stderr=subprocess.STDOUT,
                                              cwd=str(exe.parent), env=server_child_env(os.environ))
         logger.info("llama-server router spawned pid=%s port=%s", self.proc.pid, self.port)
         # State goes down at SPAWN, not after health: endpoint resolution treats a
@@ -281,6 +325,9 @@ class LlamaServerSupervisor:
                 continue
             if self._stopping:
                 return
+            # An already-empty group is released now, not after the backoff: its number is free for
+            # reuse meanwhile, and the survivor stop below would then signal a stranger's group.
+            release_process_group_once_empty(proc.pid, proc=proc, timeout=0)
             backoff = _RESTART_BACKOFF_S[min(self._restarts, len(_RESTART_BACKOFF_S) - 1)]
             logger.warning("llama-server exited rc=%s; restart #%s in %ss", rc, self._restarts + 1, backoff)
             if self._stop_event.wait(backoff):
@@ -290,12 +337,15 @@ class LlamaServerSupervisor:
                 with self._lifecycle_lock:
                     if self._stopping:
                         return
+                    # The crashed router's group: stop what is left of it and release its number
+                    # before the replacement registers its own (survivors stay covered).
+                    stop_owned_group_survivors(proc.pid, proc=proc)
                     self._reap_orphaned_children()
                     self._spawn()
                 self._wait_health(120)
                 if self.primary_model:
                     self.ensure_model_ready(self.primary_model)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.error("llama-server restart failed: %s", exc)
 
     def stop(self) -> None:
@@ -309,6 +359,11 @@ class LlamaServerSupervisor:
                 if self._job is not None:
                     self._job.close()
                     self._job = None
+            if self.proc is not None:
+                # A router that crashed (the watcher's restart backoff) can leave its model children
+                # running in its group: stop them, then release the group only once it is empty, so
+                # a tree we failed to kill stays covered by the owner-death supervisor.
+                stop_owned_group_survivors(self.proc.pid, proc=self.proc)
             # Retain state: deleting it could race a replacement publication.
             if self._log_handle:
                 self._log_handle.close()
@@ -365,7 +420,7 @@ class LlamaServerSupervisor:
             import psutil
 
             exe = str(self.binary)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return
         own_pid = self.proc.pid if self.proc is not None else None
         for p in psutil.process_iter(["exe", "ppid"]):
@@ -402,80 +457,83 @@ class LlamaServerSupervisor:
             try:
                 if self.models().get(model_id) not in (*_RESIDENT, "unloading"):
                     return
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return
             time.sleep(0.3)
 
-    def backend_error_evidence(self) -> str | None:
-        """The newest ``BACKEND_ERROR_STATE_MARKER`` line the router log has gained since the last
-        recycle (or spawn), else None. Reads the log incrementally and remembers the newest verdict,
-        so every session striking the same poisoned child sees it; ``recycle_model`` forgets it (a
-        verdict against the old child must not condemn its replacement)."""
-        hit = self._scan_log_for_verdict()
-        if hit is not None:
-            self._backend_verdict = hit
-        return self._backend_verdict
-
-    def _scan_log_for_verdict(self) -> str | None:
-        """Newest marker line among the bytes appended since the previous scan; a truncated or
-        rotated log restarts the scan, a missing one is no verdict."""
-        try:
-            size = self.log_path.stat().st_size
-            if size < self._log_scan_offset:
-                self._log_scan_offset = 0
-            if size == self._log_scan_offset:
-                return None
-            with open(self.log_path, "rb") as fh:
-                fh.seek(self._log_scan_offset)
-                tail = fh.read().decode("utf-8", errors="replace")
-            self._log_scan_offset = size
-        except OSError:
-            return None
-        hits = [line.strip() for line in tail.splitlines() if BACKEND_ERROR_STATE_MARKER in line]
-        return hits[-1] if hits else None
-
-    def recycle_model(self, model_id: str, *, timeout_s: int = 600, min_interval_s: float = 60.0) -> int:
-        """Replace a model's child process (unload, then load) and return its new generation. A
-        child whose backend is in error state cannot recover in place: only a fresh process gets a
-        fresh backend. Sessions sharing the router share one replacement: a request within
-        ``min_interval_s`` of the last recycle rides on that child instead of killing it again."""
+    def recycle_model(self, model_id: str, failed_generation: int, *, timeout_s: int = 600) -> int:
+        """Replace the child instance ``failed_generation`` and return the model's newer generation.
+        A child whose backend is in error state cannot recover in place: only a fresh process gets a
+        fresh backend. Sessions sharing the router share one replacement: whoever arrives after the
+        instance moved on rides the newer one. Raises when the old child is not observed gone or
+        no replacement comes up, so a caller never retries against the child it condemned."""
         with self._recycle_lock:
-            generation = self._worker_generation.get(model_id, 0)
-            last = self._recycled_at.get(model_id)
-            if last is not None and time.monotonic() - last < min_interval_s:
-                return generation
-            self.unload_model(model_id)
+            current = self.router_log.generation(model_id)
+            if current != failed_generation:
+                return current
+            self._retire_child(model_id, failed_generation)
             self._idle_since.pop(model_id, None)
-            self.load_model(model_id, timeout_s=timeout_s)
-            generation += 1
-            self._worker_generation[model_id] = generation
-            self._recycled_at[model_id] = time.monotonic()
-            # The verdict condemned the child just replaced; only lines the replacement logs count now.
-            self._scan_log_for_verdict()
-            self._backend_verdict = None
-            logger.warning("recycled %s worker (generation %d): backend was in error state", model_id, generation)
-            return generation
+            self._idle_totals.pop(model_id, None)
+            replacement = self._await_replacement(model_id, failed_generation, timeout_s)
+            logger.warning("recycled %s worker (generation %d): backend was in error state", model_id, replacement)
+            return replacement
 
-    def worker_generation(self, model_id: str) -> int:
-        """How many times ``recycle_model`` has replaced this model's child (0 = original)."""
-        return self._worker_generation.get(model_id, 0)
+    def _retire_child(self, model_id: str, generation: int, *, timeout_s: int = 30) -> None:
+        """Unload and wait for proof the child is gone. ``/models/unload`` returns before the child
+        exits, and ``unload_model`` gives up quietly, so neither is that proof."""
+        try:
+            self._request("/models/unload", {"model": model_id}, timeout_s=120)
+        except urllib.error.HTTPError as exc:
+            logger.info("unload of %s refused (HTTP %s); checking whether it is already gone", model_id, exc.code)
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline and not self._stop_event.is_set():
+            with suppress(OSError, ValueError):
+                if (self.models().get(model_id) not in (*_RESIDENT, "loading", "unloading")
+                        or self.router_log.generation(model_id) > generation):
+                    return
+            time.sleep(0.2)
+        raise RuntimeError(f"the old worker for {model_id} was still resident after {timeout_s}s")
+
+    def _await_replacement(self, model_id: str, generation: int, timeout_s: int) -> int:
+        """Load (also asynchronous in the router) and wait for a newer child to report loaded."""
+        try:
+            self.load_model(model_id, timeout_s=timeout_s)
+        except urllib.error.HTTPError as exc:
+            # Another request's autoload can win the race; the wait below decides.
+            logger.info("load of %s refused (HTTP %s); waiting for the running load", model_id, exc.code)
+        deadline = time.monotonic() + timeout_s
+        idle_polls = 0
+        while time.monotonic() < deadline and not self._stop_event.is_set():
+            with suppress(OSError, ValueError):
+                status = self.models().get(model_id)
+                current = self.router_log.generation(model_id)
+                if status in _RESIDENT and current > generation:
+                    return current
+                # A child that exits during load drops back to "unloaded" and stays there.
+                idle_polls = idle_polls + 1 if status == "unloaded" else 0
+                if idle_polls >= 25:
+                    break
+            time.sleep(0.2)
+        raise RuntimeError(f"the replacement worker for {model_id} did not load")
 
     def sweep_idle(self, now: float | None = None) -> list[str]:
         """Unload models idle past IDLE_UNLOAD_S; returns their ids. Idle = no busy slots and no
-        queued work, tracked per model across calls; a model seen busy resets its clock. A
+        queued work, tracked per model across calls; a model seen busy, or whose token counters
+        moved since the sweep before (a reply that fit between two sweeps), restarts its clock. A
         failed telemetry probe is neither idle nor busy: the clock is kept, so a flaky probe
         cannot pin a resident model (and its VRAM) indefinitely."""
         now = time.monotonic() if now is None else now
         unloaded: list[str] = []
         try:
             statuses = self.models()
-        except Exception:  # noqa: BLE001
+        except Exception:
             return unloaded
         for model_id, status in statuses.items():
             if status not in _RESIDENT:
                 self._idle_since.pop(model_id, None)
+                self._idle_totals.pop(model_id, None)
                 continue
-            probe = self._probe_idle(model_id)
+            probe = self._probe_idle(model_id, sweep_at=now)
             if probe is None:
                 logger.info("idle probe for %s failed; keeping idle clock (idle %ds)", model_id,
                             int(now - self._idle_since.get(model_id, now)))
@@ -491,7 +549,7 @@ class LlamaServerSupervisor:
                 self._idle_since.pop(model_id, None)
                 unloaded.append(model_id)
                 logger.info("idle-unloaded %s (idle %ds)", model_id, int(now - first_idle))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning("idle unload of %s failed: %s", model_id, exc)
         return unloaded
 
@@ -505,7 +563,7 @@ class LlamaServerSupervisor:
             msg = resp["choices"][0]["message"]
             blob = (msg.get("content") or "") + " " + (msg.get("reasoning_content") or "")
             return TOUCH_EXPECT in blob.lower()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("touch generation failed for %s: %s", model_id, exc)
             return False
 
@@ -526,23 +584,42 @@ class LlamaServerSupervisor:
         without, every loaded child."""
         return self._probe_idle(model_id) is True
 
-    def _probe_idle(self, model_id: str | None = None) -> bool | None:
+    def _observe_totals(self, model_id: str, text: str, now: float) -> None:
+        # A whole generation can fit between idle snapshots. Only sweeps consume
+        # these per-child counters so a separate idle check cannot hide a turn.
+        counters = ("llamacpp:prompt_tokens_total ", "llamacpp:tokens_predicted_total ")
+        totals = tuple(sorted(line for line in text.splitlines() if line.startswith(counters)))
+        if totals:
+            previous = self._idle_totals.get(model_id)
+            self._idle_totals[model_id] = totals
+            if previous is not None and previous != totals:
+                self._idle_since[model_id] = now
+
+    def _probe_idle(self, model_id: str | None = None, *, sweep_at: float | None = None) -> bool | None:
         """Tri-state idle probe for the sweeper: True = confirmed idle, False = confirmed
         busy, None = the probe itself failed. The sweeper must never mistake a dead probe
-        for activity — that resets the idle clock and pins the model's VRAM."""
+        for activity — that resets the idle clock and pins the model's VRAM. A model that
+        isn't loaded is idle: the router answers 400 for it (the reads don't autoload)."""
         try:
             loaded = ([model_id] if model_id is not None
                       else [m for m, status in self.models().items() if status in _RESIDENT])
             for mid in loaded:
-                slots = self._request(f"/slots?model={mid}")
+                try:
+                    slots = self._request(f"/slots?{child_query(mid)}")
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 400:
+                        continue
+                    raise
                 if any(s.get("is_processing") for s in slots):
                     return False
-                with self._open(f"/metrics?model={mid}", timeout_s=10, json_type=False) as r:
+                with self._open(f"/metrics?{child_query(mid)}", timeout_s=10, json_type=False) as r:
                     text = r.read().decode()
+                if sweep_at is not None:
+                    self._observe_totals(mid, text, sweep_at)
                 for line in text.splitlines():
                     if (line.startswith("llamacpp:requests_processing")
                             and float(line.split()[-1]) != 0.0):
                         return False
             return True
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None

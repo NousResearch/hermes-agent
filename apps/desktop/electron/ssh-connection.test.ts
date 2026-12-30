@@ -690,6 +690,18 @@ test('no-mux: a pending browser check is reported from the only probe, without i
   assert.doesNotMatch(logs.join('\n'), /example-one-time-check/)
 })
 
+test('the one-time browser-check link is in no log line and no message, whatever the failure is called', async () => {
+  for (const stderr of ['visit: https://login.tailscale.com/a/example-one-time-check', `${browserCheck}\nHost key verification failed.`]) {
+    const logs: string[] = []
+    const spawnFn = scriptedSpawn([{ code: 255, stderr }])
+    const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: false, rememberLog: line => logs.push(line) })
+
+    await assert.rejects(conn.open(), (err: Error) => !err.message.includes('example-one-time-check'))
+    assert.ok(logs.length > 0)
+    assert.doesNotMatch(logs.join('\n'), /example-one-time-check/)
+  }
+})
+
 test('no-mux: open() reports the first auth failure without a second probe', async () => {
   const spawnFn = scriptedSpawn([
     { code: 255, stderr: 'me@box: Permission denied (publickey).' },

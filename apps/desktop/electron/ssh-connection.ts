@@ -183,6 +183,8 @@ const _REDACTIONS: Array<[RegExp, string]> = [
   [/(X-Hermes-Session-Token["']?\s*[:=]\s*["']?)([^\s"'&]+)/gi, '$1<redacted>'],
   [/(Authorization["']?\s*:\s*Bearer\s+)(\S+)/gi, '$1<redacted>'],
   [/([?&](?:token|ticket)=)([^\s&"']+)/gi, '$1<redacted>'],
+  // Tailscale's browser check: the link signs in whoever opens it first.
+  [/(https:\/\/login\.tailscale\.com\/)[^\s"']+/gi, '$1<redacted>'],
   // SSH target with a non-numeric segment where a port belongs
   // (user@host:SECRET or user@host:SECRET:22). A mistyped password in the
   // host field must never reach logs / debug shares verbatim.
@@ -540,8 +542,9 @@ function classifySshError(stderr) {
   return SSH_ERROR.UNKNOWN
 }
 
-function sshErrorMessage(kind, conn, stderr?) {
+function sshErrorMessage(kind, conn, rawStderr?) {
   const host = target(conn.user, conn.host)
+  const stderr = redactSecrets(rawStderr)
 
   switch (kind) {
     case SSH_ERROR.HOST_KEY_CHANGED:
@@ -1173,7 +1176,10 @@ class SshConnection {
       stdio: ['pipe', 'pipe', 'pipe']
     })
 
-    const stream = createChildLineStream(child, posix ? { startMarker: EXEC_OUT_BEGIN } : {})
+    const stream = createChildLineStream(child, {
+      redact: redactSecrets,
+      startMarker: posix ? EXEC_OUT_BEGIN : undefined
+    })
     this._lineStreams.add(stream)
     stream.onClose(() => this._lineStreams.delete(stream))
 

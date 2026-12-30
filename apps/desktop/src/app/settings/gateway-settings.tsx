@@ -652,8 +652,17 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
       }
 
       if (!result.reachable) {
+        const reason = sshFailureCopy(g, result.sshError)
+
         // An unclassified failure carries its own cause (the remote probe's error); the generic copy would hide it.
-        throw new Error(sshFailureCopy(g, result.sshError) || result.error || g.sshErrUnknown)
+        if (!reason) {
+          throw new Error(result.error || g.sshErrUnknown)
+        }
+
+        // Not notifyError: it hides a message over 180 characters, which this one is in some languages.
+        notify({ kind: 'error', title: g.testFailed, message: reason, detail: result.error ?? undefined })
+
+        return
       }
 
       const message = g.sshReachable(result.host || state.sshHost, result.remotePlatform || '?')

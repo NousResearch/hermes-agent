@@ -230,7 +230,8 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
         real = getattr(fb_client, "_real_client", None)
         if real is not None:
             key_provider = vars(real).get("_api_key_provider")
-    credential = key_provider if callable(key_provider) else fb_client.api_key
+    from agent.credential_pool_plugin import routed_client_login
+    credential = key_provider if callable(key_provider) else routed_client_login(fb_client)
     if fb_api_mode == "anthropic_messages":
         from agent.anthropic_adapter import build_anthropic_client
         from agent.anthropic_credentials import native_anthropic_fallback_token, anthropic_route_is_oauth

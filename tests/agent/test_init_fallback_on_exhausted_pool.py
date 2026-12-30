@@ -328,3 +328,176 @@ def test_bind_init_fallback_runtime_keeps_only_a_pool_that_holds_the_key(caplog,
     assert (agent._credential_pool is pool) is kept
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert [m for m in warnings if remedy and remedy in m] if remedy else not warnings
+
+
+class _PlaceholderExtProcessClient:
+    """Mimics an agent-CLI plugin client (e.g. claude-subscription-directsdk) that keeps the
+    pooled login privately and exposes ``api_key = 'external-process'``."""
+
+    def __init__(self, *, api_key=None, base_url="process://ext-pool-test", **_):
+        self.selected_login = api_key
+        self.api_key = "external-process"
+        self.base_url = base_url
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class _ExtProcessPoolProfile(ProviderProfile):
+    def create_client(self, **client_kwargs):
+        return _PlaceholderExtProcessClient(**client_kwargs)
+
+
+@pytest.fixture
+def ext_process_pool_provider():
+    import sys
+    import providers
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth_plugin_providers import PLUGIN_MIRRORED_PROVIDERS
+
+    name = "ext-pool-test"
+    profile = _ExtProcessPoolProfile(
+        name=name,
+        auth_type="external_process",
+        base_url=f"process://{name}",
+        process_command=sys.executable,
+    )
+    providers.register_provider(profile)
+    yield name
+    providers._REGISTRY.pop(name, None)
+    providers._PROVIDER_LIST_CACHE = None
+    dict.pop(PROVIDER_REGISTRY, name, None)
+    PLUGIN_MIRRORED_PROVIDERS.discard(name)
+
+
+def _persist_ext_pool(provider: str, logins: tuple[str, ...]):
+    from agent.credential_pool import CredentialPool, PooledCredential
+    entries = [
+        PooledCredential(
+            provider=provider, id=f"row-{i}", label=f"login-{i}", auth_type="api_key",
+            priority=i, source="manual", access_token=login,
+        )
+        for i, login in enumerate(logins)
+    ]
+    pool = CredentialPool(provider, entries)
+    pool._persist()
+    return pool
+
+
+def test_init_fallback_to_pooled_external_process_keeps_pool_and_rotates(
+        tmp_path, monkeypatch, caplog, ext_process_pool_provider):
+    """#179477: init-time fallback to an external_process plugin whose client masks api_key as
+    'external-process' must resolve the pooled login via client_login(), build the main client on
+    that login, keep the credential pool bound, and rotate to the next login on 429."""
+    from agent.agent_runtime_helpers import recover_with_credential_pool
+    from agent.credential_pool import CredentialPool
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    _persist_ext_pool(ext_process_pool_provider, ("login-alpha", "login-beta"))
+
+    with caplog.at_level("WARNING", logger="run_agent"), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}):
+        agent = AIAgent(
+            provider="openai-codex", model="gpt-5.4", api_key=None, base_url=None,
+            credential_pool=CredentialPool("openai-codex", []),
+            quiet_mode=True, skip_context_files=True, skip_memory=True,
+            fallback_model=[{"provider": ext_process_pool_provider, "model": "claude-sonnet-5-6"}],
+        )
+
+    assert agent.provider == ext_process_pool_provider
+    assert agent._fallback_activated is True
+    assert agent.api_key == "login-alpha"
+    assert agent.client.selected_login == "login-alpha"
+    assert agent._credential_pool is not None
+    assert agent._credential_pool.provider == ext_process_pool_provider
+    assert agent._credential_pool_entry_id == "row-0"
+    assert not any("not in the" in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+
+    recovered, _ = recover_with_credential_pool(agent, status_code=429, has_retried_429=True)
+    assert recovered is True
+    assert agent.api_key == "login-beta"
+    assert agent._credential_pool_entry_id == "row-1"
+    assert agent.client.selected_login == "login-beta"
+
+
+def test_routed_primary_external_process_preserves_pooled_login(ext_process_pool_provider):
+    """Routed primary init (_routed_client_kwargs -> _client_kwargs_from_routed) also keeps the
+    pooled login instead of passing the 'external-process' placeholder to create_client."""
+    _persist_ext_pool(ext_process_pool_provider, ("login-alpha", "login-beta"))
+
+    with patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}):
+        agent = AIAgent(
+            provider=ext_process_pool_provider, model="claude-sonnet-5-6",
+            api_key=None, base_url=None, quiet_mode=True,
+            skip_context_files=True, skip_memory=True,
+        )
+
+    assert agent.api_key == "login-alpha"
+    assert agent.client.selected_login == "login-alpha"
+
+
+def test_per_turn_fallback_to_pooled_external_process_keeps_login_across_timeout_rebuild(
+        tmp_path, monkeypatch, ext_process_pool_provider):
+    """Per-turn fallback (bind_route_entry -> _swap_fallback_clients) to a pooled external_process
+    provider must keep the real pooled login across a timeout rebuild and bind _credential_pool_entry_id."""
+    from agent.agent_runtime_helpers import recover_with_credential_pool
+    from agent.route_binding import bind_route_entry
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(
+        f"providers:\n  {ext_process_pool_provider}:\n    request_timeout_seconds: 180\n",
+        encoding="utf-8",
+    )
+    _persist_ext_pool(ext_process_pool_provider, ("login-alpha", "login-beta"))
+
+    with patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}), \
+         patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
+        agent = AIAgent(
+            provider="openrouter", model="openai/gpt-5",
+            api_key="sk-or-primary-" + "0" * 24, base_url="https://openrouter.ai/api/v1",
+            quiet_mode=True, skip_context_files=True, skip_memory=True,
+        )
+        swapped = bind_route_entry(
+            agent, {"provider": ext_process_pool_provider, "model": "claude-sonnet-5-6"},
+            ext_process_pool_provider, "claude-sonnet-5-6",
+        )
+
+    assert swapped == ("openai/gpt-5", "openrouter")
+    assert agent.api_key == "login-alpha"
+    assert agent.client.selected_login == "login-alpha"
+    assert agent._credential_pool is not None
+    assert agent._credential_pool_entry_id == "row-0"
+
+    recovered, _ = recover_with_credential_pool(agent, status_code=429, has_retried_429=True)
+    assert recovered is True
+    assert agent.api_key == "login-beta"
+    assert agent._credential_pool_entry_id == "row-1"
+    assert agent.client.selected_login == "login-beta"
+
+
+def test_init_fallback_to_unpooled_external_process_stays_clean(
+        tmp_path, monkeypatch, caplog, ext_process_pool_provider):
+    """Without a credential pool, an external_process fallback keeps its placeholder key with no
+    spurious pool warning."""
+    from agent.credential_pool import CredentialPool
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+
+    with caplog.at_level("WARNING", logger="run_agent"), \
+         patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("tools.schemas.check_toolset_requirements", return_value={}):
+        agent = AIAgent(
+            provider="openai-codex", model="gpt-5.4", api_key=None, base_url=None,
+            credential_pool=CredentialPool("openai-codex", []),
+            quiet_mode=True, skip_context_files=True, skip_memory=True,
+            fallback_model=[{"provider": ext_process_pool_provider, "model": "claude-sonnet-5-6"}],
+        )
+
+    assert agent.provider == ext_process_pool_provider
+    assert agent.api_key == "external-process"
+    assert agent._credential_pool is None
+    assert not any("not in the" in r.getMessage() for r in caplog.records if r.levelname == "WARNING")

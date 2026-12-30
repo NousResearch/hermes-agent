@@ -202,6 +202,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # (WeCom msgtype "stream"): the ONLY channel — any failure falls back to edit/send.
         self._use_draft_streaming = False
         self._draft_id: Optional[int] = None
+        self._open_draft_ids: list[int] = []  # every draft of this reply (one per segment) until _end_drafts
         self._draft_failures = 0
         self._draft_retry_until = 0.0
         # TERMINAL authorization refusal for THIS RUN (see _send_draft_frame).
@@ -565,6 +566,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     def _bump_draft_id(self) -> None:
         type(self)._draft_id_counter += 1
         self._draft_id = type(self)._draft_id_counter
+        self._open_draft_ids.append(self._draft_id)
+
+    def _end_drafts(self) -> None:
+        if self._open_draft_ids:
+            self.adapter.end_drafts(self._open_draft_ids)
+            self._open_draft_ids = []
 
     async def _handle_approval_boundary(self, boundary_future, cancelled_flag=None) -> None:
         """Serially process an interaction boundary dequeued by run().  The stream is never
@@ -663,7 +670,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         one reply the consumer counts itself, so the adapter never files one on its own."""
         self._run_loop_ref = asyncio.get_running_loop()
         with reply_file_off():
-            await self._run_loop()
+            try:
+                await self._run_loop()
+            finally:
+                self._end_drafts()
 
     async def _run_loop(self) -> None:
         self._len_fn, self._safe_limit = self._resolve_length_budget()
@@ -686,6 +696,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     continue
 
                 if tick.got_done:
+                    self._end_drafts()  # the answer is written: from here a Stop tap is late
                     self._flush_think_buffer()
                     # A bare intentional-silence marker (NO_REPLY / [SILENT]): the
                     # gateway's whole-response filter runs too late for a streamed

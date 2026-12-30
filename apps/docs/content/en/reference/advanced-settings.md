@@ -106,6 +106,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `mattermost.require_mention` | `true` | Require a mention before replying in channels outside the exception list. |
 | `telegram.extra.rich_messages` | `false` | Use rich message formatting on supported clients. |
 | `telegram.extra.rich_drafts` | `false` | Enable experimental rich draft previews in direct messages. |
+| `telegram.extra.rich_draft_stop` | `false` | Show Telegram's own Stop button on the streaming draft in direct messages. |
 | `telegram.extra.allow_cjk_rich_messages` | `false` | Allow rich formatting for Chinese, Japanese and Korean text if your client renders it correctly. |
 | `gateway.restart_loop_guard.window_seconds` | `60` | Minimum window in seconds for grouping consecutive restarts. |
 | `gateway.restart_loop_guard.max_gap_seconds` | `300` | Maximum gap between chained restarts, floored by the window. Repeated restarts can suspend automatic resume, not inbound messages. |

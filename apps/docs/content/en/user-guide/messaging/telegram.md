@@ -1222,6 +1222,23 @@ gateway:
         plain_drafts: true   # default false
 ```
 
+**Stop button on the draft (`rich_draft_stop`).** Telegram can show its own Stop button while a reply streams as a draft in a DM ([Bot API 10.3](https://core.telegram.org/bots/api#sendmessagedraft)). It is off by default. Turn it on and restart the gateway:
+
+```yaml
+gateway:
+  platforms:
+    telegram:
+      extra:
+        rich_draft_stop: true   # default false
+```
+
+A tap does what sending `/stop` in that chat or topic does: the turn ends, its running commands are stopped, and the bot answers that it stopped. Only the reply you tapped is stopped; a tap that arrives after the reply finished is ignored, even when the next one has already started.
+
+- The button is part of the draft, so it is there only while the draft is. Telegram removes a draft after about 30 seconds without an update or when the bot sends a message, for example during a long tool call. Send `/stop` then.
+- The partial text goes away once the bot confirms the stop, the same as with a typed `/stop`.
+- It works with and without `rich_drafts`, over polling and webhooks, in DMs only (groups do not use drafts).
+- A self-hosted Bot API server older than 10.3 ignores the setting: replies stream without the button.
+
 ## Rendering: Rich Messages, Tables and Link Previews
 
 **Rich Messages (Bot API 10.1).** Final replies that contain constructs the legacy MarkdownV2 path degrades — tables, task lists, collapsible `<details>`, and block math — are sent with Telegram's native [`sendRichMessage`](https://core.telegram.org/bots/api#sendrichmessage) using the agent's **raw markdown**, so they render natively with no client-side flattening. In DMs, the default `rich_drafts: false` keeps the streaming preview plain — it uses Telegram's ephemeral draft transport with legacy rendering (tables and other rich-only constructs stay as raw markdown in the preview) — then persists the completed response with `sendRichMessage`. Setting `rich_drafts: true` makes the live preview use `sendRichMessageDraft` too. Edit-based streams can finalize an existing preview in place through `editMessageText`'s `rich_message` parameter. Ordinary replies (plain prose, bold/italic, simple lists) stay on the MarkdownV2 path for consistent font weight and spacing across clients.

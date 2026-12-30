@@ -149,26 +149,34 @@ async def send_draft(adapter: Any, chat_id: str, draft_id: int, content: str, me
         and adapter._needs_rich_rendering(text))
     draft_thread_kwargs = adapter._thread_kwargs_for_draft(chat_id, metadata)
     plain_preview = plain_rich_preview or plain_drafts
-    for use_markdown in ((False,) if plain_preview else (True, False)):
+    stop = adapter._draft_stop_fields(chat_id, draft_id, metadata)
+    attempts = [(use_markdown, stop) for use_markdown in ((False,) if plain_preview else (True, False))]
+    if stop:
+        attempts.append((False, {}))  # a server that refuses the Stop fields still gets its draft
+    for use_markdown, extra in attempts:
         kwargs: dict[str, Any] = {
             "chat_id": normalize_telegram_chat_id(chat_id), "draft_id": int(draft_id),
             "text": fit_table_frame(text, adapter.format_message(text), adapter.MAX_MESSAGE_LENGTH) if use_markdown else text}
         if use_markdown:
             kwargs["parse_mode"] = ParseMode.MARKDOWN_V2
         kwargs.update(draft_thread_kwargs)
+        if extra:
+            kwargs["api_kwargs"] = extra  # not typed in python-telegram-bot 22.8
         if (over := _over_budget(adapter, chat_id)) is not None:
             return over
         try:
             if await _await_with_thread_deadline(
                 adapter._bot.send_message_draft(**kwargs), timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False):
+                if stop and not extra:
+                    adapter._draft_stop_rejected()
                 return SendResult(success=True, message_id=None)
             return SendResult(success=False, error="draft_rejected")
         except Exception as e:  # health: allow BLE001 -- draft boundary (moved from adapter.py): any failure falls back to edit streaming
-            # MarkdownV2 parse failure → retry once as plain text; anything else returns to the caller,
+            # MarkdownV2 parse failure → retry as plain text (then without the Stop button); anything else returns to the caller,
             # which falls back to edit-based streaming for this response.
-            if use_markdown and adapter._is_bad_request_error(e):
+            if (use_markdown or extra) and adapter._is_bad_request_error(e):
                 logger.debug(
-                    "[%s] sendMessageDraft MarkdownV2 rejected, retrying as plain text (chat=%s draft_id=%s): %s",
+                    "[%s] sendMessageDraft rejected, retrying in a plainer form (chat=%s draft_id=%s): %s",
                     adapter.name, chat_id, draft_id, _redact_telegram_error_text(e))
                 continue
             logger.debug("[%s] sendMessageDraft failed (chat=%s draft_id=%s): %s", adapter.name, chat_id, draft_id, e)

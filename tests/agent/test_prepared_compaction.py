@@ -6,13 +6,15 @@ the helpers other suites import: a ``ContextCompressor`` whose summariser is stu
 (``_compressor``), transcripts (``_messages``, ``_grow``), the turn-loop attributes ``maybe_prepare`` reads
 (``_agent``) and the single summary row of a compacted list (``_summary_row``).
 
-One test stays: crediting only loopback sleep to a running pass's silent prefill (``CompressionClock`` shared
-with the waiter) needs a machine suspend between two monotonic readings inside ``_PendingPass``, which neither
+Two tests stay. One pins a message's identity across a store round trip for every kind of attached part. The
+other credits only loopback sleep to a running pass's silent prefill (``CompressionClock`` shared with the
+waiter): that needs a machine suspend between two monotonic readings inside ``_PendingPass``, which neither
 configuration nor a loopback server can produce. Replacing ``share_with_waiter()`` with a plain lock in
 ``prepared.py`` is caught here and by no zero-mock suite.
 """
 from __future__ import annotations
 
+import copy
 import threading
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -22,6 +24,10 @@ import pytest
 from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.compaction.modes import prepared as pc
 from agent.compaction.modes.prepared import PreparedCompaction
+from session_rules.turns import durable_content
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.waiting import wait_until
 
 
@@ -99,6 +105,44 @@ def _summary_row(compressed: list) -> dict:
     rows = [m for m in compressed if m.get(COMPRESSED_SUMMARY_METADATA_KEY)]
     assert len(rows) == 1
     return rows[0]
+
+
+@pytest.mark.parametrize("part", [
+    {"type": "image_url", "image_url": {"url": "https://example.org/a.png", "detail": "high"}},
+    {"type": "input_image", "detail": "low"},
+    {"type": "image"},
+    {"type": "input_audio"},
+    {"type": "audio"},
+    {"type": "text", "text": "split \ud800 character"},
+])
+def test_identity_survives_a_session_db_round_trip_and_catches_a_rewind(tmp_path, part):
+    msgs = _messages(20)
+    before, after = {"type": "text", "text": "before"}, {"type": "text", "text": "after"}
+    msgs[7]["content"] = [before, part, after]
+    db = storage_handle(tmp_path)
+    seed_session(db, "S1", "cli")
+    for m in msgs[1:]:
+        seed_messages(db, "S1", {"role": m["role"], "content": durable_content(m["content"])})
+    replayed = [msgs[0]] + conversation(db, "S1")
+    window = pc._Window("S1", 4, 15, pc.prefix_identities(replayed, 15))
+    assert pc._mismatch(window, msgs, "S1", 4) is None, "the live dicts before their first persist"
+    assert pc._mismatch(window, replayed, "S1", 4) is None
+    changes = [
+        [part, before, after],
+        [before, after],
+        [before, part, dict(after, text="edited")],
+        [before, part, after, {"type": "input_text", "text": "one more instruction"}],
+    ]
+    if part["type"] == "image_url":
+        changes.append([before, dict(part, image_url=dict(part["image_url"], detail="low")), after])
+    for changed in changes:
+        edited = list(replayed)
+        edited[7] = dict(replayed[7], content=changed)
+        miss = pc._mismatch(window, edited, "S1", 4)
+        assert miss is not None and miss.code == "text_changed", changed
+    rewound = copy.deepcopy(replayed)
+    rewound[6]["message_uid"] = "a-new-row"
+    assert "different message" in pc._mismatch(window, rewound, "S1", 4)
 
 
 @pytest.mark.parametrize("host, idle", [("127.0.0.1", 10), ("192.168.1.2", 3610)])

@@ -89,7 +89,7 @@ def test_a_closed_chat_s_summary_is_spliced_by_the_next_agent_of_the_session(tmp
     assert ("used", None, "restored") in events and _saved(db) is None  # consumed once
 
 
-@pytest.mark.parametrize("end", ["new_chat", "reset_hook", "rewound"])
+@pytest.mark.parametrize("end", ["new_chat", "reset_hook", "rewound", "old_picture_digest"])
 def test_new_chat_deletes_the_saved_summary_and_a_changed_transcript_refuses_it(tmp_path, end):
     db = storage_handle(tmp_path)
     seed_session(db, "S-SAVED", "test")
@@ -101,16 +101,22 @@ def test_new_chat_deletes_the_saved_summary_and_a_changed_transcript_refuses_it(
         elif end == "reset_hook":
             first.reset_session_state()  # ACP /reset: same session id, the engine's on_session_reset
         first.close()
-        assert (_saved(db) is None) is (end != "rewound")
+        restored = end in {"rewound", "old_picture_digest"}
+        assert (_saved(db) is not None) is restored
         second, calls = _agent(db, "S-SAVED"), []
         _stub_summaries(second, calls)
         history = _grow(msgs, 6)
         if end == "rewound":
             history[4] = {**history[4], "content": "an edited message"}
+        elif end == "old_picture_digest":
+            # The previous version hashed only the caption, exactly the plain row saved above.
+            history[4] = {"role": "user", "content": [
+                {"type": "text", "text": msgs[4]["content"]}, {"type": "image_url"},
+            ]}
         compressed, _ = second._compress_context(history, "sys", approx_tokens=21_000, task_id="S-SAVED")
 
     summaries = [m["content"] for m in compressed if m.get(COMPRESSED_SUMMARY_METADATA_KEY)]
     assert len(summaries) == 1 and "INLINE summary" in summaries[0] and calls == [False]
     assert not [e for e in events if e[0] == "used"] and _saved(db) is None
-    terminal = ("discarded", "text_changed", "restored") if end == "rewound" else ("discarded", "user_reset", None)
+    terminal = ("discarded", "text_changed", "restored") if restored else ("discarded", "user_reset", None)
     assert terminal in events

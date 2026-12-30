@@ -167,7 +167,10 @@ function stepFrom({ navigationHistory: history }: WebContents, own: Set<number>,
 const isSameEntry = (a: NavigationEntry, b: NavigationEntry) => a.url === b.url && a.pageState === b.pageState
 
 function announce(guest: WebContents, leaving: Leaving, { kind, question, url }: PreviewNavigationNotice): void {
+  const isAnswer = question !== undefined && question >= leaving.oldest
   leaving.allowedUntil = 0
+  // Something newer is done with the page: no earlier question may send it away any more.
+  leaving.oldest = nextQuestion + 1
 
   if (kind === 'none') {
     return
@@ -179,8 +182,7 @@ function announce(guest: WebContents, leaving: Leaving, { kind, question, url }:
   leaving.command = isStep && !leaving.step ? undefined : kind
   leaving.inPage = isStep ? history.getEntryAtIndex(history.getActiveIndex() + (kind === 'back' ? -1 : 1))?.url : url
 
-  if (question !== undefined && question >= leaving.oldest) {
-    leaving.oldest = question + 1
+  if (isAnswer) {
     leaving.allowedUntil = Date.now() + LEAVE_MS
   }
 }

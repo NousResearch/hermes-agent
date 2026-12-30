@@ -13,7 +13,7 @@ import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
 import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../electron/preview-guest-leave'
-import type { PreviewSignInCredentials, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
+import type { PreviewSignInAnswer, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
@@ -581,11 +581,11 @@ declare global {
       executePreviewGuestScript?: (token: number, code: string) => Promise<unknown>
       /** A page in this window's in-app Browser asks for an HTTP password (or stopped asking). */
       onPreviewSignIn?: (callback: (event: PreviewSignInEvent) => void) => () => void
-      /** Null credentials cancel. The password goes to the site's server and nowhere else. */
+      /** Null is the user's Cancel, `unseen` a hidden tab's own answer. The password goes to the site's server and nowhere else. */
       answerPreviewSignIn?: (
         webContentsId: number,
         id: number,
-        credentials: null | PreviewSignInCredentials
+        reply: PreviewSignInAnswer
       ) => Promise<void>
       /** A page in this window's in-app Browser has unsaved changes and stayed where it was. */
       onPreviewLeave?: (callback: (event: PreviewLeaveEvent) => void) => () => void

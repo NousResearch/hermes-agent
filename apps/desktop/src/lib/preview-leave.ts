@@ -12,5 +12,6 @@ export function noteHeldByPage(tabId: string): void {
   held.add(tabId)
 }
 
-/** Whether `tabId`'s page refused to go since the agent last heard; asking clears it. */
+/** Whether `tabId`'s page refused to go since this was last asked; asking clears it. An action asks once
+ *  before it starts, so that it reports only a refusal of its own. */
 export const takeHeldByPage = (tabId: string): boolean => held.delete(tabId)

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events'
 import type { Session, WebContents } from 'electron'
 import { beforeEach, describe, test, vi } from 'vitest'
 
-import type { PreviewSignInCredentials, PreviewSignInEvent } from './preview-guest-sign-in'
+import type { PreviewSignInAnswer, PreviewSignInEvent } from './preview-guest-sign-in'
 
 const windows: FakeWindow[] = []
 
@@ -95,6 +95,7 @@ vi.mock('electron', () => ({
 const { acceptPreviewCertificate, watchPreviewGuestCertificates } = await import('./preview-guest-certificates')
 const { focusedAppWindow, installPreviewGuestPopups, PREVIEW_GUEST_POPUP_CHANNEL, PREVIEW_GUEST_TAB_CHANNEL } =
   await import('./preview-guest-popups')
+const { notePreviewGuestHidden } = await import('./preview-guest-offscreen')
 const { answerPreviewSignIn, PREVIEW_SIGN_IN_CHANNEL } = await import('./preview-guest-sign-in')
 const { GESTURE_LIFE_MS, GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } = await import('./preview-guest-gesture')
 const { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION } = await import('./preview-guest-throttle')
@@ -456,33 +457,60 @@ describe('installPreviewGuestPopups', () => {
     })
   })
 
-  describe('what a popup cannot ask is asked in the tab that opened it', () => {
-    function askingPopup() {
-      const { embedder, guest } = rig()
-      const headers: { sent?: (details: unknown) => void } = {}
-      const webRequest = { onSendHeaders: (_filter: unknown, listener: (details: unknown) => void) => (headers.sent = listener) }
-      Object.assign(guest, { hostWebContents: embedder })
-      Object.assign(guest.session!, { webRequest })
-      click(guest)
-      const child = new FakeContents(guest.session)
-      Object.assign(child, { isLoadingMainFrame: () => true, mainFrame: { ...child.mainFrame, url: 'about:blank' } })
-      guest.handler(POPUP).createWindow!({ webContents: child })
-      const [popup] = windows
+  function askingPopup() {
+    const { embedder, guest } = rig()
+    const headers: { sent?: (details: unknown) => void } = {}
+    const webRequest = { onSendHeaders: (_filter: unknown, listener: (details: unknown) => void) => (headers.sent = listener) }
+    Object.assign(guest, { getType: () => 'webview', hostWebContents: embedder })
+    Object.assign(guest.session!, { webRequest })
+    click(guest)
+    const child = new FakeContents(guest.session)
+    Object.assign(child, { isLoadingMainFrame: () => true, mainFrame: { ...child.mainFrame, url: 'about:blank' } })
+    guest.handler(POPUP).createWindow!({ webContents: child })
+    const [popup] = windows
 
-      const asked = () =>
-        (embedder.sent.findLast(([channel]: any) => channel === PREVIEW_SIGN_IN_CHANNEL) as any)?.[1] as PreviewSignInEvent
+    const asked = () =>
+      (embedder.sent.findLast(([channel]: any) => channel === PREVIEW_SIGN_IN_CHANNEL) as any)?.[1] as PreviewSignInEvent
 
-      const answer = (credentials: null | PreviewSignInCredentials) =>
-        answerPreviewSignIn(
-          embedder as unknown as WebContents,
-          guest as unknown as WebContents,
-          asked().request!.id,
-          credentials
-        )
+    const answer = (credentials: PreviewSignInAnswer) =>
+      answerPreviewSignIn(
+        embedder as unknown as WebContents,
+        guest as unknown as WebContents,
+        asked().request!.id,
+        credentials
+      )
 
-      return { answer, asked, child, embedder, guest, popup, sent: (details: object) => headers.sent!({ webContents: child, ...details }) }
+    const sent = (details: object) => headers.sent!({ webContents: child, ...details })
+
+    const open = (to: string) => {
+      child.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: to })
+      sent({ resourceType: 'mainFrame', url: to })
     }
 
+    const challenge = (to: string, isProxy = false) => {
+      const callback = vi.fn()
+      child.emit('login', { preventDefault() {} }, { isRequestForNavigation: true, url: to }, { isProxy, realm: 'r' }, callback)
+
+      return callback
+    }
+
+    const refuseCertificate = (to: string) => {
+      const callback = vi.fn()
+      const error = 'net::ERR_CERT_COMMON_NAME_INVALID'
+      child.emit('certificate-error', { preventDefault() {} }, to, error, { fingerprint: to }, callback, true)
+
+      return callback
+    }
+
+    const hideOpener = () =>
+      notePreviewGuestHidden(embedder as unknown as WebContents, guest as unknown as WebContents, true)
+
+    const moved = () => embedder.sent.filter(([channel]: any) => channel === PREVIEW_GUEST_TAB_CHANNEL).map((call: any) => call[1].url)
+
+    return { answer, asked, challenge, child, embedder, guest, hideOpener, moved, open, popup, refuseCertificate, sent }
+  }
+
+  describe('what a popup cannot ask is asked in the tab that opened it', () => {
     const url = 'https://accounts.example/auth?x=1'
 
     test('an HTTP password goes to the request that waits for it, in the popup', () => {
@@ -522,6 +550,75 @@ describe('installPreviewGuestPopups', () => {
       assert.deepEqual(callback.mock.calls, [[trusted]])
       vi.runAllTimers()
       assert.equal(popup.destroyed, !trusted)
+    })
+  })
+
+  describe('while the tab that opened a popup is hidden', () => {
+    const url = 'https://accounts.example/auth?x=1#start'
+
+    test('its password question moves to a tab, but not one of a frame or a proxy', () => {
+      const { challenge, hideOpener, moved, open, popup } = askingPopup()
+      hideOpener()
+      open(url)
+      challenge('https://ads.example/frame')
+      challenge('https://accounts.example/auth?x=1', true)
+      assert.deepEqual(moved(), [])
+
+      challenge('https://accounts.example/auth?x=1')
+      assert.deepEqual(moved(), [url])
+      vi.runAllTimers()
+      assert.equal(popup.destroyed, true)
+    })
+
+    test.each(['password', 'certificate'])('a %s question that comes just before main hears of it moves too', kind => {
+      const { answer, challenge, moved, open, popup, refuseCertificate } = askingPopup()
+      const local = 'https://localhost:9444/auth'
+      open(local)
+      const callback = kind === 'password' ? challenge(local) : refuseCertificate(local)
+
+      // The pane is not on screen and says so by itself.
+      answer('unseen')
+      assert.deepEqual(callback.mock.calls, [kind === 'password' ? [] : [false]])
+      assert.deepEqual(moved(), [local])
+      vi.runAllTimers()
+      assert.equal(popup.destroyed, true)
+    })
+  })
+
+  describe('a certificate question that ends without the user refusing it leaves the popup open', () => {
+    const local = 'https://localhost:9445/auth'
+
+    test.each<[string, (tab: ReturnType<typeof askingPopup>) => void]>([
+      ['the page goes on by itself', ({ open }) => open('https://next.example/')],
+      ['loading is stopped', ({ child }) => {
+        Object.assign(child, { isLoadingMainFrame: () => false })
+        child.emit('did-stop-loading')
+      }],
+      ['the page crashes', ({ child }) => child.emit('render-process-gone')]
+    ])('when %s', (_name, happens) => {
+      const tab = askingPopup()
+      tab.open(local)
+      const callback = tab.refuseCertificate(local)
+      happens(tab)
+
+      assert.deepEqual(callback.mock.calls, [[false]])
+      vi.runAllTimers()
+      assert.equal(tab.popup.destroyed, false)
+      assert.equal(tab.popup.isVisible(), true)
+    })
+
+    test('and Cancel on a password before it brings it up instead of answering it', () => {
+      const { answer, asked, challenge, open, popup, refuseCertificate } = askingPopup()
+      open('https://accounts.example/auth')
+      challenge('https://accounts.example/auth')
+      const callback = refuseCertificate(local)
+
+      answer(null)
+      assert.equal(callback.mock.calls.length, 0)
+      assert.equal(asked().request?.certificate, true)
+      answer(null)
+      vi.runAllTimers()
+      assert.equal(popup.destroyed, true)
     })
   })
 

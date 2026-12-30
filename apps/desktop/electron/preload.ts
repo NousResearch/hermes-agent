@@ -574,8 +574,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:preview-sign-in', listener)
   },
-  answerPreviewSignIn: (webContentsId, id, credentials) =>
-    ipcRenderer.invoke('hermes:preview-sign-in:answer', webContentsId, id, credentials),
+  answerPreviewSignIn: (webContentsId, id, reply) =>
+    ipcRenderer.invoke('hermes:preview-sign-in:answer', webContentsId, id, reply),
   onPreviewLeave: callback => {
     const listener = (_event: Electron.IpcRendererEvent, payload: PreviewLeaveEvent) => callback(payload)
     ipcRenderer.on('hermes:preview-leave', listener)

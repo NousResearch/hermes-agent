@@ -30,6 +30,7 @@
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
 import { PAGE_STAYED, takeHeldByPage } from '@/lib/preview-leave'
+import { noteAgentTouch } from '@/lib/preview-touch'
 import { isOffscreenRequest, previewAccess } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
@@ -1157,7 +1158,20 @@ export async function actOnActivePreview(
     }
   }
 
-  const perform = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, documentNow, signal)
+  const perform = async () => {
+    const act = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, documentNow, signal)
+
+    // Looking at the page or marking it cannot send it anywhere.
+    if (!tabId || action.kind === 'elements' || ANNOTATION_SCRIPTS.has(action.kind)) {
+      return act()
+    }
+
+    noteAgentTouch(tabId)
+    takeHeldByPage(tabId)
+    const result = await act()
+
+    return takeHeldByPage(tabId) ? { ...result, note: PAGE_STAYED } : result
+  }
 
   // The first script's deadline has not started while wake acquisition waits.
   // Bound that wait too, without imposing a deadline on long typing actions.
@@ -1170,13 +1184,11 @@ export async function actOnActivePreview(
       return await perform()
     }
 
-    const result = await runner.withActivity<PreviewActResult>(async () => {
+    return await runner.withActivity<PreviewActResult>(async () => {
       clearTimeout(timeout)
 
       return mayStart() ? perform() : { error: CHAT_CLOSED, success: false }
     }, activitySignal)
-
-    return tabId && takeHeldByPage(tabId) ? { ...result, note: PAGE_STAYED } : result
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error), success: false }
   } finally {

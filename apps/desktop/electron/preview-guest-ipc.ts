@@ -72,12 +72,12 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
     }
   })
 
-  ipcMain.handle('hermes:preview-sign-in:answer', (event, webContentsId: unknown, id: unknown, credentials) =>
+  ipcMain.handle('hermes:preview-sign-in:answer', (event, webContentsId: unknown, id: unknown, reply) =>
     answerPreviewSignIn(
       event.sender,
       webContents.fromId(Number(webContentsId)) ?? undefined,
       id,
-      credentials ? { password: String(credentials.password), username: String(credentials.username) } : null
+      reply && reply !== 'unseen' ? { password: String(reply.password), username: String(reply.username) } : reply || null
     )
   )
 

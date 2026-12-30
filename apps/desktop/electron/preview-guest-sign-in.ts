@@ -42,10 +42,15 @@ export interface PreviewSignInEvent {
   webContentsId: number
 }
 
+/** What the window answers: null is the user's Cancel, `unseen` a tab that is not on screen. */
+export type PreviewSignInAnswer = 'unseen' | null | PreviewSignInCredentials
+
 type Answer = (username?: string, password?: string) => void
 
 interface Prompt extends PreviewSignInRequest {
   answers: Answer[]
+  /** The user pressed Cancel on this very question. */
+  declined?: () => void
   realm: string
 }
 
@@ -62,6 +67,8 @@ interface GuestRequests {
   topLevelUrl: string
   /** The first is on screen; the rest wait their turn. */
   prompts: Prompt[]
+  /** Set for a window the page opened: its page has a question that nobody can see. */
+  unseen?: () => void
   /** Set for a window the page opened: told whether a question of its own is waiting. */
   whileAsking?: (asking: boolean) => void
 }
@@ -168,8 +175,8 @@ const areaOf = (prompt: Pick<Prompt, 'origin' | 'realm'>) => `${prompt.origin} $
 export function watchPreviewGuestSignIn(
   guest: WebContents,
   tab = guest,
-  whileAsking?: GuestRequests['whileAsking']
-): (url: string, answer: (trusted: boolean) => void) => boolean {
+  { unseen, whileAsking }: Pick<GuestRequests, 'unseen' | 'whileAsking'> = {}
+): (url: string, answer: (trusted: boolean) => void, declined: () => void) => boolean {
   const { session } = guest
   const { hostWebContents: owner, id } = tab
   const requests: GuestRequests = {
@@ -179,6 +186,7 @@ export function watchPreviewGuestSignIn(
     opening: false,
     prompts: [],
     topLevelUrl: '',
+    unseen,
     whileAsking
   }
 
@@ -234,7 +242,15 @@ export function watchPreviewGuestSignIn(
     const ownRequest =
       !requests.declined && !leaving && origin === pageOrigin && !requests.foreign.has(address)
 
-    if (authInfo.isProxy || !origin || isPreviewGuestHidden(tab) || !(topLevel || ownRequest)) {
+    if (authInfo.isProxy || !origin || !(topLevel || ownRequest)) {
+      return
+    }
+
+    if (isPreviewGuestHidden(tab)) {
+      if (topLevel) {
+        unseen?.()
+      }
+
       return
     }
 
@@ -306,7 +322,7 @@ export function watchPreviewGuestSignIn(
     drop()
   })
 
-  return (url, answer) => {
+  return (url, answer, declined) => {
     const origin = parseHttp(url)?.origin
 
     if (!origin || isPreviewGuestHidden(tab)) {
@@ -318,6 +334,7 @@ export function watchPreviewGuestSignIn(
       answers: [username => answer(username !== undefined)],
       certificate: true,
       coversPage: false,
+      declined,
       id: ++nextId,
       origin,
       realm: '',
@@ -332,12 +349,12 @@ export function watchPreviewGuestSignIn(
   }
 }
 
-/** The answer from the window that shows `guest`; null credentials mean Cancel. */
+/** The answer from the window that shows `guest`. */
 export function answerPreviewSignIn(
   sender: WebContents,
   guest: undefined | WebContents,
   id: unknown,
-  credentials: null | PreviewSignInCredentials
+  reply: PreviewSignInAnswer
 ): void {
   const requests = guest && guest.hostWebContents === sender ? currentAsker(guest) : undefined
 
@@ -346,8 +363,17 @@ export function answerPreviewSignIn(
   }
 
   const prompt = requests.prompts.shift()!
-  // No to one is no to every question this page load has waiting.
-  const answered = credentials ? [prompt] : [prompt, ...requests.prompts.splice(0)]
+  const credentials = reply === 'unseen' ? null : reply
+  // No to one password is no to every one this page load has waiting. A certificate gets its own answer.
+  const goesToo = (other: Prompt) => !credentials && (prompt.certificate || !other.certificate)
+  const answered = [prompt, ...requests.prompts.filter(goesToo)]
+  requests.prompts = requests.prompts.filter(other => !goesToo(other))
+
+  if (reply === null) {
+    prompt.declined?.()
+  } else if (reply === 'unseen' && prompt.address) {
+    requests.unseen?.()
+  }
 
   if (credentials && !prompt.certificate) {
     requests.answered.add(areaOf(prompt))

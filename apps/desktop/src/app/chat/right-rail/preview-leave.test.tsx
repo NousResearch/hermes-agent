@@ -1,11 +1,19 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { PAGE_STAYED } from '@/lib/preview-leave'
 import { noteAgentTouch } from '@/lib/preview-touch'
 import { $notifications, clearNotifications } from '@/store/notifications'
-import { $previewTabs, closeAgentPreview, closeRightRail, closeRightRailTab, openPreview } from '@/store/preview'
+import {
+  $previewTabs,
+  closeAgentPreview,
+  closeRightRail,
+  closeRightRailTab,
+  isSilentPreviewTabUpdate,
+  openPreview,
+  setPreviewScope
+} from '@/store/preview'
 
 import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../../../../electron/preview-guest-leave'
 
@@ -179,6 +187,45 @@ it.each([
   expect($previewTabs.get()).toHaveLength(1)
 })
 
+it.each<[string, (form: Form) => Promise<unknown> | void]>([
+  ['the user goes to another place in the page', form => form.typeAddress(`${PAGE}#end`)],
+  ['the agent acts in the tab', form => act(() => noteAgentTouch(form.tab.id))]
+])('drops the question about an address once %s', async (_name, newer) => {
+  const form = await openForm()
+
+  await form.typeAddress('https://other.example/')
+  await form.refuse()
+  expect(screen.queryByRole('form')).not.toBeNull()
+  await newer(form)
+  expect(screen.queryByRole('form')).toBeNull()
+})
+
+describe('a close that ends later', () => {
+  it('stays in the background when a chat off screen asked for it', async () => {
+    const { go, input, tab } = await openForm(false)
+    const silent: boolean[] = []
+    $previewTabs.set([{ ...tab, sessionId: 'hidden-chat' }])
+    input()
+    const stop = $previewTabs.listen(() => silent.push(isSilentPreviewTabUpdate()))
+
+    void closeAgentPreview({ runtimeId: 'hidden-runtime', sessionId: 'hidden-chat' }, [])
+    go()
+    stop()
+    expect($previewTabs.get()).toHaveLength(0)
+    expect(silent).toEqual([true])
+  })
+
+  it('closes the tab of the profile it began in', async () => {
+    const { go, input, tab } = await openForm()
+    input()
+    act(() => closeRightRailTab(tab.id))
+    act(() => void setPreviewScope('other'))
+    go()
+    act(() => setPreviewScope('default'))
+    expect($previewTabs.get()).toHaveLength(0)
+  })
+})
+
 it('ends a Leave before the agent does anything in the tab', async () => {
   const { tab } = await openForm()
 
@@ -227,7 +274,7 @@ it('tells an agent that the page stayed, and asks nobody while the page is off s
   expect(screen.queryByRole('form')).toBeNull()
 
   input()
-  act(() => closeAgentPreview(tab.sessionId ?? null, []))
+  act(() => void closeAgentPreview(tab.sessionId ?? null, []))
   await refuse()
   expect($previewTabs.get().map(({ id }) => id)).toEqual([tab.id])
   expect(screen.queryByRole('form')).toBeNull()

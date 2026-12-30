@@ -10,8 +10,9 @@ import { noteHeldByPage } from '@/lib/preview-leave'
 import { originalPageUrl } from '@/lib/preview-origin'
 import { userTouchedLast, watchAgentTouch } from '@/lib/preview-touch'
 import { notify } from '@/store/notifications'
+import { $previewTabs } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
-import { askPageBeforeClose } from '@/store/preview-page-close'
+import { askPageBeforeClose, type PendingClose } from '@/store/preview-page-close'
 
 import type { LeaveKind, PreviewNavigationNotice } from '../../../../electron/preview-guest-leave'
 
@@ -60,11 +61,13 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
   latest.current = { ...options, gone: t.preview.web.leaveGone, visible }
   // The page can only object after real input in it.
   const used = useRef(false)
-  const closing = useRef<null | { byAgent: boolean; timer: number }>(null)
+  const closing = useRef<null | { asked: PendingClose[]; byAgent: boolean; timer: number }>(null)
   const mayClose = useRef(false)
 
   const announce = useCallback(
     (notice: PreviewNavigationNotice) => {
+      // The user or the agent does something newer; Leave must not send the page to the older one.
+      setAsked(null)
       const id = guestId(webviewRef.current)
 
       if (id !== null) {
@@ -108,11 +111,18 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
   const goForward = useCallback(() => move('forward'), [move])
 
   const close = useCallback(() => {
-    window.clearTimeout(closing.current?.timer)
+    const closes = closing.current
+    window.clearTimeout(closes?.timer)
     closing.current = null
     mayClose.current = true
-    latest.current.onClose?.()
-  }, [])
+
+    // The user's close is the tab's own; an agent's, or one whose profile has left the view, ends as it began.
+    if (!closes?.byAgent && $previewTabs.get().some(tab => tab.id === tabId)) {
+      latest.current.onClose?.()
+    }
+
+    closes?.asked.forEach(({ settle }) => settle(true))
+  }, [tabId])
 
   // An action by the agent can never use a Leave that the user gave.
   useEffect(() => (tabId ? watchAgentTouch(tabId, () => announce({ kind: 'none' })) : undefined), [announce, tabId])
@@ -154,7 +164,9 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
         expected.current = null
         latest.current.onStay()
 
-        if (tabId && (closes?.byAgent ?? !userTouchedLast(tabId))) {
+        closes?.asked.forEach(({ settle }) => settle(false))
+
+        if (tabId && !closes && !userTouchedLast(tabId)) {
           noteHeldByPage(tabId)
         }
 
@@ -177,16 +189,20 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
       return
     }
 
-    return askPageBeforeClose(tabId, byAgent => {
+    return askPageBeforeClose(tabId, pending => {
       const webview = webviewRef.current
 
       if (mayClose.current || !used.current || !webview?.loadURL || guestId(webview) === null) {
         return false
       }
 
-      if (!closing.current) {
+      if (closing.current) {
+        closing.current.asked.push(pending)
+        closing.current.byAgent &&= pending.byAgent
+      } else {
         // Asking a page to close destroys it whatever it answers. Asking it to go to a blank page does not.
-        closing.current = { byAgent, timer: window.setTimeout(close, CLOSE_ANSWER_MS) }
+        const timer = window.setTimeout(close, CLOSE_ANSWER_MS)
+        closing.current = { asked: [pending], byAgent: pending.byAgent, timer }
         expected.current = { kind: 'close', run: close }
         announce({ kind: 'close' })
         void webview.loadURL('about:blank').catch(() => undefined)
@@ -237,8 +253,11 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
 
       return () => {
         lifetime.abort()
-        window.clearTimeout(closing.current?.timer)
-        closing.current = null
+
+        // The page is gone, so nothing is left to object.
+        if (closing.current) {
+          close()
+        }
       }
     },
     [close]

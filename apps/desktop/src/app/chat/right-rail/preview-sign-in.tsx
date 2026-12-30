@@ -35,7 +35,7 @@ export function usePreviewSignIn(webviewRef: RefObject<null | OffscreenGuest>) {
           if (visible) {
             setOpen({ answered: false, request, webContentsId })
           } else {
-            void window.hermesDesktop?.answerPreviewSignIn?.(webContentsId, request.id, null)
+            void window.hermesDesktop?.answerPreviewSignIn?.(webContentsId, request.id, 'unseen')
           }
         }
       }),

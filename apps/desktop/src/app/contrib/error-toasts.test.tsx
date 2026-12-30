@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NotificationStack, ToastAskButton } from '@/components/notifications'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $hermesQuestions, $onlyAgent } from '@/store/ask-hermes'
 import { $billingBlock } from '@/store/billing-block'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -21,6 +22,12 @@ import { ComboboxInput } from '../settings/combobox-input'
 
 import { AskAboutErrorButton, ErrorToasts } from './error-toasts'
 import { watchTypedText } from './typed-text'
+
+vi.mock('@/lib/platform', async original => {
+  const actual = await original<{ isBrowserHostedDesktop: () => boolean }>()
+
+  return { ...actual, isBrowserHostedDesktop: vi.fn(actual.isBrowserHostedDesktop) }
+})
 
 const here = { connectionId: null, profile: 'default' }
 const ready = $desktopOnboarding.get()
@@ -179,19 +186,20 @@ describe('knows whose error it is', () => {
     ['no connection yet', () => $connection.set(null)]
   ])('and never takes %s for the saved machine', (_name, change) => {
     $connectionsRegistry.set(registry('local'))
-    $profiles.set(agents('default'))
     change()
+    // Another machine empties the list; its agents load after it.
+    $profiles.set(agents('default'))
     raise()
     expect(button()).toBeNull()
   })
 
   it('in a browser, where the serving gateway is the only machine', () => {
-    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    vi.mocked(isBrowserHostedDesktop).mockReturnValue(true)
     $connectionsRegistry.set(registry('local'))
-    $profiles.set(agents('default'))
     $connection.set({ mode: 'remote', source: 'settings' } as never)
+    $profiles.set(agents('default'))
     raise()
-    delete document.documentElement.dataset.hermesDesktopHost
+    vi.mocked(isBrowserHostedDesktop).mockReset()
     expect(button()).not.toBeNull()
   })
 })

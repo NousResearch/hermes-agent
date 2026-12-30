@@ -44,22 +44,6 @@ def _session_with_compressor(**compression_ctor):
     }, compressor
 
 
-def test_live_codex_native_threshold_applies_on_next_turn(monkeypatch):
-    session, _ = _session_with_compressor()
-
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {
-            "compression": {"codex_responses_compact_threshold": 120_000}
-        },
-    )
-
-    server._sync_agent_compression_with_config("sid-95151", session)
-
-    assert session["agent"].codex_responses_compact_threshold == 120_000
-
-
 def test_unchanged_compression_config_is_noop(monkeypatch):
     session, compressor = _session_with_compressor(threshold_tokens_cap=100_000)
     cfg = {

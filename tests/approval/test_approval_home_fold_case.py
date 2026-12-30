@@ -52,6 +52,8 @@ class TestHomePrefixCaseFold:
     @pytest.mark.parametrize("command", [
         r"type 'c:\users\casefoldprobe\secrets\a.txt'",
         r"type 'C:\Users\CaseFoldProbe\secrets\a.txt'",
+        r"& 'c:\users\casefoldprobe\secrets\run.exe' --now",
+        r"type 'c:\users\casefoldprobe\sec''rets\a.txt'",
     ])
     def test_a_deny_rule_naming_a_folder_under_the_home_matches_any_case(self, monkeypatch, command):
         """The rule spells the folder out, so the home folded to ``~`` must not be the only text it sees."""
@@ -60,7 +62,20 @@ class TestHomePrefixCaseFold:
         rule = "*c:/users/casefoldprobe/secrets*"
         monkeypatch.setattr(floors._ctx, "_get_approval_config", lambda: {"deny": [rule]})
         assert floors._match_user_deny_rule(command) == rule
-        assert floors._match_user_deny_rule(command.replace("secrets", "other")) is None
+        assert floors._match_user_deny_rule(command.replace("casefoldprobe", "x").replace("CaseFoldProbe", "x")) is None
+
+    def test_a_deny_rule_with_an_inner_command_matches_any_case(self, monkeypatch):
+        monkeypatch.setenv("HOME", _PROFILE)
+        monkeypatch.setenv("USERPROFILE", _PROFILE)
+        rule = "type *c:/users/casefoldprobe/secrets*"
+        monkeypatch.setattr(floors._ctx, "_get_approval_config", lambda: {"deny": [rule]})
+        command = "bash -c \"type 'c:\\users\\casefoldprobe\\secrets\\a.txt'\""
+        assert floors._match_user_deny_rule(command) == rule
+
+    @pytest.mark.parametrize("command", ["rm -rf \\\n  build", r"rm -rf \$tmpdir", r"rm -rf \(old\)"])
+    def test_an_escape_is_not_a_slash_to_a_deny_rule(self, monkeypatch, command):
+        monkeypatch.setattr(floors._ctx, "_get_approval_config", lambda: {"deny": ["rm -rf /*"]})
+        assert floors._match_user_deny_rule(command) is None
 
 
 @pytest.mark.platforms("linux")

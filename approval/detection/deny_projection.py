@@ -6,6 +6,7 @@ code would run) at the start of a candidate the user's globs are matched against
 """
 
 import os
+import re
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
@@ -53,6 +54,10 @@ def _deny_projection_variants(command: str, capped: list[str]):
             if work < 0:
                 capped.append(source)
                 return
+        if facts.os_family() == "win32" and re.search(r"[A-Za-z]:\\", source):
+            # A rule may name a folder below the home with `/`; the detection variants fold that home to `~`.
+            # Continuations go first: `\<newline>` must not become a slash.
+            yield re.sub(r"''|\"\"", "", re.sub(r"\\\r?\n", "", source).replace("\\", "/"))
         for start, end, word in _iter_shell_command_word_spans(source):
             segment = _shell_command_segment(source, start)
             executable = _deobfuscate_shell_word_for_detection(word)
@@ -75,9 +80,6 @@ def _deny_projection_variants(command: str, capped: list[str]):
             for name in dict.fromkeys((executable, os.path.basename(executable))):
                 candidate = name + tail
                 yield candidate
-                if "\\" in candidate and facts.os_family() == "win32":
-                    # A rule may name a folder with `/`. The variants with `/` have the home folded to `~`.
-                    yield candidate.replace("\\", "/")
                 yield name + "".join(bare)
                 # Apply the existing text matching semantics only AFTER locating
                 # executable positions; never parse its rewritten quotes again.

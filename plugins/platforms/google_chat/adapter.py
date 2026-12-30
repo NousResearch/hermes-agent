@@ -33,6 +33,7 @@ from gateway.platforms._shared import (
 
 from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
+from .threads import SessionSpaces, ThreadCountStore as _ThreadCountStore
 
 
 def _adc_would_borrow_foreign_credentials() -> bool:
@@ -306,67 +307,6 @@ def _load_sa_credentials_from(sa_value: Optional[str]) -> Any:
     return credentials
 
 
-class _ThreadCountStore:
-    """Persisted per-(chat_id, thread_name) inbound counter driving the DM main-flow vs
-    side-thread heuristic (0: Chat auto-created the thread for a top-level message; >=1:
-    user engaged an existing thread). Persisted because a restart that wiped counts would
-    demote active side-threads to main flow and leak context. Format
-    ``{"<chat_id>": {"<thread_name>": <int>}}``; missing/corrupt resets to empty."""
-
-    def __init__(self, path: _Path):
-        self._path = path
-        self._counts: dict[str, dict[str, int]] = {}
-
-    def load(self) -> None:
-        """Load counts from disk; missing file → empty, corrupt JSON → empty + warn."""
-        self._counts = {}
-        if not self._path.exists():
-            return
-        try:
-            raw = self._path.read_text(encoding="utf-8-sig")
-            data = json.loads(raw) if raw.strip() else {}
-        except (json.JSONDecodeError, OSError) as exc:
-            fmt = ("[GoogleChat] thread-count store at %s is corrupt; starting fresh: %s" if isinstance(exc, ValueError)
-                   else "[GoogleChat] could not read thread-count store at %s: %s")
-            logger.warning(fmt, self._path, exc)
-            return
-        # Anything off-schema is dropped silently.
-        for chat_id, threads in (data.items() if isinstance(data, dict) else ()):
-            if isinstance(chat_id, str) and isinstance(threads, dict):
-                clean = {t: c for t, c in threads.items() if isinstance(t, str) and isinstance(c, int)}
-                if clean:
-                    self._counts[chat_id] = clean
-
-    def get(self, chat_id: str, thread_name: str) -> int:
-        return self._counts.get(chat_id, {}).get(thread_name, 0)
-
-    def incr(self, chat_id: str, thread_name: str) -> int:
-        """Increment and write through; returns the PRE-increment value."""
-        chat_counts = self._counts.setdefault(chat_id, {})
-        prev = chat_counts.get(thread_name, 0)
-        chat_counts[thread_name] = prev + 1
-        self._save()
-        return prev
-
-    def decr(self, chat_id: str, thread_name: str) -> None:
-        """Undo one :meth:`incr` for an inbound that was not admitted; never below zero."""
-        chat_counts = self._counts.get(chat_id, {})
-        if chat_counts.get(thread_name, 0) > 0:
-            chat_counts[thread_name] -= 1
-            self._save()
-
-    def _save(self) -> None:
-        """Atomic write; failure is non-fatal (in-memory counts stay consistent)."""
-        from hermes_constants import mkdir_under_hermes_home
-        try:
-            mkdir_under_hermes_home(self._path.parent)  # a dead profile home: skipped, not recreated
-            tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-            tmp.write_text(json.dumps(self._counts, separators=(",", ":")), encoding="utf-8")
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            logger.warning("[GoogleChat] could not persist thread-count store to %s: %s", self._path, exc)
-
-
 _SA_ERROR_MESSAGES = {
     "inline_invalid": "Inline SA JSON is not valid JSON: {exc}",
     "not_found": "Service Account JSON file not found at configured path.",
@@ -387,6 +327,12 @@ def _thread_body(text: str, thread_id: Optional[str]) -> dict[str, Any]:
     if thread_id:
         body["thread"] = {"name": thread_id}
     return body
+
+
+def _opened_thread(result: SendResult) -> Optional[str]:
+    """The Chat session an unthreaded ``_create_message`` opened, if it did."""
+    raw = getattr(result, "raw_response", None)
+    return raw.get("thread_id") if isinstance(raw, dict) else None
 
 
 def _with_markup(body: dict[str, Any]) -> dict[str, Any]:
@@ -509,6 +455,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self._last_inbound_thread: dict[str, str] = {}
         from hermes_constants import get_hermes_home as _get_hermes_home
         self._thread_count_store = _ThreadCountStore(_get_hermes_home() / "google_chat_thread_counts.json")
+        self._session_spaces = SessionSpaces(self._get_space)
         # In-flight typing-card creates per chat_id: reserved BEFORE the API call so
         # concurrent _keep_typing calls wait instead of duplicating cards.
         self._typing_card_inflight: dict[str, asyncio.Event] = {}
@@ -1076,8 +1023,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # DMs: prev_count == 0 → Chat auto-created this thread for a top-level message: share one
         # DM session, reply top-level (thread.name would render an expandable thread); >= 1 → user
         # engaged an existing thread: isolate + reply in-thread. Groups: always isolate + in-thread.
+        # A DM with Chat sessions on has no main flow: a thread IS a session, from its first message.
         if chat_type == "dm":
-            is_side_thread = prev_thread_count > 0
+            is_side_thread = prev_thread_count > 0 or bool(thread_name and await self._session_spaces.on(space))
             session_thread_id = thread_name if is_side_thread else None
             # Outbound cache only for side-threads so main-flow replies land top-level.
             if thread_name and space_name and is_side_thread:
@@ -1219,6 +1167,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
                         patched_typing = True
                     else:
                         last_result = await self._create_message(chat_id, body)
+                        thread_id = thread_id or _opened_thread(last_result)  # the rest stays in the session it opened
                 except HttpError as exc:
                     status = _http_status(exc)
                     if status == 403:
@@ -1232,7 +1181,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
                         if idx == 0 and typing_msg_name:
                             logger.info("[GoogleChat] Typing card disappeared; creating new message")
                             typing_msg_name = None
-                            last_result = await self._create_message(chat_id, body)
+                            last_result = await self._create_message(chat_id, _thread_body(chunk, thread_id))
                             continue
                         logger.info("[GoogleChat] send target 404; skipping")
                         return SendResult(success=False, error="target not found")
@@ -1258,7 +1207,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
             body["thread"] = {"name": thread_id}
         try:
             result = await self._create_message(chat_id, body)
-            result.raw_response = result.raw_response or {"cardsV2": body["cardsV2"]}
+            result.raw_response = {**(result.raw_response or {}), "cardsV2": body["cardsV2"]}
             return result
         except HttpError as exc:
             return SendResult(success=False, error=_exc_text(exc), retryable=_http_status(exc) in _RETRYABLE_HTTP_STATUSES)
@@ -1427,7 +1376,17 @@ class GoogleChatAdapter(BasePlatformAdapter):
             op_name="messages.create",
         )
         self._track_outbound_thread(chat_id, resp)
-        return SendResult(success=True, message_id=resp.get("name"))
+        # An unthreaded message opens a Chat session. Only the send that opened it may go on in it.
+        opened = (resp.get("thread") or {}).get("name") if "thread" not in body and await self._session_spaces.on(
+            resp.get("space") or {"name": chat_id}) else None
+        return SendResult(success=True, message_id=resp.get("name"), raw_response={"thread_id": opened} if opened else None)
+
+    async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
+        """Open a new Chat session titled ``name`` for a hand-off or a continuable cron job; None in a
+        space without sessions, whose DM is one conversation."""
+        if not await self._session_spaces.on({"name": parent_chat_id}):
+            return None
+        return _opened_thread(await self._create_message(parent_chat_id, {"text": name}))
 
     async def send_typing(self, chat_id: str, metadata: Any = None) -> None:
         """Post a visible 'Hermes is thinking…' marker (Chat has no typing API); ``send()``
@@ -1749,11 +1708,13 @@ class GoogleChatAdapter(BasePlatformAdapter):
             success=False, error="google_chat: native attachment requires user OAuth — run /setup-files in chat",
             raw_response={"failure_notice_sent" if notice in body else "caption_sent": True} if body else None)
 
+    async def _get_space(self, name: str) -> dict[str, Any]:
+        return await asyncio.to_thread(lambda: self._chat_api.spaces().get(name=name).execute(http=self._new_authed_http()))
+
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         """Return {name, type, chat_id} for a space."""
         try:
-            info = await asyncio.to_thread(
-                lambda: self._chat_api.spaces().get(name=chat_id).execute(http=self._new_authed_http()))
+            info = await self._get_space(chat_id)
         except HttpError as exc:
             logger.debug("[GoogleChat] get_chat_info failed: %s", _exc_text(exc))
             return {"name": chat_id, "type": "group", "chat_id": chat_id}
@@ -1946,7 +1907,9 @@ async def _standalone_send(
     try:
         async with _aiohttp.ClientSession(timeout=_aiohttp.ClientTimeout(total=30.0), trust_env=gateway_trust_env()) as session:
             async with session.post(
-                f"https://chat.googleapis.com/v1/{chat_id}/messages", json=_with_markup(_thread_body(_format_message(message), thread_id)),
+                f"https://chat.googleapis.com/v1/{chat_id}/messages"
+                + ("?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD" if thread_id else ""),  # else thread is ignored
+                json=_with_markup(_thread_body(_format_message(message), thread_id)),
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             ) as resp:
                 if resp.status >= 400:

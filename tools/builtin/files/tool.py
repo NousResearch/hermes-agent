@@ -286,13 +286,14 @@ def _judge_search(path: str, resolved: str, scope: ProfileScope, task_id: str) -
     """``(path to search, the folders it walks, error)`` under ``file_tools.allow_cross_profile``.
 
     The shell resolves a relative or ``~`` path again, from a directory another session sharing it may have
-    changed, so while a home is closed it gets the folders judged here, spelled in full."""
+    changed, and ``/proc/self/cwd`` is that directory too, so while a home is closed it gets the folders judged
+    here, spelled in full."""
     if not scope.on_host:
         return path, [], None
     roots = _search_roots(path, resolved, task_id)
     if refusal := next(filter(None, map(scope.refusal, roots)), None):
         return path, roots, refusal
-    if (os.path.isabs(path) and os.path.exists(resolved)) or not scope.closes_any():
+    if not scope.closes_any():
         return path, roots, None
     if not any(map(os.path.exists, roots)):
         return path, roots, f"Path not found: {path}"

@@ -230,6 +230,17 @@ def test_search_walks_the_folder_that_was_judged_not_the_shells(homes, shell_in,
         assert _call(root, "search_files", pattern=pattern, path=path)["error"] == "Path not found: missing"
 
 
+@pytest.mark.platforms("linux")
+def test_absolute_path_that_means_another_folder_in_the_shell(homes, shell_in):
+    """``/proc/self/cwd`` is this process's folder when it is judged and the shell's when the shell walks it."""
+    root, eva, _bob, _work = homes
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    shell_in(eva / "memories")
+    for extra in ({"file_glob": "MEMORY.md"}, {"target": "files", "pattern": "MEMORY.md"}):
+        found = json.dumps(_call(root, "search_files", **{"pattern": "eva note marker", "path": "/proc/self/cwd", **extra}))
+        assert "MEMORY.md" not in found, found
+
+
 @pytest.mark.platforms("posix")
 def test_several_relative_paths_below_a_folder_with_a_comma_are_not_split_again(homes, shell_in, tmp_path, monkeypatch):
     root, eva, _bob, _work = homes
@@ -287,6 +298,10 @@ def test_editor_is_not_shown_a_file_the_tool_refuses(homes):
         ("patch", {"patch": _v4a(f"*** Delete File: {link}\n")}),
         ("patch", {"patch": _v4a(f"*** Move File: {link} -> {work / 'taken.md'}\n")}),
         ("patch", {"patch": _v4a(f"*** Move File: {work / 'notes.md'} -> {eva / 'put.md'}\n")}),
+        # An empty header hides the next line from the header patterns, not from the parser that fills the diffs.
+        ("patch", {"patch": _v4a(f"*** Update File:\n*** Update File: {note}\n@@\n-eva note marker\n+x\n")}),
+        ("patch", {"patch": f"*** Update File: {note}\n" + _v4a()}),  # and the parser skips what the patterns find here
+        ("patch", {"mode": "patch", "path": str(note), "patch": _v4a(f"*** Delete File: {work / 'notes.md'}\n")}),
     ]
     approval = set_edit_approval_requester(lambda proposal: shown.append(proposal.old_text) or False)
     home = set_hermes_home_override(root)
@@ -337,9 +352,13 @@ def test_editor_diff_is_judged_where_it_is_read(homes, monkeypatch):
         reset_edit_approval_requester(approval)
 
 
+@pytest.mark.platforms("posix")
 def test_refused_edit_leaves_no_checkpoint_of_the_other_home(homes):
     root, eva, bob, _work = homes
     (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    link = eva / "memories" / "up.md"  # refused for its own place; the folder it leads to holds the closed home
+    link.symlink_to(root / "top.md")
+    (root / "top.md").write_text("top\n", encoding="utf-8")
 
     class Agent:
         _checkpoint_mgr = CheckpointManager(enabled=True)
@@ -350,6 +369,8 @@ def test_refused_edit_leaves_no_checkpoint_of_the_other_home(homes):
             _ensure_file_checkpoint(Agent, "write_file", {"path": str(_note(owner))}, "default")
             folder = Agent._checkpoint_mgr.get_working_dir_for_path(str(_note(owner)))
             assert bool(Agent._checkpoint_mgr.list_checkpoints(folder)) is kept
+        _ensure_file_checkpoint(Agent, "write_file", {"path": str(link)}, "default")
+        assert not Agent._checkpoint_mgr.list_checkpoints(Agent._checkpoint_mgr.get_working_dir_for_path(str(root / "top.md")))
     finally:
         reset_hermes_home_override(home)
 

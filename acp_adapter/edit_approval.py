@@ -423,7 +423,10 @@ def _other_profile_refusal(tool_name: str, arguments: dict[str, Any], task_id: s
     except ImportError:  # an editor process from before an update, whose loaded file tools have no such setting
         return None
     v4a = tool_name == "patch" and patch_shape(arguments) is PatchShape.V4A
-    targets = _extract_v4a_patch_paths(arguments["patch"]) if v4a else [str(arguments.get("path") or "")]
+    targets = [str(arguments.get("path") or "")]
+    if v4a:  # as the proposal reads the headers, and as the parser behind the per-file diffs does
+        targets += _extract_v4a_patch_paths(arguments["patch"])
+        targets += [path or "" for op in parse_v4a_patch(arguments["patch"])[0] for path in (op.file_path, op.new_path)]
     scope = ProfileScope(task_id)
     for target in filter(None, targets):
         # The proposal resolves by the default task, which may stand in another folder than the call's own.

@@ -281,6 +281,8 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `bash <(curl ...)` / `sh <(wget ...)` | Execute remote script via process substitution |
 | `tee` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via tee |
 | `>` / `>>` to `/etc/`, `~/.ssh/`, `~/.hermes/.env` | Overwrite sensitive file via redirection |
+| `git checkout --force`, `git switch --discard-changes` / `--force` | Discards uncommitted changes |
+| `git push --mirror` / `--prune` (not with `--dry-run`) | Deletes remote branches missing locally |
 | `xargs rm` | xargs with rm |
 | `find -exec rm` / `find -delete` | Find with destructive actions |
 | `cp`/`mv`/`install` to `/etc/` | Copy/move file into system config |

@@ -1,0 +1,17 @@
+name: orchledger
+title: OrchLedger
+repo: https://github.com/Chris-Xie369/orchledger
+sha: 66e6043dc5e939ba4cab16074c6acd7278a9cef1
+subdir: plugins/orchledger
+version: "0.7.0"
+description: "Five coding skills for planning, checking a handoff against project state, isolating flaky tests, splitting work and reviewing delivery evidence. Skills only. Your assistant may read project files and run tests with its usual permissions."
+maintainer: Chris-Xie369
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/Chris-Xie369/orchledger/blob/66e6043dc5e939ba4cab16074c6acd7278a9cef1/docs/guide.md#other-clients
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

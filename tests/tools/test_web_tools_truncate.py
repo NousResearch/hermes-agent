@@ -23,6 +23,15 @@ class TestImageConversion:
             assert web_tools_truncate.convert_base64_images_to_links(bomb) == bomb
             assert time.perf_counter() - started < 2.0
 
+    def test_text_between_a_non_base64_and_a_base64_image_is_kept(self):
+        text = (
+            "![placeholder](data:image/svg+xml,%3Csvg%2F%3E)\n\nThe library opens on Sundays.\n\n"
+            "![chart](data:image/png;base64,iVBORw0KGgo=)"
+        )
+        out = web_tools_truncate.convert_base64_images_to_links(text)
+        assert "The library opens on Sundays." in out
+        assert out.endswith("[IMAGE: chart]")
+
     def test_markdown_base64_image_keeps_alt_drops_blob(self):
         blob = "A" * 5000
         text = f"before ![a cat]( data:image/png;base64,{blob}) after"
@@ -77,6 +86,9 @@ class TestCharLimitConfig:
 class TestEndToEnd:
     def test_web_extract_truncates_large_page_no_llm(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        monkeypatch.setattr(wt._debug, "enabled", True)
+        monkeypatch.setattr(wt._debug, "_calls", [])
+        monkeypatch.setattr(wt._debug, "save", lambda: None)
         big = "\n".join(f"para {i} " + "y" * 80 for i in range(3000))
 
         class FakeProvider:
@@ -105,6 +117,8 @@ class TestEndToEnd:
         # No LLM was involved: para 0 (head) and the last para (tail) are verbatim.
         assert "para 0 " in content
         assert "para 2999 " in content
+        # The debug log still records the size before truncation.
+        assert wt._debug._calls[-1]["original_response_size"] > 2 * len(big)
 
 
 def _make_awaitable(value):

@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { useChatOwner } from '@/app/chat/use-chat-owner'
 import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenuItem, dropdownMenuRow } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
@@ -26,6 +27,17 @@ interface ModelMenuPanelProps extends ModelMenuHostProps {
   onFollowDefaultModel?: () => void
 }
 
+/** Whose setup this menu opens: a primary chat's own agent, which the window may not be on; a tile's menu is
+ *  already given its owner. */
+function useSetupOwner(ownerConnectionId: string | undefined, profile: string) {
+  const view = useSessionView()
+  const chat = useChatOwner(useStore(view.$storedId))
+
+  return view.kind === 'primary'
+    ? { connectionId: chat.connectionId ?? ownerConnectionId, profile: chat.profile ?? profile }
+    : { connectionId: ownerConnectionId, profile }
+}
+
 /**
  * The composer's model menu: `ModelCatalogMenu` (the shared renderer) plus the
  * controller that gives a selection its meaning HERE (`useModelMenuController`).
@@ -37,6 +49,7 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
   const [refreshing, setRefreshing] = useState(false)
   const queryClient = useQueryClient()
   const view = useSessionView()
+  const setupOwner = useSetupOwner(ownerConnectionId, profile)
   const modelSource = useStore($currentModelSource)
   const { activeSessionId, controller } = useModelMenuController(props)
   const effortPick = useStore($composerReasoningEffort)
@@ -109,7 +122,7 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
         </>
       }
       gateway={gateway}
-      header={<LocalSetupMenuRow owner={{ connectionId: ownerConnectionId, profile }} />}
+      header={<LocalSetupMenuRow owner={setupOwner} />}
       includeMoa
       ownerConnectionId={ownerConnectionId}
       profile={profile}

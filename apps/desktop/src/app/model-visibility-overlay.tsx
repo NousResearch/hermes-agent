@@ -6,12 +6,17 @@ import { modelSetupOwner } from '@/lib/model-options'
 import { resolveModelPickerOwner } from '@/lib/model-picker-owner'
 import { $modelVisibilityOpen, setModelVisibilityOpen } from '@/store/model-visibility'
 import { startManualOnboarding } from '@/store/onboarding'
-import { $activeSessionId, $gatewayState, $selectedStoredSessionId } from '@/store/session'
+import { $gatewayState, $selectedStoredSessionId } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { $sessionTiles } from '@/store/session-states'
+import { requestForSessionProfile } from '@/store/session-request-router'
+import { $focusedRuntimeId, $sessionTiles } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'
 
+import { useChatOwner } from './chat/use-chat-owner'
 import type { ProviderSettingsOwner } from './settings/provider-settings-route'
+
+/** A chat's route names its machine, so its requests must never go out on the window's own socket. */
+const neverAmbient = () => Promise.reject(new Error('A routed request needs its own route'))
 
 interface ModelVisibilityOverlayProps {
   gateway?: HermesGateway
@@ -26,26 +31,34 @@ export function ModelVisibilityOverlay({
   ownerConnectionId,
   profile
 }: ModelVisibilityOverlayProps) {
-  const activeSessionId = useStore($activeSessionId)
   const gatewayOpen = useStore($gatewayState) === 'open'
   const open = useStore($modelVisibilityOpen)
+
+  // The list and "Add provider" both belong to the chat the user is in: one owner, whatever the window or the
+  // Settings scope points at. A primary chat can belong to another agent than the window's.
+  const focusedStoredSessionId = useStore($focusedStoredSessionId)
+  const chat = useChatOwner(focusedStoredSessionId)
+
+  const owner = resolveModelPickerOwner({
+    ambientConnectionId: chat.connectionId ?? ownerConnectionId,
+    ambientProfile: chat.profile ?? profile,
+    focusedStoredSessionId,
+    selectedStoredSessionId: useStore($selectedStoredSessionId),
+    sessionTiles: useStore($sessionTiles)
+  })
+
+  const { connectionId, route } = owner
+  const sessionId = useStore($focusedRuntimeId)
+
+  const listRoute =
+    route ?? (connectionId && connectionId !== ownerConnectionId ? { connectionId, profile: owner.profile } : undefined)
 
   if (!gatewayOpen) {
     return null
   }
 
-  // "Add provider" must configure the gateway and profile of the chat the user
-  // is in, not whatever the Settings scope currently points at.
   const openProviderSetup = () => {
-    const owner = resolveModelPickerOwner({
-      ambientConnectionId: ownerConnectionId,
-      ambientProfile: profile,
-      focusedStoredSessionId: $focusedStoredSessionId.get(),
-      selectedStoredSessionId: $selectedStoredSessionId.get(),
-      sessionTiles: $sessionTiles.get()
-    })
-
-    const target = modelSetupOwner(owner.connectionId, owner.profile, owner.route?.profile)
+    const target = modelSetupOwner(owner.connectionId, owner.profile, route?.profile)
 
     // Auxiliary windows mount no onboarding overlay; they open that agent's provider settings.
     if (isAuxiliaryWindow()) {
@@ -63,9 +76,13 @@ export function ModelVisibilityOverlay({
       onOpenChange={setModelVisibilityOpen}
       onOpenProviders={openProviderSetup}
       open={open}
-      ownerConnectionId={ownerConnectionId}
-      profile={profile}
-      sessionId={activeSessionId}
+      ownerConnectionId={owner.connectionId}
+      profile={owner.profile}
+      // Asked on the chat's own machine: one with no runtime yet cannot get the window's list.
+      request={
+        listRoute && ((method, params) => requestForSessionProfile(listRoute, neverAmbient, method, params))
+      }
+      sessionId={sessionId}
     />
   )
 }

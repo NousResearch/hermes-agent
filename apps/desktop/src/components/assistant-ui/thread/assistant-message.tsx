@@ -710,7 +710,7 @@ const ProviderSettingsAction: FC<{
   className: string
   keyName?: string
   label: string
-  owner: Pick<ErrorActionContext, 'ownerConnectionId' | 'ownerProfile'>
+  owner: Pick<ErrorActionContext, 'namedProfile' | 'ownerConnectionId' | 'ownerProfile'>
   view?: 'keys'
 }> = ({ className, keyName, label, owner, view }) => {
   const navigate = useNavigate()
@@ -719,7 +719,10 @@ const ProviderSettingsAction: FC<{
     void navigate(
       owner.ownerProfile
         ? providerSettingsRoute(
-            { connectionId: owner.ownerConnectionId, profile: owner.ownerProfile },
+            {
+              connectionId: owner.ownerConnectionId,
+              profile: owner.ownerConnectionId ? owner.namedProfile : owner.ownerProfile
+            },
             { key: keyName, view }
           )
         : `${SETTINGS_ROUTE}?tab=providers${view ? `&pview=${view}` : ''}`
@@ -1328,12 +1331,13 @@ function chatOwnerScope({
   ownerConnectionId: connectionId,
   ownerProfile
 }: Pick<ErrorActionContext, 'namedProfile' | 'ownerConnectionId' | 'ownerProfile'>) {
+  // A chat that names no agent runs on the one its backend was started for, which may not be `default`.
+  if (connectionId !== undefined) {
+    return { connectionId, profile: namedProfile ? normalizeProfileKey(namedProfile) : null }
+  }
+
   const key = normalizeProfileKey(ownerProfile)
   const profile = key === 'default' ? undefined : key
-
-  if (connectionId !== undefined) {
-    return { connectionId, profile: profile ?? null }
-  }
 
   // With no machine known, `undefined` means "the agent this window is on", which may not be the default one.
   return profile ?? (namedProfile ? key : undefined)

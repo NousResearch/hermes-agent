@@ -49,3 +49,14 @@ export function useLoginOwnerName(
 ): null | string {
   return useStoresSelector([$connectionsRegistry, $fleetRoster], () => loginOwnerName(connectionId ?? null, profile))
 }
+
+/** Who a setup sheet saves to. A blank profile is the agent that backend was started for, whose name the app does
+ *  not know: only the machine is named. */
+export function setupTargetName(connectionId: null | string | undefined, profile: null | string | undefined) {
+  return profile?.trim() ? loginOwnerName(connectionId ?? null, profile) : savedRow(connectionId)?.label.trim() || null
+}
+
+/** `setupTargetName`, live. */
+export function useSetupTargetName(connectionId: null | string | undefined, profile: null | string | undefined) {
+  return useStoresSelector([$connectionsRegistry, $fleetRoster], () => setupTargetName(connectionId, profile))
+}

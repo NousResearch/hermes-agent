@@ -210,6 +210,11 @@ def _display_value(value: object, *, before_tag: bool = False) -> str:
     return text.replace("[", r"\[[none][/]")
 
 
+def _result_cells(r, width: int) -> tuple[str, str, str]:
+    """Name, description and source cells of a search/browse row; registry text is shown as written."""
+    return _display_value(r.name), _display_value(_truncate(r.description, width)), _display_value(_display_source(r))
+
+
 def _format_extra_metadata_lines(extra: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     for key, label in _EXTRA_META_LABELS:
@@ -447,9 +452,9 @@ def do_search(query: str, source: str = "all", limit: int = 10, console: Optiona
     table = _table(("Name", {"style": "bold cyan"}), ("Description", {"max_width": 60}), "Source",
                    "Trust", _ident_col("dim"), title=f"Skills Hub — {len(results)} result(s)")
     for r in results:
-        table.add_row(r.name, _truncate(r.description, 60), _display_source(r),
-                      _trust_cell(r.trust_level, r.source), r.identifier)
-    c.print(table)
+        table.add_row(*_result_cells(r, 60), _trust_cell(_display_value(r.trust_level, before_tag=True), r.source),
+                      _display_value(r.identifier))
+    _literal_console(c).print(table)
     c.print("[dim]Use: hermes skills inspect <identifier> to preview, "
             "hermes skills install <identifier> to install "
             "(--json for scripting)[/]\n")
@@ -505,10 +510,10 @@ def _render_browse_page(c: Console, deduped, page_items, page: int, total_pages:
                    ("Trust", {"width": 10}),
                    _ident_col("dim"), show_header=True, header_style="bold")
     for i, r in enumerate(page_items, start=start + 1):
-        table.add_row(str(i), r.name, _truncate(r.description, 44), _display_source(r),
-                      _trust_cell(r.trust_level, r.source, official_label="★ official"),
-                      r.identifier)
-    c.print(table)
+        table.add_row(str(i), *_result_cells(r, 44),
+                      _trust_cell(_display_value(r.trust_level, before_tag=True), r.source, official_label="★ official"),
+                      _display_value(r.identifier))
+    _literal_console(c).print(table)
 
     nav_parts = ([f"[cyan]--page {page - 1}[/] ← prev"] if page > 1 else []) + (
         [f"[cyan]--page {page + 1}[/] → next"] if page < total_pages else [])

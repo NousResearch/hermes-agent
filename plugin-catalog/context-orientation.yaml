@@ -1,0 +1,18 @@
+# Submitted by the repository owner (AtariCondition/hermes-context-orientation).
+name: context-orientation
+title: Context Orientation
+repo: https://github.com/AtariCondition/hermes-context-orientation
+sha: 5ec7d51cc87c8ba098a748d4f9f52977b3c9d949
+version: "0.1.0"
+description: Hand-authored alias index that turns conversational references into file pointers. On a match the pre_llm_call hook appends a short pointer line (never the document body) to that turn's user message only, and logs the hit to inbox.jsonl for review. Offline, no network, no secrets; reads only files the user listed.
+maintainer: AtariCondition
+tier: community
+category: general
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/AtariCondition/hermes-context-orientation#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call]
+  provides_middleware: []
+  requires_env: []

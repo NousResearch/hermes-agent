@@ -389,3 +389,24 @@ def test_scheduled_drift_report_scans_parked_tasks(kanban_home):
         report = kbs.scheduled_drift_report(conn)
         assert [r["task_id"] for r in report] == [t]
         assert report[0]["stated"] == "18:06"
+
+
+def test_reason_time_drift_fresh_codex_c7dc508d_findings():
+    # PST is fixed UTC-8, even on the ambiguous 2026-11-01 fall-back date:
+    # 01:30 PST == 09:30Z, not the fold=0 PDT reading 08:30Z.
+    pst = int(datetime.datetime(2026, 11, 1, 9, 30, tzinfo=datetime.UTC).timestamp())
+    assert kbs.check_reason_time_drift("Retry at 01:30 PST", pst) == []
+    assert len(kbs.check_reason_time_drift("Retry at 01:30 PST", pst - 3600)) == 1
+    # Zone-prefixed offset: "18:06 UTC+02:00" is 16:06Z, not 18:06Z.
+    off = int(datetime.datetime(2026, 12, 29, 16, 6, tzinfo=datetime.UTC).timestamp())
+    assert kbs.check_reason_time_drift("Retry at 18:06 UTC+02:00", off) == []
+    assert len(kbs.check_reason_time_drift("Retry at 18:06 UTC+02:00", off + 2 * 3600)) == 1
+    # Explicit date is preserved: a next-day deadline drifts from a dated time.
+    dated = int(datetime.datetime(2026, 12, 29, 18, 6, tzinfo=datetime.UTC).timestamp())
+    assert kbs.check_reason_time_drift("Retry at 2026-12-29T18:06:00Z", dated) == []
+    hits = kbs.check_reason_time_drift("Retry at 2026-12-29T18:06:00Z", dated + 24 * 3600)
+    assert len(hits) == 1 and hits[0]["drift_seconds"] == 24 * 3600
+    # Seconds participate in dedup: both :00 and :59 drift from an 11:59 deadline.
+    before_noon = int(datetime.datetime(2026, 12, 29, 11, 59, tzinfo=datetime.UTC).timestamp())
+    assert len(kbs.check_reason_time_drift(
+        "Retry at 12:30:00 UTC then 12:30:59 UTC", before_noon)) == 2

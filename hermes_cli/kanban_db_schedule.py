@@ -106,57 +106,84 @@ def format_deadline(epoch: int) -> str:
 # --- Reason-stated time vs stored deadline (drift guard) --------------------
 
 _ZONE_ALIASES = {
-    "PT": "America/Los_Angeles", "PST": "America/Los_Angeles",
-    "PDT": "America/Los_Angeles", "LA": "America/Los_Angeles",
-    "ET": "America/New_York", "EST": "America/New_York",
-    "EDT": "America/New_York", "NYC": "America/New_York",
+    "PT": "America/Los_Angeles", "LA": "America/Los_Angeles",
+    "ET": "America/New_York", "NYC": "America/New_York",
     "UTC": "UTC", "GMT": "UTC", "Z": "UTC",
 }
-# "18:06 PT", "18:06-08:00", "02:06 UTC", "at 17:30 PST". A bare "18:06" is
-# deliberately not matched: without a stated zone there is nothing to drift from.
+# Abbreviations that name a fixed offset, not a zone: PST must stay UTC-8
+# (and PDT UTC-7) on ambiguous local dates instead of folding to fold=0.
+_FIXED_OFFSET_ALIASES = {
+    "PST": datetime.timedelta(hours=-8), "PDT": datetime.timedelta(hours=-7),
+    "EST": datetime.timedelta(hours=-5), "EDT": datetime.timedelta(hours=-4),
+}
+# Optional explicit date (``2026-12-29T18:06:00Z``), then a time-of-day with
+# a zone: ``18:06 PT``, ``18:06-08:00``, ``02:06 UTC``, ``18:06 UTC+02:00``,
+# ``at 17:30 PST``. A bare ``18:06`` is deliberately not matched: without a
+# stated zone there is nothing to drift from.
 _REASON_TIME_RE = re.compile(
+    r"(?:(?P<date>\d{4}-\d{2}-\d{2})[T ])?"
     r"(?P<hh>\d{1,2}):(?P<mm>\d{2})(?::(?P<ss>\d{2}))?"
-    r"\s*(?P<off>[+-]\d{2}:?\d{2})?\s*(?:(?P<zone>PT|PST|PDT|ET|EST|EDT|UTC|GMT|LA|NYC|Z)\b)?",
+    r"\s*(?:(?P<zone>PT|PST|PDT|ET|EST|EDT|UTC|GMT|LA|NYC|Z)\b"
+    r"(?P<zoff>[+-]\d{2}:?\d{2})?|(?P<off>[+-]\d{2}:?\d{2}))?",
     re.IGNORECASE)
 _SCHEDULE_DRIFT_TOLERANCE_SECONDS = 30 * 60
 
 
+def _offset_tz(off: str):
+    sign = 1 if off[0] == "+" else -1
+    digits = off[1:].replace(":", "")
+    try:
+        return datetime.timezone(sign * datetime.timedelta(
+            hours=int(digits[:2]), minutes=int(digits[2:] or "0")))
+    except (ValueError, OverflowError):
+        return None
+
+
 def _reason_time_candidates(match: re.Match, deadline: int) -> list[int]:
-    """Epoch candidates for a reason-stated time-of-day, on the deadline's
-    local date +/- 1 day (the stated day may differ by the very offset error
-    being checked)."""
+    """Epoch candidates for a reason-stated time. An explicit date is used
+    as written; otherwise the time-of-day is tried on the deadline's local
+    date +/- 1 day (the stated day may differ by the very offset error being
+    checked). Zoneinfo candidates try both folds, so an ambiguous local
+    time (DST fall-back) matches either interpretation."""
     hh, mm = int(match.group("hh")), int(match.group("mm"))
     if hh > 23 or mm > 59:
         return []
-    if match.group("ss") and int(match.group("ss")) > 59:
+    ss = int(match.group("ss") or 0)
+    if ss > 59:
         return []
-    off, zone_name = match.group("off"), (match.group("zone") or "").upper()
-    if off:
-        sign = 1 if off[0] == "+" else -1
-        digits = off[1:].replace(":", "")
-        try:
-            tz = datetime.timezone(sign * datetime.timedelta(
-                hours=int(digits[:2]), minutes=int(digits[2:] or "0")))
-        except (ValueError, OverflowError):
-            return []
-    elif zone_name in _ZONE_ALIASES:
+    off = match.group("zoff") or match.group("off")
+    zone_name = (match.group("zone") or "").upper()
+    tz = _offset_tz(off) if off else None
+    if tz is None and zone_name in _FIXED_OFFSET_ALIASES:
+        tz = datetime.timezone(_FIXED_OFFSET_ALIASES[zone_name])
+    if tz is None and zone_name in _ZONE_ALIASES:
         try:
             from zoneinfo import ZoneInfo
             tz = ZoneInfo(_ZONE_ALIASES[zone_name])
         except Exception:
             return []
-    else:
+    if tz is None:
         return []  # bare time-of-day: no zone stated
-    anchor = datetime.datetime.fromtimestamp(deadline, tz=tz)
-    out = []
-    for delta in (-1, 0, 1):
-        day = anchor.date() + datetime.timedelta(days=delta)
+    if match.group("date"):
         try:
-            out.append(int(datetime.datetime(
-                day.year, day.month, day.day, hh, mm, int(match.group("ss") or 0),
-                tzinfo=tz).timestamp()))
-        except (ValueError, OverflowError, OSError):
-            continue
+            day = datetime.date.fromisoformat(match.group("date"))
+        except ValueError:
+            return []
+        days = [day]
+    else:
+        anchor = datetime.datetime.fromtimestamp(deadline, tz=tz)
+        days = [anchor.date() + datetime.timedelta(days=d) for d in (-1, 0, 1)]
+    out = []
+    for day in days:
+        for fold in (0, 1):
+            try:
+                epoch = int(datetime.datetime(
+                    day.year, day.month, day.day, hh, mm, ss,
+                    tzinfo=tz, fold=fold).timestamp())
+            except (ValueError, OverflowError, OSError):
+                continue
+            if epoch not in out:
+                out.append(epoch)
     return out
 
 
@@ -169,15 +196,15 @@ def check_reason_time_drift(reason: Optional[str], deadline: int, *,
     if not reason or deadline is None:
         return []
     hits: list[dict] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, ...]] = set()
     for match in _REASON_TIME_RE.finditer(reason):
         stated = f"{match.group('hh')}:{match.group('mm')}"
-        # Dedupe on time + zone spec, not time alone: "18:06 PT" and
-        # "18:06 UTC" share an hh:mm but are different instants, so each
-        # spec must be checked (a drift in one must not hide the other).
-        spec = (match.group("off") or "").replace(":", "").upper() or \
+        # Dedupe on time (incl. seconds) + zone spec, not time alone: "18:06
+        # PT" and "18:06 UTC" share an hh:mm but are different instants, so
+        # each spec must be checked (a drift in one must not hide the other).
+        spec = (match.group("zoff") or match.group("off") or "").replace(":", "").upper() or \
             (match.group("zone") or "").upper()
-        key = (stated, spec)
+        key = (stated, match.group("ss") or "", spec, match.group("date") or "")
         if key in seen:
             continue
         candidates = _reason_time_candidates(match, deadline)

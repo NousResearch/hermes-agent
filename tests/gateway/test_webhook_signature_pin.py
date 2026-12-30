@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import hmac
+import json
 import time
 
 import pytest
@@ -62,9 +63,10 @@ async def test_unknown_signature_pin_fails_closed():
 # Each supported header family, correctly signed with the route secret, and the families each pin admits.
 _FAMILY_HEADERS = {
     "v2": _v2_headers, "standard": _standard_headers, "linear": lambda: {"Linear-Signature": _mac(BODY)},
-    "github": lambda: {"X-Hub-Signature-256": "sha256=" + _mac(BODY)}, "gitlab": lambda: {"X-Gitlab-Token": SECRET}}
+    "github": lambda: {"X-Hub-Signature-256": "sha256=" + _mac(BODY)}, "gitlab": lambda: {"X-Gitlab-Token": SECRET},
+    "jira": lambda: {"X-Hub-Signature": "sha256=" + _mac(BODY)}}
 _PIN_ADMITS = {"generic": {"v2", "standard"}, "github": {"github"}, "gitlab": {"gitlab", "standard"},
-               "linear": {"linear"}}
+               "linear": {"linear"}, "jira": {"jira"}}
 
 
 @pytest.mark.parametrize("family", sorted(_FAMILY_HEADERS))
@@ -73,3 +75,20 @@ _PIN_ADMITS = {"generic": {"v2", "standard"}, "github": {"github"}, "gitlab": {"
 async def test_each_pin_admits_only_its_own_families(pin, family):
     expected = 202 if family in _PIN_ADMITS[pin] else 404
     assert await _post(_adapter({"signature": pin}), _FAMILY_HEADERS[family](), f"{pin}-{family}") == expected
+
+
+@pytest.mark.asyncio
+async def test_jira_event_filter_reads_webhook_event_from_the_body():
+    """Jira names the event in the payload's ``webhookEvent``; it sends no event header."""
+    adapter = _adapter({"signature": "jira", "events": ["jira:issue_created"]})
+    async with TestClient(TestServer(_app(adapter))) as cli:
+        async def post(event: str):
+            body = json.dumps({"webhookEvent": event, "issue": {"key": "PROJ-1"}}).encode()
+            resp = await cli.post("/webhooks/r", data=body, headers={
+                "Content-Type": "application/json", "X-Hub-Signature": "sha256=" + _mac(body)})
+            return resp.status, await resp.json()
+
+        status, reply = await post("jira:issue_updated")
+        assert (status, reply["status"], reply["event"]) == (200, "ignored", "jira:issue_updated")
+        status, _ = await post("jira:issue_created")
+        assert status == 202

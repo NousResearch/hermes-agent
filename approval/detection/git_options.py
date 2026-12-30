@@ -73,6 +73,22 @@ _GIT_PUSH_STOP = rf'\bgit(?>{_GIT_OPTION})*\s+push\b'
 _GIT_PUSH_ARGS = (r'''(?:(?>'[^']*'|"(?:[^"\\]|\\[\s\S])*")|'(?![^']*')|"(?![^"]*")'''
                   r'''|\\[\s\S]|(?!''' + _GIT_PUSH_STOP + r''')[^;&|\n'"\\]|(?<=[<>])&|(?<![<>])&(?=>)|(?<=>)\|)*''')
 
+# `git reset --hard` accepts any unambiguous long-flag prefix (--h, --ha, --har): --hard is the only
+# reset mode starting with "h", and `--help` is special-cased by git before mode resolution.
+_GIT_RESET_HARD = r'--h(?:a(?:r(?:d)?)?)?\b'
+# `git clean`: -f in any short-flag cluster (`-fd`, `-xdf`), or --force and its unambiguous prefixes.
+_GIT_CLEAN_FORCE = r'-(?:[^-\s]*f|-f(?:o(?:r(?:c(?:e)?)?)?)?\b)'
+# One argument; a redirection's `&`/`|` (`2>&1`, `&>`, `>|`) stays in it, as in _GIT_PUSH_ARGS.
+_GIT_ARG = rf'(?:{_GIT_WORD}|(?<=[<>])&|(?<![<>])&(?=>)|(?<=>)\|)++'
+
+
+def _git_args_then(flag: str) -> str:
+    """A subcommand's arguments up to *flag*, which git accepts after other options or operands
+    (`git clean -d -f`), within one command and before a `--`, after which it is a path. Each argument
+    is atomic and stops at one ending in `git`, whose own search covers the rest, so a long or repeated
+    run is scanned once; an operand that itself ends in `git` (`origin/foo.git --hard`) is missed by design."""
+    return rf'(?>(?=[<>&]){_GIT_ARG})?+(?>[^\S\n]+(?!{flag}|--\s){_GIT_ARG})*+[^\S\n]+{flag}'
+
 
 def _join_escaped_word_chars(command: str) -> str:
     """Turn each escaped `;`/`&`/`|`, space, tab or quote into `_`, so it stays literal text inside its

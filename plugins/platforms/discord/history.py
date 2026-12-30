@@ -2,8 +2,8 @@
 
 Discord opens such a thread with a ``THREAD_STARTER_MESSAGE`` system message (type 21) that has
 no content of its own and only points back at the parent-channel message. Alert bots put most of
-the useful payload in embeds, so the formatter keeps content, embed titles/descriptions and fields
-in that order and bounds the result. Anything left out is named in the text (omitted embed fields,
+the useful payload in embeds, so the formatter keeps content, then each embed's title, description,
+fields and footer text, and bounds the result. Anything left out is named in the text (omitted embed fields,
 embeds, or trailing lines), never dropped silently.
 """
 from __future__ import annotations
@@ -79,6 +79,9 @@ def format_thread_starter_context(
                 lines.append(f"{_compact(_obj_value(field, 'name', 'field'), 120)}: {_compact(value, 500)}")
         if len(fields) > _MAX_FIELDS_PER_EMBED:
             lines.append(f"[{len(fields) - _MAX_FIELDS_PER_EMBED} more embed fields omitted]")
+        footer_text = _obj_value(_obj_value(embed, "footer"), "text")
+        if footer_text:
+            lines.append(f"embed footer: {_compact(footer_text, 240)}")
     if len(embeds) > _MAX_EMBEDS:
         omitted = len(embeds) - _MAX_EMBEDS
         lines.append(f"[{omitted} more embed{'s' if omitted != 1 else ''} omitted]")

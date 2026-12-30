@@ -1140,7 +1140,11 @@ def _thread_starter_message(reference):
 
 
 @pytest.mark.asyncio
-async def test_discord_message_started_thread_parent_alert_reaches_prepared_prompt(adapter, monkeypatch):
+@pytest.mark.parametrize("embed_factory", [dict, SimpleNamespace], ids=["mapping", "object"])
+@pytest.mark.parametrize("fill_budget", [False, True], ids=["fits", "footer-omitted"])
+async def test_discord_message_started_thread_parent_alert_reaches_prepared_prompt(
+    adapter, monkeypatch, embed_factory, fill_budget,
+):
     """A thread reply like "fix this" must reach the agent with the parent alert's embed, all
     fields included, through the real inbound prep (no reply-pointer length cap in between)."""
     from gateway.config import GatewayConfig
@@ -1152,15 +1156,17 @@ async def test_discord_message_started_thread_parent_alert_reaches_prepared_prom
     adapter._threads.mark("900")
 
     parent = FakeTextChannel(channel_id=200, name="infra")
-    alert_embed = SimpleNamespace(
+    footer_text = "Schedule revision 25"
+    alert_embed = embed_factory(
         title="Clock not synchronising.",
         description="Clock at 192.168.0.15:9100 is not synchronising. " + "Check NTP. " * 30,
-        fields=[SimpleNamespace(name=f"label-{idx}", value=f"value-{idx} " + "x" * 60) for idx in range(6)]
-        + [SimpleNamespace(name="alertname", value="NodeClockNotSynchronising")],
+        fields=[embed_factory(name=f"label-{idx}", value=f"value-{idx} " + "x" * 60) for idx in range(6)]
+        + [embed_factory(name="alertname", value="NodeClockNotSynchronising")],
+        footer=embed_factory(text=footer_text + ("." * 200 if fill_budget else "")),
     )
     parent_alert = make_history_message(
         author=SimpleNamespace(id=77, display_name="Robusta", name="Robusta", bot=True),
-        content="",
+        content="c" * 700 if fill_budget else "",
         msg_id=900,
         embeds=[alert_embed],
     )
@@ -1188,7 +1194,13 @@ async def test_discord_message_started_thread_parent_alert_reaches_prepared_prom
     assert "192.168.0.15:9100" in prepared
     assert "label-0: value-0" in prepared
     assert "alertname: NodeClockNotSynchronising" in prepared
-    assert prepared.index("NodeClockNotSynchronising") < prepared.index("[New message]")
+    context = prepared.split("[New message]", 1)[0]
+    assert "NodeClockNotSynchronising" in context
+    if fill_budget:
+        assert footer_text not in context
+        assert "[1 more context line omitted]" in context
+    else:
+        assert f"embed footer: {footer_text}" in context
     assert prepared.rstrip().endswith("이거 맨날 뜨는거 해결해줘")
 
 

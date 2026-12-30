@@ -16,6 +16,7 @@ import { $notifications } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
 import {
+  $activeSessionId,
   $lastReadAtBySessionId,
   $messagingSessions,
   $selectedStoredSessionId,
@@ -320,6 +321,14 @@ describe('billing wall', () => {
 
     event('message.start', { admission_id: 'a2' })
     expect($billingBlocks.get()).toEqual({})
+  })
+
+  it('raises no toast over the banner of a chat in front that is not the main one', () => {
+    $activeSessionId.set('s2')
+    event('message.complete', { admission_id: 'b1' }, 's2')
+    expect(Object.keys($billingBlocks.get())).toEqual(['s2'])
+    expect($notifications.get()).toEqual([])
+    $activeSessionId.set(null)
   })
 
   it("keeps another machine's wall and toast when this one ends", () => {

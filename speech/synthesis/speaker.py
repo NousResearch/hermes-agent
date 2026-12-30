@@ -144,11 +144,25 @@ class _SyncSentencePipeline:
         # Context-bound so playback reads the session profile's voice.output_device.
         self._player = spawn_context_thread(self._drain, name="tts-sync-play")
         self._player.start()
+        self._consecutive_failures = 0
+        self._gave_up = threading.Event()
+        self._fail_lock = threading.Lock()
 
     def speak(self, cleaned: str) -> None:
         """Queue one sentence. Blocks only when the lookahead bound is full."""
-        if not self._stop.is_set():
+        if not self._stop.is_set() and not self._gave_up.is_set():
             self._queue.put((cleaned, self._executor.submit(ctx_bound(self._synthesize_to_tmp), cleaned)))
+
+    def _note_failure(self) -> None:
+        with self._fail_lock:
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= 2:
+                self._gave_up.set()
+                logger.warning("Sync per-sentence TTS failed twice in a row; skipping the rest of the reply")
+
+    def _note_success(self) -> None:
+        with self._fail_lock:
+            self._consecutive_failures = 0
 
     def close(self) -> None:
         """Flush queued sentences in order (skipped if stopped), then join."""
@@ -157,7 +171,7 @@ class _SyncSentencePipeline:
         self._executor.shutdown(wait=True)
 
     def _synthesize_to_tmp(self, cleaned: str) -> Optional[str]:
-        if self._stop.is_set():
+        if self._stop.is_set() or self._gave_up.is_set():
             return None
         tmp_path = None
         try:
@@ -171,14 +185,17 @@ class _SyncSentencePipeline:
             if error is not None and not (os.path.isfile(written) and os.path.getsize(written) > 0):
                 logger.warning("Sync per-sentence TTS synthesis failed: %s", error)
                 self._failed(error)
+                self._note_failure()
                 _unlink_quietly(tmp_path)
                 return None
             if os.path.abspath(written) != os.path.abspath(tmp_path):
                 _unlink_quietly(tmp_path)  # provider wrote elsewhere: the placeholder is empty
+            self._note_success()
             return written
         except Exception as exc:
             logger.warning("Sync per-sentence TTS synthesis failed: %s", exc)
             self._failed(exc)
+            self._note_failure()
             _unlink_quietly(tmp_path)
             return None
 

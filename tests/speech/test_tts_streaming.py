@@ -808,7 +808,9 @@ def _timed_sync_run(monkeypatch, sentences, *, synth_s=0.12, play_s=0.12,
 
     def fake_synth(text, output_path):
         t0 = time.monotonic() - origin
-        if synth_fail_on and synth_fail_on in text:
+        fail_on = ([synth_fail_on] if isinstance(synth_fail_on, str)
+                   else list(synth_fail_on or ()))
+        if any(token in text for token in fail_on):
             raise RuntimeError("synth exploded")
         time.sleep(synth_s)
         with open(output_path, "wb") as fh:
@@ -868,6 +870,22 @@ def test_sync_pipeline_preserves_order_and_isolates_failures(monkeypatch):
     # Alpha and Charlie both played, in submission order.
     assert [s.split()[0] for s in synths] == ["Alpha", "Charlie"]
     assert len(plays) == 2
+    assert done.is_set()
+
+
+def test_sync_pipeline_gives_up_after_two_failures_in_a_row(monkeypatch):
+    """A dead provider must not cost one retry window per remaining sentence: after two
+    failures in a row the pipeline stops starting new synthesis."""
+    sentences = ["Alpha sentence spoken first. ", "Bravo sentence explodes here. ",
+                 "Charlie sentence explodes here too. ", "Delta sentence never tried. ",
+                 "Echo sentence never tried either. "]
+    events, _stop, done = _timed_sync_run(monkeypatch, sentences,
+                                          synth_fail_on=("Bravo", "Charlie"))
+
+    synths = [e[1].split()[0] for e in events if e[0] == "synth"]
+    plays = [e for e in events if e[0] == "play"]
+    assert synths == ["Alpha"]
+    assert len(plays) == 1
     assert done.is_set()
 
 

@@ -72,33 +72,24 @@ describe('detectArtifact', () => {
     expect(detection?.title).toBe('server.py')
   })
 
-  it('keeps non-ASCII filename comments, so different files stay different artifacts', () => {
-    const body = longCode(60)
-      .replace(/export function/g, 'def')
-      .replace(/\{|\}/g, '')
-    const first = detectArtifact('python', `# données.py\n${body}`)
-    const second = detectArtifact('python', `# résumé.py\n${body}`)
+  // Each pair differs only in letters outside ASCII, or only in a mark (#174500).
+  it.each([
+    ['accents', 'données', 'donnèes'],
+    ['decomposed accents', 'donne\u0301es', 'donne\u0300es'],
+    ['Cyrillic', 'отчёт', 'отчет'],
+    ['Japanese', '設定が', '設定か'],
+    ['Hindi vowel signs', 'दिन', 'दीन']
+  ])('keeps code apart whose names differ only in %s', (_script, one, other) => {
+    const python = (head: string) => detectArtifact('python', `${head}\n${'x = 1\n'.repeat(60)}`)!
 
-    expect(first?.title).toBe('données.py')
-    expect(second?.title).toBe('résumé.py')
-    expect(artifactSlug(first!)).not.toBe(artifactSlug(second!))
-  })
+    for (const head of [(name: string) => `# ${name}.py`, (name: string) => `def ${name}():`]) {
+      const [first, second] = [python(head(one)), python(head(other))]
 
-  it('keeps files apart whose names differ only by a vowel sign', () => {
-    const body = longCode(60)
-      .replace(/export function/g, 'def')
-      .replace(/\{|\}/g, '')
-    const first = detectArtifact('python', `# दिन.py\n${body}`)
-    const second = detectArtifact('python', `# दीन.py\n${body}`)
-
-    expect(artifactSlug(first!)).not.toBe(artifactSlug(second!))
-  })
-
-  it('derives whole non-ASCII declaration names', () => {
-    const body = longCode(60)
-
-    expect(detectArtifact('python', `def données():\n${body}`)?.title).toBe('données')
-    expect(detectArtifact('python', `def donnée_brute():\n${body}`)?.title).toBe('donnée_brute')
+      expect(first.title.replace('.py', '')).toBe(one)
+      expect(artifactSlug(first)).not.toBe(artifactSlug(second))
+      // Both Unicode spellings of one name are one file.
+      expect(artifactSlug(python(head(one.normalize('NFD'))))).toBe(artifactSlug(python(head(one.normalize('NFC')))))
+    }
   })
 
   it('never promotes prose-ish or terminal fences', () => {
@@ -125,20 +116,6 @@ describe('artifactSlug', () => {
 
   it('handles empty/symbol-only titles', () => {
     expect(artifactSlug({ kind: 'code', language: 'ts', title: '!!!' })).toBe('code:ts:untitled')
-  })
-
-  it('keeps combining marks, so names that differ only by a mark stay apart', () => {
-    const slug = (title: string) => artifactSlug({ kind: 'code', language: 'python', title })
-
-    expect(slug('दिन.py')).not.toBe(slug('दीन.py'))
-    expect(slug('donne\u0301es.py')).not.toBe(slug('donne-es.py'))
-    expect(slug('a\u0301.py')).not.toBe(slug('a.py'))
-  })
-
-  it('treats composed and decomposed spellings as one artifact', () => {
-    const slug = (title: string) => artifactSlug({ kind: 'code', language: 'python', title })
-
-    expect(slug('donne\u0301es.py')).toBe(slug('données.py'))
   })
 })
 

@@ -385,6 +385,8 @@ export const zhOverrides = {
       scheduleTitleNamed: session => `Hermes 想要安排一个任务 — ${session}`,
       scheduleEditTitle: 'Hermes 想要修改一个计划任务',
       scheduleEditTitleNamed: session => `Hermes 想要修改一个计划任务 — ${session}`,
+      spendTitle: 'Hermes 想要开始生成一个付费视频',
+      spendTitleNamed: session => `Hermes 想要开始生成一个付费视频 — ${session}`,
       allowAction: '允许',
       denyAction: '拒绝',
       inputTitle: '需要输入',
@@ -459,7 +461,8 @@ export const zhOverrides = {
       profiles: '配置',
       session: '会话',
       navigation: '导航',
-      view: '视图'
+      view: '视图',
+      editor: '文件编辑器（固定按键）'
     },
     actions: {
       'keybinds.openPanel': '打开键盘快捷键',
@@ -521,6 +524,7 @@ export const zhOverrides = {
       'view.findInPage': '页面内查找',
       'view.findNext': '查找下一个',
       'view.findPrevious': '查找上一个',
+      'view.editPreview': '编辑预览中的文件',
       'appearance.toggleMode': '切换浅色/深色',
       'profile.default': '切换到默认配置',
       'profile.switch.1': '切换到配置 1',
@@ -555,7 +559,16 @@ export const zhOverrides = {
       'composer.slash': '斜杠命令面板',
       'composer.help': '快速帮助',
       'composer.history': '切换弹窗/历史',
-      'composer.cancel': '关闭弹窗·取消运行'
+      'composer.cancel': '关闭弹窗·取消运行',
+      'editor.save': '保存文件',
+      'editor.comment': '注释或取消注释行',
+      'editor.indent': '增加缩进',
+      'editor.outdent': '减少缩进',
+      'editor.moveLine': '上移 / 下移行',
+      'editor.deleteLine': '删除行',
+      'editor.undo': '撤销',
+      'editor.redo': '重做',
+      'editor.cancel': '取消编辑'
     }
   },
 
@@ -1263,7 +1276,9 @@ export const zhOverrides = {
       },
       memory: {
         memoryEnabled: '保存有助于未来会话的持久记忆。',
-        userProfileEnabled: '维护一份精简的用户偏好画像。'
+        userProfileEnabled: '维护一份精简的用户偏好画像。',
+        memoryCharLimit: 'Hermes 对其工作和你的环境所做的笔记。按字符计数。',
+        userCharLimit: 'Hermes 对你的了解。按字符计数。'
       },
       context: {
         engine: '在接近上下文上限时管理长对话的策略。'
@@ -3771,7 +3786,7 @@ export const zhOverrides = {
       '/hatch': '生成新的宠物（打开宠物生成器）',
       '/learn': '从你描述的任何内容（目录、URL、此聊天、笔记）学习可复用的技能',
       '/init': '扫描仓库并生成或更新 AGENTS.md 项目指引',
-      '/suggestions': '查看建议的自动化项目（接受或跳过）',
+      '/suggestions': '查看建议的自动化项目',
       '/blueprint': '使用 blueprint 模板设置自动化',
       '/browser': '管理智能体浏览器 [connect|disconnect|status]',
       '/palette': '打开模糊搜索命令面板（也可使用 Ctrl+P）',
@@ -4724,6 +4739,8 @@ export const zhOverrides = {
     saveScopeChanged: '请切换回原来的连接和配置文件以保存此草稿。',
     diskChangedTitle: '文件已在磁盘上更改',
     diskChangedBody: '此文件自打开以来已更改。用你的版本覆盖，还是放弃你的编辑并重新加载？',
+    diskChangedKeepBoth: '你编辑时，Hermes 或其他程序更改了此文件。双方改动的位置不同，因此可以都保留。',
+    keepBoth: '两者都保留',
     overwrite: '覆盖',
     discardReload: '放弃并重新加载',
     console: {
@@ -4862,6 +4879,7 @@ export const zhOverrides = {
       stillThinking: '仍在思考',
       reviewingToolOutput: '正在分析工具输出',
       continuingWithModel: model => `正在使用 ${model} 继续`,
+      finishingUp: '正在收尾',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '后台任务完成后将自动继续' : `${count} 个后台任务完成后将自动继续`,
       thinking: '思考中',
@@ -5092,6 +5110,16 @@ export const zhOverrides = {
       copyPath: '复制路径',
       failedCalls: (count: number) => `${count} 次工具调用失败`,
       notRecordedCalls: (count: number) => `另有 ${count} 次工具调用未记录`,
+      drafting: {
+        browser: '正在准备浏览器操作…',
+        command: '正在编写命令…',
+        delegate: '正在准备任务…',
+        edit: '正在准备编辑…',
+        lookup: '正在准备查找文件…',
+        other: '正在准备工具调用…',
+        page: '正在准备打开页面…',
+        search: '正在准备搜索…'
+      },
       skillActivity: {
         loading: '正在加载技能',
         loaded: '已加载技能',
@@ -5132,6 +5160,39 @@ export const zhOverrides = {
       loadingFullOutput: '加载中…',
       loadFullOutputFailed: '无法加载完整输出',
       retryLoadFullOutput: '重试',
+      inputLabel: '输入',
+      outputLabel: '输出',
+      noOutput: '无输出。',
+      copyInput: '复制输入',
+      inputTruncated: (shown, total) => `…（已显示 ${shown}/${total} 个字符 — 使用“复制输入”获取完整值）`,
+      usingIntegration: service => `正在使用 ${service}`,
+      usedIntegration: service => `已使用 ${service}`,
+      usedIntegrationsTwo: (first, second) => `已使用 ${first} 和 ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `已使用 ${first}、${second} 及另外 ${extra} 项`,
+      nativeTitles: {
+        delegate_task: { done: '已委派任务', pending: '正在委派任务' },
+        desktop_project: { done: '已更新工作区', pending: '正在更新工作区' },
+        kanban_attach: { done: '已将文件附加到任务', pending: '正在将文件附加到任务' },
+        kanban_attach_url: { done: '已将链接附加到任务', pending: '正在将链接附加到任务' },
+        kanban_attachments: { done: '已查看任务附件', pending: '正在查看任务附件' },
+        kanban_block: { done: '已阻塞任务', pending: '正在阻塞任务' },
+        kanban_comment: { done: '已评论任务', pending: '正在评论任务' },
+        kanban_complete: { done: '已完成任务', pending: '正在完成任务' },
+        kanban_create: { done: '已创建任务', pending: '正在创建任务' },
+        kanban_heartbeat: { done: '已更新任务进度', pending: '正在更新任务进度' },
+        kanban_link: { done: '已关联任务', pending: '正在关联任务' },
+        kanban_list: { done: '已查看任务', pending: '正在查看任务' },
+        kanban_request_changes: { done: '已请求修改任务', pending: '正在请求修改任务' },
+        kanban_request_review: { done: '已请求审阅任务', pending: '正在请求审阅任务' },
+        kanban_schedule: { done: '已安排任务', pending: '正在安排任务' },
+        kanban_show: { done: '已打开任务', pending: '正在打开任务' },
+        kanban_unblock: { done: '已解除任务阻塞', pending: '正在解除任务阻塞' },
+        manage_connections: { done: '已检查连接', pending: '正在检查连接' },
+        session_search: { done: '已搜索历史对话', pending: '正在搜索历史对话' },
+        skill_manage: { done: '已更新技能', pending: '正在更新技能' },
+        skill_view: { done: '已加载技能', pending: '正在加载技能' },
+        skills_list: { done: '已查看技能', pending: '正在查看技能' }
+      },
       actions: {
         read: '已读取',
         reading: '正在读取',

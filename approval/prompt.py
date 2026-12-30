@@ -84,7 +84,7 @@ _CLI_CHOICE_ALIASES = {
 }
 
 # Plain-input header per approval kind (``approval.<value>_header``); anything else is a command.
-_HEADER_KEYS = {"schedule": "schedule", "schedule_edit": "schedule_edit"}
+_HEADER_KEYS = {"schedule": "schedule", "schedule_edit": "schedule_edit", "spend": "spend"}
 
 _CLI_CHOICE_I18N = {
     "once": "approval.allowed_once",
@@ -181,8 +181,8 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
         header = title or t(f'approval.{_HEADER_KEYS.get(kind, "dangerous")}_header',
                             description=display_description)
         why_line = f"\n      {redact_approval_display(why)}" if why else ""
-        # A schedule card's command is a synthetic ``<cronjob_manage> ...`` string; its header carries the job.
-        body = "" if kind in ("schedule", "schedule_edit") else f"\n      {display_command}"
+        # These cards' command is a synthetic ``<cronjob_manage> ...`` string; the header carries the job or price.
+        body = "" if kind in _HEADER_KEYS else f"\n      {display_command}"
         print(f"\n  {header}{body}{why_line}\n\n{t(menu_key)}\n")
         sys.stdout.flush()
         choice = _read_choice(t(prompt_key), timeout_seconds)

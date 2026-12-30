@@ -17,6 +17,7 @@ from agent.memory_manager_tools import (
     registry_reservation_sets,
 )
 from hermes_cli import left_core_migration, mcp_startup, plugins
+from tools.toolsets import CLIENT_SURFACE_TOOLSETS
 from tools.user_device.schema import apply_device_parameter, is_device_computer_use
 
 logger = logging.getLogger("tools.mcp.client")
@@ -390,6 +391,14 @@ def _record_pinned_snapshot(session_id, generation, selection) -> None:
                 _PINNED_SNAPSHOTS.popitem(last=False)
 
 
+def _without_surface(against: Optional[tuple]) -> Optional[tuple]:
+    """A (generation, ``tool_selection_key``) pair with the Desktop's own toolsets left out."""
+    if against is None or against[1] is None or against[1][0] is None:
+        return against
+    generation, (enabled, disabled) = against
+    return generation, (enabled - CLIENT_SURFACE_TOOLSETS, disabled)
+
+
 def _pin_restore_held(agent, registered: set) -> tuple[bool, frozenset]:
     """(pinned here, held) for a restore from this session's pin: whether this process wrote the pin (the
     rebuild is the same conversation), and the names it holds back: those the freeze holds when neither the
@@ -400,9 +409,34 @@ def _pin_restore_held(agent, registered: set) -> tuple[bool, frozenset]:
         return False, frozenset()
     with _agent_tools_lock:
         pinned_against = _PINNED_SNAPSHOTS.get(_pinned_snapshot_key(session_id))
-    if pinned_against != (registry._generation, getattr(agent, "_tool_snapshot_selection", None)):
+    built_against = (registry._generation, getattr(agent, "_tool_snapshot_selection", None))
+    if _desktop_joined(agent):  # joining is not a new selection: a tool whose check_fn flips meanwhile stays out too
+        pinned_against, built_against = _without_surface(pinned_against), _without_surface(built_against)
+    if pinned_against != built_against:
         return pinned_against is not None, frozenset()
     return True, _frozen_tool_names(registered)
+
+
+def _desktop_joined(agent) -> bool:
+    """Whether the Desktop answers this turn of a chat another interface created
+    (``gateway.session_policy.turn_surface_toolsets``)."""
+    return getattr(agent, "platform", None) != "desktop" and "desktop_ui" in (
+        getattr(agent, "enabled_toolsets", None) or ())
+
+
+def joined_surface_names(agent) -> set:
+    """Names this build has only because the Desktop joined the chat: its tools that Tool Search leaves in
+    tools[], and the bridge itself when nothing else defers. A restore holds them back until the next
+    compaction, which rebuilds tools[]."""
+    if not _desktop_joined(agent):
+        return set()
+    # health: allow PLC0415 -- importing it loads every tool; at module top every importer of this module would
+    from tools.schemas import get_tool_definitions
+    enabled = agent.enabled_toolsets
+    own, joined = ({_def_name(t) for t in get_tool_definitions(
+        enabled_toolsets=toolsets, disabled_toolsets=getattr(agent, "disabled_toolsets", None), quiet_mode=True)}
+        for toolsets in ([t for t in enabled if t not in CLIENT_SURFACE_TOOLSETS], enabled))
+    return joined - own
 
 
 def _config_permitted_names(agent) -> set:
@@ -411,7 +445,6 @@ def _config_permitted_names(agent) -> set:
     here is no config choice); ``disabled_toolsets`` still strips it."""
     from agent.oneshot_footprint import ONESHOT_DISABLED_TOOLSETS, agent_is_oneshot
     from tools.toolsets import _select_tool_names
-    from tools.toolsets import CLIENT_SURFACE_TOOLSETS
     enabled = getattr(agent, "enabled_toolsets", None)
     if enabled is not None:
         enabled = [*enabled, *CLIENT_SURFACE_TOOLSETS]
@@ -580,9 +613,10 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     only while its toolset config allows it here; deregistered tools drop, new tools append. In the
     process that wrote the pin a pinned Tool Search bridge tool keeps its slot (it is synthesized, never
     registered, exactly as the between-turns refresh keeps it) and a tool new only because its ``check_fn``
-    flipped stays out (``_pin_restore_held``)."""
+    flipped stays out (``_pin_restore_held``), and in any process so does one the Desktop adds by joining
+    (``joined_surface_names``)."""
     pinned, same_code, pinned_defs = _pinned_tool_defs(saved, {_def_name(t): t for t in _agent_tool_defs(agent)})
-    if not pinned:
+    if not pinned and not (same_code and _desktop_joined(agent)):  # a chat pinned with no tools keeps none there
         return False
     from tools.registry import registry
     fresh_defs = _agent_tool_defs(agent)
@@ -594,6 +628,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
                and _def_name(d) in registered_names and not is_device_computer_use(d)}
     carried &= _config_permitted_names(agent) if carried else set()
     pinned_here, held = _pin_restore_held(agent, registered_names)
+    if same_code:
+        held |= joined_surface_names(agent)
     if pinned_here:  # same conversation: the synthesized bridge keeps its slot, as in _merge_preserving_prefix
         from session_rules.tool_call_entries import BRIDGE_TOOL_NAMES
         carried |= {_def_name(d) for d in pinned_defs if _def_name(d) in BRIDGE_TOOL_NAMES}

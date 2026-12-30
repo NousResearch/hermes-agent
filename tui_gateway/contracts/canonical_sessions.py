@@ -133,10 +133,12 @@ class CanonicalPendingPrompt(Result):
     command: str | None = None
     description: str | None = None
     # Which approval card (``ApprovalKind``); absent = command. Not ``kind``: that names the prompt type.
-    approval_kind: Literal['command', 'access', 'network', 'schedule', 'schedule_edit'] | None = None
+    approval_kind: Literal['command', 'access', 'network', 'schedule', 'schedule_edit', 'spend'] | None = None
     # A job Hermes suggested: typing a message instead of answering dismisses the card. Absent = required.
     optional: bool | None = None
     edit: dict[str, JsonValue] | None = None
+    # Each file a multi-file edit changes: [path, text now or null, text after]. Absent when ``edit`` says it all.
+    edit_changes: list[list[str | None]] | None = None
     # A batched schedule card's jobs ({index, name, summary}); ``include`` on the answer names those kept.
     jobs: list[ApprovalJob] | None = None
     question: str | None = None

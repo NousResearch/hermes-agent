@@ -76,6 +76,7 @@ class CompressionTelemetryMixin:
             "summary_input_chars": None, "summary_input_sampled_chars": None, "summary_input_omitted_chars": None,
             "summary_input_record_count": None, "summary_input_sampled_record_count": None,
             "summary_input_elided_record_count": None,
+            "summary_output_chars": None,
             # Candidate effect is captured by the compressor, then replaced with the exact committed shape.
             "method": "none", "items_dropped": 0, "messages_before": None, "messages_after": None,
             "tokens_before": None, "tokens_after": None, "tokens_reclaimed": None, "token_count_method": None,
@@ -85,6 +86,12 @@ class CompressionTelemetryMixin:
         }
         self._active_compression_telemetry = self._last_compression_telemetry = telemetry
         return telemetry
+
+    def _record_summary_output(self, summary: str | None) -> None:
+        """Measure the augmented iterative base before handoff framing and commit-time salvage."""
+        telemetry = self._active_compression_telemetry
+        if telemetry is not None and isinstance(summary, str):
+            telemetry["summary_output_chars"] = len(summary)
 
     def _record_compression_regions(
         self, *, head_messages: list[dict[str, Any]], middle_messages: list[dict[str, Any]],
@@ -267,7 +274,7 @@ def _log_attempt_record(payload: dict[str, Any]) -> None:
 
 
 # Fields describing the rewritten transcript; the input-side counts (messages_before, tokens_before) stay.
-_CANDIDATE_EFFECT_FIELDS = ("messages_after", "tokens_after", "tokens_reclaimed", "items_dropped")
+_CANDIDATE_EFFECT_FIELDS = ("messages_after", "tokens_after", "tokens_reclaimed", "items_dropped", "summary_output_chars")
 
 
 def _emit_compression_attempt_telemetry(

@@ -1358,15 +1358,25 @@ def manual_compaction_done_status(outcome: CompactionOutcome, *, timestamp: floa
         compaction_outcome_notice(outcome))
 
 
+# Set on the session record while a pinned manual ``/compress`` owns its status edges (``ManualCompactionEdges``).
+MANUAL_EDGES_OWNER_KEY = "manual_compaction_edges_pinned"
+
+
 class ManualCompactionEdges:
     """The manual ``/compress`` status edges around a run: ``compacting`` on entry (runs of 4+ messages),
     then exactly one terminal edge for ``outcome`` on exit — success, no-op or raise. The caller sets
-    ``outcome`` as it learns it; an unset one closes as a transient failure."""
+    ``outcome`` as it learns it; an unset one closes as a transient failure. ``emit`` receives each edge's whole
+    ``status.update`` payload (``kind``, ``text`` and, on the closing edge, ``outcome``).
 
-    def __init__(self, emit: Callable[[str, str], Any], message_count: int) -> None:
+    ``owner`` (the session record) carries ``MANUAL_EDGES_OWNER_KEY`` while pinned edges are open, so the host drops
+    the engine's own untyped ``compacted`` callback: a forced terminal (a rejected attempt) would otherwise reach a
+    viewer before the typed closing edge and settle the ``/compress`` as a success."""
+
+    def __init__(self, emit: Callable[[dict[str, str]], Any], message_count: int,
+                 owner: dict[str, Any] | None = None) -> None:
         from agent.compaction.facts import CompactionOutcome
 
-        self.emit, self.count, self.pinned = emit, message_count, message_count >= 4
+        self.emit, self.count, self.pinned, self.owner = emit, message_count, message_count >= 4, owner
         self.outcome = CompactionOutcome.of("failed_transient")
 
     def skip(self) -> None:
@@ -1375,14 +1385,16 @@ class ManualCompactionEdges:
 
     def __enter__(self) -> ManualCompactionEdges:
         if self.pinned:
-            status = manual_compacting_status(self.count, timestamp=time.time())
-            self.emit(status["kind"], status["text"])
+            if self.owner is not None:
+                self.owner[MANUAL_EDGES_OWNER_KEY] = True
+            self.emit(manual_compacting_status(self.count, timestamp=time.time()))
         return self
 
     def __exit__(self, *_exc: object) -> None:
         if self.pinned:
-            status = manual_compaction_done_status(self.outcome, timestamp=time.time())
-            self.emit(status["kind"], status["text"])
+            if self.owner is not None:
+                self.owner.pop(MANUAL_EDGES_OWNER_KEY, None)
+            self.emit(manual_compaction_done_status(self.outcome, timestamp=time.time()))
 
 
 # --- agent_init_compression_notice --------------------------------------------------------------------

@@ -15,6 +15,7 @@ import logging
 from typing import Any, Literal, Optional
 
 from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
+from agent.compaction.host_defaults import attempt_in_place, attempt_recorded, compacted_in_place
 from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough, message_token_weights
 from agent.turn_surface_tools import request_tools
@@ -41,14 +42,14 @@ def conversation_history_after_compression(
     Session rotation returns ``None`` so the child gets the full compacted list. In-place compaction returns a
     shallow copy of the already-persisted rows (else the identity flush re-appends them). Aborted/no-op
     attempts keep the baseline: marking all persisted drops unflushed turns; clearing re-appends rows."""
-    if bool(getattr(agent, "_last_compression_attempt_recorded", False)):
-        attempt_in_place = getattr(agent, "_last_compression_attempt_in_place", None)
-        if attempt_in_place is True:
+    if attempt_recorded(agent):
+        boundary = attempt_in_place(agent)
+        if boundary is True:
             return list(messages)
-        if attempt_in_place is False:
+        if boundary is False:
             return None
         return previous_history
-    if bool(getattr(agent, "_last_compaction_in_place", False)):
+    if compacted_in_place(agent):
         return list(messages)
     return None
 

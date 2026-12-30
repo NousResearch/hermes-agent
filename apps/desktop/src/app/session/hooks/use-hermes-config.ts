@@ -11,7 +11,10 @@ import { $busyInputConfig, busyInputOwnerKey, normalizeBusyInputMode } from '@/s
 import { setDisplayTimestampsFromConfig } from '@/store/display-timestamps'
 import { $activeGatewayProfile } from '@/store/profile'
 import { localShowReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
-import { $connection } from '@/store/session'
+import {
+  $connection,
+  $defaultServiceTier
+} from '@/store/session'
 import {
   getComposerSelectionGeneration,
   getCurrentModelSource,
@@ -121,6 +124,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         }
 
         setDefaultReasoningEffort(reasoning)
+        $defaultServiceTier.set(tier)
 
         const shouldSeedComposer =
           !activeSessionIdRef.current &&

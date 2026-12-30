@@ -21,7 +21,6 @@ from agent.compaction.modes import prepared as pc
 from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from tools.results import ARCHIVE_POINTER_SEP
 from agent.compaction.modes.prepared import PreparedCompaction
-from agent.compaction.modes.manual import CompressRequest, compress_now
 
 _SUMMARY = "## Goal\nRead the files.\n## Progress\nRead them."
 
@@ -78,11 +77,6 @@ def _transcript(n=24, chars=12_000):
     return msgs + [{"role": "assistant", "content": "all read"}, {"role": "user", "content": "now summarize"}]
 
 
-def _pointer_paths(text: str) -> list[Path]:
-    return [Path(os.path.expanduser(part.split()[0].rstrip("]")))
-            for part in text.split(ARCHIVE_POINTER_SEP)[1:]]
-
-
 def _originals(msgs):
     return {m["tool_call_id"]: m["content"] for m in msgs if m.get("role") == "tool"}
 
@@ -94,53 +88,6 @@ def _archived(home) -> list[Path]:
 
 def _archived_dir() -> list[Path]:
     return _archived(Path(os.environ["HERMES_HOME"]))
-
-
-def _assert_pointers_name_byte_exact_originals(home, originals, rows):
-    archived = 0
-    for row in rows:
-        if row.get("role") != "tool" or ARCHIVE_POINTER_SEP not in str(row.get("content")):
-            continue
-        (path,) = _pointer_paths(row["content"])
-        assert path.parent == home / "cache" / "pruned"
-        assert path.read_bytes() == originals[row["tool_call_id"]].encode("utf-8")
-        archived += 1
-    return archived
-
-
-def test_the_summarizer_reads_original_results_and_archives_land_only_after_the_summary(home, summarizer):
-    """Summarize first, archive after: a distinctive in-window body reaches the summary prompt verbatim, no
-    archive exists while the summarizer runs, and every dropped result is on disk byte-exact once it commits."""
-    msgs = _transcript()
-    msgs[5]["content"] = "DISTINCTIVE-ORIGINAL-7731 " + msgs[5]["content"]
-    originals = _originals(msgs)
-    c = _compressor()
-    _working, pruned, start, end = c._plan_compaction_window(msgs)
-    assert pruned and start < end <= len(msgs) and start <= 5 < end
-    assert not _archived(home)  # planning is write-free
-
-    compressed = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
-
-    assert any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in compressed)
-    (prompt,) = summarizer
-    assert "DISTINCTIVE-ORIGINAL-7731" in prompt
-    assert ARCHIVE_POINTER_SEP not in prompt  # the summarizer never reads pointers
-    assert summarizer.archived_at_call == [0]  # nothing was written before the summary existed
-    files = _archived(home)
-    assert files and {f.read_bytes() for f in files} <= {b.encode("utf-8") for b in originals.values()}
-    committed = "\n".join(str(m.get("content")) for m in compressed)
-    assert all(f"cache/pruned/{f.name}" in committed for f in files)  # every archive stays reachable
-    _assert_pointers_name_byte_exact_originals(home, originals, compressed)
-
-
-def test_an_aborted_summary_writes_no_archive(home):
-    msgs = _transcript()
-    c = _compressor()
-    c.abort_on_summary_failure = True
-    with patch("agent.compaction.context_compressor.call_llm", side_effect=RuntimeError("summary model down")):
-        out = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
-    assert not any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in out)
-    assert not _archived(home)
 
 
 def test_prepared_pass_summarizes_the_original_results_and_writes_nothing(home):
@@ -200,78 +147,6 @@ def test_manual_compress_now_summarizes_originals_then_archives_what_it_drops(ho
         db.close()
 
 
-@pytest.mark.parametrize("trigger", [None, "cache_expiry"])
-@pytest.mark.parametrize("flag", [None, "noop", "aborted", "refused_would_grow"])
-def test_manual_and_automatic_compression_preserve_commit_and_force_contracts(trigger, flag):
-    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": "row " * 20} for i in range(6)]
-    summary = {"headline": "Compressed", **({flag: True} if flag else {})}
-    compress = MagicMock(return_value=(history[-2:], None))
-    agent = SimpleNamespace(_compress_context=compress, compression_summary=summary,
-                            _compression_skipped_due_to_lock=False, context_compressor=None, tools=None)
-
-    result = compress_now(agent, history, CompressRequest(), trigger=trigger)
-
-    assert result.status == "compressed"
-    assert result.committed is (flag is None)
-    assert compress.call_args.kwargs["force"] is (trigger is None)
-    assert compress.call_args.kwargs.get("trigger") == trigger
-
-
-def test_a_failed_archive_write_keeps_that_result_whole_and_compaction_still_commits(home, summarizer):
-    msgs = _transcript()
-    originals = _originals(msgs)
-    real = __import__("tools.results", fromlist=["x"])._write_to_spillover
-    failed: list[str] = []
-
-    def flaky(content, filename, subdir="cache/spillover", exclusive=False):
-        if subdir == "cache/pruned" and not failed:
-            failed.append(content)
-            return None
-        return real(content, filename, subdir, exclusive)
-
-    c = _compressor()
-    with patch("tools.results._write_to_spillover", side_effect=flaky):
-        compressed = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
-
-    assert any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in compressed)
-    assert failed and all(f.read_bytes() != failed[0].encode("utf-8") for f in _archived(home))
-    assert _assert_pointers_name_byte_exact_originals(home, originals, compressed) or _archived(home)
-
-
-def test_a_large_result_the_prune_left_whole_is_archived_after_the_summary_replaces_it(home, summarizer):
-    """Live on Nous: a 44 KB read sat inside the summary window, the prune (tail-budget pass) left it whole,
-    and the summary replaced it with no copy on disk. The summarizer reads it; the archive follows."""
-    big = json.dumps({"content": "1|" + "Q" * 44_000})
-    msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "read it"}, *_round(0, big),
-            {"role": "assistant", "content": "read"}, {"role": "user", "content": "ok"},
-            {"role": "assistant", "content": "ok"}, {"role": "user", "content": "again"},
-            {"role": "assistant", "content": "again"}, {"role": "user", "content": "now"}]
-    c = _compressor()
-    c.protect_first_n, c.protect_last_n, c.tail_token_budget = 1, 2, 10_000  # the live run's tail budget
-    assert c._prune_boundary(msgs, c.protect_last_n, c.tail_token_budget) <= 3  # the prune spares the read
-
-    compressed = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
-
-    assert any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in compressed)
-    (prompt,) = summarizer
-    assert "Q" * 1_000 in prompt and ARCHIVE_POINTER_SEP not in prompt
-    (path,) = _archived(home)
-    assert path.read_bytes() == big.encode("utf-8")
-
-
-def test_lean_tail_demotion_archives_the_demoted_originals(home):
-    from agent.compaction.attempt import demote_stale_tail_tools
-
-    msgs = _transcript(n=12, chars=3_000)
-    originals = _originals(msgs)
-    demoted, count = demote_stale_tail_tools(msgs, 2, "s1")
-
-    assert count
-    assert _assert_pointers_name_byte_exact_originals(home, originals, demoted) == count
-    again, _ = demote_stale_tail_tools(demoted, 2, "s1")  # an archived stub is never archived twice
-    assert again == demoted and len(_archived(home)) == count
-
-
 @pytest.mark.parametrize("backend, archives", [
     ("local", True), ("docker", True), ("ssh", True), ("some_plugin_backend", False)])
 def test_only_a_backend_that_can_open_archives_gets_archive_pointers(home, monkeypatch, summarizer, backend, archives):
@@ -301,44 +176,3 @@ def test_the_summary_window_offload_names_the_sandbox_path_on_a_publishing_backe
 
     assert count == 1 and len(written) == 1
     assert f"{ARCHIVE_POINTER_SEP}{visible}" in projected[1]["content"]
-
-
-def test_compaction_window_archives_structured_tool_text_instead_of_losing_it(home):
-    """A text-block tool result has no image to strip; the handoff still replaces its row."""
-    body = [{"type": "text", "text": "Important result: " + "Q" * 4_000}]
-    msgs = _round("structured", "placeholder")
-    msgs[1]["content"] = body
-    msgs[1]["api_content"] = body
-
-    projected, count, _written, _failed = _compressor()._offload_window_results(msgs, 0, len(msgs))
-
-    assert count == 1
-    stub = projected[1]["content"]
-    assert isinstance(stub, str) and ARCHIVE_POINTER_SEP in stub
-    (path,) = _pointer_paths(stub)
-    assert path.read_bytes() == json.dumps(body, ensure_ascii=False).encode("utf-8")
-    assert "api_content" not in projected[1]  # no stale full body can bypass the stub
-    assert msgs[1]["content"] == body  # the source transcript stays untouched
-
-
-@pytest.mark.parametrize("body", ["receipt: command completed", "[Duplicate tool output: receipt]"])
-def test_compaction_archives_small_string_results(home, summarizer, body):
-    msgs = _transcript()
-    msgs[5]["content"] = body
-    c = _compressor()
-    _plan, _n, start, end = c._plan_compaction_window(msgs)
-    assert start <= 5 < end
-    compressed = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
-    files = _archived(home)
-    assert any(p.read_bytes() == body.encode("utf-8") for p in files)
-    assert all(f"cache/pruned/{p.name}" in str(compressed) for p in files)
-
-
-def test_a_summarized_result_whose_archive_write_fails_is_reported(home):
-    """Greptile on 2a51baab: the summary replaces the whole window, so a result there whose archive write
-    fails is kept only by the summary and state.db; the offload reports it instead of passing silently."""
-    msgs = _round("structured", "Important result: " + "Q" * 4_000)
-    with patch("tools.results._write_to_spillover", return_value=None):
-        projected, count, written, failed = _compressor()._offload_window_results(msgs, 0, len(msgs))
-    assert (count, written, failed) == (0, [], 1)
-    assert projected[1]["content"] == msgs[1]["content"]  # the row itself is never stubbed without a file

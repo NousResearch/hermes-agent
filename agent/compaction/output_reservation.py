@@ -5,7 +5,9 @@ cap the next request on the CURRENT route really carries, adapter defaults inclu
 is the one decision of that cap, built from the request builders' own steps; the agent build and every in-place
 route change (``/model``, fallback, primary restore) read it, the latter through
 ``refresh_compressor_output_reservation`` right before ``update_model()``, which keeps a reservation it is not
-given. Standard library only at module level; everything else is read at call time.
+given. ``switched_route_output_reservation`` answers the same question for the route a ``/model`` switch would
+install, so the switch warning previews the trigger the switch really leaves. Standard library only at module
+level; everything else is read at call time.
 """
 
 from __future__ import annotations
@@ -29,6 +31,29 @@ def route_output_reservation(agent: Any) -> int | None:
         with suppress(Exception):
             sent = _chat_completions_sent_cap(agent)
     return destination_output_cap(provider, model, str(agent.base_url or ""), agent.api_mode or "", sent)
+
+
+def switched_route_output_reservation(agent: Any, *, model: str, provider: str, base_url: str = "",
+                                      api_mode: str = "") -> int | None:
+    """``route_output_reservation`` for the route ``switch_model`` would put *agent* on, without switching:
+    what ``/model``'s compaction warning must preview. The view carries the switch's own normalised
+    ``(api_mode, base_url)`` and keeps every other field (``max_tokens``, ``request_overrides``) as the
+    switch leaves it when it refreshes the reservation. *agent* is never written: the view is a shallow copy
+    whose provider-hook failure set is its own, so a failing hook on the incoming route stays out of it."""
+    import copy
+
+    from agent.agent_runtime_helpers import resolve_switch_destination
+
+    old_norm, new_norm = (agent.provider or "").strip().lower(), (provider or "").strip().lower()
+    api_mode, base_url, _ = resolve_switch_destination(agent, model, provider, base_url, api_mode, {}, old_norm, new_norm)
+    if not base_url and old_norm != new_norm:
+        raise ValueError(f"no base_url resolved for provider {provider!r}")  # switch_model refuses this target too
+    view = copy.copy(agent)
+    view._provider_hook_failures = set(vars(agent).get("_provider_hook_failures") or ())
+    view.model, view.provider, view.api_mode = model, provider, api_mode
+    if base_url:
+        view.base_url = base_url
+    return route_output_reservation(view)
 
 
 def destination_output_cap(provider: str, model: str, base_url: str, api_mode: str, sent: int | None) -> int | None:

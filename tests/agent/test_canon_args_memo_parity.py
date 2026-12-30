@@ -347,3 +347,21 @@ def test_escaped_lone_surrogate_never_reaches_the_wire(raw):
     decoded = json.loads(sent)
     json.dumps(decoded, ensure_ascii=False).encode("utf-8")  # raises on a lone surrogate
     assert decoded["text"] == "hi \ufffd there"
+
+
+@pytest.mark.parametrize("base_url, as_written", [
+    ("https://chatgpt.com/backend-api/codex", True), ("https://api.openai.com/v1", False)])
+def test_codex_gets_its_arguments_back_as_it_wrote_them(base_url, as_written):
+    """The Codex server holds the model's own text; a reordered key would resend the whole chat."""
+    from types import SimpleNamespace
+
+    from agent.codex_headers import replays_arguments_as_written
+
+    raw, broken = '{"path": "b.txt", "limit": 3}', '{"path": "cut'
+    msgs = [{"role": "assistant", "tool_calls": [
+        {"function": {"name": "read_file", "arguments": text}} for text in (raw, broken)]}]
+    agent = SimpleNamespace(api_mode="codex_responses", base_url=base_url)
+    cl._canonicalize_api_tool_calls(msgs, as_written=replays_arguments_as_written(agent))
+    sent = [call["function"]["arguments"] for call in msgs[0]["tool_calls"]]
+    assert sent[0] == (raw if as_written else '{"limit":3,"path":"b.txt"}')
+    json.loads(sent[1])  # malformed text is still repaired

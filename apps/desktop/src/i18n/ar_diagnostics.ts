@@ -147,6 +147,8 @@ export const arDiagnostics = {
       scheduleTitleNamed: session => `يريد Hermes جدولة مهمة — ${session}`,
       scheduleEditTitle: 'يريد Hermes تعديل مهمة مجدولة',
       scheduleEditTitleNamed: session => `يريد Hermes تعديل مهمة مجدولة — ${session}`,
+      spendTitle: 'يريد Hermes بدء فيديو مدفوع',
+      spendTitleNamed: session => `يريد Hermes بدء فيديو مدفوع — ${session}`,
       allowAction: 'السماح',
       denyAction: 'رفض',
       inputTitle: 'مطلوب إدخال',

@@ -97,7 +97,7 @@ export function createBrowserDesktopPluginsBridge({
         }
       : {}),
     readDir: path => (inside(path) ? get('list', path) : files.readDir(path)),
-    readFileText: path => (inside(path) ? readFile(path) : files.readFileText(path)),
+    readFileText: (path, options) => (inside(path) ? readFile(path) : files.readFileText(path, options)),
     readPluginSource: readFile,
     // The server copies agent+desktop packages' desktop halves into the folder, as Electron does, and
     // names the ones it refused, so an install whose half was refused is not reported as installed.

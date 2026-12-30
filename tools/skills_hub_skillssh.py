@@ -76,7 +76,7 @@ class SkillsShSource(SkillSource):
 
     def search(self, query: str, limit: int = 10) -> list[SkillMeta]:
         if not query.strip():
-            # Empty query = bulk catalog dump (build_skills_index.py) — walk the sitemap.
+            # Empty query = bulk catalog dump — walk the sitemap.
             return self._sitemap_catalog(limit)
         cache_key = f"skills_sh_search_{hashlib.md5(f'{query}|{limit}'.encode(), usedforsecurity=False).hexdigest()}"
         cached = _cached_metas(cache_key)

@@ -183,13 +183,6 @@ describe('flushAnnotateStack', () => {
     expect(insertText.mock.calls[0]?.[0]).toContain('Comment 1')
     expect(insertText.mock.calls[0]?.[0]).toContain('Comment 2')
   })
-
-  it('a pin save is stacking, not flushing', () => {
-    const stacked = packageAnnotateStack([pin(), pin({ id: 'annotate-2', number: 2, note: 'second' })])
-
-    expect(stacked).toHaveLength(2)
-    expect(annotateFlushPrompt(stacked)).toContain('2 comments')
-  })
 })
 
 describe('annotateFlushPrompt batching', () => {

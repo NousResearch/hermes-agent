@@ -23,6 +23,9 @@ from pathlib import Path
 from dataclasses import asdict, dataclass
 from typing import Any, Collection, Literal, Optional
 
+from hermes_cli.plugins_activation import activation_hint
+
+_RESTART_HINT = "{name} is installed; restart Hermes to load it in this window."
 Badge = Literal["official", "verified"]
 _TIER_BADGES: dict[str, Badge] = {"official": "official", "verified": "verified"}
 # Why a row cannot install, keyed by the reason code the surfaces translate.
@@ -47,7 +50,20 @@ class CatalogPlatform:
     install_command: str
 
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "blocked_reason": BLOCKED_SENTENCES.get(self.blocked, "")}
+        from hermes_cli.plugin_catalog_presence import first_sentence
+
+        preview = first_sentence(self.disclosure)
+        return {**asdict(self), "disclosure": preview, "disclosure_more": self.disclosure[len(preview):].lstrip(),
+                "blocked_reason": BLOCKED_SENTENCES.get(self.blocked, "")}
+
+
+def _full_disclosure(text: str) -> str:
+    """Everything after the description's disclosure marker, not only its first sentence. It lives here
+    because a process that loaded ``plugin_catalog_presence`` before an update keeps that older copy."""
+    from hermes_cli.plugin_catalog_presence import _DISCLOSURE
+
+    match = _DISCLOSURE.search(" ".join(str(text or "").split()))
+    return match.group(1) if match else ""
 
 
 def badge_for(entry: Any) -> Optional[Badge]:
@@ -133,7 +149,7 @@ def available_catalog_platforms(provided: Optional[Collection[str]] = None) -> l
     from hermes_cli.default_plugins import fetch_allowed
     from hermes_cli.memory_provider_migration import _install_command
     from hermes_cli.plugin_catalog import load_catalog_live, match_removed, resolved_removed_entries
-    from hermes_cli.plugin_catalog_presence import disclosure, first_sentence
+    from hermes_cli.plugin_catalog_presence import first_sentence
     from hermes_constants import get_hermes_home
 
     home = get_hermes_home()
@@ -149,7 +165,7 @@ def available_catalog_platforms(provided: Optional[Collection[str]] = None) -> l
     removed = resolved_removed_entries()
     blocked = "" if fetch_allowed(home) else LAZY_OFF
     rows = [CatalogPlatform(name=e.name, title=e.title or e.name, badge=badge,
-                            summary=first_sentence(e.description), disclosure=disclosure(e.description),
+                            summary=first_sentence(e.description), disclosure=_full_disclosure(e.description),
                             blocked=blocked, install_command=_install_command(e.name, home))
             for e, badge in offered
             if not (match_removed(e.name, removed) or match_removed(e.repo, removed)) and _runs_here(e)]
@@ -184,8 +200,12 @@ def install_catalog_platform(name: str) -> dict[str, Any]:
                                             "install_command": row.install_command}
     plugin_name = str(result.get("plugin_name") or name)
     refresh_platform_plugins()
-    return {"ok": True, "plugin_name": plugin_name, "platforms": platforms_of(plugin_name),
-            "warnings": list(result.get("warnings") or [])}
+    platforms = platforms_of(plugin_name)
+    warnings = list(result.get("warnings") or [])
+    if not platforms:
+        missing = (result.get("activation") or {}).get("missing_dependencies")
+        warnings.append(activation_hint(result) if missing else _RESTART_HINT.format(name=plugin_name))
+    return {"ok": True, "plugin_name": plugin_name, "platforms": platforms, "warnings": warnings}
 
 
 def _already_installed(name: str) -> Optional[dict[str, Any]]:
@@ -199,6 +219,6 @@ def _already_installed(name: str) -> Optional[dict[str, Any]]:
     target = _catalog_installed_dir(name)
     plugin_name = str((_read_manifest(target).get("name") if target else None) or name)
     platforms = platforms_of(plugin_name)
-    warnings = [] if platforms else [f"{plugin_name} is installed; restart Hermes to load it in this window."]
+    warnings = [] if platforms else [_RESTART_HINT.format(name=plugin_name)]
     return {"ok": True, "plugin_name": plugin_name, "platforms": platforms, "warnings": warnings,
             "already_installed": True}

@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
 
+import { $sessionTileDragging, $sessionTileEdgeHover } from '@/components/pane-shell/tree/store'
 import { $webappSignedOut } from '@/store/boot'
 import { isWatchWindow } from '@/store/windows'
 
@@ -26,4 +27,23 @@ export function useShowChatBar({ resumeExhausted }: ShowChatBarOptions): boolean
 // zone overlay/caret owns the visual — the link overlay stands down.
 export function dropOverlayKind(dragKind: DragKind, sessionDragging: boolean, sessionEdgeHover: boolean): DragKind {
   return dragKind === 'files' ? 'files' : sessionDragging && !sessionEdgeHover ? 'session' : null
+}
+
+/** An empty composer slot: nothing said, nothing to resume, and not still hydrating. */
+export function composerShowsEmpty(messagesEmpty: boolean, routedHasHistory: boolean, loadingSession: boolean): boolean {
+  return messagesEmpty && !routedHasHistory && !loadingSession
+}
+
+/** A drop target exists only on a mounted, writable composer. */
+export function composerAcceptsDrops(showing: boolean, readOnly: boolean): boolean {
+  return showing && !readOnly
+}
+
+/** Edges and tab strips own the drag visual. Subscribe to the derived booleans, not every
+ *  pointer crossing in `$dropHint`: a chat surface renders its whole tile. */
+export function useDropOverlayKind(dragKind: DragKind): DragKind {
+  const sessionDragging = useStore($sessionTileDragging)
+  const sessionEdgeHover = useStore($sessionTileEdgeHover)
+
+  return dropOverlayKind(dragKind, sessionDragging, sessionEdgeHover)
 }

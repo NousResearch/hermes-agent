@@ -192,8 +192,10 @@ save again.
 :::note[No JSX, no build]
 The disk file is loaded **uncompiled**, so JSX syntax will not parse. Write UI
 with `jsx()` / `jsxs()` calls from `react/jsx-runtime` (or `React.createElement`).
-The only importable specifiers are `@hermes/plugin-sdk`, `react`, and
-`react/jsx-runtime` — everything else fails to resolve, on purpose.
+Runtime plugins can import `@hermes/plugin-sdk`, `@hermes/plugin-sdk/status`,
+`react`, `react/jsx-runtime`, and `react/jsx-dev-runtime`. Other imports are rejected.
+For a single status chip, use `import { defineStatus } from '@hermes/plugin-sdk/status'`
+and `export default defineStatus({ id: 'sync', label: 'Connected' })`.
 :::
 
 ## The plugin contract
@@ -567,16 +569,31 @@ opt individual controls into hit testing with `pointerEvents: 'auto'`.
 - `width`, `height` and `composer: { left, top, width }` use CSS pixels from
   the layer's top left. The composer edge follows the visible status drawer
   and strips as they open or close.
-- `sessionId` is the runtime ID or `null` for a fresh draft. `busy`, `focused`,
+- `sessionId` is the runtime ID, or `null` for a fresh draft and while a chat
+  is still resuming; it can change without a remount. `busy`, `focused`,
   `landing` and `scrolledUp` describe this chat, not the whole window.
 - `onActivity(listener)` returns an unsubscribe function. The listener receives
   `{ type: 'pointer', x, y }`, `{ type: 'leave' }` or `{ type: 'input' }`,
   never a draft or a DOM event. `focusComposer()` returns focus to this input.
-- `playTextEffect({ x, y, radius, durationMs })` briefly accents nearby prose
-  or the landing title. The optional radius defaults to 160 (maximum 480) and
-  duration to 900 ms (maximum 2000). It returns a cancel function, not text or
-  DOM ranges. A new call replaces this contribution's effect. Reduced motion
-  gets a static accent. Without CSS Custom Highlights this is a no-op.
+- `playTextEffect({ x, y, mode, radius, durationMs })` targets nearby prose or
+  the landing title. Only `x` and `y` are required, in the same local CSS pixels
+  as pointer activity. The radius defaults to 160 (maximum 480).
+  - `mode: 'ripple'` (default) accents words for 900 ms (maximum 2000).
+  - `mode: 'scatter'` sends up to 360 visible characters bouncing down to the
+    composer edge, then rewinds them into place. It lasts 5500 ms by default
+    (maximum 6000). Scrolling the pane or typing cancels the animation.
+
+The host draws the effect. You get a cancel function, never text, ranges or a
+count of matches. A new call replaces this contribution's effect. Reduced
+motion gets a static accent. Without CSS Custom Highlights the call is a no-op.
+Earlier hosts with `playTextEffect` ignore `mode` and play the word ripple.
+Keep gameplay independent of whether the effect paints anything:
+
+```js
+const cancel = chat.playTextEffect({ mode: 'scatter', x, y, radius: 260 })
+// On replay or early dismissal:
+cancel()
+```
 
 ### Composer extensions
 
@@ -588,7 +605,11 @@ banner strip above the input and `bottom` a row below the input grid, both
 inside the composer chrome; `underside` is the floating strip BELOW the whole
 composer with no chrome of its own — the seat for a suggestion pill or a status
 hint that should sit outside the input frame (the next-prompt plugin renders its
-"next prompt" pill there).
+"next prompt" pill there). A control registered in `leading` or `actions` puts
+the card in its two-row layout while it is mounted — the input keeps a row of its
+own, `+` and the tool lane take the next one — so a plugin's icon never squeezes
+the input or truncates the model name; the single-row pill comes back when the
+last such control unregisters.
 
 ### Composer context menu — rows on a right-click in the input [#composer-context-menu]
 
@@ -1311,7 +1332,7 @@ Rules the host enforces so the surface stays safe:
 - First registration wins on a name collision; namespace adventurous names
   with your slug (`myplugin-board`, not `board`).
 
-Core ships one directive as the reference consumer: `::preview{file="…"}`
+Core ships `::preview` as the reference consumer: `::preview{file="…"}`
 renders the workspace HTML file **live inside the message** — a sandboxed
 `srcdoc` iframe with an opaque origin (scripts run and the widget is fully
 interactive; no reach into the app, its storage, or the bridge). The frame
@@ -1320,9 +1341,22 @@ follows the content live, and a theme prelude hands
 the document the app's resolved tokens (`--foreground`, `--muted-foreground`,
 `--accent`, `--border`, `--card`), the app font, and a transparent
 background — so widget-shaped HTML reads as native while a full page keeps
-its own design. Non-HTML targets and remote machines fall back to the
-classic preview card. Tell the agent about your directive in a skill (that's
+its own design. Non-HTML targets and files outside the session's working
+directory fall back to the classic preview card, which
+opens the file only when the user clicks it. Tell the agent about your directive in a skill (that's
 how it learns to emit it).
+
+Core also ships `::setting{key="display.show_reasoning"}`: the Settings row for
+one `config.yaml` key, live in the reply. The directive carries only the key. The
+label, description, control and current value come from the app, read from the
+machine and profile that own that chat, and nothing changes until the user clicks.
+Only everyday switches, numbers and choices from a fixed list the app ships become a
+control. Approvals, security, credentials, URLs, paths, anything that gets run, any
+field that takes typed text, and any provider, engine, model or voice show as a link to
+their Settings page, a key Settings does not have shows as plain text, and an administrator-pinned
+key shows locked. Text your plugin draws with `MessageTextContent` belongs to no chat, so
+the row is a link there unless you pass `owner={{ connectionId, profile }}`, the agent
+that wrote the text.
 
 Previewed widgets can also **talk back**. Inside the frame,
 `window.hermes.send('get-price eth')` (or a declarative
@@ -1336,8 +1370,12 @@ throttled to one per second per frame. Nothing is truncated or dropped
 silently: `send()` returns a Promise that resolves `{ ok: true }` once the
 prompt reaches the chat's composer, or `{ ok: false, error }` where `error` is
 `too_long` (with `maxLength`), `throttled` (with `retryAfterMs`), `invalid`,
-or `undelivered` (no visible composer took it). Check it before showing a
-widget as saved.
+`no_user_activity`, or `undelivered` (no visible composer took it). Check it
+before showing a widget as saved. A prompt is taken only within a few seconds
+of a click or key press by the person using the app, and resolves
+`no_user_activity` otherwise. Send from the handler of the click itself: a
+prompt sent on load, from a timer or from a scripted click is refused unless
+the person happens to have just used the app.
 
 ### Tool media renderers — draw the files your own tools produce [#tool-media-renderers]
 
@@ -1391,7 +1429,7 @@ function SoundCard({ file, args, result, sessionId, fallback }) {
 
 | Prop | What it is |
 |------|------------|
-| `file` | `{ path, name, kind, mime, resolveUrl() }`. `path` is the path on the **backend's** machine exactly as the `MEDIA:` line wrote it; never open it yourself. `resolveUrl()` returns a URL this window can load with a local or a remote backend: a range-streaming route for audio and video, a data URL for anything else (capped by the host's file reader), read from the backend that owns the chat. A large file (a 3D model) is better served by your own `plugin_api.py` route, called with `ctx.rest` and the `path`. |
+| `file` | `{ path, name, kind, mime, resolveUrl(), showInFolder }`. `path` is the path on the **backend's** machine exactly as the `MEDIA:` line wrote it; never open it yourself. `resolveUrl()` returns a URL this window can load with a local or a remote backend: a range-streaming route for audio and video, a data URL for anything else (capped by the host's file reader), read from the backend that owns the chat. A large file (a 3D model) is better served by your own `plugin_api.py` route, called with `ctx.rest` and the `path`. `showInFolder` opens Explorer or Finder on the file; it is `null` when the file is not on this computer (always in the Webapp), so draw your button only when it is set. |
 | `toolName`, `toolCallId` | The producing call. |
 | `args`, `result` | The call's arguments and result payload (the result as the tool returned it: an object, or a string). A reopened chat rebuilds them from history, so read fields defensively: `args` can carry display keys (`context`, labels) and `result` can arrive parsed where it was a JSON string live. |
 | `sessionId` | The chat whose transcript shows the file (same meaning as a directive's `sessionId`), or `null`. |
@@ -1616,12 +1654,19 @@ host.openSession(id, { profile?, intent? }) // open a stored session core-style;
                                            //   profile: soft-swap to that profile's backend first
                                            //   intent: 'in-place' (default) | 'stack' | 'tab' | 'window'
 host.newChat(profile?)                     // fresh chat draft, optionally in another profile
-host.openWorkspace(id, { render, title?, minWidth?, onClose?, approvalScope? })
+host.openWorkspace(id, { render, title?, minWidth?, onClose?, approvalScope?, conversation? })
                                            // dock a plugin-rendered tab into the MAIN
                                            //   workspace zone and reveal it; returns a disposer.
                                            //   approvalScope: 'per-profile' (a room of several
                                            //   profiles) shows a per-profile approvals hint in
-                                           //   the statusbar instead of the active profile's mode
+                                           //   the statusbar instead of the active profile's mode.
+                                           //   conversation: true makes opening it take over as the
+                                           //   conversation being worked in, as opening a chat does
+host.publishWorkspaceAgent(paneId, { connectionId, profile })
+                                           // the agent New chat starts while pane
+                                           //   `plugin-workspace:<id>` is in front; returns the
+                                           //   function that withdraws it. Publish only while the
+                                           //   view is on screen (see host.paneVisibility)
 host.paneVisibility(paneId)                // ReadableAtom<boolean> — is a contributed pane
                                            //   actually on screen (its zone's active tab)?
 host.onEvent(type, fn)                     // gateway event stream ('*' = all); returns disposer.
@@ -2497,6 +2542,9 @@ remote backend the install dialog clones the desktop half separately into
 was installed on the remote host without that clone shows its Desktop half as
 **unavailable (remote backend)** on the Plugins page — not as a pending copy —
 and the tooltip points at **Install from Git** with the Desktop target checked.
+Once cloned, that half follows the agent it was installed for: when the plugin is
+updated on the other machine, the app moves its copy to the same commit on connect,
+hourly, or right after an update made in the app.
 :::
 
 ### Distributing with an install link [#install-link]

@@ -33,6 +33,12 @@ Checkpoints are taken automatically before:
 
 The agent creates **at most one checkpoint per directory per turn**, so long-running sessions don't spam snapshots.
 
+## File versions in Desktop
+
+In Desktop, turn on checkpoints under **Settings → Safety → Checkpoints** before starting work. To recover one file without undoing the conversation, open **Version history** on the file in Desktop. You can also open history from the changed-files card in chat. Pick a saved version by time to preview it or compare text with the file on disk. Checkpoints that didn't change the file don't add another row. For example, if you edited a proposal and a spreadsheet together, you can restore the earlier proposal and keep the new spreadsheet. Review the selected version before confirming. If the file has changed since you compared it, refresh and compare again.
+
+History uses the same checkpoints as `/rollback`. It belongs to the project folder on the machine running the session, not just to the current chat. The time shown is when Hermes saved the snapshot, not necessarily when someone last edited the file. Enabling checkpoints now won't recover earlier changes. Open the folder that owns the checkpoint or a parent project containing it. If a nested project has its own checkpoints, Hermes looks there first; it never restores from outside the conversation’s folder. Only existing regular files in that folder are supported, not symlinks, deleted files or files in a sandbox. Excluded files and pruned snapshots don't appear. A file can have versions even when its format or size prevents a preview.
+
 ## Quick Reference
 
 In-session slash commands:

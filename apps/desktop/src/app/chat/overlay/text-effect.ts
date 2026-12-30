@@ -3,6 +3,9 @@ import './text-effect.css'
 import { browserUiScale } from '@/lib/browser-zoom'
 import type { ChatTextEffect } from '@/lib/chat-overlay'
 
+import { release, sharedHighlight } from './highlights'
+import { scatter } from './scatter'
+
 // Restrict the search to rendered prose. A keep-alive pane can have the
 // exact same screen coordinates, so even the initial query must be local.
 const TARGETS =
@@ -33,37 +36,7 @@ function clamp(value: number | undefined, fallback: number, max: number) {
 }
 
 function highlightsSupported() {
-  return typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight === 'function'
-}
-
-/** Shared registry entry; instances add and remove only their own Range objects. */
-function sharedHighlight(name: string): Highlight {
-  const existing = CSS.highlights.get(name)
-
-  if (existing) {
-    return existing
-  }
-
-  const created = new Highlight()
-  CSS.highlights.set(name, created)
-
-  return created
-}
-
-function release(name: string, ranges: Iterable<Range>) {
-  const highlight = CSS.highlights.get(name)
-
-  if (!highlight) {
-    return
-  }
-
-  for (const range of ranges) {
-    highlight.delete(range)
-  }
-
-  if (highlight.size === 0) {
-    CSS.highlights.delete(name)
-  }
+  return typeof CSS !== 'undefined' && !!CSS.highlights && typeof Highlight === 'function'
 }
 
 function intersects(rect: DOMRect, cx: number, cy: number, radius: number) {
@@ -156,7 +129,7 @@ function nearbyText(root: Element, probe: Range, clippedTop: number | null, limi
   return visible.concat(nodes.slice(cursor, cursor + limit - visible.length))
 }
 
-function visibleWords(node: Node, probe: Range, top: number) {
+function visibleWords(node: Node, probe: Range, top: number, graphemes?: Intl.Segmenter) {
   const text = node.nodeValue ?? ''
   const pattern = /\S+/g
   let start = firstAtY(text.length, top, index => {
@@ -164,15 +137,28 @@ function visibleWords(node: Node, probe: Range, top: number) {
     probe.setEnd(node, index + 1)
     return probe.getBoundingClientRect()
   })
-  // A word can wrap across the upper edge. Keep its full range.
-  while (start > 0 && start < text.length && /\S/.test(text[start - 1])) {
-    start--
+  // Ripple needs the whole wrapped word. Scatter needs only the first intact
+  // grapheme in the band: a single unspaced word can span thousands of lines.
+  if (graphemes) {
+    // Look up one boundary without iterating through the clipped prefix.
+    start = graphemes.segment(text).containing(start)?.index ?? start
+  } else {
+    while (start > 0 && start < text.length && /\S/.test(text[start - 1])) {
+      start--
+    }
   }
   pattern.lastIndex = start
   return text.matchAll(pattern)
 }
 
-function collectWords(surface: HTMLElement, viewport: DOMRect, cx: number, cy: number, radius: number): Word[] {
+function collectWords(
+  surface: HTMLElement,
+  viewport: DOMRect,
+  cx: number,
+  cy: number,
+  radius: number,
+  graphemes?: Intl.Segmenter
+): Word[] {
   const doc = surface.ownerDocument
   let budget = 640
   const words: Word[] = []
@@ -184,7 +170,7 @@ function collectWords(surface: HTMLElement, viewport: DOMRect, cx: number, cy: n
   let textNodes = 0
 
   function collectNodeWords(node: Node, clipped: boolean) {
-    const matches = clipped ? visibleWords(node, probe, top) : (node.nodeValue ?? '').matchAll(/\S+/g)
+    const matches = clipped ? visibleWords(node, probe, top, graphemes) : (node.nodeValue ?? '').matchAll(/\S+/g)
     for (const match of matches) {
       if (--budget < 0) {
         break
@@ -244,10 +230,10 @@ function prefersReducedMotion(doc: Document) {
 }
 
 /**
- * Plays one ripple and returns an idempotent cancel. Unsupported environments,
+ * Plays one text effect and returns an idempotent cancel. Unsupported environments,
  * empty neighborhoods and detached surfaces resolve to a no-op.
  */
-export function playTextEffect(surface: HTMLElement, options: ChatTextEffect): () => void {
+export function playTextEffect(surface: HTMLElement, options: ChatTextEffect, floor?: number): () => void {
   const doc = surface.ownerDocument
   const view = doc.defaultView
 
@@ -264,10 +250,33 @@ export function playTextEffect(surface: HTMLElement, options: ChatTextEffect): (
   const radius = clamp(options.radius, DEFAULT_RADIUS, MAX_RADIUS) * scale
   const reduced = prefersReducedMotion(doc)
   const duration = reduced ? REDUCED_MOTION_MS : clamp(options.durationMs, DEFAULT_DURATION_MS, MAX_DURATION_MS)
-  const words = collectWords(surface, origin, origin.left + options.x * scale, origin.top + options.y * scale, radius)
+  const useScatter = options.mode === 'scatter' && !reduced && floor !== undefined && floor > 0
+  if (useScatter && typeof Intl.Segmenter !== 'function') {
+    return noop
+  }
+  const graphemes = useScatter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined
+  const cx = origin.left + options.x * scale
+  const cy = origin.top + options.y * scale
+  const words = collectWords(surface, origin, cx, cy, radius, graphemes)
 
   if (words.length === 0) {
     return noop
+  }
+
+  if (useScatter && graphemes) {
+    const layer = surface.querySelector<HTMLElement>('[data-slot="chat-overlay"]') ?? bounds
+    return scatter({
+      surface,
+      layer,
+      origin,
+      scale,
+      floor: Math.min(floor, origin.height / scale),
+      graphemes,
+      words,
+      radius,
+      options,
+      duration: clamp(options.durationMs, 5500, 6000)
+    })
   }
 
   const crest = new Set<Range>()

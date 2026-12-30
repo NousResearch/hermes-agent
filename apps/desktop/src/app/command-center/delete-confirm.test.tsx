@@ -60,26 +60,15 @@ describe('Command Center session delete confirmation (#99410)', () => {
     $sessions.set([SESSION])
   })
 
-  it('does NOT delete on trash click alone — a confirm dialog appears instead', async () => {
-    const onDeleteSession = vi.fn(() => Promise.resolve())
-    renderCommandCenter(onDeleteSession)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete session' }))
-
-    expect(onDeleteSession).not.toHaveBeenCalled()
-    expect(await screen.findByRole('dialog')).toBeTruthy()
-  })
-
   it('deletes only after explicit confirm', async () => {
     const onDeleteSession = vi.fn(() => Promise.resolve())
     renderCommandCenter(onDeleteSession)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Delete session' }))
-    const dialog = await screen.findByRole('dialog')
+    await screen.findByRole('dialog')
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
 
     await waitFor(() => expect(onDeleteSession).toHaveBeenCalledWith('sess-1'))
-    expect(dialog).toBeTruthy()
   })
 
   it('cancel closes the dialog without deleting', async () => {

@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.builtin.files.models import PatchResult
 
-from tools.builtin.files.models import PatchResult
+from tools.builtin.files import native
+from tools.builtin.files.models import PatchResult, _ending_of_line_at
 
 
 class PatchShape(Enum):
@@ -167,6 +168,19 @@ def _split_hunk(hunk: Hunk) -> tuple[list[str], list[str]]:
             [l.content for l in hunk.lines if l.prefix != '-'])
 
 
+def _kept_lines(hunk: Hunk) -> list[Optional[int]]:
+    """Per replace line, the search line a context line keeps (None for an added one):
+    the hunk says which of two identical lines survives, so its ending survives too."""
+    kept: list[Optional[int]] = []
+    search_index = 0
+    for line in hunk.lines:
+        if line.prefix != '-':
+            kept.append(search_index if line.prefix == ' ' else None)
+        if line.prefix != '+':
+            search_index += 1
+    return kept
+
+
 def _no_match_hint(error: Optional[str], search_pattern: str, content: str) -> str:
     """Best-effort 'Did you mean...' suffix; never lets a hint failure mask the real error."""
     with contextlib.suppress(Exception):
@@ -229,6 +243,12 @@ def _entry_refusal(op: PatchOperation, file_ops: Any) -> Optional[str]:
     return None
 
 
+def _read_only(path: str, file_ops: Any) -> bool:
+    """Whether this machine's writer will refuse ``path`` because the user made the file read-only."""
+    enabled = getattr(file_ops, "_native_read_enabled", None)
+    return bool(enabled and enabled()) and native.is_read_only(file_ops._native_path(file_ops._expand_path(path)))
+
+
 def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> list[str]:
     """Dry-run every operation -> error strings (empty = safe). UPDATE hunks are simulated in
     order so later hunks see post-earlier-hunk content, exactly as apply will."""
@@ -239,6 +259,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     # keyed by _overlay_key so path aliases share one entry.
     pending_content: dict = {}
     removed_paths: set = set()
+    moved_from: dict = {}  # a moved file keeps its mode, so its writability is asked at the path it has on disk
 
     def _read_checked(path: str) -> tuple[Optional[str], Optional[str], bool]:
         """(content, error, too_large): too_large means the file exists on disk but is past
@@ -273,9 +294,14 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
 
     def _validate_update(op: PatchOperation) -> None:
         nonlocal real_change_count
+        key = _overlay_key(op.file_path, file_ops)
+        on_disk = moved_from.get(key) or (None if key in pending_content else op.file_path)
         simulated, read_err = _read(op.file_path)
         if read_err or simulated is None:
             errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
+            return
+        if on_disk and _read_only(on_disk, file_ops):
+            errors.append(f"{op.file_path}: Permission denied (the file is read-only)")
             return
         for hunk_index, hunk in enumerate(op.hunks, start=1):
             search_lines, replace_lines = _split_hunk(hunk)
@@ -296,10 +322,11 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 continue
             search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
             new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(
-                simulated, search_pattern, replacement, replace_all=False)
+                simulated, search_pattern, replacement, replace_all=False, keep_line_endings=True,
+                kept_lines=_kept_lines(hunk))
             if count:
                 simulated = new_simulated
-            elif not is_already_applied(simulated or "", search_pattern, replacement):
+            elif not is_already_applied(simulated or "", search_pattern, replacement, match_error):
                 # Already-applied hunks are no-ops (apply performs the same skip).
                 label = f"'{hunk.context_hint}'" if hunk.context_hint else "(no hint)"
                 errors.append(
@@ -341,7 +368,10 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
             elif dst_taken:
                 errors.append(f"{op.new_path}: {dst_taken}")
             elif not src_err:  # only a cleanly-validated move updates the overlay
-                pending_content[_overlay_key(op.new_path, file_ops)] = src_content if src_content is not None else ""
+                src_key, new_key = _overlay_key(op.file_path, file_ops), _overlay_key(op.new_path, file_ops)
+                if src_key in moved_from or src_key not in pending_content:
+                    moved_from[new_key] = moved_from.pop(src_key, op.file_path)
+                pending_content[new_key] = src_content if src_content is not None else ""
                 _remove(op.file_path)
         elif op.operation == OperationType.ADD:
             # An Add must create a NEW file. If the target already exists, write_file
@@ -501,20 +531,26 @@ def _apply_move(op: PatchOperation, file_ops: Any) -> ApplyResult:
         True, f"# Moved: {op.file_path} -> {op.new_path}")
 
 
-def _insert_addition_only(new_content: str, hunk: Hunk, insert_text: str) -> tuple[Optional[str], Optional[str]]:
-    """Place an addition-only hunk after its context hint (or at EOF). Returns (content, error)."""
+def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str]) -> tuple[Optional[str], Optional[str]]:
+    """Place an addition-only hunk after its context hint (or at EOF). Returns (content, error).
+    The added lines take the ending of the line they follow; nothing else changes."""
     if hunk.context_hint:
         occurrences, ambiguous = _hint_ambiguity(
             new_content, hunk.context_hint, " — provide a more unique hint")
         if ambiguous:
             return None, f"Addition-only hunk: {ambiguous}"
         if occurrences == 1:
-            eol = new_content.find('\n', new_content.find(hunk.context_hint))
+            hint_at = new_content.find(hunk.context_hint)
+            eol = new_content.find('\n', hint_at)
+            ending = _ending_of_line_at(new_content, hint_at) or '\n'
             if eol == -1:
-                return new_content + '\n' + insert_text, None
-            return new_content[:eol + 1] + insert_text + '\n' + new_content[eol + 1:], None
+                return new_content + ending + ending.join(lines), None
+            return (new_content[:eol + 1] + ending.join(lines) + ending
+                    + new_content[eol + 1:]), None
     # No hint / hint not found — append at end as a safe fallback.
-    return new_content.rstrip('\n') + '\n' + insert_text + '\n', None
+    ending = _ending_of_line_at(new_content, len(new_content)) or '\n'
+    separator = '' if not new_content or new_content.endswith('\n') else ending
+    return new_content + separator + ending.join(lines) + ending, None
 
 
 def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
@@ -533,13 +569,14 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             continue
         search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
         if not search_lines:
-            inserted, err = _insert_addition_only(new_content, hunk, replacement)
+            inserted, err = _insert_addition_only(new_content, hunk, replace_lines)
             if err or inserted is None:
                 return _fail(err or "Could not insert addition-only hunk")
             new_content = inserted
             continue
         new_content, count, strategy, error = fuzzy_find_and_replace(
-            new_content, search_pattern, replacement, replace_all=False, correction_notes=notes)
+            new_content, search_pattern, replacement, replace_all=False, correction_notes=notes,
+            keep_line_endings=True, kept_lines=_kept_lines(hunk))
         if not (error and count == 0):
             if count > 0 and strategy is not None:
                 strategies.append(strategy)
@@ -551,7 +588,7 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             window_end = min(len(new_content), hint_pos + 2000)
             window_new, count, strategy, error = fuzzy_find_and_replace(
                 new_content[window_start:window_end], search_pattern, replacement, replace_all=False,
-                correction_notes=notes)
+                correction_notes=notes, keep_line_endings=True, kept_lines=_kept_lines(hunk))
             if count > 0:
                 if strategy is not None:
                     strategies.append(strategy)
@@ -559,7 +596,7 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
                 error = None
         if error:
             # Mirror validation's already-applied skip, else the two phases disagree and fail here.
-            if is_already_applied(new_content, search_pattern, replacement):
+            if is_already_applied(new_content, search_pattern, replacement, error):
                 continue
             hint = _no_match_hint(error, search_pattern, new_content)
             return _fail(f"Could not apply hunk: {error}" + hint)

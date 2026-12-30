@@ -193,7 +193,6 @@ export const ar = defineLocale({
 
   models: {
     modelsUsed: "النماذج المستخدمة",
-    estimatedCost: "التكلفة التقريبية",
     tokens: "رموز",
     sessions: "جلسات",
     avgPerSession: "متوسط/جلسة",
@@ -727,6 +726,12 @@ export const ar = defineLocale({
       "مسار مساحة العمل (اختياري، مستنتج من المكلَّف إذا كان فارغًا)",
     logTruncated: "(عرض آخر 100 كيلوبايت — السجل الكامل في ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `تسجيل دخولك السابق إلى ${name} لا يزال مستخدمًا.`,
+    keep: "إبقاء",
+    signOut: "تسجيل الخروج",
+    signedOut: (name: string) => `تم تسجيل الخروج من ${name}.`,
   },
   channelsCatalog: {
     title: "متاح للتثبيت",

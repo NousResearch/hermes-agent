@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from agent.codex_responses_adapter import CodexUnsupportedVideoError
+from agent.media_input import frame_sampling_runs
 from hermes_platform.resolver import locate_command
 from terminal_backends.local import build_subprocess_env
 
@@ -25,7 +26,7 @@ _MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MiB raw (~13.3 MiB base64, well under 
 _MIN_AUDIO_BYTES = 1024  # FFmpeg writes a 78-byte WAV header for zero samples
 _MAX_TOTAL_FRAME_BYTES = 12 * 1024 * 1024
 _FFMPEG_TIMEOUT_SECONDS = 60.0
-_SCALE_FILTER = "scale='min(768,iw)':'min(768,ih)':force_original_aspect_ratio=decrease"
+_HOSTED_TIMEOUT_SECONDS = 300.0  # Astra may read the clip several times in one response
 
 
 @dataclass(frozen=True)
@@ -51,10 +52,11 @@ class PreparedVideoMedia:
 
 
 def is_codex_video_unsupported_error(exc: Exception) -> bool:
-    """True when ``codex_responses_adapter`` rejected a raw video part."""
+    """True when ``codex_responses_adapter`` or OpenAI's own Chat Completions rejected a raw video part."""
     if isinstance(exc, CodexUnsupportedVideoError):
         return True
-    return isinstance(exc, ValueError) and "codex responses does not support" in str(exc).lower()
+    msg = str(exc).lower()
+    return "invalid value: 'video_url'" in msg or (isinstance(exc, ValueError) and "codex responses does not support" in msg)
 
 
 def is_audio_unsupported_error(exc: Exception) -> bool:
@@ -64,6 +66,7 @@ def is_audio_unsupported_error(exc: Exception) -> bool:
         "audio input is not supported" in msg
         or "unsupported content type: input_audio" in msg
         or "invalid value: 'input_audio'" in msg
+        or "expected to be either text or image_url" in msg  # OpenAI Chat Completions
     )
 
 
@@ -155,32 +158,19 @@ async def prepare_video_for_responses(
         )
 
     duration, has_audio = await _probe_video(video_path)
-    fps = max(max_frames / duration, 1e-6) if (duration is not None and duration > max_frames) else 1.0
-    vf = f"fps={fps:.6g},{_SCALE_FILTER}"
 
     with tempfile.TemporaryDirectory(prefix="hermes_video_prep_") as td:
         out_dir = Path(td)
-        frame_pattern = str(out_dir / "frame_%04d.jpg")
+        # Uniform samples at ≤ 1 fps; short clips (<1s) can produce 0 frames, so then a single frame.
+        _, runs = frame_sampling_runs(ffmpeg, video_path, out_dir, duration, max_frames=max_frames, max_fps=1.0,
+                                      fallback_frames=1)
+        parts: list[dict[str, Any]] = []
         try:
-            await _run_cancellable_subprocess(
-                [
-                    ffmpeg, "-v", "error", "-y", "-i", str(video_path),
-                    "-vf", vf, "-frames:v", str(max_frames), "-q:v", "4", frame_pattern,
-                ],
-                timeout=_FFMPEG_TIMEOUT_SECONDS,
-            )
-            parts = await asyncio.to_thread(_read_extracted_frames, out_dir)
-            # Short clips (<1s) can produce 0 frames under fps=1; extract a single frame instead.
-            if not parts:
-                await _run_cancellable_subprocess(
-                    [
-                        ffmpeg, "-v", "error", "-y", "-i", str(video_path),
-                        "-vf", _SCALE_FILTER, "-frames:v", "1", "-q:v", "4",
-                        str(out_dir / "frame_0001.jpg"),
-                    ],
-                    timeout=_FFMPEG_TIMEOUT_SECONDS,
-                )
+            for argv in runs:
+                await _run_cancellable_subprocess(argv, timeout=_FFMPEG_TIMEOUT_SECONDS)
                 parts = await asyncio.to_thread(_read_extracted_frames, out_dir)
+                if parts:
+                    break
         except TimeoutError as exc:
             raise RuntimeError("FFmpeg timed out while extracting video frames.") from exc
 
@@ -207,7 +197,7 @@ async def prepare_video_for_responses(
                     audio_status = "oversized"
                 elif len(wav_bytes) >= _MIN_AUDIO_BYTES:
                     wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
-                    parts.append({"type": "input_audio", "audio_url": f"data:audio/wav;base64,{wav_b64}"})
+                    parts.append({"type": "input_audio", "input_audio": {"data": wav_b64, "format": "wav"}})  # both wires take this
                     audio_status = (
                         "truncated" if (duration is not None and duration > max_audio_seconds) else "included"
                     )
@@ -263,3 +253,54 @@ async def analyze_video_via_sampled_media(
         retry_kwargs = build_call_kwargs(retry_messages, model, 180.0, min_timeout=180.0)
         analysis = await call_vision_llm(retry_kwargs, "Empty video response, retrying once")
         return analysis, frames_only_note
+
+
+async def analyze_video_via_hosted_read(video_path: Path, prompt: str, model: Optional[str]) -> Optional[str]:
+    """The vision route is GPT-6.3 Astra on the OpenAI API: upload the file, let Astra read it with its hosted
+    ``video_read`` tool, delete the upload. None on any other route, or when OpenAI could not read the
+    file, so the caller samples frames. (OpenAI refuses a hosted video beside function tools, so chats use
+    the client form instead: ``agent.transports.video_read``.)"""
+    return await asyncio.to_thread(_hosted_read, video_path, prompt, model)
+
+
+def _hosted_read(video_path: Path, prompt: str, model: Optional[str]) -> Optional[str]:
+    # health: allow PLC0415 -- the provider client stack loads on a video call, not with the tool registry
+    from agent.aux_accounting import ServingCredential, record_aux_usage
+    from agent.auxiliary_client import resolve_vision_provider_client  # health: allow PLC0415 -- as above
+    from agent.transports.codex import _is_openai_api_origin  # health: allow PLC0415 -- as above
+    from agent.transports.video_read import model_reads_video  # health: allow PLC0415 -- as above
+    from openai import OpenAIError  # health: allow PLC0415 -- as above
+
+    provider, wrapper, wire_model = resolve_vision_provider_client(model=model)
+    client = getattr(wrapper, "_real_client", wrapper)
+    if client is None or not _is_openai_api_origin(str(client.base_url)) or not model_reads_video(wire_model):
+        return None
+    file_id = None
+    try:
+        with video_path.open("rb") as fh:
+            file_id = client.files.create(
+                file=(f"clip{video_path.suffix.lower()}", fh), purpose="user_data",
+                expires_after={"anchor": "created_at", "seconds": 3600}, timeout=_HOSTED_TIMEOUT_SECONDS,
+            ).id
+        response = client.responses.create(
+            model=wire_model, store=False, timeout=_HOSTED_TIMEOUT_SECONDS,
+            tools=[{"type": "video_read", "execution": "server"}],
+            input=[{"role": "user", "content": [
+                {"type": "input_video_reference", "execution": "server", "file_id": file_id},
+                {"type": "input_text", "text": prompt},
+            ]}],
+        )
+        record_aux_usage(response, "vision", provider=provider, base_url=str(client.base_url), serving=ServingCredential.of(client))
+        # An unreadable file still "completes", with an apology as the answer and a string for each read.
+        read = any(getattr(item, "type", "") == "video_read_call_output" and not isinstance(getattr(item, "output", ""), str)
+                   for item in response.output)
+        return (response.output_text or None) if read and response.status == "completed" else None
+    except (OpenAIError, OSError) as exc:
+        logger.warning("Hosted video read failed (%s); sampling frames instead", type(exc).__name__)
+        return None
+    finally:
+        if file_id:
+            try:
+                client.files.delete(file_id, timeout=15)
+            except OpenAIError:
+                logger.warning("Could not delete the uploaded video; it expires in one hour", exc_info=True)

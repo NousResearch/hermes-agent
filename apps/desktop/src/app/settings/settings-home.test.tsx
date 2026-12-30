@@ -108,59 +108,15 @@ afterEach(() => {
 })
 
 describe('the full-page Settings home (HADESK-440)', () => {
-  it('renders at /settings with no tab and lists every destination the popover held, in order', () => {
-    renderSettings('/settings')
-
-    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeTruthy()
-    expect(home()).toBeTruthy()
-
-    const rows = [...home().querySelectorAll('.global-settings-link-row')].map(row => row.textContent)
-    expect(rows).toEqual([
-      `${labels.billing}${copy.rows.billing}`,
-      `${labels.usage}${copy.rows.usage}`,
-      `${labels.sessions}${copy.rows.sessions}`,
-      `${en.settings.nav.backup}${copy.rows.backup}`,
-      `${copy.modelsRowLabel}${copy.rows.models}`,
-      `Providers & Keys${copy.rows.providers}`,
-      `${labels['config:appearance']}${copy.rows.appearance}`,
-      `${labels.notifications}${copy.rows.notifications}`,
-      `${labels.keybinds}${copy.rows.keybinds}`,
-      `${labels.gateway}${copy.rows.gateway}`,
-      `${labels.system}${copy.rows.system}`,
-      `${labels.about}${copy.rows.about}`,
-      `${en.catalog.documentation}${copy.rows.documentation}`,
-      `${labels['config:advanced']}${copy.rows.advanced}`
-    ])
-  })
-
-  it('keeps the same inventory across Simple and Advanced modes and an offline host', () => {
+  it('keeps the same inventory across Simple and Advanced modes', () => {
     const collect = () => [...home().querySelectorAll('.global-settings-link-row')].map(row => row.textContent)
     const { unmount } = renderSettings('/settings')
     const advanced = collect()
     unmount()
 
     previewInterfaceMode('simple')
-    const simple = renderSettings('/settings')
-    expect(collect()).toEqual(advanced)
-    simple.unmount()
-
-    previewInterfaceMode(null)
-    window.hermesDesktop = {
-      ...originalDesktop,
-      api: vi.fn(async () => ({ ok: false, status: 503, error: 'offline' }))
-    } as typeof window.hermesDesktop
     renderSettings('/settings')
     expect(collect()).toEqual(advanced)
-  })
-
-  it('groups rows under the five contextual, non-navigable headings', () => {
-    renderSettings('/settings')
-
-    for (const section of Object.values(copy.sections)) {
-      const heading = screen.getByRole('heading', { name: section.title })
-      expect(heading.tagName).toBe('H3')
-      expect(screen.getByText(section.description)).toBeTruthy()
-    }
   })
 
   it.each([

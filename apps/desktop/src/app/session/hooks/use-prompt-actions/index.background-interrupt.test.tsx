@@ -1,6 +1,7 @@
 import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { USER_STOP } from '@/api/pending-stops'
 import { getLatestSessionMessages } from '@/hermes'
 import { textPart } from '@/lib/chat-messages'
 import { $backgroundStatusBySession, reconcileBackgroundProcesses } from '@/store/composer-status'
@@ -106,7 +107,7 @@ describe('usePromptActions background processes: interrupt vs rewind', () => {
       ['bg-review', 'running']
     ])
 
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
     expect(requestGateway).not.toHaveBeenCalledWith('process.kill', expect.anything())
     expect(killed()).toBe(false)
 
@@ -147,7 +148,7 @@ describe('usePromptActions background processes: interrupt vs rewind', () => {
     expect(handle.state().messages.at(-1)?.parts).toEqual([
       expect.objectContaining({ type: 'text', text: 'received before Stop' })
     ])
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
     expect(killed()).toBe(false)
   })
 

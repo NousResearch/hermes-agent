@@ -206,7 +206,9 @@ def _qualify_label_clashes(platform_name: str, entries: list[dict[str, Any]], ad
     clashing = {id(e): e for group in by_key.values()
                 if len({e["id"] for e in group}) > 1 and any(id(e) in added for e in group) for e in group}
     for entry in clashing.values():
-        entry["name"] = f"{entry['id']} / {entry['name']}"
+        # A leading Telegram chat:thread would claim the whole label as a named DM topic.
+        prefix = f"[{entry['id']}]" if platform_name == "telegram" and ":" in entry["id"] else entry["id"]
+        entry["name"] = f"{prefix} / {entry['name']}"
 
 
 def _build_discord(adapter) -> list[dict[str, str]]:

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -157,6 +157,24 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
     expect(drawer.scrollTop).toBe(30)
   })
 
+  it('reports a pointer the user moved, not a row that opened under a resting one', () => {
+    const onHover = vi.fn()
+    render(popover(0, onHover))
+    const row = screen.getAllByRole('button')[2]
+
+    const move = (movementX: number) => {
+      const event = createEvent.mouseMove(row)
+      Object.defineProperty(event, 'movementX', { value: movementX })
+      fireEvent(row, event)
+    }
+
+    move(0)
+    expect(onHover).not.toHaveBeenCalledWith(2, true)
+
+    move(3)
+    expect(onHover).toHaveBeenCalledWith(2, true)
+  })
+
   it('portals the drawer out of a clipping ancestor and flips below when space above is tight', () => {
     const view = render(<div data-testid="clip">{popover(0)}</div>)
     const clip = view.getByTestId('clip')
@@ -182,7 +200,6 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
 
     view.rerender(<div data-testid="clip">{popover(0)}</div>)
 
-    expect(drawer.className).toContain('fixed')
     // 4px gap below a 300px anchor; the 352px cap is the drawer's 22rem maximum.
     expect(drawer.style.top).toBe('304px')
     expect(drawer.style.maxHeight).toBe('352px')

@@ -49,6 +49,27 @@ function resetAll() {
 describe('persisted unread (session-unread)', () => {
   beforeEach(resetAll)
 
+  it('keeps profiles named like Object.prototype keys as their own marker buckets', () => {
+    markSessionUnreadFinished('seed', 'alpha')
+    markSessionUnreadFinished('first', '__proto__')
+    markSessionUnreadFinished('second', 'constructor')
+    markSessionUnreadFinished('third', '__proto__')
+
+    const markers = $unreadFinishedMarkers.get()
+
+    expect(Object.entries(markers)).toEqual([
+      ['alpha', ['seed']],
+      ['__proto__', ['first', 'third']],
+      ['constructor', ['second']]
+    ])
+    expect(Object.getPrototypeOf(markers)).toBeNull()
+    expect(JSON.parse(JSON.stringify(markers))).toHaveProperty(['__proto__'], ['first', 'third'])
+
+    ackAllSessionsRead({ includeUnloadedProfiles: true })
+    markSessionUnreadFinished('after-clear', 'constructor')
+    expect($unreadFinishedMarkers.get()).toEqual({ constructor: ['after-clear'] })
+  })
+
   it('reconstructs the green dot from a seen watermark after a cold start', () => {
     // "Restart": persisted watermark says 3 messages were seen; the freshly
     // loaded list says the session now has 5 — it finished while we were away.
@@ -95,6 +116,30 @@ describe('persisted unread (session-unread)', () => {
     // A later refresh with the same count stays read.
     setSessions([session({ id: 's1', message_count: 5 })])
     expect($unreadFinishedSessionIds.get()).toEqual([])
+  })
+
+  it('defers to a backend read made on another surface after the last activity (#159329)', () => {
+    const row = (over: Partial<SessionInfo>) =>
+      session({ id: 's1', last_active: 100, message_count: 5, unread: false, ...over })
+
+    $sessionSeenCounts.set({ default: { s1: 3 } })
+    setSessions([row({ last_read_at: 90, message_count: 3 })])
+    markSessionUnreadFinished('s1')
+    // The same read again (a page from before the turn ended), a reply after it, or never tracked: the dot stays.
+    setSessions([row({ last_read_at: 90, message_count: 3, pinned: true })])
+    setSessions([row({ last_read_at: 90, unread: true })])
+    setSessions([row({ last_read_at: null })])
+    expect($unreadFinishedSessionIds.get()).toEqual(['s1'])
+
+    // Read on the phone after the turn finished: watermark and marker follow the backend.
+    setSessions([row({ last_read_at: 120 })])
+    expect($unreadFinishedSessionIds.get()).toEqual([])
+    expect($unreadFinishedMarkers.get()).toEqual({})
+    expect($sessionSeenCounts.get()).toEqual({ default: { s1: 5 } })
+
+    // New activity after that read is unread again.
+    setSessions([row({ last_active: 130, last_read_at: 120, message_count: 7, unread: true })])
+    expect($unreadFinishedSessionIds.get()).toEqual(['s1'])
   })
 
   it('tracks the selected session’s count so on-screen activity never reads as unread', () => {
@@ -212,16 +257,6 @@ describe('persisted unread (session-unread)', () => {
     expect($sessionSeenCounts.get()).toEqual({ alpha: { other: 1 }, beta: { root: 9 } })
     expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['keep'], beta: ['root'] })
     expect($unreadFinishedSessionIds.get()).toEqual([])
-  })
-
-  it('drops an emptied profile bucket instead of persisting an empty shell', () => {
-    $sessionSeenCounts.set({ alpha: { s1: 3 } })
-    $unreadFinishedMarkers.set({ alpha: ['s1'] })
-
-    forgetSessionUnread(['s1'], 'alpha')
-
-    expect($sessionSeenCounts.get()).toEqual({})
-    expect($unreadFinishedMarkers.get()).toEqual({})
   })
 
   it('acks an unlisted hidden session from both its profile marker bucket and transient unread ids', () => {

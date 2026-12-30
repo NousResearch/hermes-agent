@@ -7,13 +7,16 @@ import path from 'node:path'
 
 import { expect, test, vi } from 'vitest'
 
+import { windowsGitCandidates, windowsGitEnv } from './git-binary-candidates'
 import {
   CREATE_NO_WINDOW,
   execGit,
+  hiddenGitSpawnSpec,
   killTimedGitChildren,
   NO_CONSOLE_GIT_SCRIPT,
   planNoConsoleGitSpawn,
   resolveNoConsolePython,
+  setNoConsoleGitRoots,
   simpleGitBinary
 } from './no-console-git'
 
@@ -179,6 +182,66 @@ test('non-windows git spawn keeps the git binary and argv', () => {
   assert.equal(plan.command, '/usr/bin/git')
   assert.deepEqual(plan.args, ['status', '--porcelain'])
   assert.equal(plan.creationFlags, 0)
+})
+
+test('bundled Git uses the stamped console Python even with a separate Hermes venv', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-git-pair-'))
+  const toolsDir = path.join(dir, 'WindowsApps', 'Hermes', 'agent-payload', 'binary-store')
+  const storePython = path.join(toolsDir, 'custom-runtime', 'python.exe')
+  const payload = { toolsDir, storePython }
+  const external = path.join(dir, '.venv', 'Scripts', 'python.exe')
+  const bundled = path.join(toolsDir, 'git-1', 'cmd', 'git.exe')
+  const deep = path.join(toolsDir, 'git-1', 'ucrt64', 'bin', 'git.exe')
+  const args = ['clone', '--depth', '1', 'https://example.org/plugin.git']
+  const spec = (git: string) => hiddenGitSpawnSpec(git, args, { isWindows: true, env: {} })
+
+  try {
+    for (const file of [storePython, external, bundled, deep]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, '')
+    }
+
+    vi.spyOn(os, 'tmpdir').mockReturnValue(dir)
+    vi.stubEnv('HERMES_DESKTOP_PYTHON', external)
+    setNoConsoleGitRoots([], payload)
+    const candidates = windowsGitCandidates(windowsGitEnv({}, toolsDir), fs)
+    assert.equal(candidates.find(fs.existsSync), bundled)
+
+    for (const git of [bundled, deep]) {
+      const plan = spec(git)
+      assert.equal(plan.command, storePython)
+      assert.equal(plan.options.env?.HERMES_GIT_ARGV0, JSON.stringify(git))
+      assert.ok(fs.existsSync(plan.args[0]))
+      assert.deepEqual(plan.args.slice(1), args)
+      assert.equal(plan.creationFlags, CREATE_NO_WINDOW)
+      assert.equal(plan.options.windowsHide, true)
+    }
+
+    assert.equal(hiddenGitSpawnSpec(bundled, args, { isWindows: false }).command, bundled)
+    assert.equal(spec(gitBin).command, external)
+    assert.equal(spec(path.join(`${toolsDir}-other`, 'git.exe')).command, external)
+    setNoConsoleGitRoots([])
+    assert.equal(spec(bundled).command, external)
+
+    const pythonw = path.join(toolsDir, 'pythonw.exe')
+    fs.writeFileSync(pythonw, '')
+    setNoConsoleGitRoots([], { toolsDir, storePython: pythonw })
+    assert.equal(spec(bundled).command, external)
+
+    setNoConsoleGitRoots([], payload)
+    fs.unlinkSync(storePython)
+    assert.equal(spec(bundled).command, external)
+    vi.stubEnv('HERMES_DESKTOP_PYTHON', undefined)
+    vi.stubEnv('HERMES_DESKTOP_HERMES_ROOT', undefined)
+    const direct = spec(bundled)
+    assert.equal(direct.command, bundled)
+    assert.deepEqual(direct.args, args)
+  } finally {
+    setNoConsoleGitRoots([])
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('missing python does not rewrite git argv', () => {

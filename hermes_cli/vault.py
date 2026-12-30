@@ -105,7 +105,7 @@ def _cmd_add(args) -> None:
             meta = get_vault_store().add_item(kind=kind, label=label, secret=secret, origin=origin)
     except VaultError as exc:
         c.print(f"[red]Error:[/] {exc}")
-        return
+        raise SystemExit(1) from None
 
     c.print(f"[green]Stored.[/] handle=[bold]{meta.id}[/] kind={meta.kind} origin={meta.origin or '-'}")
 
@@ -291,5 +291,9 @@ def vault_command(args) -> None:
             _cmd_list(args)
             return
         handler(args)
+    except EOFError:
+        _console().print("\n[red]Error:[/] input ended before every field was given; nothing was stored. "
+                         "Run `hermes vault add` in a terminal.")
+        raise SystemExit(1) from None
     except VaultError as exc:
         _console().print(f"[red]Error:[/] {exc}")

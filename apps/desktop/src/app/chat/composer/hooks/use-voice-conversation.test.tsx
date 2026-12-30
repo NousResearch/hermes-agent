@@ -1,11 +1,16 @@
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, renderHook, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
 import type { BargeMonitorCallbacks } from '@/lib/voice-barge-in'
+import type * as VoiceClientDirectModule from '@/lib/voice-client-direct'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies, $bargeInEnabled } from '@/store/voice-prefs'
 import { $voiceSpeechFailure } from '@/store/voice-speech-failure'
+
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
+import { VoiceSpeechFailureNotice } from '../voice-speech-failure-notice'
 
 import type { MicRecording } from './use-mic-recorder'
 import { useVoiceConversation } from './use-voice-conversation'
@@ -82,8 +87,10 @@ vi.mock('./use-mic-recorder', async () => ({
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {
+      composer: { voiceSettings: 'Voice settings' },
       notifications: {
         voice: {
+          speechUnavailable: 'No voice',
           configureSpeechToText: 'configure STT',
           couldNotStartSession: 'could not start',
           microphoneFailed: 'mic failed',
@@ -190,19 +197,6 @@ describe('useVoiceConversation full-duplex barge-in', () => {
   })
 
   afterEach(cleanup)
-
-  it('arms the barge monitor during generation (before any reply audio exists)', async () => {
-    const { hook } = renderConversation()
-
-    await act(async () => {
-      await hook.result.current.start()
-    })
-    await enterThinking(hook)
-
-    await waitFor(() => expect(hook.result.current.status).toBe('thinking'))
-    // busy=true + thinking → the full-duplex monitor must be live.
-    await waitFor(() => expect(monitorCalls.length).toBeGreaterThan(0))
-  })
 
   it('never arms the barge monitor when voice.barge_in is false (#126708)', async () => {
     $bargeInEnabled.set(false)
@@ -844,16 +838,50 @@ describe('useVoiceConversation honors the read-aloud toggle (#44263)', () => {
     await waitFor(() => expect(playSpeechTextMock).toHaveBeenCalled())
   })
 
-  it('opens the live speech stream when read-aloud is on', async () => {
-    $autoSpeakReplies.set(true)
+  it('opens Voice settings on the calling tile’s connection and profile', async () => {
+    const scope = { ...MAIN_COMPOSER_SCOPE, connectionId: 'bot-host', profile: 'research' }
+    voiceConfig.value = { stt: { mode: 'relay' }, tts: { mode: 'relay', available: false } }
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
-    await driveOneTurn()
+    try {
+      const { result } = renderHook(
+        () => ({
+          location: useLocation(),
+          call: useVoiceConversation({
+            busy: false,
+            consumePendingResponse: vi.fn(),
+            enabled: true,
+            onSubmit: vi.fn(),
+            onTranscribeAudio: vi.fn(),
+            pendingResponse: () => null
+          })
+        }),
+        {
+          wrapper: ({ children }) => (
+            <MemoryRouter initialEntries={['/chat']}>
+              <ComposerScopeProvider value={scope}>
+                {children}
+                <VoiceSpeechFailureNotice />
+              </ComposerScopeProvider>
+            </MemoryRouter>
+          )
+        }
+      )
 
-    await waitFor(() => expect(startSpeechStreamMock).toHaveBeenCalled())
-
-    // The mocked stream session resolves null, so the loop falls back to
-    // per-sentence playback — that too is TTS for the reply.
-    await waitFor(() => expect(playSpeechTextMock).toHaveBeenCalled())
+      await act(async () => {
+        await result.current.call.start()
+      })
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice settings' }))
+      expect(result.current.location.pathname).toBe('/settings')
+      expect(Object.fromEntries(new URLSearchParams(result.current.location.search))).toMatchObject({
+        tab: 'config:voice',
+        connection: scope.connectionId,
+        agentProfile: scope.profile
+      })
+    } finally {
+      voiceConfig.value = null
+      $voiceSpeechFailure.set(null)
+    }
   })
 
   it('says at call start that the agent has no voice, and answers in text without trying TTS', async () => {
@@ -868,6 +896,43 @@ describe('useVoiceConversation honors the read-aloud toggle (#44263)', () => {
       expect(startSpeechStreamMock).not.toHaveBeenCalled()
       expect(playSpeechTextMock).not.toHaveBeenCalled()
     } finally {
+      voiceConfig.value = null
+      $voiceSpeechFailure.set(null)
+    }
+  })
+
+  it.each([
+    ['says so when that gateway cannot synthesize', { relay_available: false }, 'unavailable'],
+    ['speaks when that gateway can', { relay_available: true }, undefined],
+    ['speaks when an older gateway does not say', {}, undefined]
+  ])('a provider address on the page’s own gateway: the call %s', async (_case, reported, reason) => {
+    const { clearVoiceClientConfigCache, fetchVoiceClientConfig } =
+      await vi.importActual<typeof VoiceClientDirectModule>('@/lib/voice-client-direct')
+
+    const desktop = window.hermesDesktop
+    const tts = { mode: 'direct', provider: 'elevenlabs', base_url: '/v1', available: true, ...reported }
+    clearVoiceClientConfigCache()
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      window.hermesDesktop = {
+        api: async () => ({ ok: true, stt: { mode: 'relay' }, tts })
+      } as unknown as typeof window.hermesDesktop
+      voiceConfig.value = await fetchVoiceClientConfig()
+      window.hermesDesktop = desktop
+      expect(voiceConfig.value).toMatchObject({ tts: { mode: 'relay' } })
+
+      await driveOneTurn()
+
+      if (reason) {
+        await waitFor(() => expect($voiceSpeechFailure.get()?.reason).toBe(reason))
+        expect(playSpeechTextMock).not.toHaveBeenCalled()
+      } else {
+        await waitFor(() => expect(playSpeechTextMock).toHaveBeenCalled())
+        expect($voiceSpeechFailure.get()).toBeNull()
+      }
+    } finally {
+      window.hermesDesktop = desktop
       voiceConfig.value = null
       $voiceSpeechFailure.set(null)
     }

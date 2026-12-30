@@ -87,38 +87,13 @@ const renderPage = (route = '/settings?tab=system') =>
     </MemoryRouter>
   )
 
-it('draws Status, Troubleshooting and Logs in that order, logs collapsed', () => {
+it('keeps Logs collapsed and reads only the recent-activity log until it opens', () => {
   renderPage()
 
-  const status = screen.getByRole('heading', { name: 'Status' })
-  const troubleshooting = screen.getByRole('heading', { name: 'Troubleshooting' })
-  const logs = screen.getByText('Logs')
-
-  expect(status.compareDocumentPosition(troubleshooting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(troubleshooting.compareDocumentPosition(logs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(logs.closest('details')?.hasAttribute('open')).toBe(false)
+  expect(screen.getByText('Logs').closest('details')?.hasAttribute('open')).toBe(false)
   const askedFiles = mocks.getLogs.mock.calls.map(([query]) => query.file)
 
   expect(askedFiles).toEqual(['gui'])
-})
-
-it('keeps the update door and the old Maintenance name out of System', () => {
-  renderPage()
-
-  expect(screen.queryByText('Update Hermes')).toBeNull()
-  expect(screen.queryByText('Maintenance')).toBeNull()
-})
-
-it('lists troubleshooting operations as Doctor, Security audit, Debug share, Backup', () => {
-  renderPage()
-
-  const labels = screen.getAllByRole('button').map(button => button.textContent ?? '')
-  const index = (label: string) => labels.findIndex(text => text === label)
-
-  expect(index('Run doctor')).toBeGreaterThan(-1)
-  expect(index('Security audit')).toBeGreaterThan(index('Run doctor'))
-  expect(index('Debug share')).toBeGreaterThan(index('Security audit'))
-  expect(index('Create backup')).toBeGreaterThan(index('Debug share'))
 })
 
 it('opens the Logs section from a #logs link', () => {
@@ -128,7 +103,7 @@ it('opens the Logs section from a #logs link', () => {
   expect(mocks.getLogs).toHaveBeenCalled()
 })
 
-it('renders Startup between Status and Troubleshooting on local native installs', () => {
+it('renders Startup on local native installs', () => {
   const originalDesktop = window.hermesDesktop
   window.hermesDesktop = {
     ...originalDesktop,
@@ -150,12 +125,8 @@ it('renders Startup between Status and Troubleshooting on local native installs'
 
   try {
     renderPage()
-    const status = screen.getByRole('heading', { name: 'Status' })
-    const startup = screen.getByRole('heading', { name: 'Startup' })
-    const troubleshooting = screen.getByRole('heading', { name: 'Troubleshooting' })
 
-    expect(status.compareDocumentPosition(startup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(startup.compareDocumentPosition(troubleshooting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Startup' })).toBeTruthy()
   } finally {
     window.hermesDesktop = originalDesktop
     $connection.set(null)

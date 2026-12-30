@@ -249,14 +249,8 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.session.newLiveSession()
       }
 
-      // `/resume <id|title>` loads a cold session and
-      // CLOSE the current one, so guard it while a turn is in-flight to avoid
-      // corrupting streaming/busy state. Bare opens the overlay to browse.
+      // Resume keeps a running session in the background; bare opens the picker.
       if (trimmed) {
-        if (ctx.session.guardBusySessionSwitch(t('slashCmd.session.sessions.busyGuardAction'))) {
-          return
-        }
-
         return ctx.session.resumeById(trimmed)
       }
 
@@ -265,7 +259,7 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
-    help: 'attach an image',
+    help: 'attach an image, audio file or video',
     name: 'image',
     run: (arg, ctx) => ctx.composer.attachImagePath(arg)
   },

@@ -126,8 +126,10 @@ authentication; manage sign-in from the registered connection controls.
    - **Name** — required, unique; the "device name" shown everywhere this
      instance appears (placeholder: `Homelab`). Max 64 characters.
    - *Remote machine only:*
-     - **Machine URL** — the base URL of a running `hermes serve` backend,
-       e.g. `http://homelab.lan:9119`. Reverse-proxy path prefixes work.
+     - **Machine URL** — the base URL of a running Hermes gateway Webapp
+       listener (default port `9120`, or an HTTPS URL fronted by Tailscale
+       Serve / Cloudflare Tunnel — e.g. `https://homelab.tailnet.ts.net` or
+       `http://homelab.lan:9120`). Reverse-proxy path prefixes work.
      - **Authentication** — choose **Session token** (the default) or **Sign in**:
        - **Session token** — paste the dashboard session token from the
          remote machine. When editing, *"Leave blank to keep the saved
@@ -178,15 +180,16 @@ Edit any non-local entry later with the pencil button, or remove it with the
 trash button — removal asks for confirmation and reminds you that *"The
 instance itself is not touched — you can add it again any time."*
 
-:::info[The remote backend is a running `hermes serve` process]
-Nothing here works unless the backend is actually up and reachable on the
-other machine. The desktop app attaches to it; it does not start it for you
-(except for SSH connections, where the app opens the tunnel and attaches to
-the host's gateway, or starts a private dashboard on hosts that cannot attach,
-when Desktop launches, since every machine stays connected). See
+:::info[The remote backend is a running Hermes gateway]
+Nothing here works unless the remote **Hermes gateway** is running with its
+Webapp listener enabled (`hermes webapp --no-open`, default port `9120`,
+fronted by **Tailscale Serve** or **Cloudflare Tunnel** for HTTPS). The desktop
+app attaches to it; it does not start it for you (except for SSH connections,
+where the app opens the tunnel and attaches to the host's gateway when Desktop
+launches, since every machine stays connected). See
 [Connecting to a remote backend](./desktop.md#connecting-to-a-remote-backend)
-for backend-side setup — auth providers, binding to a non-loopback address,
-and Tailscale guidance.
+for backend-side setup — **Nous Portal OAuth**, **Tailscale Serve**, and
+**Cloudflare Tunnel** guidance.
 :::
 
 ### Migrating from the single-connection settings
@@ -466,10 +469,11 @@ plugin's multi-machine roster is the reference consumer.
 
 ## Troubleshooting
 
-- **"Connection test failed"** — the backend isn't reachable at that URL from
-  this machine. Check that `hermes serve` is running on the remote host, the
-  port is open, and (for token auth) the token is current. Re-run **Test**
-  after fixing.
+- **"Connection test failed"** — the gateway Webapp isn't reachable at that URL
+  from this machine. Check that the Hermes gateway is running with the Webapp
+  listener enabled (`hermes webapp --status`) on the remote host, your
+  Tailscale Serve / Cloudflare Tunnel / TLS reverse proxy is forwarding to it,
+  and (for token auth) the token is current. Re-run **Test** after fixing.
 - **An agent shows but won't open** — run **Test** on its connection. The
   WebSocket leg failing while HTTP passes usually means a proxy, firewall, or
   gateway auth/origin guard is blocking `/api/ws`.

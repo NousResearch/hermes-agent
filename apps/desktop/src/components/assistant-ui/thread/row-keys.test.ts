@@ -28,4 +28,45 @@ describe('TranscriptRowKeys', () => {
     expect(slid[1]).not.toBe(first)
     expect(new Set(slid).size).toBe(2)
   })
+
+  it('never hands two messages of one list the same key', () => {
+    // A stored row takes the key of the live bubble that held its row while that
+    // bubble is still listed; then two stored rows share a durable row. React keeps
+    // one of two same-key siblings and leaves the other's DOM painted for good.
+    const live = new TranscriptRowKeys()
+    live.resolve(page(['assistant-stream-1', []]))
+    live.resolve(page(['assistant-stream-1', [100]]))
+    const overlap = live.resolve(page(['history-row-100', [100]], ['assistant-stream-1', []]))
+
+    const shared = new TranscriptRowKeys()
+    shared.resolve(page(['history-row-201', []]))
+    shared.resolve(page(['history-row-201', [201]]))
+    const split = shared.resolve(page(['history-row-200', [200, 201]], ['history-row-201', [201]]))
+
+    expect(new Set(overlap).size).toBe(2)
+    expect(new Set(split).size).toBe(2)
+    expect(live.resolve(page(['history-row-100', [100]], ['assistant-stream-1', []]))).toEqual(overlap)
+
+    // Any sequence of pages over a few ids and rows.
+    let seed = 7
+    const next = (n: number) => ((seed = (seed * 48271) % 2147483647), seed % n)
+    const ledger = new TranscriptRowKeys()
+
+    for (let step = 0; step < 400; step += 1) {
+      const ids = new Set<string>()
+      const lines: [string, number[]][] = []
+
+      for (let count = 1 + next(5); lines.length < count;) {
+        const id = `m${next(6)}`
+
+        if (!ids.has(id)) {
+          ids.add(id)
+          lines.push([id, Array.from({ length: next(3) }, () => next(5))])
+        }
+      }
+
+      const keys = ledger.resolve(page(...lines))
+      expect(new Set(keys).size).toBe(keys.length)
+    }
+  })
 })

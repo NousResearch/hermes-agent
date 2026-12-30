@@ -44,6 +44,9 @@ class LiveEngine:
     aliases: frozenset[str]
     status: Callable[[dict[str, Any]], dict[str, Any]]
     create_session: Callable[[LiveSessionRequest, dict[str, Any]], dict[str, Any]]
+    # Ends a session the backend opened on the user's behalf (``release_id`` in the session
+    # answer) at hang-up; None for an engine whose sessions need no server-side release.
+    release: Optional[Callable[[str], dict[str, Any]]] = None
 
 
 def _gpt_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
@@ -68,7 +71,8 @@ def _elevenlabs_live_session(req: LiveSessionRequest, voice: dict[str, Any]) -> 
 LIVE_ENGINES: dict[str, LiveEngine] = {
     engine.mode: engine
     for engine in (
-        LiveEngine("gpt-live", frozenset({"gptlive", "live", "openai"}), live.gpt_live_status, _gpt_live_session),
+        LiveEngine("gpt-live", frozenset({"gptlive", "live", "openai"}), live.gpt_live_status, _gpt_live_session,
+                   live.release_session),
         LiveEngine("grok-live", frozenset({"grok", "groklive", "grok-voice", "xai"}),
                    grok_live.grok_live_status, _grok_live_session),
         LiveEngine("gemini-live", frozenset({"geminilive", "gemini"}),
@@ -79,6 +83,8 @@ LIVE_ENGINES: dict[str, LiveEngine] = {
 }
 # Auto picks the first engine the profile can start. ElevenLabs is opt-in only: its key is the
 # one many profiles already hold for TTS/STT, and auto must not start billing call minutes on it.
+# GPT-Live goes first and is ready on a Nous account with paid access alone (``live_auth``: Nous
+# credits last under ``voice.gpt_live.auth: auto``), so signing in to Nous makes calls live.
 AUTO_ORDER = ("gpt-live", "grok-live", "gemini-live")
 VOICE_CHAT_MODES = (AUTO_MODE, CHAINED_MODE, *LIVE_ENGINES)
 _ALIASES = {alias: engine.mode for engine in LIVE_ENGINES.values() for alias in engine.aliases}
@@ -100,12 +106,6 @@ def voice_chat_mode(voice: dict[str, Any]) -> str:
     return normalize_voice_chat_mode(raw) or CHAINED_MODE
 
 
-def _resolved_mode(selected: str, engines: dict[str, dict[str, Any]]) -> str:
-    if selected != AUTO_MODE:
-        return selected
-    return next((mode for mode in AUTO_ORDER if engines[mode]["available"]), CHAINED_MODE)
-
-
 def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Non-secret readiness for the client: the configured mode (``selected``), the mode the next
     conversation mounts (``mode``, with ``auto`` resolved), and each engine's availability. The
@@ -113,7 +113,10 @@ def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[st
     voice = voice_section() if voice is None else voice
     selected = voice_chat_mode(voice)
     engines = {mode: engine.status(voice) for mode, engine in LIVE_ENGINES.items()}
-    mode = _resolved_mode(selected, engines)
+    auto_candidates = [mode for mode in AUTO_ORDER if engines[mode]["available"]]
+    mode = selected
+    if selected == AUTO_MODE:
+        mode = auto_candidates[0] if auto_candidates else CHAINED_MODE
     active = engines.get(mode) or {
         "available": False,
         "reason": None if selected == CHAINED_MODE else "no realtime voice credential (OpenAI, xAI or Gemini)",
@@ -125,6 +128,7 @@ def resolve_voice_live_status(voice: Optional[dict[str, Any]] = None) -> dict[st
         "mode": mode,
         **active,
         "greeting": bool(greeting_text(voice)),
+        "auto_candidates": auto_candidates,
         "engines": engines,
     }
 
@@ -141,3 +145,13 @@ def create_live_session(req: LiveSessionRequest) -> dict[str, Any]:
         raise ValueError(f"unknown live voice engine: {req.engine!r}")
     voice = voice_section()
     return {**engine.create_session(req, voice), "engine": engine.mode, "greeting": greeting_text(voice)}
+
+
+def release_live_session(engine: str, release_id: str) -> dict[str, Any]:
+    """End the session ``release_id`` names on ``engine`` (hang-up) under the current profile scope:
+    ``{"outcome", "usage"}`` (``live.RELEASE_*``). An engine with nothing to release answers
+    ``unknown``. Raises ``ValueError`` for an unknown engine."""
+    row = LIVE_ENGINES.get(normalize_voice_chat_mode(engine) or "")
+    if row is None:
+        raise ValueError(f"unknown live voice engine: {engine!r}")
+    return row.release(release_id) if row.release and release_id else {"outcome": live.RELEASE_UNKNOWN, "usage": None}

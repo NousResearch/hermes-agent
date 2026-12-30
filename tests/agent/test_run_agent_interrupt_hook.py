@@ -37,7 +37,7 @@ class TestExecuteToolCallsInterruptHook:
 
         with (
             patch("tools.calls.handle_function_call", side_effect=KeyboardInterrupt),
-            patch("run_agent._set_interrupt"),
+            patch("agent.tool_executor._set_interrupt"),
             patch("agent.interrupt_control._set_interrupt"),
             # The concurrent worker absorbs Ctrl-C into a cancelled result; sequential re-raises.
             contextlib.nullcontext() if concurrent else pytest.raises(KeyboardInterrupt),
@@ -56,4 +56,7 @@ class TestExecuteToolCallsInterruptHook:
         assert post_calls[0]["error_type"] == "keyboard_interrupt"
         assert json.loads(post_calls[0]["result"])["status"] == "cancelled"
         # The hook sees the user-interrupt attribution, not the generic "Turn interrupted".
-        assert post_calls[0]["error_message"] == "Tool execution cancelled. User interrupt"
+        assert post_calls[0]["cancellation"] == {"issuer": "user", "phase": "in_flight"}
+        assert post_calls[0]["error_message"] == (
+            "Tool execution interrupted while running; its effects are unknown. User interrupt"
+        )

@@ -324,7 +324,7 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     logger.info("MCP server '%s': %s failed with session-expired error (%s); signalling transport reconnect "
                 "and retrying once.", server_name, op_description, exc)
     if not _loop._signal_reconnect_and_wait(
-            server_name, srv, op_description=op_description, timeout=15, stop_on_failure=True):
+            server_name, srv, op_description=op_description, timeout=15):
         logger.warning("MCP server '%s': reconnect failed or took over 15s after session-expired error; "
                        "falling through to error response.", server_name)
         return None
@@ -653,9 +653,18 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
     _watch_children = getattr(server, "_watch_stdio_children", None)
     if not inspect.iscoroutinefunction(_watch_children):
         return await _call_coro
-    rpc_task = asyncio.ensure_future(_call_coro)
-    sse = server._is_http() is True and (server._sse_fallback or server._config.get("transport") == "sse")
-    watch_task = asyncio.ensure_future(_watch_refused_request(server_name) if sse else _watch_children())
+    watcher = _watch_refused_request(server_name) if _uses_sse(server) else _watch_children()
+    return await _race_rpc(server, server_name, _call_coro, watcher)
+
+
+def _uses_sse(server) -> bool:
+    return (getattr(server, "_is_http", lambda: False)() is True
+            and (server._sse_fallback or server._config.get("transport") == "sse"))
+
+
+async def _race_rpc(server, server_name: str, call, watcher):
+    rpc_task = asyncio.ensure_future(call)
+    watch_task = asyncio.ensure_future(watcher)
     try:
         done, _pending = await asyncio.wait({rpc_task, watch_task}, return_when=asyncio.FIRST_COMPLETED)
         if watch_task in done and not rpc_task.done():
@@ -924,9 +933,10 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                     result = await _call_tool_racing_stdio_death(
                         server, server_name, tool_name, args, _on_progress if report is not None else None)
                 except Exception as exc:
-                    if never_sent(statuses) or (isinstance(exc, _StdioChildExited) and not exc.in_flight):
+                    unsent = never_sent(statuses) or (isinstance(exc, _StdioChildExited) and not exc.in_flight)
+                    if unsent:
                         request["sent"] = False
-                    if _never_reached_server(exc) or 401 in statuses.values() or not request["sent"]:
+                    if _never_reached_server(exc) or 401 in statuses.values() or unsent:
                         reached_server = prev_reached
                     raise
             if getattr(server, "_mark_session_proven", None) is not None:
@@ -994,7 +1004,11 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 async with server._rpc_lock:
                     _check_call_admission(server)
                     request["session"] = _session_to_send_on(server, server_name, statuses)
-                    result = await rpc(server.session, args, server_name)
+                    call = rpc(server.session, args, server_name)
+                    if _uses_sse(server):
+                        result = await _race_rpc(server, server_name, call, _watch_refused_request(server_name))
+                    else:
+                        result = await call
                 return json.dumps(render(result, server_name), ensure_ascii=False)
             auth = partial(_handle_auth_error_and_retry, swallowed_401=partial(_claim_tool_call_401, statuses),
                            unsent=partial(_unsent_refusal, statuses=statuses, request=request))

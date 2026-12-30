@@ -2225,14 +2225,12 @@ def resolve_external_process_provider_credentials(provider_id: str, *, login: Li
 
 def _update_config_for_provider(
     provider_id: str, inference_base_url: str, default_model: Optional[str] = None,
-    *, clear_default: bool = False) -> Path:
+    *, clear_default: bool = False, selected_model: Optional[str] = None) -> Path:
     """Update config.yaml and auth.json to reflect the active provider.
 
-    *default_model*, when given, is written as ``model.default`` in the same step so the gateway
-    (which re-reads config per message) can't pick up the new provider before model selection
-    finishes and send an OpenRouter-style ``vendor/model`` name to a direct API. *clear_default*
-    removes ``model.default`` in that same write, for a caller that has no model to offer and must
-    not leave the previous provider's model paired with the new host."""
+    Write an explicit *selected_model* with its provider so the gateway never reads a mixed pair.
+    *default_model* only replaces a missing or OpenRouter-style default; *clear_default* removes
+    the previous model when the caller has no replacement."""
     config_path = get_config_path()
     config_path.parent.mkdir(parents=True, exist_ok=True)
     require_writable_config(config_path)  # before auth.json, which alone switches the provider
@@ -2258,9 +2256,9 @@ def _update_config_for_provider(
     from hermes_cli.config import clear_model_endpoint_credentials
     clear_model_endpoint_credentials(model_cfg)
 
-    # An OpenRouter-formatted default like "anthropic/claude-opus-4.6" fails on direct-API
-    # providers.
-    if default_model:
+    if selected_model:
+        model_cfg["default"] = selected_model
+    elif default_model:
         cur_default = model_cfg.get("default", "")
         if not cur_default or "/" in cur_default:
             model_cfg["default"] = default_model

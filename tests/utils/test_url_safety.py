@@ -782,3 +782,22 @@ class TestDefaultUserAgent:
         finally:
             await client.aclose()
         assert caller == {"user-agent": "custom-agent/1.0"}
+
+
+@pytest.mark.parametrize("host, metadata", [
+    ("169.254.169.254", True), ("169.254.170.2", True), ("100.100.100.200", True), ("fd00:ec2::254", True),
+    ("::ffff:169.254.169.254", True), ("64:ff9b::a9fe:a9fe", True), ("2002:a9fe:a9fe::1", True), ("Metadata.Google.Internal.", True),
+    # Other spellings of the same hosts, which a proxy may accept.
+    ("169.254.43518", True), ("169.254.169%2e254", True), ("%31%36%39.254.169.254", True), ("0xa9fea9fe", True),
+    ("2852039166", True), ("metadata%2egoogle.internal", True), ("169.254.169%E3%80%82254", True),
+    ("fd00:ec2::254%25eth0", True),
+    ("169.254.258", False), ("169.254.1%2e2", False), ("192.168.276", False), ("fe80::1%25eth0", False),
+    ("api%2eexample.com", False), ("a%00b", False),
+    # Podman's host.containers.internal, a direct link between two machines, LAN, loopback, Tailscale.
+    ("169.254.1.2", False), ("fe80::1", False), ("192.168.1.20", False), ("127.0.0.1", False),
+    ("100.100.1.2", False), ("api.example.com", False), ("", False),
+])
+def test_is_cloud_metadata_host_names_only_metadata_services(host, metadata):
+    from utils.url_safety import is_cloud_metadata_host
+
+    assert is_cloud_metadata_host(host) is metadata

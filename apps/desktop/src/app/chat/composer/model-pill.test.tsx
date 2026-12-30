@@ -10,6 +10,7 @@ import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { registry } from '@/contrib/registry'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import { $touchPointer } from '@/lib/touch-interaction'
+import { composerSpeed } from '@/store/composer-speed'
 import {
   $activeSessionId,
   setCurrentFastMode,
@@ -331,13 +332,13 @@ describe('ModelPill speed-tier gating', () => {
 
   it('omits Ultrafast on a draft before model capabilities load', () => {
     $activeSessionId.set(null)
-    setCurrentFastMode(true)
-    setCurrentServiceTier('ultrafast')
+    composerSpeed.set('ultrafast')
 
     render(<ModelPill disabled={false} model={modelState({ model: 'gemini-4-neon', provider: 'gemini' })} />)
 
     expect(screen.getByText('Gemini 4 Neon')).toBeTruthy()
     expect(screen.queryByText(/Ultrafast/)).toBeNull()
+    composerSpeed.set('')
   })
 
   it('shows Ultrafast when both fastMode and ultrafast support are true', () => {

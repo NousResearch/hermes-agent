@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import time
 from functools import partial
 from pathlib import Path
 import weakref
@@ -242,6 +243,55 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
 # --- Collection (runs in a worker thread) ---
 
 
+class _WakeBackoff:
+    """Pace of wakes to local chats whose receipt refuses to restore: 5 s doubling to 15 min, per chat, so every
+    card reporting to one chat shares one attempt. It ends when the profile that refused the chat restores it
+    (``restored``), never because the chat is open: an open chat's stored receipt is checked again on every
+    wake. In memory: a restart tries again at once."""
+
+    FIRST_S, CAP_S = 5.0, 900.0
+
+    def __init__(self) -> None:
+        # chat -> (delay, monotonic time of next try, profile id of the authority that refused it)
+        self._chats: dict[tuple[str, str], tuple[float, float, Optional[str]]] = {}
+
+    @staticmethod
+    def _chat(sub: dict) -> tuple[str, str]:
+        return str(sub.get("notifier_profile") or ""), str(sub["chat_id"])
+
+    def waiting(self, sub: dict) -> bool:
+        """Whether this chat's next attempt is still ahead."""
+        state = self._chats.get(self._chat(sub))
+        return state is not None and (sub.get("platform") or "").lower() == "local" and time.monotonic() < state[1]
+
+    def restored(self, profile_id: str, chat_ids: Any) -> None:
+        """*profile_id*'s authority restored the chat these ids (its lineage) name: its wakes are due now."""
+        for chat, state in list(self._chats.items()):
+            if state[2] == profile_id and chat[1] in chat_ids:
+                self._chats.pop(chat, None)
+
+    def refused(self, sub: dict, exc: Any) -> None:
+        chat, now = self._chat(sub), time.monotonic()
+        delay, due, _profile = self._chats.get(chat, (0.0, 0.0, None))
+        if now < due:
+            return  # another card of the same chat, claimed in the same tick
+        if not delay:
+            logger.warning("kanban notifier: chat %s cannot be opened (%s); keeping its subscriptions and retrying "
+                           "less often, up to every %d min", chat[1], exc, self.CAP_S // 60)
+        delay = min(delay * 2, self.CAP_S) if delay else self.FIRST_S
+        self._chats[chat] = delay, now + delay, exc.refused_by
+
+    def clear(self, sub: dict) -> None:
+        self._chats.pop(self._chat(sub), None)
+
+
+def _wake_backoff(runner: Any) -> _WakeBackoff:
+    pace = getattr(runner, "_kanban_wake_backoff", None)
+    if pace is None:
+        pace = runner._kanban_wake_backoff = _WakeBackoff()
+    return pace
+
+
 class _Collector:
     """One tick's claim state: which profiles/platforms this gateway serves and the GC gate."""
 
@@ -330,16 +380,19 @@ class _Collector:
         if _adapter_for_subscription(self.runner, Platform(platform), sub, owner_profile or self.notifier_profile) is None:
             _warn_anchorless_thread_sub_once(sub, platform)
             return None
+        if _wake_backoff(self.runner).waiting(sub):
+            return None  # unclaimed: its events keep for the next attempt
         old_cursor, cursor, events = _kbn().claim_unseen_events_for_sub(
             conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
             thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS,
         )
         if not events:
             return None
-        task = self.kb.get_task(conn, sub["task_id"])
+        task, result_files = _kbn().task_and_result_files(conn, sub["task_id"])
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                      len(events), sub["task_id"], slug, old_cursor, cursor)
-        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task, "board": slug}
+        return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task,
+                "result_files": result_files, "board": slug}
 
     def collect_board(self, slug: str) -> None:
         """Claim events on one board, appending delivery dicts to ``deliveries``."""
@@ -727,10 +780,14 @@ class _KanbanNotification:
         # handoff time. Retry exposure matches ``completed`` (the sub cursor is
         # rewound only when a send failed).
         if ev.kind in ("completed", "review_requested"):
+            # Text a chat member typed names no deliverable: neither this handoff's nor the card's result,
+            # which someone else may have written since.
+            typed = (ev.payload or {}).get("deliver_files") is False
             try:
                 await self.runner._deliver_kanban_artifacts(
                     adapter=adapter, chat_id=sub["chat_id"], metadata=metadata,
-                    event_payload=getattr(ev, "payload", None), task=self.task,
+                    event_payload=None if typed else getattr(ev, "payload", None),
+                    task=self.task if self.d.get("result_files") else None,
                 )
             except Exception as art_exc:
                 logger.debug("kanban notifier: artifact delivery for %s failed: %s", self.task_id, art_exc)
@@ -838,14 +895,28 @@ class _KanbanNotification:
 
         # A requested wake is required even when its passive ping already landed.
         if wake_payloads:
+            if _wake_backoff(self.runner).waiting(self.sub):
+                await self.rewind()  # another card of this chat was refused earlier in this tick
+                return
             try:
                 for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
                     await self.wake()
                 self.clear_failures()
-            except WakeNotAccepted:
+                _wake_backoff(self.runner).clear(self.sub)
+            except WakeNotAccepted as exc:
+                if exc.permanent:
+                    # The chat was deleted: rewinding would claim this same event on every tick (#155582).
+                    logger.warning("kanban notifier: dropping subscription %s on %s: its chat was deleted",
+                                   self.task_id, self.platform_str)
+                    self.clear_failures()
+                    await self.unsub()
+                    return
                 # Startup / full queue is not a dead destination. Keep the durable
                 # subscription alive regardless of how long admission takes.
                 await self.rewind()
+                if exc.receipt_refused:
+                    # Not proven gone, so the subscription stays, but every 5 s is a storm (#169556).
+                    _wake_backoff(self.runner).refused(self.sub, exc)
                 return
             except Exception as _wk_err:
                 await self._wake_failed(

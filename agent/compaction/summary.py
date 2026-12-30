@@ -32,7 +32,9 @@ from agent.auxiliary_client import (
     aux_interrupt_protection,
     extract_content_or_reasoning,
 )
-from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
+from agent.compaction.anchors import gate_anchor_trailer
+from agent.compaction.host_views import agent_api_mode, agent_base_url, agent_provider
+from agent.compaction.protocols import live_main_credential
 from agent.compaction.attempt import (
     _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
     _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
@@ -47,7 +49,6 @@ from agent.compaction.assembly import (
     is_before_summary,
 )
 from agent.compaction.skills import (
-    _LEAN_RECOVERY_HEADING,
     _LEAN_SESSION_LOG_SECTION,
     _LEAN_USER_MESSAGES_HEADING,
     _PRUNED_SKILLS_SECTION_HEADING,
@@ -56,6 +57,10 @@ from agent.compaction.skills import (
     _build_verbatim_user_section,
     _collect_ghosted_skill_names,
     _reinject_pruned_skill_markers,
+    _strip_recovery_footer,
+    carried_sections,
+    regate_recovery_text,
+    without_code_built_sections,
 )
 from agent.compaction.stubs import (
     _MAX_PRUNED_SKILL_MARKERS,
@@ -64,10 +69,12 @@ from agent.compaction.stubs import (
     _extract_pruned_skill_names,
     elide,
     fallback_tool_action,
+    shortened_result,
     tool_calls_by_result_index,
     unfinished_outcome,
 )
 from agent.compaction._scaffolding import is_user_role_scaffolding
+from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, typed_ask_text
@@ -88,7 +95,7 @@ from session_rules.turns import (
 )
 
 if TYPE_CHECKING:
-    from agent.context_compressor import _HandoffScan
+    from agent.compaction.context_compressor import _HandoffScan
 
 logger = logging.getLogger(__name__)
 
@@ -460,11 +467,9 @@ def _classify_summary_failure(e: Exception, verdict: ClassifiedError) -> _Summar
     )
 
 
-def _next_timeout_cooldown(compressor: Any, counter: str = "_consecutive_timeout_failures") -> int:
-    """Bump ``compressor.<counter>`` and return the ladder rung for it."""
-    n = getattr(compressor, counter, 0) + 1
-    setattr(compressor, counter, n)
-    return _TIMEOUT_COOLDOWN_LADDER[min(n, len(_TIMEOUT_COOLDOWN_LADDER)) - 1]
+def _timeout_cooldown_rung(strikes: int) -> int:
+    """The ladder rung, in seconds, for the ``strikes``-th consecutive timeout (or truncation); strikes >= 1."""
+    return _TIMEOUT_COOLDOWN_LADDER[min(max(1, strikes), len(_TIMEOUT_COOLDOWN_LADDER)) - 1]
 
 # ---- 3. Deterministic salvage, checkpoint shadowing, watermark and persistence markers -----------
 
@@ -504,11 +509,10 @@ def _archive_watermark_for(
         if start_watermark is None:
             start_watermark = int(persistence.messages.active_watermark(session_id).last_active or 0)
     else:
-        watermark_of = getattr(session_db, "get_active_message_watermark", None)
-        if not callable(watermark_of) or not callable(getattr(session_db, "get_message_role", None)):
+        if not class_provides(session_db, MessageRoleReader) or not class_provides(session_db, MessageWatermarkReader):
             return None
         if start_watermark is None:
-            start_watermark = watermark_of(session_id)
+            start_watermark = session_db.get_active_message_watermark(session_id)
     from agent.compaction.persistence.store import held_archive_watermark
 
     return held_archive_watermark(
@@ -616,13 +620,14 @@ def salvage_grown_transcript(
     out = [dict(msg) if isinstance(msg, dict) else msg for msg in candidate]
     tool_indices = [i for i, msg in enumerate(out) if isinstance(msg, dict) and msg.get("role") == "tool"]
     keep_tools = set(tool_indices[-_SALVAGE_KEEP_RECENT_TOOLS:])
+    calls = tool_calls_by_result_index(out)
     for index, msg in enumerate(out):
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "tool" and index not in keep_tools:
             content = msg.get("content")
             if isinstance(content, str) and len(content) > _PRUNE_MIN_CHARS:
-                msg["content"] = _PRUNED_TOOL_PLACEHOLDER
+                out[index] = msg = shortened_result(msg, _PRUNED_TOOL_PLACEHOLDER, calls.get(index, ("unknown", ""))[0])
         content = msg.get("content")
         if (
             isinstance(content, str)
@@ -666,10 +671,16 @@ class SummaryDispatchMixin:
         _derive_auto_focus_topic: Any
         _generate_summary: Any
         api_key: Any
+        api_mode: str
         base_url: Any
         model: Any
         provider: Any
         summary_model: Any
+        _summary_model_fallen_back: bool
+        _active_compression_telemetry: Optional[dict[str, Any]]
+        _last_summary_error: Optional[str]
+        _previous_summary: Optional[str]
+        _summary_has_user_turn: Optional[bool]
 
     def adopt_main_credential(self, agent: Any) -> None:
         """Point the compressor's main-route key at the key ``agent`` sends right now (#138469).
@@ -682,19 +693,19 @@ class SummaryDispatchMixin:
         """
         from hermes_cli.route_identity import normalize_route_base_url
 
-        anthropic = getattr(agent, "api_mode", None) == "anthropic_messages"
-        live = getattr(agent, "_anthropic_api_key" if anthropic else "api_key", None) or getattr(agent, "api_key", None)
+        # Every compaction calls this with the host it was handed: each route field is read through its own
+        # narrow role, so a host without a route key (a minimal test or gateway host) adopts nothing.
+        live = live_main_credential(agent, agent_api_mode(agent))
         if not live or live == self.api_key:
             return
-        same_provider = str(self.provider or "").strip().lower() == str(getattr(agent, "provider", "") or "").strip().lower()
-        if same_provider and normalize_route_base_url(self.base_url) == normalize_route_base_url(
-                getattr(agent, "base_url", "")):
+        same_provider = str(self.provider or "").strip().lower() == agent_provider(agent).strip().lower()
+        if same_provider and normalize_route_base_url(self.base_url) == normalize_route_base_url(agent_base_url(agent)):
             self.api_key = live
 
     def _clear_fallback_latch_after_access_error(self) -> None:
         """An auth/quota error on the already-pinned main route: drop the latch so the next attempt
         re-reads ``auxiliary.compression`` instead of re-pinning a dead main route for hours (#138469)."""
-        if getattr(self, "_summary_model_fallen_back", False):
+        if self._summary_model_fallen_back:
             self._summary_model_fallen_back = False
             logger.info("Compression: main-route summary hit an auth/quota error; auxiliary.compression applies again")
 
@@ -718,7 +729,7 @@ class SummaryDispatchMixin:
         if self.summary_model:
             call_kwargs["model"] = self.summary_model
             return
-        if not getattr(self, "_summary_model_fallen_back", False):
+        if not self._summary_model_fallen_back:
             return
         from agent.auxiliary_task_config import authoritative_auxiliary_task
 
@@ -728,7 +739,7 @@ class SummaryDispatchMixin:
             ("model", self.model),
             ("base_url", self.base_url),
             ("api_key", self.api_key),
-            ("api_mode", getattr(self, "api_mode", "")),
+            ("api_mode", self.api_mode),
         ):
             if value:
                 call_kwargs[key] = value
@@ -740,7 +751,7 @@ class SummaryDispatchMixin:
         """Run the summary LLM; a cancellation rolls back the handoff scan's self-heal mutation first.
         A deterministic pin (repeated stall, #112420) skips the LLM: ``None`` lets Phase 3 insert the static
         fallback summary, or abort under ``abort_on_summary_failure`` exactly like a failed summary call."""
-        from agent.context_compressor import take_deterministic_summary_pin
+        from agent.compaction.context_compressor import take_deterministic_summary_pin
         if take_deterministic_summary_pin():
             # A detached stale attempt must not stamp error state or mutate the shared telemetry dict
             # the fallback owns; unwind as a cancellation before any write lands.
@@ -751,7 +762,7 @@ class SummaryDispatchMixin:
             self._last_summary_error = (
                 "summary model stalled on every route; deterministic fallback summary inserted"
             )
-            telemetry = getattr(self, "_active_compression_telemetry", None)
+            telemetry = self._active_compression_telemetry
             if isinstance(telemetry, dict):
                 telemetry["failure_class"] = "stall_deterministic_fallback"
             return None
@@ -835,6 +846,7 @@ class SummaryGenerationMixin:
 
     if TYPE_CHECKING:
         _SUMMARY_INPUT_MAX_CHARS: int
+        _session_id: str
         _apply_summary_route: Any
         _bound_summary_input: Any
         _clear_compression_failure_cooldown: Any
@@ -848,6 +860,7 @@ class SummaryGenerationMixin:
         _is_real_user_turn: Any
         _note_aux_route_fallback: Any
         _record_aux_compression_call: Any
+        _record_summary_output: Any
         _record_compression_failure_cooldown: Any
         _render_tool_args_for_summary: Any
         _reset_consecutive_overload_aborts: Any
@@ -868,6 +881,14 @@ class SummaryGenerationMixin:
         model: Any
         provider: Any
         quiet_mode: Any
+        tail_mode: str
+        _session_id: str
+        _summary_model_fallen_back: bool
+        _summary_has_user_turn: Optional[bool]
+        _last_aux_resolved_model: Optional[str]
+        _active_compression_telemetry: Optional[dict[str, Any]]
+        _consecutive_timeout_failures: int
+        _consecutive_truncation_failures: int
 
     def _fallback_anchors(self, turns_to_summarize: list[dict[str, Any]]) -> dict[str, list[str]]:
         """Locally extractable anchors: user asks, actions, files, blockers, last dropped turns."""
@@ -943,7 +964,7 @@ class SummaryGenerationMixin:
         active_task = f"User asked: {user_asks[-1]!r}" if user_asks else carried_task(self._previous_summary) or _NO_USER_TASK_SENTINEL
         previous_summary_note = ""
         if self._previous_summary:
-            previous_summary = redact_sensitive_text(self._previous_summary.strip())
+            previous_summary = redact_sensitive_text(self._carried_previous_summary().strip())
             previous_summary = elide(previous_summary, _FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS)
             previous_summary_note = (
                 "\n\n## Previous Summary Snapshot\n"
@@ -992,7 +1013,9 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # routinely cuts [SKILL_PRUNED: ...] markers out of the compacted turns. Re-derive the ghosted
         # skills from the raw turn contents and re-inject deterministically, exactly like the LLM-summary
         # path.
-        _pruned_names = _collect_ghosted_skill_names(turns_to_summarize)
+        # The previous summary's markers too: its snapshot above may be cut, and lean drops its code-built sections.
+        _pruned_names = list(dict.fromkeys(
+            _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")))
         del _pruned_names[_MAX_PRUNED_SKILL_MARKERS:]
         summary = self._with_summary_prefix(_redact_compaction_text(body.strip()))
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
@@ -1016,24 +1039,61 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 return [*turns_to_summarize[:idx], *turns_to_summarize[idx + 1:]]
         return turns_to_summarize
 
-    # Tool names the session's model can call, when the host knows them; ``None`` (unknown) keeps every
-    # ``session_search`` recovery pointer. A pointer to a tool the model does not have sends it to a dead call.
-    available_tool_names: Optional[frozenset[str]] = None
+    # Reads the tool names the session's model can call now; the host binds it (``bind_tool_names``). Read at
+    # each compaction, not copied: the session's tool list changes after the compressor is built.
+    _tool_names_reader: Optional[Callable[[], Optional[frozenset[str]]]] = None
+
+    @property
+    def available_tool_names(self) -> Optional[frozenset[str]]:
+        """Tool names the session's model can call, when the host knows them; ``None`` (unknown) keeps every
+        ``session_search`` recovery pointer. A pointer to a tool the model does not have sends it to a dead call."""
+        reader = self._tool_names_reader
+        if reader is None:
+            return None
+        try:
+            names = reader()
+        except Exception:
+            logger.debug("could not read the session's tool names; keeping recovery pointers", exc_info=True)
+            return None
+        return None if names is None else frozenset(names)
+
+    @available_tool_names.setter
+    def available_tool_names(self, names: Optional[frozenset[str]]) -> None:
+        fixed = None if names is None else frozenset(names)
+        self._tool_names_reader = None if fixed is None else (lambda: fixed)
+
+    def bind_tool_names(self, reader: Optional[Callable[[], Optional[frozenset[str]]]]) -> None:
+        """Bind the host's live reader of the session's callable tool names; ``None`` unbinds (unknown)."""
+        self._tool_names_reader = reader
 
     def _session_search_available(self) -> bool:
-        names = getattr(self, "available_tool_names", None)
+        """Whether recovery text may name ``session_search``: the tool is callable, or the toolset is unknown."""
+        names = self.available_tool_names
         return names is None or "session_search" in names
 
-    def _recovery_session_id(self) -> str:
-        """The session id a ``session_search`` recovery pointer names; ``""`` (no pointer) without the tool."""
-        return (getattr(self, "_session_id", "") or "") if self._session_search_available() else ""
+    def _regate_recovery_text(self, text: str) -> str:
+        """*text*'s generated recovery footer and anchor trailer rewritten for the tools the session has now: a
+        prepared summary was written when the pass ran, maybe for another agent or a pre-gate build."""
+        return regate_recovery_text(text, self._session_id, self._session_search_available())
+
+    def _carried_previous_summary(self) -> str:
+        """The previous summary as this compaction reuses it (iterative prompt, fallback snapshot): without its
+        recovery footer, which names the earlier region's count and is rebuilt for this one, and with its anchor
+        trailer naming ``session_search`` only when the session can call it now. Lean mode drops every code-built
+        section: code carries them into this compaction's rebuild, so the summarizer neither rewrites nor copies them."""
+        if not self._previous_summary:
+            return ""
+        if self.tail_mode == "lean":
+            return without_code_built_sections(self._previous_summary)
+        text, _ = _strip_recovery_footer(self._previous_summary)
+        return gate_anchor_trailer(text, self._session_search_available())
 
     def _bounded_previous_summary(self) -> str:
         """The previous summary as the iterative prompt carries it: at most its share of the input cap."""
         if not self._previous_summary:
             return ""
         return self._bound_summary_input(
-            self._previous_summary, int(self._SUMMARY_INPUT_MAX_CHARS * _PREVIOUS_SUMMARY_INPUT_SHARE))
+            self._carried_previous_summary(), int(self._SUMMARY_INPUT_MAX_CHARS * _PREVIOUS_SUMMARY_INPUT_SHARE))
 
     def _turns_input_cap(self) -> int:
         """What the new turns may use of the input cap once the previous summary took its part."""
@@ -1041,29 +1101,34 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
     def _demote_stale_tail_tools(self, messages: list[dict[str, Any]], tail_start: int) -> list[dict[str, Any]]:
         """Lean mode: demote stale tail tool results to recovery stubs (``demote_stale_tail_tools``)."""
-        result, demoted = demote_stale_tail_tools(messages, tail_start, self._recovery_session_id())
+        result, demoted = demote_stale_tail_tools(messages, tail_start, self._session_id,
+                                                  searchable=self._session_search_available())
         if demoted and not self.quiet_mode:
             logger.info("Lean tail: demoted %d stale tool result(s)", demoted)
         return result
 
     def _augment_summary_lean(self, summary: str, turns_to_summarize: list[dict[str, Any]]) -> str:
         """Append deterministic lean-mode sections to a summary; legacy mode only quotes the opening requests when no newer one was compacted."""
-        if getattr(self, "tail_mode", "lean") != "lean":
+        searchable = self._session_search_available()
+        if self.tail_mode != "lean":
+            summary = self._regate_recovery_text(summary)
             if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
                 return summary
             return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
-        for heading, build in (
-            (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(turns_to_summarize))),
-            (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
-            (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(self._recovery_session_id(), len(turns_to_summarize))),
-        ):
-            if heading not in summary:
-                summary += build()
-        return summary
+        # Lean: the code-built sections are rebuilt every time. *summary* holds none: the summarizer's copies are
+        # dropped as soon as it answers, and the fallback's snapshot comes from _carried_previous_summary. From the
+        # previous summary, code carries the anchors and only the oldest quote (the opening brief): the narrative
+        # carries the earlier regions' other asks, so the quotes stay as large as the region's own.
+        carried = carried_sections(self._previous_summary or "")
+        return summary.rstrip() + "".join((
+            _redact_compaction_text(_build_anchor_index(turns_to_summarize, searchable=searchable, carried=carried.anchors)),
+            _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes[-1:])),
+            _build_recovery_footer(self._session_id, len(turns_to_summarize), searchable=searchable),
+        ))
 
     def _record_summary_input_coverage(self, coverage: dict[str, int]) -> None:
         """Expose lean sampling coverage without including transcript content in telemetry."""
-        telemetry = getattr(self, "_active_compression_telemetry", None)
+        telemetry = self._active_compression_telemetry
         if not isinstance(telemetry, dict):
             return
         telemetry.update({
@@ -1084,7 +1149,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         without setting ``summary_model``, so without it the user warning would have no model to name
         (#116472)."""
         failed = str(
-            failed_model or self.summary_model or getattr(self, "_last_aux_resolved_model", "") or ""
+            failed_model or self.summary_model or self._last_aux_resolved_model or ""
         ).strip()
         self._summary_model_fallen_back = True
         logger.warning(
@@ -1093,7 +1158,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         )
         self._last_aux_model_failure_error = _short_error_text(e)
         self._last_aux_model_failure_model = failed or None
-        telemetry = getattr(self, "_active_compression_telemetry", None)
+        telemetry = self._active_compression_telemetry
         if isinstance(telemetry, dict):
             telemetry["fallback_used"] = True
             telemetry["failure_class"] = telemetry.get("failure_class") or "aux_model_fallback"
@@ -1234,7 +1299,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")
         ))[:_MAX_PRUNED_SKILL_MARKERS]
         # Lean mode even-samples oversized input (one bounded request, never a second).
-        if getattr(self, "tail_mode", "lean") == "lean":
+        if self.tail_mode == "lean":
             records = self._serialize_records_for_summary(turns_to_summarize)
             slices: list = []
             searchable = self._session_search_available()
@@ -1254,7 +1319,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             content_to_summarize = self._bound_summary_input(
                 self._serialize_for_summary(turns_to_summarize), self._turns_input_cap())
         content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""
-        has_user_turn = getattr(self, "_summary_has_user_turn", None)
+        has_user_turn = self._summary_has_user_turn
         if has_user_turn is None:
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
         messages = self._build_summary_prompt(content_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn)
@@ -1267,6 +1332,11 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             content = strip_think_blocks(None, content).strip() or content
             # The summarizer may echo secrets verbatim; redact the output too.
             summary = _redact_compaction_text(content.strip())
+            # Lean: code owns the code-built sections, so any copy the summarizer wrote anyway (echoed or invented)
+            # goes before anything reads the body: the output cap, the snapshot grounding, and the [SKILL_PRUNED]
+            # restore (a marker only inside a dropped copy then counts as missing and is restored, not lost).
+            if self.tail_mode == "lean":
+                summary = without_code_built_sections(summary)
             # Hard output cap before the deterministic sections are added (they carry their own bounds).
             summary = elide(summary, summary_output_cap(summary_budget))
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
@@ -1292,6 +1362,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
     def _record_summary_success(self, summary: str) -> None:
         """A healthy summary becomes the iterative base and clears the failure state."""
         self._previous_summary = summary
+        self._record_summary_output(summary)
         self._clear_compression_failure_cooldown()
         self._summary_model_fallen_back = False
         self._last_summary_error = None
@@ -1329,18 +1400,23 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         )
         # Lean mode folds the session log into this SAME single request (one aux call).
         _session_log_section = ""
-        if getattr(self, "tail_mode", "lean") == "lean":
+        if self.tail_mode == "lean":
             _session_log_section = _LEAN_SESSION_LOG_SECTION.format(log_budget=summary_budget // 3)
         _template_sections = self._summary_template_sections(_section, summary_budget, _session_log_section)
         if self._previous_summary:
             # Iterative update. Bound the previous summary to its share: a rehydrated handoff can be huge,
             # and the turns were bounded to what it leaves of the one input cap.
             _bounded_previous_summary = self._bounded_previous_summary()
+            # Lean mode: the code re-attaches its sections after the reply; a copy would only spend the output.
+            _code_built_note = (
+                " The anchor index, the quoted user messages and the context-recovery note are attached by code after "
+                "your reply, carried over from the previous summary: do not write them."
+            ) if self.tail_mode == "lean" else ""
             instructions = f"""{_summarizer_preamble}
 
 You are updating a context compaction summary. A previous compaction produced the summary below. New conversation turns have occurred since then and need to be incorporated.
 
-Update the summary using this exact structure. PRESERVE all existing information that is still relevant. ADD new completed actions to the numbered list (continue numbering). Move items from "In Progress" to "Completed Actions" when done. Move answered questions to "Resolved Questions". Update "Active State" to reflect current state. Remove information only if it is clearly obsolete. CRITICAL: Update "{HISTORICAL_TASK_HEADING}" to reflect the user's most recent unfulfilled input — this includes any question, decision request, or discussion turn that the assistant has not yet answered. Only write "None" if the last exchange was fully resolved.
+Update the summary using this exact structure. Keep the information that is still relevant and condense older detail instead of copying it: the updated summary, previous content included, should stay near the target below, and the previous summary is not a floor. ADD new completed actions to the numbered list (continue numbering). Move items from "In Progress" to "Completed Actions" when done. Move answered questions to "Resolved Questions". Update "Active State" to reflect current state. Drop information that is obsolete. CRITICAL: Update "{HISTORICAL_TASK_HEADING}" to reflect the user's most recent unfulfilled input — this includes any question, decision request, or discussion turn that the assistant has not yet answered. Only write "None" if the last exchange was fully resolved.{_code_built_note}
 
 {_template_sections}"""
             source_material = f"""PREVIOUS SUMMARY:
@@ -1504,9 +1580,9 @@ Write only the summary body. Do not include any preamble or prefix."""
         # aux lane actually resolved so an auto route that keeps returning empty content (a proxy channel
         # answering 200 with no body) is abandoned for the main model instead of retried forever (#116472).
         _route_model = str(
-            self.summary_model or getattr(self, "_last_aux_resolved_model", "") or ""
+            self.summary_model or self._last_aux_resolved_model or ""
         ).strip()
-        if _route_model and _route_model != self.model and not getattr(self, "_summary_model_fallen_back", False):
+        if _route_model and _route_model != self.model and not self._summary_model_fallen_back:
             self._fallback_to_main_for_compression(e, kind.fallback_reason(), failed_model=_route_model)
             # Retry immediately on the main model.
             return self._generate_summary(turns_to_summarize, focus_topic=focus_topic, memory_context=memory_context)
@@ -1515,9 +1591,11 @@ Write only the summary body. Do not include any preamble or prefix."""
         # 60s→300s→900s (structural repeat offenders) and take precedence over the short rung; truncation
         # escalates on its own counter (see _TIMEOUT_COOLDOWN_LADDER).
         if kind.timeout:
-            _transient_cooldown = _next_timeout_cooldown(self)
+            self._consecutive_timeout_failures += 1
+            _transient_cooldown = _timeout_cooldown_rung(self._consecutive_timeout_failures)
         elif kind.truncated:
-            _transient_cooldown = _next_timeout_cooldown(self, "_consecutive_truncation_failures")
+            self._consecutive_truncation_failures += 1
+            _transient_cooldown = _timeout_cooldown_rung(self._consecutive_truncation_failures)
         else:
             _transient_cooldown = 30 if (kind.json_decode or kind.streaming_closed or kind.empty_content) else 60
         err_text = ("data_policy_denied: " if verdict.reason is FailoverReason.data_policy_denied else "") + _short_error_text(e)

@@ -233,8 +233,8 @@ class _Compressor(PreLlmSkipMixin):
         self.writes.append((method, label, args))
         return True
 
-    def _load_durable(self, attr: str, method: str, label: str, coerce: Any, default: Any, *args: Any) -> None:
-        return None
+    def _durable_value_or(self, current: Any, method: str, label: str, coerce: Any, default: Any, *args: Any) -> Any:
+        return current
 
 
 @SETTINGS

@@ -171,15 +171,15 @@ export function remarkTranscriptDirectives() {
   return (tree: MdNode) => foldDirectiveRuns(tree)
 }
 
-// `key="value"` pairs; single quotes accepted for model sloppiness.
-const ATTR_RE = /([a-z][\w-]{0,63})=(?:"([^"]*)"|'([^']*)')/gi
+// `key="value"` pairs; single quotes and the JSON spelling (`"key": "value"`) accepted for model sloppiness.
+const ATTR_RE = /(?:([a-z][\w-]{0,63})=|"([a-z][\w-]{0,63})"\s*:\s*)(?:"([^"]*)"|'([^']*)')/gi
 
 function parseAttrs(body: string | undefined): ParsedTranscriptDirective['attrs'] {
   const attrs: Record<string, string> = {}
 
   for (const pair of (body ?? '').matchAll(ATTR_RE)) {
     // Models copy the `<https://…>` autolink form into attributes too.
-    attrs[pair[1].toLowerCase()] = (pair[2] ?? pair[3] ?? '').replace(/^<(https?:\/\/[^<>\s]+)>$/i, '$1')
+    attrs[(pair[1] ?? pair[2]!).toLowerCase()] = (pair[3] ?? pair[4] ?? '').replace(/^<(https?:\/\/[^<>\s]+)>$/i, '$1')
   }
 
   return attrs

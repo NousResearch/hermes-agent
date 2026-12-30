@@ -385,6 +385,22 @@ class TestSkillView:
         )
 
 
+    def test_view_skill_with_date_metadata(self, tmp_path):
+        # Unquoted YAML dates under metadata: parse as datetime.date, which
+        # json.dumps cannot serialize — skill_view must still succeed and
+        # return the date as an ISO string.
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            _make_skill(
+                tmp_path,
+                "dated-skill",
+                frontmatter_extra="metadata:\n  released: 2025-12-01\n",
+            )
+            raw = skill_view("dated-skill")
+        result = json.loads(raw)
+        assert result["success"] is True
+        assert result["metadata"]["released"] == "2025-12-01"
+
+
     def test_view_reference_files(self, tmp_path):
         with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
             skill_dir = _make_skill(tmp_path, "my-skill")
@@ -425,6 +441,60 @@ class TestSkillView:
         assert "not found" in result["error"]
         # The caller gets the same helpful listing as a truly missing file.
         assert "references/api.md" in result["available_files"]["references"]
+
+    @pytest.mark.require_symlinks
+    def test_view_lists_only_files_inside_the_skill(self, tmp_path):
+        """A support dir (or a file in one) linked to a place outside the skill is not listed: the
+        names there are not the skill's, and skill_view refuses to read them. Links that stay
+        inside the skill keep working."""
+        outside = tmp_path / "outside"
+        (outside / "sub").mkdir(parents=True)
+        for name in ("payload.py", "secret.md", "sub/deep.md"):
+            (outside / name).write_text("outside")
+        skills = tmp_path / "skills"
+        skill_dir = _make_skill(skills, "redirected")
+        for sub in ("scripts", "references", "assets"):
+            (skill_dir / sub).symlink_to(outside, target_is_directory=True)
+        inner = skill_dir / "inner"
+        inner.mkdir()
+        (inner / "kept.md").write_text("kept")
+        (skill_dir / "templates").symlink_to(inner, target_is_directory=True)
+        # The outside place is not walked at all, so a link there back into the skill adds nothing.
+        (outside / "back.md").symlink_to(inner / "kept.md")
+
+        mixed = _make_skill(skills, "mixed")
+        (mixed / "assets").mkdir()
+        (mixed / "assets" / "own.txt").write_text("own")
+        (mixed / "assets" / "out.txt").symlink_to(outside / "secret.md")
+        (mixed / "assets" / "in.txt").symlink_to(mixed / "assets" / "own.txt")
+        # A link loop must not break the view (Path.resolve raises on one before Python 3.13).
+        (mixed / "templates").mkdir()
+        (mixed / "templates" / "loop.md").symlink_to(mixed / "templates" / "loop.md")
+
+        with patch("tools.skills_tool.SKILLS_DIR", skills):
+            redirected = json.loads(skill_view("redirected"))
+            listing = json.loads(skill_view("mixed"))
+            missing = json.loads(skill_view("mixed", file_path="references/nope.md"))
+
+        assert redirected["success"] is True and listing["success"] is True
+        assert redirected["linked_files"] == {"templates": ["templates/kept.md"]}
+        assert sorted(listing["linked_files"]["assets"]) == ["assets/in.txt", "assets/own.txt"]
+        assert sorted(missing["available_files"]["assets"]) == ["assets/in.txt", "assets/own.txt"]
+
+    @pytest.mark.require_symlinks
+    def test_view_of_a_linked_skill_dir_still_lists_its_files(self, tmp_path):
+        """A whole skill linked in from a shared location is one skill: its own files stay listed."""
+        shared = _make_skill(tmp_path / "shared", "team-skill")
+        (shared / "scripts").mkdir()
+        (shared / "scripts" / "run.py").write_text("print('ok')")
+        skills = tmp_path / "skills"
+        skills.mkdir()
+        (skills / "team-skill").symlink_to(shared, target_is_directory=True)
+
+        with patch("tools.skills_tool.SKILLS_DIR", skills):
+            result = json.loads(skill_view("team-skill"))
+
+        assert result["linked_files"] == {"scripts": ["scripts/run.py"]}
 
     def test_disabled_skill_blocked_enabled_allowed(self, tmp_path):
         with (

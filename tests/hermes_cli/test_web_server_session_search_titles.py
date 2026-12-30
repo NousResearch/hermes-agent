@@ -100,4 +100,4 @@ def test_search_keeps_the_live_segment_and_the_subagents_of_an_old_rotated_chat(
                                               [NewMessage("user", "quokka summary")], require_compression_lease=False)
     rows = {row["session_id"]: row["lineage_root"] for row in
             asyncio.run(_rt_sessions.search_sessions(q="quokka", limit=10))["results"]}
-    assert rows["tue-2"] == "tue" and rows["worker"] == "worker"
+    assert rows == {sid: sid for sid in ("tue", "tue-2", "worker")}

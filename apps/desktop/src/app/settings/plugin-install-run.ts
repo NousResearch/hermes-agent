@@ -113,7 +113,9 @@ export function reviewedCapabilityConsent(probe: ProbeResult): PluginCapabilityC
 export interface InstallDeps {
   copy: InstallModalCopy
   navigate: (to: string) => void
-  /** A host offering inline credential setup can take over just this reminder. */
+  /** A host offering inline credential setup can take over just this reminder. Its click goes straight to
+   *  `navigate`, which must reach the owner the plugin was installed for: such a host may be gone by then
+   *  (its `onMachine` false), and the open machine's messaging catalog is not that owner's. */
   onMissingEnv?: (notice: NotificationInput) => void
   /** Whether the machine the user clicked Install on is still the connected one: once they switch, no later
    *  step (the desktop half, the inventory refresh) reaches the new machine. */
@@ -169,11 +171,13 @@ function installOutcome(m: InstallModalCopy, live: AgentPluginLiveNow, nextChat:
   ]
 }
 
+const keysPageFor = (key: string) => `/settings?tab=keys&key=${encodeURIComponent(key)}`
+
 /** Where a missing key can be entered: a messaging platform's own sheet when the key belongs to one (Tools
  *  & Keys leaves messaging keys out of its list, so its deep link finds no card there), else that page's
  *  credential card. The catalog is read on click: an unreadable one keeps the keys page. */
 async function missingKeyPage(key: string, profile: string): Promise<string> {
-  const keysPage = `/settings?tab=keys&key=${encodeURIComponent(key)}`
+  const keysPage = keysPageFor(key)
 
   try {
     const { platforms } = await getMessagingPlatforms(profile)
@@ -204,6 +208,12 @@ function notifyAgentFollowUps(
       action: {
         label: deps.copy.missingEnvAction,
         onClick: async () => {
+          if (deps.onMissingEnv) {
+            deps.navigate(keysPageFor(firstVar))
+
+            return
+          }
+
           if (!deps.onMachine()) {
             return
           }

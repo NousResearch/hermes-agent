@@ -3,15 +3,82 @@
 from __future__ import annotations
 
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
 
-from hermes_cli.profile_distribution import install_distribution
+from agent.skill_utils import DIST_SWAP_DIR
+from hermes_cli.profile_distribution import (
+    DistributionManifest,
+    install_distribution,
+    update_distribution,
+)
 from tests.hermes_cli import test_profile_distribution as _base
 
 _make_staging_dir = _base._make_staging_dir
 profile_env = _base.profile_env
+
+
+@pytest.mark.platforms("posix")
+def test_update_restores_existing_file_and_mode_when_staged_swap_fails(
+    profile_env, monkeypatch
+):
+    staged = _make_staging_dir(profile_env, "src")
+    plan = install_distribution(str(staged), name="target")
+    soul = plan.target_dir / "SOUL.md"
+    soul.write_text("old soul\n", encoding="utf-8")
+    soul.chmod(0o600)
+    (staged / "SOUL.md").write_text("new soul\n", encoding="utf-8")
+    original_rename = Path.rename
+
+    def fail_staged_swap(path, target):
+        if path.name.startswith("SOUL.md.staging-"):
+            raise OSError("staged file swap failed")
+        return original_rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_staged_swap)
+
+    with pytest.raises(OSError, match="staged file swap failed"):
+        update_distribution("target")
+
+    assert soul.read_text(encoding="utf-8") == "old soul\n"
+    assert stat.S_IMODE(soul.stat().st_mode) == 0o600
+    assert not (plan.target_dir / DIST_SWAP_DIR).exists()
+
+
+@pytest.mark.platforms("posix")
+def test_update_restores_nested_file_and_mode_when_package_swap_fails(
+    profile_env, monkeypatch
+):
+    manifest = DistributionManifest(
+        name="rollback-source",
+        distribution_owned=["skills/package-rollback"],
+    )
+    staged = _make_staging_dir(profile_env, "rollback", manifest=manifest)
+    source_skill = staged / "skills/package-rollback/SKILL.md"
+    source_skill.parent.mkdir(parents=True)
+    source_skill.write_text("old skill\n", encoding="utf-8")
+    plan = install_distribution(str(staged), name="rollback-target")
+    installed_skill = plan.target_dir / "skills/package-rollback/SKILL.md"
+    installed_skill.chmod(0o600)
+    source_skill.write_text("new skill\n", encoding="utf-8")
+    source_skill.chmod(0o644)
+    original_rename = Path.rename
+
+    def fail_package_swap(path, target):
+        if path.name.startswith("package-rollback.staging-"):
+            raise OSError("staged package swap failed")
+        return original_rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_package_swap)
+
+    with pytest.raises(OSError, match="staged package swap failed"):
+        update_distribution("rollback-target")
+
+    assert installed_skill.read_text(encoding="utf-8") == "old skill\n"
+    assert stat.S_IMODE(installed_skill.stat().st_mode) == 0o600
+    assert not (installed_skill.parent.parent / DIST_SWAP_DIR).exists()
 
 
 def test_force_install_preserves_existing_dir_when_new_copy_fails(

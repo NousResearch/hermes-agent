@@ -326,7 +326,7 @@ terminal:
   env_passthrough: [AZURE_CLIENT_SECRET]
 ```
 
-Agents that use another sign-in method or provider are not affected.
+An agent that signs in another way keeps inheriting them. One exception: when it is served by the process of an agent that uses Entra ID, it gets only the values from its own `.env` or secret sources. A value your shell's startup files export still reaches background commands.
 
 ## Troubleshooting
 

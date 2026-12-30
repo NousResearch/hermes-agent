@@ -19,7 +19,7 @@ from gateway.session_managed_worker import _worker_env
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends import env_passthrough, local
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
-from tests.tools._child_env_fixtures import observe_job, observe_terminal
+from tests.tools._child_env_fixtures import observe_job, observe_terminal, run_code
 
 VALUE = "azure-TEST-value"
 SIGN_IN = ["AZURE_CLIENT_SECRET", "AZURE_CLIENT_CERTIFICATE_PASSWORD", "AZURE_CLIENT_CERTIFICATE_PATH",
@@ -88,6 +88,15 @@ def test_only_an_entra_profile_withholds_its_sign_in(home, surface, config, expe
     before = dict(os.environ)
     assert SURFACES[surface](home) == expected
     assert dict(os.environ) == before
+
+
+def test_execute_code_gets_only_what_is_passed_through(home):
+    """The script prints names only: its output is redacted."""
+    code = f"import json, os\nprint(json.dumps([k for k in {SIGN_IN!r} if k in os.environ]))"
+    _config(home, ENTRA)
+    assert run_code(code) == []
+    _config(home, ENTRA + "terminal: {env_passthrough: [AZURE_CLIENT_SECRET]}\n")
+    assert run_code(code) == ["AZURE_CLIENT_SECRET"]
 
 
 def test_switching_to_entra_reaches_a_running_shell_and_its_startup_file(home):

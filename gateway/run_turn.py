@@ -1175,6 +1175,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         not wall-clock. The daemon watchdog is independent of asyncio: cgroup memory reclaim can
         starve the loop that runs the normal timeout poll."""
         from gateway.run import _float_env, _watch_gateway_turn_inactivity
+        from terminal_backends.process_owner import conversation_home
         from terminal_backends.process_registry import process_registry
         agent_holder, session_key, run_generation = turn_ctx.agent_holder, turn_ctx.session_key, turn_ctx.run_generation
         _agent_timeout, _agent_warning = (
@@ -1188,13 +1189,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # that runs the normal timeout poll, but it need not also postpone cleanup until the loop recovers
         # (#76115).
         _turn_process_baseline = process_registry.snapshot_running_ids(_turn_task_id)
-        turn_ctx.process_task_id = _turn_task_id
-        turn_ctx.process_baseline = _turn_process_baseline
+        turn_ctx.process_task_id, turn_ctx.process_baseline, turn_ctx.process_home = _turn_task_id, _turn_process_baseline, conversation_home()
         # task_id is session-scoped: gate the reap on this claim still being current so a replacement
         # turn's fresh process isn't killed by this turn's stale baseline.
         worker = self._RunAgentWorker(
             agent_timeout=_agent_timeout, agent_warning=_agent_warning, task_id=_turn_task_id,
-            process_baseline=_turn_process_baseline, worker_done=threading.Event(),
+            process_baseline=_turn_process_baseline, home=turn_ctx.process_home, worker_done=threading.Event(),
             timeout_fired=threading.Event(), cleanup_lock=threading.Lock(),
             is_current=(
                 (lambda: self._is_session_run_current(session_key, run_generation))
@@ -1239,7 +1239,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     def _reaper_kwargs(worker: GatewayRunner._RunAgentWorker) -> dict:
         """Shared kwargs of the watchdog + timeout-reaper threads."""
         return {
-            **{k: getattr(worker, k) for k in ("task_id", "process_baseline", "worker_done", "timeout_fired", "cleanup_lock")},
+            **{k: getattr(worker, k) for k in ("task_id", "process_baseline", "home", "worker_done", "timeout_fired", "cleanup_lock")},
             "is_still_current": worker.is_current,
         }
 

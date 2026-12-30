@@ -2373,7 +2373,7 @@ _INTERRUPT_REASON_GATEWAY_RESTART = "Gateway restarting"
 def _reap_gateway_turn_processes(
     task_id: str, process_baseline, *, source: str,
     is_still_current: Optional[Callable[[], bool]] = None, home: str = "") -> int:
-    """Reap only background processes created by one abandoned turn (``home``: its agent's ``_process_owner_home``).
+    """Reap only background processes created by one abandoned turn (``home``: the ``process_owner`` record of its profile).
     ``task_id`` is session-scoped, so a *replacement* turn can spawn its own process mid-reap;
     ``is_still_current`` lets the caller bail instead of killing it (that turn owns its own baseline)."""
     if not task_id:
@@ -2443,7 +2443,7 @@ def _dump_wedged_turn_stacks(task_id: str) -> None:
 
 
 def _abandon_timed_out_gateway_turn(
-    *, agent_holder, task_id: str, process_baseline, worker_done: threading.Event,
+    *, agent_holder, task_id: str, process_baseline, worker_done: threading.Event, home: str = "",
     timeout_fired: threading.Event, cleanup_lock: threading.Lock,
     is_still_current: Optional[Callable[[], bool]] = None) -> bool:
     """Interrupt one timed-out turn and reap only processes it created."""
@@ -2465,9 +2465,8 @@ def _abandon_timed_out_gateway_turn(
         record_watchdog_turn_abort(agent)
 
     try:
-        _reap_gateway_turn_processes(
-            task_id, process_baseline, source="gateway_turn_timeout",
-            is_still_current=is_still_current, home=getattr(agent, "_process_owner_home", ""))
+        _reap_gateway_turn_processes(task_id, process_baseline, source="gateway_turn_timeout",
+                                     is_still_current=is_still_current, home=home)
     except Exception:
         logger.warning(
             "Failed to reap background processes for timed-out turn %s", task_id, exc_info=True)
@@ -2475,7 +2474,7 @@ def _abandon_timed_out_gateway_turn(
 
 
 def _watch_gateway_turn_inactivity(
-    *, agent_holder, task_id: str, process_baseline, timeout: float, worker_done: threading.Event,
+    *, agent_holder, task_id: str, process_baseline, timeout: float, worker_done: threading.Event, home: str = "",
     timeout_fired: threading.Event, cleanup_lock: threading.Lock, poll_interval: float = 5.0,
     is_still_current: Optional[Callable[[], bool]] = None) -> None:
     """Thread watchdog that remains runnable when gateway asyncio is starved.
@@ -2505,7 +2504,7 @@ def _watch_gateway_turn_inactivity(
         _abandon_timed_out_gateway_turn(
             agent_holder=agent_holder, task_id=task_id, process_baseline=process_baseline,
             worker_done=worker_done, timeout_fired=timeout_fired, cleanup_lock=cleanup_lock,
-            is_still_current=is_still_current)
+            is_still_current=is_still_current, home=home)
         return
 
 
@@ -3833,6 +3832,7 @@ class GatewayRunner(
         agent_warning: Optional[float] = None
         task_id: str = ""
         process_baseline: Any = None
+        home: str = ""  # process_owner record of the turn's profile
         worker_done: Any = None
         timeout_fired: Any = None
         cleanup_lock: Any = None

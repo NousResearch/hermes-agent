@@ -616,15 +616,6 @@ def _chat_stops_the_turn(agent):
     GatewayAgentCacheMixin._interrupt_running_turn(runner, "main", interrupt_reason="stop", invalidation_reason="stop")
 
 
-def _turn_times_out(agent):
-    import threading
-
-    from gateway.run import _abandon_timed_out_gateway_turn
-    _abandon_timed_out_gateway_turn(agent_holder=[agent], task_id="main", process_baseline=frozenset(),
-                                    worker_done=threading.Event(), timeout_fired=threading.Event(),
-                                    cleanup_lock=threading.Lock())
-
-
 def _close_after_a_rebuild(agent):
     """Changing the session's tools replaces its agent; closing it then still ends the old one's jobs."""
     import threading
@@ -641,7 +632,7 @@ def _close_after_a_rebuild(agent):
     _close(session["agent"])
 
 
-@pytest.mark.parametrize("sweep", [_close, _close_after_a_rebuild, _client_disconnects, _chat_stops_the_turn, _turn_times_out])
+@pytest.mark.parametrize("sweep", [_close, _close_after_a_rebuild, _client_disconnects, _chat_stops_the_turn])
 def test_ending_a_conversation_leaves_the_same_named_one_in_another_profile_running(
         monkeypatch, two_profiles, both_named_main, sweep):
     """The sweeps run on threads and handlers outside the turn's profile: they still stop the turn's own
@@ -659,6 +650,63 @@ def test_ending_a_conversation_leaves_the_same_named_one_in_another_profile_runn
     sweep(agent)
     assert both_named_main["bob"]._completion_event.wait(30)
     assert not both_named_main["alice"].exited
+
+
+def _api_turn(agent, monkeypatch):
+    from gateway.platforms.api_server import _publish_turn_process_ownership
+    _publish_turn_process_ownership(agent, "main")
+    return lambda: _client_disconnects(agent)
+
+
+def _chat_turn(monkeypatch):
+    """``(context, worker)`` of a chat turn the real gateway code started, up to handing it to a thread."""
+    from gateway.run import GatewayRunner
+    from gateway.turn_context import TurnContext
+
+    monkeypatch.setenv("HERMES_AGENT_TIMEOUT", "0")  # the test runs the watchdog itself
+    monkeypatch.setattr("gateway.session_runtime_workers.start_turn_worker",
+                        lambda runner, worker, holder, run: setattr(worker, "executor_task", MagicMock()))
+    ctx = TurnContext(session_id="main", session_key="main")
+    return ctx, object.__new__(GatewayRunner)._run_agent_start_turn_worker(ctx, lambda: None)
+
+
+def _chat_turn_stopped(agent, monkeypatch):
+    from gateway.run_turn_runner import TurnRunner
+
+    ctx, _worker = _chat_turn(monkeypatch)
+    wiring = MagicMock(_ctx=MagicMock(process_task_id=ctx.process_task_id, process_baseline=ctx.process_baseline,
+                                      process_home=ctx.process_home, user_config={}, _status_adapter=None),
+                       _approval_owner=None)
+    wiring._make_bg_review_callbacks.return_value = (None, None)
+    TurnRunner._wire_turn_agent_callbacks(wiring, agent, {}, None, None, None, False)
+    return lambda: _chat_stops_the_turn(agent)
+
+
+def _chat_turn_timed_out(agent, monkeypatch):
+    from gateway.run import GatewayRunner, _watch_gateway_turn_inactivity
+
+    ctx, worker = _chat_turn(monkeypatch)
+    return lambda: _watch_gateway_turn_inactivity(agent_holder=ctx.agent_holder, timeout=0.01, poll_interval=0.01,
+                                                  **GatewayRunner._reaper_kwargs(worker))
+
+
+@pytest.mark.parametrize("begin", [_api_turn, _chat_turn_stopped, _chat_turn_timed_out])
+def test_turn_abandoned_before_its_agent_ran_stops_only_its_profiles_jobs(reg, monkeypatch, two_profiles, begin):
+    from types import SimpleNamespace
+
+    agent, jobs = SimpleNamespace(session_id="main", interrupt=lambda *a, **kw: None), {}
+    with two_profiles("bob"):
+        abandon = begin(agent, monkeypatch)
+    try:
+        for name in ("alice", "bob"):
+            with two_profiles(name):
+                jobs[name] = reg.spawn_local(_WAITS, task_id="main", session_key="main")
+        abandon()
+        assert jobs["bob"]._completion_event.wait(30)
+        assert not jobs["alice"].exited
+    finally:
+        for sess in jobs.values():
+            reg.kill_process(sess.id)
 
 
 def test_finite_turn_takes_only_its_own_profiles_completions(reg, two_profiles):

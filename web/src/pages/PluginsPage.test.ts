@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { MemoryProviderConfig, MemoryProviderInfo, MemoryProviderSetupInfo } from "@/lib/api";
+import type { MemoryProviderConfig, MemoryProviderSetupInfo } from "@/lib/api";
 import {
   isNotActiveYet,
   needsCredentials,
   setupHasDetails,
   setupHasInstallableSteps,
   withOpenedSetup,
+  withSetupResult,
+  type MemoryProviderInfo,
 } from "@/lib/memory-provider-setup";
 
 describe("memory provider preparation", (): void => {
@@ -54,6 +56,13 @@ describe("a memory provider the list did not load", (): void => {
     expect(withOpenedSetup(listed, opened(false)).setup?.dependencies_installed).toBe(true);
     const loaded = { ...listed, not_loaded: undefined };
     expect(withOpenedSetup(loaded, opened(false))).toBe(loaded);
+  });
+
+  it("keeps the dependency state a setup run left", (): void => {
+    const status = { ...listed, setup: { ...setup, dependencies_installed: true } };
+    const result = { ok: true, provider: "notes", results: [], status };
+    expect(withSetupResult(opened(false, false), result)?.setup?.dependencies_installed).toBe(true);
+    expect(withSetupResult(null, result)).toBeNull();
   });
 
   it("asks for credentials only when a required one is missing", (): void => {

@@ -1,4 +1,15 @@
-import type { MemoryProviderConfig, MemoryProviderInfo, MemoryProviderSetupInfo } from "@/lib/api";
+import type { MemoryProviderConfig, MemoryProviderSetupInfo, MemoryProviderSetupResponse } from "@/lib/api";
+
+export interface MemoryProviderInfo {
+  name: string;
+  description: string;
+  available: boolean;
+  configured: boolean;
+  status: "ready" | "needs_config" | "unavailable" | "missing";
+  setup?: MemoryProviderSetupInfo;
+  /** Listed without loading it: its real readiness comes from its settings, once opened. */
+  not_loaded?: boolean;
+}
 
 export function setupHasDetails(setup?: MemoryProviderSetupInfo): boolean {
   return Boolean(
@@ -32,6 +43,14 @@ export function withOpenedSetup(
   config: MemoryProviderConfig | null,
 ): MemoryProviderInfo {
   return isNotActiveYet(provider) ? { ...provider, setup: config?.setup } : provider;
+}
+
+/** The open settings after a setup run, with the dependency state it left. */
+export function withSetupResult(
+  config: MemoryProviderConfig | null,
+  result: MemoryProviderSetupResponse,
+): MemoryProviderConfig | null {
+  return config && result.status?.setup ? { ...config, setup: result.status.setup } : config;
 }
 
 /** Whether to ask for credentials: a provider the list did not load may need none at all. */

@@ -21,6 +21,12 @@ export interface CommandCatalogMeta {
   desktop?: string | null
   /** Subcommands the desktop surface may offer and forward; absent = all. */
   desktop_subcommands?: readonly string[] | null
+  /** Only the bare command is offered: its argument forms act on another surface (a shared
+   *  gateway session's `/suggestions accept` schedules mail to a messaging chat). A separate
+   *  flag, never `desktop_subcommands: ['']`: older desktop builds read an empty-looking
+   *  allowlist as "nothing allowed" and refuse the bare command too. Standalone backends that
+   *  run the family themselves leave it out. */
+  desktop_bare_only?: boolean | null
 }
 
 export interface CommandsCatalogLike {
@@ -181,13 +187,16 @@ export interface DesktopCommandSpec {
   picksArgument?: boolean
   /**
    * Argument forms the desktop may forward when the command is exec-routed:
-   * subcommands (first argument token), where `''` is the bare command itself.
-   * Absent = every form is allowed. Registry commands declare this as
-   * `desktop_subcommands` so a desktop-relevant review slice can be exposed
-   * without widening CLI-hub mutations (e.g. `/skills install`), and so a
-   * bare-only read (`/suggestions`) keeps the command and hides its verbs.
+   * subcommands (first argument token); `''` (the bare command itself) is
+   * synthesized for a `desktopBareOnly` command. Absent = every form is
+   * allowed. Registry commands declare this as `desktop_subcommands` so a
+   * desktop-relevant review slice can be exposed without widening CLI-hub
+   * mutations (e.g. `/skills install`).
    */
   desktopSubcommands?: readonly string[]
+  /** Only the bare form is offered here (`desktop_bare_only`): picking it commits the chip and
+   *  opens no argument step, and every argument form is refused as unavailable. */
+  desktopBareOnly?: boolean
 }
 
 const exec = (): DesktopCommandSurface => ({ kind: 'exec' })
@@ -646,7 +655,8 @@ function specFromCatalog(command: string): DesktopCommandSpec | null {
     surface: exec(),
     hidden: entry.desktop === 'hidden',
     argumentMode: asArgumentMode(entry.argument_mode),
-    desktopSubcommands: asSubcommandList(entry.desktop_subcommands)
+    desktopSubcommands: asSubcommandList(entry.desktop_subcommands),
+    desktopBareOnly: entry.desktop_bare_only === true
   }
 }
 
@@ -688,6 +698,10 @@ export function resolveDesktopCommand(command: string): DesktopCommandSpec | nul
   const local = SPEC_BY_NAME.get(canonical)
   const catalog = specFromCatalog(command)
 
+  if (local && catalog?.desktopBareOnly) {
+    return { ...local, desktopBareOnly: true }
+  }
+
   if (local && catalog?.desktopSubcommands !== undefined) {
     return { ...local, desktopSubcommands: catalog.desktopSubcommands }
   }
@@ -699,9 +713,17 @@ export function resolveDesktopCommand(command: string): DesktopCommandSpec | nul
   return local ?? catalog
 }
 
-/** Argument forms the desktop may forward for *command*; null = unrestricted. */
+/** Argument forms the desktop may forward for *command*; null = unrestricted. A bare-only
+ *  command's only form is `''` (the bare command itself), which keeps the exec gate's message
+ *  and the completion filter exact without exposing a fake allowlist on the wire. */
 export function desktopSubcommandAllowlist(command: string): readonly string[] | null {
-  return resolveDesktopCommand(command)?.desktopSubcommands ?? null
+  const spec = resolveDesktopCommand(command)
+
+  if (spec?.desktopBareOnly) {
+    return ['']
+  }
+
+  return spec?.desktopSubcommands ?? null
 }
 
 /**
@@ -1013,7 +1035,14 @@ export function desktopSlashDescription(command: string, fallback = ''): string 
 }
 
 export function desktopSlashCommandArgumentMode(command: string): DesktopSlashArgumentMode | null {
-  return resolveDesktopCommand(command)?.argumentMode ?? asArgumentMode(catalogMeta(command)?.argument_mode) ?? null
+  const spec = resolveDesktopCommand(command)
+
+  // A bare-only command has nothing to pick: commit the chip instead of opening an empty step.
+  if (spec?.desktopBareOnly) {
+    return null
+  }
+
+  return spec?.argumentMode ?? asArgumentMode(catalogMeta(command)?.argument_mode) ?? null
 }
 
 /** Whether the slash menu stays open past `/command ` to list the choices. A

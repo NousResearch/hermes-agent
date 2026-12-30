@@ -173,6 +173,22 @@ def local_admission_refusal(canonical, source):
     return None
 
 
+def suggestions_prompt_reply(event) -> str:
+    """A gateway turn's ``/suggestions`` (``prompt.submit``): the shipped command with the event's
+    own origin, so an accepted schedule answers here. A local session offers only its bare read
+    whichever way the command arrives — ``command_verdict`` fences ``slash.exec`` and
+    ``command.dispatch`` before they reach it; the prompt path is fenced here."""
+    from gateway.config import Platform
+    from gateway.run import _command_origin_for_source
+    from hermes_cli.suggestions_cmd import handle_suggestions_command
+    args = (event.get_command_args() or "").strip()
+    if event.source.platform == Platform.LOCAL and args:
+        return REFUSAL_HINTS['suggestions']
+    return handle_suggestions_command(
+        args, origin=_command_origin_for_source(event.source),
+        surface="local" if event.source.platform == Platform.LOCAL else "gateway")
+
+
 def drop_local_confirm(session_key):
     """Forget a local chat's slash-confirm once another turn runs in it (a background result included):
     ``/undo`` acts on the newest exchange, which is no longer the one the prompt was about."""

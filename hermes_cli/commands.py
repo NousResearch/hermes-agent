@@ -68,13 +68,18 @@ class CommandDef:
     argument_mode: str | None = None  # desktop composer: options|text|mixed; None inferred
     # Desktop availability: None = offered; "hidden" = runs but out of the popover; else a reason.
     desktop: str | None = None
-    # Desktop argument forms.  When set, the desktop surface only offers
+    # Desktop subcommand scope.  When set, the desktop surface only offers
     # (completion) and forwards (exec) these subcommands — the first argument
-    # token must be one of them.  ``""`` is the bare command itself (no
-    # argument).  Use when a command family mixes desktop-relevant review
-    # actions with CLI-hub mutations (e.g. /skills install), so offering the
-    # command doesn't widen the whole family.
+    # token must be one of them.  Use when a command family mixes desktop-
+    # relevant review actions with CLI-hub mutations (e.g. /skills install),
+    # so offering the command doesn't widen the whole family.
     desktop_subcommands: tuple[str, ...] | None = None
+    # Desktop offers only the bare form: its argument forms act on another surface (e.g.
+    # /suggestions accepts into a messaging chat). A separate flag, never a ``desktop_subcommands``
+    # holding ``""``: Desktop builds released before it filter empty entries and read the
+    # remaining list as a deny-all. Clients that do not know the flag ignore it and keep the
+    # command; the shared gateway refuses its arguments anyway (gateway/session_commands.py).
+    desktop_bare_only: bool = False
 
     def describe(self) -> str:
         """Localized description (``slash.<name>.description``); ``description`` is the English source."""
@@ -276,9 +281,9 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("suggestions", "Review suggested automations (accept/dismiss)",
                "Tools & Skills", aliases=("suggest",), args_hint="[accept|dismiss N | catalog]",
                subcommands=("accept", "dismiss", "catalog", "clear"),
-               # A local session runs only the bare read: accept/catalog schedule cron jobs
-               # that deliver to a messaging chat. Keep the bare form, hide the rest.
-               desktop_subcommands=("",)),
+               # A shared-gateway session runs only the bare read: accept/catalog schedule cron
+               # jobs that deliver to a messaging chat.
+               desktop_bare_only=True),
     CommandDef("blueprint", "Set up an automation from a blueprint template",
                "Tools & Skills", aliases=("bp",), args_hint="[name] [slot=value ...]"),
     CommandDef("curator", "Background skill maintenance (status, run, pin, archive, list-archived)",
@@ -357,10 +362,15 @@ def infer_argument_mode(cmd: CommandDef) -> str | None:
 
 
 def command_desktop_meta(cmd: CommandDef) -> dict[str, object]:
-    """Wire shape for ``commands.catalog`` — reads the CommandDef, nothing else."""
-    meta: dict[str, object] = {"argument_mode": infer_argument_mode(cmd), "desktop": cmd.desktop}
+    """Wire shape for ``commands.catalog`` — reads the CommandDef, nothing else. A bare-only
+    command reports no argument mode, so picking it commits the chip instead of opening an
+    argument step whose every choice the exec gate refuses."""
+    mode = None if cmd.desktop_bare_only else infer_argument_mode(cmd)
+    meta: dict[str, object] = {"argument_mode": mode, "desktop": cmd.desktop}
     if cmd.desktop_subcommands is not None:
         meta["desktop_subcommands"] = list(cmd.desktop_subcommands)
+    if cmd.desktop_bare_only:
+        meta["desktop_bare_only"] = True
     return meta
 
 

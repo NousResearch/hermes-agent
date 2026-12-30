@@ -14588,6 +14588,18 @@
             "default": null,
             "title": "Desktop Subcommands"
           },
+          "desktop_bare_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Desktop Bare Only"
+          },
           "slash_exec": {
             "anyOf": [
               {

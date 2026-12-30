@@ -122,6 +122,37 @@ def test_image_attach_bytes_rejects_non_image_bytes(monkeypatch, tmp_path, name)
     assert not (tmp_path / "images").exists()
 
 
+_EPS = (b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n%%EndComments\n"
+        b"newpath 0 0 moveto 10 10 lineto stroke\nshowpage\n%%EOF\n")
+
+
+def _iptc(embedded):
+    """An IPTC file whose "jpeg" image data is *embedded*; Pillow opens that data as whatever format it is."""
+    fields = [((3, 60), b"\x01\x00"), ((3, 20), b"\x0a"), ((3, 30), b"\x0a"), ((3, 120), b"\x05"), ((8, 10), embedded)]
+    return b"".join(bytes([0x1C, *tag]) + len(value).to_bytes(2, "big") + value for tag, value in fields) + bytes(5)
+
+
+@pytest.mark.platforms("posix")  # the stand-in is a shell script named as Pillow looks it up there
+@pytest.mark.parametrize("data", [_EPS, _iptc(_EPS)], ids=["eps", "eps-in-iptc"])
+def test_image_attach_bytes_never_starts_ghostscript(monkeypatch, tmp_path, data):
+    import base64
+    from PIL import EpsImagePlugin
+    marker, gs = tmp_path / "gs-ran", tmp_path / "bin" / "gs"
+    gs.parent.mkdir()
+    gs.write_text(f"#!/bin/sh\n: > '{marker}'\n")
+    gs.chmod(0o755)
+    monkeypatch.setenv("PATH", str(gs.parent), prepend=":")
+    monkeypatch.setattr(EpsImagePlugin, "gs_binary", None)  # Pillow remembers an earlier lookup
+    _attach_bytes_cli(monkeypatch)
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    monkeypatch.setitem(server._sessions, "abx9", _session())
+
+    resp = server.handle_request({"id": "1", "method": "image.attach_bytes", "params": {
+        "session_id": "abx9", "content_base64": base64.b64encode(data).decode(), "filename": "shot.png"}})
+    assert resp["error"]["code"] == 4017
+    assert not marker.exists() and not (tmp_path / "images").exists()
+
+
 def _big_tiff():
     import io
     from PIL import Image

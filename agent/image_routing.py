@@ -589,6 +589,11 @@ def data_url_labelled_by_bytes(url: Any) -> Any:
 _UNIVERSALLY_SUPPORTED_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 
 
+# Pillow hands EPS to Ghostscript, and IPTC opens an embedded image of any format, EPS included.
+# Attached bytes are untrusted, so neither is decoded.
+_UNDECODED_FORMATS = frozenset({"EPS", "IPTC"})
+
+
 def _transcode_to_png(raw: bytes) -> Optional[bytes]:
     """Decode with Pillow and re-encode as PNG; None when impossible. HEIC/HEIF and
     AVIF need optional Pillow plugins, registered on demand; a missing plugin just
@@ -609,7 +614,8 @@ def _transcode_to_png(raw: bytes) -> Optional[bytes]:
     with suppress(Exception):
         import pillow_avif  # type: ignore
     try:
-        with Image.open(BytesIO(raw)) as im:
+        Image.init()  # registers every format, so the list below is complete
+        with Image.open(BytesIO(raw), formats=[f for f in Image.OPEN if f not in _UNDECODED_FORMATS]) as im:
             # Normalise exotic modes to RGBA so PNG can serialise and transparency survives.
             if im.mode not in {"RGB", "RGBA", "L", "LA", "P"}:
                 im = im.convert("RGBA")

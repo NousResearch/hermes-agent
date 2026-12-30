@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 /** ⌘/Ctrl+L on a file: the newest selection is what the chat gets, from the read view and the editor. */
 import { EditorView } from '@codemirror/view'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { claimFloatingComposer, registerFloatingComposer } from '@/app/chat/composer/floating-target'
 import {
+  onComposerAttachTextRequest,
   onComposerFocusRequest,
   onComposerInsertRefsRequest,
   onComposerInsertRequest
@@ -15,7 +16,7 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { $previewTabs } from '@/store/preview'
-import { prunePreviewDrafts } from '@/store/preview-edit'
+import { prunePreviewDrafts, setPreviewDraft } from '@/store/preview-edit'
 import { $connection, $currentCwd, $sessions } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
@@ -103,7 +104,9 @@ it('sends the newer of the clicked line numbers and the selected text', async ()
 
 it('sends a reference to saved editor text and the text itself while it is unsaved', async () => {
   vi.stubGlobal('hermesDesktop', {
-    readFileText: async () => ({ binary: false, path: '/w/ref.py', text: CODE, truncated: false })
+    onPreviewFileChanged: () => () => {},
+    readFileText: async () => ({ binary: false, path: '/w/ref.py', text: CODE, truncated: false }),
+    watchPreviewFile: async () => ({ id: 'w' })
   })
   window.addEventListener('keydown', handleComposerFocusChord)
   stops.push(() => window.removeEventListener('keydown', handleComposerFocusChord))
@@ -141,7 +144,9 @@ it('sends to the chat that owns the preview, not to the one last typed in', asyn
   const got: string[] = []
 
   vi.stubGlobal('hermesDesktop', {
-    readFileText: async () => ({ binary: false, path: '/w/ref.py', text: CODE, truncated: false })
+    onPreviewFileChanged: () => () => {},
+    readFileText: async () => ({ binary: false, path: '/w/ref.py', text: CODE, truncated: false }),
+    watchPreviewFile: async () => ({ id: 'w' })
   })
   stops.push(
     ...chats.map(id =>
@@ -194,4 +199,118 @@ it('sends to the chat that owns the preview, not to the one last typed in', asyn
   claimFloatingComposer('chat-b')
   await pressComposerChord()
   expect(got).toEqual(['tile:chat-a `ref.py:1`\n```\nxone\n```', 'focus tile:chat-a'])
+})
+
+const REF_TARGET = { kind: 'file' as const, label: 'ref.py', path: '/w/ref.py', previewKind: 'text' as const, source: '/w/ref.py', url: 'file:///w/ref.py' }
+
+const stubFile = (text: string, bridge: object = {}) =>
+  vi.stubGlobal('hermesDesktop', {
+    onPreviewFileChanged: () => () => {},
+    readFileText: async () => ({ binary: false, path: '/w/ref.py', text, truncated: false }),
+    watchPreviewFile: async () => ({ id: 'w' }),
+    ...bridge
+  })
+
+async function openEditor(container: HTMLElement) {
+  if (!container.querySelector('.cm-content')) {
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  }
+
+  const view = EditorView.findFromDOM(container.querySelector('.cm-content')!)!
+  act(() => view.focus())
+  await waitFor(() => expect(view.hasFocus).toBe(true))
+
+  return view
+}
+
+it('sends unsaved code holding an @ as an attachment, which no reference parser reads', async () => {
+  const code = '@app.get("/health")\n@property\n@file:x\n@diff\n'
+  const attached: string[] = []
+  stubFile('')
+  stops.push(
+    onComposerAttachTextRequest(detail => {
+      detail.handled = true
+      attached.push(detail.text)
+    })
+  )
+
+  const { container } = render(<LocalFilePreview reloadKey={0} tabId="file:ref" target={REF_TARGET} />)
+  const view = await openEditor(container)
+  act(() => view.dispatch({ changes: { from: 0, insert: code }, selection: { anchor: 0, head: code.length } }))
+  await pressComposerChord()
+
+  expect(attached).toEqual([`\`/w/ref.py:1-4\`\n\`\`\`\n${code}\`\`\``])
+  expect([refs, inserts]).toEqual([[], []])
+})
+
+it('sends the newest selection when several places on screen have one', async () => {
+  render(
+    <>
+      <p>transcript</p>
+      <div data-testid="a">
+        <SourceView filePath="/w/a.py" language="python" text={CODE} />
+      </div>
+      <div data-testid="b">
+        <SourceView filePath="/w/b.py" language="python" text={CODE} />
+      </div>
+    </>
+  )
+
+  const number = (file: string, line: number) => within(screen.getByTestId(file)).getByText(String(line))
+  const focusBody = (file: string) =>
+    act(() => screen.getByTestId(file).querySelector<HTMLElement>('[data-preview-body]')!.focus())
+
+  // Text in A, then a number clicked in B.
+  focusBody('a')
+  selectText([2, 0], [3, 2])
+  fireEvent.click(number('b', 5))
+  await pressComposerChord()
+  expect(refs.splice(0)).toEqual(['@line:/w/b.py:5'])
+
+  // Text in A, then a Shift-click in B, which leaves the browser's focus where it was.
+  focusBody('a')
+  selectText([2, 0], [3, 2])
+  fireEvent.click(number('b', 6), { shiftKey: true })
+  await pressComposerChord()
+  expect(refs.splice(0)).toEqual(['@line:/w/b.py:6'])
+
+  // Numbers clicked in both.
+  fireEvent.click(number('a', 4))
+  fireEvent.click(number('b', 7))
+  act(() => (window.document.activeElement as HTMLElement).blur())
+  await pressComposerChord()
+  expect(refs.splice(0)).toEqual(['@line:/w/b.py:7'])
+
+  // Text selected outside every file: no file answers with its older lines.
+  act(() => {
+    window.getSelection()!.selectAllChildren(screen.getByText('transcript'))
+    window.document.dispatchEvent(new Event('selectionchange'))
+  })
+  await pressComposerChord()
+  expect(refs).toEqual([])
+})
+
+it.each([
+  ['the file has no watch', { watchPreviewFile: undefined }, CODE],
+  ['a restored draft is older than the file', {}, `new first line\n${CODE}`]
+])('sends the text itself when %s', async (_, bridge, disk) => {
+  stubFile(disk, bridge)
+
+  // Typed in, then undone: nothing unsaved is left to say the text may differ.
+  if (disk !== CODE) {
+    setPreviewDraft('file:ref', { baseline: CODE, draft: `x${CODE}`, scope: '' })
+  }
+
+  const { container } = render(<LocalFilePreview reloadKey={0} tabId="file:ref" target={REF_TARGET} />)
+  const view = await openEditor(container)
+
+  if (disk !== CODE) {
+    act(() => view.dispatch({ changes: { from: 0, to: 1 } }))
+  }
+
+  act(() => view.dispatch({ selection: { anchor: 0, head: 3 } }))
+  await pressComposerChord()
+
+  expect(refs).toEqual([])
+  expect(inserts).toEqual(['`/w/ref.py:1`\n```\none\n```'])
 })

@@ -33,8 +33,12 @@ export function codeBlockForChat(path: string, start: number, end: number, text:
   return `\`${path}:${end > start ? `${start}-${end}` : start}\`\n${fence}\n${text}${text.endsWith('\n') ? '' : '\n'}${fence}`
 }
 
+/** Code with an `@` goes as the attachment a long paste becomes. In the message itself `@app.get("/x")`
+ *  would be sent as a file reference, and `@file:x` or `@diff` expanded, inside a code block too. */
 function sendBlock(block: string): void {
-  if (!shouldConvertPasteToAttachment(block) || !requestComposerAttachText(block)) {
+  const literal = block.includes('@') || shouldConvertPasteToAttachment(block)
+
+  if (!literal || !requestComposerAttachText(block)) {
     requestComposerInsert(block)
   }
 }
@@ -42,24 +46,24 @@ function sendBlock(block: string): void {
 /**
  * The box around the file editor. ⌘/Ctrl+L in the focused editor sends its selection to the tab's chat. While
  * the file on disk holds the text, that is the same line reference the read view sends. With unsaved
- * changes, or a file that changed on disk (`conflict`), it is the text itself, because the agent would
- * read other text at those lines.
+ * changes, or a disk that differs or may differ (`diskMatches`), it is the text itself, because the agent
+ * would read other text at those lines.
  */
 export function EditorSelectionToChat({
   children,
-  conflict,
   dirty,
+  diskMatches,
   filePath,
   tabId
 }: {
   children: ReactNode
-  conflict: boolean
   dirty: boolean
+  diskMatches: () => boolean
   filePath: string
   tabId: string
 }) {
-  const latest = useRef({ filePath, tabId, unsaved: dirty || conflict })
-  latest.current = { filePath, tabId, unsaved: dirty || conflict }
+  const latest = useRef({ dirty, diskMatches, filePath, tabId })
+  latest.current = { dirty, diskMatches, filePath, tabId }
 
   const rootRef = useCallback((root: HTMLElement | null) => {
     if (!root) {
@@ -74,7 +78,8 @@ export function EditorSelectionToChat({
         return null
       }
 
-      const { filePath: path, tabId: tab, unsaved: inline } = latest.current
+      const { filePath: path, tabId: tab } = latest.current
+      const inline = latest.current.dirty || !latest.current.diskMatches()
       const { end, start, text } = selectedCode(view.state)
 
       return () => {

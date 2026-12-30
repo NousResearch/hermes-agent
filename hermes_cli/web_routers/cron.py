@@ -806,8 +806,11 @@ _CRON_FIRE_RETRY_AFTER_SECONDS = 60
 
 
 @router.get("/api/cron/jobs")
-async def list_cron_jobs(profile: str = "all"):
-    return await _run_cron_dashboard_io(_list_cron_jobs_sync, profile)
+async def list_cron_jobs(profile: str = "all", request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    from hermes_cli.web_routers.sessions import _conditional_list_response
+
+    jobs = await _run_cron_dashboard_io(_list_cron_jobs_sync, profile)
+    return jobs if request is None else await _run_cron_dashboard_io(_conditional_list_response, request, jobs)
 
 
 @router.get("/api/cron/jobs/{job_id}")

@@ -8,8 +8,8 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
-import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
 import {
   _resetLegacyDiscardForTests,
   getRememberedRoute,
@@ -87,6 +87,7 @@ it('restores a remembered plugin page whose route registers after the session li
     data: { path: '/html-gallery' },
     render: () => null
   })
+
   act(() => $diskPluginsScanPending.set(false))
 
   expect(navigate).toHaveBeenCalledWith('/html-gallery', { replace: true })

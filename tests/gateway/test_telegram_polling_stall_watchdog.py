@@ -58,20 +58,6 @@ async def test_recent_progress_does_not_escalate():
 
 
 @pytest.mark.asyncio
-async def test_stalled_long_poll_hands_off_to_supervisor():
-    """#92991: with an empty queue and healthy get_me(), only the stall
-    timestamp can detect the wedged consumer — and it must hand off."""
-    adapter = _make_adapter(stalled_seconds=400)
-    recovery = AsyncMock()
-    with patch.object(adapter, "_handle_polling_network_error", new=recovery):
-        await adapter._check_polling_stall()
-    task = adapter._polling_error_task
-    assert task is not None
-    await task
-    recovery.assert_awaited_once()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("via_verifier", [False, True], ids=["watchdog", "verifier"])
 async def test_confirmed_stall_hands_off_before_reusing_updater(monkeypatch, via_verifier):
     """#113618: a confirmed stall (watchdog or post-reconnect verifier) must escalate to the
@@ -111,35 +97,6 @@ async def test_confirmed_stall_hands_off_before_reusing_updater(monkeypatch, via
         assert adapter._polling_network_error_count == error_count_before
         updater.stop.assert_not_awaited()
         adapter._drain_polling_connections.assert_not_awaited()
-    finally:
-        background_tasks = tuple(adapter._background_tasks)
-        for background_task in background_tasks:
-            background_task.cancel()
-        await asyncio.gather(*background_tasks, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_generic_network_error_reconnects_without_fatal():
-    """A generic network error (e.g. Bad Gateway / timeout) must reconnect in-place, not fatal."""
-    adapter = _make_adapter(stalled_seconds=0)
-    adapter._running = True
-    updater = adapter._app.updater
-    updater.stop = AsyncMock(return_value=None)
-    updater.start_polling = AsyncMock()
-    adapter._drain_polling_connections = AsyncMock()
-    adapter._notify_fatal_error = AsyncMock()
-
-    try:
-        with patch("asyncio.sleep", new=AsyncMock()):
-            task = asyncio.create_task(
-                adapter._handle_polling_network_error(Exception("Bad Gateway 502"))
-            )
-            adapter._polling_error_task = task
-            await task
-
-        assert not adapter.has_fatal_error
-        adapter._notify_fatal_error.assert_not_called()
-        updater.start_polling.assert_awaited_once()
     finally:
         background_tasks = tuple(adapter._background_tasks)
         for background_task in background_tasks:

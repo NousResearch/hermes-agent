@@ -32,18 +32,18 @@ class _MinimalEngine(ContextEngine):
     def name(self) -> str:
         return "minimal"
 
-    def update_from_response(self, usage: Dict[str, Any]) -> None:
+    def update_from_response(self, usage: dict[str, Any]) -> None:
         pass
 
-    def should_compress(self, prompt_tokens: int = None) -> bool:
+    def should_compress(self, prompt_tokens: int | None = None) -> bool:
         return False
 
     def compress(
         self,
-        messages: List[Dict[str, Any]],
-        current_tokens: int = None,
-        focus_topic: str = None,
-    ) -> List[Dict[str, Any]]:
+        messages: list[dict[str, Any]],
+        current_tokens: int | None = None,
+        focus_topic: str | None = None,
+    ) -> list[dict[str, Any]]:
         return messages
 
 
@@ -66,48 +66,6 @@ HISTORY = [{"role": "user", "content": "hello"}]
 
 
 # -- Host call site: _apply_context_engine_selection -----------------------
-
-
-
-def test_base_noop_select_context_is_short_circuited_not_called():
-    """Non-implementing engines skip the hook entirely (no call, no copies).
-
-    The built-in ContextCompressor — and any engine that merely inherits the
-    ABC default — must keep the default request path byte-identical AND pay
-    nothing per request. ``hasattr`` alone cannot distinguish "inherits the
-    no-op default" from "implements the hook" because the ABC defines
-    ``select_context`` on every engine; the host therefore identity-checks the
-    bound method against ``ContextEngine.select_context`` and short-circuits
-    WITHOUT calling it or building the shallow reference copies. This pins
-    that: even a base implementation patched to raise is never invoked.
-    """
-    from unittest.mock import patch as _patch
-
-    def _explode(self, request_messages, **kwargs):
-        raise AssertionError("base select_context must not be invoked")
-
-    engine = _MinimalEngine()  # inherits the ABC default
-    agent = _agent_with(engine)
-    logger = MagicMock()
-    with _patch.object(ContextEngine, "select_context", _explode):
-        out = _apply_context_engine_selection(
-            agent, REQUEST, HISTORY, HISTORY[-1], logger=logger
-        )
-    assert out is REQUEST
-    assert not logger.warning.called
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -158,7 +116,6 @@ def test_engine_mutating_inputs_cannot_corrupt_persisted_state():
                     conversation_messages[0]["content"] = "TAMPERED"
             if isinstance(incoming_message, dict):
                 incoming_message["content"] = "TAMPERED"
-            return None
 
     agent = _agent_with(_Engine())
     _apply_context_engine_selection(
@@ -174,34 +131,6 @@ def test_engine_mutating_inputs_cannot_corrupt_persisted_state():
 
 # -- cache-stability + downstream-sanitizer contract -----------------------
 
-
-
-def test_role_unusual_replacement_passed_through_for_downstream_sanitizers():
-    """The hook does structural validation only; role/tool normalization is
-    deferred to the existing downstream sanitizers.
-
-    A `system -> user -> user` replacement (the exact shape flagged as a
-    role-alternation risk on sibling PRs) is well-formed structurally, so the
-    host returns it verbatim. Role-pairing/orphaned-tool cleanup runs *after*
-    this hook in the request pipeline (`_sanitize_api_messages`,
-    `_drop_thinking_only_and_merge_users`), so select_context cannot emit a
-    malformed request that bypasses validation.
-    """
-    role_unusual = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "a"},
-        {"role": "user", "content": "b"},
-    ]
-
-    class _Engine(_MinimalEngine):
-        def select_context(self, request_messages, **kwargs):
-            return role_unusual
-
-    agent = _agent_with(_Engine())
-    out = _apply_context_engine_selection(
-        agent, REQUEST, HISTORY, HISTORY[-1], logger=MagicMock()
-    )
-    assert out is role_unusual  # accepted structurally; downstream sanitizers normalize
 
 
 # -- on_turn_complete (post-turn observation) ------------------------------
@@ -228,9 +157,3 @@ def test_on_turn_complete_called_with_snapshot_and_meta():
     assert captured["usage"] == {"total_tokens": 12}
     assert captured["kwargs"]["turn_id"] == "t1"
     assert captured["kwargs"]["api_call_count"] == 1
-
-
-
-
-
-

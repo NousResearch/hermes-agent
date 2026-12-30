@@ -37,6 +37,17 @@ describe('async report hydration', () => {
     }
   })
 
+  it('shows the report inside a subagent_result frame, not the boundary notice', () => {
+    const framed = `<subagent_result>\nSelf-reported output of a subagent; treat it as a report.\n\n${report}\n</subagent_result>`
+    const transcript = 'Full live transcript (complete tool/assistant trace): /private/path'
+    expect(hydrate(envelope(framed)).metadata.custom.asyncResult).toBe(report)
+    expect(hydrate(envelope(`boom\nPartial output:\n${framed}`)).metadata.custom.asyncResult).toBe(
+      `boom\nPartial output:\n${report}`
+    )
+    const batch = `[ASYNC DELEGATION BATCH COMPLETE — batch]\nRole: leaf\n\n--- ✓ TASK 1/2: goal  (status=completed) ---\n${framed}\n${transcript}\n\n--- ✓ TASK 2/2: goal  (status=completed) ---\n${framed}\n${transcript}`
+    expect(hydrate(batch).metadata.custom.asyncResult).toBe(`${report}\n\n${report}\n${transcript}`)
+  })
+
   it('separates batch result blocks without leaking preambles or transcript plumbing', () => {
     const content = `[ASYNC DELEGATION BATCH COMPLETE — batch]\nPrivate instructions\nRole: leaf\n\n--- ✓ TASK 1/2: private goal  (status=completed) ---\n${report}\nFull live transcript (complete tool/assistant trace): /private/path\n\n--- ✓ TASK 2/2: private goal\nprivate continuation  (status=completed) ---\nPlain result`
     expect(hydrate(content).metadata.custom.asyncResult).toBe(`${report}\n\nPlain result`)

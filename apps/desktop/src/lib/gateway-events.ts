@@ -1,4 +1,5 @@
 import type { StatusbarMenuItem } from '@/app/shell/statusbar-controls'
+import { shellCopy } from '@/lib/shell-copy'
 
 const LOG_TAIL = 5
 
@@ -33,13 +34,16 @@ export const UNSCOPED_STREAM_EVENT_TYPES = new Set([
   'message.start',
   'reasoning.available',
   'reasoning.delta',
+  'reasoning.started',
   'secret.request',
   'status.update',
   'sudo.request',
   'thinking.delta',
   'tool.complete',
   'tool.generating',
+  'tool.progress',
   'tool.start',
+  'turn.finishing',
   'vault.code.expire',
   'vault.code.request',
   'vault.save_login.expire',
@@ -256,7 +260,7 @@ export function buildGatewayLogItems(lines: readonly string[]): readonly Statusb
         className: 'text-muted-foreground',
         disabled: true,
         id: 'gateway-log-empty',
-        label: 'No recent gateway log lines'
+        label: shellCopy({ classic: 'No recent gateway log lines', redesign: 'No recent Hermes service log lines' })
       }
     ]
   }

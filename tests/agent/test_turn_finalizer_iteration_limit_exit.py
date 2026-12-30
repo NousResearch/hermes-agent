@@ -51,6 +51,9 @@ class _LimitAgent:
         self._handle_max_iterations_called = True
         return "summary from extra call"
 
+    def _fire_turn_finishing(self):
+        pass
+
     def _emit_status(self, *_args, **_kwargs):
         pass
 
@@ -69,8 +72,6 @@ class _LimitAgent:
     def _persist_session(self, messages, conversation_history):
         self.persisted_messages = list(messages)
 
-    def _file_mutation_verifier_enabled(self):
-        return False
 
     def _turn_completion_explainer_enabled(self):
         return self._completion_explainer
@@ -246,7 +247,7 @@ def test_bounded_fallback_records_kanban_failure_when_interrupted(monkeypatch):
     agent = _LimitAgent()
 
     # Budget exhausted (60/60), interrupted, no fallback-eligible exit_reason
-    result = finalize_turn(
+    finalize_turn(
         agent,
         final_response=None,
         api_call_count=60,
@@ -286,7 +287,7 @@ def test_bounded_fallback_records_kanban_failure_when_failed(monkeypatch):
     monkeypatch.setattr("hermes_cli.kanban_db_dispatch._record_task_failure", record)
     agent = _LimitAgent()
 
-    result = finalize_turn(
+    finalize_turn(
         agent,
         final_response=None,
         api_call_count=60,
@@ -319,7 +320,7 @@ def test_bounded_fallback_does_not_fire_without_kanban_task(monkeypatch):
     monkeypatch.setattr("hermes_cli.kanban_db_dispatch._record_task_failure", record)
     agent = _LimitAgent()
 
-    result = finalize_turn(
+    finalize_turn(
         agent,
         final_response=None,
         api_call_count=60,
@@ -351,7 +352,7 @@ def test_bounded_fallback_does_not_fire_when_budget_not_exhausted(monkeypatch):
     agent = _LimitAgent(budget_remaining=60)
 
     # api_call_count=10, max_iterations=60 — budget NOT exhausted
-    result = finalize_turn(
+    finalize_turn(
         agent,
         final_response=None,
         api_call_count=10,

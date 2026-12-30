@@ -21,9 +21,7 @@ if TYPE_CHECKING:
     from hermes_cli.kanban_db import Event
 
 
-# Notifier reaction to a terminal event: "notify" = passive adapter.send only
-# (default); "notify+wake" = send AND wake the destination agent; "wake" = wake only.
-_NOTIFY_DELIVERY_MODES = ("notify", "notify+wake", "wake")
+from hermes_cli.kanban_constants import NOTIFY_DELIVERY_MODES as _NOTIFY_DELIVERY_MODES
 
 _SCALAR_TYPES = (str, int, float, bool)
 
@@ -106,6 +104,10 @@ def add_notify_sub(
         merged_metadata = dict(existing_metadata)
         if delivery_metadata:
             merged_metadata.update(delivery_metadata)
+        if chat_type:
+            # The column defaults to 'dm' when no type is given; the metadata copy records that a
+            # caller really supplied one, which the notifier's route gate takes as evidence.
+            merged_metadata["chat_type"] = chat_type
         metadata_json = _encode_notify_delivery_metadata(merged_metadata) if merged_metadata else None
         conn.execute(
             """
@@ -268,6 +270,45 @@ def remove_notify_sub(
     return cur.rowcount > 0
 
 
+def retarget_notify_subs(
+    conn: sqlite3.Connection, *, platform: str, from_chat_ids: Iterable[str], to_chat_id: str,
+    preserve_unseen: bool = False,
+) -> int:
+    """Re-key subscriptions bound to any of ``from_chat_ids`` onto ``to_chat_id`` (cursor kept), returning
+    how many moved. When ``preserve_unseen`` is True (session key rotation), a colliding destination row keeps
+    the earliest ``last_event_id`` and latest ``last_ping_event_id`` so unseen events are not lost; otherwise
+    the destination row wins."""
+    ids = sorted({c for c in from_chat_ids if c and c != to_chat_id})
+    if not ids:
+        return 0
+    moved = 0
+    with _kb.write_txn(conn):
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            placeholders = ",".join("?" * len(chunk))
+            where = f"LOWER(platform) = LOWER(?) AND chat_id IN ({placeholders})"
+            moved += conn.execute(
+                f"UPDATE OR IGNORE kanban_notify_subs SET chat_id = ? WHERE {where}", (to_chat_id, platform, *chunk),
+            ).rowcount
+            if preserve_unseen:
+                match = (
+                    "src.task_id = kanban_notify_subs.task_id"
+                    " AND LOWER(src.platform) = LOWER(kanban_notify_subs.platform)"
+                    " AND src.thread_id = kanban_notify_subs.thread_id"
+                    f" AND src.chat_id IN ({placeholders})"
+                )
+                moved += conn.execute(
+                    f"UPDATE kanban_notify_subs SET"
+                    f" last_event_id = MIN(last_event_id, (SELECT MIN(src.last_event_id) FROM kanban_notify_subs src WHERE {match})),"
+                    f" last_ping_event_id = MAX(last_ping_event_id, (SELECT MAX(src.last_ping_event_id) FROM kanban_notify_subs src WHERE {match}))"
+                    f" WHERE LOWER(platform) = LOWER(?) AND chat_id = ?"
+                    f" AND EXISTS (SELECT 1 FROM kanban_notify_subs src WHERE {match})",
+                    (*chunk, *chunk, platform, to_chat_id, *chunk),
+                ).rowcount
+            conn.execute(f"DELETE FROM kanban_notify_subs WHERE {where}", (platform, *chunk))
+    return moved
+
+
 def purge_stale_done_notify_subs(conn: sqlite3.Connection, *, max_age_days: int = 30) -> int:
     """Delete notify subs whose task sat in ``done``/``blocked`` untouched for
     longer than ``max_age_days`` (``<= 0`` disables); returns rows deleted.
@@ -381,6 +422,31 @@ def claim_unseen_events_for_sub(
         return old_cursor, new_cursor, events
 
 
+def result_names_deliverables(conn: sqlite3.Connection, task_id: str) -> bool:
+    """False when the card's current ``result`` was written with ``deliver_files=False``: the notifier
+    reads the result when it sends a notice, whoever wrote it last. False too when no event says who did."""
+    for row in conn.execute(
+        "SELECT kind, payload FROM task_events WHERE task_id = ? AND kind IN ('completed', 'edited') "
+        "ORDER BY id DESC", (task_id,),
+    ):
+        payload = _kb._json_dict(row["payload"])
+        if row["kind"] == "completed" or "result_len" in payload:  # a title edit leaves the result alone
+            return payload.get("deliver_files") is not False
+    return False
+
+
+def task_and_result_files(conn: sqlite3.Connection, task_id: str) -> tuple[Any, bool]:
+    """The card, and whether files its result names may be sent (:func:`result_names_deliverables`), read
+    from one snapshot: a result written in between would vouch for the text read before it."""
+    conn.execute("BEGIN")
+    try:
+        task = _kb.get_task(conn, task_id)
+        return task, bool(task and task.result) and result_names_deliverables(conn, task_id)
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+
+
 def _cas_cursor(conn: sqlite3.Connection, key: tuple, new_cursor: int, expected: int) -> sqlite3.Cursor:
     """Move ``last_event_id`` only if it still equals ``expected``."""
     return conn.execute(
@@ -438,4 +504,4 @@ def rewind_notify_cursor(
 
 # Late-bound origin namespace (see module docstring); imported LAST so this
 # module is fully populated before ``kanban_db`` imports from it.
-from hermes_cli import kanban_db as _kb  # noqa: E402
+from hermes_cli import kanban_db as _kb

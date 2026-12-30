@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 import { createSessionRpcDispatcher } from '@/app/contrib/session-rpc-dispatcher'
 import { prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { getSession } from '@/hermes'
+import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import {
   activeGateway,
@@ -16,6 +17,8 @@ import {
   configureGatewayRegistry,
   setPrimaryGateway
 } from '@/store/gateway'
+import { $notifications } from '@/store/notifications'
+import { draftChatKey, trackDraftProjectChange } from '@/store/portal-project-draft'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -36,6 +39,7 @@ import {
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
   mergeSessionPage,
+  rotateFreshDraftKey,
   sessionMatchesStoredId,
   setActiveSessionId,
   setAwaitingResponse,
@@ -146,7 +150,7 @@ function answer(socket: MockGateway, method: string, params: Record<string, unkn
   }
 
   if (method === 'prompt.submit') {
-    return { ok: true }
+    return { admission_id: params.submission_id, status: 'started' }
   }
 
   if (method === 'session.resume' || method === 'session.activate') {
@@ -227,8 +231,7 @@ function installDesktop(): void {
           : 9999
 
       return { port, profile, token: `${connectionId}-${profile}-token`, wsUrl: `ws://127.0.0.1:${port}/ws` }
-    }),
-    touchBackend: vi.fn(async () => undefined)
+    })
   }
 }
 
@@ -321,6 +324,7 @@ function Harness({
     navigate: vi.fn() as never,
     requestGateway,
     resetViewSync: cache.resetViewSync,
+    routedSessionId: null,
     runtimeIdByStoredSessionIdRef: cache.runtimeIdByStoredSessionIdRef,
     selectedStoredSessionId,
     selectedStoredSessionIdRef: cache.selectedStoredSessionIdRef,
@@ -341,6 +345,7 @@ function Harness({
     getRouteToken: () => 'token',
     handleSkinCommand: () => '',
     openMemoryGraph: () => undefined,
+    openPickedSession: () => undefined,
     refreshSessions: async () => undefined,
     requestGateway,
     resumeStoredSession: sessionActions.resumeSession,
@@ -352,6 +357,7 @@ function Harness({
   })
 
   const { submitText } = promptActions
+  const { createBackendSessionForSend } = sessionActions
 
   useEffect(() => {
     onReady({
@@ -360,7 +366,7 @@ function Harness({
         runtimeForStored: cache.runtimeIdByStoredSessionIdRef.current.get(mintedStoredId) ?? null,
         storedForRuntime: cache.sessionStateByRuntimeIdRef.current.get(mintedRuntimeId)?.storedSessionId ?? null
       }),
-      createSession: () => act(async () => sessionActions.createBackendSessionForSend()) as Promise<string | null>,
+      createSession: () => act(async () => createBackendSessionForSend()) as Promise<string | null>,
       submitText: (...args) => act(async () => submitText(...args)) as Promise<boolean>,
       updateSessionState: cache.updateSessionState as HarnessHandle['updateSessionState']
     })
@@ -369,7 +375,7 @@ function Harness({
     cache.sessionStateByRuntimeIdRef,
     cache.updateSessionState,
     onReady,
-    sessionActions.createBackendSessionForSend,
+    createBackendSessionForSend,
     submitText
   ])
 
@@ -493,6 +499,42 @@ describe('profile rail: a fresh Omar chat keeps its exact registry owner across 
   }
 
   const calls = (socket: MockGateway) => socket.request.mock.calls.map(call => call[0] as string)
+
+  it.each([
+    { change: 'the draft is replaced', move: () => void rotateFreshDraftKey() },
+    { change: 'another agent is picked', move: () => $newChatProfile.set('default') }
+  ])('a send waiting for its project is dropped, not sent elsewhere, when $change', async ({ move }) => {
+    const { handle, omarSocket, primary } = await bootProfileRailOmar()
+    const picking = deferred<void>()
+    const change = trackDraftProjectChange(draftChatKey(), picking.promise)
+
+    const sent = handle.submitText('for omar only')
+    move()
+    picking.resolve()
+    await change
+
+    expect(await sent).toBe(false)
+    // No composer shows the replaced draft, so the notice hands the words back.
+    expect($notifications.get().at(0)?.action?.label).toBe('Copy')
+
+    for (const socket of [primary, omarSocket, ...sockets]) {
+      expect(calls(socket)).not.toContain('session.create')
+      expect(calls(socket)).not.toContain('prompt.submit')
+    }
+  })
+
+  it('a send waiting for its project goes out once when nothing else changed', async () => {
+    const { handle, omarSocket } = await bootProfileRailOmar()
+    const picking = deferred<void>()
+    void trackDraftProjectChange(draftChatKey(), picking.promise)
+
+    const sent = handle.submitText('for omar only')
+    expect(calls(omarSocket)).not.toContain('session.create')
+    picking.resolve()
+
+    expect(await sent).toBe(true)
+    expect(calls(omarSocket).filter(method => method === 'prompt.submit')).toHaveLength(1)
+  })
 
   it('an ordinary profile pick supersedes the legacy default pin on the active registry source', async () => {
     setPrimaryGateway(makePrimary() as never, 'default')
@@ -730,18 +772,18 @@ describe('profile rail: a fresh Omar chat keeps its exact registry owner across 
     expect($newChatConnectionId.get()).toBe(SOURCE_ID)
   })
 
-  it('turn two still rides conn:homelab::omar after the transient hint is evicted AND a refresh returned the row untagged', async () => {
+  it('turn two still rides conn:homelab::omar after hint eviction and an untagged backend refresh is stamped by its request owner', async () => {
     const { ambientRequest, handle, omarSocket, primary } = await bootProfileRailOmar('newSessionInProfile')
 
     await expect(handle.submitText('first prompt')).resolves.toBe(true)
     await waitFor(() => expect($activeSessionId.get()).toBe(RUNTIME_ID))
     await settleTurn(handle)
 
-    // The two things that used to leave only a bare "omar" behind:
-    //  1. the bounded owner-hint map evicts (or the app relaunched);
-    //  2. the sidebar refresh comes back with the row untagged (the primary
-    //     aggregate serves a source's rows as plain profile rows whenever the
-    //     unified-list splice did not tag them).
+    // Evict the transient hint, then model the list API boundary: backend rows
+    // omit Desktop registry ids, so the response is stamped with the source
+    // captured when its request started before the owner-isolated merge.
+    const refreshOwner = activeGatewayConnectionId()
+
     _resetSessionOwnerHintsForTests()
     expect(getSessionOwnerHint(STORED_ID)).toBeUndefined()
 
@@ -751,9 +793,9 @@ describe('profile rail: a fresh Omar chat keeps its exact registry owner across 
     }
 
     delete untagged.connection_id
-    setSessions(prev => mergeSessionPage(prev, [untagged], []))
+    setSessions(prev => mergeSessionPage(prev, stampRowsWithOwningConnection([untagged], refreshOwner, true), []))
 
-    // The row still names the exact owner: the refresh carried the tag.
+    // The durable row retains the exact owner without the transient hint.
     expect($sessions.get().find(session => sessionMatchesStoredId(session, STORED_ID))).toMatchObject({
       connection_id: SOURCE_ID,
       profile: 'omar'

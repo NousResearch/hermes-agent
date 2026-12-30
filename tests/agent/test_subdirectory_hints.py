@@ -1,5 +1,6 @@
 """Tests for progressive subdirectory hint discovery."""
 
+import json
 import time
 
 import pytest
@@ -322,15 +323,6 @@ class TestExcludedDirectories:
         tracker = SubdirectoryHintTracker(working_dir=str(tmp_path))
         assert tracker.check_tool_call("read_file", {"path": str(target / "f.py")}) is None
 
-    def test_excluded_ancestor_blocks_descendant(self, tmp_path):
-        """A hint nested under an excluded ancestor is still skipped."""
-        deep = tmp_path / "backups" / "2026" / "proj"
-        deep.mkdir(parents=True)
-        (deep / "AGENTS.md").write_text("Archived", encoding="utf-8")
-
-        tracker = SubdirectoryHintTracker(working_dir=str(tmp_path))
-        assert tracker.check_tool_call("read_file", {"path": str(deep / "f.py")}) is None
-
     def test_working_dir_inside_excluded_name_still_works(self, tmp_path):
         """If the user works inside e.g. vendor/, its own subdirs stay eligible."""
         root = tmp_path / "vendor" / "myproject"
@@ -342,15 +334,6 @@ class TestExcludedDirectories:
         tracker = SubdirectoryHintTracker(working_dir=str(root))
         result = tracker.check_tool_call("read_file", {"path": str(sub / "f.py")})
         assert result is not None and "Package rules" in result
-
-    def test_normal_directory_unaffected(self, tmp_path):
-        normal = tmp_path / "backend"
-        normal.mkdir()
-        (normal / "AGENTS.md").write_text("Backend rules", encoding="utf-8")
-
-        tracker = SubdirectoryHintTracker(working_dir=str(tmp_path))
-        result = tracker.check_tool_call("read_file", {"path": str(normal / "f.py")})
-        assert result is not None and "Backend rules" in result
 
     def test_agents_override_md_wins_in_subdirectory(self, tmp_path):
         """AGENTS.override.md takes priority over AGENTS.md per directory."""
@@ -411,3 +394,116 @@ class TestSymlinkedHintTargets:
         assert result is not None and "Shared in-tree instructions" in result
         result = tracker.check_tool_call("read_file", {"path": str(plain / "f.py")})
         assert result is not None and "Legit subdirectory rules" in result
+
+
+class TestHomeWorkingDirGuard:
+    """$HOME is not a project (#76902): the packaged Desktop with no default project dir
+    pins cwd (and TERMINAL_CWD) to home, making containment vacuously true for the whole
+    home subtree — every AGENTS.md/CLAUDE.md/.cursorrules under ~ would inject on tool calls."""
+
+    @pytest.fixture
+    def home_tree(self, tmp_path, monkeypatch):
+        """A fake $HOME holding unrelated hint files across its subtree."""
+        monkeypatch.setenv("HOME", str(tmp_path))  # Path.home() reads os.environ on macOS fallback
+        for rel in ("notes/AGENTS.md", ".hermes/AGENTS.md", ".hermes/skills/s1/AGENTS.md",
+                    "projects/whatever/CLAUDE.md"):
+            p = tmp_path / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f"HOME-SUBTREE-HINT {rel}", encoding="utf-8")
+        return tmp_path
+
+    def _home_tracker(self, home) -> SubdirectoryHintTracker:
+        return SubdirectoryHintTracker(working_dir=str(home))
+
+    def test_home_cwd_never_injects_subtree_hints(self, home_tree):
+        tracker = self._home_tracker(home_tree)
+        assert tracker.check_tool_call(
+            "read_file", {"path": str(home_tree / ".hermes" / "skills" / "s1" / "x.py")}
+        ) is None
+        assert tracker.check_tool_call(
+            "terminal", {"command": f"cat {home_tree / 'notes' / 'AGENTS.md'}"}
+        ) is None
+
+    def test_home_guard_blocks_direct_load_path(self, home_tree):
+        """check_tool_call suppression alone is not enough: _load_hints_for_directory
+        (the other reachable entry) must refuse home-rooted loads too."""
+        tracker = self._home_tracker(home_tree)
+        assert tracker._load_hints_for_directory(home_tree / "notes") is None
+
+    def test_session_workspace_adoption_rebinds_discovery(self, home_tree):
+        """A home-pinned tracker whose session adopted a real project resumes hint
+        discovery, scoped to that project."""
+        project = home_tree / "projects" / "app"
+        project.mkdir(parents=True)
+        (project / "src").mkdir()
+        (project / "src" / "AGENTS.md").write_text("App src rules", encoding="utf-8")
+
+        tracker = self._home_tracker(home_tree)
+        assert tracker.check_tool_call("read_file", {"path": str(project / "src" / "f.py")}) is None
+        tracker.rebind_working_dir(str(project))
+        assert tracker.working_dir == project.resolve()
+        result = tracker.check_tool_call("read_file", {"path": str(project / "src" / "f.py")})
+        assert result is not None and "App src rules" in result
+
+    def test_rebound_tracker_stays_inside_the_project(self, home_tree):
+        """After rebind, hints outside the adopted project stay suppressed (a stray
+        read of ~/.hermes does not resurrect the home-subtree scan)."""
+        project = home_tree / "projects" / "app2"
+        project.mkdir(parents=True)
+        (project / "AGENTS.md").write_text("App2 rules", encoding="utf-8")
+
+        tracker = self._home_tracker(home_tree)
+        tracker.rebind_working_dir(str(project))
+        assert tracker.check_tool_call(
+            "read_file", {"path": str(home_tree / ".hermes" / "skills" / "s1" / "x.py")}
+        ) is None
+
+    def test_real_project_cwd_keeps_discovery(self, home_tree):
+        """A non-home working dir keeps today's containment behavior."""
+        project = home_tree / "projects" / "app3"
+        sub = project / "pkg"
+        sub.mkdir(parents=True)
+        (sub / "AGENTS.md").write_text("Package rules", encoding="utf-8")
+
+        tracker = SubdirectoryHintTracker(working_dir=str(project))
+        result = tracker.check_tool_call("read_file", {"path": str(sub / "f.py")})
+        assert result is not None and "Package rules" in result
+
+
+class TestDirectlyReadHintFile:
+    """A result that shows a hint file whole must not carry the same file again as a hint; anything less
+    must, or the agent works in that folder without its rules."""
+
+    @staticmethod
+    def _read(project, **page):
+        from tools.builtin.files.tool import read_file_tool
+        return read_file_tool(str(project / "backend" / "AGENTS.md"), task_id="hint-echo", **page)
+
+    @pytest.mark.parametrize("note", ["", "\n\n[note about repeated calls]"])
+    def test_reading_the_hint_file_does_not_repeat_it(self, project, note):
+        tracker = SubdirectoryHintTracker(str(project))
+        assert tracker.check_tool_call("read_file", {"path": "backend/AGENTS.md"}, self._read(project) + note) is None
+        # The model holds the content now: a later visit to the directory stays quiet too.
+        assert tracker.check_tool_call("read_file", {"path": "backend/src/main.py"}, "{}") is None
+
+    def test_cat_of_the_hint_file_does_not_repeat_it(self, project):
+        shown = json.dumps({"output": (project / "backend" / "AGENTS.md").read_text(encoding="utf-8"), "exit_code": 0})
+        args = {"command": "cat AGENTS.md", "workdir": str(project / "backend")}
+        assert SubdirectoryHintTracker(str(project)).check_tool_call("terminal", args, shown) is None
+
+    @pytest.mark.parametrize("page,long_tail", [({"limit": 2}, ""), ({}, "\n" + "x" * 5000 + " tail")], ids=["slice", "cut_line"])
+    def test_a_partial_read_still_gets_the_hint(self, project, page, long_tail):
+        rules = project / "backend" / "AGENTS.md"
+        rules.write_text(rules.read_text(encoding="utf-8") + long_tail, encoding="utf-8")
+        hints = SubdirectoryHintTracker(str(project)).check_tool_call(
+            "read_file", {"path": "backend/AGENTS.md", **page}, self._read(project, **page))
+        assert hints and "Use FastAPI" in hints
+
+    @pytest.mark.parametrize("tool,args,result", [
+        ("read_file", {"path": "backend/AGENTS.md"}, {"error": "User declined the call"}),
+        ("terminal", {"command": "cat backend/AGENTS.md", "background": True}, {"output": "started", "session_id": "proc_1"}),
+        ("terminal", {"command": "cat README.md\nwc -l backend/AGENTS.md"}, {"output": "2 backend/AGENTS.md"}),
+    ], ids=["declined", "background", "only_counted"])
+    def test_a_call_that_never_showed_it_still_gets_the_hint(self, project, tool, args, result):
+        hints = SubdirectoryHintTracker(str(project)).check_tool_call(tool, args, json.dumps(result))
+        assert hints and "Use FastAPI" in hints

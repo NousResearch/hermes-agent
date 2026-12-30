@@ -13,8 +13,10 @@ or out-of-bounds values that could break asyncio.sleep().
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 
+from gateway.config import PlatformConfig
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
 
@@ -37,3 +39,14 @@ class TestEnvFloatClamped:
         ) == 0.1
 
 
+class TestTelegramTextBatchDefaults:
+    """Production defaults retain short tiers and merge jittered long text."""
+
+    def test_operator_override_below_fast_tier_wins(self, monkeypatch):
+        """An operator cap below a fast tier remains the effective delay."""
+        monkeypatch.setenv("HERMES_TELEGRAM_TEXT_BATCH_DELAY_SECONDS", "0.1")
+        monkeypatch.delenv("HERMES_TELEGRAM_TEXT_BATCH_SPLIT_DELAY_SECONDS", raising=False)
+        adapter = TelegramAdapter(PlatformConfig(enabled=True, token="test-token"))
+        pending = SimpleNamespace(text="short", _last_chunk_len=5)
+
+        assert adapter._text_batch_delay_for(pending) == 0.1

@@ -107,6 +107,16 @@ def hand_over_held_inbound(source: Any, target: Any) -> None:
 _to_thread = asyncio.to_thread
 
 
+async def admitted_attachments(adapter, source, message_id: str) -> Optional[set[str]]:
+    """Recover media only within this authenticated sender's current session."""
+    runner = adapter.gateway_runner
+    if not message_id or getattr(runner, "session_authority", None) is None:
+        return None
+    from gateway.session_ingress_media import admitted_attachments as lookup
+    adapter._canonicalize(source)
+    return await asyncio.to_thread(lookup, runner, source, message_id)
+
+
 async def cancel_task(task: Optional[asyncio.Task], timeout: Optional[float] = None) -> bool:
     """Cancel *task* and wait for it to unwind; True once it has. ``None``/finished tasks are no-ops;
     awaiting the current task would deadlock, so a self-cancel only requests cancellation. Exceptions

@@ -214,6 +214,8 @@ class MessageEvent:
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
+    # Only providers with incremental attachment delivery populate these identifiers.
+    _provider_attachment_ids: tuple[str, ...] = field(default=(), repr=False, compare=False)
     # A webhook may need the outcome of the FIFO write before it can retire a provider ID.
     _admission_waiter: Optional[asyncio.Future[bool]] = field(default=None, init=False, repr=False, compare=False)
     # A scheduled command may be cancelled before dispatch or while delivering its reply.
@@ -344,6 +346,20 @@ class MessageEvent:
         """First decision wins. Sending a refusal notice cannot accept its payload."""
         if self._admission_waiter is not None and not self._admission_waiter.done():
             self._admission_waiter.set_result(accepted)
+
+    def _handler_finished(self) -> None:
+        """A command can finish without a FIFO write. Record it before attempting the reply."""
+        self._handler_returned = True
+        self._settle_admission(True)
+        self._gateway_accepted = self._admission_waiter is None or self._admission_waiter.result()
+
+    async def _wait_for_admission(self, task: asyncio.Task) -> None:
+        """Release the webhook at commit or command completion, before model work or delivery."""
+        waiter = self._admission_waiter
+        if waiter is not None:
+            self._gateway_accepted = False
+            await asyncio.wait((task, waiter), return_when=asyncio.FIRST_COMPLETED)
+            self._gateway_accepted = waiter.done() and waiter.result()
 
     def accept_interrupt(self) -> None:
         """The runner's stop/reset handler ran (past admission and slash access): the receiving adapter

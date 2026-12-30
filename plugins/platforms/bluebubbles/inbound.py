@@ -1,7 +1,6 @@
 """BlueBubbles webhook hydration, routing, and admission ownership."""
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -20,7 +19,7 @@ import httpx
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import (
-    MessageDeduplicator, authorization_ready, spoken_mention_clips, voice_mention_gate_enabled,
+    MessageDeduplicator, admitted_attachments, authorization_ready, spoken_mention_clips, voice_mention_gate_enabled,
 )
 
 logger = logging.getLogger(__name__)
@@ -459,7 +458,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
                      and guid in (c.get("guid"), c.get("chatGuid"), c.get("[auth-key]"))), {})
         source = self.build_source(chat_id=chat_id, chat_name=self._value(chat.get("displayName"), identifier, chat_id),
                                    chat_type="group" if is_group else "dm",
-                                   user_id=sender, user_name=sender, chat_id_alt=identifier)
+                                   user_id=sender, user_name=sender, chat_id_alt=identifier if is_group else chat_id)
         # The adapter guard reads platform overrides, while the session store also
         # sees the global default. Carry the group choice with the authenticated sender.
         if is_group and self.config.extra.get("group_sessions_per_user") is False:
@@ -497,6 +496,10 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
                 state.retry_payload = None
                 return _ok()
             self._restore_admitted_content(state, message_id)
+            prior = await admitted_attachments(self, source, message_id)
+            if prior is not None:
+                state.accepted = True
+                state.delivered.update(prior)
             urls, types, kind, collected, voice_paths = await self._collect_attachments(record, state=state)
             pending = {att["guid"] for att in record.get("attachments") or []
                        if isinstance(att, dict) and att.get("guid")} - state.delivered - collected
@@ -563,8 +566,8 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         if state.accepted:
             # Native admission keys by message GUID plus revision. New media is a new input,
             # while the original GUID must remain intact for provider replies and reactions.
-            event.edit_revision = "attachments:" + hashlib.sha256(
-                json.dumps(sorted(attachments)).encode()).hexdigest()
+            event.edit_revision = f"attachments:{len(state.delivered)}"
+        event._provider_attachment_ids = tuple(sorted(attachments))
         if getattr(self.gateway_runner, "session_authority", None) is not None:
             event._admission_waiter = asyncio.get_running_loop().create_future()
         try:

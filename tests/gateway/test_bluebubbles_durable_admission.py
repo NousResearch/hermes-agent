@@ -11,7 +11,6 @@ from gateway.session_authority import SessionAuthority, initialize_session_autho
 from gateway.session_ingress_context import native_callback
 from gateway.session_envelope import restore_native
 from hermes_constants import get_hermes_home
-from persistence import AuthorityRefusal
 from gateway.platforms import helpers
 from plugins.platforms.bluebubbles import inbound
 from tests.gateway.bluebubbles_test_support import Request, _FakeBlueBubblesRequest, adapter
@@ -65,7 +64,8 @@ async def test_same_message_late_media_has_distinct_durable_admissions(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_read_receipt_and_content_replay_after_gateway_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("replay_first", [False, True])
+async def test_read_receipt_and_content_replay_after_gateway_restart(tmp_path, monkeypatch, replay_first):
     monkeypatch.setenv("BLUEBUBBLES_ALLOWED_USERS", "sender@example.test")
     monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
@@ -107,23 +107,46 @@ async def test_read_receipt_and_content_replay_after_gateway_restart(tmp_path, m
                 "guid": "any;-;sender@example.test", "style": 45,
             }]}})
 
+        downloads = []
+
+        async def download(guid, metadata):
+            downloads.append(guid)
+            path = tmp_path / (guid + ".txt")
+            path.write_text("fixture")
+            return str(path)
+
+        def update(*guids):
+            return Request(event="updated-message", attachments=[
+                {"guid": guid, "mimeType": "text/plain"} for guid in guids])
+
         async with httpx.AsyncClient(transport=httpx.MockTransport(hydrate)) as client:
             restarted.client = client
-            receipt = _FakeBlueBubblesRequest({"type": "updated-message", "data": metadata},
-                                             password="synthetic-secret")
-            assert (await restarted._handle_webhook(receipt)).status == 200
-            assert len(dispatches) == 1
-            assert lookups == []
+            monkeypatch.setattr(restarted, "_download_attachment", download)
+            if replay_first:
+                receipt = _FakeBlueBubblesRequest({"type": "updated-message", "data": metadata},
+                                                 password="synthetic-secret")
+                assert (await restarted._handle_webhook(receipt)).status == 200
+                assert len(dispatches) == 1 and lookups == []
+                replay = _FakeBlueBubblesRequest({"type": "updated-message",
+                                                 "data": {**metadata, "text": "caption"}},
+                                                password="synthetic-secret")
+                assert (await restarted._handle_webhook(replay)).status == 200
+                assert lookups == ["/api/v1/message/same-message"]
+            for _ in range(2):
+                assert (await restarted._handle_webhook(update("late-one"))).status == 200
+            rows = persistence.admissions.list(session_id=session_id, pending_only=False)
+            assert [restore_native(row.payload).text for row in rows] == ["caption", "(attachment)"]
+            assert [len(restore_native(row.payload).media_urls) for row in rows] == [0, 1]
 
-            replay = _FakeBlueBubblesRequest({"type": "updated-message",
-                                             "data": {**metadata, "text": "caption"}},
-                                            password="synthetic-secret")
-            with pytest.raises(AuthorityRefusal, match="admission_conflict"):
-                await restarted._handle_webhook(replay)
-            assert lookups == ["/api/v1/message/same-message"]
-        # The fresh adapter forwards the content-bearing replay. Durable admission refuses a conflicting replay without creating another row.
-        assert len(dispatches) == 2
-        assert len(persistence.admissions.list(session_id=session_id, pending_only=False)) == 1
+            # A further restart and a cumulative update must not fetch or admit a file twice.
+            await restarted.disconnect()
+            again, _ = await start("again", persistence)
+            monkeypatch.setattr(again, "_download_attachment", download)
+            assert (await again._handle_webhook(update("late-one", "late-two"))).status == 200
+            assert downloads == ["late-one", "late-two"]
+            rows = persistence.admissions.list(session_id=session_id, pending_only=False)
+            assert [len(restore_native(row.payload).media_urls) for row in rows] == [0, 1, 1]
+            assert [restore_native(row.payload).text for row in rows] == ["caption", "(attachment)", "(attachment)"]
     finally:
         persistence.close()
 

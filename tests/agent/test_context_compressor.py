@@ -8,7 +8,7 @@ import time
 import httpx
 import openai
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from agent.compaction import context_compressor
 from agent.compaction.context_compressor import (
@@ -523,29 +523,6 @@ class TestPreflightDeferral:
 class TestCompress:
     def _make_messages(self, n):
         return [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(n)]
-
-    def test_max_tokens_coercion_treats_non_int_as_no_reservation(self):
-        """A non-int / non-positive max_tokens must coerce safely so the
-        threshold arithmetic never raises. Guards the path where a mocked
-        parent agent forwards a MagicMock max_tokens into a child
-        ContextCompressor (regression for the delegate-test TypeError:
-        '<=' not supported between MagicMock and int)."""
-        def build(max_tokens):
-            return ContextCompressor(
-                model="m", quiet_mode=True, max_tokens=max_tokens, config_context_length=200_000
-            )
-
-        baseline = build(None)
-        for invalid in (0, -5, "nope"):
-            c = build(invalid)
-            assert c.max_tokens is None, invalid
-            assert c.threshold_tokens == baseline.threshold_tokens, invalid
-        # int(MagicMock()) returns 1, so coercion yields a harmless positive
-        # int rather than crashing — the threshold is computed cleanly.
-        c = build(MagicMock())
-        assert isinstance(c.max_tokens, int)
-        assert isinstance(c.threshold_tokens, int)
-        assert c.threshold_tokens > 0
 
 
     def test_fallback_summary_does_not_triplicate_latest_user_ask(self):

@@ -890,6 +890,37 @@ def test_live_dm_wait_is_bounded_and_never_cancels_an_admission(tmp_path, monkey
     assert live.read_delivery_result(tmp_path, record["delivery_id"])["status"] == "queued"
 
 
+def test_a_teammate_still_working_past_the_bound_is_reported_once_and_its_reply_still_arrives(
+        tmp_path, monkeypatch, capsys):
+    """#179376: a turn its owner says is live outlasts the bound. The sender hears that once, then gets
+    the reply once; before, the runner left and the settled reply woke nobody."""
+    home = _managed_home(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    authority = _canonical_target(monkeypatch, home / "profiles" / "researcher")
+    from bots import live_delivery as live
+    asked = []
+
+    def owner(target, params):
+        record = authority(target, params)
+        asked.append(record["delivery_id"])
+        if len(asked) == 4:  # the admission, then three looks past the bound
+            authority.settle(record["delivery_id"], status="settled", reply="PONG")
+        return {**record, "target_state": "working"}
+
+    monkeypatch.setattr(live, "authority_delivery", owner)
+    monkeypatch.setattr(live, "_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_MAX_SECONDS", 0.1)
+    dm_file = tmp_path / "message.txt"
+    dm_file.write_text("audit everything", encoding="utf-8")
+
+    assert bot_mode_dm._run_delivery(["hermes", "-p", "researcher"], str(dm_file), stdin_file=False) == 0
+    first, last = map(json.loads, capsys.readouterr().out.splitlines())
+    assert "reply" not in first and "will wake you" in first["outcome"]
+    assert (last["status"], last["reply"], last["outcome"]) == ("settled", "PONG", "@researcher answered.")
+    assert len(set(asked)) == 1 and not dm_file.exists()
+
+
 # ── plaintext tempfile lifecycle (peer stdin transport) ─────────────────────
 
 

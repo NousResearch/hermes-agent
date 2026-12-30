@@ -27,6 +27,8 @@ def outcome_line(to: str, entry: dict) -> str:
                  "waiting_clarify": "it is waiting for its own user to answer a question",
                  "paused": "it is not starting new turns (restarting or updating)",
                  "working": "its turn is still running"}.get(str(state or ""), "it has not finished")
+        if entry.get("reply_will_wake_you"):
+            return f"{to} has not answered yet: {where}. Its answer will wake you when it comes; tell your user, do not resend."
         return (f"{to} never answered within the wait: {where}. The request is still on their side and its "
                 "answer will NOT wake you; tell your user, do not resend.")
     if status == "ambiguous":

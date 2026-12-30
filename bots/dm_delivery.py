@@ -44,8 +44,10 @@ _DM_DIR_NAME = "hermes-dm"
 _DM_STALE_SECONDS = 24 * 60 * 60
 _LIVE_WAIT_SECONDS = 300
 # A live owner may run a turn past one wait window, but each waiting runner holds ~46 MB and the
-# sender's notify slot: past this the runner reports pending (do not resend) and exits.
+# sender's notify slot: past this the runner reports pending (do not resend) and exits, unless the
+# owner says that turn is still live. Then it reports once and stays for the reply (#179376).
 _LIVE_WAIT_MAX_SECONDS = 30 * 60
+_ANSWER_COMING = frozenset({"working", "waiting_approval", "waiting_clarify"})
 
 # '<peer>/<agent>' — peer names are lowercase (``hermes peer`` normalizes them).
 _PEER_TARGET_RE = re.compile(r"^([a-z0-9][a-z0-9_-]{0,63})/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})$")
@@ -503,11 +505,22 @@ def _wait_live_dm(home: str, delivery_id: str, *, dm_file: str | os.PathLike | N
     from bots.live_delivery import await_delivery, cancel_queued_delivery, owner_holds_delivery
 
     deadline = time.monotonic() + _LIVE_WAIT_MAX_SECONDS
-    missed, unreachable = 0, False
+    missed, unreachable, told = 0, False, False
     while True:
         record = await_delivery(home, delivery_id, max(0.0, min(_LIVE_WAIT_SECONDS, deadline - time.monotonic())))
-        if record is None or record["status"] not in ("queued", "claimed") or time.monotonic() >= deadline:
+        if record is None or record["status"] not in ("queued", "claimed"):
             break
+        if time.monotonic() >= deadline:
+            # The intent this asks through is swept after _DM_STALE_SECONDS, which ends the longest wait.
+            state = _live_target_state(dm_file)
+            if state not in _ANSWER_COMING:
+                record = await_delivery(home, delivery_id, 0)  # it may have settled while we asked
+                break
+            if not told:
+                told = True
+                print(_live_report(home, dict(status=record["status"], delivery_id=delivery_id, target_state=state,
+                                              reply_will_wake_you=True)), flush=True)
+            deadline = time.monotonic() + _LIVE_WAIT_SECONDS
         try:
             held = owner_holds_delivery(home, record)
         except Exception:
@@ -547,11 +560,15 @@ def _wait_live_dm(home: str, delivery_id: str, *, dm_file: str | os.PathLike | N
         # plaintext) — the live branch returns before _run_delivery's own unlink.
         _unlink_dm_file(_live_intent_file(dm_file))
         _unlink_dm_file(str(dm_file))
-    from bots.dm_outcome import outcome_line
+    print(_live_report(home, payload))
+    return 0 if status in ("settled", "queued", "claimed") else 1
+
+
+def _live_report(home: str, payload: dict) -> str:
+    from bots.dm_outcome import outcome_line  # health: allow PLC0415 -- run by path, before bots is importable
 
     who = f"@{Path(home).name}" if Path(home).parent.name == "profiles" else "Your teammate"
-    print(json.dumps({"outcome": outcome_line(who, payload), **payload}))
-    return 0 if status in ("settled", "queued", "claimed") else 1
+    return json.dumps({"outcome": outcome_line(who, payload), **payload})
 
 
 def _live_target_state(dm_file: str | os.PathLike | None) -> Optional[str]:
@@ -688,7 +705,8 @@ def _start_delivery(argv: list[str], content: str, label: str, *, stdin_file: bo
                     detail=_NOTIFY_ONLY_DETAIL), record, label))
             command = _delivery_command(argv, dm_file, stdin_file=False, profile_home=profile_home, author=author)
             notification = json.loads(_spawn_delivery(command, label, delivery_id=record["delivery_id"],
-                                                      task_id=task_id, agent=agent, wake=wake))
+                                                      task_id=task_id, agent=agent, wake=wake,
+                                                      heartbeat=_LIVE_WAIT_MAX_SECONDS + 60))
             result = dict(status=record["status"], delivery_id=record["delivery_id"], to=label,
                           detail="Durably queued for the live Bot Chat owner. Do NOT wait or resend; finish your turn.")
             if notification.get("error"):
@@ -731,13 +749,14 @@ def _with_target_state(result: dict, record: dict, label: str) -> dict:
 
 def _spawn_delivery(command: str, label: str, *, dm_file: Optional[str] = None, delivery_id: Optional[str] = None,
                     task_id: Optional[str], agent: Any, wake: Any = "notify",
-                    completion_chars: int = REPLY_COMPLETION_CHARS) -> str:
+                    completion_chars: int = REPLY_COMPLETION_CHARS, heartbeat: int = 0) -> str:
     """Launch the cleanup-owning runner and transfer file ownership on ack. ``dm_file``
     is None for relay deliveries (the waiter watches a reply file; envelope artifacts
     are owned/swept by ``bots/relay.py``), which pass the envelope id as ``delivery_id``
     instead. The ack is ``queued`` + ``delivery_id`` like the live-owner branch: hand-off
     to a background process, never a delivery receipt. A list ``wake`` collects the runner for
-    one fan-out process to join (it owns ``dm_file`` from here); ``"none"`` runs it unwatched."""
+    one fan-out process to join (it owns ``dm_file`` from here); ``"none"`` runs it unwatched.
+    ``heartbeat`` (seconds) wakes the sender with what a runner still waiting has printed by then."""
     if isinstance(wake, list):
         delivery_id = delivery_id or (_dm_delivery_id(dm_file) if dm_file else "")
         wake.append(dict(command=command, label=label, dm_file=dm_file, delivery_id=delivery_id))
@@ -749,7 +768,7 @@ def _spawn_delivery(command: str, label: str, *, dm_file: Optional[str] = None, 
         from hermes_cli._startup_fast import project_root_str
         raw = terminal_tool(command, background=True, notify_on_complete=wake != "none", task_id=task_id,
                             workdir=project_root_str(), _host_local=True,
-                            _completion_output_chars=completion_chars)
+                            _completion_output_chars=completion_chars, heartbeat=heartbeat)
         try:
             parsed = json.loads(raw)
         except (ValueError, TypeError):

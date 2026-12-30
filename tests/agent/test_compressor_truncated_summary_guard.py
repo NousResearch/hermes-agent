@@ -17,8 +17,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import context_compressor
-from agent.context_compressor import (
+from agent.compaction import context_compressor
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _is_summary_refusal,
     _response_finish_reason,
@@ -221,7 +221,7 @@ class TestGenerateSummaryTruncationGuard:
         )
         msgs = _msgs()
         # Native Gemini adapter error shape cannot be emitted by the OpenAI-compat FakeLLMServer.
-        with patch("agent.context_compressor.call_llm", side_effect=call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", side_effect=call_llm):
             result = c.compress(msgs, current_tokens=999999, force=True)
 
         assert result == msgs

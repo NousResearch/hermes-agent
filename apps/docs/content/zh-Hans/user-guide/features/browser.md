@@ -58,7 +58,9 @@ print(js("[...document.querySelectorAll('article h2 a')].slice(0, 10).map(a => a
 
 **截图。** 在具备原生视觉能力的模型上，`capture_screenshot()` 保存的图片会附加到工具结果中，模型直接查看。纯文本模型会被告知以文本为主（`page_info()`、`js()`、`fill_input()`），仍可把保存的路径交给 `vision_analyze`。在消息平台上，您可以让 Agent 把截图发给您——它会以原生图片附件送达。
 
-**参数。** 除 `code` 外，该工具还接受 `timeout_s`（默认 300，最大 1800）和 `session`。每个 `session` 名称拥有自己的驱动进程和自己的浏览器（本地是独立的 Chromium，云端提供商则是独立的云端浏览器），因此并行的子 Agent 或同时进行的聊天不会互相干扰同一个浏览器。省略 `session` 则使用共享的默认会话，一次只做一件浏览任务时完全够用。开启[真实 profile 浏览](#real-profile-browsing-use-your-own-logins)后，该工具还会提供一个 `local` 参数（见该小节）。
+**参数。** 除 `code` 外，该工具还接受 `timeout_s`（默认 300，最大 1800）和 `session`。每个 `session` 名称拥有自己的驱动进程和自己的浏览器（本地是独立的 Chromium，云端提供商则是独立的云端浏览器）；在您自己连接的浏览器上则是自己的标签页，因此并行的子 Agent 或同时进行的聊天不会互相干扰同一个浏览器。省略 `session` 的调用共用一个驱动进程，但每个对话（聊天、子 Agent、定时任务的一次运行）都操作自己的标签页，因此在同一个共享浏览器（`/browser connect`、`browser.cdp_url`）上，不会接着操作其他对话的页面。如需在多个对话（例如子 Agent）中继续操作同一页面，请在双方传入相同的 `session` 名称。在您自己连接的浏览器上，每个对话结束后会保留其标签页。开启[真实 profile 浏览](#real-profile-browsing-use-your-own-logins)后，该工具还会提供一个 `local` 参数（见该小节）。
+
+如果 [API 服务器](./api-server.md)的客户端在请求 `/v1/responses` 或 `/v1/runs` 时自行发送 `conversation_history`，则每个请求都是一个新对话，因此会使用新的标签页，即使重复使用同一个 `conversation` 名称也是如此。如需一直使用同一个标签页，请在每个请求中发送相同的 `X-Hermes-Session-Key` 请求头（在 `/v1/runs` 上也可以发送相同的 `session_id`）。
 
 :::note
 `browser_exec` 会在您的机器上执行模型编写的 Python，因此只提供给同时拥有 `terminal` 工具集的会话。未配置终端访问的平台（例如受限的消息平台）不会获得浏览器。

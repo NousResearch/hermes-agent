@@ -40,10 +40,10 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { $browserPages, type BrowserPage, forgetBrowserPage } from '@/store/browser-pages'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
-  $browserPages,
   $dockedVisiblePreviewTabs,
   $offscreenPreviewOpen,
   $poppedBrowserTabIds,
@@ -51,16 +51,15 @@ import {
   $previewTabs,
   $visiblePreviewTabs,
   adoptPersistedBrowserTab,
-  type BrowserPage,
   closeRightRailTab,
   discardDraftAndCloseTab,
-  forgetBrowserPage,
   isPreviewSelectionHeld,
   isSilentPreviewTabUpdate,
   markBrowserTabPopped,
   newBrowserTab,
   popOutBrowserTab,
   preferredVisibleTabId,
+  previewTabInAnyProfile,
   type PreviewTarget,
   setPreviewTabPinned
 } from '@/store/preview'
@@ -333,6 +332,14 @@ export function watchPreviewTiles(): void {
       reveal()
     }
   })
+  // Registered after the mirror on the same `$dockedVisiblePreviewTabs` atom:
+  // when a previously parked tab enters the tree on focus change, `reveal()`
+  // above ran before the mirror adopted it, so front it once adoption finishes.
+  $dockedVisiblePreviewTabs.listen(() => {
+    if (!isPreviewSelectionHeld() && !isSilentPreviewTabUpdate()) {
+      reveal()
+    }
+  })
   $previewReveal.listen(request => {
     if (!request || !$portalShell.get() || !targetFor(request.id)) {
       return
@@ -437,16 +444,18 @@ export function watchPreviewTiles(): void {
 const HIDDEN_LIVE_PREVIEW_LIMIT = 8
 
 /** A page (live Browser guest or rendered HTML) whose body must survive
- *  being out of view; a text peek is cheap to re-render. */
+ *  being out of view; a text peek is cheap to re-render. Looked up in every
+ *  profile's rail: switching to another bot's chat swaps the view onto that
+ *  profile, and the page left behind is still an open, hidden tab. */
 function keepsLiveBody(tabId: string): boolean {
-  const target = targetFor(tabId)
+  const target = previewTabInAnyProfile(tabId)?.target
 
   return target?.kind === 'url' || target?.previewKind === 'html'
 }
 
 /** A tab whose session left the screen keeps its live body when it is a page
- *  still open in this profile's rail (`targetFor` reads it) and not popped
- *  out (the pop-out window owns that guest). */
+ *  still open in some profile's rail (`keepsLiveBody` reads them all) and not
+ *  popped out (the pop-out window owns that guest). */
 const retainHiddenPreview = (tabId: string) => keepsLiveBody(tabId) && !$poppedBrowserTabIds.get().has(tabId)
 
 const watchPreviewTileMirror = paneMirror<{ id: string }>({

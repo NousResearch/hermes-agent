@@ -458,7 +458,11 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
     files.sort((a, b) => a.path.localeCompare(b.path))
     await fillUntrackedCounts(cwd, files)
 
-    return { files, base: null }
+    // The pane's bulk actions reach the changes past the cap too, so it says how many there are, and
+    // how many are whole new folders (one row each, with a trailing slash).
+    const newFolders = status.files.filter(file => file.path.endsWith('/')).length
+
+    return { files, base: null, total: status.files.length, newFolders }
   } catch {
     return { files: [], base: null }
   }
@@ -740,9 +744,12 @@ async function reviewShipInfo(repoPath, ghBin, gitBin?: string | null) {
     return { ghReady: false, pr: null }
   }
 
-  const auth = await runGh(['auth', 'status'], cwd, ghBin)
+  // `auth status` exits 1 when ANY stored account or host is stale; `repo view`
+  // then asks whether the login gh uses for THIS repository works.
+  const ready =
+    (await runGh(['auth', 'status'], cwd, ghBin)).ok || (await runGh(['repo', 'view', '--json', 'url'], cwd, ghBin)).ok
 
-  if (!auth.ok) {
+  if (!ready) {
     return { ghReady: false, pr: null }
   }
 

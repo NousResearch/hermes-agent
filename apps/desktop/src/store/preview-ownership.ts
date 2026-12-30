@@ -8,12 +8,15 @@
  * this tab?" here; `preview.ts` owns the tab list and its storage.
  */
 
-import { atom, computed } from 'nanostores'
+import { atom, computed, type ReadableAtom } from 'nanostores'
+
+import { desktopFsRequestRouteKey } from '@/lib/desktop-fs'
 
 import type { PreviewTab } from './preview'
 import { normalizeProfileKey } from './profile'
-import { $activeSessionId, $sessions, sessionMatchesStoredId } from './session'
-import { $focusedStoredSessionId } from './session-focus'
+import { roomPageOwner } from './room-views'
+import { $activeSessionId, $selectedStoredSessionId, $sessions, sessionMatchesStoredId } from './session'
+import { $focusedStoredSessionId, $visibleChatSessions } from './session-focus'
 
 // An ownerless tab opened while a live chat was on screen whose stored id had
 // not arrived yet (the agent's open_preview right after the first send): the
@@ -85,18 +88,21 @@ export interface OwnerIdentity {
   ownOnly?: boolean
   /** Normalized profile whose pins the owner shares; null = the view's. */
   profile: null | string
+  /** Set when a group-chat bot asks (`roomPageOwner`). */
+  room?: string
   runtimeId: null | string
   sessionId: null | string
 }
 
 export function ownerIdentity(owner: PreviewOwner): OwnerIdentity {
   if (owner === null || typeof owner !== 'object') {
-    return { profile: null, runtimeId: null, sessionId: owner }
+    return { profile: null, room: roomPageOwner(owner), runtimeId: null, sessionId: owner }
   }
 
   return {
     ownOnly: owner.ownOnly,
     profile: owner.profile ? normalizeProfileKey(owner.profile) || 'default' : null,
+    room: roomPageOwner(owner.runtimeId, owner.sessionId),
     runtimeId: owner.runtimeId,
     sessionId: owner.sessionId
   }
@@ -130,7 +136,9 @@ function ownsTab(tab: PreviewTab, who: OwnerIdentity, inView: boolean): boolean 
 }
 
 /** `who`'s tabs in bucket `key`: its own, plus the bucket's pins when it is
- *  `who`'s profile (never under `ownOnly`). `viewKey` is the bucket on screen. */
+ *  `who`'s profile (never under `ownOnly`). `viewKey` is the bucket on screen.
+ *  A group chat's page is pinned only to be seen: that group chat's bot reaches
+ *  it and no other page, and no other chat reaches it. */
 export function bucketTabsFor(
   tabs: readonly PreviewTab[],
   who: OwnerIdentity,
@@ -139,18 +147,39 @@ export function bucketTabsFor(
 ): PreviewTab[] {
   const sharesPins = !who.ownOnly && key === (who.profile ?? viewKey)
 
-  return tabs.filter(tab => (tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey))
+  return tabs.filter(tab =>
+    tab.room || who.room ? tab.room === who.room : (tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey)
+  )
 }
 
-/** The primary's selection names a session the list already holds — one being
+/** The machine and profile a file opened for `sessionId` is read from and saved to. */
+export function previewFileMachine(sessionId: null | string | undefined): string {
+  return desktopFsRequestRouteKey({ sessionScope: { sessionId: currentSessionId(sessionId) } })
+}
+
+/** The tabs a file opened for `sessionId` may reuse. A pin is shared by every
+ *  chat, but the same path on another machine is another file. */
+export function tabsOnSameMachine(tabs: readonly PreviewTab[], sessionId: null | string | undefined): PreviewTab[] {
+  const machine = previewFileMachine(sessionId)
+
+  return tabs.filter(tab => !tab.pinned || previewFileMachine(tab.sessionId) === machine)
+}
+
+/** The FOCUSED selection names a session the list already holds — one being
  *  resumed — rather than a stored id no row carries yet, which can only be the
  *  active runtime's own id arriving. */
 export const $selectionIsListed = computed([$focusedStoredSessionId, $sessions], (sessionId, sessions) =>
   Boolean(sessionId && sessions.some(session => sessionMatchesStoredId(session, sessionId)))
 )
 
-/** What the drawer is showing for: the focused session and the runtime on
- *  screen (see `$visiblePreviewTabs`). */
+/** The PRIMARY's selection names such a listed session. Read from the
+ *  primary's selection, never the focused split chat: a tile in front must not
+ *  hide a draft primary's pending runtime tab (HADESK-1349). */
+export const $primarySelectionIsListed = computed([$selectedStoredSessionId, $sessions], (sessionId, sessions) =>
+  Boolean(sessionId && sessions.some(session => sessionMatchesStoredId(session, sessionId)))
+)
+
+/** What the FOCUSED session's drawer is showing for (see `$visiblePreviewTabs`). */
 export interface DrawerView {
   activeRuntime: null | string
   focusedIsTile: boolean
@@ -160,20 +189,158 @@ export interface DrawerView {
   sessionId: null | string
 }
 
-/** True when the focused session's drawer shows `tab`: its own tabs and pins,
- *  plus — for the primary, never under a listed session — the tabs its runtime
- *  opened before its stored id arrived. */
-export function drawerShowsTab(tab: PreviewTab, view: DrawerView): boolean {
+/** Every chat surface on screen at once, for the mounted drawer (see
+ *  `$mountedPreviewTabs`). */
+export interface SplitDrawerView {
+  activeRuntime: null | string
+  pending: ReadonlyMap<string, string>
+  primarySelectionIsListed: boolean
+  primaryVisible: boolean
+  rotated: ReadonlyMap<string, string>
+  visibleSessionIds: ReadonlyArray<null | string>
+}
+
+function drawerShowsTabFor(
+  tab: PreviewTab,
+  view: {
+    activeRuntime: null | string
+    pending: ReadonlyMap<string, string>
+    primary: boolean
+    primarySelectionIsListed: boolean
+    rotated: ReadonlyMap<string, string>
+    visibleSessionIds: ReadonlyArray<null | string>
+  }
+): boolean {
+  const ownTab = view.visibleSessionIds.some(sessionId => tabVisibleTo(tab, sessionId, view.rotated, view.pending))
+
   return (
-    tabVisibleTo(tab, view.sessionId, view.rotated, view.pending) ||
-    (!view.focusedIsTile &&
-      !view.selectionIsListed &&
+    ownTab ||
+    (view.primary &&
+      !view.primarySelectionIsListed &&
       tab.sessionId == null &&
       view.activeRuntime !== null &&
       view.pending.get(tab.id) === view.activeRuntime)
   )
 }
 
+/** True when the focused session's drawer shows `tab`: its own tabs and pins,
+ *  plus — for the primary, never under a listed session — the tabs its runtime
+ *  opened before its stored id arrived. */
+export function drawerShowsTab(tab: PreviewTab, view: DrawerView): boolean {
+  return drawerShowsTabFor(tab, {
+    activeRuntime: view.activeRuntime,
+    pending: view.pending,
+    primary: !view.focusedIsTile,
+    primarySelectionIsListed: view.selectionIsListed,
+    rotated: view.rotated,
+    visibleSessionIds: [view.sessionId]
+  })
+}
+
+/** True when any chat surface on screen shows `tab`: the own tabs and pins of
+ *  every visible chat, plus — for a visible primary, never under a listed
+ *  session — the tabs its runtime opened before its stored id arrived. */
+export function drawerShowsTabAcrossChats(tab: PreviewTab, view: SplitDrawerView): boolean {
+  return drawerShowsTabFor(tab, {
+    activeRuntime: view.activeRuntime,
+    pending: view.pending,
+    primary: view.primaryVisible,
+    primarySelectionIsListed: view.primarySelectionIsListed,
+    rotated: view.rotated,
+    visibleSessionIds: view.visibleSessionIds
+  })
+}
+
+/** Every visible split chat's ALREADY-SHOWN tabs, with reference stability so
+ *  unrelated layout edits do not re-mount panes. A brand-new preview opened by
+ *  an unfocused background chat stays parked until its owner is focused so it
+ *  cannot open a surprise column or take over a hidden tool panel. */
+export function createMountedPreviewTabs(
+  tabsStore: ReadableAtom<PreviewTab[]>,
+  focusedTabsStore: ReadableAtom<PreviewTab[]>
+): ReadableAtom<PreviewTab[]> {
+  let shown: PreviewTab[] = []
+  const mountedIds = new Set<string>()
+
+  return computed(
+    [
+      tabsStore,
+      focusedTabsStore,
+      $visibleChatSessions,
+      $rotatedSessionIds,
+      $pendingRuntimeByTab,
+      $activeSessionId,
+      $primarySelectionIsListed
+    ],
+    (tabs, focusedTabs, visibleChats, rotated, pending, activeRuntime, primarySelectionIsListed) => {
+      const focusedIds = new Set(focusedTabs.map(tab => tab.id))
+
+      for (const id of focusedIds) {
+        mountedIds.add(id)
+      }
+
+      const next = tabs.filter(
+        tab =>
+          focusedIds.has(tab.id) ||
+          (mountedIds.has(tab.id) &&
+            drawerShowsTabAcrossChats(tab, {
+              activeRuntime,
+              pending,
+              primarySelectionIsListed,
+              primaryVisible: visibleChats.primaryVisible,
+              rotated,
+              visibleSessionIds: visibleChats.sessionIds
+            }))
+      )
+
+      mountedIds.clear()
+
+      for (const tab of next) {
+        mountedIds.add(tab.id)
+      }
+
+      if (next.length === shown.length && next.every((tab, index) => tab === shown[index])) {
+        return shown
+      }
+
+      shown = next
+
+      return next
+    }
+  )
+}
+
+/** Composer target for flushing annotations from `tabId`: an unpinned tab owned
+ *  by a visible split chat routes back to its owner's composer even if the
+ *  pointer brushed across a sibling split on the way to the page; shared pins
+ *  stay on the active composer. */
+export function previewTabComposerTarget(tabs: readonly PreviewTab[], tabId: string | undefined): string {
+  if (!tabId) {
+    return 'active'
+  }
+
+  const tab = tabs.find(item => item.id === tabId)
+
+  if (!tab || tab.pinned || !tab.sessionId) {
+    return 'active'
+  }
+
+  const owner = currentSessionId(tab.sessionId)
+
+  if (!owner) {
+    return 'active'
+  }
+
+  const visible = $visibleChatSessions.get()
+
+  if (visible.primaryVisible && currentSessionId($selectedStoredSessionId.get()) === owner) {
+    return 'main'
+  }
+
+  const tileId = visible.sessionIds.find(id => id != null && currentSessionId(id) === owner)
+
+  return tileId ? `tile:${tileId}` : 'active'
+}
 export function setPendingRuntime(tabId: string, runtimeId: null | string): void {
   const current = $pendingRuntimeByTab.get()
 

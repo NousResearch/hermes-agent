@@ -4,7 +4,6 @@ import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-re
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
 import { lightToolsDir } from './light-tools'
-import type { GatewayEndpoint } from './local-gateway'
 import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, GATEWAY_RESTART_CLIENT_TIMEOUT_MS, gatewayOwnerProfile, gatewayRestartReason, localGatewayDial, nativeGatewayHttpHeaders, primaryGatewayLaunch, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { attachRunningLocalGateway, profileBeforeConnect } from './local-gateway-attach'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
@@ -74,7 +73,6 @@ import {
   packagedReleaseChannel
 } from './app-version'
 import { installApplicationMenuAfterFirstWindow } from './application-menu-startup'
-import { joinBackendApiUrl } from './backend-api-url'
 import { stopBackendChild as stopBackendChildImpl, waitForBackendExit } from './backend-child'
 import {
   execText,
@@ -185,7 +183,6 @@ import {
   profileRemoteOverride,
   type ProfileRouteOptions,
   profileSshOverride,
-  type RegistryBackendRequestScope,
   resolveAuthMode,
   resolveProfileApiRequest,
   resolveProfileBackendRoute,
@@ -297,7 +294,7 @@ import {
   terminalScriptExtension,
   tuiResumeArgs
 } from './external-terminal'
-import { f12ShortcutDecision, toF12KeyboardEventPayload } from './f12-shortcut'
+import { f12ShortcutDecision, toF12KeyboardEventPayload, toggleDevTools } from './f12-shortcut'
 import { resolveLaunchFacts, sshGatewayAttachEnabled } from './feature-flags'
 import {
   installFindShortcut,
@@ -309,7 +306,7 @@ import { createFirstRunSetupGate, type LocalSetupKind, reachesEveryWindow } from
 import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout, resolveVersionRoot } from './fs-probes'
 import { type ConnectionsChange, createDesktopGatewayConnectionsStore, type RegistrySnapshots } from './gateway-connections-store'
-import { downloadViaTokenToFile as downloadViaNativeGatewayToFile } from './gateway-download-transport'
+import { createGatewayDownloader, type GatewayFileConnection } from './gateway-download-router'
 import type {
   GatewayFileSaveContext,
   GatewayFileSaveDeps,
@@ -317,8 +314,7 @@ import type {
   GatewaySaveDialogOptions,
   GatewaySaveDialogResult
 } from './gateway-file-download'
-import { finalizeGatewayDownload, gatewayFilePath, gatewayFileRequestPaths, resolveGatewayFileBackend, saveGatewayDownload } from './gateway-file-download'
-import { downloadViaOauthSessionToFile, downloadViaTokenToFile } from './gateway-file-download-transport'
+import { gatewayFilePath, gatewayFileRequestPaths, resolveGatewayFileBackend, saveGatewayDownload } from './gateway-file-download'
 import { registerLocalGatewayService } from './gateway-service'
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
 import { resolveGatewayVersion } from './gateway-version'
@@ -364,6 +360,7 @@ import { snapHudBounds } from './hud-snap'
 import { createHudSnapShortcut } from './hud-snap-shortcut'
 import { buildHudWindowUrl } from './hud-url'
 import { linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
+import { fetchImageUrl } from './image-fetch'
 import { assertLocalBackendAllowed, INSTALL_STAMP, installShape, isLightVariant } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
 import { createKeepAwakeController } from './keep-awake-controller'
@@ -395,7 +392,7 @@ import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-li
 import { createLocalFileUploader, requestPayload, writePayload } from './local-file-upload'
 import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
-import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
+import { readBridged, resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
 import { resolveDesktopClientVersion } from './local-runtime-version'
 import { localSkinProfileKey, registerLocalSkinIpc } from './local-skin'
 import { ACTIVE_LOG_POLL_MS, planLogRotation, reclaimActiveLogIfOversized } from './log-rotation'
@@ -509,6 +506,7 @@ import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
 import { backupSource, checkTransferBackend, invalidateLocalGatewayRoute, profileRequestSource, sendProfileApiRequest } from './profile-api-redial'
+import { createProfileArchiveDownloader } from './profile-archive-download'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
   assertLocalProfileCanStart,
@@ -546,6 +544,7 @@ import {
 import {
   createQuickEntryShortcut,
   createQuickEntrySubmitRelay,
+  parseQuickEntrySettingsPatch,
   parseQuickEntrySubmit,
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
@@ -740,13 +739,14 @@ import {
   reportFailedMacUpdate
 } from './updater/relaunch'
 import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
+import { localUpdateAllRow, runningWorkRefusal } from './updater/running-work'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
 import { registerUserDeviceIpc } from './user-device/ipc'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
 import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
-import { windowAcceleratorAction } from './window-accelerator'
+import { toggleWindowFullscreen, windowAcceleratorAction } from './window-accelerator'
 import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
 import { type WindowChromeKind } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
@@ -759,6 +759,7 @@ import { windowMenuTemplate } from './window-menu'
 import { createWindowOpenHandler } from './window-open-policy'
 import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
 import { wireWindowReveal } from './window-reveal'
+import { registerWindowShortcutOwnership } from './window-shortcut-ownership'
 import {
   bindGeometryPersistence,
   computeWindowOptions,
@@ -1855,10 +1856,9 @@ function registerMediaProtocol(): void {
       // as-is; bridge it to a UNC/drive form first, same as directory reads.
       // The protocol handler already percent-decoded the pathname, so this
       // boundary bridges only — re-decoding/stripping would corrupt the path.
-      const { resolvedPath } = await resolveReadableFileForIpc(await resolveMediaStreamFile(filePath), {
-        automatic: true,
-        purpose: 'Media stream'
-      })
+      const { resolvedPath } = await readBridged(await resolveMediaStreamFile(filePath), bridgedPath =>
+        resolveReadableFileForIpc(bridgedPath, { automatic: true, purpose: 'Media stream' })
+      )
 
       return resolvedPath
     },
@@ -2012,6 +2012,7 @@ const remoteWsHeaderStore = createRemoteWsHeaderStore()
 const previewWatchers = new Map()
 let previewShortcutActive = false
 const f12ShortcutActiveWindows = new Set<number>()
+const f11ShortcutActiveWindows = new Set<number>()
 
 let bootProgressState = {
   error: null,
@@ -3319,7 +3320,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
     if (appInstallerMod) {
       const payload: PayloadInfo | null = isLightVariant() ? null : requireBundledPayload(mechanism)
-      const handoff = payload ? packageUpdateHandoff(payload) : { teardown: teardownBundledBackend, restore: () => restoreBundledBackend() }
+      const handoff = payload ? packageUpdateHandoff(payload) : { activeWork: undefined, teardown: teardownBundledBackend, restore: () => restoreBundledBackend() }
 
       return appInstallerMod.createAppInstallerStrategy(
         {
@@ -3330,7 +3331,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
           feedBaseUrl: resolveDesktopFeedBaseUrl(), identityName: PRODUCT_IDENTITY.msixAppIdWithOrg,
           appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
           log: rememberLog, teardownBundledBackend: handoff.teardown, restoreBundledBackend: handoff.restore,
-          emitUpdateProgress
+          emitUpdateProgress, activeWork: handoff.activeWork
         },
         target
       )
@@ -3342,7 +3343,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
       return storeMod.createStoreStrategy({
         python: payload.storePython, module: 'hermes_cli.windows_store_update',
-        pythonPath: payloadPythonPath(payload), env: process.env,
+        pythonPath: payloadPythonPath(payload), env: process.env, channel: resolveUpdaterChannelFromStamp(),
         windowHandle: () => (BrowserWindow.getFocusedWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
         appVersion: app.getVersion(), teardown: handoff.teardown, restore: handoff.restore,
         emitProgress: emitUpdateProgress, quit: () => app.quit(),
@@ -4134,7 +4135,7 @@ const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =
 //
 // Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
 // only this apply action changed.
-async function applyUpdates(): Promise<UpdaterApplyResultWire> {
+async function applyUpdates(opts?: { confirmActiveWork?: boolean }): Promise<UpdaterApplyResultWire> {
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     const declined = await declinedRestartForUnsavedEdits()
 
@@ -4160,7 +4161,8 @@ async function applyUpdates(): Promise<UpdaterApplyResultWire> {
 
       const packaged: UpdaterStrategy | null = await resolvePackagedUpdateStrategy()
       const strategy: UpdaterStrategy = packaged ?? (await resolveCheckoutUpdateStrategy())
-      const result: UpdaterApplyResultWire = await desktopMetrics.trackUpdateApply(packaged, strategy)
+      const refusal = await runningWorkRefusal(strategy, opts?.confirmActiveWork === true)
+      const result: UpdaterApplyResultWire = refusal ?? (await desktopMetrics.trackUpdateApply(packaged, strategy, opts))
       handedOff = result.handedOff === true
 
       return result
@@ -5167,31 +5169,11 @@ async function resourceBufferFromUrl(rawUrl) {
     return { buffer, mimeType: mimeTypeForPath(resolvedPath) }
   }
 
-  const parsed = new URL(rawUrl)
-  const client = parsed.protocol === 'https:' ? https : http
+  if (/^https?:/i.test(rawUrl)) {
+    return fetchImageUrl(rawUrl)
+  }
 
-  return new Promise((resolve, reject) => {
-    const req = client.get(parsed, res => {
-      if ((res.statusCode || 500) >= 400) {
-        reject(new Error(`Failed to fetch ${rawUrl}: ${res.statusCode}`))
-        res.resume()
-
-        return
-      }
-
-      const chunks: Buffer[] = []
-      res.on('error', reject)
-      res.on('data', chunk => chunks.push(chunk))
-      res.on('end', () => {
-        resolve({
-          buffer: Buffer.concat(chunks),
-          mimeType: res.headers['content-type'] || 'application/octet-stream'
-        })
-      })
-    })
-
-    req.on('error', reject)
-  })
+  throw new Error('Unsupported image URL: ' + rawUrl)
 }
 
 async function saveImageFromUrl(rawUrl) {
@@ -5962,20 +5944,6 @@ function buildApplicationMenu() {
   return Menu.buildFromTemplate(template)
 }
 
-function toggleDevTools(window) {
-  // DevTools is enabled in packaged builds so users can diagnose renderer
-  // issues without needing a dev build. Trade-off: tiny attack surface
-  // increase versus a much better support story when WS connection or
-  // CSP issues surface in the field.
-  const { webContents } = window
-
-  if (webContents.isDevToolsOpened()) {
-    webContents.closeDevTools()
-  } else {
-    webContents.openDevTools({ mode: 'detach' })
-  }
-}
-
 function installDevToolsShortcut(window) {
   // Only Ctrl+Shift+I (or Cmd+Opt+I on Mac) opens DevTools.
   // F12 is explicitly blocked so Chromium's built-in handler doesn't open it.
@@ -6028,13 +5996,25 @@ function installPreviewShortcut(window) {
   window.on('focus', () => windowFocusClock.noteFocus(window))
 
   window.webContents.on('before-input-event', (event, input) => {
-    const action = windowAcceleratorAction(input, IS_MAC, windowFocusClock.msSinceFocus(window))
+    const action = windowAcceleratorAction(
+      input,
+      IS_MAC,
+      windowFocusClock.msSinceFocus(window),
+      f11ShortcutActiveWindows.has(window.webContents.id)
+    )
 
     // A ⌘W/⌘R that auto-repeats or lands right as focus arrives belongs to
     // the app that just lost focus (#105498). Claim it so the renderer's
     // keybind doesn't act on it either, and do nothing.
     if (action === 'swallow') {
       event.preventDefault()
+
+      return
+    }
+
+    if (action === 'toggle-fullscreen') {
+      event.preventDefault()
+      toggleWindowFullscreen(window)
 
       return
     }
@@ -6938,13 +6918,6 @@ function isSavedCloudConnectionUrl(baseUrl) {
 const ensureNativeAccessToken: (baseUrl: string, options?: NativeAccessTokenOptions) => Promise<string | null> =
   nativeAccessTokenCoordinator.ensure
 
-interface GatewayFileConnection extends RegistryBackendRequestScope {
-  gatewayEndpoint?: GatewayEndpoint
-  authMode?: 'oauth' | 'token' | 'native'
-  baseUrl: string
-  token?: null | string
-}
-
 interface GatewayFileSavePayload {
   sessionId?: string
   connectionId?: unknown
@@ -6964,6 +6937,16 @@ function gatewayFileRequestPath(
     ? pathForRegistryBackendRequest(requestPath, profile, connection)
     : pathWithGlobalRemoteProfile(requestPath, profile, profileRouteOptions(profile))
 }
+
+const downloadFromGateway = createGatewayDownloader<Session>({
+  ensureNativeAccessToken,
+  getSession: url => getOauthSessionForUrl(url),
+  headersFor: headersForRemoteRequest,
+  request: options => electronNet.request(options)
+})
+
+const showGatewaySaveDialog = (options: GatewaySaveDialogOptions): Promise<GatewaySaveDialogResult> =>
+  mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
 
 async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<GatewayFileSaveResult> {
   const filePath = gatewayFilePath(payload.path)
@@ -6988,50 +6971,11 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
     payload.downloadPath
   )
 
-  const deps: GatewayFileSaveDeps = {
-    showSaveDialog: (options: GatewaySaveDialogOptions): Promise<GatewaySaveDialogResult> =>
-      mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
-  }
+  const deps: GatewayFileSaveDeps = { showSaveDialog: showGatewaySaveDialog }
 
   return saveGatewayDownload(requestPaths, ctx, {
     ...deps,
-    download: async (requestPath: string, context: GatewayFileSaveContext): Promise<GatewayFileSaveResult> => {
-      const url: string = joinBackendApiUrl(connection.baseUrl, requestPath)
-
-      if (connection.authMode === 'oauth') {
-        return requestWithOauthFallback(connection.baseUrl, {
-          ensureNativeAccessToken,
-          requestWithBearer: (bearer: string): Promise<GatewayFileSaveResult> =>
-            downloadViaTokenToFile(url, null, context, deps, { bearer, remoteHeaders: headersForRemoteRequest(url) }),
-          requestWithCookie: (): Promise<GatewayFileSaveResult> =>
-            downloadViaOauthSessionToFile<Session>(url, context, {
-              ...deps,
-              getSession: getOauthSessionForUrl,
-              request: electronNet.request
-            })
-        })
-      }
-
-      // A canonical local gateway authenticates with its native descriptor
-      // headers; that transport also retries the connection phase and refuses
-      // redirects so a one-use grant never reaches a new target.
-      if (connection.gatewayEndpoint) {
-        return downloadViaNativeGatewayToFile(
-          url,
-          connection.token ?? null,
-          context,
-          (
-            response: http.IncomingMessage,
-            _statusCode: number,
-            _headers: http.IncomingHttpHeaders,
-            transport: { abort: () => void }
-          ): Promise<GatewayFileSaveResult> => finalizeGatewayDownload(response, context, transport.abort, deps),
-          { gatewayDescriptor: connection }
-        )
-      }
-
-      return downloadViaTokenToFile(url, connection.token ?? null, context, deps, { remoteHeaders: headersForRemoteRequest(url) })
-    },
+    download: (requestPath, context) => downloadFromGateway(connection, requestPath, context, deps),
     readDataUrl: (requestPath: string): Promise<string> => readGatewayFileDataUrl(connection, requestPath)
   })
 }
@@ -8952,7 +8896,7 @@ async function resolveRemoteBackend(
       log: rememberLog
     })
     // A plugin's launcher serves this route: the renderer lists the host's profiles, not its own.
-    connection.launcher = route.launcher
+    Object.assign(connection, { launcher: route.launcher, remoteProfile: route.remoteProfile })
   }
 
   return route.connectionId ? { ...connection, connectionId: route.connectionId } : connection
@@ -9323,6 +9267,7 @@ function profileRouteOptions(
     primaryProfile: primaryProfileKey(),
     localPrimaryOwner: primaryProfilePin.localOwner,
     profileRemoteOverride: Boolean(urlOverride || sshOverride),
+    profileUrlOverride: Boolean(urlOverride && !urlOverride.launcher && !sshOverride),
     // The primary profile's own backend resolves to a remote host (its
     // per-profile override, env, or global). Unknown sub-profiles on that
     // gateway must route THROUGH it, not spawn local backends (#88296).
@@ -10927,30 +10872,39 @@ function installPreviewGuestEscapeHatch() {
     contents.on('before-input-event', (event, input) => {
       const owner = BrowserWindow.fromWebContents(contents.hostWebContents ?? contents)
       const msSinceFocus = windowFocusClock.msSinceFocus(owner)
+      const hostOwnsF11 = Boolean(owner && f11ShortcutActiveWindows.has(owner.webContents.id))
 
-      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()), IS_MAC, msSinceFocus)) {
+      switch (previewGuestInputAction(input, Boolean(owner?.isFullScreen()), IS_MAC, msSinceFocus, hostOwnsF11)) {
         case 'exit-fullscreen': {
           event.preventDefault()
-
           if (owner && !owner.isDestroyed()) {
             owner.setFullScreen(false)
           }
-
           break
         }
+        case 'toggle-fullscreen':
+          event.preventDefault()
+          toggleWindowFullscreen(owner)
+          break
+
+        // The guest holds focus, so the owning renderer never saw this F11.
+        case 'forward-f11':
+          event.preventDefault()
+          if (owner && !owner.isDestroyed()) {
+            owner.webContents.send('hermes:f11-shortcut', toF12KeyboardEventPayload(input))
+          }
+          break
 
         case 'close-preview': {
           event.preventDefault()
           // The guest's own window (never main as a fallback for a lost owner).
           sendClosePreviewRequested(owner)
-
           break
         }
 
         // Plain ⌘W within FOCUS_GRACE_MS of activation: claim it, do nothing (#105498).
         case 'swallow': {
           event.preventDefault()
-
           break
         }
 
@@ -10965,7 +10919,7 @@ function installPreviewGuestEscapeHatch() {
  * Give the preview pane's `<webview>` guests a preload and a file:// gate (preview-file-scope.ts) — and ONLY
  * those guests. The pane's webview is the one `webview` tag in the app and it always carries a preview-family
  * partition, so the partition is the ownership key: any future webview that does not opt into that partition
- * inherits nothing from this mechanism.
+ * gets no preload at all, not even one it names itself; web security stays on for every guest.
  *
  * The preload (preview-guest-preload-entry.ts) never opens anything itself.
  * It forwards a clicked `_blank` anchor to the host renderer via
@@ -13360,11 +13314,11 @@ ipcMain.handle('hermes:ssh-config:resolve', async (_event, host) => {
       reject(new Error('SSH config resolution timed out.'))
     }, 10_000)
 
-    child.stdout?.on('data', chunk => {
-      stdout += String(chunk)
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk
     })
-    child.stderr?.on('data', chunk => {
-      stderr += String(chunk)
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk
     })
     child.once('error', error => {
       clearTimeout(timer)
@@ -13851,9 +13805,7 @@ ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
         if (connection.kind === 'local') {
           // The app-managed runtime updates through the same pipeline as the
           // Settings → Updates button (marker + venv gate + relaunch flow).
-          const result: any = await applyUpdates()
-
-          return { ...base, ok: result?.ok !== false, detail: result?.message || 'update started' }
+          return localUpdateAllRow(base, await applyUpdates())
         }
 
         if (connection.kind === 'ssh') {
@@ -14221,17 +14173,8 @@ registerPreviewSignins({
 // so nothing may subscribe to `app` at module-evaluation time.
 registerEditMenuShortcuts()
 
-ipcMain.on('hermes:f12ShortcutActive', (event, active) => {
-  if (active) {
-    f12ShortcutActiveWindows.add(event.sender.id)
-  } else {
-    f12ShortcutActiveWindows.delete(event.sender.id)
-  }
-})
-
-app.on('web-contents-created', (_event, contents) => {
-  contents.once('destroyed', () => f12ShortcutActiveWindows.delete(contents.id))
-})
+registerWindowShortcutOwnership(ipcMain, app, f12ShortcutActiveWindows, 'hermes:f12ShortcutActive')
+registerWindowShortcutOwnership(ipcMain, app, f11ShortcutActiveWindows, 'hermes:f11ShortcutActive')
 
 ipcMain.handle('hermes:requestMicrophoneAccess', async () => {
   if (!IS_MAC || typeof systemPreferences.askForMediaAccess !== 'function') {
@@ -14649,10 +14592,10 @@ async function dispatchRegistryApiRequest(
     ensure: () => request?.passive
       ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true, thisDeviceOnly })
       : backendDialClaims.run(`${backendDialKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}${thisDeviceOnly ? '#this-device' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, thisDeviceOnly })),
-    fetch: (current, currentPath) => fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
+    fetch: (current, currentPath) => request?.save ? request.save(current, currentPath) : fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
       upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
     forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),
-    pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET')
+    pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET', request?.body)
   })
 
   desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode)
@@ -14750,7 +14693,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
   // A profile rename tears down the old-name backend the same way; for a
   // primary rename the lifecycle has already made `default` the temporary
   // primary until the PATCH settles, so the request routes there.
-  const apiRoute = resolveProfileApiRequest(profile, request.path, profileRouteOptions(profile, request))
+  const apiRoute = resolveProfileApiRequest(profile, request.path, { ...profileRouteOptions(profile, request), requestBody: request.body })
 
   const routeProfile = profileRename
     ? profileRename.routeProfile
@@ -14773,7 +14716,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
       ensure: (targetProfile, ensureOpts) => ensureBackend(targetProfile, ensureOpts),
       fetch: (current, reqPath, fetchOpts) => {
         checkTransferBackend(request?.expectedTransferSource, current)
-        return fetchJsonForBackend(current, reqPath, fetchOpts)
+        return request?.save ? request.save(current, reqPath) : fetchJsonForBackend(current, reqPath, fetchOpts)
       },
       forget: (targetProfile, routeReq, failed) => forgetLocalGatewayDescriptor(targetProfile, routeReq, failed),
       method: request?.method,
@@ -14878,7 +14821,7 @@ ipcMain.handle('hermes:ambient:claim', (_event: IpcMainInvokeEvent, key: unknown
 
 const nativeNotifications = registerNativeNotifications({
   getMainWindow: (): BrowserWindow | null => mainWindow,
-  focusWindow
+  focusWindow: activateWindow
 })
 
 // Data-URL file load cap (composer attach + local previews). Main owns the
@@ -14934,12 +14877,12 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   const bridgedPath = await resolveIpcFileReadPath(filePath)
 
   try {
-    return await readFileDataUrlForIpc(bridgedPath, {
+    return await readBridged(bridgedPath, readPath => readFileDataUrlForIpc(readPath, {
       automatic: mode === 'automatic',
       maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
-      mimeType: mimeTypeForPath(resolveRequestedPathForIpc(bridgedPath, { purpose: 'File preview' })),
+      mimeType: mimeTypeForPath(resolveRequestedPathForIpc(readPath, { purpose: 'File preview' })),
       purpose: 'File preview'
-    })
+    }))
   } catch (error) {
     if (isMissingFileError(error)) {
       return missingFileResult(filePath, error)
@@ -15086,6 +15029,11 @@ registerSaveDialogIpc(ipcMain, {
 })
 
 ipcMain.handle('hermes:saveGatewayFile', (_event, payload) => saveGatewayFile(payload))
+ipcMain.handle('hermes:profile:downloadArchive', withCloudSignInSentinel(createProfileArchiveDownloader({
+  backendProfile: profile => profileRouteOptions(profile).backendProfile,
+  connections: () => readDesktopConnectionsRegistry().connections,
+  download: downloadFromGateway, send: handleHermesApiRequest, showSaveDialog: showGatewaySaveDialog
+}), { gatewayReauth: () => false }))
 
 ipcMain.handle('hermes:saveImageFromUrl', (_event, url) => saveImageFromUrl(String(url || '')))
 
@@ -15426,14 +15374,13 @@ ipcMain.handle('hermes:quick-entry:settings:get', async () => {
 
 ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
   const current = readQuickEntrySettings()
+  const next = parseQuickEntrySettingsPatch(current, patch)
 
-  const next = sanitizeQuickEntrySettings({
-    enabled: patch?.enabled === undefined ? current.enabled : patch.enabled === true,
-    shortcut: typeof patch?.shortcut === 'string' && patch.shortcut.trim() ? patch.shortcut : current.shortcut
-  })
+  if (!next) {
+    return { ...quickEntryShortcut.current(), enabled: current.enabled, error: 'invalid' }
+  }
 
   writeQuickEntrySettings(next)
-
   return applyQuickEntrySettings(next)
 })
 
@@ -15485,7 +15432,7 @@ ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
   })
 })
 
-const windowPicker = installQuickEntryWindowPicker(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents, writeComposerImage)
+const windowPicker = installQuickEntryWindowPicker(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents, writeComposerImage, rememberLog)
 
 // Main cannot invoke the primary renderer, so the primary returns by id. Stale
 // or duplicate acknowledgements are intentionally ignored (#85590).
@@ -15805,7 +15752,7 @@ ipcMain.handle(
 )
 
 ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
-  applyUpdates().catch(error => ({
+  applyUpdates(payload).catch(error => ({
     ok: false,
     error: 'apply-failed',
     message: error?.message || String(error)
@@ -16067,8 +16014,8 @@ async function probeUninstallSummary(): Promise<UninstallSummaryDetails> {
         })
       )
 
-      child.stdout?.on('data', (chunk: Buffer): void => {
-        stdout += chunk.toString()
+      child.stdout?.setEncoding('utf8').on('data', (chunk: string): void => {
+        stdout += chunk
       })
       child.on('error', (): void => done(fallbackUninstallSummary()))
       child.on('exit', (code: number | null): void => {
@@ -16263,6 +16210,12 @@ function handleDeepLink(url) {
     return
   }
 
+  url = nativeNotifications.followLaunchLink(url)
+
+  if (url === null) {
+    return rememberLog('[deeplink] notification click handled')
+  }
+
   if (handleLaunchDeepLink(url, DEEPLINK_SCHEMES, launchTarget())) {
     return rememberLog('[deeplink] launch link handled (content ignored)')
   }
@@ -16313,17 +16266,8 @@ function handleDeepLink(url) {
   // pane from the main process.
   if (kind === 'close-preview') {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore()
-      }
-
-      // #130810: a tray-hidden primary reports invisible but not minimized;
-      // without an explicit show the focus below lands on a hidden window.
-      if (!mainWindow.isVisible()) {
-        mainWindow.show()
-      }
-
-      mainWindow.focus()
+      // #130810: also un-hides a tray-hidden primary.
+      activateWindow(mainWindow)
 
       if (mainWindow.isFullScreen()) {
         mainWindow.setFullScreen(false)

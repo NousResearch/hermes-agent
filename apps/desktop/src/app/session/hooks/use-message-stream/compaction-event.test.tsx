@@ -194,6 +194,33 @@ describe('useMessageStream compaction lifecycle', () => {
     expect(stream.text(SID)).toBe('\u2713 Context compaction complete')
   })
 
+  // A late /compress that failed (the host's commit failed, or its control errored) closes with the same
+  // `compacted` edge; its `outcome` must keep the replaced toast an error, not paint the failure as success.
+  it.each([
+    ['failed', 'error', 'Compaction failed: could not save the compacted transcript'],
+    ['skipped', 'info', 'Another compaction is already running for this chat'],
+    ['compacted', 'success', '\u2713 Context compaction complete'],
+    [undefined, 'success', '\u2713 Context compaction complete']
+  ] as const)('styles a deferred /compress closing with outcome %s as %s', async (outcome, kind, text) => {
+    const states = new Map([[SID, { ...createClientSessionState(), storedSessionId: 'stored-1' }]])
+
+    stream = renderMessageStream(SID, { hydrateFromStoredSession: vi.fn(async () => undefined), states })
+    markCompressDeferred(SID)
+
+    await act(async () => {
+      stream.handleEvent({
+        payload: { kind: 'compacted', text, ...(outcome ? { outcome } : {}) },
+        session_id: SID,
+        type: 'status.update'
+      })
+    })
+
+    const toast = $notifications.get().find(entry => entry.id === `session-compress:${SID}`)
+
+    expect(toast).toMatchObject({ kind, message: text })
+    expect(stream.text(SID)).toBe(text)
+  })
+
   it('stays silent on an auto-compaction the user never asked for', async () => {
     const states = new Map([[SID, { ...createClientSessionState(), storedSessionId: 'stored-1' }]])
 

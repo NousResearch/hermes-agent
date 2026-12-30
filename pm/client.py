@@ -112,6 +112,7 @@ class _SharedWorker:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.ended = False  # the block is over: a thread that copied its context starts its own worker
         self._commands: dict[tuple, list[str]] = {}
         self._process: subprocess.Popen | None = None
         self._command: list[str] | None = None
@@ -177,6 +178,7 @@ def one_worker():
     finally:
         _worker_session.reset(token)
         with session.lock:
+            session.ended = True
             session.close()
 
 
@@ -269,6 +271,9 @@ def _request(operation, arguments, *, callbacks=None, pause_event=None, project_
     session = _worker_session.get()
     if session is not None and not session.lock.acquire(blocking=False):
         session = None  # another request holds the shared worker: this one gets its own
+    elif session is not None and session.ended:
+        session.lock.release()
+        session = None
     try:
         command = _worker_command(spec, arguments, worker, environment,
                                   launch=session.launch if session is not None else None)

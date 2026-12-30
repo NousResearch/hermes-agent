@@ -113,7 +113,7 @@ def _text_response(text: str, input_tokens: int, *, compaction_chars: int = 0) -
 
 def _make_agent(loopback_url: str, session_id: str | None = None):
     from agent.codex_headers import CODEX_AUX_BASE_URL, codex_request_compression_hooks
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from run_agent import AIAgent
 
     def redirect(request: httpx.Request) -> None:

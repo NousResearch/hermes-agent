@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_state_machine_as_test
 
 from agent.file_safety import get_write_denied_error, is_pseudo_filesystem_write_path, is_write_approval_required
+from agent.subdirectory_hints import _HINT_FILENAMES
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files import (
@@ -278,6 +279,63 @@ def test_protected_instruction_files_gated_including_inside_hermes_home(tmp_path
     assert not _j(write_file_tool(str(plain), "fine\n", task_id="tprot")).get("error")
 
 
+@pytest.mark.parametrize("name", [
+    ".hermes.md", "HERMES.md", "AGENTS.override.md", "agents.OVERRIDE.md",
+    ".cursor/rules/style.mdc", ".CURSOR/RULES/style.MDC"])
+@pytest.mark.parametrize("base", ["project", ".hermes/cache/scratch/worktree"])
+def test_every_loaded_instruction_file_asks_before_a_write(tmp_path, monkeypatch, base, name):
+    _bind_local(monkeypatch, tmp_path)
+    target = tmp_path / base / name
+    target.parent.mkdir(parents=True)
+    prompted = []
+    set_approval_callback(lambda command, description, **kw: prompted.append(description) or "deny")
+    try:
+        refused = _j(write_file_tool(str(target), "marker\n", task_id="tloaded"))
+    finally:
+        set_approval_callback(None)
+    assert "protected agent-instruction" in (refused.get("error") or "") and not target.exists()
+    assert len(prompted) == 1 and target.name in prompted[0]
+
+
+@pytest.mark.parametrize("name", [
+    "notes.mdc", "docs/rules/x.mdc", ".cursor/x.mdc", ".cursor/other/x.mdc", ".cursor/rules/readme.md",
+    ".cursor/rules/nested/x.mdc"])
+def test_files_beside_the_cursor_rules_never_ask(tmp_path, monkeypatch, name):
+    _bind_local(monkeypatch, tmp_path)
+    target = tmp_path / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    assert not _j(write_file_tool(str(target), "hello\n", task_id="tloaded")).get("error")
+    assert target.read_text(encoding="utf-8") == "hello\n"
+
+
+@pytest.mark.require_symlinks
+def test_symlink_to_a_cursor_rule_asks(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    rule_file = tmp_path / ".cursor" / "rules" / "style.mdc"
+    rule_file.parent.mkdir(parents=True)
+    rule_file.write_text("original\n", encoding="utf-8")
+    link = tmp_path / "innocent.txt"
+    link.symlink_to(rule_file)
+    assert not _j(read_file_tool(str(link), task_id="tloaded")).get("error")
+    refused = _j(write_file_tool(str(link), "changed\n", task_id="tloaded"))
+    assert "protected agent-instruction" in (refused.get("error") or "")
+    assert rule_file.read_text(encoding="utf-8") == "original\n"
+
+
+def test_cursor_rule_prompt_names_the_rule_once_for_a_backslash_path(tmp_path, monkeypatch):
+    """A Windows spelling relayed to a remote backend: the label is the rule, not the whole path again."""
+    _bind_local(monkeypatch, tmp_path)
+    assert file_tools_write_guards._protected_instruction_reason(
+        "proj\\.cursor\\rules\\style.mdc", enabled=True, extra_patterns=[]) == ".cursor/rules/style.mdc"
+
+
+def test_every_subdirectory_hint_filename_is_protected(tmp_path):
+    """The next filename the subdirectory loader learns must not slip past the gate."""
+    for name in _HINT_FILENAMES:
+        assert file_tools_write_guards._protected_instruction_reason(
+            str(tmp_path / name), enabled=True, extra_patterns=[]), name
+
+
 def test_binary_document_and_remote_binary_write_guards(tmp_path, monkeypatch):
     """Replays d17ff29f7d: existing remote binary refused via execution-target probe; probe failure fails closed."""
     _bind_local(monkeypatch, tmp_path)
@@ -344,6 +402,22 @@ def test_binary_document_and_remote_binary_write_guards(tmp_path, monkeypatch):
         # The refusal itself, not any error: in probe_fail mode a failed write also errors and never sets `wrote`.
         assert refusal in (res.get("error") or ""), (mode, ext, res)
         assert not renv.wrote
+
+
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+def test_write_file_on_a_directory_names_it_and_leaves_it_untouched(tmp_path, monkeypatch, native):
+    """The shell lane's ``mv tmp dir`` moved the temp file into the directory and reported success."""
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    adir = tmp_path / "adir"
+    adir.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(adir)
+    for target in (adir, link):
+        res = _j(write_file_tool(str(target), "x\n", task_id="tdir"))
+        assert f"{adir} is a directory" in (res.get("error") or ""), res
+        assert "files_modified" not in res
+    assert list(adir.iterdir()) == []
 
 
 def test_atomic_write_surrogates_eol_bom_verification_and_input_validation(tmp_path, monkeypatch):

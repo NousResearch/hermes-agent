@@ -9,6 +9,7 @@ from pm import install_hint
 import logging
 from typing import TYPE_CHECKING
 import asyncio
+import codecs
 import dataclasses
 import inspect
 import json
@@ -19,11 +20,11 @@ import threading
 import time
 from agent.i18n import t
 from agent.session_activity import format_iteration_progress
-from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE
+from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, stamp_failure
 from contextlib import nullcontext, suppress
 from contextvars import Context, copy_context
 from agent.async_utils import consume_detached_task_result
-from gateway.bot_peer_notices import automatic_notices_allowed
+from gateway.bot_peer_notices import automatic_notices_allowed, present_reply, reply_for_author
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
@@ -41,6 +42,7 @@ from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note, build_session_context,
 )
 from gateway.session_transcript import TranscriptReadError
+from gateway.session_worker_return import mark_worker_returned, worker_completed
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
 from gateway.turn_context import TurnContext
 from gateway.turn_setup_io import read_display_settings
@@ -91,34 +93,6 @@ def _unexpected_silence_reply() -> str:
     return t("gateway.errors.unexpected_silence")
 
 
-# Setup/prefix rows rather than conversation: the agent rebuilds its own system prompt, and a
-# transcript meta row is logging-only — neither reaches the model, but both are the head a
-# fail-closed payload keeps.
-_HYGIENE_SETUP_ROLES = ("system", "session_meta")
-
-
-def bound_model_input_without_hygiene(history: list[Any], limit: int) -> list[Any]:
-    """Fail-closed in-context bound for a turn where hygiene has not landed (#111988).
-
-    Keeps leading setup rows plus the newest tail starting at a ``user`` turn, total <= ``limit``
-    (or setup rows only when no user turn fits). Deterministic and payload-only; returns ``history``
-    unchanged when nothing needs dropping.
-    """
-    if len(history) <= limit:
-        return history
-    head_end = 0
-    while (head_end < len(history) and isinstance(history[head_end], dict)
-           and history[head_end].get("role") in _HYGIENE_SETUP_ROLES):
-        head_end += 1
-    head_end = min(head_end, limit - 1)
-    tail_start = len(history) - (limit - head_end)
-    # Start the kept tail at a user turn: never open on a tool result or assistant(tool_calls) (#121880).
-    while (tail_start < len(history) and isinstance(history[tail_start], dict)
-           and history[tail_start].get("role") != "user"):
-        tail_start += 1
-    return history[:head_end] + history[tail_start:]
-
-
 def hygiene_no_commit_reason(agent) -> str:
     """Name WHY a hygiene compression left the session id unchanged with no in-place commit.
     The terminal ``else`` used to blame "no session_db on the hygiene agent" for every route into it,
@@ -151,7 +125,6 @@ from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
 
 class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayTurnHygieneMixin, GatewayTurnPersistenceMixin):
     """Agent-turn execution for GatewayRunner (see module docstring)."""
-
 
     def _event_thread_metadata(self, event, source):
         """Thread metadata for a send that replies to ``event`` on ``source``."""
@@ -213,7 +186,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
             )
             _turn_seconds = time.monotonic() - _turn_started_monotonic
-
+            mark_worker_returned()  # only post-turn work is left: a Stop or steer now reaches no agent
             # A queued (/queue) chain answered the LAST message of the chain: the outer final send (bracketed
             # against this event) is ledgered under that message's id, and only if that turn's reply is public.
             if isinstance(agent_result, dict):
@@ -251,7 +224,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure = (
                 self._hmwa_classify_turn_failure(agent_result, history, session_entry)
             )
-            if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(source):
+            if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(agent_result.get("queued_terminal_source", source)):
                 response = self._hmwa_add_failed_turn_notice(response, self._hmwa_failed_turn_notice(agent_result))
             response, session_entry = await self._hmwa_compression_exhaustion_reset(
                 agent_result, response, session_entry, session_key, source, event=event,
@@ -556,8 +529,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         return _consumer_cfg, _pause_typing_before_finalize
 
     @staticmethod
-    def _proxy_error_result(text: str) -> dict[str, Any]:
-        return {"final_response": text, "messages": [], "api_calls": 0, "tools": []}
+    def _proxy_error_result(text: str, retryable: bool = True) -> dict[str, Any]:  # stamped: a link failure, never overflow
+        return stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [], "completed": False, "failed": True, "error": text}, "gateway_connection", retryable)
 
     def _proxy_stream_consumer(self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current):
         """Platform stream consumer for the proxy path when streaming is enabled, else ``None``."""
@@ -605,11 +578,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         try:
             from aiohttp import ClientSession as _AioClientSession, ClientTimeout
         except ImportError:
-            return self._proxy_error_result(t("gateway.proxy.requires_aiohttp", hint=install_hint("messaging")))
+            return self._proxy_error_result(t("gateway.proxy.requires_aiohttp", hint=install_hint("messaging")), False)
 
         proxy_url = self._get_proxy_url()
         if not proxy_url:
-            return self._proxy_error_result(t("gateway.proxy.url_missing"))
+            return self._proxy_error_result(t("gateway.proxy.url_missing"), False)
 
         # The proxy key is a per-profile credential read through the installed secret scope:
         # ``_run_agent`` binds the source profile's scope (or the launch profile's once the process
@@ -663,7 +636,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         full_response = ""
         _start = time.time()
-        saw_done = False
+        saw_done, cut_off = False, ""  # cut_off: notice when the stream ends before [DONE] after text; a close error after [DONE] (the completion receipt) cuts nothing off
 
         def _consume_sse_line(line: str) -> bool:
             """Parse one SSE line into full_response; True when the terminal ``[DONE]`` was seen.
@@ -697,13 +670,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     if resp.status != 200:
                         error_text = await resp.text()
                         logger.warning("Proxy error (%d) from %s: %s", resp.status, safe_proxy_url_for_log(proxy_url), error_text[:500])
-                        return self._proxy_error_result(t("gateway.proxy.http_error", status=resp.status, error=error_text[:300]))
+                        return self._proxy_error_result(t("gateway.proxy.http_error", status=resp.status, error=error_text[:300]), resp.status in (408, 429) or resp.status >= 500)
 
                     buffer = ""
+                    _sse_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")  # a char may span chunks
                     async for chunk in resp.content.iter_any():
                         if not _run_still_current():
                             return _stale_result("stream")
-                        buffer += chunk.decode("utf-8", errors="replace")
+                        buffer += _sse_decoder.decode(chunk)
                         while "\n" in buffer:
                             line, buffer = buffer.split("\n", 1)
                             if _consume_sse_line(line):
@@ -714,27 +688,24 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                             break
                         if len(buffer) > _GATEWAY_PROXY_SSE_BUFFER_MAX_CHARS:
                             raise ValueError("Proxy SSE stream exceeded max buffer size without a line boundary")
-                    # The final SSE frame may not be newline-terminated: flush the residual
-                    # buffer after EOF instead of silently dropping its content.
+                    # The final SSE frame may not be newline-terminated: flush the decoder and the
+                    # residual buffer after EOF instead of silently dropping its content.
+                    buffer += _sse_decoder.decode(b"", final=True)
                     if not saw_done and buffer:
                         saw_done = _consume_sse_line(buffer)
                     if not saw_done:
-                        # Clean EOF without [DONE] — the upstream dropped the response
-                        # mid-stream. Keep any partial text but say so instead of
-                        # presenting the truncation as a complete answer.
-                        logger.warning(
-                            "Proxy SSE stream from %s ended without [DONE] — response may be truncated "
-                            "(%d chars received)", safe_proxy_url_for_log(proxy_url), len(full_response),
-                        )
+                        logger.warning("Proxy SSE stream from %s ended without [DONE] — response may be truncated "
+                                       "(%d chars received)", safe_proxy_url_for_log(proxy_url), len(full_response))
+                        cut_off = t("gateway.proxy.closed_early")
                         if not full_response:
-                            return self._proxy_error_result(t("gateway.proxy.closed_early"))
+                            return self._proxy_error_result(cut_off)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             logger.error("Proxy connection error to %s: %s", safe_proxy_url_for_log(proxy_url), describe_proxy_error(e, proxy_url) or e)
-            if not full_response:
-                return self._proxy_error_result(t("gateway.proxy.connection_error", error=describe_proxy_error(e, proxy_url) or e))
-            # Partial response — return what we got
+            cut_off = "" if saw_done else t("gateway.proxy.connection_error", error=describe_proxy_error(e, proxy_url) or e)
+            if not full_response and not saw_done:
+                return self._proxy_error_result(cut_off)
         finally:
             if _stream_consumer:
                 _stream_consumer.finish()
@@ -762,6 +733,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             "history_offset": len(history),
             "session_id": session_id,
             "response_previewed": _stream_consumer is not None and bool(full_response),
+            **({"completed": False, "partial": True, "error": cut_off, "answer_kept": True} if cut_off else {}),
         }
 
     async def _run_agent(
@@ -1352,9 +1324,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         while True:
             done, _ = await asyncio.wait({worker.executor_task}, timeout=5.0)
             if done:
-                # Prefer the real result even if the watchdog fired in the same window (the run already
-                # persisted its reply).
-                return worker.executor_task.result()
+                # Prefer the real result even if the watchdog fired in the same window (its reply persisted).
+                return worker_completed(worker.executor_task.result())  # marked before stream delivery
             if worker.agent_timeout is not None:
                 if worker.timeout_fired.is_set():
                     break
@@ -1487,15 +1458,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 logger.debug("Stream consumer wait before queued message failed: %s", e)
         # Delivery uses the finalized task result (empty/failure normalization), not raw ``result``.
         _delivery_result = response if isinstance(response, dict) else (result or {})
-        first_response = _delivery_result.get("final_response", "")
+        first_response = reply_for_author(turn_ctx.source, _delivery_result, _delivery_result.get("final_response", ""))
         _already_streamed = self._run_agent_stream_confirmed_final_delivery(
-            _sc, first_response, previewed=bool(_delivery_result.get("response_previewed")),
-        )
+            _sc, first_response, previewed=bool(_delivery_result.get("response_previewed")))
         # Same silence predicate as the normal path, else this branch leaks the literal marker.
         _silent = False
         if self._is_intentional_silence(_delivery_result, first_response):
-            _silent = self._silence_allowed_for_source(
-                turn_ctx.source, turn_ctx.persist_user_display_kind, turn_ctx.reply_expected, _delivery_result)
+            _silent = self._silence_allowed_for_source(turn_ctx.source, turn_ctx.persist_user_display_kind, (  # bot: as shaping
+                turn_ctx.reply_expected if automatic_notices_allowed(turn_ctx.source) else False), _delivery_result)
             if _silent:
                 logger.info(
                     "Queued follow-up for session %s: suppressing intentional silence marker before continuing.",
@@ -1749,13 +1719,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         Never when the agent failed (unseen error), on "(empty)", or on a finite (`-z`, `chat -q`) turn:
         its viewer prints only the completion text, never the deltas (#139666). Both flags reflect call
         success, not content: a mismatch with the recorded turn-final payload never suppresses."""
-        from gateway.run_turn_final_reconcile import edit_streamed_message, owns_reconcilable_preview
+        from gateway.run_turn_final_reconcile import edit_streamed_message, owns_reconcilable_preview, shown_by_grow_only_stream, stream_showed_final
         from gateway.session_finite import finite_turn_required
         _sc, source, session_key = turn_ctx.stream_consumer_holder[0], turn_ctx.source, turn_ctx.session_key
         if not isinstance(response, dict) or response.get("failed") or finite_turn_required() is True:
             return
-        _final = response.get("final_response") or ""
-        _is_empty_sentinel = not _final or _final == "(empty)"
+        # Judge and reconcile the DISPLAYED text (what finish() and shaping show), never the raw result.
+        _words, _media = present_reply(response.get("queued_terminal_source", source), response, response.get("final_response") or "")
+        _final, _is_empty_sentinel = _words + _media, not _words or response.get("final_response") == "(empty)"
         # response_previewed: only suppress if that EXACT text was delivered, not unrelated commentary.
         # Unrelated commentary/progress must not be mistaken for the final response (#14238).
         _previewed = bool(response.get("response_previewed"))
@@ -1777,13 +1748,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if _stale_finalized:
                 _content_delivered = False
         # Plugin hooks may append content after streaming finished — then send the final version.
-        _transformed = bool(response.get("response_transformed"))
+        _transformed = bool(response.get("response_transformed")) and not shown_by_grow_only_stream(_sc, _final)
         # Suppress the normal send only when the actual final reply reached the user.
         _streamed = self._run_agent_stream_confirmed_final_delivery(_sc, _final, previewed=_previewed)
         if _is_empty_sentinel:
             return
         _sk = session_key or "?"
-        if not _transformed and (_streamed or _content_delivered):
+        if (_streamed or _content_delivered) and (not _transformed or stream_showed_final(_sc, _final)):
             logger.info("Suppressing normal final send for session %s: final delivery already confirmed (streamed=%s previewed=%s content_delivered=%s).", _sk, _streamed, _previewed, _content_delivered)
             # A stream send counted as shown on a timeout may be lost: the ledger resends it marked.
             response["already_sent"], response["delivery_uncertain"] = True, getattr(_sc, "delivery_uncertain", False) is True

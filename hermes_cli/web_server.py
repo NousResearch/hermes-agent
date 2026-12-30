@@ -224,7 +224,11 @@ class _HermesApp(FastAPI):
 # This process's BOOT identity (``/api/health`` ``commit``) is read now, but git answers on a thread
 # while the routers below import; only the OpenAPI document needs the version on the app itself.
 prefetch_version_info()
-app = _HermesApp(title="Hermes Agent", version="unknown", lifespan=app_lifespan)
+# The route map sits under /api/ so both auth gates cover it: at FastAPI's default root path a loopback
+# listener (or a proxy in front of one) served it to anyone. The Swagger/ReDoc pages stay off: a page
+# load cannot send the session token header, and they run scripts from a CDN on this origin.
+app = _HermesApp(title="Hermes Agent", version="unknown", lifespan=app_lifespan,
+                 openapi_url="/api/openapi.json", docs_url=None, redoc_url=None)
 
 from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
 

@@ -385,6 +385,8 @@ export const zhOverrides = {
       scheduleTitleNamed: session => `Hermes 想要安排一个任务 — ${session}`,
       scheduleEditTitle: 'Hermes 想要修改一个计划任务',
       scheduleEditTitleNamed: session => `Hermes 想要修改一个计划任务 — ${session}`,
+      spendTitle: 'Hermes 想要开始生成一个付费视频',
+      spendTitleNamed: session => `Hermes 想要开始生成一个付费视频 — ${session}`,
       allowAction: '允许',
       denyAction: '拒绝',
       inputTitle: '需要输入',
@@ -1263,7 +1265,9 @@ export const zhOverrides = {
       },
       memory: {
         memoryEnabled: '保存有助于未来会话的持久记忆。',
-        userProfileEnabled: '维护一份精简的用户偏好画像。'
+        userProfileEnabled: '维护一份精简的用户偏好画像。',
+        memoryCharLimit: 'Hermes 对其工作和你的环境所做的笔记。按字符计数。',
+        userCharLimit: 'Hermes 对你的了解。按字符计数。'
       },
       context: {
         engine: '在接近上下文上限时管理长对话的策略。'
@@ -1582,6 +1586,7 @@ export const zhOverrides = {
       updateAllConfirmTitle: '要在所有地方更新 Hermes 吗？',
       updateAllConfirmDesc: 'Hermes 将在以下每一项上更新并重启。正在运行的轮次会停止，直到它恢复。',
       updateSkippedCloud: '由 Hermes Cloud 托管',
+      updateSkippedRunningWork: '尚未更新：这里仍有任务在运行',
       updateSkippedTargetChanged: '未更新：它现在指向的地址与你确认的不同',
       updateUpToDate: '已是最新',
       updateAvailableShort: '有可用更新',
@@ -2531,6 +2536,9 @@ export const zhOverrides = {
     steerQueued: '已排队，等待下一个检查点',
     stopRequested: '已请求停止',
     requestRejected: '子代理未接受请求',
+    requestUnconfirmed: '无法确认是否送达。请先查看子智能体的进度，再决定是否重新发送。',
+    steerUnavailable: '运行此对话的 Hermes 无法引导子代理。请在此对话运行的位置更新它。',
+    stopUnavailable: '运行此对话的 Hermes 无法单独停止子代理。请在此对话运行的位置更新它，或停止整个回合。',
     delegation: index => `派发 ${index}`,
     workers: count => `${count} 个工作单元`,
     workersActive: count => `${count} 个活跃`,
@@ -2648,7 +2656,7 @@ export const zhOverrides = {
     sectionEntries: {
       sessions: { title: '会话面板', detail: '搜索、置顶与管理会话' },
       system: { title: '系统面板', detail: '网关状态、日志和诊断' },
-      usage: { title: '用量面板', detail: '词元、成本与技能活动' }
+      usage: { title: '用量面板', detail: '词元与技能活动' }
     },
     providerNavigate: '导航',
     providerSessions: '会话',
@@ -2684,8 +2692,6 @@ export const zhOverrides = {
     statSessions: '会话',
     statApiCalls: 'API 调用',
     statTokens: '输入/输出词元',
-    statCost: '预估成本',
-    actualCost: cost => `实际 ${cost}`,
     loadingUsage: '正在加载用量…',
     noUsage: period => `最近 ${period} 天暂无用量。`,
     retry: '重试',
@@ -3449,7 +3455,6 @@ export const zhOverrides = {
       updated: '更新时间',
       created: '创建时间',
       tokens: '词元数',
-      cost: '费用',
       manual: '手动',
       preview: '预览',
       pr: 'PR',
@@ -3523,6 +3528,8 @@ export const zhOverrides = {
     row: {
       pin: '置顶',
       unpin: '取消置顶',
+      pinFailed: '无法置顶会话',
+      unpinFailed: '无法取消置顶会话',
       markUnread: '标记为未读',
       markRead: '标记为已读',
       unreadFailed: '无法更新未读状态',
@@ -3768,7 +3775,7 @@ export const zhOverrides = {
       '/hatch': '生成新的宠物（打开宠物生成器）',
       '/learn': '从你描述的任何内容（目录、URL、此聊天、笔记）学习可复用的技能',
       '/init': '扫描仓库并生成或更新 AGENTS.md 项目指引',
-      '/suggestions': '查看建议的自动化项目（接受或跳过）',
+      '/suggestions': '查看建议的自动化项目',
       '/blueprint': '使用 blueprint 模板设置自动化',
       '/browser': '管理智能体浏览器 [connect|disconnect|status]',
       '/palette': '打开模糊搜索命令面板（也可使用 Ctrl+P）',
@@ -3891,6 +3898,7 @@ export const zhOverrides = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `子代理更新延迟 · ${seconds} 秒`,
     hideStack: '隐藏状态面板',
     showStack: '显示状态面板',
     agents: '代理',
@@ -4028,7 +4036,12 @@ export const zhOverrides = {
       revert: '还原',
       revertAll: '全部还原',
       revertConfirm: '放弃对此文件的更改并将其恢复到已提交状态？此操作无法撤销。',
+      revertFolderConfirm: '整个文件夹都是新建的。要删除它及其全部内容吗？此操作无法撤销。',
       revertAllConfirm: '放弃所有更改并将文件恢复到已提交状态？此操作无法撤销。',
+      revertAllCount: (count: number, newFolders: number) =>
+        `将放弃 ${count} 项更改${newFolders > 0 ? `，包括 ${newFolders} 个新文件夹及其全部内容` : ''}。`,
+      listTruncated: (shown: number, total: number) =>
+        `正在显示 ${total} 项更改中的 ${shown} 项。批量操作和提交也会涉及未显示的更改。`,
       staged: '已暂存',
       noChanges: '没有更改',
       notRepo: '不是 Git 仓库',
@@ -4848,12 +4861,12 @@ export const zhOverrides = {
       processingPrompt: '正在处理提示词',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回复',
-      waitingFirstToken: model => `正在等待 ${model} · 首个词元`,
       waitingSlowModel: model => `正在等待 ${model} · 耗时较平时更长`,
       waitingSlowResponse: '耗时较平时更长',
       stillThinking: '仍在思考',
       reviewingToolOutput: '正在分析工具输出',
       continuingWithModel: model => `正在使用 ${model} 继续`,
+      finishingUp: '正在收尾',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '后台任务完成后将自动继续' : `${count} 个后台任务完成后将自动继续`,
       thinking: '思考中',
@@ -4969,6 +4982,11 @@ export const zhOverrides = {
       errorRetryScheduledCancel: '取消',
       errorStartNewSession: '开始新会话',
       errorSwitchProvider: '切换服务商',
+      errorProviderMissing: {
+        title: '尚未连接 AI 提供商',
+        body: '请先连接一个，然后重新发送消息。',
+        action: '连接提供商'
+      },
       errorConnectProvider: '使用其他服务商',
       errorSignInAgain: provider => `重新登录 ${provider}`,
       errorOauthExpired: provider => `你的 ${provider} 登录已过期或被撤销。请重新登录以继续聊天。`,
@@ -5079,6 +5097,16 @@ export const zhOverrides = {
       copyPath: '复制路径',
       failedCalls: (count: number) => `${count} 次工具调用失败`,
       notRecordedCalls: (count: number) => `另有 ${count} 次工具调用未记录`,
+      drafting: {
+        browser: '正在准备浏览器操作…',
+        command: '正在编写命令…',
+        delegate: '正在准备任务…',
+        edit: '正在准备编辑…',
+        lookup: '正在准备查找文件…',
+        other: '正在准备工具调用…',
+        page: '正在准备打开页面…',
+        search: '正在准备搜索…'
+      },
       skillActivity: {
         loading: '正在加载技能',
         loaded: '已加载技能',
@@ -5119,6 +5147,39 @@ export const zhOverrides = {
       loadingFullOutput: '加载中…',
       loadFullOutputFailed: '无法加载完整输出',
       retryLoadFullOutput: '重试',
+      inputLabel: '输入',
+      outputLabel: '输出',
+      noOutput: '无输出。',
+      copyInput: '复制输入',
+      inputTruncated: (shown, total) => `…（已显示 ${shown}/${total} 个字符 — 使用“复制输入”获取完整值）`,
+      usingIntegration: service => `正在使用 ${service}`,
+      usedIntegration: service => `已使用 ${service}`,
+      usedIntegrationsTwo: (first, second) => `已使用 ${first} 和 ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `已使用 ${first}、${second} 及另外 ${extra} 项`,
+      nativeTitles: {
+        delegate_task: { done: '已委派任务', pending: '正在委派任务' },
+        desktop_project: { done: '已更新工作区', pending: '正在更新工作区' },
+        kanban_attach: { done: '已将文件附加到任务', pending: '正在将文件附加到任务' },
+        kanban_attach_url: { done: '已将链接附加到任务', pending: '正在将链接附加到任务' },
+        kanban_attachments: { done: '已查看任务附件', pending: '正在查看任务附件' },
+        kanban_block: { done: '已阻塞任务', pending: '正在阻塞任务' },
+        kanban_comment: { done: '已评论任务', pending: '正在评论任务' },
+        kanban_complete: { done: '已完成任务', pending: '正在完成任务' },
+        kanban_create: { done: '已创建任务', pending: '正在创建任务' },
+        kanban_heartbeat: { done: '已更新任务进度', pending: '正在更新任务进度' },
+        kanban_link: { done: '已关联任务', pending: '正在关联任务' },
+        kanban_list: { done: '已查看任务', pending: '正在查看任务' },
+        kanban_request_changes: { done: '已请求修改任务', pending: '正在请求修改任务' },
+        kanban_request_review: { done: '已请求审阅任务', pending: '正在请求审阅任务' },
+        kanban_schedule: { done: '已安排任务', pending: '正在安排任务' },
+        kanban_show: { done: '已打开任务', pending: '正在打开任务' },
+        kanban_unblock: { done: '已解除任务阻塞', pending: '正在解除任务阻塞' },
+        manage_connections: { done: '已检查连接', pending: '正在检查连接' },
+        session_search: { done: '已搜索历史对话', pending: '正在搜索历史对话' },
+        skill_manage: { done: '已更新技能', pending: '正在更新技能' },
+        skill_view: { done: '已加载技能', pending: '正在加载技能' },
+        skills_list: { done: '已查看技能', pending: '正在查看技能' }
+      },
       actions: {
         read: '已读取',
         reading: '正在读取',
@@ -5130,7 +5191,8 @@ export const zhOverrides = {
         ran: '已运行',
         running: '正在运行',
         ranCode: '已运行代码',
-        runningCode: '正在编写脚本'
+        runningCode: '正在编写脚本',
+        blocked: '已阻止'
       },
       prefixes: {
         browser: '浏览器',

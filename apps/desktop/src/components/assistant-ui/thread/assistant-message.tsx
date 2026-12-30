@@ -101,7 +101,7 @@ import { $connectionsRegistry, registryConnectionKind } from '@/store/connection
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
-import { startManualProviderOAuth } from '@/store/onboarding'
+import { startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
 import { sessionCommandApprovalPending } from '@/store/prompts'
@@ -1270,6 +1270,8 @@ interface ErrorActionContext {
   link: boolean
   ownerConnectionId?: null | string
   ownerProfile: string | null | undefined
+  /** The agent the chat itself names; empty when `ownerProfile` is only the window's current one. */
+  namedProfile?: null | string
   /** The chat's gateway is another machine: no local folder actions. */
   remote: boolean
   surface?: ErrorSurface
@@ -1322,6 +1324,23 @@ const OpenBillingAction: FC<{ className: string; label: string; surface?: ErrorS
   return textButton(className, () => (block ? runBillingRecovery(block) : requestBillingSettings()), label)
 }
 
+/** The agent and machine a chat belongs to, as provider setup takes them. */
+function chatOwnerScope({
+  namedProfile,
+  ownerConnectionId: connectionId,
+  ownerProfile
+}: Pick<ErrorActionContext, 'namedProfile' | 'ownerConnectionId' | 'ownerProfile'>) {
+  const key = normalizeProfileKey(ownerProfile)
+  const profile = key === 'default' ? undefined : key
+
+  if (connectionId !== undefined) {
+    return { connectionId, profile: profile ?? null }
+  }
+
+  // With no machine known, `undefined` means "the agent this window is on", which may not be the default one.
+  return profile ?? (namedProfile ? key : undefined)
+}
+
 // One renderer per action (Error System Overhaul action table → the app's existing handlers).
 const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) => ReactNode> = {
   switch_to_model: ({ className, surface }) => {
@@ -1367,22 +1386,20 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
         to={updateApiKeyRoute(surface)}
       />
     ) : null,
-  sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) => {
-    if (!isOAuthReauthSurface(surface)) {
-      return null
-    }
-
-    const key = normalizeProfileKey(ownerProfile)
-    const profile = key === 'default' ? undefined : key
-    const scope =
-      ownerConnectionId !== undefined ? { connectionId: ownerConnectionId, profile: profile ?? null } : profile
-
-    return textButton(
+  set_up_provider: ({ className, copy, ...owner }) =>
+    textButton(
       className,
-      () => startManualProviderOAuth(surface.provider, scope),
-      copy.errorSignInAgain(surface.providerLabel || surface.provider)
-    )
-  },
+      () => startManualOnboarding(null, chatOwnerScope(owner)),
+      copy.errorProviderMissing.action
+    ),
+  sign_in_again: ({ className, copy, surface, ...owner }) =>
+    isOAuthReauthSurface(surface)
+      ? textButton(
+          className,
+          () => startManualProviderOAuth(surface.provider, chatOwnerScope(owner)),
+          copy.errorSignInAgain(surface.providerLabel || surface.provider)
+        )
+      : null,
   sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
   connect_provider: ({ className, copy, inRouter, ownerProfile }) =>
     inRouter ? (
@@ -1454,7 +1471,7 @@ const ErrorActionControl: FC<{
   variant: 'link' | 'primary'
 }> = ({ action, inRouter, surface, variant }) => {
   const { t } = useI18n()
-  const { connectionId: ownerConnectionId, target } = useComposerScope()
+  const { connectionId: ownerConnectionId, profile: namedProfile, target } = useComposerScope()
   const ownerProfile = useOwnerProfile()
   const remote = useOwnerRemote()
   const link = variant === 'link'
@@ -1468,6 +1485,7 @@ const ErrorActionControl: FC<{
     link,
     ownerConnectionId,
     ownerProfile,
+    namedProfile,
     remote,
     surface,
     target

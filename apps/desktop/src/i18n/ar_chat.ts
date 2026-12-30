@@ -150,7 +150,7 @@ export const arChat = {
       '/hatch': 'إنشاء حيوان أليف جديد',
       '/learn': 'تعلم مهارة قابلة لإعادة الاستخدام من المجلدات أو الروابط أو المحادثة أو الملاحظات',
       '/init': 'فحص المستودع لإنشاء تعليمات AGENTS.md أو تحديثها',
-      '/suggestions': 'مراجعة عمليات الأتمتة المقترحة وقبولها أو رفضها',
+      '/suggestions': 'مراجعة عمليات الأتمتة المقترحة',
       '/blueprint': 'إعداد أتمتة من قالب مخطط',
       '/browser': 'إدارة متصفح الوكيل [connect|disconnect|status]',
       '/palette': 'فتح لوحة الأوامر',
@@ -249,6 +249,7 @@ export const arChat = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `تأخرت تحديثات الوكلاء الفرعيين · ${seconds} ث`,
     hideStack: 'إخفاء لوحة الحالة',
     showStack: 'إظهار لوحة الحالة',
     agents: 'الوكلاء',
@@ -385,7 +386,12 @@ export const arChat = {
       revert: 'تراجع',
       revertAll: 'التراجع عن الكل',
       revertConfirm: 'هل تريد تجاهل التغييرات على هذا الملف واستعادته إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
+      revertFolderConfirm: 'هذا المجلد جديد بالكامل. هل تريد حذفه مع كل محتوياته؟ لا يمكن التراجع عن هذا.',
       revertAllConfirm: 'هل تريد تجاهل كل التغييرات واستعادة الملفات إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `عدد التغييرات التي سيتم تجاهلها: ${count}${newFolders > 0 ? `، بما فيها مجلدات جديدة بكل محتوياتها: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `يتم عرض ${shown} من أصل ${total} من التغييرات. تشمل الإجراءات الجماعية والإيداع أيضًا التغييرات غير المعروضة.`,
       staged: 'مُدرَج',
       noChanges: 'لا توجد تغييرات',
       notRepo: 'ليس مستودع git',

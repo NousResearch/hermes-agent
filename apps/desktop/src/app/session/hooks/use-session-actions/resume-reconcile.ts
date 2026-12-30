@@ -77,7 +77,7 @@ export function needsHistoryRetry({
 export function reconcileAuthoritativeChatMessages(
   authoritativeMessages: ChatMessage[],
   previousMessages: ChatMessage[],
-  liveProjection?: Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id'>,
+  liveProjection?: Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id' | 'turn_started_at'>,
   sourceRows?: SessionMessage[]
 ): ChatMessage[] {
   if (liveProjection && sourceRows) {
@@ -214,7 +214,7 @@ export function resumedViewMessages(
 }
 
 /**
- * The row a resumed running turn's next deltas extend: the first candidate id
+ * The row a resumed running turn's next deltas extend: the first target
  * the resumed transcript holds, else the backend projection's live row
  * (`assistant-stream-<runtime id>`). A cold resume (window reload, app restart)
  * has no stream target of its own, and keeping that empty one made the next
@@ -224,10 +224,12 @@ export function resumedViewMessages(
 export function resumedStreamTarget(
   messages: ChatMessage[],
   runtimeId: string,
-  candidates: (null | string | undefined)[]
+  targets: (null | { streamId: null | string })[]
 ): null | string {
+  const candidates = targets.map(target => target?.streamId)
   const ids = new Set(messages.map(message => message.id))
-  const held = [...candidates, `assistant-stream-${runtimeId}`].find(id => id && ids.has(id))
+  // A sealed or finished projection row belongs to an earlier part of the chat.
+  const projected = messages.findLast(message => message.id === `assistant-stream-${runtimeId}` && message.pending)
 
-  return held ?? candidates.find(Boolean) ?? null
+  return candidates.find(id => id && ids.has(id)) ?? projected?.id ?? candidates.find(Boolean) ?? null
 }

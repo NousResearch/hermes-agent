@@ -53,6 +53,11 @@ export const jaApproval: Partial<ApprovalCopy> = {
     title: 'このファイル変更を許可しますか？',
     partial: 'この変更は長すぎるため全体を表示できません。中間部分は省略されています。'
   },
+  spend: {
+    title: 'この有料動画を開始しますか？',
+    timedOutSystemLine:
+      '承認がタイムアウトしました — 動画は開始されず、料金も発生していません。まだ必要なら Hermes にもう一度依頼してください。'
+  },
   schedule: {
     title: 'このジョブをスケジュールしますか？',
     allowSession: 'このチャットで許可',

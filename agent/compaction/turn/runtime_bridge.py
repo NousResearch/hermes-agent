@@ -46,10 +46,12 @@ def engine_policy(engine: Any) -> CompactionPolicy:
 
 
 def agent_compaction_session(agent: Any) -> CompactionSession:
-    """The session that decides for ``agent.context_compressor``, synced to its current window.
+    """The session that decides for ``agent.compaction.context_compressor``, synced to its current window.
 
     An engine outside the ``ContextEngine`` contract has nowhere to keep latches, so it gets a
-    one-shot session over its declared window (enough for stateless window clamping)."""
+    one-shot session over its declared window (enough for stateless window clamping). The turn's
+    decisions read it through ``agent.compaction.turn.admission.decision_session``, which also syncs
+    the agent's ``compression.enabled``."""
     from agent.context_engine.contract import ContextEngine
     from agent.compaction.session import CompactionSession
     engine = agent.context_compressor
@@ -82,7 +84,7 @@ def carry_compression_automation(agent, old_session_id):
     if isinstance(agent._session_db, RuntimeSessionStore):
         # The owner moved these exact sidecars atomically with child publication.
         return
-    from agent.conversation_compression import _swallow
+    from agent.compaction.conversation_compression import _swallow
     with _swallow('Could not migrate goal on compression: %s'):
         from hermes_cli.goals import migrate_goal_to_session
         migrate_goal_to_session(old_session_id, agent.session_id, reason='compression')
@@ -119,6 +121,8 @@ def _timeout_fallback_prompt(agent, system_message: str) -> str:
     """Cached prompt, else a fresh build, else the raw ``system_message`` (never raises).
     Resolved lazily by the timeout wrapper: an eager rebuild would raise before compress_context runs when
     ``_cached_system_prompt`` is unset and the builder fails."""
+    # Only the cached-prompt capability matters here (a CLI agent has no gateway session fields): reusing it
+    # keeps the prompt byte-stable when no compression committed.
     if cached := getattr(agent, "_cached_system_prompt", None):
         return cached
     try:
@@ -134,7 +138,7 @@ def _report_compression_timeout(
 ) -> None:
     """Host-side timeout bookkeeping: log, activity stamp, cooldown ladder, user warning."""
     from agent.session_activity import ActivityProvenance
-    from agent.conversation_compression import mark_context_compression_timed_out
+    from agent.compaction.conversation_compression import mark_context_compression_timed_out
     mark_context_compression_timed_out(agent)
     if total_exhausted:
         logger.warning(
@@ -146,16 +150,17 @@ def _report_compression_timeout(
             "Context compression made no progress for %.1fs (total wait %.1fs, ceiling %.1fs); continuing without compression",
             since_progress, waited, total_ceiling,
         )
-    touch = getattr(agent, "_touch_activity", None)
-    if callable(touch):
+    from agent.compaction.protocols import ActivitySink, WarningSink
+    if isinstance(agent, ActivitySink):
         try:
-            touch(
+            agent._touch_activity(
                 "context compression timed out", provenance=ActivityProvenance.AGENT_COMPRESSION_TIMEOUT,
                 **({} if persist_activity else {"persist": False}),
             )
         except Exception:
             logger.debug("compress_context timeout activity touch failed", exc_info=True)
     # Same timeout cooldown ladder as summary-LLM timeouts: avoid re-burning the full idle budget every turn.
+    # A single optional capability: an engine that publishes only this method keeps the ladder.
     record = getattr(getattr(agent, "context_compressor", None), "record_timeout_failure", None)
     if callable(record):
         try:
@@ -165,18 +170,17 @@ def _report_compression_timeout(
                 record("host compress_context timeout (no summary progress)", failure_kind="stalled")
         except Exception:
             logger.debug("failed to record compress_context timeout cooldown", exc_info=True)
-    emit = getattr(agent, "_emit_warning", None)
-    if not callable(emit):
+    if not isinstance(agent, WarningSink):
         return
     if total_exhausted:
         progress = " after summary output was observed" if progress_observed else ""
-        emit(
+        agent._emit_warning(
             "⚠ Context compression reached its total ceiling "
             f"after {waited:.1f}s{progress}. No messages were "
             "dropped — continuing without compression. Run /compress to retry or /new for a clean session."
         )
     else:
-        emit(
+        agent._emit_warning(
             f"⚠ Context compression timed out after {idle:.1f}s with no output from the summary "
             "model. No messages were dropped — continuing without compression. Run /compress to retry, /new "
             "for a clean session, or check auxiliary.compression."
@@ -185,9 +189,9 @@ def _report_compression_timeout(
 
 def _warn_commit_overrun(agent, waited: float, ceiling: float) -> None:
     """Commit-phase ceiling breach: the SessionDB mutation must complete, so only surface it."""
-    emit = getattr(agent, "_emit_warning", None)
-    if callable(emit):
-        emit(
+    from agent.compaction.protocols import WarningSink
+    if isinstance(agent, WarningSink):
+        agent._emit_warning(
             f"⚠ Context compression commit is taking unusually long ({waited:.0f}s, ceiling {ceiling:.0f}s). "
             "Waiting for it to finish safely — if this persists, check SessionDB health (disk / lock contention)."
         )
@@ -198,8 +202,8 @@ def _sync_persisted_markers(target_messages, source_messages) -> None:
     Matched by scoped identity; timestamp-less repeated content is ambiguous, so every scoped match is
     stamped. Imported UNCONDITIONALLY: a silent fallback literal would split the stamping key from the flush's
     and resurrect the duplicate-row bug."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
-    from agent.conversation_compression import _stamp_scoped_twins
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.conversation_compression import _stamp_scoped_twins
     if not isinstance(target_messages, list) or not isinstance(source_messages, list):
         return
     for source_message in source_messages:
@@ -215,7 +219,7 @@ def _run_under_progress_timeout(
     The pooled worker must NEVER share the caller's live transcript — a late engine after a host timeout could
     rewrite it. It deep-snapshots on the worker and publishes only via an ADMITTED commit; a no-op/abort
     returns the snapshot unchanged, so the ORIGINAL list is handed back to keep identity semantics."""
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         CompressionCommitFence, request_exceeds_model_window, run_compress_context_with_progress_timeout,
     )
 
@@ -291,7 +295,7 @@ def _mirror_result_onto_live_lists(agent, result, messages, *, direct_path: bool
     # Direct-path callers bypass the snapshot worker but still need the post-publish mirror.
     if direct_path or result_messages is not messages:
         _sync_persisted_markers(messages, result_messages)
-    session_messages = getattr(agent, "_session_messages", None)
+    session_messages = vars(agent).get("_session_messages")
     if isinstance(session_messages, list) and session_messages is not messages:
         # Durable-parent adoption can leave `_session_messages` on the pre-adoption list.
         _sync_persisted_markers(session_messages, result_messages)
@@ -328,8 +332,9 @@ class CompressionFacadeMixin:
     @property
     def compaction_session(self):
         """The ``CompactionSession`` deciding automatic compaction for this agent's context engine,
-        synced to the engine's current window (``agent_compaction_session`` above)."""
-        return agent_compaction_session(self)
+        synced to the engine's current window and the agent's ``compression.enabled``."""
+        from agent.compaction.turn.admission import decision_session
+        return decision_session(self)
 
     def _compress_context(
         self, messages: list, system_message: str, *, approx_tokens: int | None = None, task_id: str = "default",
@@ -337,7 +342,7 @@ class CompressionFacadeMixin:
         defer_context_engine_notification: bool = False, commit_fence=None, verbatim_tail: list | None = None,
         trigger: str | None = None, snapshot_is_current=None, overflow_reason: str | None = None,
     ) -> tuple:
-        """Forwarder — see ``agent.conversation_compression.compress_context``.
+        """Forwarder — see ``agent.compaction.conversation_compression.compress_context``.
         ``force=True`` (manual /compress) bypasses the summary-failure cooldown; ``bypass_cooldown=True``
         (provider-proven overflow recovery) runs one real attempt while the cooldown stays armed.
 
@@ -352,7 +357,7 @@ class CompressionFacadeMixin:
         # thread-local state guarded by a per-agent lock so overlapping automatic/manual entrypoints cannot
         # clobber each other's outcome (#98741).
         from agent.session_activity import compaction_persists_session_activity
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             CompressionCommitFence, compress_context, reset_context_compression_timeout_outcome,
             resolve_context_compression_timeouts,
         )
@@ -492,6 +497,9 @@ def _held_cas_row(message):
 
 
 class RuntimeSessionCompressionMixin:
+    # The worker's local context version (the prompt-cache clock's compaction witness), bumped per archive.
+    context_rewrites: int = 0
+
     if TYPE_CHECKING:
         # RuntimeSessionStore owns the transport, journal lock and receipt operations.
         compaction_prompt: bool
@@ -503,6 +511,7 @@ class RuntimeSessionCompressionMixin:
         def _session(self, session_id): ...
         def _apply(self, operation, payload) -> dict: ...
         def update_system_prompt(self, session_id, system_prompt): ...
+        def owner_takes_compression_count(self) -> bool: ...
 
     def _append_compression_messages(self, session_id, messages, compression_lock_holder,
                                      turn_lease_holder, turn_lease_ttl_seconds):
@@ -600,7 +609,7 @@ class RuntimeSessionCompressionMixin:
             apply_row_annotations(compacted_messages, result['annotations'])
         # The worker's local context version (the prompt-cache clock's compaction witness): every
         # in-place rewrite archives through here, a prune included.
-        self.context_rewrites = getattr(self, 'context_rewrites', 0) + 1
+        self.context_rewrites += 1
         return result['value']
 
     def publish_compression_child(self, *, parent_session_id, child_session_id, source, messages,
@@ -666,6 +675,15 @@ class RuntimeSessionCompressionMixin:
     def set_compression_ineffective_count(self, session_id, count):
         self._session(session_id)
         self._apply('compression.ineffective', {'value': max(0, int(count))})
+
+    def set_compression_count(self, session_id, count):
+        self._session(session_id)
+        if not self.owner_takes_compression_count():
+            # An older owner refuses the verb, and a refused journal entry would block every later write. Refused
+            # here instead: nothing left the process, and the compressor keeps the count in memory.
+            from agent.runtime_session_store import WorkerRPCRefused
+            raise WorkerRPCRefused('compression_count_unsupported')
+        self._apply('compression.count', {'value': max(0, int(count))})
 
     def set_compression_recovery_deadline(self, session_id, deadline):
         self._session(session_id)

@@ -18,6 +18,7 @@ export const arSettings = {
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
+      updateSkippedRunningWork: 'لم يُحدَّث بعد: لا يزال هناك عمل قيد التشغيل هنا',
       updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته',
       updateUpToDate: 'محدّث',
       updateAvailableShort: 'يتوفر تحديث',
@@ -663,6 +664,8 @@ export const arSettings = {
       'checkpoints.enabled': 'ينشئ لقطات رجوع قبل تعديلات الملفات.',
       'memory.memoryEnabled': 'يحفظ ذكريات دائمة يمكن أن تساعد الجلسات القادمة.',
       'memory.userProfileEnabled': 'يحافظ على ملف مختصر لتفضيلات المستخدم.',
+      'memory.memoryCharLimit': 'ما يدوّنه Hermes عن عمله وبيئتك. يُحسب بالأحرف.',
+      'memory.userCharLimit': 'ما يعرفه Hermes عنك. يُحسب بالأحرف.',
       'context.engine': 'استراتيجية إدارة المحادثات الطويلة قرب حد السياق.',
       'compression.enabled': 'يلخص السياق الأقدم عندما تكبر المحادثات.',
       'compression.codexGpt55Autoraise': 'يرفع عتبة الضغط إلى 85٪ لنماذج ChatGPT Codex OAuth المدعومة.',

@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.conversation_compression import compress_context, recover_rotated_compression_session
+from agent.compaction.conversation_compression import compress_context, recover_rotated_compression_session
 from persistence import CompressionClosed
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage

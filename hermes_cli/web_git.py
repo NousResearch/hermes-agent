@@ -114,8 +114,11 @@ def _is_dir(cwd: str) -> bool:
 
 
 def _status_z(cwd: str, *extra: str, run: _GitRunner = _git) -> tuple[int, str]:
-    """(returncode, raw) of ``git status --porcelain=v2 -z``."""
-    code, raw, _ = run(cwd, ["status", "--porcelain=v2", *extra, "-z"])
+    """(returncode, raw) of ``git status --porcelain=v2 -z``. A repo's ``status.showUntrackedFiles=no``
+    is overruled: it would hide new files that Revert all deletes and Commit takes. An explicit
+    ``all`` is kept, so each new file stays a row of its own to stage or revert."""
+    untracked = "all" if _git_line(cwd, ["config", "status.showUntrackedFiles"], run=run) == "all" else "normal"
+    code, raw, _ = run(cwd, ["status", "--porcelain=v2", f"--untracked-files={untracked}", *extra, "-z"])
     return code, raw
 
 
@@ -149,9 +152,15 @@ def resolve_rename_path(raw: str) -> str:
 
 
 def _numstat(cwd: str, args: list[str]) -> dict[str, tuple[int, int]]:
-    """``git diff --numstat`` → {path: (added, removed)}; binary files (``-``) → 0."""
+    """``git diff --numstat`` → {path: (added, removed)}; binary files (``-``) → 0.
+
+    ``diff`` rewrites ``.git/index`` under ``index.lock`` whenever a file is stat-dirty and ignores
+    ``GIT_OPTIONAL_LOCKS``, so the polled coding rail made a concurrent ``git add`` fail.
+    ``diff.autoRefreshIndex=false`` skips that write; numstat compares content, so a stat-only file
+    still yields no row (``--name-only`` would list it, which is why only this call opts out).
+    """
     counts: dict[str, tuple[int, int]] = {}
-    for line in _git_out(cwd, ["diff", "--numstat", *args]).splitlines():
+    for line in _git_out(cwd, ["-c", "diff.autoRefreshIndex=false", "diff", "--numstat", *args]).splitlines():
         parts = line.split("\t")
         if len(parts) >= 3:
             added, removed = (0 if p == "-" else int(p or 0) for p in parts[:2])
@@ -534,7 +543,11 @@ def review_ship_info(cwd: str) -> dict:
     """gh availability/auth + this branch's PR. ghReady false when gh missing/unauthed, or when git
     is macOS's CLT stub: gh reads the branch and repo with git, so neither the PR lookup nor
     Create PR (gated on ghReady) can run without launching it."""
-    if not _is_dir(cwd) or _git_argv0_unusable(["git"], cwd=cwd) or not _gh(cwd, ["auth", "status"])[0]:
+    if not _is_dir(cwd) or _git_argv0_unusable(["git"], cwd=cwd):
+        return {"ghReady": False, "pr": None}
+    # `auth status` exits 1 when ANY stored account or host is stale; `repo view` then asks whether the
+    # login gh uses for THIS repository works.
+    if not any(_gh(cwd, args)[0] for args in (["auth", "status"], ["repo", "view", "--json", "url"])):
         return {"ghReady": False, "pr": None}
     pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number"])
     if pr and pr.get("url"):

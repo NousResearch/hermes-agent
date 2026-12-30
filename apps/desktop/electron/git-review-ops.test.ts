@@ -1143,9 +1143,15 @@ test('reviewList caps the file payload returned to the renderer', async () => {
     fs.writeFileSync(path.join(dir, `untracked-${String(i).padStart(4, '0')}.txt`), 'generated\n')
   }
 
+  // Sorts after every file above, so its row is past the cap.
+  fs.mkdirSync(path.join(dir, 'zz-new'))
+  fs.writeFileSync(path.join(dir, 'zz-new', 'notes.txt'), 'work\n')
+
   const result = await reviewList(dir, 'uncommitted', null, 'git')
 
   assert.equal(result.files.length, REVIEW_FILE_CAP)
+  assert.equal(result.total, REVIEW_FILE_CAP + 11)
+  assert.equal(result.newFolders, 1)
 })
 
 const mockExecFile = vi.mocked(await import('node:child_process')).execFile
@@ -1187,6 +1193,37 @@ test('reviewCreatePr falls back to the generic message when gh reports no stderr
   failGh('')
 
   await assert.rejects(reviewCreatePr(dir, 'git', 'gh'), /is gh installed and authenticated\?/)
+})
+
+test('reviewShipInfo is ready when only a spare gh account is stale', async () => {
+  const dir = makeRepo()
+
+  // `gh auth status` fails over the stale account while the login this repository uses works.
+  ;(mockExecFile as unknown as { mockImplementation: (impl: unknown) => unknown }).mockImplementation(
+    (_bin: string, args: string[], _opts: object, callback: ExecFileCallback) =>
+      callback(args[0] === 'repo' ? null : new Error('command failed'), '', '')
+  )
+
+  assert.deepEqual(await reviewShipInfo(dir, 'gh', 'git'), { ghReady: true, pr: null })
+})
+
+// The rail polls while the agent may be committing in the same repository, and git rewrites the
+// index only under index.lock. Status and diff each refresh a stat-dirty index in their own way.
+test('automatic rail and review reads never rewrite the index', async () => {
+  const dir = makeRepo()
+  const index = path.join(dir, '.git', 'index')
+  const stale = new Date(Date.now() - 3_600_000)
+
+  fs.utimesSync(path.join(dir, 'tracked.txt'), stale, stale)
+  const before = fs.readFileSync(index)
+
+  assert.equal((await repoStatus(dir, 'git'))?.changed, 0)
+  assert.deepEqual((await reviewList(dir, 'uncommitted', null, 'git')).files, [])
+  assert.deepEqual(fs.readFileSync(index), before)
+
+  // Control: a plain `git diff` on the same tree rewrites it, even with optional locks off.
+  execFileSync('git', ['diff', '--numstat'], { cwd: dir, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } })
+  assert.notDeepEqual(fs.readFileSync(index), before)
 })
 
 test('gitBin=null degrades reads and refuses mutations without spawning git or gh', async () => {

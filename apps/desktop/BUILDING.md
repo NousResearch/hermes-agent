@@ -58,13 +58,12 @@ home and app data directory. Test these paths separately:
   agents, open Portal and refresh the list manually. Signing in must not create
   an agent. With more than ten agents, filter the list and check that earlier
   selections survive. Connect and resume the first selected agent after restart.
-- Before signing in, expand **Other ways to use Hermes** and choose **Connect
-  to a self-hosted agent**. Test an unreachable gateway URL, correct it, then
-  connect. Disconnect the last saved connection. Setup should return without
-  starting a local gateway.
-- Under **Other ways to use Hermes**, **Run Hermes on this computer** opens the
-  full Desktop download page. It does not install a runtime, change the Light
-  build, or start an existing CLI.
+- The welcome screen shows all three choices without expanding anything. Before
+  signing in, choose **Connect to a self-hosted agent**. Test an unreachable
+  gateway URL, correct it, then connect. Disconnect the last saved connection.
+  Setup should return without starting a local gateway.
+- **Run Hermes on this computer** opens the full Desktop download page. It does
+  not install a runtime, change the Light build, or start an existing CLI.
 - **Side by side:** launch Light and full Desktop in both orders under the same
   test user, without a user-data override. Both windows should stay responsive.
   Stable Light uses `HermesLight` for Electron state and the single-instance

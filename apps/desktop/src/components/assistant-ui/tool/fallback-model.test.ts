@@ -565,6 +565,12 @@ describe('countDiffLineStats', () => {
   it('counts added and removed lines', () => {
     expect(countDiffLineStats(`--- a/x\n+++ b/x\n@@\n-old\n+new\n context\n+another`)).toEqual({ added: 2, removed: 1 })
   })
+
+  it('counts a changed `-- comment` line, which reads like a file header', () => {
+    const diff = `--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- old note\n+-- new note\n SELECT 1;`
+
+    expect(countDiffLineStats(diff)).toEqual({ added: 1, removed: 1 })
+  })
 })
 
 describe('buildToolView memory status', () => {

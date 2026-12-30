@@ -14,11 +14,12 @@ from collections.abc import Iterator
 from typing import NamedTuple
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
-from approval.detection.parser_budget import _scan_shell
+from approval.detection.parser_budget import _scan_backtick_end, _scan_shell, charge
 from approval.detection.quoted_newlines import _HEREDOC_OPENER_RE, _heredoc_bodies
 
 # Depth of `bash -c` / `eval` / `su -c` / ssh strings followed inside one another.
 _MAX_CARRIED = 3
+_EXPANSION_RE = re.compile(r"\\.|\$\(|`", re.DOTALL)
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*=)(.*)", re.DOTALL)
 # A pipeline launching one of these may run its heredoc body; any other body is that program's input.
 _RUNS_HEREDOC = frozenset({"sh", "bash", "zsh", "ksh", "dash", "ssh", "su", "runuser", "eval", "source", "xargs"})
@@ -61,7 +62,10 @@ def _drop_heredoc_input(command: str, remote: bool, *, carried: bool = False) ->
     `-m "$(cat <<'EOF'`). A body a shell reads, or a file written here and run later in the same
     command, stays. What ssh reads never runs here, so it stays only with *remote*. In a string *carried*
     to another shell, a body also stays when its output is the command (`bash -c "$(cat <<EOF`), when a
-    login shell or a container's shell reads it, or when the string runs some script."""
+    login shell or a container's shell reads it, or when the string runs some script.
+
+    The commands this shell runs to build a dropped body (`$(...)` and backticks) are put after the rest, where
+    a quote one of them leaves open hides nothing."""
     from approval.detection.fetch_exec import heredoc_scan_sources
     from approval.detection.patterns import _SHELL_NAMES_RE
 
@@ -71,12 +75,14 @@ def _drop_heredoc_input(command: str, remote: bool, *, carried: bool = False) ->
     if carried and any(map(_runs_script, _commands(_without(command, spans)))):
         return command
     file_runs = command in heredoc_scan_sources(command, _SHELL_NAMES_RE)[1:]
-    kept, cursor = [], 0
-    line, openers = "", iter(())
-    for start, end in spans:
-        opener = command[command.rfind("\n", 0, start - 1) + 1:start]
+    kept, cursor, expanded = [], 0, []
+    clear = 0  # how much of the text without bodies is known to end outside quotes and substitutions
+    line, line_at, openers = "", 0, iter(())
+    for index, (start, end) in enumerate(spans):
+        opener_at = command.rfind("\n", 0, start - 1) + 1
+        opener = command[opener_at:start]
         if _HEREDOC_OPENER_RE.search(opener):  # else: a later body of the same line
-            line, openers = opener, _HEREDOC_OPENER_RE.finditer(opener)
+            line, line_at, openers = opener, opener_at, _HEREDOC_OPENER_RE.finditer(opener)
         opened = next(openers, None)
         launched = list(_commands(_heredoc_pipeline(line, opened.start()))) if opened else []
         sent_away = not remote and any(program.name == "ssh" for program in launched)
@@ -85,7 +91,60 @@ def _drop_heredoc_input(command: str, remote: bool, *, carried: bool = False) ->
         if not runs:
             kept.append(command[cursor:start])
             cursor = end
-    return "".join(kept) + command[cursor:]
+            substitutions = _substitutions(command[start:end])
+            if substitutions and opened:
+                before = _without(command[:line_at + opened.start()], spans[:index])
+                quote, nested = _open_quote(before[clear:])
+                clear = clear if quote or nested else len(before)
+                # A quoted marker stops the expansion, unless the heredoc is itself text in double quotes
+                # (`ssh host "cat <<'EOF'`): then this shell expands it before anything reads the marker.
+                if quote == "'" or quote is None and re.search(r"['\"\\]", opened[0]):
+                    substitutions = []
+            expanded += [_drop_heredoc_input(text, remote) for text in substitutions]
+    return "\n".join(["".join(kept) + command[cursor:], *expanded])
+
+
+def _open_quote(text: str) -> tuple[str | None, bool]:
+    """(the quote *text* leaves open, whether it ends inside a substitution, which has quotes of its own)."""
+    quote, nested, at = None, False, 0
+    while True:
+        for kind, i, j, _ in _scan_shell(text, at, subst="uq", stop_unterminated=True, comments=True):
+            if kind == "quote":
+                quote = None if quote else text[i]
+            elif j is None:
+                quote, nested, at = None, True, i + (1 if text[i] == "`" else 2)
+                break
+        else:
+            return quote, nested
+
+
+def _substitutions(body: str) -> list[str]:
+    """The commands in each `$(...)` and backtick pair of a heredoc body, where quotes are plain text and a
+    backslash escapes."""
+    charge(len(body))
+    found, at = [], 0
+    while opener := _EXPANSION_RE.search(body, at):
+        start = at = opener.end()
+        if opener[0] == "`":
+            at = _scan_backtick_end(body, opener.start()) or len(body) + 1
+            found.append(re.sub(r"\\([`$\\])", r"\1", body[start:at - 1]))
+        elif opener[0] == "$(":
+            at = _closing_paren(body, start) + 1
+            found.append(body[start:at - 1])
+    return found
+
+
+def _closing_paren(body: str, start: int) -> int:
+    """Where the `$(` before *start* closes; the end of *body* when that cannot be told."""
+    depth = 1
+    for kind, i, _, quote in _scan_shell(body, start, subst="q", comments=True):
+        if kind == "char" and quote is None and body[i] in "()":
+            depth += 1 if body[i] == "(" else -1
+            if not depth:  # a `case` pattern and a heredoc may hold a `)` that closes nothing
+                unsure = re.search(r"\bcase\b.*\bin\b", body[start:i], re.DOTALL) or (
+                    "<<" in body[start:i] and body[start] != "(")
+                return len(body) if unsure else i
+    return len(body)
 
 
 def _heredoc_pipeline(line: str, opener: int) -> str:

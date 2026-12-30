@@ -17,6 +17,7 @@ from hermes_cli import library_items_cache as cache
 from hermes_cli.web_routers._common import log as _log
 from hermes_cli.web_routers.sessions import (
     _NOT_FOUND, _history_session_id, _on_transcript_pool, _resolve_session_id, _serving_profile, _with_db)
+from persistence.conversation.messages import TranscriptView
 
 router = APIRouter()
 
@@ -45,8 +46,9 @@ class LibraryItemsWrite(BaseModel):
 
 
 def _revision(store, session_id: str) -> str:
-    """Moves with every append, rewind, compaction or in-place rewrite of the chat or its earlier segments."""
-    found = store.messages.conversation_revision(session_id, include_lineage=True)
+    """Moves with every append, rewind, compaction or in-place rewrite of the rows the Desktop's transcript
+    page reads: the DISPLAY set, compaction-archived rows and the lineage across an overflow reset included."""
+    found = store.messages.conversation_revision(session_id, include_lineage=True, view=TranscriptView.DISPLAY)
     return hashlib.sha256(repr(found.as_tuple()).encode("utf-8", "surrogatepass")).hexdigest()
 
 

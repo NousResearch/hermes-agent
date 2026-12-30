@@ -218,6 +218,70 @@ def test_unreadable_launch_config_still_names_its_credentials(tmp_path, monkeypa
     assert "CORP_CRED" not in strip_launch_profile_env(dict(os.environ), other)
 
 
+@pytest.mark.parametrize("failure", ["unparsable", "unavailable"])
+def test_launch_config_that_stops_being_readable_keeps_its_names(tmp_path, monkeypatch, failure):
+    """No good backup to fall back on: what the process read before still counts, until the file reads again."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.config_store import ConfigStore
+
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: CORP_CRED\n"
+                       "  slot:\n    api_key_env: ${KEY_SLOT}\n", "model: {}\n")
+    for name, value in (("CORP_CRED", "launch"), ("KEY_SLOT", "SLOT_CRED"), ("SLOT_CRED", "launch")):
+        monkeypatch.setenv(name, value)
+    config = tmp_path / ".hermes" / "config.yaml"
+    strip_launch_profile_env(dict(os.environ), other)
+    with monkeypatch.context() as broken:
+        if failure == "unparsable":
+            config.write_text("providers: [unclosed\n", encoding="utf-8")
+        else:
+            def read(*args, **kwargs):
+                raise ConfigBackendUnavailable("plane down")
+            broken.setattr(ConfigStore, "read", read)
+        env = strip_launch_profile_env(dict(os.environ), other)
+    assert not {"CORP_CRED", "SLOT_CRED"} & set(env)
+    config.write_text("model: {}\n", encoding="utf-8")
+    assert strip_launch_profile_env(dict(os.environ), other).get("CORP_CRED") == "launch"
+
+
+_SLOT_CONFIG = "providers:\n  corp:\n    api_key_env: ${KEY_SLOT}\n"
+
+
+@pytest.mark.parametrize("launch_config, other_config, managed_config", [
+    (_SLOT_CONFIG, _SLOT_CONFIG, ""),
+    ("model: {}\n", "model: {}\n", _SLOT_CONFIG),
+    (_SLOT_CONFIG + "  same:\n    api_key_env: CORP_CRED\n", _SLOT_CONFIG, ""),
+], ids=["both-profiles", "managed", "launch-names-it-twice"])
+def test_pointer_both_profiles_hold_keeps_the_key_it_names(
+        tmp_path, monkeypatch, launch_config, other_config, managed_config):
+    """The container supplies the slot and the key; the child inherits the slot, so its own config names that key."""
+    other = _two_homes(tmp_path, monkeypatch, launch_config, other_config)
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(managed_config, encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("KEY_SLOT", "CORP_CRED")
+    monkeypatch.setenv("CORP_CRED", "container")
+    with _bound(other):
+        env = served_profile_child_env(target_home=other, inherit_credentials=True)
+    assert (env.get("KEY_SLOT"), env.get("CORP_CRED")) == ("CORP_CRED", "container")
+
+
+@pytest.mark.parametrize("launch_dotenv, other_dotenv, launch_config", [
+    ("KEY_SLOT=CORP_CRED\n", "", _SLOT_CONFIG),
+    ("", "KEY_SLOT=OTHER_CRED\n", _SLOT_CONFIG),
+    ("", "", _SLOT_CONFIG + "  odd:\n    api_key: ${KEY_SLOT}\n"),
+], ids=["launch-dotenv", "own-slot", "slot-is-a-credential"])
+def test_shared_pointer_whose_slot_the_child_does_not_inherit_keeps_nothing(
+        tmp_path, monkeypatch, launch_dotenv, other_dotenv, launch_config):
+    """The launch ``.env`` supplied the slot, the other profile sets its own, or the slot itself is dropped."""
+    other = _two_homes(tmp_path, monkeypatch, launch_config, _SLOT_CONFIG)
+    (tmp_path / ".hermes" / ".env").write_text(launch_dotenv, encoding="utf-8")
+    (other / ".env").write_text(other_dotenv, encoding="utf-8")
+    monkeypatch.setenv("KEY_SLOT", "CORP_CRED")
+    monkeypatch.setenv("CORP_CRED", "launch")
+    assert "CORP_CRED" not in strip_launch_profile_env(dict(os.environ), other)
+
+
 def test_unreachable_config_backend_stops_no_child(tmp_path, monkeypatch):
     """``ConfigBackendUnavailable`` is a SystemExit. A target whose config cannot be fetched declares
     nothing, so the launch credential goes; a gateway start does not ask for that config."""

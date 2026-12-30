@@ -738,7 +738,8 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
         | (set(TERMINAL_CONFIG_ENV_MAP.values()) if bridged_terminal else set()) | set(source_supplied_names())
         if not is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
     if not building_restart_environment():  # a gateway keeps them and reads neither config (``sibling_restart``)
-        residue_names |= launch_config_residue({k.upper() for k in env} - managed_names, launch_home, Path(target))
+        residue_names |= launch_config_residue(
+            {k.upper() for k in env} - managed_names - residue_names, launch_home, Path(target))
     drop_bridge_markers(env)  # the LAUNCH profile's YAML values and their markers, never the target's
     for key in [k for k in env if k.upper() in residue_names]:
         del env[key]

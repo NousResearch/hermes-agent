@@ -158,6 +158,26 @@ describe('FallbackModelsField', () => {
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'office', model: 'off' }])
   })
 
+  it('does not emit a row whose custom model is only spaces, and reports it incomplete', async () => {
+    const onChange = vi.fn()
+    const onIncompleteChange = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    render(
+      <QueryClientProvider client={client}>
+        <FallbackModelsField onChange={onChange} onIncompleteChange={onIncompleteChange} value={CHAIN} />
+      </QueryClientProvider>
+    )
+    await screen.findByText('OpenAI Codex')
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Fallback 1 Model' }), { target: { value: '  ' } })
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([CHAIN[1]])
+    expect(onIncompleteChange.mock.calls.at(-1)?.[0]).toBe(true)
+  })
+
   it('removing a row emits the remaining entries with their routing keys intact', async () => {
     // #89184: a hand-written local-gateway chain carries base_url/api_key per
     // entry; the editor only owns provider/model and must not strip the rest.

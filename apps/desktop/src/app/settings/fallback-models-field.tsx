@@ -62,8 +62,13 @@ function normalizeEntries(value: unknown): FallbackEntry[] {
   })
 }
 
+// A model of only spaces is missing: the runtime drops it.
+function hasModel(entry: FallbackEntry): boolean {
+  return entry.model.trim() !== ''
+}
+
 function completeEntries(rows: FallbackEntry[]): FallbackEntry[] {
-  return rows.filter(entry => entry.provider && entry.model)
+  return rows.filter(entry => entry.provider && hasModel(entry))
 }
 
 /** The complete `{provider, model}` pairs of a stored chain, extra keys included. */
@@ -160,7 +165,7 @@ export function FallbackModelsField({
     setRows(next)
     lastEmittedRef.current = complete
     onChange(complete)
-    onIncompleteChange?.(next.some(({ entry }) => Boolean(entry.provider) !== Boolean(entry.model)))
+    onIncompleteChange?.(next.some(({ entry }) => Boolean(entry.provider) !== hasModel(entry)))
   }
 
   const updateRow = (index: number, patch: Partial<FallbackEntry>) =>
@@ -174,7 +179,7 @@ export function FallbackModelsField({
 
         // A provider without a model is an unfinished pick and is not saved: the settings stay
         // with their owner until a model completes the pair.
-        if (!entry.provider || !entry.model) {
+        if (!entry.provider || !hasModel(entry)) {
           return { ...item, entry }
         }
 

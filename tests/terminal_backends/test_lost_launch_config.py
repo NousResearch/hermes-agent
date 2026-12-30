@@ -74,6 +74,8 @@ def _first_env_after_repair(monkeypatch, call, repaired: str) -> tuple[str, dict
         raise RuntimeError("not started in this test")
 
     monkeypatch.setattr(terminal_tool, "_create_configured_env", create)
+    terminal_tool.check_terminal_requirements()  # as at startup: uses up the one-time config bridge
+    assert terminal_tool._terminal_config_bridge_attempted
     assert "terminal policy unavailable" in terminal_tool.terminal_tool(command="true")
     assert not created
     _write_config(repaired)

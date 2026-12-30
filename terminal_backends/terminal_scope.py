@@ -133,7 +133,7 @@ def _refuse_lost_launch_config() -> None:
     again on every call, so a repaired file counts at once."""
     if "TERMINAL_ENV" in os.environ:
         return
-    # health: allow PLC0415 -- importing this module must not load the config stack
+    # health: allow PLC0415 -- only a process in which nothing named a backend needs the config loader
     from hermes_cli.config import apply_terminal_config_to_env, get_config_path, load_config_readonly
 
     try:

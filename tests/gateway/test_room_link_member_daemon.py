@@ -146,6 +146,7 @@ def test_default_install_lends_every_profile_over_its_web_server_and_asks_before
                 status, body = _call(serve, prefix + '/v1/room-members/capabilities', grant=grant)
                 assert status == 200 and body['catalog'] == catalogs[profile], body
                 run = {'input': prompt, 'hosted_room_dispatch': _dispatch(catalogs[profile], profile, profile, prompt)}
+                run['hosted_room_dispatch'].update(thread_id='thread', turn_id='turn')
                 status, body = _call(serve, prefix + '/v1/runs', grant=grant, body=run,
                                      Idempotency_Key=f'room:{profile}:1')
                 assert status == 202, body
@@ -156,6 +157,11 @@ def test_default_install_lends_every_profile_over_its_web_server_and_asks_before
                     assert state['status'] not in {'completed', 'failed'}, state  # it must ask first
                     return state if state.get('pending_controls') else None
                 asked = wait_until(waiting, timeout=60, interval=.2, what='approval')
+                attempt = dict(X_Hermes_Room_Followup_Status='exact', X_Hermes_Room_Task=profile,
+                               X_Hermes_Room_Thread='thread', X_Hermes_Room_Turn='turn', X_Hermes_Room_Generation='1')
+                status, observed = _call(serve, path, grant=grant, **attempt)
+                assert status == 200 and observed == {'run_id': body['run_id'], 'children': []}
+                assert _call(serve, path, grant=grant, **(attempt | {'X_Hermes_Room_Turn': 'other'}))[0] == 404
                 prompt, = asked['pending_controls']
                 before = effects.read_text().splitlines() if effects.exists() else []
                 assert prompt['command'] == model.command and len(before) == (profile == 'helper')

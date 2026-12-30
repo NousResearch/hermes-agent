@@ -5,11 +5,12 @@ import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useLayoutE
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue, withoutOfflineWaits } from './canonical-group-activity'
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './canonical-group-capabilities'
+import { MemberDelegations } from './canonical-group-delegations'
 import { CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
 import { type CanonicalGroupWords, editedReturnedSend, useCanonicalGroupDraft } from './canonical-group-draft'
 import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
-import { useCanonicalGroupLabels } from './canonical-group-labels'
+import { type CanonicalGroupLabels, useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
 import { keepRoomLog, proveKeptLog, type ReadLogPage, readNewEvents, useAppliedLog, useLogBackfill } from './canonical-group-log'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
@@ -246,6 +247,14 @@ function roomComposerAbove({ dictation, labels, onCancelReply, reply }: {
   return <>
     {reply && <RoomReplyChip cancelLabel={labels.cancelReply} label={fill(labels.replyingTo, { name: reply.name })} onCancel={onCancelReply} quote={reply.quote} />}
     {recording && <sdk.DictationStrip activity={dictation.activity} cancel={dictation.cancel} onStop={dictation.dictate} onStopAndSend={dictation.stopAndSend} />}
+  </>
+}
+
+function roomDelegations(driver: RoomDriverStatus | undefined, labels: CanonicalGroupLabels, members: CanonicalRoomMember[]) {
+  return <>
+    {driver?.delegation_activity?.length ? members.map(member => <MemberDelegations key={member.member_id} labels={labels}
+      memberId={member.member_id} name={canonicalMemberName(member)} rows={driver.delegation_activity} />) : null}
+    {driver?.delegation_activity_truncated && <p className="mx-3 text-xs text-(--ui-text-secondary)">{labels.partialDelegationList}</p>}
   </>
 }
 
@@ -940,6 +949,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">
           {history}
           <CanonicalGroupTyping connectionId={binding.connectionId} labels={labels} members={members} statuses={statuses} />
+          {roomDelegations(driver, labels, members)}
           {(driver?.pending_actions || []).map(action => {
             const member = memberById.get(action.member_id)
             const name = member ? canonicalMemberName(member) : action.member_id
@@ -977,7 +987,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       </RoomComposer>
       </div>
     </div>
-    {state?.room && <CanonicalGroupRoomSettingsDialog autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} members={state.room.members} onClose={() => setSettingsOpen(false)} onSaved={refreshAfterChange} open={settingsOpen} />}
+    {state?.room && <CanonicalGroupRoomSettingsDialog autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} hostAssignments={!!driver?.routing_modes?.includes('orchestrator')} members={state.room.members} onClose={() => setSettingsOpen(false)} onSaved={refreshAfterChange} open={settingsOpen} />}
     {memberEditor}
   </section>
 }

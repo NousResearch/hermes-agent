@@ -280,12 +280,12 @@ def test_prepare_room_wakes_worker_when_deferred_retry_is_due(tmp_path: Path, mo
         row = state.get_task(store, identity, placement="profile")
         assert row["status"] == "deferred"
         # The planner keeps reporting the frozen deferred turn; prepare_room must arm its retry.
-        decision = SimpleNamespace(
-            status="task", source_event_seq=None,
-            task=SimpleNamespace(identity=identity, payload=dict(row["payload"])))
+        task = service_module.discussion.reconstruct_task_plan(
+            service._room(ROOM_ID), service._events(ROOM_ID), row, local_profiles=service.local_profiles())
+        decision = service_module.discussion.DiscussionDecision(
+            status="task", reason="member_turn", source_event_seq=None, task=task)
         monkeypatch.setattr(service_module.discussion, "plan_next_task", lambda *a, **k: decision)
-        monkeypatch.setattr(service_module.discussion, "reconstruct_task_plan", lambda *a, **k: None)
-        monkeypatch.setattr(service, "_publish_terminal_tasks", lambda room: False)
+        monkeypatch.setattr(service, "_publish_terminal_tasks", lambda room, snapshot, *, waiting_sources: False)
         wakeups: list[float] = []
         service.runtime.wakeup = lambda: wakeups.append(now[0])
 
@@ -398,12 +398,12 @@ def test_service_stop_of_deferred_turn_fences_prepare_room_wake(tmp_path: Path, 
         wakeups.clear()  # stop_room itself wakes the runtime; prepare_room must not
 
         # prepare_room still plans the turn from inside the fence: it must not wake or arm a retry.
-        decision = SimpleNamespace(
-            status="task", source_event_seq=int(row["payload"]["source_event_seq"]),
-            task=SimpleNamespace(identity=identity, payload=dict(row["payload"])))
+        task = service_module.discussion.reconstruct_task_plan(
+            service._room(ROOM_ID), service._events(ROOM_ID), row, local_profiles=service.local_profiles())
+        decision = service_module.discussion.DiscussionDecision(
+            status="task", reason="member_turn", source_event_seq=int(row["payload"]["source_event_seq"]), task=task)
         monkeypatch.setattr(service_module.discussion, "plan_next_task", lambda *a, **k: decision)
-        monkeypatch.setattr(service_module.discussion, "reconstruct_task_plan", lambda *a, **k: None)
-        monkeypatch.setattr(service, "_publish_terminal_tasks", lambda room: False)
+        monkeypatch.setattr(service, "_publish_terminal_tasks", lambda room, snapshot, *, waiting_sources: False)
         now[0] = float(after_stop["updated_at"]) + 100
         service.prepare_room(binding)
         assert wakeups == []

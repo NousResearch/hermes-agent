@@ -16,13 +16,14 @@ import {
   useChatItemsCopy,
   useValue
 } from '@hermes/plugin-sdk'
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 
 import { downloadCanonicalAttachment } from './canonical-attachment-download'
 import { type CanonicalDriverStatus, canonicalMemberName } from './canonical-group-activity'
 import { canonicalApprovalPreview } from './canonical-group-approval'
 import { fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { type GroupMethods, offersGroupMethod } from './canonical-group-capabilities'
+import { delegationActive, MemberDelegations } from './canonical-group-delegations'
 import type { CanonicalGroupEvent } from './canonical-group-history'
 import { type CanonicalGroupLabels, useCanonicalGroupLabels } from './canonical-group-labels'
 import { isWholeLog } from './canonical-group-log'
@@ -165,6 +166,10 @@ export function resolveGroupOverviewStatus(
       dot: 'working',
       text: `${canonicalMemberName(workingMembers[0])} +${workingMembers.length - 1} ${labels.statusWorking}`
     }
+  }
+
+  if (delegationActive(group.driver.delegation_activity)) {
+    return { dot: 'working', text: labels.delegatedTasks }
   }
 
   if (group.working) {
@@ -583,12 +588,11 @@ export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }
               const status = group.statuses.get(member.member_id) ?? { kind: 'idle' }
               const meta = resolveMemberRowMeta(status, peerStatusById.get(member.member_id), labels)
 
-              return (
+              return <Fragment key={member.member_id}>
                 <div
                   className="portal-overview-row portal-overview-member-row"
                   data-member-id={member.member_id}
                   data-member-status={meta.tone}
-                  key={member.member_id}
                 >
                   <AgentOrb
                     className="portal-overview-member-orb"
@@ -601,9 +605,11 @@ export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }
                     {meta.label}
                   </span>
                 </div>
-              )
+                <MemberDelegations labels={labels} memberId={member.member_id} name={canonicalMemberName(member)} nested rows={group.driver?.delegation_activity} />
+              </Fragment>
             })}
           </div>
+          {group.driver?.delegation_activity_truncated && <p className="text-xs text-(--ui-text-secondary)">{labels.partialDelegationList}</p>}
         </section>
 
         <section className="portal-overview-section" data-section="purpose">

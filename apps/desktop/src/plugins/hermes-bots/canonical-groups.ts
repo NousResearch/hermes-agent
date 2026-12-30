@@ -26,7 +26,7 @@ export interface CanonicalRoomContext {
   purpose: string
   notes: string
   /** Absent on runtimes without lead routing (they behave as `everyone`); `auto` lets a model call pick. */
-  routing?: 'auto' | 'everyone' | 'lead'
+  routing?: 'auto' | 'everyone' | 'lead' | 'orchestrator'
   lead_member_id?: string
 }
 

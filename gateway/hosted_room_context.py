@@ -124,6 +124,9 @@ def groups_state_result(
             result["workspace"] = room_workspace(store, placement=placement, room_id=str(room["room_id"])) or ""
         if service is not None:
             result["driver_status"] = service.status(str(room["room_id"]))
+            children = getattr(service, "child_activity", None)
+            if callable(children):
+                result["driver_status"].update(children(room))
     return result
 
 

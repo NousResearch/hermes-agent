@@ -55,7 +55,7 @@ class WorkerDelegationLedger:
         def unit(item):
             if any(item.get(key, '') != value for key, value in route.items()):
                 raise WorkerPersistenceError('permission_denied')
-            if any(item.get(key) for key in _ROUTING_KEYS):
+            if item.get('_completion_owner') is not None or any(item.get(key) for key in _ROUTING_KEYS):
                 raise WorkerPersistenceError('unsupported_producer')
             return {'delegation_id': item['delegation_id'],
                     'task': {key: item[key] for key in DELEGATION_TASK_FIELDS if key in item}}

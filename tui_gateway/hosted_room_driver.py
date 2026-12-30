@@ -16,11 +16,13 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Any, ContextManager, Protocol, cast
+from typing import TYPE_CHECKING, Any, ContextManager, Protocol, TypedDict, cast
 
 from gateway import hosted_room_driver as state
 from gateway import hosted_rooms
 from gateway.hosted_room_discussion import addressees, turn_tool_records
+from session_rules.hosted_tasks import followup_receipt
+from tui_gateway import hosted_room_parallel_results as parallel
 from tui_gateway.hosted_room_lease_keeper import LeaseKeeper
 from persistence.gateway.hosted_rooms import (
     TERMINAL_STATUSES, DriverLease, DriverStateError, HostedPlacement, HostedTaskIdentity, InvalidTaskTransitionError,
@@ -104,7 +106,7 @@ class InternalSessionRPC(Protocol):
     def submit(
         self, *, profile: str, session_id: str, prompt: str, source: str, task: HostedTaskIdentity,
         execution_generation: int, on_terminal: Callable[[Mapping[str, Any]], None], member_id: str,
-        attachments: Sequence[Mapping[str, Any]] | None = None,
+        attachments: Sequence[Mapping[str, Any]] | None = None, room_followup: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]: ...
     def history(
         self, *, profile: str, session_id: str, source: str) -> Sequence[Mapping[str, Any]]: ...
@@ -144,7 +146,10 @@ class _RecoveryInspection:
 _NO_INSPECTION = _RecoveryInspection(terminal=None, active=False, status=None)
 
 
-def _session_kw(profile: str, session_id: str) -> dict[str, str]:
+_SessionKw = TypedDict("_SessionKw", {"profile": str, "session_id": str, "source": str})
+
+
+def _session_kw(profile: str, session_id: str) -> _SessionKw:
     return {"profile": profile, "session_id": session_id, "source": ROOM_SESSION_SOURCE}
 
 
@@ -397,7 +402,7 @@ class HostedRoomRuntime:
 
     def _room_log_state(self, room_id: str) -> tuple[int, dict[tuple[str, str], int]]:
         """Latest durable user Stop and newest user-message seq by thread and addressed member ("" for
-        one whose addressees cannot be told), read incrementally.
+        unknown addressees, "*" for the whole thread), read incrementally.
 
         The per-room cache stores (fence, scanned-through seq, those heads): a later call reads
         only the events appended since, so a room with a deferred turn pays the full scan once.
@@ -416,6 +421,7 @@ class HostedRoomRuntime:
                 elif event["kind"] == "message.user":
                     thread_id = (event.get("payload") or {}).get("thread_id")
                     if isinstance(thread_id, str):
+                        heads[thread_id, "*"] = int(event["seq"])
                         room = room or hosted_rooms.room_state(self.store, placement=self.placement, room_id=room_id)
                         asked = addressees(room, event)
                         for member_id in ("",) if asked is None else asked:
@@ -442,12 +448,7 @@ class HostedRoomRuntime:
         return self._room_log_state(room_id)[0]
 
     def _superseded_by_newer_user_message(self, room_id: str, task: Mapping[str, Any]) -> bool:
-        """Whether a later user message to the same member in the same thread makes this deferred turn stale.
-
-        Retrying it would answer an older request after the user already moved the thread on. A message to
-        somebody else does not: nothing but this turn would ever answer what this member was asked.
-        An unreadable room log errs toward leaving the turn deferred.
-        """
+        """Ordinary turns are superseded per addressee, host tasks per thread. Fail closed on a bad log."""
         try:
             _, heads = self._room_log_state(room_id)
         except Exception as exc:  # health: allow BLE001 -- an unreadable log retries nothing
@@ -455,6 +456,10 @@ class HostedRoomRuntime:
             return True
         source_seq = int(task["payload"]["source_event_seq"])
         thread_id = task["identity"].thread_id
+        if task["payload"].get("room_followup"):
+            return False  # A report remains owed after a nudge, subject to the Stop fence.
+        if task["payload"].get("host_assignment"):
+            return heads.get((thread_id, "*"), 0) > source_seq
         return max(heads.get((thread_id, member_id), 0) for member_id in ("", _member_id(task))) > source_seq
 
     def _behind_stop_fence(self, room_id: str, task: Mapping[str, Any]) -> bool:
@@ -1168,6 +1173,7 @@ class HostedRoomRuntime:
         self.pending_action(task["identity"].room_id, _member_id(task), action)
 
     def _retry_stopping_tasks(self, binding: HostedRoomBinding, lease: DriverLease) -> bool:
+        pending = False
         for task in self._tasks(binding, "stopping"):
             try:
                 lease = self._renew_lease_if_needed(lease)
@@ -1179,8 +1185,11 @@ class HostedRoomRuntime:
             except Exception as exc:
                 self._record_error(_STOP_PENDING.format(exc=exc))
             if not self._defer_unconfirmed_stop(binding, task, lease):
+                if task["payload"].get("parallel_members"):
+                    pending = True
+                    continue  # An unavailable peer must not postpone its siblings' requested stops.
                 return True
-        return False
+        return pending
 
     # ------------------------------------------------------------------ scheduling
     def _worker_loop(self) -> None:
@@ -1302,10 +1311,20 @@ class HostedRoomRuntime:
         if self._retry_stopping_tasks(binding, lease):
             self._set_blocked(binding.room_id, True)
             return
-        if self._reconcile_indeterminate(binding, lease):
+        waiting = self._reconcile_indeterminate(binding, lease)
+        if not waiting:
+            self._retry_deferred_tasks(binding, lease)
+        queued = self._tasks(binding, "queued")
+        if queued and queued[0]["payload"].get("parallel_members"):
+            unresolved = self._tasks(binding, "indeterminate") if waiting else ()
+            parallel.execute(self, binding, lease, queued, unresolved)
             return
-        self._retry_deferred_tasks(binding, lease)
-        for task in self._tasks(binding, "queued"):
+        if waiting:
+            return
+        for task in queued:
+            if task["payload"].get("parallel_members"):
+                self.wakeup()
+                return
             retry = self._unavailable_route_retries.get(
                 (task["identity"].room_id, _member_id(task)))
             if self._stop.is_set() or (
@@ -1394,7 +1413,7 @@ class HostedRoomRuntime:
         profile, submit_attempted = task["payload"]["target_profile"], False
         attachments = task["payload"].get("attachments")
         with self._status_lock:
-            self._current_tasks[binding.room_id] = attempt.identity
+            self._current_tasks[(attempt.identity, attempt.execution_generation)] = attempt.identity
         try:
             # Inside the try: a member whose destination is gone (an unserved bot) fails its own
             # turn before submit instead of leaving the task running and the room wedged.
@@ -1410,7 +1429,7 @@ class HostedRoomRuntime:
             # and the whole turn, and fence before submit if a renewal proved it lost.
             with LeaseKeeper(
                     attempt.lease, lambda lease: self._renew_lease_if_needed(lease, force=True),
-                    interval=self.lease_ttl_seconds / 3) as keeper, self.turn_lock(profile):
+                    interval=self.lease_ttl_seconds / 3) as keeper, self.turn_lock(parallel.lock_target(profile, task, transport)):
                 keeper.renew_now()
                 session = self._resolve_or_create(transport, profile, binding.room_id)
                 # A submit should fail before admission or return after it; an unexpected
@@ -1422,6 +1441,7 @@ class HostedRoomRuntime:
                     task=attempt.identity, execution_generation=attempt.execution_generation,
                     attachments=attachments,
                     member_id=_member_id(task),
+                    **({"room_followup": task["payload"]["room_followup"]} if "room_followup" in task["payload"] else {}),
                     on_terminal=lambda receipt: self._on_terminal(binding, attempt, receipt))
                 self._unavailable_route_retries.pop(
                     (task["identity"].room_id, _member_id(task)), None)
@@ -1447,7 +1467,7 @@ class HostedRoomRuntime:
                 try:
                     state.requeue_not_admitted_task(self.store, attempt, placement=self.placement, clock=self.clock)
                 except (StaleLeaseError, StaleTaskError) as fence_exc:
-                    self._mark_ambiguous(binding, attempt)
+                    self._mark_ambiguous(binding, attempt, parallel=bool(task["payload"].get("parallel_members")))
                     self._record_task_error(
                         attempt, f"not-admitted proof lost its fence: {fence_exc}")
                 else:
@@ -1455,19 +1475,25 @@ class HostedRoomRuntime:
                     self._record_task_error(
                         attempt, f"was not admitted; queued for retry in {delay:g}s")
             elif submit_attempted:
-                self._mark_ambiguous(binding, attempt)
+                self._mark_ambiguous(binding, attempt, parallel=bool(task["payload"].get("parallel_members")))
                 self._record_task_error(attempt, f"observation failed after submit: {exc}")
             else:
                 self._settle_failure_if_current(attempt, exc)
         finally:
             with self._status_lock:
-                self._current_tasks.pop(binding.room_id, None)
+                self._current_tasks.pop((attempt.identity, attempt.execution_generation), None)
                 # The task may have published a reply or exposed the next turn while this
                 # thread held its slot: schedule exactly one follow-up after it leaves
                 # (idle room scans never set this marker).
                 self._rooms_needing_reschedule.add(binding.room_id)
 
-    def _mark_ambiguous(self, binding: HostedRoomBinding, attempt: TaskAttempt) -> None:
+    def _mark_ambiguous(self, binding: HostedRoomBinding, attempt: TaskAttempt, *, parallel=False) -> None:
+        if parallel:
+            # Its siblings may still need the room lease: retire only the attempt whose response was lost.
+            with suppress(StaleLeaseError, StaleTaskError):
+                state.mark_attempt_indeterminate(self.store, attempt, self._ensure_lease(binding),
+                                                 placement=self.placement, clock=self.clock)
+            return
         # Wait out the lease as last renewed (a LeaseKeeper may have extended it), so the room is
         # reclaimed under a new generation and recovery inspects the ambiguous attempt.
         with self._status_lock:
@@ -1623,7 +1649,7 @@ class HostedRoomRuntime:
                 else self._inspect_recovery_session(binding, task))
             if inspection.terminal is not None:
                 self._harvest_previous_attempt(binding, task, inspection.terminal)
-            elif inspection.active:
+            elif inspection.active and not task["payload"].get("parallel_members"):
                 # The prior session still owns the turn: no lease contention, no duplicate prompt.
                 raise LeaseHeldError("recovered session turn is still active")
 
@@ -1652,7 +1678,7 @@ class HostedRoomRuntime:
         inspection = _NO_INSPECTION
         try:
             profile, transport = task["payload"]["target_profile"], self._transport_for(binding, task)
-            with self.turn_lock(profile):
+            with self.turn_lock(parallel.lock_target(profile, task, transport)):
                 session_id = self._resume_exact(transport, task["identity"].room_id, profile)
                 if session_id is not None:
                     inspection = self._inspect_session(transport, task, session_id, read_history=True)
@@ -1681,10 +1707,8 @@ class HostedRoomRuntime:
     def _reconcile_indeterminate(
         self, binding: HostedRoomBinding, lease: DriverLease) -> bool:
         unresolved = self._tasks(binding, "indeterminate")
-        if not unresolved:
-            self._set_blocked(binding.room_id, False)
-            return False
         inspected = self._inspected_indeterminate_attempts
+        waiting = False
         for task in unresolved:
             attempt_key = (
                 binding.room_id, task["identity"].task_id, int(task["execution_generation"]))
@@ -1719,6 +1743,9 @@ class HostedRoomRuntime:
                     if self.clock() >= float(task.get("started_at") or self.clock()) + self.turn_timeout_seconds:
                         self._expire_attempt_deadline(binding, task, lease)
                         inspected.discard(attempt_key)
+                        continue
+                    if task["payload"].get("parallel_members"):
+                        waiting = True
                         continue
                     self._set_blocked(binding.room_id, True)
                     return True
@@ -1764,6 +1791,9 @@ class HostedRoomRuntime:
             if self.clock() < deadline or inspection.active:
                 # A peer run that is still going keeps the room waiting, as a local one does:
                 # deferring it would drop its reply.
+                if task["payload"].get("parallel_members"):
+                    waiting = True
+                    continue
                 self._set_blocked(binding.room_id, True)
                 return True
             inspected.discard(attempt_key)
@@ -1774,8 +1804,8 @@ class HostedRoomRuntime:
                 state.defer_indeterminate_task, None, task, self._ensure_lease(binding),
                 reason="member_unavailable")
             self._publish(binding, deferred)
-        self._set_blocked(binding.room_id, False)
-        return False
+        self._set_blocked(binding.room_id, waiting)
+        return waiting
 
     def _known_offline(self, task: Mapping[str, Any]) -> bool:
         """An outage already noted that still holds; a machine not known to be offline is not asked here."""
@@ -1927,8 +1957,10 @@ def _bounded_terminal_result(receipt: Mapping[str, Any]) -> dict[str, Any]:
     error, error_truncated = _truncate_utf8(receipt.get("error", ""), max_bytes=4096)
     tools = turn_tool_records(receipt.get("tools"))
     omitted = receipt.get("tools_omitted")
+    followup = followup_receipt(receipt.get("room_followup"))
     return {
         "message_id": receipt.get("message_id"), "text": text,
+        **({"room_followup": followup} if followup else {}),
         **({"error": error} if error else {}),
         **({"truncated": True} if truncated or error_truncated else {}),
         **({"tools": tools} if tools else {}),
@@ -1952,7 +1984,7 @@ def _find_terminal_receipt(
             status=cast(TerminalStatus, status), settlement_id=receipt_id,
             result=_bounded_terminal_result(
                 {"message_id": receipt_id, "text": message.get("content", ""), "tools": message.get("tools"),
-                 "tools_omitted": message.get("tools_omitted")}))
+                 "tools_omitted": message.get("tools_omitted"), "room_followup": message.get("room_followup")}))
     return None
 
 

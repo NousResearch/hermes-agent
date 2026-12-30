@@ -14,7 +14,7 @@ except ImportError:
 
 from gateway.platforms.api_server_room_grants import _json_error
 
-_ROOM_ONLY_FIELDS = frozenset({"hosted_room_dispatch", "_room_execution_policy"})
+_ROOM_ONLY_FIELDS = frozenset({"hosted_room_dispatch", "_room_execution_policy", "_room_parent_run_id"})
 
 
 async def _ensure_hosted_member_session(self, dispatch: Any) -> str:
@@ -79,6 +79,9 @@ async def _normalize_room_dispatch(
         from gateway.hosted_room_execution_policy import RoomExecutionPolicy
         from gateway.platforms.api_server_room_grants import _local_room_catalog, request_target_profile
         dispatch = HostedMemberDispatch.from_mapping(body.get("hosted_room_dispatch"))
+        parent_run_id = request.headers.get("X-Hermes-Room-Parent-Run")
+        if dispatch.room_followup and not parent_run_id:
+            raise ValueError("room follow-up requires its original run")
         verify_room_grant(self._room_grant_secret(), room_token, dispatch, permission="dispatch")
         active_profile = request_target_profile(_api_server._api_request_profile)
         local_install = hosted_rooms.local_authority_gateway_id()
@@ -102,6 +105,7 @@ async def _normalize_room_dispatch(
             "session_id": session_id,
             "hosted_room_dispatch": dispatch.as_mapping(),
             "_room_execution_policy": policy.as_mapping(),
+            **({"_room_parent_run_id": parent_run_id} if dispatch.room_followup else {}),
         }, None
     except Exception as exc:
         return body, _room_dispatch_error(exc, _openai_error=_openai_error)

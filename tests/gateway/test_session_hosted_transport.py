@@ -56,6 +56,9 @@ def test_authenticated_owner_transport_rechecks_source_and_cold_binding(hosted_o
         assert asyncio.run_coroutine_threadsafe(server.start(), loop).result()
     try:
         rpc = HostedRoomOwnerRPC(home=target, source_home=source, room_id='room', member_id='member', profile='default')
+        # The room stops waiting for an absent session, including across the private owner socket.
+        with pytest.raises(AuthorityRefusal, match='^not_found$'):
+            rpc.room_observe(task_id=task.task_id, execution_generation=1, thread_id=task.thread_id, turn_id=task.turn_id)
         coords = dict(profile='default', source='bot_room')
         sid = rpc.create(**coords, title='Group: room')['session_id']
         args = dict(**coords, session_id=sid, prompt='input', task=task, execution_generation=1, on_terminal=lambda r: None)

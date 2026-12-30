@@ -116,6 +116,32 @@ def test_a_continue_after_a_newer_message_on_its_thread_never_hands_the_thread_b
     assert {event["payload"]["thread_id"] for event in _snapshot(store, last).events} == {"t2"}
 
 
+@pytest.mark.parametrize("target_thread", ["t1", "t2"])
+def test_late_handoff_reopens_only_its_own_thread_after_the_report_commits(backend, scope_a, target_thread):
+    store = backend.open(scope_a)
+    _room(store)
+    gateway = {"kind": "gateway", "id": "gw"}
+    source = _user(store, "original")
+    _append(store, "first-close", "room.activity", {"thread_id": "t1", "discussion_event_id": "original", "status": "settled"}, actor=gateway)
+    target = _user(store, "nudge", thread_id=target_thread)
+    close = _append(store, "nudge-close", "room.activity", {"thread_id": target_thread, "discussion_event_id": "nudge", "status": "settled"}, actor=gateway)
+
+    report = {"thread_id": "t1", "discussion_event_id": "original", "task_id": "dtask:report", "member_id": "m1"}
+    message = _append(store, "dmessage:report", "message.member", report, actor=MEMBER)
+    handoff = _append(store, "dpeer:report", "room.peer_handoff", {
+        "thread_id": "t1", "discussion_event_id": "nudge", "task_id": "dtask:report",
+        "message_event_id": "dmessage:report", "member_ids": ["m2"],
+    }, actor=gateway)
+    assert _snapshot(store, handoff).events == ()
+
+    settle = _append(store, "dterminal:report", "turn.settled", {**report, "message_event_id": "dmessage:report"}, actor=gateway)
+    result = _snapshot(store, settle)
+    if target_thread == "t1":
+        assert result.events == _logged(store, source, target, close, message, handoff, settle)
+    else:
+        assert result.events == ()
+
+
 def test_snapshot_applies_each_event_once_by_its_durable_cursor(backend, scope_a):
     store = backend.open(scope_a)
     _room(store)

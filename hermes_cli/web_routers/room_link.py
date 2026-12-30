@@ -4,7 +4,7 @@ this machine's gateway.
 The other machine is signed in here like any saved-machine client (this web server's own sign-in gate
 runs first), so ``Authorization`` holds that sign-in and the room grant travels in
 ``X-Hermes-Room-Grant``. Only the RoomLink routes pass, only with a grant, and the gateway receives
-the grant alone: none of the caller's credentials, cookies or other headers. The gateway verifies it.
+the grant and only the headers needed by the room protocol. The gateway verifies the grant.
 """
 from __future__ import annotations
 
@@ -23,7 +23,11 @@ from hermes_cli.web_routers.peer import _MAX_BODY_BYTES, _NOT_SENT, _gateway_cli
 _log = logging.getLogger(__name__)
 router = APIRouter()
 
-_FORWARDED_HEADERS = ("content-type", "idempotency-key", "user-agent")
+_FORWARDED_HEADERS = (
+    "content-type", "idempotency-key", "user-agent",
+    "x-hermes-room-followup-status", "x-hermes-room-parent-run",
+    "x-hermes-room-task", "x-hermes-room-thread", "x-hermes-room-turn", "x-hermes-room-generation",
+)
 _WAKE_SECONDS = 20.0  # inside the calling home's own 30 s; its retry finds a slower start ready
 _TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=60.0, pool=10.0)
 

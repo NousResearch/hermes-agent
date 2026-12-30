@@ -31,10 +31,11 @@ class HostedRoomPolicyCheckpoint:
         """Materialize each unseen event exactly once by durable cursor; returns the cursor the snapshot read."""
         return self.snapshot(room_id=room_id, latest_seq=latest_seq).through_seq
 
-    def snapshot(self, *, room_id: str, latest_seq: int) -> PolicySnapshot:
-        """Return only the oldest active discussion and its watermark set."""
+    def snapshot(self, *, room_id: str, latest_seq: int, defer_sources: frozenset[int] = frozenset()) -> PolicySnapshot:
+        """Prefer the oldest discussion not currently waiting for its children."""
         return self.store.hosted_room_policy.snapshot(
-            placement=self.placement, room_id=room_id, latest_seq=latest_seq, max_active_events=self.max_active_events)
+            placement=self.placement, room_id=room_id, latest_seq=latest_seq, max_active_events=self.max_active_events,
+            defer_sources=defer_sources)
 
     def publication_exists(self, *, room_id: str, task_id: str, status: str, execution_generation: int) -> bool:
         """Return whether one exact driver outcome is already in the room log."""

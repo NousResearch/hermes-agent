@@ -4,6 +4,7 @@ tools are exposed on an agent's tool surface, and the injection of their schemas
 from __future__ import annotations
 
 import logging
+import weakref
 from typing import Any, Optional
 
 from tools.registry import registry
@@ -62,20 +63,51 @@ def memory_provider_tools_exposed(agent: Any) -> bool:
     return memory_provider_tools_enabled(enabled, disabled, memory_tool_present=present)
 
 
+# id(provider) -> (weak reference to that very instance, its plugin's name, the tool names that plugin's
+# ``register(ctx)`` put in the registry for it). Keyed by identity, never by the provider's __hash__/__eq__.
+_self_registered: dict[int, tuple[weakref.ref, str, set[str]]] = {}
+
+
+def record_self_registered_tools(provider: Any, plugin: str, tool_names: set[str]) -> None:
+    """Remember that ``plugin``'s ``register(ctx)`` registered ``tool_names`` (a set the collector keeps
+    filling) for the ``provider`` instance. The registry keeps one entry per name, so the next instance
+    of the same plugin replaces it; this record is what still proves the earlier instance registered the
+    tool too. An instance without weak-reference support goes unrecorded and is judged by the entry alone."""
+    pid = id(provider)
+    try:
+        ref = weakref.ref(provider, lambda dead, pid=pid: _forget_self_registration(pid, dead))
+    except TypeError:
+        return
+    _self_registered[pid] = (ref, plugin, tool_names)
+
+
+def _forget_self_registration(pid: int, dead: weakref.ref) -> None:
+    if _self_registered.get(pid, (None,))[0] is dead:
+        del _self_registered[pid]
+
+
+def _self_registered_by(provider: Any, plugin: str, tool_name: str) -> bool:
+    record = _self_registered.get(id(provider))
+    return record is not None and record[0]() is provider and record[1] == plugin and tool_name in record[2]
+
+
 def _entry_owned_by_memory_manager(entry: Any, memory_manager: Any) -> bool:
-    """True when a registry entry was registered by one of ``memory_manager``'s active providers."""
+    """True when a registry entry is ``memory_manager``'s own: registered by one of its active providers,
+    or by another instance of the same plugin over a registration of this tool that the plugin made for
+    one of them (the last instance to load holds the entry; that must not take the tool from the others)."""
     try:
         collector = entry.handler._collector
         owner = collector.provider
     except AttributeError:
         return False
-    if owner is None:
-        return False
     try:
         providers = memory_manager.providers or ()
     except AttributeError:
         return False
-    return any(p is owner for p in providers)
+    if owner is not None and any(p is owner for p in providers):
+        return True
+    plugin = getattr(collector, "name", None)
+    return isinstance(plugin, str) and any(_self_registered_by(p, plugin, entry.name) for p in providers)
 
 
 def registry_reservation_sets(

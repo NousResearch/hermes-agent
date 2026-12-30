@@ -500,6 +500,7 @@ class _ProviderCollector:
 
     def __init__(self, name: str, *, register_skills: bool = True, manager=None):
         self.name = name
+        self._tool_names: set[str] = set()  # tools this ctx got into the registry, whichever comes first
         self.provider = None
         self._register_skills = register_skills
         self._context = None
@@ -553,6 +554,20 @@ class _ProviderCollector:
             return context._manager._register_fallback_hook(
                 context, self._hook_source, hook_name, callback, hold_stream=hold_stream)
 
+    @property
+    def provider(self):
+        return self._provider
+
+    @provider.setter
+    def provider(self, provider):
+        """Every path that settles the collected instance (``register_memory_provider``, the subclass
+        fallback, the plugin host) records which tools this ctx registered for it: a later instance of
+        the same plugin replaces those registry entries, and the record keeps them this instance's too."""
+        self._provider = provider
+        if provider is not None:
+            from agent.memory_manager_tools import record_self_registered_tools
+            record_self_registered_tools(provider, self.name, self._tool_names)
+
     def register_memory_provider(self, provider):
         self.provider = provider
 
@@ -563,8 +578,11 @@ class _ProviderCollector:
         process-wide singleton serves the refused profile the owner's store (#147659)."""
         # After handler: check_fn, requires_env, is_async (PluginContext.register_tool order).
         is_async = kwargs.get("is_async", args[2] if len(args) > 2 else False)
-        return self.__getattr__("register_tool")(
+        registration = self.__getattr__("register_tool")(
             name, toolset, schema, _ClaimGatedHandler(self, name, handler, bool(is_async)), *args, **kwargs)
+        if registration is not None:  # None: refused (a shadow) or failed, so the registry holds no handler of ours
+            self._tool_names.add(name)
+        return registration
 
     def register_skill(self, *args, **kwargs):
         """Forward skills to the plugin registry, tracking qualified name + path so

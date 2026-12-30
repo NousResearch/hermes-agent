@@ -22,7 +22,7 @@ export interface HeldRoutine {
   id: string
   name: string
   /** Its owner, the agent on its machine: every call (pause, resume, delete) reaches that owner. */
-  scope: { connectionId: null | string; profile: string }
+  scope: CronOwnerScope & { connectionId: null | string; profile: string }
   /** It was on, so it was paused for the hold and Undo resumes it. */
   resume: boolean
 }

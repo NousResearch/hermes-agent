@@ -15,7 +15,8 @@ import {
   holdRoutineDelete,
   undoHeldRoutine
 } from './routine-held-delete'
-import { normalizeRoutineConnectionId, type RoutineSource, useHeldOut } from './routine-source'
+import { type RoutineSource, useHeldOut } from './routine-source'
+import { normalizeRoutineConnectionId } from './routines-store'
 import { useHeldDelete } from './use-held-delete'
 
 const KEY = 'hermes.desktop.routines.heldDeletes.v1'
@@ -246,8 +247,11 @@ describe('a delete held on the window’s own machine', () => {
     error: null,
     jobs: [routine],
     loading: false,
-    mutate: async change => change(() => true),
+    missing: [],
+    mutate: async (_machine, change) => change(() => true),
     refresh: async () => undefined,
+    refreshFor: async () => undefined,
+    retryMachine: async () => undefined,
     scopeFor: () => ({ profile: 'ops' })
   }
 

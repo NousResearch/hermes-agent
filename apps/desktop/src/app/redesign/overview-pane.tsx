@@ -13,11 +13,11 @@ import { useChatOwner } from '@/app/chat/use-chat-owner'
 import { mutateAndRefreshCronJobs, refreshCronJobs } from '@/app/cron/cron-actions'
 import { ShowItemInFolder } from '@/app/library/show-item-in-folder'
 import { CRON_ROUTE } from '@/app/routes'
+import { onOtherMachine, readMachineRoutines, reconnectMachineRoutines } from '@/app/routines/routine-machines'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
-import { normalizeRoutineConnectionId } from '@/app/routines/routine-source'
 import { useAgentRoutinesState } from '@/app/routines/routines-by-agent'
-import { openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
+import { normalizeRoutineConnectionId, openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
 import { useRoutinesLoadRetry } from '@/app/routines/use-routines-load-retry'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { AgentOrb } from '@/components/ui/agent-orb'
@@ -284,7 +284,12 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
     const targetProfile = job.profile ?? profile ?? 'default'
     const key = `${targetProfile}\u0000${job.id}`
     const paused = routinePaused(job)
-    const scope = { connectionId: connectionId ?? null, profile: targetProfile }
+    const scope = {
+      connectionId: connectionId ?? null,
+      ...(connectionId ? { listed: true as const } : {}),
+      profile: targetProfile
+    }
+    const change = () => (paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope))
     // Re-read the same list the pane was built from, not just this agent's slice, or a toggle
     // would drop every other agent's routines from the shared snapshot.
     const listProfile = getCronJobsSnapshotScope().split('\u0000')[1] || 'all'
@@ -292,9 +297,12 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
     mark(key, true)
 
     try {
-      await mutateAndRefreshCronJobs(listProfile, () =>
-        paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope)
-      )
+      if (connectionId && onOtherMachine(connectionId)) {
+        await change()
+        await readMachineRoutines(connectionId)
+      } else {
+        await mutateAndRefreshCronJobs(listProfile, change)
+      }
     } catch (error) {
       notifyError(error, t.cron.failedUpdate)
     } finally {
@@ -375,6 +383,10 @@ function OverviewRoutinesSection({
   const ownerKey = `${normalizeRoutineConnectionId(connectionId) ?? ''}\u0000${profile ?? ''}`
 
   const { retry, retrying: retryingHere } = useRoutinesLoadRetry(ownerKey, async () => {
+    if (connectionId && onOtherMachine(connectionId)) {
+      return reconnectMachineRoutines(connectionId)
+    }
+
     const { refreshError, stale } = await refreshCronJobs(sidebarProfileForScope($sessionListProfileScope.get()))
 
     if (!stale && refreshError) {
@@ -473,7 +485,7 @@ function OverviewPaneContent() {
   const [itemFilter, setItemFilter] = useState<'all' | 'artifacts' | 'files' | 'links'>('all')
 
   const openRoutine = (job: (typeof routines)[number]) => {
-    selectRoutine(refOf({ ...job, profile: job.profile ?? profile ?? 'default' }))
+    selectRoutine(refOf({ ...job, connection_id: owner.connectionId, profile: job.profile ?? profile ?? 'default' }))
     navigate(CRON_ROUTE)
   }
 

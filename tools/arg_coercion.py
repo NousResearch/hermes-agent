@@ -12,7 +12,7 @@ import json
 import logging
 import re
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict
+from typing import Any, Dict, Iterable
 
 from tools.registry import registry
 from tools.schema_sanitizer import lift_root_union_properties, resolve_local_schema_ref
@@ -43,9 +43,9 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # pragma: no cover — never break dispatch
         pass
 
-    required = parameters["required"] if isinstance(parameters.get("required"), list) else ()
     entry = registry.get_entry(tool_name)
     strict = entry is not None and entry.strict_args
+    _drop_unset_placeholders(tool_name, args, properties if strict else (), parameters)
 
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
@@ -58,10 +58,6 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             continue
         keep_strings = strict or lifted
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
-        if not strict and key not in required and _is_unset_placeholder(value, prop_schema, expected):
-            del args[key]
-            logger.debug("coerce_tool_args: dropped %r placeholder for optional %s.%s", value, tool_name, key)
-            continue
         if strict and isinstance(expected, list) and "null" in expected:
             non_null = [kind for kind in expected if kind != "null"]
             if len(non_null) == 1:
@@ -120,6 +116,24 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 )
 
     return args
+
+
+# Optional number fields whose handler reads a blank as "clear this setting", not as "unset".
+_BLANK_CLEARS = {"cronjob_manage": ("repeat", "jitter_seconds")}
+
+
+def _drop_unset_placeholders(tool_name: str, args: dict[str, Any], keep: Iterable[str], parameters: dict) -> None:
+    """Remove the optional arguments, *keep* aside, whose value only says "unset", so the tool's own default applies."""
+    required = parameters["required"] if isinstance(parameters.get("required"), list) else ()
+    kept = (*keep, *required, *_BLANK_CLEARS.get(tool_name, ()))
+    for key, value in list(args.items()):
+        prop_schema = resolve_local_schema_ref(parameters["properties"].get(key), parameters)
+        if key in kept or not isinstance(prop_schema, dict) or not prop_schema:
+            continue
+        expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
+        if _is_unset_placeholder(value, prop_schema, expected):
+            del args[key]
+            logger.debug("coerce_tool_args: dropped %r placeholder for optional %s.%s", value, tool_name, key)
 
 
 def _is_unset_placeholder(value: Any, schema: dict, expected: str | list | None) -> bool:

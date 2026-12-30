@@ -94,6 +94,19 @@ class TestCoerceToolArgs:
         assert null == {"ratio": None, "notify": None, "need": None, "either": None, "mode": None}
         assert empty == {"cfg": {}}
 
+    def test_a_blank_or_null_that_clears_a_setting_still_reaches_the_handler(self):
+        """A cron job's run limit is removed with a blank, and a nullable union of literals with null."""
+        from tools.schema_sanitizer import collapse_const_unions, strip_nullable_unions
+        import tools.cronjob_tools
+        args = {"action": "update", "job_id": "j", "repeat": "", "jitter_seconds": "", "limit": ""}
+        coerced = coerce_tool_args("cronjob_manage", dict(args))
+        assert (coerced["repeat"], coerced["jitter_seconds"]) == ("", "")
+        assignee = collapse_const_unions(strip_nullable_unions(
+            {"anyOf": [{"oneOf": [{"const": "alice"}, {"const": "bob"}]}, {"type": "null"}]}, keep_nullable_hint=True))
+        schema = {"name": "t", "parameters": {"type": "object", "properties": {"assignee": assignee}}}
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            assert coerce_tool_args("t", {"assignee": None}) == {"assignee": None}
+
     @pytest.mark.parametrize("unset", ["", None])
     def test_search_files_runs_with_every_optional_number_unset(self, tmp_path, unset):
         """Live symptom: ``context: ""`` failed the whole search with ``'>' not supported between

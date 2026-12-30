@@ -1,5 +1,6 @@
-"""``hermes slack manifest`` — generate the Slack app manifest JSON that registers every gateway
-command as a native Slack slash (``/btw``, ``/stop``, ``/model``, …)."""
+"""``hermes slack manifest`` — generate the Slack app manifest JSON that registers the most-used
+gateway commands as native Slack slashes (``/btw``, ``/stop``, ``/model``, …), capped at Slack's
+25-per-app limit; the rest go through ``/hermes <command>``."""
 from __future__ import annotations
 
 import json
@@ -146,11 +147,3 @@ def slack_manifest_command(args) -> int:
         "     (xoxb-...) and app token (xapp-...) configured via\n"
         "     `hermes setup`.\n", file=sys.stderr)
     return 0
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-import os  # noqa: F401,E402
-# ---- END PLUGIN-COMPAT ----

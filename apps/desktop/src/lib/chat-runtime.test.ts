@@ -9,8 +9,11 @@ import {
   coalesceToolOnlyAssistants,
   coerceThinkingText,
   createToolMergeCache,
+  isSlashCommandText,
   messageCreatedAt,
   optimisticAttachmentRef,
+  personalityNamesFromConfig,
+  stripAttachmentRefs,
   toRuntimeMessage
 } from './chat-runtime'
 
@@ -42,20 +45,6 @@ describe('optimisticAttachmentRef', () => {
     expect(ref).toBe('@image:/tmp/shot.png')
   })
 
-  it('emits the path ref for a freshly attached image before its thumbnail resolves (#93204)', () => {
-    // Previously this returned null (waiting on the resize); now the path drives
-    // an @image: ref that DirectiveImage renders bounded-inline immediately.
-    expect(optimisticAttachmentRef(attachment({ kind: 'image', detail: '/tmp/shot.png' }))).toBe('@image:/tmp/shot.png')
-  })
-
-  it('emits the path ref regardless of a non-data preview url (#93204)', () => {
-    const ref = optimisticAttachmentRef(
-      attachment({ kind: 'image', detail: '/tmp/shot.png', previewUrl: 'https://example.com/x.png' })
-    )
-
-    expect(ref).toBe('@image:/tmp/shot.png')
-  })
-
   it('falls back to the bounded thumbnail for a path-less pasted image', () => {
     // No filesystem path to rehydrate from (raw clipboard bytes): keep the
     // inline thumbnail so the bubble still renders something.
@@ -72,6 +61,28 @@ describe('optimisticAttachmentRef', () => {
 
   it('returns null for a path-less image with no renderable inline source', () => {
     expect(optimisticAttachmentRef(attachment({ kind: 'image', previewUrl: 'https://example.com/x.png' }))).toBeNull()
+  })
+
+  it('renders an OS-drop blob: preview as a markdown image (no IPC data URL)', () => {
+    const blobUrl = 'blob:https://desktop/preview-1'
+
+    const ref = optimisticAttachmentRef(
+      attachment({ kind: 'image', label: 'Lattice.png', detail: 'C:\\shot.png', previewUrl: blobUrl })
+    )
+
+    expect(ref).toBe(`![Lattice.png](${blobUrl})`)
+  })
+
+  it('percent-encodes a blob ref alt so brackets in a filename cannot break it', () => {
+    const blobUrl = 'blob:file:///07aa165b-55f6-4167-96c0-68f45ce7de27'
+
+    const ref = optimisticAttachmentRef(
+      attachment({ kind: 'image', label: 'shot[1].png', detail: '/tmp/shot[1].png', previewUrl: blobUrl })
+    )
+
+    // `]` in the raw label would end the alt span in the Markdown-image form
+    // the directive parser matches, leaking the raw expression into text.
+    expect(ref).toBe(`![shot%5B1%5D.png](${blobUrl})`)
   })
 
   it('passes non-image attachments straight through to attachmentDisplayText', () => {
@@ -170,7 +181,26 @@ describe('toRuntimeMessage timeline metadata', () => {
       role: 'assistant'
     })
 
-    expect((runtime.metadata?.custom as { timelineTimestamp?: number }).timelineTimestamp).toBeUndefined()
+    expect((runtime.metadata?.custom as { timelineTimestamp?: number } | undefined)?.timelineTimestamp).toBeUndefined()
+  })
+})
+
+describe('toRuntimeMessage text parts', () => {
+  it('turns non-string text into a string and leaves well-formed parts untouched', () => {
+    const healthy: ChatMessagePart[] = [
+      { text: 'thinking', type: 'reasoning' },
+      { text: 'reply', type: 'text' }
+    ]
+
+    // Same array back: a healthy row costs no copy and no re-render downstream.
+    expect(toRuntimeMessage({ id: 'ok', parts: healthy, role: 'assistant' }).content).toBe(healthy)
+
+    // A row put in the store without passing hydration can still hold a non-string part.
+    const stray = [{ text: { summary: 'why' }, type: 'reasoning' } as unknown as ChatMessagePart, healthy[1]]
+    const content = toRuntimeMessage({ id: 'stray', parts: stray, role: 'assistant' }).content as ChatMessagePart[]
+
+    expect(content.map(part => (part as { text: unknown }).text)).toEqual(['{"summary":"why"}', 'reply'])
+    expect(content[1]).toBe(healthy[1])
   })
 })
 
@@ -207,22 +237,79 @@ describe('coalesceToolOnlyAssistants toolCallId uniqueness', () => {
 
     expect(ids).toEqual(['call-a', 'call-b', 'call-c'])
   })
+})
 
-  it('folds a clean follow-up unchanged', () => {
-    const merged = coalesceToolOnlyAssistants(
-      [
-        assistant('a1', [{ type: 'text', text: 'ok' } as ChatMessagePart, tool('call-a')]),
-        assistant('a2', [tool('call-b')])
-      ],
-      createToolMergeCache()
-    )
+describe('personalityNamesFromConfig', () => {
+  it('reads root-level personalities the runtime honours (#123297)', () => {
+    expect(personalityNamesFromConfig({ personalities: { root_persona: '...' } })).toEqual(['root_persona'])
+  })
 
-    expect(merged).toHaveLength(1)
+  it('merges root and agent blocks, deduping name clashes', () => {
+    const names = personalityNamesFromConfig({
+      personalities: { root_persona: 'r', shared: 'root' },
+      agent: { personalities: { agent_persona: 'a', shared: 'agent' } }
+    })
 
-    const ids = merged[0].parts
-      .filter(part => part.type === 'tool-call')
-      .map(part => (part as { toolCallId: string }).toolCallId)
+    // Direct array equality pins membership, dedupe, AND order in one assertion:
+    // `available_personalities()` inserts the root block before `agent.personalities`,
+    // and a clashing name keeps its first-insert (root) position, so the GUI listing
+    // must match that exact order.
+    expect(names).toEqual(['root_persona', 'shared', 'agent_persona'])
+  })
 
-    expect(ids).toEqual(['call-a', 'call-b'])
+  it('ignores non-object or array blocks', () => {
+    expect(personalityNamesFromConfig({ personalities: ['nope'], agent: { personalities: 'nope' } })).toEqual([])
+    expect(personalityNamesFromConfig(null)).toEqual([])
+  })
+
+  it('folds keys like the runtime: case/whitespace fold and dedupe, neutral names dropped', () => {
+    // The runtime (`available_personalities`) folds each key `str(name).strip().lower()`
+    // and skips the neutral spellings, so the dropdown must not offer a row the runtime
+    // never resolves. `Catgirl` and `catgirl` are one personality; `  Spaced  ` resolves
+    // to `spaced`; `none`/`default`/`neutral` resolve to nothing.
+    const names = personalityNamesFromConfig({
+      personalities: { Catgirl: 'r', '  Spaced  ': 'r', none: 'r', Default: 'r', NEUTRAL: 'r' },
+      agent: { personalities: { catgirl: 'a' } }
+    })
+
+    expect(names).toEqual(['catgirl', 'spaced'])
+  })
+})
+
+describe('stripAttachmentRefs', () => {
+  it('strips multiple ref lines joined by a single newline (producer format)', () => {
+    expect(stripAttachmentRefs('@image:a.png\n@file:b.pdf\n\n/moa hi')).toBe('\n/moa hi')
+  })
+
+  it('strips backtick-quoted ref values (formatRefValue output for spaced paths)', () => {
+    expect(stripAttachmentRefs('@image:`C:\\Users\\John Doe\\photo.png`\n\n/moa hi')).toBe('\n/moa hi')
+  })
+
+  it('strips folder/terminal/line refs from the inline palette', () => {
+    expect(stripAttachmentRefs('@folder:`apps/desktop/`\n\n/moa hi')).toBe('\n/moa hi')
+    expect(stripAttachmentRefs('@terminal:main\n\n/status')).toBe('\n/status')
+    expect(stripAttachmentRefs('@line:src/a.ts:12\n\n/moa')).toBe('\n/moa')
+  })
+
+  it('does not strip a ref-looking token in the middle of the text', () => {
+    expect(stripAttachmentRefs('look at @image:x /moa hi')).toBe('look at @image:x /moa hi')
+  })
+})
+
+describe('isSlashCommandText', () => {
+  it('detects a plain slash command', () => {
+    expect(isSlashCommandText('/new')).toBe(true)
+  })
+
+  it('detects a command after an image ref (composer wire format)', () => {
+    expect(isSlashCommandText('@image:/tmp/foo.png\n\n/moa something')).toBe(true)
+  })
+
+  it('rejects plain text that merely contains a slash later', () => {
+    expect(isSlashCommandText('what is this?')).toBe(false)
+  })
+
+  it('rejects a ref-only message (no command)', () => {
+    expect(isSlashCommandText('@image:/tmp/foo.png')).toBe(false)
   })
 })

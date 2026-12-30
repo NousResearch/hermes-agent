@@ -57,6 +57,8 @@ def test_repo_files_groups_splits_and_excludes_companions(monkeypatch):
     canned = [
         {"path": "Qwen3.8-27B-Q4_K_M.gguf", "size": 17 * GIB},
         {"path": "mmproj-BF16.gguf", "size": 1 * GIB},
+        {"path": "Qwen3.8-27B-mmproj-F16.gguf", "size": int(0.9 * GIB)},
+        {"path": "Qwen3.8-27B-mmproj-Q8_0.gguf", "size": int(0.6 * GIB)},
         {"path": "UD-Q8/model-00001-of-00002.gguf", "size": 30 * GIB},
         {"path": "UD-Q8/model-00002-of-00002.gguf", "size": 12 * GIB},
         {"path": "README.md", "size": 1000},
@@ -105,6 +107,7 @@ def test_browsed_download_stages_and_bounces(client, tmp_path, monkeypatch):
     from tests.hermes_cli.test_local_models_routes import _FakeRangeOpener
 
     monkeypatch.setattr("pm.downloader._OPENER", _FakeRangeOpener(body))
+    monkeypatch.setattr("hermes_cli.local_runtime.binaries.installed_engine", lambda backend="auto": object())
     bounced = {}
     monkeypatch.setattr(
         "hermes_cli.local_runtime.bootstrap.refresh_local_runtime",
@@ -142,6 +145,7 @@ def test_browsed_download_rejects_non_gguf(client):
 def test_sideload_links_and_bounces(client, tmp_path, monkeypatch):
     src = tmp_path / "My-Local-Model-Q5_K_M.gguf"
     src.write_bytes(b"GGUF" + b"\x00" * 32)
+    monkeypatch.setattr("hermes_cli.local_runtime.binaries.installed_engine", lambda backend="auto": object())
     bounced = {}
     monkeypatch.setattr(
         "hermes_cli.local_runtime.bootstrap.refresh_local_runtime",

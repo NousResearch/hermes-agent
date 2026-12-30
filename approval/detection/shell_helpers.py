@@ -11,11 +11,13 @@ another shell, and helpers from an earlier command or a sourced file.
 import bisect
 import re
 
-from approval.detection.parser_budget import _scan_shell
+from approval.detection.fetch_exec import heredoc_scan_sources
+from approval.detection.parser_budget import ParserBudgetExceeded, _scan_shell, parser_budget
 from approval.detection.patterns import (
-    _SHELL_CARRIER_NAMES, _SHELL_REDIRECTION_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_starts,
-    _iter_shell_command_word_spans, _read_shell_word, _shell_command_segment, _skip_shell_whitespace,
-    _strip_shell_word_syntax,
+    _CONTENT_RULE_DESCRIPTIONS, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _SHELL_CARRIER_NAMES,
+    _SHELL_NAMES_RE, _SHELL_REDIRECTION_RE, _deobfuscate_shell_word_for_detection, _detect_hardline_command,
+    _iter_dangerous_descriptions, _iter_shell_command_starts, _iter_shell_command_word_spans, _read_shell_word,
+    _shell_command_segment, _skip_shell_whitespace, _strip_shell_word_syntax,
 )
 
 _NAME = r"[^\s(){};&|<>'\"$`\\=#]++"
@@ -166,3 +168,43 @@ def inline_shell_helpers(command: str) -> str:
             written.append(line)
         source = "\n".join(written)
     return "\n".join(lines)
+
+
+def _read(command: str, scan, unread):
+    """What *scan* returns under a step budget of its own, *unread* when it cannot finish."""
+    try:
+        with parser_budget(command):
+            return scan()
+    except (ParserBudgetExceeded, RecursionError):
+        return unread
+
+
+def _calls_text(command: str) -> str:
+    return _read(command, lambda: "\n".join(filter(None, map(
+        inline_shell_helpers, heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=False)))), "")
+
+
+def _first_rule(command: str, scan) -> str | None:
+    description = _read(command, scan, None)
+    return None if description in (_PARSER_LIMIT_DESCRIPTION, _MALFORMED_EXEC_DESCRIPTION) else description
+
+
+def helper_calls_finding(command: str) -> str | None:
+    """The rule found in the calls of functions and aliases that *command* defines, written out. An extra read
+    with budgets of its own: when it cannot finish, the verdict on the command as written stands. A hardline
+    rule is a question here, never a refusal: the written-out text is a guess at what the call runs, and a
+    wrong refusal could not be approved."""
+    # One budget per rule set: the hardline rules can spend theirs on text the ordinary rules read cheaply.
+    return (text := _calls_text(command)) and (
+        _first_rule(command, lambda: _detect_hardline_command(text)[1])
+        or _first_rule(command, lambda: next(_iter_dangerous_descriptions(text), None))) or None
+
+
+def helper_calls_consent_keys(command: str) -> list[str]:
+    """The rules in those calls that a remembered approval of another rule must not cover: a hardline rule and
+    every content-level rule."""
+    if not (text := _calls_text(command)):
+        return []
+    hardline = _first_rule(command, lambda: _detect_hardline_command(text)[1])
+    content = _read(command, lambda: list(_iter_dangerous_descriptions(text, only=_CONTENT_RULE_DESCRIPTIONS)), [])
+    return [hardline, *content] if hardline else content

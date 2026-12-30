@@ -412,30 +412,6 @@ def detect_hardline_command(command: str) -> tuple:
     return verdict
 
 
-def _helper_calls_finding(command: str) -> str | None:
-    """The rule found in the calls of functions and aliases that *command* defines, written out. An extra read
-    with budgets of its own: when it cannot finish, the verdict on the command as written stands. A hardline
-    rule is a question here, never a refusal: the written-out text is a guess at what the call runs, and a
-    wrong refusal could not be approved."""
-    from approval.detection.shell_helpers import inline_shell_helpers  # health: allow PLC0415 -- it imports this module's word walkers
-    try:
-        with _parser_budget.parser_budget(command):
-            sources = heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=False)
-            text = "\n".join(filter(None, map(inline_shell_helpers, sources)))
-    except (_parser_budget.ParserBudgetExceeded, RecursionError):
-        return None
-    # One budget per rule set: the hardline rules can spend theirs on text the ordinary rules read cheaply.
-    for scan in (lambda: _detect_hardline_command(text)[1], lambda: next(_iter_dangerous_descriptions(text), None)):
-        try:
-            with _parser_budget.parser_budget(command):
-                description = text and scan()
-        except (_parser_budget.ParserBudgetExceeded, RecursionError):
-            continue
-        if description and description not in (_PARSER_LIMIT_DESCRIPTION, _MALFORMED_EXEC_DESCRIPTION):
-            return description
-    return None
-
-
 # Where a command may start, for the fallback below: separators, grouping, substitution openers,
 # quotes (so `sh -c "mkfs …"` exposes its payload) and the compound-command keywords. The
 # quote-free variant keeps quotes out (they are deleted) and `${` intact, so `rm -rf ${HOME}` holds.
@@ -1970,7 +1946,8 @@ def detect_dangerous_command(command: str) -> tuple:
     if description is None and hardline_scan_incomplete(command):
         description = _SCAN_INCOMPLETE_DESCRIPTION
     if description is None:
-        description = _helper_calls_finding(command)
+        from approval.detection.shell_helpers import helper_calls_finding  # health: allow PLC0415 -- it imports this module's word walkers
+        description = helper_calls_finding(command)
     if description is None:
         return (False, None, None)
     return (True, description, description)
@@ -1979,11 +1956,14 @@ def detect_dangerous_command(command: str) -> tuple:
 def detect_content_rule_keys(command: str) -> list[str]:
     """Pattern keys of every content-level rule (``_CONTENT_RULE_DESCRIPTIONS``) the command matches,
     wherever they fall in detection order. The approval gates require consent for these on top of
-    the first match, so an approved pipe-to-shell cannot wave through a credential upload."""
+    the first match, so an approved pipe-to-shell cannot wave through a credential upload. The calls of
+    helpers the command defines add theirs, and the hardline rule they match: it is only a question there."""
+    from approval.detection.shell_helpers import helper_calls_consent_keys  # health: allow PLC0415 -- it imports this module's word walkers
     try:
         with _parser_budget.parser_budget(command):
-            return list(dict.fromkeys(_iter_dangerous_descriptions(command, only=_CONTENT_RULE_DESCRIPTIONS)))
+            keys = list(_iter_dangerous_descriptions(command, only=_CONTENT_RULE_DESCRIPTIONS))
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
         # Safe only because the hardline scan walks every variant under an equal budget, so it ran
         # out too, and the gates then require a one-shot approval for the whole command (pinned).
         return []
+    return list(dict.fromkeys(keys + helper_calls_consent_keys(command)))

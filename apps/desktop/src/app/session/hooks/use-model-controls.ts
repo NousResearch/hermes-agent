@@ -38,6 +38,7 @@ import {
   getComposerSelectionGeneration,
   getComposerSelectionScope,
   getCurrentModelSource,
+  getNewChatModelSelection,
   noteComposerEdit,
   releaseComposerModelSelection,
   saveComposerSelection,
@@ -332,7 +333,8 @@ function pickTarget(selection: ModelSelection, chatOnly: boolean) {
 async function checkComposerPickProvider(profile: string, current: () => boolean): Promise<boolean> {
   const generation = getComposerSelectionGeneration()
   const scope = getComposerSelectionScope()
-  const pick = getComposerModelSelection()
+  // What the draft here will send: another window may have saved a different pick since.
+  const pick = getNewChatModelSelection()
   const removed = await pickedProviderRemoved({ connectionId: activeGatewayConnectionId() || 'local', profile }, pick)
 
   const unchanged =

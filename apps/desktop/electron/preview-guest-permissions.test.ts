@@ -1,7 +1,17 @@
-import type { Session } from 'electron'
+import { EventEmitter } from 'node:events'
+
+import type { Session, WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 
-import { installPreviewGuestPermissionPolicy, isPreviewGuestPermissionAllowed } from './preview-guest-permissions'
+import { notePreviewGuestHidden } from './preview-guest-offscreen'
+import {
+  answerPreviewPermission,
+  installPreviewGuestPermissionPolicy,
+  isPreviewGuestPermissionAllowed,
+  type PreviewPermissionEvent,
+  stopPreviewCapture,
+  watchPreviewGuestPermissions
+} from './preview-guest-permissions'
 
 type RequestHandler = (
   webContents: unknown,
@@ -69,5 +79,201 @@ describe('installPreviewGuestPermissionPolicy', () => {
 
     expect(check()({}, 'geolocation', 'https://preview.test', {})).toBe(false)
     expect(check()({}, 'automatic-fullscreen', 'https://preview.test', {})).toBe(true)
+  })
+})
+
+const SITE = 'https://meet.test'
+let nextGuestId = 500
+
+function openTab({ jar = fakeSession(), page = `${SITE}/room`, shown = true, system = vi.fn(async () => true) } = {}) {
+  const owner = { isDestroyed: () => false, send: vi.fn() }
+  const sender = owner as unknown as WebContents
+  const guest = Object.assign(new EventEmitter(), {
+    getType: () => 'webview',
+    hostWebContents: owner,
+    id: ++nextGuestId,
+    isDestroyed: () => false,
+    mainFrame: { url: page },
+    reload: vi.fn(),
+    session: jar.session
+  }) as unknown as EventEmitter & WebContents
+
+  installPreviewGuestPermissionPolicy(jar.session)
+  watchPreviewGuestPermissions(guest, system)
+
+  if (shown) {
+    notePreviewGuestHidden(sender, guest, false)
+  }
+
+  const last = () => owner.send.mock.lastCall?.[1] as PreviewPermissionEvent | undefined
+
+  /** getUserMedia, from the page itself unless `from` names another frame's site. */
+  const ask = (mediaTypes: string[], from = new URL(page).origin) => {
+    const callback = vi.fn()
+    jar.request()(guest, 'media', callback, { mediaTypes, securityOrigin: `${from}/` })
+
+    return callback
+  }
+
+  const answer = async (allow: boolean | null, id = last()?.request?.id) => {
+    answerPreviewPermission(sender, guest, id, allow)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+
+  const check = (mediaType: string, from = SITE) =>
+    jar.check()(guest, 'media', `${from}/`, { mediaType, securityOrigin: `${from}/` })
+
+  const navigate = (url = page) => {
+    guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    Object.assign(guest.mainFrame, { url })
+    guest.emit('did-navigate')
+  }
+
+  return { answer, ask, check, guest, last, navigate, sender }
+}
+
+describe('camera and microphone', () => {
+  it('holds the request until the user allows it, then keeps the answer for the site in that jar only', async () => {
+    const jar = fakeSession()
+    const tab = openTab({ jar })
+    const callback = tab.ask(['audio', 'video'])
+
+    expect(callback).not.toHaveBeenCalled()
+    expect(tab.last()?.request).toMatchObject({ origin: SITE, wants: ['camera', 'microphone'] })
+    expect(tab.check('video')).toBe(false)
+
+    await tab.answer(true)
+    expect(callback).toHaveBeenCalledExactlyOnceWith(true)
+    expect(tab.last()).toMatchObject({ inUse: ['camera', 'microphone'], request: null })
+    expect(tab.check('video')).toBe(true)
+
+    const again = openTab({ jar }).ask(['video'])
+    await vi.waitFor(() => expect(again).toHaveBeenCalledExactlyOnceWith(true))
+
+    const otherJar = openTab()
+    expect(otherJar.ask(['video'])).not.toHaveBeenCalled()
+    expect(otherJar.check('video')).toBe(false)
+  })
+
+  it('refuses after Block without asking again, until the page is navigated', async () => {
+    const tab = openTab()
+    const callback = tab.ask(['audio'])
+    await tab.answer(false)
+    expect(callback).toHaveBeenCalledExactlyOnceWith(false)
+
+    expect(tab.ask(['audio'])).toHaveBeenCalledExactlyOnceWith(false)
+    // A load that never replaces the page is no way around the answer.
+    tab.guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    expect(tab.ask(['audio'])).toHaveBeenCalledExactlyOnceWith(false)
+
+    tab.navigate()
+    expect(tab.ask(['audio'])).not.toHaveBeenCalled()
+    expect(tab.last()?.request).not.toBeNull()
+  })
+
+  it.each([
+    ['a frame of another site', {}, ['audio'], 'https://ads.test'],
+    ['a sandboxed frame', {}, ['audio'], 'null'],
+    ['an insecure page', { page: 'http://meet.test/' }, ['audio'], undefined],
+    ['a tab nobody has seen yet', { shown: false }, ['audio'], undefined],
+    ['the screen, which arrives with no types', {}, [], undefined],
+    ['an unknown type beside a known one', {}, ['audio', 'display'], undefined]
+  ])('refuses %s without a question', (_name, options, types, from) => {
+    const tab = openTab(options)
+
+    expect(tab.ask(types, from)).toHaveBeenCalledExactlyOnceWith(false)
+    expect(tab.last()?.request ?? null).toBeNull()
+  })
+
+  it('refuses a hidden tab even for a site that was allowed', async () => {
+    const tab = openTab()
+    tab.ask(['video'])
+    await tab.answer(true)
+    notePreviewGuestHidden(tab.sender, tab.guest, true)
+
+    expect(tab.ask(['video'])).toHaveBeenCalledExactlyOnceWith(false)
+    expect(tab.check('video')).toBe(false)
+  })
+
+  it('asks localhost, and one question at a time', async () => {
+    const tab = openTab({ page: 'http://localhost:3000/' })
+    const camera = tab.ask(['video'])
+    const same = tab.ask(['video'])
+    const both = tab.ask(['audio', 'video'])
+    expect(tab.last()?.request).toMatchObject({ wants: ['camera'] })
+
+    await tab.answer(true)
+    expect(camera).toHaveBeenCalledExactlyOnceWith(true)
+    expect(same).toHaveBeenCalledExactlyOnceWith(true)
+    expect(both).not.toHaveBeenCalled()
+    expect(tab.last()?.request).toMatchObject({ wants: ['microphone'] })
+  })
+
+  it.each([
+    ['the page is left', 'did-start-navigation', { isMainFrame: true, isSameDocument: false }],
+    ['the tab closes', 'destroyed', undefined]
+  ])('ends the question as a refusal when %s, and a late answer reaches nothing', async (_name, event, payload) => {
+    const tab = openTab()
+    const callback = tab.ask(['video'])
+    const id = tab.last()!.request!.id
+    tab.guest.emit(event, payload)
+
+    expect(callback).toHaveBeenCalledExactlyOnceWith(false)
+    expect(tab.last()?.request).toBeNull()
+
+    await tab.answer(true, id)
+    expect(callback).toHaveBeenCalledOnce()
+    expect(tab.check('video')).toBe(false)
+  })
+
+  it("drops the user's yes when the page leaves while the operating system still asks", async () => {
+    let allow!: (granted: boolean) => void
+    const tab = openTab({ system: vi.fn(() => new Promise<boolean>(resolve => (allow = resolve))) })
+    const callback = tab.ask(['video'])
+    await tab.answer(true)
+    expect(callback).not.toHaveBeenCalled()
+
+    tab.navigate()
+    allow(true)
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(callback).toHaveBeenCalledExactlyOnceWith(false)
+    expect(tab.last()).toMatchObject({ inUse: [] })
+    expect(tab.check('video')).toBe(false)
+  })
+
+  it('says so when the operating system refuses', async () => {
+    const tab = openTab({ system: vi.fn(async () => false) })
+    const callback = tab.ask(['audio'])
+    await tab.answer(true)
+
+    expect(callback).toHaveBeenCalledExactlyOnceWith(false)
+    expect(tab.last()).toMatchObject({ inUse: [], systemRefused: true })
+    expect(tab.check('audio')).toBe(false)
+  })
+
+  it('takes answers only from the window that shows the tab', async () => {
+    const tab = openTab()
+    const callback = tab.ask(['audio'])
+    answerPreviewPermission(openTab().sender, tab.guest, tab.last()!.request!.id, true)
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(callback).not.toHaveBeenCalled()
+  })
+
+  it('stops by reloading past the page, which has to ask again', async () => {
+    const tab = openTab()
+    tab.ask(['video'])
+    await tab.answer(true)
+    stopPreviewCapture(tab.sender, tab.guest)
+
+    const preventDefault = vi.fn()
+    tab.guest.emit('will-prevent-unload', { preventDefault })
+    expect(preventDefault).toHaveBeenCalled()
+    expect(tab.guest.reload).toHaveBeenCalledOnce()
+
+    tab.navigate()
+    expect(tab.last()).toMatchObject({ inUse: [] })
+    expect(tab.ask(['video'])).not.toHaveBeenCalled()
   })
 })

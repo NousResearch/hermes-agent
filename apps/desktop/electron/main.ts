@@ -427,7 +427,7 @@ import {
   waitForManagedUpdateOperations
 } from './managed-ssh-update'
 import { registerMcpOauthCallbackIpc } from './mcp-oauth-callback-ipc'
-import { isMediaCapturePermission } from './media-capture-permission'
+import { askSystemForCapture, isMediaCapturePermission } from './media-capture-permission'
 import { createMediaProtocolHandler, MEDIA_PROTOCOL, mediaProtocolDownloadName } from './media-protocol'
 import { fetchLocalMedia } from './media-range'
 import { createMinimizeToTray } from './minimize-to-tray'
@@ -14152,13 +14152,7 @@ registerEditMenuShortcuts()
 registerWindowShortcutOwnership(ipcMain, app, f12ShortcutActiveWindows, 'hermes:f12ShortcutActive')
 registerWindowShortcutOwnership(ipcMain, app, f11ShortcutActiveWindows, 'hermes:f11ShortcutActive')
 
-ipcMain.handle('hermes:requestMicrophoneAccess', async () => {
-  if (!IS_MAC || typeof systemPreferences.askForMediaAccess !== 'function') {
-    return true
-  }
-
-  return systemPreferences.askForMediaAccess('microphone')
-})
+ipcMain.handle('hermes:requestMicrophoneAccess', () => askSystemForCapture('microphone', systemPreferences))
 
 // read_window_below tool: which OS window is directly underneath this one.
 // Metadata only (app, title, bounds) — never pixels. On macOS, other apps'

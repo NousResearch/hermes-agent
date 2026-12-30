@@ -89,6 +89,7 @@ import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { watchPreviewPageUse } from './preview-page-hold'
 import { readPreviewPageText } from './preview-page-text'
 import { pageRectInPane, usePageZoom } from './preview-page-zoom'
+import { PreviewPermission, usePreviewPermission } from './preview-permission'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
 import { PreviewSignIn, usePreviewSignIn } from './preview-sign-in'
@@ -498,6 +499,7 @@ export function PreviewPane({
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
   const signIn = usePreviewSignIn(webviewRef)
+  const permission = usePreviewPermission(webviewRef)
   usePreviewGuestTabs(webviewRef, tabId)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)
@@ -1381,6 +1383,7 @@ export function PreviewPane({
     // #101880: never let a guest reach the native print panel.
     webview.addEventListener('dom-ready', armPrintGuard)
     webview.addEventListener('dom-ready', noteGuestReady)
+    webview.addEventListener('did-attach', noteOffscreen)
     host.appendChild(webview)
     navigationRef.current = webview
     webviewRef.current = webview
@@ -1413,10 +1416,11 @@ export function PreviewPane({
       webview.removeEventListener('page-title-updated', notePage)
       webview.removeEventListener('dom-ready', armPrintGuard)
       webview.removeEventListener('dom-ready', noteGuestReady)
+      webview.removeEventListener('did-attach', noteOffscreen)
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind])
+  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, noteOffscreen, tabId, target.kind])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,
@@ -1523,6 +1527,7 @@ export function PreviewPane({
             annotateMode={annotate.mode}
             canGoBack={history.back}
             canGoForward={history.forward}
+            capture={permission}
             commentCount={annotate.stack.pins.length}
             consoleOpen={consoleOpen}
             devToolsOpen={devtoolsOpen}
@@ -1593,6 +1598,7 @@ export function PreviewPane({
               restarting={restartingServer}
             />
           )}
+          <PreviewPermission {...permission} />
           <PreviewSignIn {...signIn} />
           <PreviewAnnotateAndConsoleOverlays
             advanced={advanced}

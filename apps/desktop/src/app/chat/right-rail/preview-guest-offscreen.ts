@@ -55,16 +55,26 @@ function muteGuest(webview: OffscreenGuest): boolean {
   }
 }
 
-/** Reports and mutes the guest as it goes off screen. Returns a `dom-ready`
- *  listener the pane must attach to its `<webview>`: a guest has no id until it
- *  attaches, and one that attaches while its session is already hidden would
- *  otherwise never be reported or muted (the effects only re-run on change). */
-export function usePreviewGuestOffscreen(webviewRef: RefObject<null | OffscreenGuest>, tabId?: string): () => void {
+/** Reports and mutes the guest as it goes off screen. Returns a `did-attach` and
+ *  `dom-ready` listener the pane must attach to its `<webview>`: a guest has no
+ *  id until it attaches, and one that attaches while its session is already
+ *  hidden would otherwise never be reported or muted (the effects only re-run
+ *  on change). Reported on attach, before its page can ask main for anything;
+ *  muted on `dom-ready`, which is when Electron first allows it. */
+export function usePreviewGuestOffscreen(webviewRef: RefObject<null | OffscreenGuest>, tabId?: string): (event?: Event) => void {
   const hidden = !usePaneVisible()
   const parkedPanes = useStore($parkedTreePanes)
   const parked = Boolean(tabId) && parkedPanes.has(`${PREVIEW_TILE_PREFIX}:${tabId}`)
   const [attachedId, setAttachedId] = useState<null | number>(null)
-  const noteGuestReady = useCallback(() => setAttachedId(guestId(webviewRef.current)), [webviewRef])
+  const [ready, setReady] = useState(false)
+
+  const noteGuestReady = useCallback(
+    (event?: Event) => {
+      setAttachedId(guestId(webviewRef.current))
+      setReady(event?.type !== 'did-attach')
+    },
+    [webviewRef]
+  )
 
   useEffect(() => {
     const id = guestId(webviewRef.current)
@@ -94,7 +104,7 @@ export function usePreviewGuestOffscreen(webviewRef: RefObject<null | OffscreenG
         // The guest went away while parked; nothing to restore.
       }
     }
-  }, [attachedId, parked, webviewRef])
+  }, [attachedId, parked, ready, webviewRef])
 
   return noteGuestReady
 }

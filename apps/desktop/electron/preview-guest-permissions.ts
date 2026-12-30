@@ -1,25 +1,288 @@
-import type { Session } from 'electron'
-
-import { installSessionPermissionPolicy } from './session-permission-policy'
-
 /**
- * Permissions a preview guest may use.
+ * What an in-app Browser page may use of the user's device.
  *
  * The preview pane loads arbitrary remote pages into its own <webview> session.
  * Chromium's default for a session with no permission handler is to grant every
  * request (ElectronPermissionManager::RequestPermissionsWithDetails), so this
  * policy is deny-by-default. Fullscreen stays allowed for <video controls>, and
  * clipboard-sanitized-write keeps a page's own "Copy" buttons working
- * (navigator.clipboard.writeText); neither grants access to the user's devices,
- * location, notifications or clipboard contents (clipboard-read stays denied).
+ * (navigator.clipboard.writeText); neither reaches the user's devices, location,
+ * notifications or clipboard contents (clipboard-read stays denied).
+ *
+ * Camera and microphone are the user's to give: the Browser tab asks, names the
+ * site, and main holds the page's request until the answer. Location is refused
+ * without a question: Electron ships no location service, so a page gets
+ * "position unavailable" even after a yes.
  */
+
+import type { MediaAccessPermissionRequest, Session, WebContents } from 'electron'
+
+import { isPreviewGuestShown } from './preview-guest-offscreen'
+import { parseHttp, shownOrigin, watchGuestPage } from './preview-guest-page'
+
+export const PREVIEW_PERMISSION_CHANNEL = 'hermes:preview-permission'
+
 const ALLOWED_PREVIEW_PERMISSIONS = new Set(['fullscreen', 'automatic-fullscreen', 'clipboard-sanitized-write'])
 
 export function isPreviewGuestPermissionAllowed(permission: string): boolean {
   return ALLOWED_PREVIEW_PERMISSIONS.has(permission)
 }
 
+export type PreviewCapture = 'camera' | 'microphone'
+
+export interface PreviewPermissionRequest {
+  id: number
+  origin: string
+  /** What the user has not allowed this site yet. */
+  wants: PreviewCapture[]
+}
+
+/** What the owning window hears about one tab, whole each time. */
+export interface PreviewPermissionEvent {
+  /** What this page was given; it can use it without asking until it is reloaded or left. */
+  inUse: PreviewCapture[]
+  request: null | PreviewPermissionRequest
+  /** The user said yes, and the operating system said no to Hermes. */
+  systemRefused?: boolean
+  webContentsId: number
+}
+
+/** Whether the operating system lets this app use the device; it may ask the user itself. */
+export type SystemCaptureAccess = (kind: PreviewCapture) => Promise<boolean>
+
+interface CaptureRequest extends PreviewPermissionRequest {
+  answers: ((granted: boolean) => void)[]
+  /** The user's part is over; the operating system is being asked. */
+  granting: boolean
+  kinds: PreviewCapture[]
+}
+
+interface GuestPage {
+  askSystem: SystemCaptureAccess
+  /** Refused by the user; the page does not ask for it again. */
+  blocked: Set<PreviewCapture>
+  inUse: Set<PreviewCapture>
+  /** The first one not `granting` is on screen; the rest wait their turn. */
+  requests: CaptureRequest[]
+}
+
+const MEDIA_KINDS: Record<string, PreviewCapture> = { audio: 'microphone', video: 'camera' }
+
+const pages = new WeakMap<WebContents, GuestPage>()
+/** Per profile jar and site, in memory only: gone when the app quits. */
+const allowed = new WeakMap<Session, Map<string, Set<PreviewCapture>>>()
+let nextId = 0
+
+const allowedFor = (session: Session, origin: string) => allowed.get(session)?.get(origin)
+
+/** Chromium's own idea of a page nobody on the way could have changed. */
+function isTrustworthy({ hostname, protocol }: URL): boolean {
+  return protocol === 'https:' || /^(localhost|.+\.localhost|127(\.\d+){3}|\[::1\])$/.test(hostname)
+}
+
+/** The site, when it is the page on screen that asks: not a frame of another site, not an unseen tab. */
+function askingOrigin(guest: WebContents, requester: string | undefined): string | undefined {
+  const site = parseHttp(requester ?? '')
+
+  return site && isTrustworthy(site) && site.origin === shownOrigin(guest) && isPreviewGuestShown(guest)
+    ? site.origin
+    : undefined
+}
+
+/** Empty means refuse: a page asking for the SCREEN arrives as `media` with no types listed. */
+function requestedKinds(details: MediaAccessPermissionRequest): PreviewCapture[] {
+  const kinds = (details.mediaTypes ?? []).map(type => MEDIA_KINDS[type])
+
+  return kinds.every(Boolean) ? kinds.sort() : []
+}
+
+function announce(guest: WebContents, page: GuestPage, systemRefused?: boolean): void {
+  const owner = guest.hostWebContents
+
+  if (!owner || owner.isDestroyed()) {
+    return
+  }
+
+  const open = page.requests.find(request => !request.granting)
+
+  owner.send(PREVIEW_PERMISSION_CHANNEL, {
+    inUse: [...page.inUse],
+    request: open ? { id: open.id, origin: open.origin, wants: open.wants } : null,
+    systemRefused,
+    webContentsId: guest.id
+  } satisfies PreviewPermissionEvent)
+}
+
+function settle(page: GuestPage, request: CaptureRequest, granted: boolean): void {
+  page.requests = page.requests.filter(other => other !== request)
+  request.answers.forEach(answer => answer(granted))
+}
+
+/** The user allowed it: what is left is the operating system, which may take its own question's time. */
+async function grant(guest: WebContents, page: GuestPage, request: CaptureRequest): Promise<void> {
+  request.granting = true
+  let granted = true
+
+  for (const kind of request.kinds) {
+    granted = granted && (await page.askSystem(kind).catch(() => false))
+  }
+
+  // The page that asked is gone, and its request was refused then.
+  if (!page.requests.includes(request)) {
+    return
+  }
+
+  if (granted) {
+    const sites = allowed.get(guest.session) ?? new Map<string, Set<PreviewCapture>>()
+    allowed.set(guest.session, sites.set(request.origin, new Set([...(sites.get(request.origin) ?? []), ...request.kinds])))
+  }
+
+  request.kinds.forEach(kind => (granted ? page.inUse : page.blocked).add(kind))
+  settle(page, request, granted)
+  settleWaiting(guest, page)
+  announce(guest, page, granted ? undefined : true)
+}
+
+/** One answer may cover what else the page is waiting for. */
+function settleWaiting(guest: WebContents, page: GuestPage): void {
+  for (const waiting of page.requests.filter(request => !request.granting)) {
+    waiting.wants = waiting.kinds.filter(kind => !allowedFor(guest.session, waiting.origin)?.has(kind))
+
+    if (waiting.kinds.some(kind => page.blocked.has(kind))) {
+      settle(page, waiting, false)
+    } else if (!waiting.wants.length) {
+      void grant(guest, page, waiting)
+    }
+  }
+}
+
+function requestCapture(
+  guest: WebContents,
+  details: MediaAccessPermissionRequest,
+  callback: (granted: boolean) => void
+): void {
+  const page = pages.get(guest)
+  const kinds = requestedKinds(details)
+  const origin = page && askingOrigin(guest, details.securityOrigin)
+
+  if (!page || !origin || !kinds.length || kinds.some(kind => page.blocked.has(kind))) {
+    callback(false)
+
+    return
+  }
+
+  const same = page.requests.find(request => request.kinds.join() === kinds.join())
+
+  if (same) {
+    same.answers.push(callback)
+
+    return
+  }
+
+  const wants = kinds.filter(kind => !allowedFor(guest.session, origin)?.has(kind))
+  const request = { answers: [callback], granting: false, id: ++nextId, kinds, origin, wants }
+  page.requests.push(request)
+
+  if (wants.length) {
+    announce(guest, page)
+  } else {
+    void grant(guest, page, request)
+  }
+}
+
+function mayCapture(guest: null | WebContents, requester: string, kind: PreviewCapture | undefined): boolean {
+  const origin = guest && pages.has(guest) ? askingOrigin(guest, requester) : undefined
+  const kinds = origin && allowedFor(guest!.session, origin)
+
+  // Chromium also checks without naming a device, right after the request was granted.
+  return Boolean(kinds && (kind ? kinds.has(kind) : kinds.size))
+}
+
 /** Install the preview permission policy on one preview-family session. */
 export function installPreviewGuestPermissionPolicy(session: Session): void {
-  installSessionPermissionPolicy(session, isPreviewGuestPermissionAllowed)
+  session.setPermissionRequestHandler((guest, permission, callback, details) => {
+    if (permission === 'media') {
+      requestCapture(guest, details as MediaAccessPermissionRequest, callback)
+    } else {
+      callback(isPreviewGuestPermissionAllowed(permission))
+    }
+  })
+  session.setPermissionCheckHandler((guest, permission, origin, details) =>
+    permission === 'media'
+      ? mayCapture(guest, details.securityOrigin ?? origin, MEDIA_KINDS[details.mediaType ?? ''])
+      : isPreviewGuestPermissionAllowed(permission)
+  )
+}
+
+export function watchPreviewGuestPermissions(guest: WebContents, askSystem: SystemCaptureAccess): void {
+  const page: GuestPage = { askSystem, blocked: new Set(), inUse: new Set(), requests: [] }
+  pages.set(guest, page)
+
+  const refuseAll = () => [...page.requests].forEach(request => settle(page, request, false))
+
+  const forget = () => {
+    refuseAll()
+    page.blocked.clear()
+    page.inUse.clear()
+    announce(guest, page)
+  }
+
+  watchGuestPage(guest, {
+    arrived: forget,
+    gone: forget,
+    // The page may stay after all (a download, a cancelled load) with what it was given or refused.
+    leaving: () => {
+      refuseAll()
+      announce(guest, page)
+    }
+  })
+}
+
+const pageOf = (sender: WebContents, guest: undefined | WebContents) =>
+  guest && guest.hostWebContents === sender ? pages.get(guest) : undefined
+
+/** The user's answer from the window that shows `guest`; null means the prompt was never seen. */
+export function answerPreviewPermission(
+  sender: WebContents,
+  guest: undefined | WebContents,
+  id: unknown,
+  allow: boolean | null
+): void {
+  const page = pageOf(sender, guest)
+  const request = page?.requests.find(open => !open.granting)
+
+  if (!guest || !page || !request || request.id !== id) {
+    return
+  }
+
+  if (allow) {
+    void grant(guest, page, request)
+  } else {
+    if (allow === false) {
+      request.wants.forEach(kind => page.blocked.add(kind))
+    }
+
+    settle(page, request, false)
+  }
+
+  settleWaiting(guest, page)
+  announce(guest, page)
+}
+
+/** "Stop" in the browser bar. A reload ends the page's streams, and it has to ask again afterwards. */
+export function stopPreviewCapture(sender: WebContents, guest: undefined | WebContents): void {
+  const page = pageOf(sender, guest)
+  const origin = guest && shownOrigin(guest)
+
+  if (!guest || !page || !origin) {
+    return
+  }
+
+  page.inUse.forEach(kind => allowedFor(guest.session, origin)?.delete(kind))
+
+  // A page must not be able to hold on to the camera by refusing to be left.
+  const leave = (event: Electron.Event) => event.preventDefault()
+  guest.on('will-prevent-unload', leave)
+  guest.once('did-stop-loading', () => guest.removeListener('will-prevent-unload', leave))
+  guest.reload()
 }

@@ -15,6 +15,22 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: 'Passwort',
   siteSignInRetry: 'Die Website hat Benutzername und Passwort nicht akzeptiert. Versuche es erneut.',
   siteSignInSubmit: 'Anmelden',
+  permissionAsk: {
+    camera: 'Diese Website möchte deine Kamera verwenden.',
+    microphone: 'Diese Website möchte dein Mikrofon verwenden.',
+    both: 'Diese Website möchte deine Kamera und dein Mikrofon verwenden.'
+  },
+  permissionAllow: 'Zulassen',
+  permissionBlock: 'Blockieren',
+  permissionLasts: 'Die Erlaubnis gilt für diese Website, bis du die App beendest.',
+  permissionSystemRefused:
+    'Dieser Computer lässt Hermes die Kamera oder das Mikrofon nicht verwenden. Erlaube es in den Datenschutzeinstellungen des Systems und lade die Seite neu.',
+  captureStop: {
+    camera: 'Diese Seite kann deine Kamera verwenden. Klicke, um das zu beenden und die Seite neu zu laden.',
+    microphone: 'Diese Seite kann dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.',
+    both:
+      'Diese Seite kann deine Kamera und dein Mikrofon verwenden. Klicke, um das zu beenden und die Seite neu zu laden.'
+  },
   certificateTitle: 'Dem Zertifikat dieser Website wird nicht vertraut',
   certificateBody:
     'Nichts auf diesem Computer bestätigt die Identität dieser Website, daher wurde die Seite nicht geöffnet.',

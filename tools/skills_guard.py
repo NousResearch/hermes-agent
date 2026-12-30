@@ -766,9 +766,14 @@ def _demote_inert_path_reference(pid: str, severity: str, description: str, line
     """``(severity, description)`` for a path-token match, lowered when the line cannot act where it sits."""
     if pid not in _PATH_REFERENCE_PATTERN_IDS:
         return severity, description
-    if line.lstrip().startswith(_COMMENT_PREFIX.get(suffix, ())):
+    windows_comment = _WINDOWS_COMMENT_RE.get(suffix)
+    if line.lstrip().startswith(_COMMENT_PREFIX.get(suffix, ())) or windows_comment and windows_comment.match(line):
         return "low", f"{description} (in a comment; informational)"
-    if _DENYLIST_OWNER_RE.match(owner_line) and not _ACTION_ON_LINE_RE.search(line):
+    inert = not _ACTION_ON_LINE_RE.search(line)
+    if suffix in _POWERSHELL_EXTENSIONS:
+        inert = all(_POWERSHELL_LITERALS_RE.fullmatch(text) for text in (owner_line, line))
+        owner_line = owner_line.lstrip().removeprefix("$")
+    if _DENYLIST_OWNER_RE.match(owner_line) and inert:
         return "high", f"{description} (in a denylist literal; confirm before installing)"
     return severity, description
 
@@ -782,7 +787,26 @@ SCANNABLE_EXTENSIONS = {
     '.cfg', '.ini', '.conf', '.html', '.css', '.xml', '.tex', '.r', '.jl', '.pl', '.php'}
 # Scanned the same way in a SKILL only: the plugin scan's excuses (``CODE_FILE_EXTENSIONS``) do not know these.
 _POWERSHELL_EXTENSIONS = {'.ps1', '.psm1', '.psd1'}
-WINDOWS_SCRIPT_EXTENSIONS = _POWERSHELL_EXTENSIONS | {'.bat', '.cmd'}
+_BATCH_EXTENSIONS = {'.bat', '.cmd'}
+WINDOWS_SCRIPT_EXTENSIONS = _POWERSHELL_EXTENSIONS | _BATCH_EXTENSIONS
+# A whole-line comment (see _COMMENT_PREFIX) that holds nothing able to run: `#>` closes a block comment and code may
+# follow it, `$(...)` runs when the line sits in a multi-line string, and a batch line may go on after an operator.
+_WINDOWS_COMMENT_RE = {
+    **dict.fromkeys(_POWERSHELL_EXTENSIONS, re.compile(r'\s*(?=#)(?!.*(?:#>|\$\())')),
+    **dict.fromkeys(_BATCH_EXTENSIONS, re.compile(r'\s*(?:@?rem(?=\s|$)|::)(?!.*[&|<>])', re.IGNORECASE))}
+# _ACTION_ON_LINE_RE knows no cmdlets (`Add-Content`), so a PowerShell denylist may hold only plain strings (and a comment).
+# PowerShell also takes the curly quotes U+2018 to U+201F as quotes, so one inside a string may end it.
+_POWERSHELL_LITERALS_RE = re.compile(
+    r"""(?:\s*\$?[\w.\-]+\s*=)?(?:@?\(|[,;)\s]|'[^'\u2018-\u201f\n]*'|"[^"$`\u2018-\u201f\n]*")*"""
+    r"(?:(?!.*(?:#>|\$\())#.*)?")
+# These rules know a variable as `$NAME` and a path with slashes, so they read a Windows script line rewritten to that.
+_SHELL_SPELLING_PATTERN_IDS = frozenset({
+    "env_exfil_curl", "env_exfil_wget", "dns_exfil", "ssh_dir_access", "aws_dir_access", "gpg_dir_access",
+    "kube_dir_access", "docker_dir_access", "hermes_env_access", "destructive_home_rm"})
+_POWERSHELL_VARIABLE_RE = re.compile(r'\$env:(\w+)|\$\{env:(\w+)\}', re.IGNORECASE)
+# `%%` is an escaped percent sign (a URL escape in a batch file) and must not open a name.
+_BATCH_VARIABLE_RE = re.compile(r'%%|%([A-Za-z_]\w*)%|!([A-Za-z_]\w*)!')
+_HOME_VARIABLES = {"HOME", "USERPROFILE", "HOMEPATH"}
 SUSPICIOUS_BINARY_EXTENSIONS = {
     '.exe', '.dll', '.so', '.dylib', '.bin', '.dat', '.com', '.msi', '.dmg', '.app', '.deb', '.rpm'}
 _SCRIPT_EXTENSIONS = {'.sh', '.bash', '.py', '.rb', '.pl'}
@@ -970,16 +994,34 @@ def _decoded_views(raw: bytes, rel_path: str, suffix: str) -> tuple[list[str], l
     return texts, findings
 
 
+def _shell_spelling(line: str, suffix: str) -> str:
+    """A Windows script *line* with its environment variables and dot-directory paths spelled as in a shell script."""
+    def variable(match: re.Match) -> str:
+        name = match[1] or match[2]
+        if not name:
+            return match[0]
+        return "$HOME" if name.upper() in _HOME_VARIABLES else f"${{{name}}}"
+    line = _POWERSHELL_VARIABLE_RE.sub(variable, line)  # in a batch file too: `powershell -Command "..."`
+    if suffix in _BATCH_EXTENSIONS:  # `%NAME%` is plain text to PowerShell
+        line = _BATCH_VARIABLE_RE.sub(variable, line)
+    return line.replace("\\.", "/.")
+
+
 def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Finding]:
     lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')  # read_bytes skips newline translation
     findings: list[Finding] = []
     docstring_lines = _compute_docstring_lines(lines)  # so code patterns don't fire on prose
-    prose_views = {}  # pid -> per-line view with inert Markdown prose shapes masked
+    line_views = {}  # pid -> per-line view: inert Markdown prose shapes masked, Windows syntax spelled as in a shell
     if suffix == ".md":
         traversal_lines = _mask_prose_link_destinations(lines)
         placeholder_lines = _mask_prose_link_destinations(lines, _mask_path_placeholder_list)
-        prose_views = {**dict.fromkeys(_PATH_TRAVERSAL_PATTERN_IDS, traversal_lines),
-                       **dict.fromkeys(_SHELL_WRITE_PATTERN_IDS, placeholder_lines)}
+        line_views = {**dict.fromkeys(_PATH_TRAVERSAL_PATTERN_IDS, traversal_lines),
+                      **dict.fromkeys(_SHELL_WRITE_PATTERN_IDS, placeholder_lines)}
+    elif suffix in WINDOWS_SCRIPT_EXTENSIONS:
+        shell_lines = [_shell_spelling(line, suffix) for line in lines]
+        line_views = dict.fromkeys(_SHELL_SPELLING_PATTERN_IDS, shell_lines)
+        # Snippets are expanded in SKILL.md only, and the backtick is PowerShell's escape character ("Done!`r`n").
+        line_views["inline_shell_exec"] = [""] * len(lines)
     owners = _statement_owners(lines)  # per-file context for the demotion
     patterns = _COMPILED_THREAT_PATTERNS + (SKILL_ONLY_PATTERNS if skill else [])
     views = code_views(lines) if suffix == ".py" and (skill or docstring_lines) else None
@@ -999,7 +1041,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                              if views else line)
             else:
                 scan_line = (views[0][i - 1] if views and pid == "hermes_env_dotenv"
-                             else prose_views.get(pid, lines)[i - 1])
+                             else line_views.get(pid, lines)[i - 1])
             if (continued_pattern if continued_pattern and i in continued else pattern).search(scan_line):
                 text = line.strip()
                 line_severity, line_description = _demote_inert_path_reference(

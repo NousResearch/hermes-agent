@@ -45,10 +45,11 @@ from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
 from browser.session_real_profile import superseded_copy_endpoints
+from terminal_backends.config import _tenv_bool
 from terminal_backends.credential_files import agent_visible_cache_artifact
 from terminal_backends.lifecycle import get_active_env
 from terminal_backends.local import served_profile_child_env
-from terminal_backends.terminal_scope import TerminalPolicyUnavailable
+from terminal_backends.terminal_scope import TerminalPolicyUnavailable, terminal_env
 from tools.browser_use_shot import (
     ACTIVATE_BOT_DESKTOP, ACTIVATE_NEVER, CREATED_TARGETS_ENV, SHOT_NAME, harness_command)
 from tools.vision_tools import _secure_cache_dir
@@ -144,10 +145,10 @@ _SHOT_LIST_NAME = re.compile(r"[0-9a-f]{32}\.log")
 
 _TASK_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")  # filesystem-safe task ids
 # Screenshot paths printed by capture_screenshot(): POSIX or Windows drive-letter absolute.
-# A printed path ends where its token ends, so "a.png-annotated.png" is one path, not "a.png".
-_PATH_END = "\"'),]};:."
-_IMAGE_PATH_RE = re.compile(rf"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))(?=$|[\s{re.escape(_PATH_END)}])",
-                            re.IGNORECASE)
+# A path runs on while its file name still reaches another image extension: "a.png.redacted.png" is one path.
+_PATH_END = r"(?![^\s\"'),\]};:/\\]*?\.(?:png|jpe?g|webp))"
+_PATH_END_RE = re.compile(_PATH_END, re.IGNORECASE)
+_IMAGE_PATH_RE = re.compile(rf"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp)){_PATH_END}", re.IGNORECASE)
 # http(s) URL literals in exec code, checked against the browser URL policy
 _URL_RE = re.compile(r"https?://[^\s'\"\\)]+", re.IGNORECASE)
 
@@ -442,13 +443,24 @@ def _trim_shot_cache(folder: str, staging: str) -> None:
             os.remove(path)
 
 
+def _terminal_gets_cache_files(env: Any) -> bool:
+    """False for an SSH terminal with ``terminal.ssh_sync_files`` off: nothing copies the cache to its host.
+    *env* is None before the terminal starts."""
+    if env is not None:  # backends that never sync lack the attribute
+        return getattr(env, "_sync_manager", True) is not None
+    return terminal_env("TERMINAL_ENV").strip().lower() != "ssh" or _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true")
+
+
 def _agent_visible_shot_field(path: str, published: list[str], task_id: Optional[str]) -> dict[str, str]:
     """``agent_visible_screenshot_path``: where the agent's terminal sees a capture this call made, when
     that is not *path*; no terminal is started for it."""
     if path not in published:
         return {}
     try:
-        agent_path = agent_visible_cache_artifact(path, get_active_env(task_id or "default", exact=True), task_id)
+        env = get_active_env(task_id or "default", exact=True)
+        if not _terminal_gets_cache_files(env):
+            return {}
+        agent_path = agent_visible_cache_artifact(path, env, task_id)
     except TerminalPolicyUnavailable:  # never fall back to the launch profile's terminal: just no hint
         return {}
     return {"agent_visible_screenshot_path": agent_path} if agent_path else {}
@@ -461,9 +473,9 @@ def _printed_at(text: str, path: str) -> int:
     for form in forms:
         at = text.rfind(form)
         while at > best:
-            before, after = text[at - 1:at], text[at + len(form):at + len(form) + 1]
+            before = text[at - 1:at]
             starts = not before or not (before.isalnum() or before in "/\\._-~")
-            if starts and (not after or after.isspace() or after in _PATH_END):
+            if starts and _PATH_END_RE.match(text, at + len(form)):
                 best = at
                 break
             at = text.rfind(form, 0, at)
@@ -473,11 +485,12 @@ def _printed_at(text: str, path: str) -> int:
 def _find_screenshot(stdout: str, since: float, published: Optional[list[str]] = None) -> Optional[str]:
     """Last screenshot path printed during this exec that exists and was written after the exec started,
     or None. This call's own captures are matched by their whole path in any printed form, so a folder with
-    spaces or non-ASCII letters still matches."""
+    spaces or non-ASCII letters still matches; one wins over the text it was printed as, since Windows also
+    opens a path whose backslashes JSON or repr doubled."""
     text = stdout or ""
-    printed = [(m.start(), m.group(1)) for m in _IMAGE_PATH_RE.finditer(text)]
-    printed += [(at, path) for path in published or () if (at := _printed_at(text, path)) >= 0]
-    for _, path in sorted(printed, reverse=True):
+    printed = [(m.start(), False, m.group(1)) for m in _IMAGE_PATH_RE.finditer(text)]
+    printed += [(at, True, path) for path in published or () if (at := _printed_at(text, path)) >= 0]
+    for _, _, path in sorted(printed, reverse=True):
         try:
             if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
                 return path

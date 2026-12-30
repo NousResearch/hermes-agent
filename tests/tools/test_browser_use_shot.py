@@ -505,7 +505,17 @@ def test_a_capture_is_found_however_it_is_printed(run_exec, monkeypatch, tmp_pat
     assert os.path.dirname(result["screenshot_path"]) == str(_shot_folder())
 
 
-@pytest.mark.parametrize("suffix", ["", "-annotated.png"], ids=["same-name-elsewhere", "longer-name"])
+@pytest.mark.parametrize("after", ["", ".", "!", "?", ",next", "|", ".bak", "\\n/other/b.txt"])
+@pytest.mark.parametrize("saved", [True, False], ids=["no-path", "explicit"])
+def test_text_right_after_a_printed_path_does_not_hide_it(tmp_path, after, saved):
+    shot = tmp_path / "a.png"
+    shot.write_bytes(b"png")
+
+    assert bu_cli._find_screenshot(f"saved {shot}{after}", 0, [str(shot)] if saved else []) == str(shot)
+
+
+@pytest.mark.parametrize("suffix", ["", "-annotated.png", ".redacted.png", ".-redacted.PNG"],
+                         ids=["same-name-elsewhere", "longer-name", "dotted-name", "dot-dash-name"])
 def test_a_printed_copy_is_never_taken_for_the_capture(run_exec, monkeypatch, tmp_path, suffix):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home with spaces"))
     elsewhere = tmp_path / "elsewhere"
@@ -562,6 +572,39 @@ def test_a_remote_terminal_gets_the_capture_at_its_own_path(run_exec, monkeypatc
     name = os.path.basename(result["screenshot_path"])
     assert result.get("agent_visible_screenshot_path") == f"/home/remote/.hermes/cache/images/browser_exec/{name}"
     assert synced == [True]
+
+
+@pytest.mark.parametrize("started, setting", [(True, "false"), (False, "false"), (False, "on")],
+                         ids=["live", "not-started", "not-a-yes-to-the-backend"])
+def test_an_ssh_terminal_without_file_sync_gets_no_terminal_path(run_exec, monkeypatch, started, setting):
+    env = SimpleNamespace(_remote_home="/home/remote", _sync_manager=None) if started else None
+    monkeypatch.setattr(bu_cli, "get_active_env", lambda task_id, **kw: env, raising=False)
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setenv("TERMINAL_SSH_SYNC_FILES", setting)
+
+    result, _, _ = run_exec(True, code="print(capture_screenshot())")
+
+    assert os.path.isfile(result["screenshot_path"]) and "agent_visible_screenshot_path" not in result
+
+
+def test_an_ssh_terminal_not_started_yet_gets_the_path_its_first_sync_fills(run_exec, monkeypatch):
+    monkeypatch.setattr(bu_cli, "get_active_env", lambda task_id, **kw: None, raising=False)
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+
+    result, _, _ = run_exec(True, code="print(capture_screenshot())")
+
+    name = os.path.basename(result["screenshot_path"])
+    assert result.get("agent_visible_screenshot_path") == f"~/.hermes/cache/images/browser_exec/{name}"
+
+
+@pytest.mark.parametrize("show", [json.dumps, repr], ids=["json", "repr"])
+def test_a_windows_capture_is_reported_as_saved_not_as_printed(monkeypatch, show):
+    saved = rf"C:\Users\me\.hermes\cache\images\browser_exec\browser_exec_{'a' * 32}.png"
+    # Windows opens either spelling
+    monkeypatch.setattr(os.path, "isfile", lambda p: p.replace("\\\\", "\\") == saved)
+    monkeypatch.setattr(os.path, "getmtime", lambda p: 100.0)
+
+    assert bu_cli._find_screenshot(show(saved), 100.0, [saved]) == saved
 
 
 def test_an_explicit_path_in_the_image_cache_gets_no_terminal_path(run_exec, monkeypatch):

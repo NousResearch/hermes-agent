@@ -90,12 +90,12 @@ def layout(tmp_path, monkeypatch):
 
 @pytest.fixture
 def make_env(docker, layout):
-    def build(*, volumes=None, shared_key="team", extra_args=None):
+    def build(*, volumes=None, shared_key="team", extra_args=None, **settings):
         docker.calls.clear()
         return docker_env.DockerEnvironment(
             image="python:3.11", cwd="/workspace", task_id="reuse-check", volumes=volumes or [],
             host_cwd=layout["project"], auto_mount_cwd=True, persist_across_processes=True,
-            shared_container_key=shared_key, extra_args=extra_args or [])
+            shared_container_key=shared_key, extra_args=extra_args or [], **settings)
 
     return build
 
@@ -382,3 +382,16 @@ def test_real_paths_script_follows_links(docker, make_env, tmp_path, monkeypatch
     assert env.real_paths(asked) == {
         asked[0]: f"{real}/data/ne trc", asked[1]: f"{real}/report.pdf", asked[4]: f"{real}/data",
         asked[5]: f"{real}/my docs"}
+
+
+@pytest.mark.parametrize("started_with, homes", [
+    ({"env": {"HOME": "/workspace"}}, ["/workspace"]),
+    ({"forward_env": ["HOME"]}, ["/home/forwarded"]),
+    ({"extra_args": ["-e", "HOME=/a", "--env", "HOME=/b", "--env=HOME=/c", "-e", "HOMEPAGE=/d"]}, ["/a", "/b", "/c"]),
+    ({}, []),
+])
+def test_container_homes_are_those_it_was_started_with(docker, make_env, monkeypatch, started_with, homes):
+    monkeypatch.setenv("HOME", "/home/forwarded")
+    env = make_env(**started_with)
+    monkeypatch.setenv("HOME", "/home/later")
+    assert env.container_homes() == homes

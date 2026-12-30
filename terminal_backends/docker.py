@@ -1377,6 +1377,14 @@ class DockerEnvironment(BaseEnvironment):
             mounts += [(host, mount.destination) for host in hosts or [None]]
         return mounts
 
+    def container_homes(self) -> list[str]:
+        """Each ``HOME`` the container was started with, whatever the settings say by now: from ``docker_extra_args``,
+        and the one its session got from ``docker_env`` or forwarded."""
+        given = [value for flag, value in pairwise(self._all_run_args) if flag in ("-e", "--env")]
+        given += [arg.removeprefix("--env=") for arg in self._all_run_args if arg.startswith("--env=")]
+        homes = [value.removeprefix("HOME=") for value in given if value.startswith("HOME=")]
+        return [home for home in (*homes, self._init_env_values.get("HOME")) if home]
+
     def real_paths(self, paths: list[str]) -> dict[str, str]:
         """Where the running container's own links lead each of ``paths`` (``readlink -f`` in there). One bounded
         ``docker exec`` beside the session: ``execute`` would move its cwd and start a container that is gone

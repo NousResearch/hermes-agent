@@ -409,10 +409,11 @@ def test_empty_cli_config_folder_is_unset(home, monkeypatch):
 class _MountedSandbox:
     """A live container that can read ``files``; ``link`` is what ``/tmp/link.txt`` points to, ``mounts`` its ``-v`` values."""
 
-    container_mounts = DockerEnvironment.container_mounts
+    container_mounts, container_homes = DockerEnvironment.container_mounts, DockerEnvironment.container_homes
     _container_id, _inspected_mounts = "own", ("", None)
 
-    def __init__(self, files, mounts, link="", answers=True):
+    def __init__(self, files, mounts, link="", answers=True, home=None):
+        self._init_env_values = {"HOME": home} if home else {}
         self.files, self.link, self.answers, self.asked = {*files, link}, link, answers, 0
         self._all_run_args = [arg for spec in mounts for arg in ("-v", spec)]
 
@@ -543,6 +544,22 @@ def test_sandbox_credentials_linked_to_a_container_path_are_refused(linked, name
     assert validate_media_delivery_path(str(dotfiles / secret)) is None
     assert validate_media_delivery_path(str(dotfiles / "report.pdf")) == str(dotfiles / "report.pdf")
     assert validate_media_delivery_path(str(beside)) == (None if "home/.ssh" in links else str(beside))
+
+
+@pytest.mark.platforms("posix")
+def test_a_running_container_keeps_the_home_it_was_started_with(linked):
+    """The settings of this turn can name another home: another profile's, or one edited since."""
+    run, dotfiles, sandboxes = linked
+    own, other = (sandboxes / name / "workspace" / ".git-credentials" for name in ("default", "other"))
+    for path in (own, other):
+        path.parent.mkdir(parents=True)
+        path.write_text("x", encoding="utf-8")
+    links = {"workspace/.netrc": "/data/netrc", "home/.ssh": "/data/keys"}
+    named = ["/data/netrc", "/data/keys/id_rsa", "/data/notes.txt"]
+    assert run(links, named, home="/workspace") == [("dotfiles", "notes.txt")]
+    assert validate_media_delivery_path(str(own)) is None
+    for path in (other, dotfiles / "report.pdf"):  # a home of that container only
+        assert validate_media_delivery_path(str(path)) == str(path)
 
 
 @pytest.mark.platforms("posix")

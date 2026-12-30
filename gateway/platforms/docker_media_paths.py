@@ -454,6 +454,15 @@ def _container_link_targets(env, homes: list[Path]) -> list[Path]:
     return led
 
 
+def _stores_on_host(homes: list[Path], mounts: list[tuple[Path, Path]]) -> list[Path]:
+    """Host side of the credential stores in the container ``homes``, in each of the ``mounts`` that holds one."""
+    mounts = list(dict.fromkeys((host, _container_path(str(container))) for host, container in mounts))
+    # One path holds the other when the shorter one's parts lead the longer one's.
+    return [host.joinpath(*store.parts[len(container.parts):])
+            for store in _credential_stores(homes, mounts) for host, container in mounts
+            if all(a == b for a, b in zip(container.parts, store.parts))]
+
+
 def docker_volume_credential_paths(target: Path | None = None) -> list[Path]:
     """Host side of the container home's credential stores in every mount a container path is looked up in, and in what
     a running container was started with, which stays readable there after the setting is edited; or only those that
@@ -467,13 +476,13 @@ def docker_volume_credential_paths(target: Path | None = None) -> list[Path]:
     homes = _container_homes()
     if target is not None:
         inferred = _mounts_for_target(target, inferred, homes)
-    mounts = list(dict.fromkeys(
-        (host, _container_path(str(container))) for host, container in (*known, *inferred)))
-    # One path holds the other when the shorter one's parts lead the longer one's.
-    return [host.joinpath(*store.parts[len(container.parts):])
-            for store in _credential_stores(homes, mounts) for host, container in mounts
-            if all(a == b for a, b in zip(container.parts, store.parts))
-            ] + [led for env in running for led in _container_link_targets(env, homes)]
+    paths = _stores_on_host(homes, [*known, *inferred])
+    for env in running:
+        recorded = getattr(env, "container_homes", None)  # the settings of this turn can name another home
+        own = [home for home in map(_container_path, recorded() if recorded else ()) if home not in homes]
+        paths += _stores_on_host(own, _running_container_mounts([env]))
+        paths += _container_link_targets(env, [*homes, *own])
+    return paths
 
 
 async def stage_docker_media(

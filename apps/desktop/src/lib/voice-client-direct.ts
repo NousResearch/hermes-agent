@@ -51,6 +51,8 @@ export interface DirectTtsConfig {
   extra_body?: Record<string, unknown>
   /** tts.openai.pcm_sample_rate: the rate a compatible server streams PCM at; absent on older backends. */
   pcm_sample_rate?: null | number
+  /** The gateway itself can synthesize, which `available` does not say here; absent on older backends. */
+  relay_available?: boolean
 }
 
 interface RelayConfig {
@@ -141,7 +143,10 @@ function hasOwnAddress(baseUrl: string): boolean {
   }
 }
 
-/** A direct entry without an address of its own uses the gateway's relay; its other flags still hold. */
+/**
+ * A direct entry without an address of its own uses the gateway's relay. Its live dictation flags are
+ * about the gateway already; speech is available there when the gateway itself can synthesize.
+ */
 function directOrRelay({ stt, tts }: VoiceClientConfig): VoiceClientConfig {
   return {
     stt:
@@ -154,7 +159,7 @@ function directOrRelay({ stt, tts }: VoiceClientConfig): VoiceClientConfig {
             streaming_conversation: stt.streaming_conversation
           }
         : stt,
-    tts: tts.mode === 'direct' && !hasOwnAddress(tts.base_url) ? { mode: 'relay', available: tts.available } : tts
+    tts: tts.mode === 'direct' && !hasOwnAddress(tts.base_url) ? { mode: 'relay', available: tts.relay_available } : tts
   }
 }
 

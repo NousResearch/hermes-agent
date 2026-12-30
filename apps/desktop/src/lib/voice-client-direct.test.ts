@@ -397,7 +397,7 @@ describe('provider address', () => {
     mockDesktopApi({
       ok: true,
       stt: { ...directStt, ...flags, base_url },
-      tts: { ...directTts, available: true, base_url }
+      tts: { ...directTts, available: true, base_url, relay_available: true }
     })
     const fetchMock = vi.fn(async () => new Response('hello', { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
@@ -410,6 +410,22 @@ describe('provider address', () => {
       stt: { mode: 'relay', ...flags },
       tts: { available: true, mode: 'relay' }
     })
+  })
+
+  it.each([
+    ['can synthesize', { relay_available: true }, true],
+    ['cannot synthesize', { relay_available: false }, false],
+    ['does not say (older version)', {}, undefined]
+  ])('takes relayed speech availability from the gateway: it %s', async (_case, reported, available) => {
+    mockDesktopApi({
+      ok: true,
+      stt: { mode: 'relay' },
+      tts: { ...directTts, ...reported, available: true, base_url: '/v1' }
+    })
+
+    const tts = (await fetchVoiceClientConfig())?.tts
+
+    expect([tts?.mode, tts?.available]).toEqual(['relay', available])
   })
 
   it('counts http and https on the same host and port as one server on an https page', async () => {
@@ -441,7 +457,7 @@ describe('provider address', () => {
     ["the app's host on another port", `http://${hostname}:${otherPort}/v1/`]
   ])('calls the provider directly at %s', async (_case, base_url) => {
     const stt = { ...directStt, base_url, streaming: true }
-    const tts = { ...directTts, available: true, base_url }
+    const tts = { ...directTts, available: true, base_url, relay_available: false }
     mockDesktopApi({ ok: true, stt, tts })
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response('hello', { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)

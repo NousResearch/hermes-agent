@@ -79,9 +79,6 @@ class FakeAudioContext {
 
 const TONE = 0.2 // comfortably above any silence floor
 const toneFrame = () => new Float32Array(4096).fill(TONE)
-const silentFrame = () => new Float32Array(4096) // digital zeros, like a dead capture chain
-// ~-90 dBFS: a live noise-suppressed mic (Jabra, SteelSeries Sonar) idling in a quiet room.
-const quietFrame = () => new Float32Array(4096).fill(0.00003)
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
@@ -137,28 +134,16 @@ describe('startClientWakeCapture (issue #119089)', () => {
     expect(handle.active).toBe(true)
   })
 
-  it('reports sustained digital silence instead of staying deaf forever', async () => {
-    const onError = vi.fn()
-    const handle = await start({ onError, silenceFramesThreshold: 10 })
-    handles.push(handle)
-
-    for (let i = 0; i < 10; i++) {
-      processor().emit(silentFrame())
-    }
-
-    expect(onError).toHaveBeenCalledTimes(1)
-    expect(String(onError.mock.calls[0]?.[0])).toMatch(/silence/i)
-    expect(handle.active).toBe(false)
-  })
-
-  it('keeps listening through a noise-suppressed mic idling far below -60 dBFS', async () => {
+  it.each([0, 0.00003, 0.0005])('stays armed through gated audio at peak %s and delivers the next sound', async peak => {
     const onError = vi.fn()
     const request = vi.fn(async () => ({ fed: true }))
-    const handle = await start({ onError, request, silenceFramesThreshold: 10 })
+    const handle = await start({ onError, request })
     handles.push(handle)
+    instances[0].sampleRate = 16_000
 
-    for (let i = 0; i < 30; i++) {
-      processor().emit(quietFrame())
+    // A noise gate can emit exact zeros for longer than the old eight-second cutoff.
+    for (let i = 0; i < 125; i++) {
+      processor().emit(frameAt16k(peak))
     }
 
     await flush()
@@ -166,6 +151,10 @@ describe('startClientWakeCapture (issue #119089)', () => {
     expect(handle.active).toBe(true)
     // Armed, and a room that was quiet from the start sends nothing (no sound to lead in or trail).
     expect(request).not.toHaveBeenCalled()
+
+    processor().emit(frameAt16k(markerOf(200)))
+    await flush()
+    expect(fedFrames(request.mock.calls).at(-1)).toBe(200)
   })
 
   it('reports a dead microphone track instead of feeding zeros', async () => {

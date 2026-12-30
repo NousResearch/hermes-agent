@@ -14,14 +14,8 @@ const DEFAULT_FRAME = 1280 // 80 ms @ 16 kHz — matches speech/wake_word/listen
 
 // Health-monitor tuning for the continuous capture chain. A platform capture
 // failure (macOS PLAS IPC delegate error → StopSourceOnError, #119089) leaves
-// getUserMedia resolved but the PCM dead: ended track, halted callbacks, or
-// endless digital zeros. Without a watchdog the ear shows "listening" forever
-// and the gateway detector can never fire.
-/** Only exact digital zeros mark a dead chain: noise-suppressed and gated mics idle
- *  near -100 dBFS in a quiet room, below any usable level threshold. */
-const SILENCE_PEAK = 0
-/** ~8 s of digital zeros at 80 ms/frame before the ear is declared deaf. */
-const DEFAULT_SILENCE_FRAMES = 100
+// getUserMedia resolved but the track ended or audio callbacks stalled.
+// Noise gates can emit digital zeros indefinitely on a healthy live track.
 const DEFAULT_STALL_TIMEOUT_MS = 3000
 const DEFAULT_MAX_FEED_FAILURES = 5
 /** The backend's wake.feed body cap (speech/wake_word: 2 s of 16 kHz int16 mono). */
@@ -57,13 +51,11 @@ export interface ClientWakeCaptureOptions {
   frameLength?: number
   request: WakeFeedRequester
   /**
-   * Fatal capture-chain failures only (dead track, stalled graph, sustained
-   * silence, refused feeds). Isolated feed RPC blips are retried silently —
+   * Fatal capture-chain failures only (dead track, stalled graph, refused
+   * feeds). Isolated feed RPC blips are retried silently —
    * reporting every one would flap the ear on ordinary network jitter.
    */
   onError?: (error: Error) => void
-  /** Consecutive near-silent 16 kHz frames before the ear is declared deaf. */
-  silenceFramesThreshold?: number
   /** ms without an onaudioprocess callback before the graph is declared stalled. */
   stallTimeoutMs?: number
   /** Consecutive rejected/failed wake.feed calls before escalating. */
@@ -159,7 +151,6 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
     throw new Error('microphone track unavailable for client wake capture')
   }
 
-  const silenceFramesThreshold = Math.max(1, Math.trunc(options.silenceFramesThreshold ?? DEFAULT_SILENCE_FRAMES))
   const stallTimeoutMs = Math.max(250, options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS)
   const maxFeedFailures = Math.max(1, Math.trunc(options.maxConsecutiveFeedFailures ?? DEFAULT_MAX_FEED_FAILURES))
   const maxInFlight = Math.max(1, Math.trunc(options.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT))
@@ -176,7 +167,6 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
   let pending = new Float32Array(0)
   let stopped = false
   let failed = false
-  let silentFrames = 0
   let feedFailures = 0
   let stallTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -397,9 +387,7 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
       const frame = merged.subarray(offset, offset + frameLength)
       offset += frameLength
 
-      // A dead capture chain delivers endless digital zeros. Live mics never
-      // do, even when noise suppression pushes their floor near -100 dBFS, so
-      // a long run of zeros means the detector is being fed silence (#119089).
+      // Level controls buffering only. The track and callback watchdogs detect capture failure.
       let peak = 0
 
       for (let i = 0; i < frame.length; i++) {
@@ -408,22 +396,6 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
         if (abs > peak) {
           peak = abs
         }
-      }
-
-      if (peak <= SILENCE_PEAK) {
-        silentFrames += 1
-
-        if (silentFrames >= silenceFramesThreshold) {
-          fail(
-            new Error(
-              'client wake capture hears only silence — the microphone delivers no audio; check OS mic access and re-toggle the ear'
-            )
-          )
-
-          return
-        }
-      } else {
-        silentFrames = 0
       }
 
       sendOrHold(new Float32Array(frame), peak >= QUIET_PEAK)

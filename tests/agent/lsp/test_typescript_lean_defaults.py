@@ -24,6 +24,11 @@ def test_one_configured_option_keeps_the_builtin_ones(tmp_path, monkeypatch, tru
     assert init == {"tsserver": {"useSyntaxServer": "never", "logVerbosity": "terse", **pin}}
 
 
+def test_an_empty_tsserver_key_keeps_the_pin(tmp_path, monkeypatch):
+    init = _init(tmp_path, monkeypatch, {"tsserver": None}, False)
+    assert init["tsserver"] == {"useSyntaxServer": "never", "path": "/hermes/sdk"}
+
+
 def test_configured_options_win_over_the_builtin_ones(tmp_path, monkeypatch):
     chosen = {"tsserver": {"useSyntaxServer": "auto"}, "disableAutomaticTypingAcquisition": True}
     assert _init(tmp_path, monkeypatch, chosen, True) == chosen

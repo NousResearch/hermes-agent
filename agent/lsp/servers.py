@@ -151,8 +151,9 @@ def _find_binary(ctx: ServerContext, server_id: str, which: Sequence[str], insta
 
 def _merge_options(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """``override`` over ``base``, option objects key by key: one configured ``tsserver`` option must not
-    drop its siblings (``tsserver.path`` is what keeps an untrusted checkout's own SDK from loading)."""
-    return {**base, **{k: _merge_options(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v
+    drop its siblings (``tsserver.path`` is what keeps an untrusted checkout's own SDK from loading), nor
+    may an empty ``tsserver:`` key, which YAML reads as None."""
+    return {**base, **{k: _merge_options(base[k], v if isinstance(v, dict) else {}) if isinstance(base.get(k), dict) else v
                        for k, v in override.items()}}
 
 

@@ -47,6 +47,13 @@ afterEach(() => {
   queryClient.clear()
 })
 
+it('asks for sign-in when the gateway answers an empty list because nobody is signed in', async () => {
+  gateway([]).mockImplementation(async () => ({ available: false, connectors: [], reason: 'NEEDS_NOUS_AUTH' }))
+  const { result } = mount()
+
+  await waitFor(() => expect(result.current.phase).toBe('signedOut'))
+})
+
 describe('connector rules on the Connectors page', () => {
   it('are not asked for while the list is empty (no identity yet)', async () => {
     const request = gateway([])

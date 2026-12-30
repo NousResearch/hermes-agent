@@ -72,12 +72,17 @@ def _local_target(claims: dict[str, Any] | None, _api_request_profile) -> tuple[
 
 def _local_room_catalog(self, profile: str, installation_id: str) -> tuple[dict, dict]:
     """Return ``(execution_policy, catalog)`` for this gateway's *profile*."""
-    from gateway.hosted_room_peer import PROTOCOL_VERSION, catalog_mapping
+    from gateway.hosted_room_peer import PROTOCOL_VERSION, catalog_mapping, served_room_link_endpoint
     from gateway.hosted_room_execution_policy import execution_policy_mapping
     with self._profile_scope(profile):
         execution_policy = execution_policy_mapping(target_profile=profile)
+    endpoint = served_room_link_endpoint(profile)
+    # The digest rooms pinned covers link_modes: with an address it stays "direct" as it always was, or
+    # every room joined before saved-machine links would need its bots added again after an update.
+    # groups.capabilities' ``saved_machine_link`` feature says relay works too.
     catalog = catalog_mapping(
-        installation_id=installation_id, protocol_versions=(PROTOCOL_VERSION,), link_modes=("direct",),
+        installation_id=installation_id, protocol_versions=(PROTOCOL_VERSION,), endpoint=endpoint,
+        link_modes=("direct",) if endpoint["available"] else ("relay",),
         persistent_process=True, text=True, attachments=False, target_profile=profile,
         execution_policy=execution_policy)
     return execution_policy, catalog

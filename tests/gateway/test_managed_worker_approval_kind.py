@@ -51,11 +51,12 @@ def _frame(kind="schedule"):
                                          "kind": kind}}
 
 
-def test_an_unwatched_workers_job_card_is_withdrawn_by_the_owner_at_receipt():
+@pytest.mark.parametrize("kind", ["schedule", "spend"])
+def test_an_unwatched_workers_job_card_is_withdrawn_by_the_owner_at_receipt(kind):
     """Review gap on e1e6ee1f: a worker cannot see admission, so a teammate-bot turn's job card parked for the
     approval timeout. The owner withdraws it at once: never an allow, never a user deny, never a card."""
     authority, live, worker, registered, controls = _owner()
-    assert _prompt_frame(authority, SimpleNamespace(session_id="s"), _BOT_ROW, worker, _frame())
+    assert _prompt_frame(authority, SimpleNamespace(session_id="s"), _BOT_ROW, worker, _frame(kind))
     assert registered == [] and live.controls.remote_responders == {}
     assert controls == [{"type": "approval", "prompt_id": "p1", "value": UNWATCHED_WITHDRAW}]
 
@@ -109,8 +110,10 @@ def test_a_selection_that_fits_no_card_keeps_the_worker_reader_alive(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("once_only", [False, True])  # True: an offered job that can act beyond the chat
 @pytest.mark.parametrize("typed", ["before the card", "after the card"])
-async def test_a_persons_message_withdraws_a_workers_suggestion_and_never_a_required_card(tmp_path, monkeypatch, typed):
+async def test_a_persons_message_withdraws_a_workers_suggestion_and_never_a_required_card(
+        tmp_path, monkeypatch, typed, once_only):
     """The wait lives in the worker's own gate, not the owner's: the owner has to send the withdrawal over
     the control pipe, whichever came first. A job that acts outward stays open on both sides."""
     import asyncio
@@ -127,6 +130,8 @@ async def test_a_persons_message_withdraws_a_workers_suggestion_and_never_a_requ
     cards = {pid: {"request_id": pid, "command": "<cronjob_manage>", "description": "Pack", "kind": "schedule",
                    "allow_session": optional, "allow_permanent": optional}
              for pid, optional in (("outward", False), ("jobs", True))}
+    if once_only:
+        cards["jobs"].update(allow_session=False, allow_permanent=False, optional=True)
     with db:
         if typed == "before the card":
             await _submit(authority, "typed", "and book a taxi too")

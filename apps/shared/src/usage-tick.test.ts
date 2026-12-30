@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { promptCacheNextChangeMs, promptCacheTimeLeft, promptCacheWidestTimeLeft } from './usage-tick'
+import { mergeUsage, promptCacheNextChangeMs, promptCacheTimeLeft, promptCacheWidestTimeLeft, usageFromTick } from './usage-tick'
 
 describe('prompt cache time left', () => {
   it('holds each label until the change it announces, for every second of a 3h window', () => {
@@ -31,5 +31,19 @@ describe('prompt cache time left', () => {
     expect(
       [4 * 60 + 7, 59, 3600 + 5 * 60, 7200].map(left => promptCacheTimeLeft(warmUntil, (warmUntil - left) * 1000))
     ).toEqual(['4m', '<1m', '1h 5m', '2h'])
+  })
+})
+
+describe('prompt cache miss explanation', () => {
+  it('follows the latest complete payload: a partial tick keeps it, a new session without one drops it', () => {
+    const miss = { expected: 1, observed: 'miss', recached_tokens: 0, requests: 3, scope: 'main', surprises: 0 }
+    const ticked = usageFromTick({ api_calls: 3, prompt_cache_miss: miss })
+
+    expect(ticked?.cache_miss).toEqual(miss)
+
+    const kept = mergeUsage(ticked ?? { calls: 0 }, { cache_warm_until: 5 })
+
+    expect(kept.cache_miss).toEqual(miss)
+    expect(mergeUsage(kept, { calls: 0 }).cache_miss).toBeUndefined()
   })
 })

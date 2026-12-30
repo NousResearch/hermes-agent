@@ -268,6 +268,31 @@ def test_read_around_window_counts_and_foreign_anchor(backend, scope_a):
     assert [m.id for m in (repo.read_around(SESSION, ids[4], window=-3)).window] == [ids[4]]
 
 
+def test_recall_excludes_rewound_rows_before_limiting(backend, scope_a):
+    ids = scroll_script().apply(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    assert not repo.read_around(SESSION, ids[9], exclude_rewound=True).window
+    view = repo.read_anchored_view(SESSION, ids[5], window=1, bookend=2, exclude_rewound=True)
+    assert [m.id for m in view.bookend_end] == [ids[7]]
+    assert repo.read_around(SESSION, ids[8], exclude_rewound=True).after == 0
+
+
+def test_nearest_recall_id_skips_every_copy_of_an_undone_message(backend, scope_a):
+    """CONTRACT: the first id after the anchor that recall shows, else the last one; None without one. The newest stored copy of a message decides: an original replaced by a later copy counts, an archived copy of an undone message does not and is no search hit."""
+    store = backend.open(scope_a)
+    live, archived, removed = RowVisibility.ACTIVE, RowVisibility.COMPACTION_ARCHIVED, RowVisibility.REWOUND
+    store.search.seed_session(SESSION, source="cli", started_at=ts(0))
+    ids = [store.search.seed_message(SESSION, "user", f"copyterm {i}", timestamp=ts(i), visibility=visibility, message_uid=uid)
+           for i, (visibility, uid) in enumerate([
+               (live, "first"), (removed, "gone"), (removed, "carried"), (archived, "undone"), (live, "carried"), (removed, "undone")])]
+    repo = store.messages
+    nearest = [repo.nearest_recall_id(SESSION, MessageId(i)) for i in (0, ids[0], ids[2], ids[5])]
+    assert nearest == [ids[0], ids[2], ids[4], ids[4]]
+    assert [m.id for m in repo.read_around(SESSION, ids[0], exclude_rewound=True).window] == [ids[0], ids[2], ids[4]]
+    assert ids[3] not in {hit.message_id for hit in store.search.search_messages(query="copyterm")}
+    assert repo.nearest_recall_id(OTHER, ids[0]) is None
+
+
 def test_read_anchored_view_role_filter_and_bookends(backend, scope_a):
     """CONTRACT: the window keeps keep_roles plus the anchor; bookends are the first/last `bookend` kept-role non-empty rows strictly outside the unfiltered window; keep_roles=None keeps every role; bookend<=0 reads empty bookends."""
     ids = scroll_script().apply(backend, scope_a)

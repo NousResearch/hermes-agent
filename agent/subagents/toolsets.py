@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import List, Optional
 
-from tools.toolsets import RETIRED_CORE_BUNDLES, TOOLSETS, get_toolset, resolve_toolset
+from tools.toolsets import (
+    RETIRED_CORE_BUNDLES, TOOLSET_SESSION_PLATFORMS, TOOLSETS, _get_plugin_toolset_names, get_toolset,
+    get_toolset_names, resolve_toolset,
+)
 from agent.subagents.config import _get_inherit_mcp_toolsets
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -82,15 +86,78 @@ def _blocked_toolsets_for_role(role: str) -> list[str]:
         name for name, defn in TOOLSETS.items() if defn.get("tools") and set(defn.get("tools", ())).issubset(blocked_names)
     )
 
+def _expand_wildcards(toolsets: list[str]) -> list[str]:
+    """``all``/``*`` as the toolsets they stand for (the rule of ``resolve_toolset``)."""
+    if not {"all", "*"} & set(toolsets):
+        return toolsets
+    named = [name for name in toolsets if name not in {"all", "*"}]
+    return list(dict.fromkeys(named + [name for name in get_toolset_names() if name not in TOOLSET_SESSION_PLATFORMS]))
+
+
+def _other_mcp_spelling(name: str) -> Optional[str]:
+    """The other name that selects nothing beyond *name*'s MCP server, if there is one. A server may share its bare
+    name with a built-in or plugin toolset: ``file`` then covers ``mcp-file``, but never the reverse."""
+    plugin_toolsets = _get_plugin_toolset_names()
+    if not name.startswith("mcp-"):
+        return None if name in plugin_toolsets else f"mcp-{name}"
+    bare = name.removeprefix("mcp-")
+    return None if bare in plugin_toolsets or get_toolset(bare, include_registry=False) else bare
+
+
+@dataclass(frozen=True)
+class ProfileToolLimits:
+    """What a routed profile's own config lets its child use. ``toolsets`` is None when the profile never saved a
+    tool list (no cap beyond the parent's); ``disabled`` is its ``agent.disabled_toolsets``."""
+
+    toolsets: Optional[list[str]]
+    disabled: list[str]
+
+    @property
+    def may_delegate(self) -> bool:
+        return "delegation" not in self.disabled and (self.toolsets is None or "delegation" in self.toolsets)
+
+    def narrow(self, child_toolsets: list[str]) -> list[str]:
+        """The part of *child_toolsets* the profile has too, whichever side holds the wider bundle."""
+        if self.toolsets is None:
+            return child_toolsets
+
+        def covered_by(toolsets: list[str]) -> set[str]:
+            return _expand_parent_toolsets(set(toolsets)) | {
+                other for name in toolsets if (other := _other_mcp_spelling(name))}
+        child, profile = _expand_wildcards(child_toolsets), _expand_wildcards(self.toolsets)
+        profile_has, child_has = covered_by(profile), covered_by(child)
+        return list(dict.fromkeys([t for t in child if t in profile_has] + [t for t in profile if t in child_has]))
+
+
+def profile_tool_limits() -> ProfileToolLimits:
+    """The bound profile's limits (call inside a profile route's scope). The list is the one saved for this
+    session's platform, else the ``cli`` one, the same list a kanban worker of that profile gets."""
+    from agent.skill_utils import parse_config_string_list
+    from gateway.session_context import get_session_env
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.tools_config import _platform_toolsets_explicitly_saved
+    from tools.toolsets import _get_platform_tools
+    from utils import is_truthy_value
+
+    cfg = dict(load_config_readonly() or {})
+    agent_cfg = cfg.get("agent")
+    disabled = parse_config_string_list(agent_cfg.get("disabled_toolsets")) if isinstance(agent_cfg, dict) else []
+    session_platform = "cron" if is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")) \
+        else get_session_env("HERMES_SESSION_PLATFORM", "")
+    saved = next((p for p in (session_platform, "cli") if _platform_toolsets_explicitly_saved(cfg, p)), None)
+    return ProfileToolLimits(None if saved is None else sorted(_get_platform_tools(cfg, saved)), disabled)
+
+
 def _resolve_child_toolsets(
-    parent_agent, toolsets: Optional[list[str]], effective_role: str
+    parent_agent, toolsets: Optional[list[str]], effective_role: str, limits: Optional[ProfileToolLimits] = None,
 ) -> tuple[list[str], list[str]]:
     """``(enabled_toolsets, disabled_toolsets)`` for a child. Children never gain tools the parent lacks: explicit
     ``toolsets`` are intersected with the parent's (composite-expanded) set, else the parent's enabled set is
     inherited. Blocked tools are stripped twice — whole blocked toolsets here, and exact one-tool deny toolsets via
     ``disabled_toolsets`` so blocked names inside mixed bundles (hermes-cli) are subtracted AFTER composite
     expansion and survive registry refreshes. Orchestrators get ``delegation`` re-added unconditionally
-    (role-granted, not inherited)."""
+    (role-granted, not inherited). ``limits`` (a profile route's own config) narrows the result once more, inherited
+    MCP servers included, and its disabled toolsets join the parent's."""
     # enabled_toolsets=None means "all tools", so derive from loaded tool names.
     parent_enabled = getattr(parent_agent, "enabled_toolsets", None)
     if parent_enabled is not None:
@@ -115,6 +182,8 @@ def _resolve_child_toolsets(
         child_toolsets = parent_enabled
     else:
         child_toolsets = sorted(parent_toolsets) or DEFAULT_TOOLSETS
+    if limits is not None:
+        child_toolsets = limits.narrow(child_toolsets)
     child_toolsets = _strip_blocked_tools(child_toolsets)
 
     raw_parent_disabled = getattr(parent_agent, "disabled_toolsets", None)
@@ -126,7 +195,8 @@ def _resolve_child_toolsets(
         if "delegation" not in child_toolsets:
             child_toolsets.append("delegation")
     child_disabled_toolsets = list(
-        dict.fromkeys(inherited_disabled + _blocked_toolsets_for_role(effective_role) + ["kanban"])
+        dict.fromkeys(inherited_disabled + (limits.disabled if limits else [])
+                      + _blocked_toolsets_for_role(effective_role) + ["kanban"])
     )
     return child_toolsets, child_disabled_toolsets
 

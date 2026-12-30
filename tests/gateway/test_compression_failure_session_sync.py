@@ -159,7 +159,7 @@ def _run_compression_failure_turn(runner, source, *, run_generation=None):
                 session_key=SESSION_KEY,
                 run_generation=run_generation,
             ),
-            timeout=2,
+            timeout=30,  # a hang guard: the first turn in a cold worker pays the runner's imports
         )
     )
 

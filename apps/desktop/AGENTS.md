@@ -1,11 +1,8 @@
 # Desktop Engineering Guide
 
-How to build Hermes Desktop well. This is a judgment guide, not an inventory —
-it teaches the invariants and the reasoning behind them so a change fits the app
-even as files move. Read it with the repository `AGENTS.md` (root rules still
-apply), [`DESIGN.md`](./DESIGN.md) for the visual and interaction contract, and
-`src/AGENTS.md` for the backend contract, slash-palette curation, and Bot Mode.
-The reasoning behind the shorter sections below lives in [`ENGINEERING.md`](./ENGINEERING.md).
+Root rules still apply. Read [`DESIGN.md`](./DESIGN.md) for the visual and interaction contract,
+`src/AGENTS.md` for the backend contract, slash palette and Bot Mode, and
+[`ENGINEERING.md`](./ENGINEERING.md) for the reasoning behind the shorter sections.
 
 When a rule here and the code disagree, trust the code and fix whichever is
 wrong — but never break an invariant to make a change easier.
@@ -13,7 +10,13 @@ wrong — but never break an invariant to make a change easier.
 ## What this app is
 
 Desktop is its own native chat surface. It is not the browser dashboard and it
-does not embed the TUI. Three parties, each authoritative for one thing:
+does not embed the TUI. The Webapp is this same renderer in a browser tab: there
+`src/lib/browser-desktop-bridge.ts` supplies `window.hermesDesktop`. A new native
+capability therefore needs a browser version or a `hostHas(...)` gate
+(`src/lib/host-capabilities.ts`). The redesigned (portal) shell is the default, so
+new UI must render there (`usePortalShell()`), not only in the classic shell.
+
+Three parties, each authoritative for one thing:
 
 - **Electron** owns the machine: process lifecycle, native filesystem/git/
   windows, install/update, and a narrow, typed capability bridge.
@@ -40,7 +43,8 @@ From that, everything else follows: shared renderer state lives in small stores
 owned by the feature that owns the concern; request-shaped server data that wants
 invalidation lives in the query layer; short-lived interaction detail stays in
 the component; hot coordination that must not paint stays in a ref. Reach for the
-narrowest home that still lets the state be correct. A new global store is a
+narrowest home that still lets the state be correct. Routes live in `src/app`, atoms in
+`src/store`, pure helpers in `src/lib`; route roots stay thin. A new global store is a
 claim that many distant surfaces need it — earn that claim.
 
 Persisted state must declare its scope in its own key: is this global, or does it
@@ -51,7 +55,7 @@ Getting the scope wrong is how one profile's setting bleeds into another.
 
 Sessions have durable, runtime and lineage-root identities; pick the one the surface needs and
 translate at the boundary. The user's message is durable at send (`prompt.submit` writes the session
-and user rows first and the turn adopts that row, #111868). A new profile-keyed localStorage family
+and user rows first and the turn adopts that row). A new profile-keyed localStorage family
 joins BOTH `migrateTilesForProfile` and `dropTilesForProfile`. A verifiably gone session
 (`goneSessionVerdict` → `'draft'`) drops to a fresh draft that adopts its unsent text once, with no
 toast, navigation or focus steal.
@@ -107,10 +111,9 @@ than the crash it replaced.
 
 The root contribution rubric governs here too. New capability should arrive at
 the smallest surface that solves it: extend what exists, add a feature locally,
-lean on an existing seam — before you invent a framework. The shell's internal
-registries are composition seams, not a public plugin ABI; do not build a
-universal extension system, a manifest, or a plugin adapter for a single
-consumer. Design a shared contract only once more than one real consumer proves
+lean on an existing seam — before you invent a framework. Plugins use the
+published SDK (`src/sdk/index.ts`); the shell's other registries are internal seams,
+not a plugin ABI. Don't build a plugin adapter for a single consumer. Design a shared contract only once more than one real consumer proves
 its shape. "Plugin" means several unrelated things across Hermes — do not assume
 one surface's extension model runs in another.
 
@@ -139,9 +142,7 @@ sacred:
 
 ## Make it feel instant
 
-Performance is a feature the user feels, especially in drag, resize, scroll,
-typing, streaming, and terminals. The principles are timeless even as the code
-changes: keep hot-path state local or narrowly derived; don't subscribe heavy
+In drag, resize, scroll, typing, streaming, and terminals: keep hot-path state local or narrowly derived; don't subscribe heavy
 trees to per-frame updates; coalesce pointer work; avoid reading layout right
 after writing style; and don't mount expensive content mid-gesture. Prove speed
 against realistic content — a fast empty demo proves nothing about a long
@@ -155,6 +156,8 @@ at a seam — resolver precedence and its failure rungs, identity and scope
 boundaries, optimistic rollback and stale-response ordering, and both sides of a
 local/remote adapter with its profile routing intact. Match how the suite is
 actually run rather than inventing a command; when in doubt, read the scripts.
+New copy goes in `en` and every locale overlay in `src/i18n/`, then `pnpm run i18n:keys`
+(writes `locales/_keys.desktop.json`); redesign-only wording goes in `src/i18n/redesign/`.
 New `src/**/*.test.ts` files default to the Node `ui-node` Vitest project and require `// @vitest-environment jsdom` when touching DOM APIs.
 
 ## The taste test before you hand off

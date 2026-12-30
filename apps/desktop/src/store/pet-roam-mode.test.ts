@@ -8,7 +8,8 @@ vi.mock('@/app/chat/session-view', () => ({
 }))
 vi.mock('@/store/focused-agent', () => ({
   $focusedAgentOwner: atom(null),
-  $focusedAgentProfile: atom('')
+  $focusedAgentProfile: atom(''),
+  $focusedWindowProfile: atom('')
 }))
 vi.mock('@/store/profile', () => ({
   $activeGatewayProfile: atom(''),

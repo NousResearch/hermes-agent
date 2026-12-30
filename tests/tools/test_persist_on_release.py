@@ -209,3 +209,42 @@ def test_a_scoped_job_outlives_a_requested_restart_but_not_a_forced_one(tmp_path
         time.sleep(0.05)
     result = new.poll(job.id)
     assert (result["status"], result["exit_code"]) == ("exited", 0) and "DONE" in result["output_preview"], result
+
+
+@pytest.mark.platforms("linux")
+def test_after_a_restart_each_profile_finds_its_own_job(tmp_path, monkeypatch):
+    """The registry is shared, so the launch profile's checkpoint also lists beta's job. Only beta's own
+    pass can read that job's log; adopting it from the launch profile lost its output and exit code."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from terminal_backends import process_registry as pr
+
+    root, beta = tmp_path, tmp_path / "profiles" / "beta"
+    beta.mkdir(parents=True)
+    (beta / "config.yaml").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr(pr, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(pr, "_systemd_run_user_scope_available", lambda: True)
+    monkeypatch.setattr(pr, "_build_systemd_scope_argv", lambda argv, unit_suffix, **kw: list(argv))
+    monkeypatch.setattr(pr, "_stop_systemd_unit", lambda unit: True)
+    old, go, jobs = pr.ProcessRegistry(), tmp_path / "go", {}
+    for home in (beta, root):
+        with _profile_runtime_scope(home):
+            jobs[home] = old.spawn_local(f"while [ ! -e {go} ]; do sleep 0.05; done; echo DONE {home.name}; exit 7",
+                                         cwd=str(home), task_id=home.name)
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.config = GatewayConfig()
+    runner.config.multiplex_profiles = True
+    runner.config._runtime_profile_homes = [("default", root), ("beta", beta)]
+    new = pr.ProcessRegistry()
+    try:
+        assert runner._recover_process_checkpoints(new) == 2
+    finally:
+        go.touch()
+    for home, job in jobs.items():
+        with _profile_runtime_scope(home):
+            new.wait(job.id, timeout=20)
+            result = new.poll(job.id)
+        assert (result["status"], result.get("exit_code")) == ("exited", 7), result
+        assert f"DONE {home.name}" in result["output_preview"]

@@ -119,6 +119,11 @@ class ProcessCheckpointMixin:
                     "Skipping recovery for non-host process: %s (pid=%s, scope=%s)",
                     entry.get("command", "unknown")[:60], pid, pid_scope)
                 continue
+            # Another profile's job: its log and result live in that home, whose own checkpoint lists it
+            # too. Adopted here it would lose both, and the owner's pass would skip it as tracked.
+            log = adoptable_log(entry.get("output_log"))
+            if not log and os.path.exists(entry.get("output_log") or ""):  # gone: the owner was renamed
+                continue
             # Alive and still ours: re-attach. A start-time probe that cannot
             # be read is not proof the PID was reused — dropping it would leave
             # a live child unsupervised, and marking it exited would invent a
@@ -127,7 +132,6 @@ class ProcessCheckpointMixin:
             fate = self._detached_host_fate(pid, entry.get("host_start_time"))
             # A worker spawn's output log and recorded exit outlive both the spawner and the PID,
             # so its reader decides the outcome (a recycled PID is never signalled: fate != running).
-            log = adoptable_log(entry.get("output_log"))
             if log:
                 fate = "running"
             if fate == "reused":

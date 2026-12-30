@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-import time
 from urllib.parse import urlencode
 
 import pytest
@@ -17,6 +16,7 @@ from websockets.asyncio.server import serve
 
 from browser.supervisor import SUPERVISOR_REGISTRY
 from browser.supervisor_dialogs import DIALOG_BRIDGE_HOST
+from tests.waiting import wait_until
 from tools import browser_url_policy
 from tools.browser_dialog_tool import browser_dialog
 
@@ -80,10 +80,7 @@ def browser():
 
 
 def _wait_open(browser) -> None:
-    deadline = time.monotonic() + 5
-    while not browser.supervisor.snapshot().pending_dialogs:
-        assert time.monotonic() < deadline, "the supervisor never saw the dialog"
-        time.sleep(0.01)
+    wait_until(lambda: browser.supervisor.snapshot().pending_dialogs, timeout=5, what="dialog opened")
 
 
 @pytest.mark.parametrize("path", ["open_native", "open_bridge"])

@@ -17,6 +17,7 @@ import {
   buildPollPayload,
   buildTextSendPayload,
   createBoundedMessageStore,
+  duplicateMediaParentId,
   extractBridgeEvent,
   getMessageContent,
   inboundReadReceiptKeys,
@@ -751,7 +752,6 @@ assert.deepEqual(envelopeFailures, [], `envelope cases that failed:\n  ${envelop
   }
   for (const [message, mediaType, file, kind] of [
     [{ ptvMessage: media({ mimetype: 'video/mp4' }) }, 'video', '/cache/file.mp4', 'videoMessage'],
-    [{ viewOnceMessageV2Extension: { message: { audioMessage: media({ ptt: true, mimetype: 'audio/ogg' }) } } }, 'ptt', '/cache/file.ogg', 'audioMessage'],
     [{ lottieStickerMessage: { message: { stickerMessage: media({ mimetype: 'application/was' }) } } }, 'sticker', '/cache/file.was', 'stickerMessage'],
     [{ groupMentionedMessage: { message: { imageMessage: media({}) } } }, 'image', '/cache/file.jpg', 'imageMessage'],
   ]) {
@@ -764,12 +764,21 @@ assert.deepEqual(envelopeFailures, [], `envelope cases that failed:\n  ${envelop
   const edit = { protocolMessage: { type: 14, editedMessage: text } };
   for (const notice of [
     edit, { editedMessage: { message: edit } }, { editedMessage: { message: text } },
+    // A disappearing voice note is never saved.
+    { viewOnceMessageV2Extension: { message: { audioMessage: media({ ptt: true, mimetype: 'audio/ogg' }) } } },
     { groupStatusMessageV2: { message: text } }, { albumMessage: { expectedImageCount: 2 } },
     { statusMentionMessage: { message: { protocolMessage: { type: 25 } } } },
   ]) {
     const got = await receive(notice);
-    assert.deepEqual([got.body, got.mediaUrls], ['', []], JSON.stringify(notice));
+    assert.deepEqual([got.body, got.mediaUrls, got.downloaded], ['', [], []], JSON.stringify(notice));
   }
+  // The parent of an HD copy is named on whichever layer WhatsApp put it.
+  const messageContextInfo = { messageAssociation: { associationType: 10, parentMessageKey: { id: 'sd' } } };
+  const hd = { associatedChildMessage: { message: { imageMessage: media({}) } } };
+  for (const message of [
+    { ...hd, messageContextInfo }, { ephemeralMessage: { message: { ...hd, messageContextInfo } } },
+    { associatedChildMessage: { message: { imageMessage: media({}), messageContextInfo } } },
+  ]) assert.equal(duplicateMediaParentId({ message }), 'sd');
   console.log('  ✓ wrapped messages and round videos reach the agent; edits and notices do not');
 }
 

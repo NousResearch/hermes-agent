@@ -119,7 +119,7 @@ _SUMMARY_CALL_TELEMETRY = (
 # (``persistence.workers.vocabulary.PREPARED_SUMMARY_MODEL_CONFIG_KEY``, which releases before v1.0 lack; a test
 # pins the two equal).
 SAVED_SUMMARY_KEY = "_prepared_compaction_summary"
-_SAVED_VERSION = 1
+_SAVED_VERSION = 2  # v1 summaries may omit recall even when their transcript matches.
 
 # Per message: (structure, durable uid or None, text digest).
 _Identity = tuple[str, Optional[str], str]
@@ -234,7 +234,14 @@ def _message_identity(msg: Any) -> _Identity:
         return f"tool\x1f{msg.get('tool_call_id') or ''}", uid, ""
     # Normalised the way a SessionDB round trip normalises it.
     text = sanitize_context(flatten_message_text(msg.get("content"))).strip()
-    digest = hashlib.blake2b(text.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
+    # A late stamp can change the summary input under the same uid. Ignore unrelated plugin bytes.
+    recall = ""
+    if role == "user" and msg.get("api_content"):
+        from agent.compaction.summary import summary_recall_text
+
+        recall = summary_recall_text(msg)
+    digest = hashlib.blake2b(
+        f"{len(text)}:{text}{recall}".encode("utf-8", errors="replace"), digest_size=8).hexdigest()
     parts = [role]
     for tc in msg.get("tool_calls") or []:
         if isinstance(tc, dict):

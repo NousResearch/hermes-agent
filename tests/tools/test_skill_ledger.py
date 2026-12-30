@@ -374,6 +374,87 @@ def test_blob_keeps_inherited_modes_where_the_home_is_shared(ledger_env, shared_
     assert _mode(skill_ledger.blobs_dir() / digest) == 0o644
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("marked, shared", [("root", True), ("profile", True), (None, False)])
+def test_named_profile_follows_the_managed_root(ledger_env, shared_umask, monkeypatch, marked, shared):
+    """NixOS marks only the root home, and an interactive shell has no HERMES_MANAGED. The gateway
+    account must still read what `hermes -p coder` stores there."""
+    from tools import skill_ledger
+
+    root = ledger_env["home"]
+    (root / "config.yaml").touch()
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    if marked:
+        ({"root": root, "profile": profile}[marked] / ".managed").write_text("nixos", encoding="utf-8")
+    monkeypatch.setattr(skill_ledger, "get_hermes_home", lambda: profile)
+
+    digest = skill_ledger._store_blob(b"shared")
+
+    assert (_mode(skill_ledger.blobs_dir()), _mode(skill_ledger.blobs_dir() / digest)) == (
+        (0o755, 0o644) if shared else (0o700, 0o600))
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("linked", ["blobs", ".curator_backups"])
+def test_linked_store_keeps_the_mode_of_its_target(ledger_env, shared_umask, tmp_path, linked):
+    """A store moved elsewhere through a link can be a directory other accounts use."""
+    from tools import skill_ledger
+
+    store = skill_ledger.blobs_dir()
+    outside = tmp_path / "outside"
+    target = outside if linked == "blobs" else outside / "blobs"
+    target.mkdir(parents=True)
+    target.chmod(0o775)
+    link = store if linked == "blobs" else store.parent
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(outside)
+
+    digest = skill_ledger._store_blob(b"linked")
+
+    assert _mode(target) == 0o775
+    assert _mode(target / digest) == 0o600
+    assert skill_ledger.read_blob(digest) == b"linked"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("store", ["new", "existing", "linked"])
+def test_root_leaves_the_store_to_the_owner_of_the_home(ledger_env, shared_umask, tmp_path, monkeypatch, store):
+    """`sudo hermes` on a user's home: the user must still read the blob to roll back. A linked
+    directory is not handed over, so it must not be closed for the user either."""
+    from tools import skill_ledger
+
+    home, blobs = ledger_env["home"], skill_ledger.blobs_dir()
+    owner = (home.stat().st_uid or 1234, home.stat().st_gid)
+    if owner[0] == 1234:
+        os.chown(home, *owner)  # the tests run as root
+    if store == "existing":
+        blobs.mkdir(parents=True)
+    elif store == "linked":
+        (tmp_path / "outside").mkdir()
+        blobs.parent.symlink_to(tmp_path / "outside")
+    given = {}
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: given.update({os.fstat(fd).st_ino: (uid, gid)}))
+
+    digest = skill_ledger._store_blob(b"stored by root")
+
+    handed = [blobs / digest] if store == "linked" else [blobs, blobs / digest]
+    assert given == {p.stat().st_ino: owner for p in handed}
+    assert _mode(blobs) == (0o755 if store == "linked" else 0o700)
+    assert _mode(blobs / digest) == 0o600
+
+
+@pytest.mark.platforms("posix")
+def test_root_keeps_what_it_stores_in_its_own_home(ledger_env, shared_umask, monkeypatch):
+    from tools import skill_ledger
+
+    st = ledger_env["home"].stat()
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(skill_ledger.Path, "stat", lambda self, **kw: os.stat_result((st.st_mode, 1, 1, 1, 0, 0, 0, 0, 0, 0)))
+    assert skill_ledger._owner_to_keep(ledger_env["home"]) is None
+
+
 def test_blob_content_survives_private_mode(ledger_env, shared_umask):
     """Tightening the mode must not alter the stored bytes: the blob is the
     rollback source, so a corrupted blob breaks single-edit rollback."""

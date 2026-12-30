@@ -24,7 +24,9 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_constants import ensure_private_store, get_hermes_home, profile_cli_selector
+from hermes_constants import (
+    _container_or_chmod_skipped, get_hermes_home, get_managed_system, named_profile_home, profile_cli_selector)
+from hermes_dir_acl import make_user_dir
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +136,48 @@ def _is_within(root: Path, path: Path) -> bool:
     return _rel_posix(path, root) is not None
 
 
+def _is_shared_home(home: Path) -> bool:
+    """Managed installs and containers share the home across accounts on purpose: a second
+    account must still read a blob to roll back. NixOS marks only the root home as managed and
+    an interactive shell has no ``HERMES_MANAGED``, so a named profile asks the root's marker too."""
+    if get_managed_system(home) is not None or _container_or_chmod_skipped():
+        return True
+    profile = named_profile_home(home)
+    return profile is not None and get_managed_system(profile.parent.parent) is not None
+
+
+def _owner_to_keep(home: Path) -> Optional[tuple[int, int]]:
+    """(uid, gid) of the home when this is root writing into another account's home, else None.
+    What root stores owner-only would otherwise be unreadable to the account that rolls back."""
+    if os.name == "nt" or os.geteuid() != 0:  # windows-footgun: ok — POSIX only
+        return None
+    st = home.stat()
+    return (st.st_uid, st.st_gid) if st.st_uid != 0 else None
+
+
+def _close_blobs_dir(home: Path, owner: Optional[tuple[int, int]]) -> None:
+    """Make the blobs directory 0700 and hand it to *owner*. Blobs an older release wrote keep
+    their mode, so the directory is what closes them off. Each step below the home refuses a
+    link: a linked store is somebody else's directory, whose mode and owner are not ours to change."""
+    if os.name == "nt":  # make_user_dir did what applies there
+        return
+    fds: list[int] = []
+    try:
+        fds.append(os.open(home, os.O_RDONLY | os.O_DIRECTORY))
+        if owner is not None and os.fstat(fds[0]).st_uid != owner[0]:
+            return
+        for name in blobs_dir().relative_to(home).parts:
+            fds.append(os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1]))
+        if owner is not None:
+            os.fchown(fds[-1], *owner)
+        os.fchmod(fds[-1], 0o700)
+    except OSError as e:
+        logger.debug("skill_ledger: blobs directory left as it is (%s)", e)
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 def _store_blob(data: bytes) -> str:
     """Write *data* keyed by sha256 (an existing intact blob is left alone; a
     corrupt one is replaced). Returns the hash.
@@ -143,20 +187,28 @@ def _store_blob(data: bytes) -> str:
     default umask (0022) would otherwise leave every blob world-readable.
     ``write_bytes`` applies the umask at create time, so the mode is set
     explicitly on the fd rather than with a later chmod — a later chmod has a
-    window in which another local account can read the file. Managed installs
-    and containers keep their inherited modes (``ensure_private_store``): there
-    the home is shared across accounts on purpose and a second account must
-    still read a blob to roll back.
+    window in which another local account can read the file. A shared home keeps
+    its inherited modes (``_is_shared_home``).
     """
     digest = hashlib.sha256(data).hexdigest()
     dest = blobs_dir() / digest
     if read_blob(digest) is None:
-        private = ensure_private_store(dest.parent) != -1
+        home = get_hermes_home()
+        private = not _is_shared_home(home)
+        owner = _owner_to_keep(home) if private else None
+        # For another owner the directory is closed only together with the hand-over: behind a link
+        # neither happens, and a 0700 directory of root's would lock that owner out.
+        make_user_dir(dest.parent, mode=0o700 if private and owner is None else 0o777, parents=True, exist_ok=True)
+        if private:
+            _close_blobs_dir(home, owner)
         tmp = dest.with_name(f".tmp-{uuid.uuid4().hex[:8]}-{digest}")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         fd = os.open(tmp, flags, 0o600 if private else 0o666)
         try:
             with os.fdopen(fd, "wb") as fh:
+                if owner is not None:
+                    with suppress(OSError):
+                        os.fchown(fh.fileno(), *owner)
                 fh.write(data)
             os.replace(tmp, dest)
         except BaseException:

@@ -85,6 +85,38 @@ export function isBusySessionModelSwitch(error: unknown): boolean {
 
 interface GatewayRefusalData {
   detail?: unknown
+  platform?: unknown
+  reason?: unknown
+}
+
+const REFUSED_CONTROL_CODES = new Set(['permission_denied', 'unsupported_command'])
+
+/** Why the gateway refused to control a chat. `platform`: the messaging app the chat belongs to, or null when
+ *  the gateway named none (this connection may not control the chat, or the gateway is too old to say). */
+export interface ChatControlRefusal {
+  platform: null | string
+}
+
+/** The refusal behind `error` (or behind the `cause` of a rethrown one). Null for any other failure, and for a
+ *  refusal that carries its own sentence, which is better than a general one. */
+export function chatControlRefusal(error: unknown): ChatControlRefusal | null {
+  const cause = error instanceof Error ? error.cause : undefined
+  const refusal = cause instanceof JsonRpcGatewayError ? cause : error
+
+  if (!(refusal instanceof JsonRpcGatewayError)) {
+    return null
+  }
+
+  // SAFETY: `refusal.data` is the gateway's own refusal data; every field is checked before use.
+  const { detail, platform, reason } = (refusal.data ?? {}) as GatewayRefusalData
+
+  if (typeof platform === 'string' && platform) {
+    return { platform }
+  }
+
+  const code = typeof reason === 'string' ? reason : refusal.message
+
+  return !detail && REFUSED_CONTROL_CODES.has(code) ? { platform: null } : null
 }
 
 /** The human reason of a gateway refusal (`gateway/session_controls.py::_refusal_data`), or ''.

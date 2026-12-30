@@ -9,6 +9,9 @@ Gmail, Outlook or a pasted thread. Offer to connect the chosen account inline wi
 question at a time, like “Should I always put Kim’s mail near the top?” Let the
 reader teach you the rest by correcting real examples.
 
+A routine never picks or connects an account. With no agreed, connected mailbox, it
+asks the reader to choose or connect one in chat and stops.
+
 Next time, go straight to `triage` for new mail. Use `follow-ups` for loose ends,
 `drafts` for a reply and `cleanup` for an archive preview. Keep one line per thread
 until the reader asks for more. Prefer a link to repeating private text.

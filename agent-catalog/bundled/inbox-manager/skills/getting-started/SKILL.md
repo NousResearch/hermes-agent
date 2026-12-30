@@ -19,6 +19,9 @@ metadata:
 Use for a first look, a new mailbox or a correction to how mail should be handled.
 If the reader has pasted a thread, work from that first. No connection is needed.
 
+Use this only in chat. A routine never picks or connects an account. With no agreed,
+connected mailbox, it asks the reader to choose or connect one in chat and stops.
+
 ## First pass
 
 1. Check connection status with `manage_connections`. Use `clarify` to offer
@@ -42,7 +45,8 @@ If the reader has pasted a thread, work from that first. No connection is needed
 ## A rhythm that fits
 
 After a useful result, offer weekday sweeps at 9 a.m. and 2 p.m., a 5:30 p.m. review,
-or neither. Confirm time zone and local delivery before enabling a chosen routine.
+or neither. Confirm the time zone and destination before enabling a chosen
+routine. Suggest the Hermes Inbox, which is separate from the reader’s mail.
 Use `cronjob_manage` to find and update the paused copy. Include a safe account alias,
 scope, initial cutoff, permitted draft behavior and review rules in its setup so it
 can run without this conversation. Enable it and verify the saved schedule and state.

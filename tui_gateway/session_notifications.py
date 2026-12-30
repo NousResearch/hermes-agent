@@ -839,12 +839,16 @@ def _kb_poll_board(_kb, slug: str, session_key: str, stray: tuple = (), unreclai
     try:
         conn = _kbc.connect(board=slug)
     except Exception:
+        if delivery is not None:
+            delivery.setdefault("deferred_boards", set()).add(slug)
         return []
     texts: list = []
     with contextlib.closing(conn):
         try:
             subs = _kbn.list_notify_subs(conn)
         except Exception:
+            if delivery is not None:
+                delivery.setdefault("deferred_boards", set()).add(slug)
             return []
         for sub in subs:
             if (sub.get("platform") or "").lower() != "tui" or sub.get("chat_id") != session_key:
@@ -918,12 +922,14 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
         "sid": sid, "ready": not _notif_busy(session), "subs": [],
         "skip_subs": set(uncommitted), "deferred_boards": set(),
     }
+    prior_deferred = set(session.get("_kanban_deferred_boards") or ())
     pending = prior
     try:
         pending = prior + _collect_kanban_notifications(session, delivery)
     except Exception as exc:
         _notif_log_failure("kanban notification poll failed", exc)
         delivery["subs"].clear()  # texts read before the failure are not in the batch: keep them on the board
+        delivery["deferred_boards"].update(prior_deferred)
     if not pending:
         silent = [(slug, ident, end, arch) for slug, ident, end, arch, _ in delivery["subs"]]
         _kb_advance_boards(silent, uncommitted)  # silent kinds only: nothing to wake the agent for

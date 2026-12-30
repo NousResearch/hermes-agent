@@ -560,6 +560,17 @@ class TestKanbanCursorFollowsSubmission:
         _kb.write_board_metadata(slug, archived=True)
         assert slug not in {b["slug"] for b in _kb.list_boards(include_archived=False)}
         session["running"] = False
+        # A transient DB error while polling the archived board must keep it deferred for retry.
+        real_connect = kbc.connect
+        def _flaky_connect(*args, **kwargs):
+            if kwargs.get("board") == slug:
+                raise OSError("temporary board lock")
+            return real_connect(*args, **kwargs)
+        with patch.object(kbc, "connect", side_effect=_flaky_connect):
+            server._notif_poll_kanban("sid", session)
+        assert submits == []
+        assert slug in session.get("_kanban_deferred_boards", set())
+
         server._notif_poll_kanban("sid", session)
         assert len(submits) == 1
         assert "from archived board" in submits[0]

@@ -30,7 +30,7 @@ _NAME_RE = re.compile("|".join(map(re.escape, sorted(_NAMES))), re.IGNORECASE)
 _REDIRECT_RE = re.compile(r'(?<![-=])>[>|&]?[ \t]*')
 _MAX_TARGET = 1024  # characters read after one operator, so many `>` in a long command stay cheap
 _WORD_END = frozenset(" \t\r\n;&|<>()")
-_AFTER_CLOSING_QUOTE = _WORD_END | {",", ":"}
+_AFTER_CLOSING_QUOTE = _WORD_END | set(",:}]'\"")
 _COPY_TOOLS = frozenset({"cp", "mv", "install", "ln"})
 _IN_PLACE_EDITORS = frozenset({"sed", "perl", "ruby"})
 _PROGRAMS = _COPY_TOOLS | _IN_PLACE_EDITORS | {"tee"}
@@ -53,8 +53,9 @@ def _is_instruction_file(word: str) -> bool:
 
 def _redirect_target(text: str) -> str:
     """The word a redirection writes, read from just after its operator. When that ``>`` was itself
-    quoted, the next quote closes it: a blank or operator follows, or the file name is already complete."""
-    end = 0
+    quoted, the next quote closes it: a blank, operator, closing bracket, `,`, `:` or another quote
+    follows, or the file name is already complete."""
+    end, opened = 0, None
     for kind, i, j, quote in _scan_shell(text, subst="uq", brace=True):
         if quote is None and (
                 (kind == "char" and text[i] in _WORD_END)
@@ -62,6 +63,10 @@ def _redirect_target(text: str) -> str:
                 or (text[i] == "`" and text[j:j + 1] != "/")):  # not a directory, so it closes an outer span
             break
         end = j
+        if kind == "quote":
+            opened = i if quote is None else None
+    if opened is not None:  # never closed, so a stray quote: the word ends at the next blank or operator
+        end = next((k for k in range(opened, end) if text[k] in _WORD_END), end)
     return _deobfuscate_shell_word_for_detection(text[:end])
 
 

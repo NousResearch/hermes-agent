@@ -100,6 +100,10 @@ def _manual_clean_state(monkeypatch):
     'echo x >> "$(cd "$(dirname "$0")" && pwd)/AGENTS.md"',
     'cat new.md > "${OUT:-AGENTS.md}"',
     "cat new.md > ${1:-AGENTS.md}",
+    'cat new.md > "$ROOT"/$(date -u +%F)/AGENTS.md',
+    'ssh host "cat > \"docs/AGENTS.md\"" < a.md',
+    'echo x > "docs/AGENTS.md"; echo "don\'t"',
+    "echo \"it's > here\"; echo x > 'docs/AGENTS.md'",
 ])
 def test_shell_write_to_an_instruction_file_asks(cmd):
     assert detect_dangerous_command(cmd) == (True, RULE, RULE)
@@ -146,6 +150,17 @@ def test_shell_write_to_an_instruction_file_asks(cmd):
     'echo "=== <AGENTS> ==="; cat "$REPO/AGENTS.md"',
     "x=`date > /tmp/log`; y=`cat docs/AGENTS.md`",
     """echo '{"a>": "docs/AGENTS.md", "b>", "CLAUDE.md"}'""",
+    "grep -n '[<>\"]' docs/AGENTS.md",
+    'rg -n "[<>\']" docs/AGENTS.md',
+    "tr -d '<>\"' < docs/AGENTS.md",
+    'tr -d \'<>"\' < "docs/AGENTS.md" | wc -c',
+    "sed 's/[<>\"]//g' docs/AGENTS.md",
+    'awk \'{print "<li>" $0 "</li>"}\' docs/AGENTS.md',
+    'awk \'{print "<li>" $0 "</li>"}\' "docs/AGENTS.md" > /tmp/rules.html',
+    'git log -1 --format=\'{"author":"%an <%ae>"}\' -- docs/AGENTS.md',
+    'git log -1 --format=\'{"author":"%an <%ae>"}\' -- "$REPO/AGENTS.md" | jq .',
+    'jq \'{a: "<x>"}\' x.json; cat docs/AGENTS.md',
+    'gh pr comment 12 --body "> don\'t edit docs/AGENTS.md"',
 ])
 def test_reads_and_neighbouring_names_stay_quiet(cmd):
     assert detect_dangerous_command(cmd) == (False, None, None)

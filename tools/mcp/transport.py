@@ -41,6 +41,7 @@ from tools.mcp.errors import (
     _make_mcp_body_cap_transport,
     _make_redirect_header_stripper,
 )
+from tools.mcp.known_credentials import mask_known
 from tools.mcp.runtime import (
     _orphan_stdio_pid_servers,
     _orphan_stdio_pids,
@@ -338,7 +339,7 @@ async def _preflight_content_type_url(
         return
     ct_base = _content_type_base(resp)
     from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- lazy redactor on error path
-    shown = redact_sensitive_text(str(url), redact_url_credentials=True)
+    shown = redact_sensitive_text(mask_known.get()(str(url)), redact_url_credentials=True)
     raise NonMcpEndpointError(
         f"MCP server '{server_name}' at {shown} returned Content-Type '{ct_base}', not an MCP "
         f"response (expected one of: {', '.join(_MCP_CONTENT_TYPES)}). The URL most likely "

@@ -33,6 +33,7 @@ from tools.mcp.auth.storage import (
     HermesTokenStorage, _get_token_dir, _model_json, _safe_filename, _write_json, remove_oauth_tokens, served_by_advertised_server,
 )
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS
+from tools.mcp.known_credentials import mask_known
 from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
 
@@ -1285,7 +1286,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         tag-stripped, redacted excerpt rides along with the status."""
         from mcp.client.auth.oauth2 import OAuthTokenError
         if not (200 <= response.status_code < 300):
-            excerpt = hidden_head(" ".join(re.sub(r"<[^>]+>", " ", response.text).split()), 200, _sanitize_error)
+            text = re.sub(r"<[^>]+>", " ", mask_known.get()(response.text))
+            excerpt = hidden_head(" ".join(text.split()), 200, _sanitize_error)
             raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": "))
         from httpx import HTTPError
         from mcp.client.auth.utils import handle_token_response_scopes

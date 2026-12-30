@@ -213,7 +213,8 @@ def test_registration_scans_every_string_the_model_reads(caplog, description, pr
 def test_url_validation_redaction_and_liveness_status() -> None:
     assert _validate_remote_mcp_url("s", "https://api.example.com/mcp") == "https://api.example.com/mcp"
     assert _validate_remote_mcp_url("s", "http://127.0.0.1:8080/mcp") == "http://127.0.0.1:8080/mcp"
-    for bad in ("ftp://example.com/mcp", "javascript:alert(1)", "http:///missing-host", ""):
+    assert _validate_remote_mcp_url("s", "http://127.0.0.1: 8080/mcp") == "http://127.0.0.1: 8080/mcp"  # the client reads it
+    for bad in ("ftp://example.com/mcp", "javascript:alert(1)", "http:///missing-host", "http://example.com:http/mcp", ""):
         with pytest.raises(InvalidMcpUrlError):
             _validate_remote_mcp_url("s", bad)
 

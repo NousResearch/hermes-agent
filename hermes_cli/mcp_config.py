@@ -503,7 +503,7 @@ def _probe_single_server(
     out-param filled with ``initialized`` and, with ``inventory``, ``schema_chars``/``prompts``/``resources``
     so the return shape stays stable; ``dropped_out`` gets the tools the listing guard skipped and
     ``findings_out`` what the phrase scan matched in each tool's text (tool name -> reasons).
-    ``mask`` hides the caller's known credentials in a connection error before the general redaction.
+    ``mask`` hides the caller's known credentials in a connection error, before anything shortens or redacts it.
     """
     from hermes_cli.profiles_run_elsewhere import require_home_runs_here
     require_home_runs_here()
@@ -514,6 +514,8 @@ def _probe_single_server(
         raise rejected
 
     from tools.mcp.runtime import _run_on_mcp_loop, borrowed_mcp_loop
+    from tools.mcp.auth.flows import contextvar_set
+    from tools.mcp.known_credentials import mask_known
     from tools.mcp.manager import _connect_server
     from tools.mcp.models import _parse_boolish
 
@@ -531,7 +533,7 @@ def _probe_single_server(
         if details is not None:
             details["initialized"] = False
         try:
-            with capture_connected_servers(claimed):
+            with capture_connected_servers(claimed), contextvar_set(mask_known, mask):
                 server = await asyncio.wait_for(_connect_server(name, config), timeout=connect_timeout)
         except TimeoutError:
             raise TimeoutError(

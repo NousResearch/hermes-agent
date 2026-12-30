@@ -204,8 +204,9 @@ def mcp_server(monkeypatch):
             self.rfile.read(int(self.headers.get("content-length") or 0))
             body = refusal["body"].encode()
             self.send_response(refusal["status"])
-            self.send_header("content-type", "text/plain")
-            self.send_header("content-length", str(len(body)))
+            self.send_header("content-type", refusal.get("type", "text/plain"))
+            if (length := refusal.get("length", len(body))) is not None:
+                self.send_header("content-length", str(length))
             self.end_headers()
             self.wfile.write(body)
 
@@ -232,7 +233,8 @@ def _live_mcp_output(entry, capsys) -> str:
     issues = []
     results = live.run_live_checks(issues)
     detail = next(result.detail for result in results if result.name == "MCP: audit")
-    return detail + str(issues) + capsys.readouterr().out
+    captured = capsys.readouterr()
+    return detail + str(issues) + captured.out + captured.err
 
 
 @pytest.fixture
@@ -299,6 +301,66 @@ def test_live_mcp_errors_do_not_show_an_encoded_url_value_the_server_repeats_dec
     assert "unknown caller" in output
 
 
+@pytest.mark.parametrize("status", [401, 429, 500])
+@pytest.mark.parametrize("before", ["x" * 285, " " * 1185], ids=["shown-characters", "read-bytes"])
+def test_live_mcp_errors_do_not_show_the_start_of_a_value_the_client_cuts(
+        before, status, mcp_server, no_other_live_probes, capsys):
+    """The client quotes 300 characters out of the first 1200 bytes of a refusal."""
+    port, refusal = mcp_server
+    refusal.update(status=status, body=f"refused {before} {_TOKEN} tail")
+
+    output = _live_mcp_output({"url": f"http://127.0.0.1:{port}/mcp", "headers": {"X-Audit": _TOKEN}}, capsys)
+
+    assert _TOKEN[:4] not in output
+    assert f"HTTP {status}" in output and "refused" in output
+
+
+@pytest.mark.parametrize("scheme, answer", [
+    ("http", {"status": 401}),
+    ("http", {"status": 200}),
+    ("http", {"status": 500, "length": 11 * 1024 * 1024}),
+    ("http", {"status": 200, "type": "application/json", "length": None, "body": "x" * (11 * 1024 * 1024)}),
+    ("ftp", {}),
+], ids=["refused", "not-mcp", "declared-too-long", "too-long", "wrong-scheme"])
+def test_live_mcp_errors_do_not_show_the_ends_of_a_url_token_with_a_known_prefix(
+        scheme, answer, mcp_server, no_other_live_probes, capsys):
+    port, refusal = mcp_server
+    refusal.update(answer)
+    token = f"ghp_{_TOKEN}Zz9Yy8Xx7Ww6"
+
+    output = _live_mcp_output({"url": f"{scheme}://127.0.0.1:{port}/{token}/mcp"}, capsys)
+
+    assert "ghp_" not in output and token[-4:] not in output
+    assert f"{scheme}://127.0.0.1:{port}/[REDACTED]/mcp" in output
+
+
+def test_live_mcp_token_exchange_errors_do_not_show_the_start_of_the_client_secret(
+        no_other_live_probes, monkeypatch, capsys):
+    from tools.mcp import manager
+    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider
+
+    async def refuse(name, config):
+        response = httpx.Response(400, text=f"<p>refused</p> {'x' * 180} {_TOKEN} tail")
+        await HermesMCPOAuthProvider._handle_token_response(types.SimpleNamespace(), response)
+
+    monkeypatch.setattr(manager, "_connect_server", refuse)
+
+    output = _live_mcp_output({"url": "https://mcp.invalid/mcp", "oauth": {"client_secret": _TOKEN}}, capsys)
+
+    assert _TOKEN[:4] not in output
+    assert "failed (400): refused" in output
+
+
+@pytest.mark.parametrize("password", ["Abcd1234/x", "Abcd1234?x", "Abcd1234#x"])
+def test_live_mcp_url_with_an_unencoded_password_is_refused_without_quoting_it(
+        password, no_other_live_probes, capfd, caplog):
+    """The HTTP client's own refusal quotes the password as a port, in a traceback on stderr."""
+    output = _live_mcp_output({"url": f"https://user:{password}@mcp.invalid/mcp"}, capfd)
+
+    assert "percent-encoded" in output
+    assert password[:8] not in output + caplog.text
+
+
 @pytest.mark.parametrize("entry", [
     {"env": {"AUDIT": _TOKEN}},
     {"args": [f"--key={_TOKEN}"]},
@@ -362,8 +424,19 @@ def test_live_mcp_errors_do_not_show_a_token_in_a_url_without_a_scheme(no_other_
     ("https://mcp.invalid/mcp?url=https://up.invalid/mcp?key={t}", "refused {t} here", "refused [REDACTED] here"),
     ("https://mcp.invalid/mcp#next=/mcp?key={t}", "refused {t} here", "refused [REDACTED] here"),
     (" https://mcp.invalid/{t}/mcp", "https://mcp.invalid/{t}/mcp", "https://mcp.invalid/[REDACTED]/mcp"),
+    ("https://user:Abcd1234/x@mcp.invalid/mcp", "Invalid port: 'Abcd1234'", "Invalid port: '[REDACTED]'"),
+    ("https://user:Abcd1234?x@mcp.invalid/mcp", "Invalid port: 'Abcd1234'", "Invalid port: '[REDACTED]'"),
+    ("https://user:Abcd1234#x@mcp.invalid/mcp", "Invalid port: 'Abcd1234'", "Invalid port: '[REDACTED]'"),
+    ("https://user:99999999/x@mcp.invalid/mcp", "https://user:99999999/x@mcp.invalid/mcp",
+     "https://user:[REDACTED]/[REDACTED]/mcp"),
+    ("https://user:{t}@mcp.invalid:notaport/mcp", "refused {t} here", "refused [REDACTED] here"),
+    ("https://mcp.invalid:8443/@team/{t}", "https://mcp.invalid:8443/@team/{t}", "https://mcp.invalid:8443/@team/[REDACTED]"),
+    ("https://[2001:db8::1]:8443/@team/{t}", "https://[2001:db8::1]:8443/@team/{t}",
+     "https://[2001:db8::1]:8443/@team/[REDACTED]"),
 ], ids=["ampersand-password", "ampersand-path", "nested-url", "colon-password", "question-mark", "fragment",
-        "bare-padded", "padded", "short-padded", "nested-query", "nested-fragment", "leading-space"])
+        "bare-padded", "padded", "short-padded", "nested-query", "nested-fragment", "leading-space",
+        "slash-password", "question-mark-password", "hash-password", "digits-password", "wrong-port",
+        "at-in-path", "at-in-path-ipv6"])
 def test_live_mcp_url_is_split_only_where_its_parts_end(url, quoted, expected, no_other_live_probes, monkeypatch, capsys):
     def fail(*args):
         raise RuntimeError(quoted.format(t=_TOKEN))
@@ -401,15 +474,15 @@ def test_live_mcp_errors_do_not_show_a_form_encoded_value_the_server_repeats(
 
 
 def test_live_mcp_errors_keep_the_server_address_and_the_expected_media_types(no_other_live_probes, monkeypatch, capsys):
-    message = "https://mcp.invalid/mcp returned Content-Type 'text/html' (expected one of: application/json, text/event-stream)"
+    message = "https://mcp.invalid:8443/@team/mcp returned Content-Type 'text/html' (expected one of: application/json, text/event-stream)"
 
     def fail(*args):
         raise RuntimeError(f"{message} for {_TOKEN}")
 
     monkeypatch.setattr(live, "_probe_mcp_server", fail)
-    entry = {"url": "https://mcp.invalid/mcp", "headers": {
+    entry = {"url": "https://mcp.invalid:8443/@team/mcp", "headers": {
         "Accept": "application/json, text/event-stream", "content-type": "application/json",
-        "Origin": "https://mcp.invalid", "X-Audit": _TOKEN}}
+        "Origin": "https://mcp.invalid:8443", "X-Audit": _TOKEN}}
 
     output = _live_mcp_output(entry, capsys)
 

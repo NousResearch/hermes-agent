@@ -214,6 +214,9 @@ def _mcp_server_secrets(config: Any) -> list[str]:
     authority, *segments = location.split("/")
     userinfo, _, host = authority.rpartition("@")
     user, _, password = userinfo.partition(":")
+    name, _, port = host.partition(":")
+    if not userinfo and len(port) > 5 and not host.startswith("["):  # no port is longer
+        host, password = name, port  # a "/", "?" or "#" in the password ended the authority early
     # The second split finds the token of a URL inside a value, which a server can repeat on its own.
     pairs = [pair.partition("=") for pair in (*query.split("&"), *fragment.split("&"),
                                               *re.split("[?#&]", f"{query}&{fragment}"))]

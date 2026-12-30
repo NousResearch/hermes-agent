@@ -11,6 +11,7 @@ from typing import Any, Optional
 from datetime import UTC
 
 from agent.allowance.route import SessionUsageRoute
+from hermes_cli.model_data_policy_guard import data_training_warning
 
 _pricing_prewarm_lock = Lock()
 _pricing_prewarm_threads: dict[tuple[str, tuple[tuple[str, str], ...]], Thread] = {}
@@ -205,8 +206,21 @@ def build_models_payload(
     from hermes_cli.models_validate import drop_unofferable_model_ids
 
     drop_unofferable_model_ids(rows)
+    if picker_hints:
+        _apply_selection_warnings(rows)
 
     return {"providers": rows, "model": ctx.current_model, "provider": ctx.current_provider}
+
+
+def _apply_selection_warnings(rows: list[dict]) -> None:
+    """Add ``selection_warnings`` (offered model -> confirm text) to rows with a model that trains on user data.
+    A pick for a new chat has no session whose switch could ask (session.create applies it unasked), so the
+    picker gets the text with the final list. Only the data-policy rule: it needs no pricing lookup."""
+    for row in rows:
+        warnings = {model: warning.message for model in row.get("models") or []
+                    if (warning := data_training_warning(model, provider=row["slug"]))}
+        if warnings:
+            row["selection_warnings"] = warnings
 
 
 def _strip_aggregator_overlaps(rows: list[dict]) -> None:

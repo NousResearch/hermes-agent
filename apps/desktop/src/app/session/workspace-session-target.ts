@@ -180,6 +180,37 @@ function activateWorkspaceDraftOwner(route: AgentProfileRoute): void {
     })
 }
 
+/** Point the sessionless draft at `target`, a folder on `owner`'s machine, and adopt that machine's spelling of
+ *  it. The answer is dropped once the draft moved to another folder or became a chat. */
+export function settleDraftFolder(
+  owner: { connectionId: null | string; profile: string },
+  target: string,
+  hasSession: () => boolean
+): void {
+  const workspaceGeneration = $newChatWorkspaceTargetGeneration.get()
+
+  setCurrentCwd(target)
+  void requestGatewayForAgent<{ branch?: string; cwd?: string }>(owner.connectionId, owner.profile, 'config.get', {
+    key: 'project',
+    cwd: target,
+    profile: owner.profile
+  })
+    .then(info => {
+      if ($newChatWorkspaceTargetGeneration.get() !== workspaceGeneration || hasSession()) {
+        return
+      }
+
+      setCurrentCwd(info.cwd || target)
+      setNewChatWorkspaceTarget(info.cwd || target)
+      setCurrentBranch(info.branch || '')
+    })
+    .catch(() => {
+      if ($newChatWorkspaceTargetGeneration.get() === workspaceGeneration && !hasSession()) {
+        setCurrentBranch('')
+      }
+    })
+}
+
 /** The folder is on the owner's machine: resolve it there, and leave this window's project scope
  *  alone (the same path here can be a different project). */
 function startOwnedWorkspaceSession(
@@ -198,26 +229,5 @@ function startOwnedWorkspaceSession(
     return
   }
 
-  const workspaceGeneration = $newChatWorkspaceTargetGeneration.get()
-
-  setCurrentCwd(target)
-  void requestGatewayForAgent<{ branch?: string; cwd?: string }>(route.connectionId, route.profile, 'config.get', {
-    key: 'project',
-    cwd: target,
-    profile: route.profile
-  })
-    .then(info => {
-      if ($newChatWorkspaceTargetGeneration.get() !== workspaceGeneration || activeSessionIdRef.current) {
-        return
-      }
-
-      setCurrentCwd(info.cwd || target)
-      setNewChatWorkspaceTarget(info.cwd || target)
-      setCurrentBranch(info.branch || '')
-    })
-    .catch(() => {
-      if ($newChatWorkspaceTargetGeneration.get() === workspaceGeneration && !activeSessionIdRef.current) {
-        setCurrentBranch('')
-      }
-    })
+  settleDraftFolder(route, target, () => Boolean(activeSessionIdRef.current))
 }

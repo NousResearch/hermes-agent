@@ -261,6 +261,9 @@ class MessageEvent:
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
     # Adapter tick owner for completion if setup ends before session resolution.
     _loop_session_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # A tick of a /loop saved without a route: the operator set it in the CLI, so its skill command needs no
+    # permission from the chat's lists. An init field, so a copy keeps it.
+    _operator_loop: bool = field(default=False, kw_only=True, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)

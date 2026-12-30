@@ -64,6 +64,25 @@ class TestCommandRegistry:
         }
         assert set(skills.desktop_subcommands or ()) <= set(skills.subcommands)
 
+    def test_suggestions_desktop_meta_is_bare_only(self):
+        # A shared-gateway local session runs only the bare /suggestions read; its verbs schedule
+        # cron jobs that deliver to a messaging chat. The bare-only rule is its own field (Desktop
+        # builds released before it ignore it), and it keeps the argument picker closed on Desktop.
+        suggestions = resolve_command("suggestions")
+        assert suggestions is not None
+        assert suggestions.desktop_subcommands is None
+        assert command_desktop_meta(suggestions) == {
+            "argument_mode": None,
+            "desktop": None,
+            "desktop_bare_only": True,
+        }
+
+    def test_no_command_sends_an_empty_desktop_subcommand(self):
+        # Desktop builds older than `desktop_bare_only` drop "" from the allowlist and read the
+        # empty list as deny-all: sending one would hide the whole command, not just its verbs.
+        for cmd in COMMAND_REGISTRY:
+            assert "" not in (cmd.desktop_subcommands or ()), cmd.name
+
     def test_empty_desktop_subcommand_scope_serializes_as_deny_all(self):
         assert command_desktop_meta(
             CommandDef("demo", "Demo", "Session", desktop_subcommands=())

@@ -651,7 +651,8 @@ export function FileDiffPanel({
         {showLineNumbers ? (
           <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)]">
             <div
-              className="sticky left-0 z-1 select-none bg-(--ui-editor-surface-background) py-3 text-muted-foreground/55"
+              // No vertical padding: the code column has none, so any here moves every number off its row.
+              className="sticky left-0 z-1 select-none bg-(--ui-editor-surface-background) text-muted-foreground/55"
               // Masks the code scrolling horizontally beneath it, so it has to
               // stay opaque when window glass thins the field. See
               // `[data-glass-opaque]` in styles.css.

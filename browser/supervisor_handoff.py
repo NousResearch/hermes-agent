@@ -80,7 +80,7 @@ class HandoffSupervisionMixin:
             logger.debug("handoff get_page_state failed", exc_info=True)
             return {"ok": False, "error": "page_state_failed"}
 
-    def capture_handoff_frame(self, *, quality: int = 68, timeout: float = 6.0) -> dict[str, Any]:
+    def capture_handoff_frame(self, *, quality: int = 82, timeout: float = 6.0) -> dict[str, Any]:
         """Capture one JPEG frame + current viewport metadata from the active tab."""
         sid = self.current_page_session()
         if not sid:

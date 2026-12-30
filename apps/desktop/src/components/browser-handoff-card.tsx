@@ -127,7 +127,7 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
   if (takingOver) {
     return (
       <Dialog onOpenChange={open => !open && setTakingOver(false)} open>
-        <DialogContent className="max-w-4xl p-0 overflow-hidden" showCloseButton={false}>
+        <DialogContent className="max-w-5xl p-0 overflow-hidden" showCloseButton={false}>
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
             <div className="flex min-w-0 items-center gap-2">
               <Monitor className="size-4 shrink-0 text-emerald-500" />
@@ -157,7 +157,7 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
             </div>
           </div>
           <iframe
-            className="h-[74vh] w-full border-0 bg-background"
+            className="h-[78vh] w-full border-0 bg-background"
             sandbox="allow-scripts allow-forms allow-same-origin"
             src={`${request.takeoverUrl}${request.takeoverUrl.includes('?') ? '&' : '?'}embed=1`}
             title={`Take over browser for ${request.site}`}

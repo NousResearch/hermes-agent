@@ -11,30 +11,34 @@ _SAFE_B64_RE = re.compile(r"^[A-Za-z0-9+/=\s]+$")
 
 _PAGE_CSS = """
   :root {
-    --bg:#0d1015; --card:#161b23; --card-2:#1d2430; --border:#2a3342;
+    --bg:#0d1015; --card:#151a22; --card-2:#1c2330; --border:#2a3342;
     --text:#eef2f7; --muted:#97a3b6; --accent:#22c55e; --accent-2:#3b82f6; --danger:#ef4444;
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { margin:0; padding:0; height:100%; background:var(--bg); color:var(--text);
                 font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,sans-serif; }
   .shell { display:flex; flex-direction:column; height:100dvh; max-width:1080px; margin:0 auto; }
-  .topbar { display:flex; align-items:center; gap:8px; padding:10px 12px; background:var(--card);
+  .topbar { display:flex; align-items:center; gap:8px; padding:9px 12px; background:var(--card);
              border-bottom:1px solid var(--border); flex-shrink:0; }
   body.embedded .badge, body.embedded .donebtn, body.embedded .banner { display:none; }
   .badge { display:inline-flex; align-items:center; gap:6px; font-weight:600; font-size:14px; white-space:nowrap; }
   .dot { width:8px; height:8px; border-radius:999px; background:var(--accent); box-shadow:0 0 8px var(--accent); }
-  .urlpill { flex:1; min-width:0; background:var(--card-2); border:1px solid var(--border); border-radius:10px;
-              padding:6px 10px; font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .iconbtn { background:var(--card-2); color:var(--text); border:1px solid var(--border); border-radius:10px;
+  .urlpill { flex:1; min-width:0; background:var(--card-2); border:1px solid var(--border); border-radius:9px;
+              padding:6px 10px; font-size:12px; color:#c4cedd; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .iconbtn { background:var(--card-2); color:var(--text); border:1px solid var(--border); border-radius:9px;
               padding:6px 10px; font-size:13px; cursor:pointer; flex-shrink:0; }
   .iconbtn:active { opacity:0.75; }
-  .donebtn { background:var(--accent); color:#04130a; border:none; border-radius:10px; padding:7px 14px;
+  .donebtn { background:var(--accent); color:#04130a; border:none; border-radius:9px; padding:7px 13px;
               font-weight:700; font-size:13px; cursor:pointer; flex-shrink:0; }
   .donebtn:disabled { opacity:0.5; cursor:default; }
-  .banner { padding:8px 12px; background:#121720; border-bottom:1px solid var(--border); font-size:12px;
-             color:var(--muted); display:flex; flex-direction:column; gap:3px; flex-shrink:0; }
+  .banner { padding:7px 12px; background:#11161f; border-bottom:1px solid var(--border); font-size:12px;
+             color:var(--muted); flex-shrink:0; line-height:1.4; }
   .banner strong { color:var(--text); font-weight:600; }
-  .tabs { display:flex; gap:6px; padding:8px 12px 0; background:var(--bg); flex-shrink:0; }
+  .banner details { margin-top:3px; }
+  .banner summary { cursor:pointer; color:#86efac; font-size:11.5px; list-style:none; }
+  .banner summary::-webkit-details-marker { display:none; }
+  .banner details p { margin:4px 0 0; font-size:11.5px; color:var(--muted); }
+  .tabs { display:flex; gap:6px; padding:7px 12px 0; background:var(--bg); flex-shrink:0; }
   .tab { flex:1; padding:8px 10px; border-radius:10px 10px 0 0; border:1px solid var(--border);
           border-bottom:none; background:var(--card); color:var(--muted); font-weight:600; font-size:13px; cursor:pointer; }
   .tab.active { background:var(--card-2); color:var(--text); border-color:#3a465b; }
@@ -43,31 +47,39 @@ _PAGE_CSS = """
   .pane.active { display:flex; }
   .viewport-wrap { flex:1; min-height:0; overflow:auto; display:flex; align-items:flex-start;
                     justify-content:center; padding:8px; background:#090b0f; position:relative; touch-action:manipulation; }
-  #screen { max-width:100%; height:auto; border-radius:8px; border:1px solid var(--border);
+  #screen { max-width:100%; width:auto; height:auto; display:block; border-radius:8px; border:1px solid var(--border);
              box-shadow:0 8px 24px rgba(0,0,0,0.45); cursor:crosshair; user-select:none; -webkit-user-select:none; }
-  .kbdbar { display:flex; flex-wrap:wrap; gap:6px; padding:8px 10px; background:var(--card);
-             border-top:1px solid var(--border); flex-shrink:0; padding-bottom:max(8px, env(safe-area-inset-bottom)); }
-  .kbdbar input { flex:1; min-width:160px; background:var(--bg); color:var(--text); border:1px solid var(--border);
-                   border-radius:10px; padding:9px 11px; font-size:15px; outline:none; }
-  .kbdbar input:focus { border-color:var(--accent-2); }
-  .keybtn { background:var(--card-2); color:var(--text); border:1px solid var(--border); border-radius:10px;
-             padding:8px 11px; font-size:13px; font-weight:600; cursor:pointer; }
-  .keybtn.primary { background:var(--accent-2); border-color:var(--accent-2); color:#fff; }
-  .secret-wrap { flex:1; overflow:auto; padding:14px; display:flex; flex-direction:column; gap:12px;
-                  max-width:560px; width:100%; margin:0 auto; }
-  .privacy-pill { background:rgba(34,197,94,0.12); border:1px solid rgba(34,197,94,0.35); color:#86efac;
-                   padding:9px 12px; border-radius:10px; font-size:12px; line-height:1.45; }
+  .kbdbar { display:flex; flex-direction:column; gap:7px; padding:9px 10px; background:var(--card);
+             border-top:1px solid var(--border); flex-shrink:0; padding-bottom:max(9px, env(safe-area-inset-bottom)); }
+  .kbd-input-row { display:flex; gap:6px; align-items:center; }
+  .kbd-input-row input { flex:1; min-width:0; background:var(--bg); color:var(--text); border:1px solid var(--border);
+                          border-radius:9px; padding:9px 11px; font-size:14px; outline:none; }
+  .kbd-input-row input:focus { border-color:var(--accent-2); }
+  .kbd-keys-row { display:grid; grid-template-columns:repeat(5, 1fr); gap:6px; }
+  .keybtn { background:var(--card-2); color:var(--text); border:1px solid var(--border); border-radius:9px;
+             padding:8px 8px; font-size:12.5px; font-weight:600; cursor:pointer; text-align:center; white-space:nowrap; }
+  .keybtn.primary { background:var(--accent-2); border-color:var(--accent-2); color:#fff; padding:9px 14px; }
+  .secret-wrap { flex:1; overflow:auto; padding:12px; display:flex; flex-direction:column; gap:10px;
+                  max-width:520px; width:100%; margin:0 auto; }
+  .privacy-pill { background:rgba(34,197,94,0.10); border:1px solid rgba(34,197,94,0.32); color:#86efac;
+                   padding:9px 11px; border-radius:10px; font-size:12px; line-height:1.45; }
+  .subtabs { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; }
+  .subtab { background:var(--card); color:var(--muted); border:1px solid var(--border); border-radius:9px;
+             padding:8px 6px; font-size:12.5px; font-weight:600; cursor:pointer; text-align:center; }
+  .subtab.active { background:#232c3c; color:var(--text); border-color:#4b5d7a; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px;
-           display:flex; flex-direction:column; gap:10px; }
+           display:none; flex-direction:column; gap:10px; }
+  .card.active { display:flex; }
   .card h2 { margin:0; font-size:14px; }
-  .field { display:flex; flex-direction:column; gap:4px; }
-  .field label { font-size:12px; color:var(--muted); }
-  .field input { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:10px;
+  .field { display:flex; flex-direction:column; gap:5px; }
+  .field label { font-size:12px; color:#b3bfd1; }
+  .field input { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:9px;
                   padding:10px 12px; font-size:15px; outline:none; }
   .field input:focus { border-color:var(--accent-2); }
   .row { display:flex; gap:8px; }
   .row > .field { flex:1; min-width:0; }
-  .checkrow { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); }
+  .checkrow { display:flex; align-items:center; gap:9px; font-size:13px; color:#c4cedd; }
+  .checkrow input[type=checkbox] { width:16px; height:16px; accent-color:var(--accent-2); margin:0; }
   .submitbtn { background:var(--accent-2); color:#fff; border:none; border-radius:10px; padding:10px 14px;
                 font-weight:700; font-size:14px; cursor:pointer; }
   .statusmsg { font-size:12px; min-height:18px; color:#86efac; }
@@ -102,6 +114,14 @@ function switchTab(name) {
   }
 }
 switchTab(INITIAL_TAB);
+
+function switchSecretKind(kind) {
+  for (const k of ['login', 'code', 'card']) {
+    document.getElementById('sub-' + k).classList.toggle('active', k === kind);
+    document.getElementById('form-' + k).classList.toggle('active', k === kind);
+  }
+}
+switchSecretKind('login');
 
 function showDone() {
   settled = true;
@@ -292,9 +312,10 @@ def render_completed_readonly_page(site: str, frame: dict) -> str:
     raw_b64 = str(frame.get("jpeg_b64") or "")
     safe_b64 = raw_b64 if raw_b64 and _SAFE_B64_RE.fullmatch(raw_b64) else ""
     img_html = (
-        f'<img src="data:image/jpeg;base64,{safe_b64}" '
-        'style="max-width:100%;border-radius:10px;border:1px solid #2a3342;margin-top:12px" '
-        'alt="Completed browser state" />'
+        '<div class="snap-wrap">'
+        '<div class="snap-badge">🔒 Frozen snapshot · non-interactive</div>'
+        f'<img src="data:image/jpeg;base64,{safe_b64}" alt="Completed browser state" />'
+        '</div>'
         if safe_b64
         else ""
     )
@@ -305,14 +326,19 @@ def render_completed_readonly_page(site: str, frame: dict) -> str:
 <title>Computer · Done</title>
 <style>
   body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
-         background:#0d1015; color:#eef2f7; padding:20px; box-sizing:border-box; }}
-  .box {{ max-width:760px; margin:0 auto; background:#161b23; border:1px solid #2a3342;
-          border-radius:16px; padding:20px; }}
+         background:#0d1015; color:#eef2f7; padding:16px; box-sizing:border-box; min-height:100dvh;
+         display:flex; flex-direction:column; justify-content:center; }}
+  .box {{ max-width:720px; width:100%; margin:0 auto; background:#151a22; border:1px solid #2a3342;
+          border-radius:16px; padding:18px; }}
   .hdr {{ display:flex; align-items:center; justify-content:space-between; gap:10px; }}
   .pill {{ background:rgba(34,197,94,0.16); color:#86efac; border:1px solid rgba(34,197,94,0.4);
            border-radius:999px; padding:3px 10px; font-size:12px; font-weight:700; }}
-  .url {{ margin-top:8px; color:#97a3b6; font-size:12px; word-break:break-all; }}
-  p {{ color:#97a3b6; font-size:13px; line-height:1.5; margin:10px 0 0; }}
+  .url {{ margin-top:8px; color:#c4cedd; font-size:12px; word-break:break-all; font-family:ui-monospace,monospace; }}
+  p {{ color:#97a3b6; font-size:13px; line-height:1.45; margin:8px 0 0; }}
+  .snap-wrap {{ position:relative; margin-top:12px; border-radius:10px; overflow:hidden; border:1px solid #2a3342; }}
+  .snap-wrap img {{ display:block; width:100%; height:auto; opacity:0.86; filter:saturate(0.8); pointer-events:none; }}
+  .snap-badge {{ position:absolute; top:8px; right:8px; background:rgba(13,16,21,0.85); color:#c4cedd;
+                 border:1px solid #3a465b; border-radius:999px; padding:3px 9px; font-size:11px; font-weight:600; }}
 </style></head><body><div class="box">
   <div class="hdr"><strong>🖥 Computer</strong><span class="pill">Done (read-only)</span></div>
   <div class="url">{cur_url}</div>
@@ -349,7 +375,10 @@ def render_handoff_page(sess: HandoffSession, raw_token: str) -> str:
   </div>
   <div class="banner">
     <div><strong>Action needed:</strong> {reason}</div>
-    <div>{disclosure}</div>
+    <details>
+      <summary>🔒 Security note: agent never sees passwords, codes, or cards ▾</summary>
+      <p>{disclosure}</p>
+    </details>
   </div>
   <div class="tabs">
     <button class="tab" id="tab-live" type="button" onclick="switchTab('live')">Live browser</button>
@@ -361,25 +390,34 @@ def render_handoff_page(sess: HandoffSession, raw_token: str) -> str:
       <img id="screen" alt="Live browser view" draggable="false" />
     </div>
     <div class="kbdbar">
-      <input id="kbdInput" type="text" placeholder="Tap a field above, then type here (phone keyboard)…"
-             autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
-      <button class="keybtn" type="button" id="maskToggle" onclick="toggleMask()" title="Hide/show typed text">👁</button>
-      <button class="keybtn primary" type="button" onclick="sendTyped()">Type</button>
-      <button class="keybtn" type="button" onclick="sendSpecialKey('Backspace', 8)">⌫</button>
-      <button class="keybtn" type="button" onclick="sendSpecialKey('Tab', 9)">Tab</button>
-      <button class="keybtn" type="button" onclick="sendSpecialKey('Enter', 13)">↵</button>
-      <button class="keybtn" type="button" onclick="scrollPage(260)">↓</button>
-      <button class="keybtn" type="button" onclick="scrollPage(-260)">↑</button>
+      <div class="kbd-input-row">
+        <input id="kbdInput" type="text" placeholder="Type into focused field…"
+               autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+        <button class="keybtn" type="button" id="maskToggle" onclick="toggleMask()" title="Hide/show typed text">👁</button>
+        <button class="keybtn primary" type="button" onclick="sendTyped()">Type</button>
+      </div>
+      <div class="kbd-keys-row">
+        <button class="keybtn" type="button" onclick="sendSpecialKey('Backspace', 8)">⌫ Del</button>
+        <button class="keybtn" type="button" onclick="sendSpecialKey('Tab', 9)">Tab</button>
+        <button class="keybtn" type="button" onclick="sendSpecialKey('Enter', 13)">↵ Enter</button>
+        <button class="keybtn" type="button" onclick="scrollPage(-260)">↑ Up</button>
+        <button class="keybtn" type="button" onclick="scrollPage(260)">↓ Down</button>
+      </div>
     </div>
   </div>
 
   <div class="pane" id="pane-secret">
     <div class="secret-wrap">
       <div class="privacy-pill">
-        <strong>Model-blind injection:</strong> values typed below go straight into the active browser page
-        and are redacted from all future snapshots. The agent never sees your password, code, or card.
+        <strong>Model-blind injection:</strong> values go straight into the active tab and are
+        redacted from all future snapshots. The agent never sees your password, code, or card.
       </div>
-      <form class="card" onsubmit="submitSecret(event, 'login')">
+      <div class="subtabs">
+        <button class="subtab" id="sub-login" type="button" onclick="switchSecretKind('login')">Sign-in</button>
+        <button class="subtab" id="sub-code" type="button" onclick="switchSecretKind('code')">2FA Code</button>
+        <button class="subtab" id="sub-card" type="button" onclick="switchSecretKind('card')">Payment Card</button>
+      </div>
+      <form class="card" id="form-login" onsubmit="submitSecret(event, 'login')">
         <h2>Sign-in / Password</h2>
         <div class="field"><label>Email or username (optional)</label>
           <input id="sec-id" type="text" autocomplete="username" placeholder="you@example.com" /></div>
@@ -389,14 +427,14 @@ def render_handoff_page(sess: HandoffSession, raw_token: str) -> str:
         <button class="submitbtn" type="submit">Fill into browser (blind)</button>
         <div class="statusmsg" id="st-login"></div>
       </form>
-      <form class="card" onsubmit="submitSecret(event, 'code')">
+      <form class="card" id="form-code" onsubmit="submitSecret(event, 'code')">
         <h2>One-time 2FA / Email / SMS code</h2>
         <div class="field"><label>Verification code</label>
           <input id="sec-code" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" /></div>
         <button class="submitbtn" type="submit">Fill code into browser (blind)</button>
         <div class="statusmsg" id="st-code"></div>
       </form>
-      <form class="card" onsubmit="submitSecret(event, 'card')">
+      <form class="card" id="form-card" onsubmit="submitSecret(event, 'card')">
         <h2>Payment card (one-time fill)</h2>
         <div class="field"><label>Card number</label>
           <input id="sec-cn" type="password" inputmode="numeric" autocomplete="cc-number" placeholder="•••• •••• •••• ••••" /></div>

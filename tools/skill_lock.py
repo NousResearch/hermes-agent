@@ -247,30 +247,57 @@ def _expand(word: str, cwd: str, env: dict[str, str] | None = None) -> list[str]
     return [path[: min(path.index(ch) for ch in "*?[" if ch in path)].rsplit(os.sep, 1)[0] or os.sep]
 
 
-def _unquoted_newlines_to_semicolons(command: str) -> str:
-    """Newlines separate commands like ``;`` does; shlex would read them as plain whitespace."""
-    out, quote = [], None
-    for ch in command:
+# Unquoted text to rewrite before splitting into words, by the shell that reads it ("" is the bash
+# command line). `fd`: the descriptor written against a redirection is not a word of the command, while
+# in `rm 2 > log` the 2 is a file, and the split words no longer show the difference; digits
+# after `<&` or `>&` are that operator's own operand and stay with it. `null`: that shell's null device; the same name is an
+# ordinary file in the others. `end`: ends a command.
+_OWN_OPERAND, _FD_START = r"[<>]&[ \t]*[0-9]+", r"(?<![^\s;&|()<>])"
+_REWRITES = {
+    "": re.compile(rf"{_OWN_OPERAND}|(?P<fd>{_FD_START}(?<!\\\s)[0-9]+(?=[<>]))|(?P<end>\n)"),
+    "cmd": re.compile(
+        rf"{_OWN_OPERAND}|(?P<fd>{_FD_START}[0-9](?=[<>]))|(?P<null>(?<=>)[ \t]*nul:?(?![^\s;&|()<>]))|(?P<end>\n)", re.IGNORECASE),
+    "powershell": re.compile(
+        rf"{_OWN_OPERAND}|`."  # a backtick takes the meaning from the next character
+        r"|(?P<fd>(?<![^\s;&|()<>{])[1-6*](?=>))|(?P<null>(?<=>)[ \t]*\$null(?![^\s;&|()<>}]))|(?P<end>\n)", re.IGNORECASE),
+}
+_REWRITTEN = {"fd": " ", "null": "/dev/null", "end": ";"}
+
+
+def _rewrite_unquoted(command: str, shell: str) -> str:
+    """*command* with the ``_REWRITES`` of *shell* applied outside quotes, e.g. newlines separate
+    commands like ``;`` does; shlex would read them as plain whitespace."""
+    out: list[str] = []
+    quote, at = None, 0
+    while at < len(command):
+        ch = command[at]
         if quote:
             quote = None if ch == quote else quote
         elif ch in "'\"":
             quote = ch
-        elif ch == "\n":
-            ch = ";"
+        elif m := _REWRITES[shell].match(command, at):
+            out.append(_REWRITTEN[m.lastgroup] if m.lastgroup else m.group())
+            at = m.end()
+            continue
         out.append(ch)
+        at += 1
     return "".join(out)
 
 
-def _tokens(command: str, native: bool = False) -> list[str]:
-    lexer = shlex.shlex(_unquoted_newlines_to_semicolons(command), posix=True, punctuation_chars=";&|<>()")
+def _tokens(command: str, shell: str = "") -> list[str]:
+    lexer = shlex.shlex(_rewrite_unquoted(command, shell), posix=True, punctuation_chars=";&|<>()")
     lexer.whitespace_split = True
     lexer.commenters = ""
-    if native:  # PowerShell / cmd text: a backslash separates path parts, it never escapes
+    if shell:  # PowerShell / cmd text: a backslash separates path parts, it never escapes
         lexer.escape = ""
     try:
         return list(lexer)
     except ValueError:  # unbalanced quotes: fall back to whitespace words
         return command.split()
+
+
+# What follows `>&` when no file is meant: a descriptor (`1`, `-`).
+_DESCRIPTOR = re.compile(r"[0-9]*-?")
 
 
 def _segments(tokens: list[str]) -> Iterable[tuple[list[str], list[str], str]]:
@@ -280,13 +307,17 @@ def _segments(tokens: list[str]) -> Iterable[tuple[list[str], list[str], str]]:
     it = iter(tokens)
     for tok in it:
         if ">" in tok and set(tok) <= set("&>|0123456789"):
-            if not tok.endswith("&"):
-                target = next(it, "")
-                if target and not target.startswith("&") and target != "/dev/null":
-                    targets.append(target)
+            target = next(it, "")
+            if tok.endswith("&") and _DESCRIPTOR.fullmatch(target):
+                continue
+            if tok.endswith("&") and target.startswith("$") and "/" not in target:  # `$fd` or a file: stays a word
+                argv.append(target)
+                continue
+            if target and not target.startswith("&") and target != "/dev/null":
+                targets.append(target)
             continue
-        if tok in ("<", "<<", "<<<", "<<-"):
-            next(it, "")  # input file / heredoc delimiter / here-string: read, never written
+        if tok in ("<", "<<", "<<<", "<<-", "<&"):
+            next(it, "")  # input file / descriptor / heredoc delimiter / here-string: read, never written
             continue
         if tok and set(tok) <= set(";&|()"):
             yield argv, targets, tok
@@ -496,13 +527,14 @@ def _check_windows_shell(verb: str, args: list[str], scope: _Scope) -> str | Non
     """``powershell -Command ...`` / ``cmd /c ...``: the words after the flag are that shell's command."""
     if verb not in ("powershell", "pwsh", "cmd") or scope.depth >= 3:
         return None
+    shell = "cmd" if verb == "cmd" else "powershell"
     for i, arg in enumerate(args):
         if arg.lower() in ("-c", "-command", "/c", "//c"):
             inner = args[i + 1:]
-            # One quoted string is split the way that shell does, whatever follows it (the digits of
-            # a trailing `2>&1` stay behind as words); unquoted words are that command's arguments.
+            # One quoted string is split the way that shell does, whatever follows it; unquoted
+            # words are that command's arguments.
             if inner and (len(inner) == 1 or any(ch.isspace() for ch in inner[0])):
-                return _command_refusal(inner[0], scope.cwd, scope.locked, scope.record, scope.depth + 1, native=True)
+                return _command_refusal(inner[0], scope.cwd, scope.locked, scope.record, scope.depth + 1, shell)
             return _argv_refusal(inner, scope.cwd, scope.locked, scope.record, scope.depth + 1, scope.env) if inner else None
     return None
 
@@ -560,12 +592,12 @@ def _cd_target(argv: list[str], native: bool) -> str | None:
     return next((a for a in argv[1:] if not a.startswith("-") and a.lower() not in ("/d", "//d")), None)
 
 
-def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, native: bool = False) -> str | None:
+def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, shell: str = "") -> str | None:
     if "<<" in command and (reason := _code_refusal(command, locked, record, cwd)):
         return reason  # heredoc-fed interpreter body
     env = _shell_env()
     subshells: list[str] = []  # cwd to restore when each ( ... ) closes
-    for argv, targets, separator in _segments(_tokens(command, native)):
+    for argv, targets, separator in _segments(_tokens(command, shell)):
         words = argv[1:] if argv[:1] == ["export"] else argv
         if words and all(_ASSIGNMENT.match(w) for w in words):  # `p=...` / `export p=...` persist
             for w in words:
@@ -580,7 +612,7 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, nat
                                if (r := _hit(path, locked, record))), None):
                 return reason
         argv = _strip_wrappers(argv)
-        if argv and (directory := _cd_target(argv, native)) is not None:
+        if argv and (directory := _cd_target(argv, bool(shell))) is not None:
             cwd = _expand(directory, cwd, env)[0]
         elif argv and (reason := _argv_refusal(argv, cwd, locked, record, depth, env)):
             return reason

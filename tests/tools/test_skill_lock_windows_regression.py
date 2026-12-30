@@ -97,6 +97,39 @@ def test_windows_write_verbs_refused(locked_home, command):
     'powershell -Command "cd -Path {skill}; Remove-Item SKILL.md"',
     'powershell -Command "Set-Location {skill}; Remove-Item SKILL.md"',
     'powershell -Command "Push-Location -Path {skill}; Remove-Item SKILL.md"',
+    # the digits of a redirection are not words of the command, before or after the operator
+    'cmd /c "copy outside {target} >nul 2>&1"',
+    'cmd /c copy outside {target} 2>&1',
+    'cmd /c "xcopy outside {skill} /Y 2>nul"',
+    'cmd /c "robocopy 2>nul outside {skill}"',
+    'cmd /c "cd 2>nul /d {skill} && del SKILL.md"',
+    'cmd /c "2>nul del {target}"',
+    'powershell -Command "Copy-Item outside 2>$null {target}"',
+    'powershell -Command "*>$null Remove-Item {target}"',
+    'cp outside {target} 2>&1',
+    'cp outside {target} <&3',
+    'echo x >& {target}',
+    'cat <&3>{target}',
+    'cat <& 3>{target}',
+    'echo a;2>{target}',
+    '(2>{target} ls)',
+    'cp outside {target} 2>&1</dev/null',
+    "powershell -Command 'Get-Content a 2>&1>{target}'",
+    'cmd /c "dir&2>nul del {target}"',
+    'echo x >& $HERMES_HOME/skills/locked/SKILL.md',
+    'F={target}; touch a >& $F',
+    # ... but a number that stands by itself is a file
+    'cd {skill} && rm 2 > /dev/null',
+    'cd {skill} && cp /tmp/outside 2 > /dev/null',
+    'cmd /c "cd {skill} && del 2 >nul"',
+    'cmd /c "cd {skill} && del *>nul"',
+    # a null device is one only in its own shell, and other files stay files
+    'cd {skill} && cat SKILL.md >nul',
+    'cmd /c "cd {skill} && type SKILL.md 2>log"',
+    'cmd /c "cd {skill} && type SKILL.md >nul.txt"',
+    "cmd /c 'cd {skill} && type SKILL.md >$null'",
+    "powershell -Command 'cd {skill}; Get-Content SKILL.md 2>log'",
+    'powershell -Command "cd {skill}; Get-Content SKILL.md 1>nul"',
 ])
 def test_windows_write_forms_refused(locked_home, command):
     assert _refusal(command, locked_home)
@@ -114,6 +147,15 @@ def test_windows_write_forms_refused(locked_home, command):
     'powershell.exe -Command "Get-Content {skill}/SKILL.md"',
     'rmdir {skills}',
     'cmd /c "cd /d {skill} && type SKILL.md"',
+    'cmd /c "cd /d {skill} && type SKILL.md 2>nul"',
+    'cmd /c "cd /d {skill} && type SKILL.md 2>nul:"',
+    'cd {skill} && cat SKILL.md >&$LOG_FD',
+    'cd {skill} && cat SKILL.md >&${{fd:-1}}',
+    'cmd /c "cd /d {skill} && type SKILL.md > NUL 2>&1"',
+    "powershell -Command 'cd {skill}; Get-Content SKILL.md 2>$null'",
+    "powershell -Command 'cd {skill}; Get-Content SKILL.md *> $NULL'",
+    'cmd /c "copy {target} outside 2>&1"',
+    'cp {target} outside 2>&1',
 ])
 def test_windows_reads_and_non_recursive_forms_allowed(locked_home, command):
     assert _refusal(command, locked_home) is None
@@ -156,7 +198,16 @@ def test_backslash_escapes_on_the_command_line_split_as_before(locked_home, tmp_
 
 
 def test_text_for_powershell_or_cmd_keeps_native_paths():
-    assert _tokens(r'Remove-Item C:\Users\me\skills\locked', native=True) == [
+    assert _tokens(r'Remove-Item C:\Users\me\skills\locked', 'powershell') == [
         'Remove-Item', r'C:\Users\me\skills\locked']
-    assert _tokens(r'del "C:\Program Files\skills\locked\SKILL.md"', native=True) == [
+    assert _tokens(r'del "C:\Program Files\skills\locked\SKILL.md"', 'cmd') == [
         'del', r'C:\Program Files\skills\locked\SKILL.md']
+
+
+def test_only_a_descriptor_written_against_a_redirection_is_dropped():
+    assert _tokens('rm 2>log a') == ['rm', '>', 'log', 'a']
+    assert _tokens('rm 2 > log') == ['rm', '2', '>', 'log']
+    assert _tokens('rm ${P}3>log') == ['rm', '${P}3', '>', 'log']
+    assert _tokens('rm file2>log') == ['rm', 'file2', '>', 'log']
+    assert _tokens(r'rm my\ 2>log') == ['rm', 'my 2', '>', 'log']
+    assert _tokens('del 22>log', 'cmd') == ['del', '22', '>', 'log']

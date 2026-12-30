@@ -8,16 +8,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import stat
 import threading
 from urllib.parse import urlencode
 
 import pytest
 from websockets.asyncio.server import serve
 
+from browser import session as browser_session
+from browser import session_cloud
 from browser.supervisor import SUPERVISOR_REGISTRY
 from browser.supervisor_dialogs import DIALOG_BRIDGE_HOST
 from tests.waiting import wait_until
-from tools import browser_url_policy
+from tools import browser_url_policy, browser_use_cli
 from tools.browser_dialog_tool import browser_dialog
 
 TASK = "dialog-page-rule"
@@ -133,3 +136,74 @@ def test_an_answer_never_reaches_the_dialog_that_replaced_the_checked_one(monkey
     assert result == {"success": False, "error": "dialog d-1 closed before it could be answered"}
     assert browser.answers == []
     assert [d.id for d in browser.supervisor.snapshot().pending_dialogs] == ["d-2"]
+
+
+@pytest.fixture
+def cloud_and_local(tmp_path, monkeypatch):
+    """A cloud provider is configured; ``browser_exec`` gets a cloud browser, or a local one for ``::local`` keys."""
+    cloud, local = _Browser(), _Browser()
+
+    def session_info(key: str) -> dict:
+        if key.endswith("::local"):
+            return {"cdp_url": local.url, "features": {"local": True}}
+        return {"cdp_url": cloud.url, "features": {}}
+
+    cli = tmp_path / "browser-use"
+    cli.write_text("#!/bin/sh\ncat > /dev/null\necho ok\n", encoding="utf-8")
+    cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(browser_use_cli, "_find_cli", lambda: [str(cli)])
+    monkeypatch.setattr(browser_use_cli, "harness_current_target", lambda env: None)
+    monkeypatch.setattr(browser_session, "get_session_info", session_info)
+    session_cloud.reset_caches()
+    monkeypatch.setattr(session_cloud, "get_cloud_provider", lambda: object())
+    try:
+        yield cloud, local
+    finally:
+        SUPERVISOR_REGISTRY.stop(TASK)
+        session_cloud.reset_caches()
+
+
+def _exec(code: str, session: str) -> None:
+    result = json.loads(browser_use_cli.browser_exec(code, session=session, task_id=TASK))
+    assert result["success"] is True, result
+
+
+def _answer(browser, source: str) -> bool:
+    browser.supervisor = SUPERVISOR_REGISTRY.get(TASK)
+    assert browser.supervisor.cdp_url == browser.url
+    browser.open_native(source)
+    _wait_open(browser)
+    return json.loads(browser_dialog("accept", task_id=TASK))["success"]
+
+
+@pytest.mark.platforms("linux", "macos")  # the fake CLI is a shell script
+def test_a_local_page_browser_exec_opened_gets_its_dialogs_answered(cloud_and_local):
+    """The rule follows the browser the dialog is in, not the configured backend, also after another session
+    replaced the task's supervisor and the agent comes back with code that names no URL."""
+    cloud, local = cloud_and_local
+    SUPERVISOR_REGISTRY.get_or_start(TASK, local.url)  # the session layer or a vault fill may attach first
+    _exec(f"new_tab('{PRIVATE}')", "dev")
+    assert _answer(local, PRIVATE) is True
+
+    _exec(f"new_tab('{PUBLIC}')", "web")
+    assert _answer(cloud, PRIVATE) is False
+    assert cloud.answers == []
+
+    _exec("print(page_info())", "dev")
+    assert _answer(local, PRIVATE) is True
+    assert len(local.answers) == 2
+    assert _answer(local, "http://169.254.169.254") is False  # cloud metadata is refused in every browser
+
+
+@pytest.mark.platforms("linux", "macos")  # the fake CLI is a shell script
+@pytest.mark.parametrize("off", ["auto_local", "cdp_override"])
+def test_a_local_browser_keeps_the_rule_where_browser_exec_may_not_open_local_pages(monkeypatch, cloud_and_local, off):
+    _, local = cloud_and_local
+    _exec(f"new_tab('{PRIVATE}')", "dev")
+    if off == "auto_local":
+        monkeypatch.setattr(session_cloud, "auto_local_for_private_urls", lambda: False)
+    else:
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override_raw", lambda: "ws://203.0.113.7:9222")
+
+    assert _answer(local, PRIVATE) is False
+    assert local.answers == []

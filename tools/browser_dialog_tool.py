@@ -83,7 +83,7 @@ def browser_dialog(
             ),
         })
     # Same private-page rule as browser_cdp's Page.handleJavaScriptDialog, which this tool must not bypass.
-    source_blocked = browser_url_policy.url_blocked if browser_url_policy.eval_ssrf_guard_active() else None
+    source_blocked = browser_url_policy.dialog_source_guard(local_browser=supervisor.local_browser)
     result = supervisor.respond_to_dialog(action=action, prompt_text=prompt_text, dialog_id=dialog_id,
                                           source_blocked=source_blocked)
     if result.get("ok"):

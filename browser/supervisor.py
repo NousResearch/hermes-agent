@@ -112,6 +112,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self.cdp_url = cdp_url
         self.dialog_policy = dialog_policy
         self.dialog_timeout_s = float(dialog_timeout_s)
+        # A browser Hermes runs on this host, whatever backend is configured (``browser_dialog``'s private-page rule).
+        self.local_browser = False
 
         # State protected by ``_state_lock`` for cross-thread reads.
         self._state_lock = threading.Lock()
@@ -647,9 +649,11 @@ class _SupervisorRegistry:
         return capture(self, task_id, timeout=timeout)
 
     def get_or_start(self, task_id: str, cdp_url: str, *, dialog_policy: str = DEFAULT_DIALOG_POLICY,
-                     dialog_timeout_s: float = DEFAULT_DIALOG_TIMEOUT_S, start_timeout: float = 15.0) -> CDPSupervisor:
+                     dialog_timeout_s: float = DEFAULT_DIALOG_TIMEOUT_S, start_timeout: float = 15.0,
+                     local_browser: bool = False) -> CDPSupervisor:
         """Idempotently ensure a supervisor runs for ``(task_id, cdp_url)``; one bound to a
-        different ``cdp_url`` or unhealthy (dead thread / stopped loop) is stopped and replaced."""
+        different ``cdp_url`` or unhealthy (dead thread / stopped loop) is stopped and replaced.
+        ``local_browser`` is the latest caller's, also on a supervisor that already runs."""
         from hermes_constants import hermes_home_key
         home = hermes_home_key()
         with self._lock:
@@ -658,6 +662,7 @@ class _SupervisorRegistry:
                 thread, loop = existing._thread, existing._loop
                 healthy = thread is not None and thread.is_alive() and loop is not None and loop.is_running()
                 if existing.cdp_url == cdp_url and healthy:
+                    existing.local_browser = local_browser
                     return existing
                 self._by_task.pop(task_id, None)
         if existing is not None:
@@ -665,12 +670,14 @@ class _SupervisorRegistry:
 
         supervisor = CDPSupervisor(task_id=task_id, cdp_url=cdp_url,
                                    dialog_policy=dialog_policy, dialog_timeout_s=dialog_timeout_s)
+        supervisor.local_browser = local_browser
         supervisor.start(timeout=start_timeout)
         with self._lock:
             # Guard against a concurrent get_or_start from another thread.
             already = self._by_task.get(task_id)
             if already is not None and already.cdp_url == cdp_url:
                 supervisor.stop()
+                already.local_browser = local_browser
                 return already
             self._by_task[task_id] = supervisor
             self._home_by_task[task_id] = home

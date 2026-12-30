@@ -137,7 +137,8 @@ def _redact_page(content: str, uncut: str, cut_lines: dict[int, str], offset: in
     """*content* with its secrets hidden, without the part of one that a shortened line ends in. *uncut* is the
     page before the char budget."""
     def hide(text: str) -> str:
-        return redact_sensitive_text(text, file_read=True, secret_file=secret_file)
+        return redact_sensitive_text(text, file_read=True, secret_file=secret_file,
+                                     keep_presigned_links=not secret_file)
 
     rows = content.split("\n")
     first = uncut.split("\n", 1)[0]
@@ -1412,8 +1413,9 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         omitted = _filter_read_blocked_search_results(result, paths)
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
-                hide = partial(redact_sensitive_text, file_read=True,
-                               secret_file=_is_secret_file_arg(paths.resolved(m.path)))
+                secret_file = _is_secret_file_arg(paths.resolved(m.path))
+                hide = partial(redact_sensitive_text, file_read=True, secret_file=secret_file,
+                               keep_presigned_links=not secret_file)
                 if isinstance(m, PreviewMatch):
                     m.seal(hide)
                 m.content = hide(m.content)

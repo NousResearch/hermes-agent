@@ -32,6 +32,7 @@ from agent.redaction.gates import (
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
+from agent.redaction.presigned_url import outside_presigned_key_ids
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -1453,7 +1454,8 @@ def _redact_exact_values(text: str) -> str:
 
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
                           file_read: bool = False, secret_file: bool = False,
-                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
+                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
+                          keep_presigned_links: bool = False) -> str:
     """Apply all redaction patterns to a block of text.
 
     Safe on any string. Enabled by default (``security.redact_secrets: false``
@@ -1468,8 +1470,8 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
     (implies code_file unless ``secret_file``): prefix-matched credentials become a
     non-reusable sentinel (``«redacted:ghp_…»``) instead of a head/tail mask an agent
     could write back into config.yaml as a dead credential.
-    Every regex sits behind a cheap substring gate that its pattern requires,
-    so the gates are never false-negative.
+    Every regex sits behind a cheap substring gate that its pattern requires, so the gates are never false-negative.
+    ``keep_presigned_links=True`` keeps AWS pre-signed links usable: for shown text only, never in a secret check.
 
     Set code_file=True to also skip the Python-repr mapping pass (``{'API_KEY': '…'}``
     fixtures in source); pytest/exception diagnostic lines get a narrow pass in
@@ -1502,13 +1504,14 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
                                     secret_file=secret_file, redact_url_credentials=redact_url_credentials,
-                                    keep_phone_numbers=keep_phone_numbers)
+                                    keep_phone_numbers=keep_phone_numbers, keep_presigned_links=keep_presigned_links)
 
 
 @as_read
 def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool = False,
                              file_read: bool = False, secret_file: bool = False,
-                             redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
+                             redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
+                             keep_presigned_links: bool = False) -> str:
     """The pattern passes of ``redact_sensitive_text`` alone: no registered exact values, no preference
     gate. A classifier (does this value have a credential shape?) must not read a registry, or another
     profile's values would decide what this one treats as secret."""
@@ -1520,17 +1523,16 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # Key blocks first: a body line holding a token prefix (``gAAAA``) would otherwise be masked into
     # ``gAAAAh...Y2Nj`` and end the partial-key run there, leaving the lines past it visible.
     text = _redact_private_key_blocks(text)
-    # Control/zero-width chars can split a token body so _PREFIX_RE alone misses it.
     if _has_known_prefix_substring(text):
         _prefix_sub = _mask_token_nonreusable if file_read else _mask_token
-        # Control/zero-width chars (\\n, \\r, ESC, U+200B, …) split a token body so _PREFIX_RE cannot match
-        # across them — a secret smuggled as ``sk-abc\\x1bdef…`` leaks verbatim (issue #77484). Mask such
-        # runs by first matching on a control-stripped copy, then re-masking the corresponding span in the
-        # original (the stripped copy and the original are aligned 1:1 for non-control chars).
-        text = mask_control_split_tokens(text, _prefix_sub, _PREFIX_RE, _PREFIX_SUB_RE, _is_glued_identifier,
-                                         may_match=_may_start_prefixed_token)
-        if _may_start_prefixed_token(text):
-            text = mask_prefix_matches(text, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier)
+
+        def _mask_prefixes(part: str) -> str:
+            # Control/zero-width chars split a token body, so those runs are matched on a stripped copy (#77484).
+            part = mask_control_split_tokens(part, _prefix_sub, _PREFIX_RE, _PREFIX_SUB_RE, _is_glued_identifier,
+                                             may_match=_may_start_prefixed_token)
+            return (mask_prefix_matches(part, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier)
+                    if _may_start_prefixed_token(part) else part)
+        text = outside_presigned_key_ids(text, _mask_prefixes) if keep_presigned_links else _mask_prefixes(text)
 
     if "." in text:
         _mask = _mask_token_nonreusable if file_read else _mask_token
@@ -1757,7 +1759,8 @@ _BEARER_RESIDUE_RE = re.compile(
 )
 
 
-def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool = False) -> str:
+def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool = False,
+                      keep_presigned_links: bool = False) -> str:
     """The one scrub for text leaving the process for a remote reader (chat platforms, A2A peers,
     telemetry). ``redact_sensitive_text(force=True)`` — the only secret-pattern list — plus a bearer
     sweep, because a ``Bearer <opaque>`` value with no vendor prefix carries no shape the prefix
@@ -1770,7 +1773,7 @@ def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool
     text = str(text or "")
     try:
         text = redact_sensitive_text(text, force=True, redact_url_credentials=urls,
-                                     keep_phone_numbers=keep_phone_numbers)
+                                     keep_phone_numbers=keep_phone_numbers, keep_presigned_links=keep_presigned_links)
     except Exception:
         return REDACTION_UNAVAILABLE
     return _redact_bearer_residue(text)
@@ -1792,14 +1795,14 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
         return output
     secret_file = _command_reads_secret_file(command)
     code_file = not (secret_file or is_env_dump_command(command))
-    redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
+    redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file,
+                                     keep_presigned_links=code_file)
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is
     # where {'BRAVE_API_KEY': '…'} leaks, not in source dumps.
     if code_file and (force or _redact_enabled()) and ":" in redacted and ("'" in redacted or '"' in redacted):
         redacted = _redact_python_diagnostic_repr_fields(redacted)
     return redacted
-
 
 
 # execute_code output is script stdout, not a command line, so redact_terminal_output's command
@@ -1824,7 +1827,7 @@ def _mask_env_dump_line(m: "re.Match[str]", mask_env) -> str:
 def redact_code_output(output: str, *, force: bool = False) -> str:
     """Redaction for execute_code stdout/stderr: code_file=True, plus the ENV-assignment pass on
     lines shaped like an env dump so opaque prefix-less credentials are masked."""
-    redacted = redact_sensitive_text(output, force=force, code_file=True)
+    redacted = redact_sensitive_text(output, force=force, code_file=True, keep_presigned_links=True)
     if not redacted or "=" not in redacted or not (force or _redact_enabled()):
         return redacted
     return _redact_env_dump_lines(redacted)

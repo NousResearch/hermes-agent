@@ -66,6 +66,7 @@ class _Stream:
     token: str
     ref: str  # the user message it was opened under; only its sender sees Stop
     anchor: str  # the user message the reply is for: another one when a follow-up took over the marker
+    asker: Any = None  # SessionSource of the turn it was opened for
     draft_id: Optional[int] = None
     text: str = ""  # what the open stream shows
     base: str = ""  # what an expired stream before it left on screen as a message
@@ -114,7 +115,7 @@ class NativeStreams:
             self._remember(self._askers, event.message_id, event.source)
 
     def asker(self, stream: _Stream) -> Any:
-        return self._askers.get(stream.ref)
+        return stream.asker or self._askers.get(stream.ref)
 
     def accepts(self, space: str) -> bool:
         return time.monotonic() >= self._refused.get(space, 0.0)
@@ -149,7 +150,7 @@ class NativeStreams:
             raise
         if not made.get("name"):
             raise _StreamError(None, "no stream name")
-        stream = self._open[key] = _Stream(made["name"], made.get("nextChunkToken", ""), anchor, anchor)
+        stream = self._open[key] = _Stream(made["name"], made.get("nextChunkToken", ""), anchor, anchor, self._askers.get(anchor))
         return stream
 
     async def _patiently(self, *request: Any, **query: str) -> dict[str, Any]:
@@ -193,7 +194,7 @@ class NativeStreams:
     async def _commit(self, s: _Stream, text: str) -> tuple[Optional[SendResult], str]:
         """Close the stream as a message holding ``text``: ``(result, "")``, or ``(None, text still to be sent)``."""
         text = s.rest(text)
-        idle = time.monotonic() - s.touched
+        expired = time.monotonic() - s.touched > _EXPIRY_S
         try:
             if s.text and not text.startswith(s.text):
                 await asyncio.sleep(max(0.0, s.next_update - time.monotonic()))
@@ -205,11 +206,12 @@ class NativeStreams:
             return SendResult(success=True, message_id=(made.get("message") or {}).get("name")), ""
         except _StreamError as exc:
             logger.info("[GoogleChat] streamed reply not committed (%s)", exc)
+            expired = expired or 400 <= (exc.status or 0) < 500  # refused, so it was not our commit that closed it
         if await self.discard(s):
             return None, text
-        if idle > _EXPIRY_S and text.startswith(s.text):
-            text = text[len(s.text):]
-        elif idle <= _EXPIRY_S:
+        if expired:
+            text = text.removeprefix(s.text)
+        else:
             text = ""  # only our own commit can have closed it: the answer to it was lost
         return (None, text) if text.strip() else (SendResult(success=True, message_id=s.name), "")  # the message's own id is unknown
 
@@ -282,14 +284,16 @@ class NativeStreams:
             return s is not None
         return not md.get("_interim_send") and s.anchor in (md.get("reply_to_message_id"), reply_to if md.get("notify") else None)
 
-    async def finish(self, key: str, text: str) -> tuple[Optional[SendResult], str]:
-        """Commit the open stream as ``text``; the second value is what the caller still has to send."""
+    async def finish(self, key: str, text: str, *, keep_shown: bool = False) -> tuple[Optional[SendResult], str]:
+        """Commit the open stream as ``text``; the second value is what the caller still has to send. With
+        ``keep_shown`` a stream that already shows more than ``text`` is committed as it stands."""
         async def op() -> tuple[Optional[SendResult], str]:
             if (s := self.detach(key)) is None:
                 return None, text
             for message in (s.ref, s.anchor):
                 self._remember(self._answered, message, None)
-            return await self._commit(s, text)
+            shown = s.base + s.text
+            return await self._commit(s, shown if keep_shown and shown.startswith(text) else text)
         return await self._alone(key, op)
 
     async def _settle(self, key: str, s: Optional[_Stream]) -> None:
@@ -396,7 +400,7 @@ class NativeStreamMixin(BasePlatformAdapter):
         if not stream.text or not text or len(text) > self.MAX_MESSAGE_LENGTH:
             await self._streams.close(key)
             return
-        _, unsent = await self._streams.finish(key, text)
+        _, unsent = await self._streams.finish(key, text, keep_shown=True)  # an update may still be in flight
         if unsent:
             await self._post_leftover(key, unsent)
 
@@ -405,8 +409,8 @@ class NativeStreamMixin(BasePlatformAdapter):
         stream = self._streams.by_name(name)
         asker = self._streams.asker(stream) if stream is not None else None
         if stream is None or asker is None:
-            # Finished meanwhile, or left open by an earlier run of the gateway: nothing is running behind it.
-            await self._streams.discard(_Stream(name, "", "", ""))
+            # Being committed right now, or left open by an earlier run of the gateway. Deleting it could take a
+            # finished reply off the screen; Chat ends an orphan by itself.
             return
         if user.get("name") in stream.stopped_by:
             return  # a second click by the same person; somebody else's click may have been refused

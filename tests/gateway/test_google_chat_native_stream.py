@@ -167,3 +167,36 @@ async def test_a_shutdown_finishes_the_open_stream(adapter, chat):
     assert (list(chat.messages.values()), chat.open) == (["half an answer"], {})
     run.cancel()
     await asyncio.gather(run, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_click_during_the_commit_keeps_the_reply(adapter, chat):
+    stream = chat.stream
+
+    async def clicked_meanwhile(method, path, body=None, **query):
+        if path.endswith(":commit"):
+            await adapter._on_stop_click(path.removesuffix(":commit"), ANA)
+        return await stream(method, path, body, **query)
+    adapter._streams._request = clicked_meanwhile
+    await _reply(adapter, chat, "the ", "answer", final="the answer")
+    assert (list(chat.messages.values()), chat.open) == (["the answer"], {})
+
+
+@pytest.mark.asyncio
+async def test_stop_keeps_text_the_consumer_has_not_booked_yet(adapter, chat):
+    _consumer, run = await _reply(adapter, chat, "partial ", "text")
+    await adapter.abandon_open_draft(SPACE, "partial", {"thread_id": THREAD, "reply_to_message_id": ASK})
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+    assert (list(chat.messages.values()), chat.open) == (["partial text"], {})
+
+
+@pytest.mark.asyncio
+async def test_a_stream_chat_already_closed_still_gets_its_missing_end(adapter, chat):
+    consumer, run = await _reply(adapter, chat, "partial ", "text")
+    [(name, (shown, _token))] = chat.open.items()
+    del chat.open[name]
+    chat._message(shown)  # Chat finalized it early; nothing told Hermes
+    consumer.finish("partial text and the end")
+    await run
+    assert "".join("".join(chat.messages.values()).split()) == "partialtextandtheend"

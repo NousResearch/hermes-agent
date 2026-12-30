@@ -614,6 +614,11 @@ class _SupervisorRegistry:
         self._by_task: dict[str, CDPSupervisor] = {}
         self._home_by_task: dict[str, str] = {}  # profile home that started it (``stop_home``)
 
+    def task_ids(self) -> tuple[str, ...]:
+        """Snapshot the registered task keys, including supervisor-only connections."""
+        with self._lock:
+            return tuple(self._by_task)
+
     def get(self, task_id: str) -> Optional[CDPSupervisor]:
         with self._lock:
             return self._by_task.get(task_id)

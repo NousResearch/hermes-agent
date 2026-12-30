@@ -354,8 +354,6 @@ class StreamingWaitMonitor:
         from agent.chat_completion_local import _managed_local_load_notice
 
         m = self._mon
-        if self._show_prompt_progress(now):
-            return True
         if now - self.last_chunk_time["t"] < 2.0 or now - m.last_load_poll < 1.0:
             return False
         m.last_load_poll = now
@@ -392,7 +390,12 @@ class StreamingWaitMonitor:
                 m.load_notice_shown, m.load_notice_misses = False, 0
                 self.agent._emit_wait_notice("")
             return False
-        if now - state["t"] > 60.0 or now - m.last_load_poll < 1.0:
+        if now - state["t"] > 60.0:
+            if m.load_notice_shown:
+                m.load_notice_shown, m.load_notice_misses = False, 0
+                self.agent._emit_wait_notice("")
+            return False
+        if now - m.last_load_poll < 1.0:
             return False
         m.last_load_poll = now
         percent = prompt_progress_percent(state["progress"])
@@ -513,6 +516,9 @@ class StreamingWaitMonitor:
             if sleep_watch is not None:
                 self._skip_sleep(sleep_watch.slept())
             _hb_now = time.time()
+            # Stream-carried prompt_progress works on any opted-in llama.cpp route (incl. remote FQDNs and MoA).
+            if self._show_prompt_progress(_hb_now):
+                continue
             if _is_local_base and self._poll_local_load_notice(_hb_now):
                 continue
             # Reasoning callbacks do not clear the classic CLI spinner. The empty

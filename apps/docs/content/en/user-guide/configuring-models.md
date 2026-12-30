@@ -219,6 +219,17 @@ providers:
     session_affinity_header: x-litellm-session-id
 ```
 
+**`prompt_progress`** — set to `true` (default `false`) on an external OpenAI-compatible `llama.cpp`-backed endpoint (such as a remote LAN `llama-server` or Unsloth Studio headless server) to send `return_progress: true` and parse `prompt_progress` SSE chunks during long prompt prefills on main chat, compression, and MoA reference/aggregator streams. Off by default so non-`llama.cpp` endpoints never receive an unknown `return_progress` field:
+
+```yaml
+providers:
+  my-local-llama:
+    api: http://192.168.1.50:8080/v1
+    transport: chat_completions
+    key_env: MY_LLAMA_API_KEY
+    prompt_progress: true
+```
+
 **`discover_models`** — set to `false` (default `true`) to skip querying the endpoint's `/models` listing and use only the `models` you configured on the entry. Handy for gateways whose model listing is slow, unreliable, or noisy:
 
 ```yaml

@@ -27,7 +27,7 @@ from urllib.parse import urlparse, parse_qs, urlunparse
 from agent.served_model import install_llm_response_hook
 from agent.compaction.persistence.locks import compression_call_clock
 from agent.local_prompt_progress import (
-    PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
+    PromptReadingClock, current_prompt_reading_hook, custom_provider_prompt_progress, prompt_progress, prompt_reading_hook, with_prompt_progress)
 from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
 from agent.error_classifier import (
     FailoverReason,
@@ -6754,15 +6754,12 @@ def _chat_base_url(client: Any) -> str:
     return str(getattr(client, "base_url", "") or "")
 
 
-def _stream_request_plan(kwargs: dict[str, Any], client: Any = None) -> tuple[dict[str, Any], str, float]:
-    """Stream kwargs, model and ceiling; ask managed llama-server for progress during long prefill."""
-    stream_kwargs = dict(kwargs)
-    stream_kwargs["stream"] = True
-    stream_kwargs["stream_options"] = {"include_usage": True}
-    if _is_managed_local_endpoint(_chat_base_url(client)):
+def _stream_request_plan(kwargs: dict[str, Any], client: Any = None, provider: str = "") -> tuple[dict[str, Any], str, float]:
+    """Stream kwargs, model and ceiling; ask managed or opted-in llama-server for prefill progress."""
+    stream_kwargs = {**kwargs, "stream": True, "stream_options": {"include_usage": True}}
+    if _is_managed_local_endpoint(_chat_base_url(client)) or custom_provider_prompt_progress(_chat_base_url(client), provider):
         stream_kwargs = with_prompt_progress(stream_kwargs)
-    return (stream_kwargs, str(kwargs.get("model") or ""),
-            _aux_stream_total_ceiling(kwargs.get("timeout")))
+    return (stream_kwargs, str(kwargs.get("model") or ""), _aux_stream_total_ceiling(kwargs.get("timeout")))
 
 
 def _create_with_progress_once(
@@ -6785,7 +6782,7 @@ def _dispatch_chat(client, kwargs, task, force_stream, provider, clock):
         if not _client_streams_internally(client):
             _notify_aux_provider_response()
         return response
-    stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client)
+    stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client, provider)
     try:
         chunks = client.chat.completions.create(**stream_kwargs)
     except Exception as exc:
@@ -7017,7 +7014,7 @@ async def _adispatch_chat(client, kwargs, task, force_stream, provider, clock):
         if not _async_client_streams_internally(client):
             _notify_aux_provider_response()
         return response
-    stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client)
+    stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client, provider)
     try:
         chunks = await client.chat.completions.create(**stream_kwargs)
     except Exception as exc:

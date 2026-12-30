@@ -262,3 +262,206 @@ class TestLocalStaleBreakerReset:
             assert h.retry_recovered_local_server(agent) is False
             health.assert_not_called()
         assert agent._consecutive_stale_streams == 5
+
+
+class TestCustomProviderPromptProgressOptIn:
+    """External/custom llama.cpp providers opt into return_progress / prompt_progress via
+    ``providers.<name>.prompt_progress: true`` without inheriting managed-local behavior (#177241)."""
+
+    _LAN_URL = "http://192.168.1.50:8080/v1"
+
+    def test_config_yaml_opt_in_default_and_named_route_isolation(self, tmp_path, monkeypatch):
+        from hermes_cli.config import (
+            _custom_provider_entry_to_provider_config,
+            get_custom_provider_prompt_progress,
+        )
+
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        (home / "config.yaml").write_text(
+            "providers:\n"
+            "  my-local-llama:\n"
+            f"    base_url: {self._LAN_URL}\n"
+            "    api_mode: chat_completions\n"
+            "    prompt_progress: true\n"
+            "  same-host-plain:\n"
+            f"    base_url: {self._LAN_URL}\n"
+            "    api_mode: chat_completions\n"
+            "    prompt_progress: false\n"
+            "  other-proxy:\n"
+            "    base_url: http://192.168.1.60:8080/v1\n"
+            "    api_mode: chat_completions\n",
+            encoding="utf-8",
+        )
+        assert get_custom_provider_prompt_progress(self._LAN_URL, provider_name="my-local-llama") is True
+        assert get_custom_provider_prompt_progress(self._LAN_URL, provider_name="custom:my-local-llama") is True
+        assert get_custom_provider_prompt_progress(self._LAN_URL, provider_name="same-host-plain") is False
+        assert get_custom_provider_prompt_progress("http://192.168.1.60:8080/v1", provider_name="other-proxy") is False
+
+        v12 = _custom_provider_entry_to_provider_config(
+            {"base_url": self._LAN_URL, "prompt_progress": True}, provider_key="my-local-llama"
+        )
+        assert v12 is not None and v12["prompt_progress"] is True
+
+    @patch("run_agent.AIAgent._create_request_openai_client")
+    @patch("run_agent.AIAgent._close_request_openai_client")
+    def test_main_stream_opt_in_requests_and_parses_without_managed_local_conflation(self, _close, mock_create):
+        from agent.chat_completion_local import _managed_local_load_notice, _streams_llamacpp
+
+        chunks = [_progress_chunk(0), _progress_chunk(600), _text_chunk("LAN ok", finish_reason="stop")]
+        client = MagicMock()
+        client.chat.completions.create.return_value = iter(chunks)
+        mock_create.return_value = client
+        agent = _local_agent(provider="my-local-llama", base_url=self._LAN_URL)
+        deltas = []
+        activities = []
+        agent.stream_delta_callback = deltas.append
+        agent._touch_activity = activities.append
+
+        entry = {"name": "my-local-llama", "provider_key": "my-local-llama",
+                 "base_url": self._LAN_URL, "prompt_progress": True}
+        with patch("hermes_cli.config.get_compatible_custom_providers", return_value=[entry]):
+            assert _streams_llamacpp(agent) is False
+            assert _managed_local_load_notice(agent, {"model": "qwen"}) is None
+            response = agent._interruptible_streaming_api_call(
+                {"model": "qwen", "messages": [{"role": "user", "content": "hi"}]}
+            )
+
+        sent = client.chat.completions.create.call_args.kwargs
+        assert sent["extra_body"]["return_progress"] is True
+        assert response.choices[0].message.content == "LAN ok"
+        assert "".join(deltas) == "LAN ok"
+        assert "model reading the prompt" in activities
+
+    @patch("run_agent.AIAgent._create_request_openai_client")
+    @patch("run_agent.AIAgent._close_request_openai_client")
+    def test_main_stream_disabled_by_default_and_gated_to_chat_completions(self, _close, mock_create):
+        from agent.chat_completion_local import _uses_prompt_progress
+
+        client = MagicMock()
+        client.chat.completions.create.return_value = iter([_text_chunk("ok", finish_reason="stop")])
+        mock_create.return_value = client
+        agent = _local_agent(provider="my-local-llama", base_url=self._LAN_URL)
+
+        entry_off = {"name": "my-local-llama", "provider_key": "my-local-llama", "base_url": self._LAN_URL}
+        with patch("hermes_cli.config.get_compatible_custom_providers", return_value=[entry_off]):
+            agent._interruptible_streaming_api_call({"model": "qwen", "messages": [{"role": "user", "content": "hi"}]})
+        sent = client.chat.completions.create.call_args.kwargs
+        assert "return_progress" not in (sent.get("extra_body") or {})
+
+        entry_on = {**entry_off, "prompt_progress": True}
+        agent.api_mode = "anthropic_messages"
+        with patch("hermes_cli.config.get_compatible_custom_providers", return_value=[entry_on]):
+            assert _uses_prompt_progress(agent) is False
+
+    def test_aux_stream_plan_and_raw_stream_recovery_honor_opt_in(self):
+        from agent import auxiliary_client as ac
+        from agent import auxiliary_stream_recovery as rec
+
+        client = SimpleNamespace(base_url=self._LAN_URL)
+        entry_on = {"name": "my-local-llama", "provider_key": "my-local-llama",
+                    "base_url": self._LAN_URL, "prompt_progress": True}
+        entry_off = {"name": "my-local-llama", "provider_key": "my-local-llama", "base_url": self._LAN_URL}
+
+        with patch.object(ac, "_is_managed_local_endpoint", return_value=False), \
+                patch("hermes_cli.config.get_compatible_custom_providers", return_value=[entry_on]):
+            stream_kwargs, _model, _ceiling = ac._stream_request_plan(
+                {"model": "qwen", "messages": []}, client, provider="my-local-llama",
+            )
+        assert stream_kwargs["extra_body"]["return_progress"] is True
+
+        with patch.object(ac, "_is_managed_local_endpoint", return_value=False), \
+                patch("hermes_cli.config.get_compatible_custom_providers", return_value=[entry_off]):
+            stream_kwargs, _model, _ceiling = ac._stream_request_plan(
+                {"model": "qwen", "messages": []}, client, provider="my-local-llama",
+            )
+        assert "extra_body" not in stream_kwargs
+
+        captured = []
+        req = SimpleNamespace(
+            client=client,
+            kwargs={"model": "qwen", "messages": [], "stream": True},
+            request_provider="my-local-llama",
+            resolved_api_mode="chat_completions",
+            base_info=self._LAN_URL,
+            resolved_base_url=self._LAN_URL,
+            resolved_api_key="k",
+        )
+        with patch.object(ac, "_is_managed_local_endpoint", return_value=False), \
+                patch.object(ac, "_relay_sync_stream", side_effect=lambda c, kw, **_: captured.append(kw) or iter(())), \
+                patch("hermes_cli.config.get_compatible_custom_providers", return_value=[entry_on]):
+            rec.open_stream_with_pool_recovery(req, {}, task="moa_aggregator")
+        assert captured[-1]["extra_body"]["return_progress"] is True
+
+        with patch.object(ac, "_is_managed_local_endpoint", return_value=False), \
+                patch.object(ac, "_relay_sync_stream", side_effect=lambda c, kw, **_: captured.append(kw) or iter(())), \
+                patch("hermes_cli.config.get_compatible_custom_providers", return_value=[entry_off]):
+            rec.open_stream_with_pool_recovery(req, {}, task="moa_aggregator")
+        assert "extra_body" not in captured[-1]
+
+    @patch("run_agent.AIAgent._create_request_openai_client")
+    @patch("run_agent.AIAgent._close_request_openai_client")
+    def test_moa_main_stream_parses_forwarded_aggregator_progress_chunks(self, _close, mock_create):
+        chunks = [_progress_chunk(200), _text_chunk("MoA answer", finish_reason="stop")]
+        client = MagicMock()
+        client.chat.completions.create.return_value = iter(chunks)
+        mock_create.return_value = client
+        agent = _local_agent(provider="moa", base_url="")
+        activities = []
+        agent._touch_activity = activities.append
+
+        response = agent._interruptible_streaming_api_call(
+            {"model": "default", "messages": [{"role": "user", "content": "hi"}]}
+        )
+
+        sent = client.chat.completions.create.call_args.kwargs
+        assert "return_progress" not in (sent.get("extra_body") or {})
+        assert response.choices[0].message.content == "MoA answer"
+        assert "model reading the prompt" in activities
+
+    @pytest.mark.parametrize("provider, base_url", [
+        ("my-remote-llama", "https://llama.example.com/v1"),
+        ("moa", ""),
+    ])
+    def test_monitor_shows_prompt_progress_for_remote_fqdn_and_moa(self, provider, base_url):
+        """StreamingWaitMonitor._poll_until_done must surface stream-carried prompt_progress even
+        when is_local_server() is False (remote public-FQDN llama-server or virtual MoA route)."""
+        from agent.chat_completion_stream_monitor import StreamingWaitMonitor
+        from agent.process_transport import is_local_server
+
+        assert is_local_server(base_url, provider) is False
+
+        mon = StreamingWaitMonitor()
+        notices = []
+        mon.agent = SimpleNamespace(
+            base_url=base_url,
+            provider=provider,
+            _interrupt_requested=False,
+            _emit_wait_notice=notices.append,
+            _touch_activity=lambda *_: None,
+        )
+        mon.api_kwargs = {"model": "qwen"}
+        mon._stream_stale_timeout = 900.0
+        now = time.time()
+        mon.last_chunk_time = {"t": now}
+        mon.clients = SimpleNamespace(diag={"first_chunk_at": None})
+        mon.prompt_progress = {"progress": {"total": 1000, "processed": 400}, "t": now}
+
+        ticks = 0
+
+        class _Done:
+            def is_set(self):
+                return ticks >= 2
+
+            def wait(self, timeout=None):
+                nonlocal ticks
+                ticks += 1
+                if ticks == 2:
+                    mon.clients.diag["first_chunk_at"] = time.time()
+                return False
+
+        mon._call_done = _Done()
+        mon._poll_until_done()
+
+        assert notices == ["⚙ processing prompt — 40%", ""]

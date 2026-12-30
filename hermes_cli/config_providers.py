@@ -109,7 +109,8 @@ _CAMEL_ALIASES: dict[str, str] = {
     "defaultModel": "default_model",
     "contextLength": "context_length",
     "rateLimitDelay": "rate_limit_delay",
-    "sessionAffinityHeader": "session_affinity_header"}
+    "sessionAffinityHeader": "session_affinity_header",
+    "promptProgress": "prompt_progress"}
 
 # Every field a provider entry may store its address under (v12 migrations write ``api``).
 ENDPOINT_ADDRESS_FIELDS = ("base_url", "url", "api",
@@ -124,7 +125,7 @@ _KNOWN_PROVIDER_KEYS = {
     "api_mode", "transport", "model", "default_model", "models", "models_discovered",
     "context_length", "rate_limit_delay", "request_timeout_seconds", "stale_timeout_seconds",
     "discover_models", "extra_body", "extra_headers", "capabilities", "ssl_ca_cert", "ssl_verify",
-    "catalog_provider", "session_affinity_header",
+    "catalog_provider", "session_affinity_header", "prompt_progress",
     "gemini_api"}  # read by the gemini provider plugin (which Gemini API a model's calls use)
 
 
@@ -285,6 +286,16 @@ def _normalize_custom_provider_entry(
     elif isinstance(ssl_verify, str) and ssl_verify.strip():
         normalized["ssl_verify"] = ssl_verify.strip()
 
+    if "prompt_progress" in entry and entry.get("prompt_progress") is not None:
+        coerced = _coerce_bool(entry.get("prompt_progress"))
+        if coerced is not None:
+            normalized["prompt_progress"] = coerced
+        else:
+            _warn_once_per_provider(
+                provider_key, "invalid:prompt_progress",
+                "providers.%s: 'prompt_progress' must be a boolean (got %r) — ignored",
+                provider_key or "?", entry.get("prompt_progress"))
+
     return normalized
 
 
@@ -299,7 +310,7 @@ def _custom_provider_entry_to_provider_config(
     for field in (
         "name", "api_key", "key_env", "key_cmd", "models", "models_discovered", "context_length",
         "rate_limit_delay", "discover_models", "extra_body", "extra_headers",
-        "session_affinity_header", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
+        "session_affinity_header", "prompt_progress", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
         if field in normalized:
             provider_entry[field] = normalized[field]
     if "model" in normalized:
@@ -438,7 +449,7 @@ def _route_model_cfgs(
             yield model_cfg
 
 
-def _coerce_ssl_verify(value: Any) -> Optional[bool]:
+def _coerce_bool(value: Any) -> Optional[bool]:
     if value is None:
         return None
     if isinstance(value, bool):
@@ -447,6 +458,9 @@ def _coerce_ssl_verify(value: Any) -> Optional[bool]:
         lowered = value.strip().lower()
         return False if lowered in _FALSE_WORDS else True if lowered in _TRUE_WORDS else None
     return None
+
+
+_coerce_ssl_verify = _coerce_bool
 
 
 def get_custom_provider_tls_settings(
@@ -559,6 +573,26 @@ def get_custom_provider_session_affinity_header(
         if isinstance(header, str) and header.strip():
             return header.strip()
     return ""
+
+
+def get_custom_provider_prompt_progress(
+    base_url: str,
+    custom_providers: Optional[list[dict[str, Any]]] = None,
+    config: Optional[dict[str, Any]] = None,
+    provider_name: Optional[str] = None,
+) -> bool:
+    """Whether the route-matching custom provider opted into llama.cpp ``return_progress`` /
+    ``prompt_progress`` SSE prefill progress chunks (default False; #177241)."""
+    if not base_url:
+        return False
+    if custom_providers is None and config is None:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
+    entries = list(_entries_for_route(base_url, custom_providers, config))
+    owner = _named_route_entry(entries, provider_name)
+    if owner is not None:
+        return _coerce_bool(owner.get("prompt_progress")) is True
+    return any(_coerce_bool(entry.get("prompt_progress")) is True for entry in entries)
 
 
 def get_custom_provider_context_length(

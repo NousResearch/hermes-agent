@@ -16,11 +16,22 @@ from __future__ import annotations
 from typing import Any
 
 
+def _with_aux_prompt_progress(aux: Any, client: Any, kwargs: dict[str, Any], req: Any) -> dict[str, Any]:
+    """Attach ``return_progress: true`` on chat-completions streams targeting managed or opted-in llama.cpp."""
+    if aux._client_streams_internally(client) or (req.resolved_api_mode or "") not in ("", "chat_completions"):
+        return kwargs
+    base_url = aux._chat_base_url(client) or req.base_info or req.resolved_base_url or ""
+    if aux._is_managed_local_endpoint(base_url) or aux.custom_provider_prompt_progress(base_url, req.request_provider):
+        return aux.with_prompt_progress(kwargs)
+    return kwargs
+
+
 def _open(aux: Any, client: Any, kwargs: dict[str, Any], req: Any, task: str | None) -> Any:
     if task == "moa_aggregator" and isinstance(client, aux.CodexAuxiliaryClient):
         # Responses-shim clients consume the stream internally and return a completed
         # object Relay's managed stream would iterate; the MoA facade wraps it as one chunk.
         return client.chat.completions.create(**kwargs)
+    kwargs = _with_aux_prompt_progress(aux, client, kwargs, req)
     return aux._relay_sync_stream(client, kwargs, provider=req.request_provider, api_mode=req.resolved_api_mode)
 
 

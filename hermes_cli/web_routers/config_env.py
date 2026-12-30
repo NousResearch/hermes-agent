@@ -244,7 +244,6 @@ def _schema_fingerprint(home_str: str) -> tuple[Any, ...]:
 
 
 def _build_and_encode_schema() -> tuple[bytes, str, str, tuple[Any, ...]]:
-    from hermes_constants import get_hermes_home
     from hermes_cli.web_routers.sessions import _encode_conditional_list
     home_str = str(get_hermes_home())
     fp = _schema_fingerprint(home_str)
@@ -270,7 +269,6 @@ async def get_schema(profile: Optional[str] = None, request: Request = None):
         from hermes_cli.web_routers.sessions import _conditional_list_response
         return _conditional_list_response(request, payload)
 
-    from hermes_constants import get_hermes_home
     from hermes_cli.web_routers.sessions import _conditional_response_from_encoded
     cache_key = (str(get_hermes_home()), (profile or "").strip())
     now = time.monotonic()
@@ -566,7 +564,7 @@ async def get_env_vars(profile: Optional[str] = None, request: Request = None):
     import json as _json
     from fastapi.responses import Response
 
-    can_cache = _get_env_vars_sync is _DEFAULT_GET_ENV_VARS_SYNC and load_env is _DEFAULT_LOAD
+    can_cache = _get_env_vars_sync is _DEFAULT_GET_ENV_VARS_SYNC and load_env is _DEFAULT_LOAD_ENV
     cache_key = profile or ""
     fp: Optional[tuple] = None
     if can_cache:

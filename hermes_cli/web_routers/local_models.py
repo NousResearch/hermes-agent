@@ -78,6 +78,7 @@ spawn_context_thread = web_deps.late("spawn_context_thread", "agent.memory_provi
 _state_endpoint = web_deps.late("_state_endpoint", "hermes_cli.local_runtime.endpoint")
 child_query = web_deps.late("child_query", "hermes_cli.local_runtime.endpoint")
 split_parts = web_deps.late("split_parts", "hermes_cli.local_runtime.gguf")
+model_id_from_stem = web_deps.late("model_id_from_stem", "hermes_cli.local_runtime.gguf")
 
 from hermes_cli.web_routers.files import _is_local_sensitive_path
 from hermes_cli.web_server_files import _managed_files_policy, _path_is_under

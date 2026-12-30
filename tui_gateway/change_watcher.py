@@ -1178,7 +1178,6 @@ def _ensure_skin_watcher() -> None:
     _note_skin_broadcast()
 
     def _loop() -> None:
-        last_skin_check = 0.0
         while True:
             time.sleep(0.5)
             _watch_pass()

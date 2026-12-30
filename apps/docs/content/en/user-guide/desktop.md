@@ -381,7 +381,7 @@ Provider and model changes remain a local draft until you click **Apply**. **Can
 
 Explore and preview the working directory without leaving the app — useful for following along as the agent reads, writes, and edits files. Set the initial project directory with `hermes desktop --cwd <path>` (or the `HERMES_DESKTOP_CWD` environment variable).
 
-To ask about part of a file, select text in its preview, or click a line number and Shift-click another, then press **Cmd/Ctrl+L**: a reference to those lines goes into the message box. It works in the file editor too. While the editor has unsaved changes, the selected text itself is added as a code block, because the file on disk does not hold it yet.
+To ask about part of a file, select text in its preview, or click a line number and Shift-click another, then press **Cmd/Ctrl+L**: a reference to those lines goes into the message box of the chat the preview belongs to (a pinned preview belongs to every chat, so it uses the one you typed in last). It works in the file editor too. While the editor has unsaved changes, the selected text itself is added as a code block, because the file on disk does not hold it yet.
 
 ### Artifacts
 

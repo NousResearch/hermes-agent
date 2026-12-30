@@ -951,23 +951,24 @@ class Searcher:
         the content search's own ignore/hidden/protected-dir rules and its own
         ``file_glob`` semantics, so document search covers exactly the tree ``rg``
         covered. Returns ``(paths, more_exist)``."""
-        names = sorted(ext.lstrip(".") for ext in extensions)
-        # rg ORs positive globs and lets them override --type, so a caller glob cannot
-        # be combined with the extension filter: list by the glob, filter here.
+        path = self.shell.expand_path(path)
+        # Without a caller glob the extensions are the name filter; with one, list by it
+        # and filter here (rg ORs name filters, so the two cannot be combined).
+        any_case = ["".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in ext.lstrip("."))
+                    for ext in sorted(extensions)]
         fetch = 20_000 if file_glob else limit + 1
-        if self._has_command("rg"):
-            rg = self._quote_executable(self._resolve_command("rg") or "rg")
-            selector = file_glob or f"*.{{{','.join(names)}}}"
-            words = [rg, "--files", "--glob" if file_glob else "--iglob", self._escape_shell_arg(selector),
-                     *self._rg_exclusion_globs(path), "--", self._escape_native_tool_arg(path)]
+        if self.shell.has_command("rg"):
+            rg = self._quote_executable(self.shell.resolve_command("rg") or "rg")
+            words = [rg, "--files", *_rg_name_filter_words(file_glob or f"*.{{{','.join(any_case)}}}", self.shell.quote),
+                     *self._rg_exclusion_globs(path), "--", self.shell.quote_native(path)]
             result = self._run_rg_bounded(words, fetch, timeout=30)
-        elif self._has_command("find"):
-            root = self._escape_shell_arg(f"./{path}" if path.startswith("-") else path)
+        elif self.shell.has_command("find"):
+            root = self.shell.quote(f"./{path}" if path.startswith("-") else path)
             protected = self._protected_prune_paths(path)
             prune = f" {self._prune_expr(protected)} -o" if protected else ""
-            terms = (f"-name {self._escape_shell_arg(file_glob)}" if file_glob else
-                     " -o ".join(f"-iname {self._escape_shell_arg('*.' + name)}" for name in names))
-            result = self._exec(
+            terms = " -o ".join(f"-name {self.shell.quote(name)}"
+                                for name in ([file_glob] if file_glob else [f"*.{ext}" for ext in any_case]))
+            result = self.shell.run(
                 f"find -H {root}{prune} {self._hidden_prune_expr([root])} -o -type f \\( {terms} \\) "
                 f"-print 2>/dev/null | head -n {fetch}", timeout=30)
         else:

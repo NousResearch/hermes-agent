@@ -7,7 +7,7 @@ operations), ``models`` (result dataclasses and pagination normalizers), ``lint`
 and LSP diagnostics), ``search`` (ripgrep and shell search), ``native`` (direct local
 reads), ``binary`` (binary and opaque document extensions), ``escapes`` (escape-drift
 autocorrect), ``fuzzy`` (fuzzy match strategies), ``v4a`` (V4A patch parser and applier),
-and ``extract`` (document extraction).
+``extract`` (document extraction), and ``document_search`` (content search inside documents).
 
 Exports resolve lazily (PEP 562) so importing a library sibling never triggers tool
 registration in ``tool.py`` or backend imports in ``operations.py``.

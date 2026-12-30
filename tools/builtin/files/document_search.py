@@ -23,7 +23,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -31,11 +30,11 @@ import time
 from collections import OrderedDict
 from typing import Any, Callable, Optional
 
-from tools import interrupt as tool_interrupt
-from tools.file_operations_search import _pattern_has_regex_newline
-from tools.read_extract import (
+from tools import context as tool_interrupt
+from tools.builtin.files.extract import (
     ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, ExtractionError, extract_document_bytes,
     is_extractable_document)
+from tools.builtin.files.search import _bundled_rg, _pattern_has_regex_newline
 
 logger = logging.getLogger(__name__)
 
@@ -83,18 +82,10 @@ def _cached_extract(data: bytes, path: str) -> tuple[str, str]:
     return entry
 
 
-def _host_rg() -> Optional[str]:
-    """The ripgrep this process can run: pm's pinned store copy first (nothing puts it
-    on PATH), then PATH."""
-    try:
-        from pm import installed_package
-
-        installed = installed_package("ripgrep")
-        if installed is not None and installed.binary:
-            return str(installed.binary)
-    except Exception:
-        logger.debug("pm ripgrep lookup failed", exc_info=True)
-    return shutil.which("rg")
+def _host_rg(file_ops: Any) -> Optional[str]:
+    """The ripgrep this host can run: the one the search tool resolves (pm's pinned copy first), when
+    the search already runs here; for a remote backend, pm's copy, since the extracted text is here."""
+    return _bundled_rg() or (file_ops.shell.resolve_command("rg") if file_ops.shell.host_fs else None)
 
 
 def _glob_can_select_documents(file_glob: Optional[str]) -> bool:
@@ -242,7 +233,7 @@ def search_documents(file_ops: Any, path: str, pattern: str, file_glob: Optional
     if not _glob_can_select_documents(file_glob):
         return {}
     try:
-        candidates, more = file_ops.list_documents(
+        candidates, more = file_ops.searcher.list_documents(
             path, SEARCHABLE_DOCUMENT_EXTENSIONS, MAX_SEARCH_DOCUMENTS, file_glob)
     except Exception:
         logger.debug("document listing failed for %s", path, exc_info=True)
@@ -250,7 +241,7 @@ def search_documents(file_ops: Any, path: str, pattern: str, file_glob: Optional
     docs = [d for d in candidates if admit(d)]
     if not docs:
         return _not_searched({}, more)
-    rg = _host_rg()
+    rg = _host_rg(file_ops)
     if rg is None:
         return _not_searched({d: "ripgrep is not installed on the Hermes host" for d in docs}, more)
 

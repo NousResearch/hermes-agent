@@ -8,7 +8,7 @@ over a folder of paperwork returned a confident zero while the answer sat in the
 import json
 import zipfile
 
-from tools.file_tools import read_file_tool, search_tool
+from tools.builtin.files.tool import read_file_tool, search_tool
 
 
 def _docx(path, paragraphs):
@@ -56,3 +56,18 @@ def test_documents_that_cannot_be_extracted_are_named_not_dropped(tmp_path):
     hint = out["_documents_not_searched"]
     assert "tickets.pdf" in hint and "sheet.xlsx" in hint
     assert "document_matches" not in out
+
+
+def test_document_search_keeps_the_text_searchs_ignore_rules_and_makes_no_false_completeness_claim(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".gitignore").write_text("vendor/\n")
+    (tmp_path / "vendor").mkdir()
+    _docx(tmp_path / "vendor" / "ignored.docx", ["OATH ignored"])
+    _docx(tmp_path / "KEPT.DOCX", ["OATH kept"])
+    (tmp_path / "scan.pdf").write_bytes(b"%PDF-1.4 binary")
+
+    for glob in (None, "*.[dD][oO][cC][xX]"):
+        out = json.loads(search_tool(pattern="OATH", target="content", path=str(tmp_path), file_glob=glob))
+        assert "KEPT.DOCX" in out["document_matches"] and "ignored.docx" not in out["document_matches"]
+        # An unread PDF in scope means the answer may be missing something.
+        assert ("complete" in out) is (glob is not None)

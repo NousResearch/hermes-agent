@@ -525,6 +525,7 @@ class EmailAdapter(BasePlatformAdapter):
         self._seen_uids: set = set()
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None
+        self._inbox_check = asyncio.Lock()
         self._last_fetch_failed, self._last_fetch_error = False, ""  # "checked, nothing new" vs "the check itself failed"
         # chat_id (sender email) -> last subject + message-id for threading
         # Track the last IMAP fetch attempt so the poll loop can distinguish "checked, nothing new" from
@@ -674,6 +675,13 @@ class EmailAdapter(BasePlatformAdapter):
         self._wire_plugin_handlers(None)  # plugin-registered native handlers
         return True
 
+    async def stop_inbound(self) -> None:
+        """Gateway drain: no new inbox check, and the running one hands over what it fetched. Fetching marks
+        a mail seen on the server, so one dropped after that is never fetched again (#180050)."""
+        self._running = False
+        async with self._inbox_check:
+            pass
+
     async def disconnect(self) -> None:
         """Stop polling and disconnect."""
         self._running = False
@@ -685,7 +693,8 @@ class EmailAdapter(BasePlatformAdapter):
         """Poll IMAP for new messages at regular intervals."""
         while self._running:
             try:
-                await self._check_inbox()
+                async with self._inbox_check:
+                    await self._check_inbox()
             except asyncio.CancelledError:
                 break
             except Exception as e:

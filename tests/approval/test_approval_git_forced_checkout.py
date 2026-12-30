@@ -26,6 +26,8 @@ from approval.gate import detect_dangerous_command
     "ssh host 'cd app && git checkout -f'",
     "ssh host <<'EOF'\ncd app\ngit checkout -f\nEOF",
     "cat <<'EOF' | ssh host 'cd app && bash -s'\ngit checkout -f\nEOF",
+    "git checkout --no-force -f main",
+    "git switch --discard-changes --no-force main",
     "find . -name .git -execdir git checkout -f \\;",
     "git commit -m \"$(git checkout -f)\"",
 ])
@@ -41,6 +43,9 @@ def test_destructive_git_forms_ask(command):
     "git push origin main # --prune old refs",
     "git fetch --all --prune",
     "git checkout -bf",
+    "git checkout -f --no-force main",
+    "git checkout -qf --no-force main",
+    "git switch -f --no-force main",
     "ssh host 'git commit -F -' <<'EOF'\ngit checkout -f\nEOF",
     "ssh host 'cd app; cat > notes.md' <<'EOF'\ngit push --mirror origin\nEOF",
     "cat <<'EOF' | ssh host 'cat > notes.md'\ngit checkout -f\nEOF",

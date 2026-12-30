@@ -45,7 +45,7 @@ def _options(subcommand: str, args: list[str]) -> set[str]:
                 if letter in _VALUED_SHORT[subcommand]:
                     index += offset == len(arg)  # `-b f` owns the next word, `-bf` the rest of this one
                     break
-                active.add("-" + letter)
+                active.add("--force" if letter == "f" and "--force" in _LONG[subcommand] else "-" + letter)
     return active
 
 
@@ -62,7 +62,7 @@ def _judge(argv: list[str]) -> str | None:
     if subcommand == "push":
         rehearsal = active & {"-n", "--dry-run"}
         return _MIRROR_DESCRIPTION if active & {"--mirror", "--prune"} and not rehearsal else None
-    if active & {"-f", "--force", "--discard-changes"}:
+    if active & {"--force", "--discard-changes"}:
         return _CHECKOUT_DESCRIPTION if subcommand == "checkout" else _SWITCH_DESCRIPTION
     return None
 

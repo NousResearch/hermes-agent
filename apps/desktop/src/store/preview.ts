@@ -1,6 +1,8 @@
 import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
+import { togglePaneReveal, withoutPaneOverlays } from '@/components/pane-shell'
+import { $shownOverlayPane } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $hiddenTreePanes,
@@ -1531,6 +1533,9 @@ export function openPreview(
   }, () => $layoutTree.get())
 }
 
+/** The same for an agent, which slides no narrow sheet over the message box. */
+export const openAgentPreview: typeof openPreview = (...open) => withoutPaneOverlays(() => openPreview(...open))
+
 /** Signaled by an `openPreview` for a chat that is not on screen, so
  *  `preview-tile.tsx` can start the page without showing it: the agent's next
  *  call acts on a live page, not on one waiting for the user to come back. */
@@ -1584,8 +1589,16 @@ export function openBrowserTab() {
 export function toggleBrowserTab() {
   const id = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())?.id ?? mintBrowserTabId()
 
-  if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
-    dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)
+  const paneId = `${PREVIEW_TILE_PREFIX}:${id}`
+  const inSheet = $portalShell.get() && $narrowViewport.get()
+
+  if (inSheet ? $shownOverlayPane.get() === paneId : isPaneVisible(paneId)) {
+    // Below wide only the sheet goes: the page keeps its place in the layout.
+    if (inSheet) {
+      togglePaneReveal(paneId, 'close')
+    } else {
+      dismissTreePane(paneId)
+    }
 
     return
   }

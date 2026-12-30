@@ -134,6 +134,7 @@ import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
 import {
   CRON_ROUTE,
+  noteChatAddress,
   routeSessionId,
   sessionRoute,
   SETTINGS_ROUTE,
@@ -543,6 +544,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useEffect(() => {
     syncWorkspaceRoute(location.pathname)
   }, [location.pathname])
+  useEffect(() => noteChatAddress(location.pathname, location.search), [location.pathname, location.search])
   useSessionHistoryReplay(navigate)
 
   const {

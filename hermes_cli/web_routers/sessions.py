@@ -1331,9 +1331,18 @@ async def delete_session_endpoint(session_id: str, request: Request, profile: Op
         raise
     # The canonical delete retires rows only: scrub each deleted session's on-disk artifacts
     # (secret-bearing ``session_<id>.json`` snapshots, ``request_dump_<id>_*.json``) as the CLI
-    # delete path does (#60207). Idempotent, so an exact retry of the receipt repeats it safely.
+    # delete path does (#60207), and the Library items kept for it, which no later refresh may resurrect.
+    # Idempotent, so an exact retry of the receipt repeats it safely.
+    from hermes_cli.library_items_cache import remove_entries
     sessions_dir = _session_files_dir(profile)
-    await asyncio.to_thread(remove_session_files, sessions_dir, [str(sid) for sid in result.get('deleted_ids') or ()])
+    deleted = [str(sid) for sid in result.get('deleted_ids') or ()]
+
+    def _forget_session_artifacts() -> None:
+        remove_session_files(sessions_dir, deleted)
+        if deleted:
+            remove_entries(sessions_dir.parent, deleted)
+
+    await asyncio.to_thread(_forget_session_artifacts)
     return result
 
 

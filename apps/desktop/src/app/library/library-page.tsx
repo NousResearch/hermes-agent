@@ -30,7 +30,9 @@ import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
+import { ItemSourceDialog } from './item-source-dialog'
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
+import { attachLibraryItemToDraft } from './library-attach'
 import {
   activeFilters,
   browseItems,
@@ -43,10 +45,12 @@ import {
 import { ImageGrid, ItemGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { filePreviewKind } from './library-file-kind'
+import { LibraryHistory } from './library-history'
 import { forgetImageReads } from './library-image-reads'
 import { ItemPreview, usePreviewedItem } from './library-item-preview'
 import { useLibraryPreviewCopy } from './library-preview-copy'
 import { usePreviewBeside } from './library-preview-parts'
+import { LibrarySelectionScope, useLibrarySelection } from './library-selection'
 import { useItemIndex } from './use-item-index'
 
 const IMAGE_PAGE = 24
@@ -125,6 +129,7 @@ interface LibraryBodyProps {
   onOpenImage: (item: ArtifactRecord) => void
   onOpenItem: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
+  onAttach: (item: ArtifactRecord) => void
 }
 
 /** The stage under the header: All's two strips, the Images grid, or the Files / Links table. */
@@ -133,6 +138,7 @@ function LibraryBody({
   results,
   chats,
   images,
+  onAttach,
   onOpenChat,
   onOpenImage,
   onOpenItem,
@@ -145,7 +151,14 @@ function LibraryBody({
   const copy = useLibraryCopy()
 
   const table = (items: ArtifactRecord[], onOpen = onOpenItem, filter: ArtifactFilter = tab) => (
-    <ItemTable chats={chats} filter={filter} items={items} onOpen={onOpen} onOpenChat={onOpenChat} />
+    <ItemTable
+      chats={chats}
+      filter={filter}
+      items={items}
+      onAttach={onAttach}
+      onOpen={onOpen}
+      onOpenChat={onOpenChat}
+    />
   )
 
   if (view === 'grouped' && tab === 'all') {
@@ -268,9 +281,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const returnTo = useRef<{ id: string; top: number } | null>(null)
   const { chats, items, refresh: checkIndex } = index
   const [browse, setBrowse] = useState(initialBrowse)
-  // A refresh can drop the agent, machine, or chat a filter named; stop applying it then.
+  // A refresh can drop the agent, machine, or chat a filter named; set it aside then.
   const filters = reconcileBrowse(chats, browse)
   const ordered = useMemo(() => browseItems(items, chats, filters), [items, chats, filters])
+  const selection = useLibrarySelection(items, chats)
 
   const refreshItems = useCallback(() => {
     forgetImageReads()
@@ -323,9 +337,13 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [scrollNode]
   )
 
-  // The previewed item left the list (a refresh dropped its chat): close it here, so neither view
-  // reopens by itself should the item come back.
-  if (preview !== null && !previewed) {
+  // The previewed item left the Library (a refresh dropped its chat): close it here, so neither view
+  // reopens by itself should the item come back. Ask the chats, not `items`: that list keeps only the
+  // newest mention of a repeated file, while a filtered source lists its own older mention.
+  const stillIndexed =
+    preview === null || Object.values(chats).some(chat => chat.items.some(item => item.id === preview))
+
+  if (!stillIndexed) {
     closePreview()
   }
 
@@ -384,6 +402,11 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const download = useCallback((item: ArtifactRecord) => void downloadItem(item, chatOfItem(chats, item)), [chats])
 
+  const attach = useCallback(
+    (item: ArtifactRecord) => void attachLibraryItemToDraft(item, chatOfItem(chats, item)),
+    [chats]
+  )
+
   const openFileExternal = useCallback(
     (item: ArtifactRecord) => void openFileItem(item, chatOfItem(chats, item)),
     [chats]
@@ -399,6 +422,25 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       void openFileItem(item, chatOfItem(chats, item))
     },
     [chats, openPreview]
+  )
+
+  // An item picked in another's details: list its own kind unfiltered, so its preview has a place.
+  const openRelated = useCallback(
+    (item: ArtifactRecord) => {
+      const listed = items.find(entry => entry.id === item.id)
+
+      if (!listed || (item.kind !== 'image' && !filePreviewKind(item))) {
+        void openFileItem(item, chatOfItem(chats, item))
+
+        return
+      }
+
+      setSearchText('')
+      setBrowse(current => ({ ...current, chat: '', connection: '', days: '', profile: '' }))
+      selectTab(tab === 'all' ? tab : item.kind)
+      openPreview(listed)
+    },
+    [chats, items, openPreview, selectTab, tab]
   )
 
   const loading = items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
@@ -425,6 +467,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       escapeClears
       inputRef={searchRef}
       onChange={value => {
+        // A preview this list no longer shows must not come back with the next search.
+        setPreview(null)
         setSearchText(value)
         setPages({ all: 1, image: 1, file: 1, link: 1 })
       }}
@@ -438,20 +482,23 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     <CachedLinkTitlesOnly.Provider
       value={bulkBrowse(filters)}
     >
-      <LibraryBody
-        chats={chats}
-        images={images}
-        onOpenChat={openChat}
-        onOpenImage={openPreview}
-        onOpenItem={openItem}
-        onPage={next => setPages(current => ({ ...current, [tab]: next }))}
-        onTab={selectTab}
-        page={page}
-        results={results}
-        rows={rows}
-        tab={tab}
-        view={filters.view}
-      />
+      <LibrarySelectionScope selection={selection}>
+        <LibraryBody
+          chats={chats}
+          images={images}
+          onAttach={attach}
+          onOpenChat={openChat}
+          onOpenImage={openPreview}
+          onOpenItem={openItem}
+          onPage={next => setPages(current => ({ ...current, [tab]: next }))}
+          onTab={selectTab}
+          page={page}
+          results={results}
+          rows={rows}
+          tab={tab}
+          view={filters.view}
+        />
+      </LibrarySelectionScope>
     </CachedLinkTitlesOnly.Provider>
   )
 
@@ -517,6 +564,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               chats={chats}
               filters={filters}
               onChange={next => {
+                setPreview(null)
                 setBrowse(next)
                 setPages({ all: 1, image: 1, file: 1, link: 1 })
               }}
@@ -531,11 +579,19 @@ export function LibraryPage(props: ComponentProps<'section'>) {
             onRetry={() => void refreshItems()}
             shown={images.length + rows.length}
           />
+          <LibraryHistory
+            checkedAt={index.checkedAt}
+            history={index.history}
+            loading={loading}
+            onRetry={refreshItems}
+          />
         </div>
       )}
 
       {/* One element in both places: moving the preview would reload its document and restart its clip. */}
       {previewView && <div {...previewContainer(beside, previewCopy.pane)}>{previewView}</div>}
+
+      <ItemSourceDialog chats={chats} onOpen={openRelated} />
     </section>
   )
 }

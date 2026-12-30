@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
-    DialogSupervisionMixin, PendingDialog, _redact_supervisor_text,
+    DialogSupervisionMixin, PendingDialog,
 )
 from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
 
@@ -210,8 +210,9 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             else:
                 dialog = pending[0]
         if source_blocked is not None and source_blocked(dialog.source_url):
-            return _fail(f"Blocked: the page that opened dialog {dialog.id} is at a private or internal address, or its "
-                         f"address is unknown ({_redact_supervisor_text(dialog.source_url) or 'none reported'}).")
+            # The address is left out: a data: URL is the page itself, dialog text included.
+            return _fail(f"Blocked: the page that opened dialog {dialog.id} is at a private or internal address, "
+                         "or its address is unknown.")
         loop = self._loop
         if loop is None:
             return _fail("supervisor loop is not running")

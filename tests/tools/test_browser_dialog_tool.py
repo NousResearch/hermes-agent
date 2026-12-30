@@ -92,6 +92,7 @@ def _wait_open(browser) -> None:
     (PRIVATE, True, False),
     ("null", True, False),   # sandboxed iframe or data: page: its address is unknown
     (None, True, False),
+    ("data:text/html,<script>confirm('Delete host db-7?')</script>", True, False),  # the address IS the page
     (PRIVATE, False, True),  # local backend or allow_private_urls
 ])
 def test_dialog_is_answered_only_for_a_page_the_guard_allows(monkeypatch, browser, path, source, guarded, answered):

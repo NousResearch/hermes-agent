@@ -1566,6 +1566,8 @@ describe('scrolled controls', () => {
     expect(inventory(holder).elements!.map(entry => entry.label)).toEqual(['Top row', 'Middle', 'End row'])
     box.scrollTop = 390
     expect(inventory(holder).delta).toEqual({ same: 3 })
+    // Kept, but nothing is drawn where the box has clipped it away.
+    expect(holder.field!.map(el => el.textContent)).toEqual(['End row'])
   })
 
   it('gives the room to what is in view when more was scrolled past than fits', () => {

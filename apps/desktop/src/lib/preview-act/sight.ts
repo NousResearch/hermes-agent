@@ -58,11 +58,11 @@ export function sightKit(
     const tree = plant(doc)
     const candidates = search(tree, known)
 
-    const take = (el: Element, at: number) => {
+    const take = (el: Element, at: number, inView: boolean) => {
       // Drawable from here on. The two lists diverge deliberately: the field is
       // what is on screen to be outlined, the inventory is what the agent can
       // name and reach — which includes things below the fold it will scroll to.
-      if (field.length < maxMarks && onScreen(el)) {
+      if (inView && field.length < maxMarks && onScreen(el)) {
         field.push(el)
       }
 
@@ -121,7 +121,7 @@ export function sightKit(
       const reached = reach(candidates[at])
 
       if (reached === 'now') {
-        take(candidates[at], at)
+        take(candidates[at], at, true)
       } else if (reached) {
         later.push(at)
       }
@@ -131,12 +131,12 @@ export function sightKit(
     // puts a hand cursor on everything must not push out what is surely one.
     clickOnly
       .find(tree, known, max - found.length)
-      .forEach((el, nth) => take(el, candidates.length + nth))
+      .forEach((el, nth) => take(el, candidates.length + nth, reach(el) === 'now'))
 
     // What takes a scroll to see comes last for the room, so that on a page with
     // more controls than fit, the ones in front of the reader are the ones told.
     for (const at of later) {
-      take(candidates[at], at)
+      take(candidates[at], at, false)
     }
 
     found.sort((a, b) => a.at - b.at)

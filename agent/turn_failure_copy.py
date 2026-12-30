@@ -107,6 +107,30 @@ def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
     return None
 
 
+def shown_failed_turn(row: dict[str, Any]) -> dict[str, Any]:
+    """*row*, a stored transcript row, as a client may read it. A failed turn keeps the provider's error in up to
+    three places of its display metadata, and rows stored by older versions still hold credentials there: a copy
+    with all three masked. Any other row is returned as it is; the stored row is never changed."""
+    from agent.redact import redact_for_egress
+
+    kind = row.get("display_kind") or untyped_failed_turn_display_kind(row.get("role"), row.get("content"))
+    if kind != FAILED_TURN_DISPLAY_KIND or not isinstance(metadata := row.get("display_metadata"), dict):
+        return row
+
+    def masked(fields: dict[str, Any], key: str) -> dict[str, Any]:
+        if not fields.get(key):
+            return fields
+        return {**fields, key: redact_for_egress(fields[key], urls=True, keep_phone_numbers=True)}
+
+    metadata = masked(metadata, "error")
+    if isinstance(surface := metadata.get("error_surface"), dict):
+        surface = masked(surface, "message")
+        if isinstance(limit := surface.get("usage_limit"), dict):
+            surface = {**surface, "usage_limit": masked(limit, "message")}
+        metadata = {**metadata, "error_surface": surface}
+    return {**row, "display_metadata": metadata}
+
+
 def failed_turn_notice(turn_messages: Any) -> str:
     """Boundary copy for a failed turn: never claim "not processed" when a tool may have run."""
     for row in turn_messages or ():

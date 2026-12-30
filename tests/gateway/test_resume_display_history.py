@@ -155,6 +155,32 @@ async def test_desktop_resume_carries_the_display_fields_of_its_history_page(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('params', [{}, {'display_projection': True}, {'source': 'desktop'}], ids=['raw', 'tui', 'desktop'])
+async def test_resume_hides_a_credential_an_older_version_stored_with_a_failed_turn(tmp_path, monkeypatch, params):
+    """No row of the reply holds it, in any of the three places; the stored row and an ordinary reply are unchanged."""
+    from agent import redact
+    monkeypatch.setattr(redact, '_REDACT_ENABLED', False)
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    secret, link = 'Q7wE9rT2' * 5, 'see https://docs.test/a?key=intro'
+    error = f'401 for url https://api.test/v1/models?key={secret}'
+    metadata = {'error': error, 'error_surface': {
+        'code': 'usage_window', 'message': error, 'usage_limit': {'message': error, 'scope': 'all'}}}
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': 'Q'}, {'role': 'assistant', 'content': link},
+                  {'role': 'user', 'content': 'Q2'}, {'role': 'assistant', 'content': 'The turn failed.',
+                                                     'display_kind': 'failed_turn', 'display_metadata': metadata})
+    reply = await _resume(authority, actor, ref, **params)
+    assert secret not in str(reply)
+    for rows in filter(None, (reply['messages'], reply.get('display_messages'))):
+        shown = rows[-1]['display_metadata']
+        surface = shown['error_surface']
+        assert shown['error'].startswith('401 for url https://api.test/v1/models?key=')
+        assert surface == {'code': 'usage_window', 'message': shown['error'],
+                           'usage_limit': {'message': shown['error'], 'scope': 'all'}}
+    assert reply['messages'][1]['content'] == link
+    assert transcript_rows(authority.persistence, physical)[-1]['display_metadata'] == metadata
+
+
+@pytest.mark.asyncio
 async def test_a_micro_compaction_merge_shows_its_prompts_once(tmp_path, monkeypatch):
     """A merged prompt row (``model_only``) stays a live undo target but is not painted next to its originals."""
     from hermes_cli.gateway_chat_commands import _rewind_to

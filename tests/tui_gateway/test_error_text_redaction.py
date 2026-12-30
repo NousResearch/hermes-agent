@@ -351,14 +351,18 @@ def test_thread_crash_hides_the_credential(client, monkeypatch, tmp_path, capsys
 
 @pytest.mark.parametrize("text", FORMS.values(), ids=FORMS.keys())
 def test_a_reopened_failed_turn_hides_the_credential(client, text):
+    surface = {"code": "usage_window", "message": text, "usage_limit": {"message": text, "scope": "all"}}
     row = {"role": "assistant", "content": "The turn failed.", "display_kind": "failed_turn",
-           "display_metadata": {"error": text, "error_surface": {"code": "auth"}}}  # as stored by an older version
+           "display_metadata": {"error": text, "error_surface": surface}}  # as stored by an older version
     (shown,) = server._history_to_messages([row])
 
     assert shown["display_metadata"]["error"].startswith(text.split()[0])
-    assert shown["display_metadata"]["error_surface"] == {"code": "auth"}
+    masked = shown["display_metadata"]["error"]
+    assert shown["display_metadata"]["error_surface"] == {
+        "code": "usage_window", "message": masked, "usage_limit": {"message": masked, "scope": "all"}}
     assert BODY not in str(shown)
-    assert row["display_metadata"]["error"] == text  # the caller's row is not rewritten
+    # the caller's row is not rewritten
+    assert [row["display_metadata"]["error"], surface["message"], surface["usage_limit"]["message"]] == [text] * 3
 
 
 @pytest.mark.parametrize("text", [

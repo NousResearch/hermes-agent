@@ -180,9 +180,11 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
     # Its home module, not tui_gateway.server: importing the stdio sidecar points sys.stdout at stderr.
     from tui_gateway.tool_progress import _todo_state_from_history
     if not omit:
+        from agent.turn_failure_copy import shown_failed_turn
         # The newest todo result in the transcript, the snapshot the session's agent hydrates
         # from and its ``todo.updated`` frames carried: a viewer attaching shows the plan now.
-        return {'messages': history, 'message_count': len(history), 'todo_state': _todo_state_from_history(history)}
+        return {'messages': [shown_failed_turn(row) for row in history], 'message_count': len(history),
+                'todo_state': _todo_state_from_history(history)}
     from gateway.session_local_recovery import omitted_history_state
     # A delete committed since the attach is ``not_found``, as one during the attach is.
     todo_state, count = await to_thread(authority.unless_deleted, ref, partial(

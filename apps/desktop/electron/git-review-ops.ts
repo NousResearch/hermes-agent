@@ -671,7 +671,7 @@ async function resolveStagedRenameSourcesForRevert(
   let raw = ''
 
   try {
-    raw = await git.raw(['diff', '--cached', '--name-status', '-M', '-z'])
+    raw = await git.raw(['diff', '--cached', '--no-relative', '--name-status', '-M', '-z'])
   } catch {
     // Unborn HEAD has no commits to diff against (and therefore no renames from HEAD).
     return []

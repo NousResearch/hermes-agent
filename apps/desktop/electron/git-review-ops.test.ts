@@ -1274,6 +1274,24 @@ test('revert refuses to replace a file at a rename source parent', async () => {
   assert.ok(fs.existsSync(path.join(dir, 'a')))
 })
 
+test('revert restores a staged rename from a subdirectory even when diff.relative=true', async () => {
+  const dir = makeRepo()
+  const sub = path.join(dir, 'sub')
+
+  fs.mkdirSync(sub)
+  fs.writeFileSync(path.join(sub, 'old.txt'), 'nested\n')
+  execFileSync('git', ['add', 'sub/old.txt'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'add nested'], { cwd: dir })
+  execFileSync('git', ['config', 'diff.relative', 'true'], { cwd: dir })
+  execFileSync('git', ['mv', 'sub/old.txt', 'sub/new.txt'], { cwd: dir })
+
+  await reviewRevert(sub, 'sub/new.txt', 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(sub, 'new.txt')))
+  assert.equal(fs.readFileSync(path.join(sub, 'old.txt'), 'utf8'), 'nested\n')
+})
+
 test('revert all refuses when a merge or sequencer operation is in progress', async () => {
   const dir = makeRepo()
 

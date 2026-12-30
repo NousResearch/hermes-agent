@@ -456,7 +456,7 @@ def _resolve_staged_rename_sources_for_revert(
     cwd: str, file_path: str | None, staged_before: set[str]
 ) -> list[str]:
     # Index-only diff avoids running unrelated working-tree clean filters.
-    code, raw, _ = _git_write(cwd, ["diff", "--cached", "--name-status", "-M", "-z"])
+    code, raw, _ = _git_write(cwd, ["diff", "--cached", "--no-relative", "--name-status", "-M", "-z"])
     if code != 0:
         return []
     return [

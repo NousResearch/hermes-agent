@@ -357,6 +357,22 @@ def test_revert_rename_keeps_file_at_source_parent(client, repo):
     assert (repo / "a").exists()
 
 
+def test_revert_restores_staged_rename_from_subdirectory_with_diff_relative(client, repo):
+    sub = repo / "sub"
+    sub.mkdir()
+    (sub / "old.txt").write_text("nested\n", encoding="utf-8")
+    _git(repo, "add", "sub/old.txt")
+    _git(repo, "commit", "-qm", "add nested")
+    _git(repo, "config", "diff.relative", "true")
+    _git(repo, "mv", "sub/old.txt", "sub/new.txt")
+
+    client.post("/api/git/review/revert", json={"path": str(sub), "file": "sub/new.txt"}).raise_for_status()
+
+    assert not (sub / "new.txt").exists()
+    assert (sub / "old.txt").read_text(encoding="utf-8") == "nested\n"
+    assert _staged_names(repo) == []
+
+
 def test_revert_all_refuses_while_merge_or_sequencer_is_in_progress(client, repo):
     (repo / "incoming.txt").write_text("theirs\n", encoding="utf-8")
     _git(repo, "add", "incoming.txt")

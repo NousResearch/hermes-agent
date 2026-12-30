@@ -33,7 +33,9 @@ async def settle_stale_local_reply(runner, result, kind, expected):
 async def settle_queued_local_reply(runner, context, result, text, original, candidate):
     from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker
     silent = local_silence_verdict(result, context.persist_user_display_kind, context.reply_expected, candidate=candidate)
-    if not silent and not text:
+    if silent:
+        text = ''
+    elif not text:
         from gateway.run import _normalize_empty_agent_response
         text = _normalize_empty_agent_response(result, '', history_len=0)
     await settle_local_reply_for_runner(runner, result, silent)
@@ -54,20 +56,27 @@ async def settle_queued_local_reply(runner, context, result, text, original, can
 
 
 def local_silence_verdict(result: dict, kind, expected, *, candidate: bool | None = None) -> bool:
-    """A settled verdict is immutable; only successful eligible turns can become silent."""
-    from gateway.response_filters import is_intentional_silence_agent_result, silence_allowed
+    """A settled verdict is immutable; only successful eligible turns can become silent. A tag with a note
+    (``[SILENT] nothing new``) counts only when the producer reported success for every result the turn is
+    about (``completion_succeeded``): a note on failed or unknown work is what the user has to read."""
+    from gateway.response_filters import is_intentional_silence_agent_result, is_silent_task_result, silence_allowed
+    from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
     if type(result.get('silenced')) is bool:
         return result['silenced']
+    if (kind in PRODUCER_NOTICE_DISPLAY_KINDS and result.get('work_succeeded') is True
+            and is_silent_task_result(result, result.get('final_response'))):
+        return True
     eligible = silence_allowed(kind, expected) if candidate is None else candidate
     return (eligible
             and not any(result.get(key) for key in ('failed', 'partial', 'interrupted', 'error'))
             and is_intentional_silence_agent_result(result, result.get('final_response') or ''))
 
 
-def settle_managed_reply(store, result: dict, automation_kind: str | None, *, session_id: str) -> str:
+def settle_managed_reply(store, result: dict, automation_kind: str | None, *, session_id: str,
+                         work_succeeded: bool = False) -> str:
     """The managed sibling bypasses TurnRunner, but uses the same final marker policy."""
     from gateway.response_filters import strip_trailing_silence_marker
-    silent = local_silence_verdict(result, automation_kind, None)
+    silent = local_silence_verdict({**result, 'work_succeeded': work_succeeded}, automation_kind, None)
     text = '' if silent else strip_trailing_silence_marker(result.get('final_response') or '')
     settle_local_reply(store, result, silent, session_id=session_id)
     result['final_response'] = text

@@ -303,10 +303,9 @@ from gateway.config import Platform, PlatformConfig, discord_channel_id_from_lin
 from gateway.approval_actor import clarify_refusal, refusal_text, slash_confirm_refusal
 
 from gateway.platforms.helpers import (
-    MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
-    numbered_clarify_choices, tag_safe_display_name,
-)
-from gateway.platforms.helpers import cancel_task, inline_document_text, skipped_attachment_notice
+    MessageDeduplicator, ThreadParticipationTracker, cancel_task, convert_table_to_bullets, inline_document_text,
+    is_discord_channel_obfuscated, numbered_clarify_choices, skipped_attachment_notice, tag_safe_display_name)
+from gateway.session import neutralize_untrusted_inline_text
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
     build_auto_tts_output_path,
@@ -4573,7 +4572,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     if is_authorized is False:
                         trust_tag = "[unverified] "
                         has_unverified = True
-                return f"{trust_tag}[{name}] {content}"
+                # One line per message, uncut: a line break in it could otherwise pose as another author or a heading.
+                return f"{trust_tag}[{name}] {neutralize_untrusted_inline_text(content, max_chars=0)}"
             # ── Primary window: recent channel activity since the last bot turn ──
             collected: list[tuple[str, str]] = []  # (message_id, line)
             seen_ids: set = set()

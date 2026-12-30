@@ -801,6 +801,8 @@ def _run_one_file_once(
         summary["quarantine_empty"] = 1
     if rc == 124:
         summary["timed_out"] = 1
+    if rc != 0 and junit_out is not None and not junit_out[-1]:
+        summary["no_report"] = 1  # e.g. an unloadable conftest.py: pytest stopped before its report
     if rc != 0 and _COLLECTION_ERROR_RE.search(output):
         summary["collect_error"] = 1
     crash = _describe_interpreter_crash(rc, output) if rc != 0 else None

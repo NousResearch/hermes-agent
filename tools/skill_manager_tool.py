@@ -53,6 +53,7 @@ from tools.skills_guard import scan_skill, should_allow_install, format_scan_rep
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
 from utils.files import read_regular_text
+from utils.path_safety import validate_within_dir
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +82,8 @@ def _security_scan_skill(skill_dir: Path, baseline: Optional[Counter] = None,
         return None
     try:
         result = scan_skill(skill_dir, source="agent-created", files=files)
-        if baseline is not None:
-            result = _introduced_findings(skill_dir, result, baseline)
+        if baseline is not None and files is not None:
+            result = _introduced_findings(skill_dir, result, baseline, files)
         allowed, reason = should_allow_install(result)
         if allowed is None:
             logger.warning("Agent-created skill blocked (dangerous findings): %s", reason)
@@ -443,7 +444,6 @@ def _validate_file_path(file_path: str, *, writing: bool = True) -> Optional[str
 def _resolve_supporting_file(skill_dir: Path, file_path: str, *, writing: bool = True):
     """Validate ``file_path`` and resolve it inside ``skill_dir``
     -> ``(target, None)`` | ``(None, error_dict)``."""
-    from utils.path_safety import validate_within_dir
     target = skill_dir / (file_path or "")
     err = _validate_file_path(file_path, writing=writing) or validate_within_dir(target, skill_dir)
     return (None, _err(err)) if err else (target, None)
@@ -763,8 +763,10 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     if err:
         return err
     if not target.exists():  # list what IS there so the model can pick the right path
-        available = [str(f.relative_to(skill_dir)) for subdir in ALLOWED_SUBDIRS
-                     if (skill_dir / subdir).exists() for f in (skill_dir / subdir).rglob("*") if f.is_file()]
+        available = [  # only what is inside the skill: a subdir linked elsewhere holds another place's names
+            str(f.relative_to(skill_dir)) for subdir in ALLOWED_SUBDIRS
+            if (skill_dir / subdir).exists() and not validate_within_dir(skill_dir / subdir, skill_dir)
+            for f in (skill_dir / subdir).rglob("*") if f.is_file() and not validate_within_dir(f, skill_dir)]
         return _err(f"File '{file_path}' not found in skill '{name}'.", available_files=available or None)
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard
@@ -787,12 +789,15 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
 
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
-    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
-    write_approval cannot be imported."""
+    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Refuses the write if
+    write_approval cannot be imported: whether the user asked to approve skill writes is
+    unknown then."""
     try:
         from approval import write_approval as wa
     except Exception:
-        return None  # fail open
+        logger.error("approval.write_approval could not be loaded; refusing the skill write", exc_info=True)
+        return tool_error("Skill write refused: the write-approval module could not be loaded, so Hermes cannot tell "
+                          "whether this write needs approval. Nothing was saved.", success=False)
     decision = wa.evaluate_gate(wa.SKILLS)
     if decision.allow:
         return None
@@ -870,6 +875,11 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
     that publishes the edit: ledger row and curator telemetry (``on_skill_lifecycle`` for plugins).
     ``folder`` is where the write landed: the edit may have changed what ``name`` resolves to."""
     after = None
+    edited = name
+    if len(Path(name).parts) > 1 and folder:
+        # Views and the curator know the skill by its display name. Credited to ``category/name``, an edit
+        # never reached that record, and a skill reviews keep improving aged out as unused.
+        edited = skill_usage.read_skill_name(Path(folder) / "SKILL.md", fallback=Path(name).name)
     with suppress(Exception):
         after = skill_ledger.capture_before(None if action == "delete" else folder)
     with suppress(Exception):
@@ -878,11 +888,11 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
         clear_skills_system_prompt_cache(clear_snapshot=True)
     return lambda: _publish_success(
         action, name, result, file_path=file_path, absorbed_into=absorbed_into, task_id=task_id,
-        session_id=session_id, before=ledger_before, after=after)
+        session_id=session_id, before=ledger_before, after=after, edited=edited)
 
 
 def _publish_success(action, name, result, *, file_path, absorbed_into, task_id, session_id,
-                     before, after) -> None:
+                     before, after, edited) -> None:
     with suppress(Exception):
         # delete: consolidation vs prune, and whether the recoverable archive handled it
         _evidence = ({"absorbed_into": absorbed_into, "archived": bool(result.get("_archived"))}
@@ -912,7 +922,7 @@ def _publish_success(action, name, result, *, file_path, absorbed_into, task_id,
             skill_usage.record_created(name, agent_created=skill_provenance.is_background_review(),
                                        task_id=task_id, session_id=session_id)
         elif action in {"patch", "edit", "write_file", "remove_file"}:
-            skill_usage.bump_patch(name, action=action, task_id=task_id, session_id=session_id)
+            skill_usage.bump_patch(edited, action=action, task_id=task_id, session_id=session_id)
         elif action == "delete" and not result.get("_archived"):
             skill_usage.forget(name)
 

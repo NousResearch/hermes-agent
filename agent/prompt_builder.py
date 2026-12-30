@@ -231,13 +231,12 @@ HERMES_AGENT_HELP_GUIDANCE = (
     # Injected only when skill_view exists AND the hermes-agent skill is installed (system_prompt.py slot
     # resolution). No "when the two differ" clause: docs-are-authoritative already carries the precedence.
     # Names Hermes Agent without restating identity: SOUL.md line 1 already says who you are, while a custom
-    # persona (no Hermes identity line) still learns from "Hermes Agent itself" + "your own features" what it runs on.
-    "For help with Hermes Agent itself — configuring, setting up, using, extending, or troubleshooting it — "
-    "or to understand your own features, tools, or capabilities, the documentation at "
-    "https://hermes-agent.nousresearch.com/docs is your "
-    "authoritative reference and always holds the latest, most up-to-date information. The `hermes-agent` "
-    "skill has the actual commands and proven workflows — load it with skill_view(name='hermes-agent') "
-    "before configuring, modifying, or troubleshooting Hermes so you don't guess or invent workarounds."
+    # persona (no Hermes identity line) still learns from "Hermes Agent itself" what it runs on.
+    "When the user wants to change how you or this app work (showing thinking, speaking, remembering, "
+    "time zone, helper or time limits), or asks about Hermes Agent itself (settings, setup, use, problems), "
+    "first load skill_view(name='hermes-agent'), even when you could just agree: a promise or memory note "
+    "changes no setting. Their name, language, style or facts are not settings. It has "
+    "the commands, so don't guess. Latest docs: https://hermes-agent.nousresearch.com/docs."
 )
 
 # Variant for sessions without the skills toolset (e.g. Blank Slate): naming skill_view() there would dangle.

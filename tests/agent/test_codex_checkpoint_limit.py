@@ -8,9 +8,18 @@ import pytest
 from agent.encrypted_content import MAX_ENCRYPTED_CONTENT_CHARS
 
 
+@pytest.fixture
+def session_store(tmp_path):
+    from persistence_assembly import open_persistence, profile_scope
+
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        yield store
+
+
 @pytest.mark.parametrize("response_kind,limit", [("checkpoint_only", 4), ("tool_call", 4), ("tool_call", 1), ("final_answer", 4)])
-def test_new_oversized_checkpoint_preserves_response_and_stops_before_replay(monkeypatch, response_kind, limit):
+def test_new_oversized_checkpoint_preserves_response_and_stops_before_replay(monkeypatch, session_store, response_kind, limit):
     import run_agent
+    from tests.fixtures.storage_read import conversation
 
     monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kw: [{
         "type": "function", "function": {"name": "terminal", "description": "Synthetic tool.",
@@ -21,13 +30,13 @@ def test_new_oversized_checkpoint_preserves_response_and_stops_before_replay(mon
         model="gpt-5.6", provider="openai-codex", api_mode="codex_responses",
         base_url="https://chatgpt.com/backend-api/codex", api_key="synthetic-unused",
         quiet_mode=True, max_iterations=limit, skip_context_files=True, skip_memory=True,
-        skip_background_review=True, session_db=None,
+        skip_background_review=True, session_db=session_store, persistence=session_store,
     )
     agent.codex_responses_native_compaction = True
     agent.runtime_capabilities = {"native_compaction": True}
     agent.compression_checkpoint_required = False
     agent._cleanup_task_resources = lambda task_id: None
-    agent._persist_session = MagicMock()
+    agent._persist_session = MagicMock(wraps=agent._persist_session)
     agent._save_trajectory = MagicMock()
     agent._dump_api_request_debug = MagicMock()
     agent._try_activate_fallback = MagicMock(return_value=False)
@@ -60,6 +69,10 @@ def test_new_oversized_checkpoint_preserves_response_and_stops_before_replay(mon
     # Execute no real tools. The real tool-round code still appends/pairs the result.
     monkeypatch.setattr("tools.calls.handle_function_call", lambda *a, **kw: '{"result": "Synthetic tool evidence."}')
     result = agent.run_conversation("Complete the synthetic task.")
+    # Managed callers receive a scalar receipt, so in-memory history alone is insufficient.
+    stored = conversation(session_store, agent.session_id)
+    assert sum(item["encrypted_content"] == blob for msg in stored
+               for item in msg.get("codex_reasoning_items") or []) == 1
     if response_kind == "final_answer":
         assert result["completed"] is True
         assert result["final_response"] == "Synthetic answer."
@@ -74,6 +87,7 @@ def test_new_oversized_checkpoint_preserves_response_and_stops_before_replay(mon
         # Repeating the old prompt must not label that historical row as this turn.
         assert "current_turn_user_idx" not in result
         agent._persist_session.assert_not_called()
+        assert agent._inflight_turn_id is None
     else:
         assert result["api_calls"] == 1
     assert result["failed"] is True

@@ -1599,6 +1599,9 @@ def _prepare_model_call(agent, s: _LoopState):
 
     # Before charging an iteration or falling through to the budget-limit summary.
     if has_oversized_latest_checkpoint(agent, s.messages):
+        # An incomplete response may exist only in memory. Managed workers return
+        # a scalar receipt, so the owner needs the checkpoint in the session store.
+        agent._persist_session(s.messages, s.conversation_history)
         return "return", encrypted_content_limit_result(agent, s.messages, s.api_call_count)
     if not allows_another_model_call(agent, s.api_call_count) or _run_phase(begin_iteration, agent, s).action == "break":
         return "break", None
@@ -1676,6 +1679,9 @@ def _run_conversation_turn(
             title_user_message=title_user_message,
         )
     except OversizedCheckpointAtTurnStart as exc:
+        # No new row to save, but _bind_turn_identity registered this turn.
+        from agent.agent_runtime_helpers import note_turn_persisted
+        note_turn_persisted(agent)
         result = encrypted_content_limit_result(agent, exc.history, 0)
         result["turn_exit_reason"] = "encrypted_content_limit_before_turn"
         return result

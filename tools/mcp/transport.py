@@ -863,7 +863,12 @@ class _StderrTee:
         the pipe open); the tail read so far."""
         self.sink.close()
         self._reader.join(timeout)
-        return self._tail.decode("utf-8", errors="replace")
+        return self.tail()
+
+    def tail(self) -> str:
+        """The last few KB the child has printed so far (raw); a line cut by that limit is left out."""
+        text = bytes(self._tail).decode("utf-8", errors="replace")
+        return text.partition("\n")[2] if len(self._tail) >= self._TAIL_BYTES and "\n" in text else text
 
 
 def _write_stderr_log_header(server_name: str) -> None:

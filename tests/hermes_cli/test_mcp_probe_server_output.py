@@ -1,0 +1,46 @@
+"""A failed test of a local (stdio) MCP server quotes what that server printed, and nothing else.
+
+A server that hangs or exits before the handshake leaves only "timed out" or "Connection closed". Every
+surface (``hermes mcp test``, Desktop, the dashboard) shows the probe's exception text, so the output rides there.
+"""
+
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from hermes_cli.mcp_config import _probe_single_server
+
+SECRET = "opaque5e4d3c2b1a09f8e7"
+BROKEN = """import sys, time
+for _ in range(40):
+    print("%(name)s cannot find module express", file=sys.stderr, flush=True)
+    time.sleep(0.01)
+print("Authorization: Bearer %(secret)s", file=sys.stderr, flush=True)
+%(end)s
+"""
+
+
+def _failure(tmp_path, name: str, script: str) -> str:
+    server = tmp_path / f"{name}.py"
+    server.write_text(script, encoding="utf-8")
+    with pytest.raises(Exception) as caught:
+        _probe_single_server(name, {"command": sys.executable, "args": [str(server)]}, connect_timeout=8)
+    return str(caught.value)
+
+
+def test_servers_failing_side_by_side_each_quote_only_their_own_masked_output(hermes_home, tmp_path):
+    scripts = {"crash": BROKEN % {"name": "crash", "secret": SECRET, "end": "sys.exit(1)"},
+               "hang": BROKEN % {"name": "hang", "secret": SECRET, "end": "time.sleep(60)"}}
+    with ThreadPoolExecutor() as pool:
+        runs = {name: pool.submit(_failure, tmp_path, name, script) for name, script in scripts.items()}
+        messages = {name: run.result() for name, run in runs.items()}
+    for name, other in (("crash", "hang"), ("hang", "crash")):
+        reason, _, output = messages[name].partition("\nThe server wrote:\n")
+        assert reason and output.count(f"  {name} cannot find module express") == 7, messages
+        assert f"{other} cannot" not in output and "starting MCP server" not in output
+        assert output.endswith("  Authorization: Bearer ***") and SECRET not in messages[name]
+
+
+def test_a_server_that_printed_nothing_keeps_the_plain_error(hermes_home, tmp_path):
+    assert "The server wrote" not in _failure(tmp_path, "silent", "import sys\nsys.exit(1)\n")

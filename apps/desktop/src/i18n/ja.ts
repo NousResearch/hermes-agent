@@ -81,6 +81,7 @@ export const jaOverrides = {
       'agents.new': '新しいプロファイル（プロファイルページ）',
       'nav.back': '戻る',
       'nav.forward': '進む',
+      'view.editPreview': 'プレビュー中のファイルを編集',
       'composer.voice': '音声会話を開始 / 停止',
       'composer.dictate': '音声入力を開始 / 停止'
     }

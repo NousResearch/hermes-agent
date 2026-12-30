@@ -2412,6 +2412,7 @@
     "keybinds.actions.view.closeTab",
     "keybinds.actions.view.closeTerminal",
     "keybinds.actions.view.cycleSidebarGrouping",
+    "keybinds.actions.view.editPreview",
     "keybinds.actions.view.findInPage",
     "keybinds.actions.view.findNext",
     "keybinds.actions.view.findPrevious",

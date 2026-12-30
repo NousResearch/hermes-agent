@@ -24,8 +24,9 @@ on_event_delivered: ContextVar[Callable[[], None] | None] = ContextVar("on_event
 
 
 asked_args: ContextVar[list[Any] | None] = ContextVar("asked_args", default=None)
-"""Set to a list by the approval path. The first native ``pre_tool_call`` callback that asks for approval leaves
-a copy of the arguments there as they were when it returned: later callbacks can change the shared dict again."""
+"""Set to a list by the approval path. The first native ``pre_tool_call`` callback that asks for approval, and each
+that requires a person (its question is used instead), leaves a copy of the arguments there as they were when it
+returned: later callbacks can change the shared dict again."""
 
 
 def event_delivered() -> None:
@@ -151,8 +152,8 @@ class Delivery:
             if not isinstance(callback, SdkCallback):
                 answered = len(self.results)
                 yield callback, shared
-                if asked == [] and any(isinstance(r, dict) and r.get("action") == "approve"
-                                       for r in self.results[answered:]):
+                if asked is not None and any(isinstance(r, dict) and r.get("action") == "approve"
+                                             and (not asked or r.get("require_human")) for r in self.results[answered:]):
                     try:
                         asked.append(deepcopy(shared.get("args")))
                     except (Exception, SystemExit):

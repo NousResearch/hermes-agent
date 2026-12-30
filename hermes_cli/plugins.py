@@ -1428,7 +1428,7 @@ def _get_pre_tool_call_directive_details(
     )
     modified_args: Optional[dict[str, Any]] = None
     first_approve: Optional[tuple[Optional[str], Optional[str]]] = None  # (message, rule_key)
-    human_rules: dict[Optional[str], Optional[str]] = {}  # rule_key -> message
+    human_rules: dict[str, Optional[str]] = {}  # rule_key -> message
     for result in hook_results:
         if not isinstance(result, dict):
             continue
@@ -1455,7 +1455,7 @@ def _get_pre_tool_call_directive_details(
         rule_key = result.get("rule_key")
         rule_key = (rule_key.strip() or None) if isinstance(rule_key, str) else None
         if result.get("require_human"):
-            human_rules.setdefault(rule_key, message)
+            human_rules.setdefault(rule_key or tool_name, message)
         elif first_approve is None:
             first_approve = (message, rule_key)
     if human_rules:  # an earlier answer for a rule that does not require a person must not stand in for one that does
@@ -1507,8 +1507,8 @@ def _changed_call(tool_name: str, seen_args: Optional[list[Any]], final_args: An
     """The arguments hooks changed, redacted, with the values that will run; "" when none changed. One line
     each, shortest first, so a long value cannot push another change past the display limit. Type coercion is
     not a change: the handler gets the coerced value either way. ``seen_args`` holds the arguments from before
-    the hooks ran and, when a hook that shares them asked, as that hook left them: a value changed and put
-    back in between differs from the second only. None: the caller kept none."""
+    the hooks ran and, when hooks that share them asked, as those hooks left them: a value changed and put
+    back in between differs from those only. None: the caller kept none."""
     if seen_args is None:
         return ""
     from approval.tool_policy import _format_invocation, _mask_secret_fields

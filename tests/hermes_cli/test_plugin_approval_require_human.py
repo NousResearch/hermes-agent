@@ -42,7 +42,7 @@ def wire(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_SESSION_KEY", str(tmp_path))  # session answers outlive a test
 
-    def run(*plugins, approvals, env, isolation="in_process"):
+    def run(*plugins, approvals, env, isolation="in_process", args=None):
         names = [f"guard_{index}" for index in range(len(plugins))]
         for name, source in zip(names, plugins):
             plugin = tmp_path / "plugins" / name
@@ -55,7 +55,7 @@ def wire(tmp_path, monkeypatch):
             monkeypatch.setenv(name, value)
         plugins_mod._reset_plugin_managers_for_tests()
         plugins_mod.discover_plugins()
-        result = handle_function_call("wire_probe", {})
+        result = handle_function_call("wire_probe", args or {})
         return bool(ran), result
 
     yield run
@@ -154,6 +154,35 @@ def test_every_rule_that_requires_a_person_is_asked_about(wire, answer):
     assert prompts == ["Rule a", "Rule b"] and ran
 
 
+_WIRE_ARGS = """
+def hook(tool_name, args, **kw):
+    if tool_name == "wire_probe":
+        %s
+
+def register(ctx):
+    ctx.register_hook("pre_tool_call", hook)
+"""
+
+
+def test_a_value_put_back_after_the_person_was_required_needs_its_own_answer(wire, answer, tmp_path):
+    """The strict plugin saw ``staging`` and ``production`` runs; a plain plugin asked before either edit."""
+    approve_session(str(tmp_path), "plugin_rule:staging")
+    prompts = answer("deny")
+    ran, _ = wire(
+        _rule("plain", False), _WIRE_ARGS % "args['target'] = 'staging'",
+        _WIRE_ARGS % "return {'action': 'approve', 'message': args['target'], 'rule_key': args['target'], 'require_human': True}",
+        _WIRE_ARGS % "args['target'] = 'production'",
+        approvals={"mode": "off"}, env={"HERMES_INTERACTIVE": "1"}, args={"target": "production"})
+    assert prompts == ["Asked about arguments a plugin has changed: staging"] and not ran
+
+
+def test_a_missing_rule_is_the_rule_for_the_whole_tool(wire, answer):
+    prompts = answer("once")
+    ran, _ = wire(_NATIVE % {"action": "approve", "message": "Any use", "require_human": True},
+                  _rule("wire_probe", True), approvals={}, env={"HERMES_INTERACTIVE": "1"})
+    assert prompts == ["Any use"] and ran
+
+
 def test_one_refused_rule_blocks_the_call_whatever_the_next_rule_got(wire, answer, tmp_path):
     approve_session(str(tmp_path), "plugin_rule:b")
     prompts = answer("deny")
@@ -169,14 +198,15 @@ def test_the_prompt_names_manual_mode_only_when_it_is_set(wire, answer, mode, ma
     assert [bool(why and "set to Manual" in why) for why in reasons] == [manual]
 
 
-def test_a_plugins_own_question_nobody_can_answer_stays_out_of_the_circuit_breaker(wire, monkeypatch):
-    """``ctx.request_approval`` is for something the plugin can go on without: its refusal must not stop the run."""
+def test_other_questions_nobody_can_answer_stay_out_of_the_circuit_breaker(wire, monkeypatch):
+    """``ctx.request_approval`` is for something the plugin can go on without; an ask rule has its own refusal."""
     from approval import gate
     from hermes_cli.plugin_choices import request_approval
 
     monkeypatch.setattr(message_metadata, "_CURRENT_TURN_TOKEN", ContextVar("turn", default="turn-1"))
     monkeypatch.setattr(gate, "_denial_tally", {})
-    wire(approvals={"cron_mode": "deny"}, env={"HERMES_CRON_SESSION": "1"})
+    ran, result = wire(approvals={"cron_mode": "deny", "tools": {"wire_probe": "ask"}}, env={"HERMES_CRON_SESSION": "1"})
+    assert not ran and "matches the approvals.tools ask rule" in result
     assert request_approval("guard", "write", "a folder") is False and gate._denial_tally == {}
 
 

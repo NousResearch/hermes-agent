@@ -3,11 +3,13 @@ import { describe, expect, it } from 'vitest'
 import { Settings2, SlidersHorizontal, Wrench } from '@/lib/icons'
 import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
+import { FIELD_LABELS } from './constants'
 import {
   buildConfigSearchEntries,
   buildCredentialSearchEntries,
   credentialSettingsView,
-  filterSettingsSearchEntries
+  filterSettingsSearchEntries,
+  settingsSearchTargetQuery
 } from './settings-search'
 import { envVar } from './test-utils'
 
@@ -56,6 +58,22 @@ describe('settings search index', () => {
       target: { field: 'display.personality', view: 'config:chat' }
     })
     expect(entries.some(entry => entry.id === 'config-field:tts.openai.voice')).toBe(false)
+  })
+
+  it('finds plugin update notices on the Chat page', () => {
+    const [entry] = filterSettingsSearchEntries(
+      buildConfigSearchEntries(
+        { 'plugins.auto_update_notifications': { type: 'select' } },
+        {},
+        { ...searchCopy, fieldLabels: FIELD_LABELS }
+      ),
+      'plugin notices'
+    )
+
+    expect(entry).toMatchObject({ context: 'Chat', label: 'Plugin update notices' })
+    expect(settingsSearchTargetQuery(entry!.target)).toBe(
+      'tab=config%3Achat&page=behavior&field=plugins.auto_update_notifications'
+    )
   })
 
   it('discovers future tool and setting entries entirely from backend metadata', () => {

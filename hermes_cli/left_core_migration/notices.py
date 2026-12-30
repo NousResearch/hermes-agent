@@ -82,7 +82,25 @@ def _claim_notices(home: Path) -> list[str]:
             messages.append(str(json.loads(line)))
         except ValueError:  # a line from outside Hermes: skip it only
             continue
-    return messages
+    return _without_hidden_update_notices(messages)
+
+
+def _without_hidden_update_notices(messages: list[str]) -> list[str]:
+    """Drop the plugin auto-update lines the active home's ``plugins.auto_update_notifications`` hides now, also
+    those queued before it changed. Every claimant passes the active home, so queue and setting match."""
+    if not messages:
+        return messages
+    try:
+        from hermes_cli.plugins_cadence import forget_told, notice_hidden, notice_mode
+        mode = notice_mode()
+        shown = [message for message in messages if not notice_hidden(message, mode)]
+        # A dropped line that `actionable` would show is a problem recorded as told, which nobody saw.
+        if any(message not in shown and not notice_hidden(message, "actionable") for message in messages):
+            forget_told()
+        return shown
+    except (Exception, SystemExit):  # the queue file is already gone: deliver rather than lose them
+        logger.warning("plugin update notices not filtered", exc_info=True)
+        return messages
 
 
 def claim_kept_notices() -> list[str]:

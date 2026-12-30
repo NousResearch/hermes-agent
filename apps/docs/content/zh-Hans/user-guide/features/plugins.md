@@ -294,6 +294,9 @@ Gateway 按 `plugins.auto_update_check_hours` 检查更新，默认 24 小时，
 与 `hermes plugins update` 使用同一安全扫描与同意流程；需要同意的更新（新增工具、能力、Python 依赖或扫描警告）会跳过并提示你处理。
 关闭方式：`hermes plugins auto-update off`（或桌面端插件页的 **Auto-update** 开关，或设置 `plugins.auto_apply: false`）；你显式设置的值会被保留。
 下一次打开的会话会一次性提示哪些插件已更新、哪些需要你审阅。自动更新绝不会把目录插件移到更旧的提交。
+`plugins.auto_update_notifications` 决定显示哪些提示，对该配置文件的所有应用生效，且不影响更新本身：`all`（默认）显示每次更新；
+`actionable` 隐藏成功提示，仍显示失败、需要审阅和需要更新 Hermes 的提示；`off` 全部隐藏（例如替他人运维 Hermes 时），待审阅和失败的更新仍会记录在 gateway 日志中。
+可运行 `hermes config set plugins.auto_update_notifications actionable`，或在桌面端 **设置 → 对话 → 插件更新提示** 中设置。已在等待显示的提示也按新设置处理。
 固定版本、手动目录、来源漂移和 pip 发行包不参与自动应用。
 新引入或变更的 `update_url` 需通过 `trust-update-url` 审阅确认。
 

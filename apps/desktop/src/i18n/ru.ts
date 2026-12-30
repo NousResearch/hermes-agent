@@ -968,7 +968,8 @@ export const ruOverrides = {
       },
       updates: {
         nonInteractiveLocalChanges: 'Локальные изменения при обновлении из приложения'
-      }
+      },
+      plugins: { autoUpdateNotifications: 'Уведомления об обновлении плагинов' }
     }),
     fieldDescriptions: defineFieldCopy({
       'voice.clientDirect':
@@ -1093,6 +1094,10 @@ export const ruOverrides = {
       updates: {
         nonInteractiveLocalChanges:
           'Когда Hermes обновляет себя из приложения (без запроса в терминале), сохранять локальные правки исходников (stash) или выбрасывать (discard). Обновления из терминала всегда спрашивают.'
+      },
+      plugins: {
+        autoUpdateNotifications:
+          'Какие уведомления об автоматических обновлениях плагинов показывать в чате. Плагины обновляются в любом случае.'
       }
     }),
     about: {

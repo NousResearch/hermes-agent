@@ -1499,7 +1499,8 @@ export const esOverrides = {
       },
       updates: {
         nonInteractiveLocalChanges: 'Cambios locales en actualización desde la app'
-      }
+      },
+      plugins: { autoUpdateNotifications: 'Avisos de actualización de plugins' }
     }),
     fieldDescriptions: defineFieldCopy({
       'voice.clientDirect':
@@ -1631,6 +1632,10 @@ export const esOverrides = {
       updates: {
         nonInteractiveLocalChanges:
           'Cuando Hermes se actualiza desde la app sin prompt de terminal, conserva los cambios locales de código fuente (stash) o descártalos. Las actualizaciones desde terminal siempre preguntan.'
+      },
+      plugins: {
+        autoUpdateNotifications:
+          'Qué avisos muestran en el chat las actualizaciones automáticas de plugins. Los plugins se siguen actualizando en cualquier caso.'
       }
     }),
     uninstallSection: {

@@ -517,8 +517,20 @@ function contextEngineValue(value: unknown): string {
   return BUILTIN_ENGINE_ALIASES.has(name.toLowerCase()) ? 'compressor' : name
 }
 
-/** The value a config field shows: a built-in alias of `context.engine` reads as the compressor. */
+/** Mirrors `notice_mode` in hermes_cli/plugins_cadence.py: a YAML `off` is a boolean, unset or unknown is `all`. */
+function pluginNoticeMode(value: unknown): string {
+  const mode = value === false ? 'off' : normalize(value)
+
+  return mode === 'actionable' || mode === 'off' ? mode : 'all'
+}
+
+/** The value a config field shows: a built-in alias of `context.engine` reads as the compressor, and a
+ *  hand-edited plugin notice mode as the one in use. */
 export function fieldDisplayValue(key: string, value: unknown): unknown {
+  if (key === 'plugins.auto_update_notifications') {
+    return pluginNoticeMode(value)
+  }
+
   return key === 'context.engine' ? contextEngineValue(value) : value
 }
 

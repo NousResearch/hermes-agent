@@ -1021,7 +1021,8 @@ export const jaOverrides = {
       },
       updates: {
         nonInteractiveLocalChanges: 'アプリ内更新時のローカル変更'
-      }
+      },
+      plugins: { autoUpdateNotifications: 'プラグイン更新のお知らせ' }
     }),
     fieldDescriptions: defineFieldCopy({
       'voice.clientDirect':
@@ -1132,6 +1133,10 @@ export const jaOverrides = {
       updates: {
         nonInteractiveLocalChanges:
           'アプリから Hermes 自身を更新するとき、ローカルのソース変更を保持するか破棄するかを選びます。ターミナル更新では常に確認されます。'
+      },
+      plugins: {
+        autoUpdateNotifications:
+          'プラグインの自動更新について、チャットに表示するお知らせを選びます。どれを選んでもプラグインは更新されます。'
       }
     }),
     about: {

@@ -622,7 +622,8 @@ export const arSettings = {
       'delegation.maxConcurrentChildren': 'الوكلاء الفرعيون المتوازيون',
       'delegation.childTimeoutSeconds': 'مهلة الوكيل الفرعي',
       'delegation.reasoningEffort': 'جهد تفكير الوكيل الفرعي',
-      'updates.nonInteractiveLocalChanges': 'تغييرات التحديث داخل التطبيق'
+      'updates.nonInteractiveLocalChanges': 'تغييرات التحديث داخل التطبيق',
+      'plugins.autoUpdateNotifications': 'إشعارات تحديث الإضافات'
     },
     fieldDescriptions: {
       'voice.clientDirect':
@@ -694,7 +695,9 @@ export const arSettings = {
       'stt.elevenlabs.languageCode': 'رمز لغة ISO-639-3 اختياري. اتركه فارغاً للاكتشاف التلقائي.',
       'stt.language': 'اللغة التي تتحدث بها، تُرسل إلى كل مزود تفريغ كتلميح (en، es، …). اتركها فارغة ليكتشفها المزود تلقائيًا.',
       'updates.nonInteractiveLocalChanges':
-        'عندما يحدّث Hermes نفسه من التطبيق دون موجه طرفية، احتفظ بتعديلات المصدر المحلية أو تجاهلها.'
+        'عندما يحدّث Hermes نفسه من التطبيق دون موجه طرفية، احتفظ بتعديلات المصدر المحلية أو تجاهلها.',
+      'plugins.autoUpdateNotifications':
+        'الإشعارات التي تعرضها التحديثات التلقائية للإضافات في المحادثة. يستمر تحديث الإضافات في كل الأحوال.'
     },
     about: {
       updates: 'التحديثات',

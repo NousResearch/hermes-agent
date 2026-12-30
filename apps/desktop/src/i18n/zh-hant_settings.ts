@@ -701,7 +701,8 @@ export const zhHantSettings = {
       },
       updates: {
         nonInteractiveLocalChanges: '應用程式內更新的本機變更'
-      }
+      },
+      plugins: { autoUpdateNotifications: '外掛更新提示' }
     }),
     fieldDescriptions: defineFieldCopy({
       'voice.clientDirect':
@@ -825,6 +826,10 @@ export const zhHantSettings = {
       updates: {
         nonInteractiveLocalChanges:
           'Hermes 從應用程式內更新自身時，保留本機原始碼變更（stash）或丟棄（discard）。終端機更新一律會詢問。'
+      },
+      plugins: {
+        autoUpdateNotifications:
+          '選擇外掛自動更新時在聊天中顯示哪些提示。無論選擇哪項，外掛都會繼續更新。'
       }
     }),
     uninstallSection: {

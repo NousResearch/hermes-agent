@@ -656,7 +656,8 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
   },
   updates: {
     nonInteractiveLocalChanges: 'In-App Update Local Changes'
-  }
+  },
+  plugins: { autoUpdateNotifications: 'Plugin update notices' }
 })
 
 export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
@@ -790,6 +791,9 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   updates: {
     nonInteractiveLocalChanges:
       'When Hermes updates itself from the app (no terminal prompt), keep local source edits (stash) or throw them away (discard). Terminal updates always ask.'
+  },
+  plugins: {
+    autoUpdateNotifications: 'Which notices automatic plugin updates show in chat. Plugins keep updating either way.'
   }
 })
 
@@ -814,7 +818,13 @@ export const SECTIONS: DesktopConfigSection[] = [
     id: 'chat',
     label: 'Chat',
     icon: MessageCircle,
-    keys: ['display.personality', 'timezone', 'display.show_reasoning', 'agent.image_input_mode']
+    keys: [
+      'display.personality',
+      'timezone',
+      'display.show_reasoning',
+      'plugins.auto_update_notifications',
+      'agent.image_input_mode'
+    ]
   },
   {
     id: 'appearance',

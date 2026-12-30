@@ -82,6 +82,7 @@ import {
 } from './model-settings-unified'
 import { OnboardingSettings } from './onboarding-settings'
 import { PersonalityField } from './personality-field'
+import { usePluginNoticesCopy } from './plugin-notices-copy'
 import { PortalSafetySettings } from './portal-safety-fields'
 import { PortalVoiceCards, splitLiveVoiceFields } from './portal-voice-engines'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
@@ -550,6 +551,7 @@ function ConfigSettingsInner({
   const compactAgent = redesign && agentLayout
   const agentCopy = useAgentSettingsEditorCopy()
   const voiceKinds = useVoiceKindsCopy()
+  const pluginNotices = usePluginNoticesCopy()
   const agentRows = useAgentSettingsLayoutCopy().rows
   const requestScope = useSettingsRequestScope(scopeProfile)
   const editsActiveAgent = useSettingsEditsActiveAgent(scopeProfile)
@@ -1047,7 +1049,9 @@ function ConfigSettingsInner({
               ? elevenLabsVoiceLabels
               : key === 'voice.voice_chat_mode'
                 ? { ...VOICE_MODE_LABELS, auto: voiceKinds.autoOption, chained: voiceKinds.chatOption }
-                : undefined
+                : key === 'plugins.auto_update_notifications'
+                  ? pluginNotices
+                  : undefined
           }
           profile={hostScope()}
           schema={field}

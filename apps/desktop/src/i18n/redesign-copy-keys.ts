@@ -38,6 +38,7 @@ import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
 import { appearanceThemeCopy } from '@/app/settings/appearance-theme-copy'
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import { machineVersionCopy } from '@/app/settings/machine-version-copy'
+import { pluginNoticesCopy } from '@/app/settings/plugin-notices-copy'
 import { rareFieldsCopy } from '@/app/settings/rare-fields-copy'
 import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
 import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
@@ -75,6 +76,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   overviewActionsCopy,
   pageFrameCopy,
   pinnedEmptyCopy,
+  pluginNoticesCopy,
   portalBranchCopyFor,
   portalProjectsCopy,
   portalStatusBarCopy,

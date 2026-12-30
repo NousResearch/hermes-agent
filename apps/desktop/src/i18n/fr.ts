@@ -1503,7 +1503,8 @@ export const frOverrides = {
       },
       updates: {
         nonInteractiveLocalChanges: 'Modifications locales à la mise à jour intégrée'
-      }
+      },
+      plugins: { autoUpdateNotifications: 'Avis de mise à jour des plugins' }
     }),
     fieldDescriptions: defineFieldCopy({
       'voice.clientDirect':
@@ -1634,6 +1635,10 @@ export const frOverrides = {
       updates: {
         nonInteractiveLocalChanges:
           "Quand Hermes se met à jour depuis l'application (sans invite de terminal), conserve les modifications locales (stash) ou les abandonne (discard). Les mises à jour via le terminal demandent toujours confirmation."
+      },
+      plugins: {
+        autoUpdateNotifications:
+          'Les avis que les mises à jour automatiques des plugins affichent dans la discussion. Les plugins continuent de se mettre à jour dans tous les cas.'
       }
     }),
     uninstallSection: {

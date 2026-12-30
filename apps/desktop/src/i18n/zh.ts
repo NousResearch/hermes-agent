@@ -1227,7 +1227,8 @@ export const zhOverrides = {
       },
       updates: {
         nonInteractiveLocalChanges: '应用内更新本地更改'
-      }
+      },
+      plugins: { autoUpdateNotifications: '插件更新提示' }
     }),
     fieldDescriptions: defineFieldCopy({
       'voice.clientDirect':
@@ -1351,6 +1352,10 @@ export const zhOverrides = {
       updates: {
         nonInteractiveLocalChanges:
           'Hermes 从应用内更新时（无终端提示），保留本地源码修改（暂存）或丢弃（放弃）。通过终端更新时始终会询问。'
+      },
+      plugins: {
+        autoUpdateNotifications:
+          '选择插件自动更新时在聊天中显示哪些提示。无论选择哪项，插件都会继续更新。'
       }
     }),
     uninstallSection: {

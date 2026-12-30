@@ -6,6 +6,10 @@ the daemon's directory (the install root for an auto-started one), not the sessi
 Here the command runs for exactly one local session, in its frozen launch cwd, behind the same
 hardline/dangerous-command refusal, with Hermes-managed secrets scrubbed from the child and the
 output redacted before it crosses the wire. Nothing enters the transcript or the admission FIFO.
+A Desktop plugin's generic ``host.request('shell.exec')`` names no session (#143503): that call
+keeps the TUI gateway's session-less shape, running in the owner's cwd for a connection holding the
+full interactive grant, never on a sandboxed terminal backend. Only an omitted or null ``session_id``
+is session-less; an explicit empty string is a malformed session-bound call and is refused.
 """
 import asyncio
 from functools import partial
@@ -23,15 +27,46 @@ def handlers(connection):
     return {'shell.exec': partial(shell_exec, connection)}
 
 
+def _refused(command):
+    from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
+    # No prompt here, so anything the agent's gate would ask about is refused, including a command
+    # the scanners could not read to the end (detect_dangerous_command reports that too).
+    return detect_hardline_command(command)[0] or detect_dangerous_command(command)[0]
+
+
 async def shell_exec(connection, ref, params):
     command = params.get('command')
-    if (set(params) - {'session_id', 'profile', 'command'} or not isinstance(ref.session_id, str)
-            or not ref.session_id or not isinstance(command, str) or not command.strip()):
+    session_id = params.get('session_id')
+    # Only omission or the declared null is the plugin's session-less call. ``''`` (or any other
+    # value that is not a non-empty string) is a malformed session-bound one and stays refused: it
+    # must not select the owner's directory.
+    if (set(params) - {'session_id', 'profile', 'command'}
+            or (session_id is not None and (not isinstance(session_id, str) or not session_id))
+            or not isinstance(command, str) or not command.strip()):
         raise AuthorityRefusal('invalid_params')
-    from gateway.session_busy_controls import authorize
-    authorize(connection, ref, params, 'session:control')
+    from gateway.session_busy_controls import authorize, authorize_unscoped
     authority = connection.authority
+    if session_id:
+        authorize(connection, ref, params, 'session:control')
+    else:
+        # A Desktop plugin has no session to name (#143503): the full interactive grant and the
+        # profile scope gate the call, without a session to look up.
+        authorize_unscoped(connection, ref, params)
     authority._require_admission_open()
+    cwd = _session_cwd(authority, ref) if session_id else _owner_cwd(authority)
+    # The scan is pure Python and takes seconds on some inputs (#140091), so it runs off the loop:
+    # inline it stalled every session this owner serves. Admission can close while it runs.
+    refused = await asyncio.to_thread(_refused, command)
+    authority._require_admission_open()
+    if refused:
+        raise AuthorityRefusal('dangerous_command')
+    return await asyncio.to_thread(_run, command, cwd)
+
+
+def _session_cwd(authority, ref):
+    """The local session's frozen launch cwd. A sandboxed terminal policy (docker, ssh, ...) is not
+    the owner's host shell, so it is refused rather than run on the host behind the session's back,
+    and the refusal names the backend so the client can say where the command would have run."""
     from gateway.session_local import authorize_local_source
     from gateway.session_policy import policy_for_source
     live = authority.sessions[ref.session_id]
@@ -42,18 +77,42 @@ async def shell_exec(connection, ref, params):
     policy = policy_for_source(authority.runner, live.source)
     if policy is None:
         raise AuthorityRefusal('permission_denied')
-    # The frozen terminal policy chose a sandbox (docker, ssh, ...): the owner's host shell is not
-    # that backend, so refuse rather than run on the host behind the session's back.
-    # The refusal names the backend so the client can say where the command would have run.
-    backend = str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or '').strip().lower()
+    _require_host_backend(json.loads(policy.terminal_json).get('TERMINAL_ENV'))
+    return policy.cwd
+
+
+def _owner_cwd(authority):
+    """A plugin's call names no session, so it runs in the owner's cwd, as it did in the TUI
+    gateway's own ``shell.exec`` before #106742 routed plugin RPCs here. Host shell only, and the
+    backend is the target profile's own: a routed profile's policy is built from its files as a
+    session freezes it (``build_profile_terminal_scope``), never this process's ambient one, while
+    the launch profile keeps the bridged ambient read. An unreadable policy is a refusal, not an
+    exception out of the dispatch boundary. ``process_cwd`` reads a cwd the process has outlived (a
+    deleted worktree or temp dir) as ``""``, which ``_run`` already answers as ``cwd_unavailable``."""
+    from pathlib import Path
+
+    from agent.runtime_cwd import process_cwd
+    from hermes_constants import get_hermes_home
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
+    try:
+        if Path(authority.profile_id).resolve() == Path(get_hermes_home()).resolve():
+            from terminal_backends.config import _tenv
+            from tools.terminal_tool import _ensure_terminal_env_bridged
+            _ensure_terminal_env_bridged()
+            backend = _tenv('TERMINAL_ENV', 'local')
+        else:
+            backend = build_profile_terminal_scope(authority.profile_id).get('TERMINAL_ENV')
+    except TerminalPolicyUnavailable as exc:
+        raise AuthorityRefusal('storage_unavailable', field='terminal',
+                               detail='the profile terminal policy cannot be read') from exc
+    _require_host_backend(backend)
+    return process_cwd()
+
+
+def _require_host_backend(name):
+    backend = str(name or '').strip().lower()
     if backend not in _LOCAL_BACKENDS:
         raise AuthorityRefusal('unsupported_terminal_backend', field='terminal.backend', detail=backend)
-    from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
-    # No prompt here, so anything the agent's gate would ask about is refused, including a command
-    # the scanners could not read to the end (detect_dangerous_command reports that too).
-    if detect_hardline_command(command)[0] or detect_dangerous_command(command)[0]:
-        raise AuthorityRefusal('dangerous_command')
-    return await asyncio.to_thread(_run, command, policy.cwd)
 
 
 def _run(command, cwd):

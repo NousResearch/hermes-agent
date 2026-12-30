@@ -25,6 +25,13 @@ _SCOPES = frozenset({'profile', 'host'})
 DASHBOARD_LOGIN = 'dashboard-login'
 
 
+def interactive_grant() -> frozenset[str]:
+    """The whole capability set an interactive client (the Desktop's own socket) is minted with.
+    A session-less verb that acts for the user's own client requires it in full, never one of its
+    capabilities alone (#143503 review)."""
+    return _PURPOSE_CAPABILITIES['interactive']
+
+
 class TicketStore:
     TTL_SECONDS = 30
     MAX_ENTRIES = 1024

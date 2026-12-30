@@ -50,6 +50,7 @@ def test_the_excerpt_starts_at_the_first_failing_assertion_and_drops_timestamps(
 @pytest.mark.parametrize(("step", "log", "infra"), [
     ("Run ./.github/actions/setup-pm", "", True),
     ("Set up job", "", True),
+    ("Checkout code", "", True),
     ("", "", True),  # no step failed: the runner was lost
     ("Stage macOS packages and feed inputs to R2", "2026-12-08T09:41:02.1739980Z TimeoutError: Operation timed out", True),
     ("Fetch one exact downloadable artifact", "2026-12-08T09:41:00Z curl: (7) Failed to connect to releases.astral.sh", True),

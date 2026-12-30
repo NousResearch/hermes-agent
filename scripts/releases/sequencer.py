@@ -309,7 +309,7 @@ def infra_red(rows: list[dict], read_log) -> bool:
     their aggregators; when only aggregators are red, they are their own cause. ``read_log``
     reads a job's log by id. No blocking red at all is never infra: nothing explains the red.
     """
-    jobs = {row["name"]: row.get("conclusion") for row in rows}
+    jobs = failure_report.conclusions(rows)
     verdict = waiver.verdicts(jobs, [], 0)
     blocking = [row for row in rows if row["name"] in verdict
                 and verdict[row["name"]].verdict is waiver.Verdict.BLOCKING]
@@ -335,7 +335,7 @@ def _run_verdict(repository: str, runs: list[dict], *, claimed_at: datetime, has
     latest = newest_run(runs) if runs else None
     rows = _red_run_rows(repository, latest, run)
     live = _publishable_rows(repository, latest, run)
-    jobs = None if rows is None else {row["name"]: row.get("conclusion") for row in rows}
+    jobs = None if rows is None else failure_report.conclusions(rows)
     state, retry = classify_runs(
         runs, claimed_at=claimed_at, has_draft=has_draft, jobs=jobs, waivers=waivers,
         infra=rows is not None and latest is not None and (latest.get("run_attempt") or 0) < MAX_ATTEMPTS
@@ -346,7 +346,7 @@ def _run_verdict(repository: str, runs: list[dict], *, claimed_at: datetime, has
     if state == "green" and jobs is not None and latest is not None:
         auto = waiver.auto_waived(jobs, waivers, latest["id"])
     if state == "green" and live is not None:
-        live_jobs = {row["name"]: row.get("conclusion") for row in live}
+        live_jobs = failure_report.conclusions(live)
         auto, pending = waiver.failed_tests(live_jobs), waiver.pending_in_run(live_jobs)
     why = ("no Stable Release run yet" if latest is None else
            f"run {latest.get('id')} attempt {latest.get('run_attempt')} "

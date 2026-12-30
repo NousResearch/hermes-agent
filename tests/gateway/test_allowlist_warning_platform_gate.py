@@ -24,8 +24,13 @@ def _runner(platforms, tmp_path):
         ({Platform.API_SERVER: PlatformConfig(enabled=True, extra={"key": "k" * 40})}, False),
         ({Platform.API_SERVER: PlatformConfig(enabled=True), Platform.TELEGRAM: PlatformConfig(enabled=True)}, True),
         ({Platform.TELEGRAM: PlatformConfig(enabled=False)}, False),
+        ({Platform.RELAY: PlatformConfig(enabled=True)}, False),
+        ({Platform.RELAY: PlatformConfig(enabled=True), Platform.TELEGRAM: PlatformConfig(enabled=True)}, True),
     ],
-    ids=["api_server_only", "api_server_plus_telegram", "telegram_disabled"],
+    ids=[
+        "api_server_only", "api_server_plus_telegram", "telegram_disabled",
+        "relay_only", "relay_plus_telegram",
+    ],
 )
 def test_allowlist_warning_requires_an_enabled_messaging_platform(
     monkeypatch, tmp_path, caplog, platforms, expect_warning,

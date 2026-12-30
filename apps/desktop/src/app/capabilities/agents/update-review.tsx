@@ -6,13 +6,13 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { useI18n } from '@/i18n'
 import type { CronJob } from '@/types/cron'
 
-import { useDeliveryLabel } from '../../routines/routine-detail'
 import { useRoutinesCopy } from '../../routines/routines-copy'
 import { catalogLabel } from '../catalog/catalog-data'
 
 import { Footer } from './agent-footer'
 import type { AppPackUpdate, useAppPack } from './app-pack'
 import { useAppPackCopy } from './app-pack-copy'
+import { useMarketDelivery } from './delivery-label'
 import { useMarketCopy } from './market-copy'
 import { scheduleLabel, useScheduleWords } from './schedule-label'
 
@@ -74,7 +74,7 @@ function RoutineChange({ routine, choices, disabled, onChange }: ChoiceProps & {
   const c = useAppPackCopy()
   const market = useMarketCopy()
   const words = useScheduleWords()
-  const deliveryLabel = useDeliveryLabel()
+  const deliveryLabel = useMarketDelivery()
   const { id, name, before, after, files, active, pauses, can_keep: canKeep } = routine
   const { keepRunning } = choices
   const kept = keepRunning.includes(id)

@@ -11,13 +11,13 @@ import type { CronJob } from '@/types/cron'
 
 import { agentOverviewQueries } from '../../agent-settings/overview-queries'
 import { CRON_ROUTE } from '../../routes'
-import { useDeliveryLabel } from '../../routines/routine-detail'
 import { routinePaused, routineSpent, routineStatus, routineTitle } from '../../routines/routine-model'
 import { describeSchedule, type ScheduleWords } from '../../routines/routine-schedule'
 import { useRoutinesCopy } from '../../routines/routines-copy'
 
 import { useAppPackCopy } from './app-pack-copy'
 import { type AppPackOwner, isAppPackOwner } from './app-pack-install'
+import { useMarketDelivery } from './delivery-label'
 import { scheduleLabel, useScheduleWords } from './schedule-label'
 import { SetupCard } from './setup-card'
 
@@ -44,7 +44,7 @@ export function MarketRoutines({ owner, routines, busy, onBusyChange }: MarketRo
   const pack = useAppPackCopy()
   const routineCopy = useRoutinesCopy()
   const words = useScheduleWords()
-  const deliveryLabel = useDeliveryLabel()
+  const deliveryLabel = useMarketDelivery()
   const client = useQueryClient()
   const [toggling, setToggling] = useState<string | null>(null)
   const [error, setError] = useState<string>()
@@ -189,7 +189,7 @@ export function RemovedRoutines({ owner }: { owner: AppPackOwner }) {
   const pack = useAppPackCopy()
   const routineCopy = useRoutinesCopy()
   const words = useScheduleWords()
-  const deliveryLabel = useDeliveryLabel()
+  const deliveryLabel = useMarketDelivery()
   const query = useQuery({
     ...agentOverviewQueries.routines({ connectionId: owner.connectionId, profile: owner.profile }),
     networkMode: 'always',

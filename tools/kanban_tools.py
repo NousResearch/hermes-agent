@@ -902,8 +902,10 @@ def _handle_schedule(args: dict, **kw) -> str:
     raw_reason = args.get("reason")
     _check(raw_reason is None or isinstance(raw_reason, str), "reason must be a string")
     reason = _redact(raw_reason.strip()) if raw_reason and raw_reason.strip() else None
-    until = args.get("until")
-    _check(until is None or isinstance(until, str), "until must be a string")
+    raw_until = args.get("until")
+    _check(raw_until is None or isinstance(raw_until, str), "until must be a string")
+    until = raw_until.strip() if raw_until and raw_until.strip() else None
+    _check(reason or until, "kanban_schedule needs `until` or a `reason`")
     with _board(args.get("board")) as (kb, conn):
         # The goal loop treats ``scheduled`` as terminal like ``blocked``, so
         # parking would bypass the completion judge (see kanban_block, #38696).

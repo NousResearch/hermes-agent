@@ -612,6 +612,28 @@ def test_schedule_exposed_to_codex_runtime_workers():
     assert "kanban_schedule" in EXPOSED_TOOLS
 
 
+def test_schedule_requires_reason_or_until(worker_env):
+    """#180011: kanban_schedule({}) must fail without parking the card."""
+    from tools import kanban_tools as kt
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+
+    tid = worker_env
+    for empty_args in ({}, {"reason": "   ", "until": "  "}):
+        d = json.loads(kt._handle_schedule(empty_args))
+        assert "until" in d.get("error", "") and "reason" in d.get("error", "")
+
+    conn = kbc.connect()
+    try:
+        assert kb.get_task(conn, tid).status == "running"
+    finally:
+        conn.close()
+
+    # A reason without until stays allowed for event waits.
+    ok_res = json.loads(kt._handle_schedule({"reason": "waiting for webhook"}))
+    assert ok_res.get("ok") is True and ok_res.get("status") == "scheduled"
+
+
 def test_block_dependency_without_open_parent_is_rekinded(worker_env):
     """kind=dependency with no incomplete parent must not park in todo; the
     tool reports the landed kind and tells the worker why."""

@@ -237,13 +237,13 @@ def _skill_dir_roots(container_base: str) -> Iterator[tuple[Path, str]]:
     project-local at ``<base>/project_skills/<i>`` (own namespace so paths stay stable if external_dirs change).
     """
     base = container_base.rstrip("/")
-    skills_dir = get_hermes_home() / "skills"
-    if skills_dir.is_dir():
-        yield skills_dir, f"{base}/skills"
     try:
-        from agent.skill_utils import get_external_skills_dirs, get_project_skills_dirs
+        from agent.skill_utils import get_external_skills_dirs, get_project_skills_dirs, skill_root_allowed
     except ImportError:
         return
+    skills_dir = get_hermes_home() / "skills"
+    if skills_dir.is_dir() and skill_root_allowed(skills_dir):
+        yield skills_dir, f"{base}/skills"
     for label, dirs in (("external_skills", get_external_skills_dirs()), ("project_skills", get_project_skills_dirs())):
         yield from ((d, f"{base}/{label}/{idx}") for idx, d in enumerate(dirs) if d.is_dir())
 

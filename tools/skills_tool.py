@@ -633,7 +633,9 @@ def _host_skills(fn):
 def skills_list(category: str | None = None, task_id: str | None = None) -> str:
     """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity."""
     try:
-        _skills_dir().mkdir(parents=True, exist_ok=True)
+        local = _skills_dir()
+        if skill_utils.skill_root_allowed(local):
+            local.mkdir(parents=True, exist_ok=True)
         all_skills = find_all_skills()
         try:
             from hermes_cli.plugins import discover_plugins, get_plugin_manager

@@ -964,6 +964,7 @@ export interface ModelOptionProvider {
   usage_free_models?: string[] | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
+  selection_warnings?: Record<string, string> | null
   [key: string]: unknown
 }
 /** ``hermes_cli/inventory.py::_apply_capabilities``. */
@@ -4447,6 +4448,7 @@ export interface CommandCatalogMeta {
   argument_mode?: ArgumentMode | null
   desktop?: string | null
   desktop_subcommands?: string[] | null
+  desktop_bare_only?: boolean | null
   slash_exec?: boolean | null
 }
 export type ArgumentMode = 'options' | 'text' | 'mixed'

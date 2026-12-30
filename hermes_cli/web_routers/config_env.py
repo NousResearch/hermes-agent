@@ -32,11 +32,13 @@ from hermes_cli.web_server_profiles import (
 )
 from fastapi import HTTPException, Request
 from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge, _normalize_root_model_keys
+from hermes_cli.config_store import locked_config_keys
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
 from hermes_cli.web_models import ConfigUpdate, EnvVarUpdate, EnvVarDelete, EnvVarReveal, CustomEndpointUpdate
 from typing import Any, Dict, List, Optional, Tuple
+from utils.url_safety import is_cloud_metadata_host
 
 _log = logging.getLogger("hermes_cli.web_server")
 config_router = APIRouter()
@@ -235,11 +237,17 @@ def _schema_path_sig(path: str) -> Optional[tuple[int, int]]:
 
 
 def _schema_fingerprint(home_str: str) -> tuple[Any, ...]:
+    from hermes_cli import managed_scope
+
+    managed_dir = managed_scope.get_managed_dir()
+    managed_path = str(managed_dir / "config.yaml") if managed_dir is not None else None
     return (
         home_str,
         _schema_path_sig(os.path.join(home_str, "config.yaml")),
         _schema_path_sig(os.path.join(home_str, "plugins")),
         _schema_path_sig(os.path.join(home_str, "memories")),
+        managed_path,
+        _schema_path_sig(managed_path) if managed_path is not None else None,
     )
 
 
@@ -248,7 +256,9 @@ def _build_and_encode_schema() -> tuple[bytes, str, str, tuple[Any, ...]]:
     home_str = str(get_hermes_home())
     fp = _schema_fingerprint(home_str)
     fields = _schema_with_dynamic_provider_options()
-    body, etag = _encode_conditional_list({"fields": fields, "category_order": _CATEGORY_ORDER})
+    payload = {"fields": fields, "category_order": _CATEGORY_ORDER,
+               "locked_keys": locked_config_keys(get_hermes_home(), fields)}
+    body, etag = _encode_conditional_list(payload)
     return body, etag, home_str, fp
 
 
@@ -262,8 +272,12 @@ async def get_schema(profile: Optional[str] = None, request: Request = None):
     # /api/ws — for as long as the scan took. asyncio.to_thread copies the
     # contextvar context, so the profile override stays scoped to the worker.
     if request is None or _schema_with_dynamic_provider_options is not _DEFAULT_SCHEMA_BUILDER:
-        fields = await config_scoped_to_thread(profile, _schema_with_dynamic_provider_options)
-        payload = {"fields": fields, "category_order": _CATEGORY_ORDER}
+        def _read():
+            fields = _schema_with_dynamic_provider_options()
+            return fields, locked_config_keys(get_hermes_home(), fields)
+
+        fields, locked = await config_scoped_to_thread(profile, _read)
+        payload = {"fields": fields, "category_order": _CATEGORY_ORDER, "locked_keys": locked}
         if request is None:
             return payload
         from hermes_cli.web_routers.sessions import _conditional_list_response
@@ -1607,6 +1621,30 @@ async def _probe_transport_route(client, base_url: str, mode: str, model: str, h
             f"does not serve the {_TRANSPORT_LABELS[mode]} API. Pick the API mode it does serve.")
 
 
+async def _refuse_metadata_service(request) -> None:
+    """httpx ``request`` hook: a user-entered endpoint never reaches a cloud metadata service. The
+    address is checked on the open connection, before the request is sent, so a name that resolves
+    there is refused too. Loopback, LAN and other link-local model servers stay reachable."""
+    import httpx
+
+    def refuse(host: str) -> None:
+        if is_cloud_metadata_host(host):
+            raise httpx.ConnectError(f"{host} is a cloud metadata service", request=request)
+
+    async def on_event(name: str, info: dict) -> None:
+        if name != "connection.connect_tcp.complete":
+            return
+        stream = info["return_value"]
+        try:
+            refuse((stream.get_extra_info("server_addr") or ("",))[0])
+        except httpx.ConnectError:
+            await stream.aclose()
+            raise
+
+    refuse(request.url.host)
+    request.extensions["trace"] = on_event
+
+
 def _endpoint_probe_client(url: str, timeout: float):
     """httpx client for a user-entered endpoint probe. Local endpoints (loopback, LAN, Tailscale)
     ignore ``HTTP(S)_PROXY``: httpx honours the env/system proxy but not its bypass list, so a
@@ -1614,7 +1652,8 @@ def _endpoint_probe_client(url: str, timeout: float):
     page and the GUI reported "advertised no models" while the CLI saw the model (#63472)."""
     import httpx
     from agent.model_metadata import is_local_endpoint
-    return httpx.AsyncClient(timeout=httpx.Timeout(timeout), trust_env=not is_local_endpoint(url))
+    return httpx.AsyncClient(timeout=httpx.Timeout(timeout), trust_env=not is_local_endpoint(url),
+                             event_hooks={"request": [_refuse_metadata_service]})
 
 
 @router.post("/api/providers/validate")

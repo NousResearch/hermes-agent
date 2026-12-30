@@ -889,6 +889,9 @@ class ClientLifecycleMixin:
             # turn; .env is not this session's credential source, so neither a first look nor a later
             # edit may swap it out (#142362).
             return False
+        from gateway.session_policy import pinned_by_launch
+        if pinned_by_launch(self.base_url):
+            return False  # typed with --base-url: being the registry default does not make it the boot default
         prev = getattr(self, "_env_creds_seen", None)
         current_base = (self.base_url or "").strip().rstrip("/")
         unchanged = base_url == current_base and api_key == self.api_key

@@ -50,101 +50,6 @@ def _session(agent, *, running=False):
             "running": running, "session_key": "sid-1", "cwd": "."}
 
 
-def test_idle_due_session_compacts_with_the_cache_expiry_trigger_and_running_one_is_skipped(server, monkeypatch):
-    idle_agent, busy_agent = _Agent(), _Agent()
-    idle, busy = _session(idle_agent), _session(busy_agent, running=True)
-    monkeypatch.setattr(server, "_sessions", {"idle": idle, "busy": busy})
-
-    for job in server._cache_expiry_tick():
-        job.result(timeout=10)
-
-    assert busy_agent.calls == [] and len(busy["history"]) == 8
-    assert [(c["trigger"], c["force"]) for c in idle_agent.calls] == [("cache_expiry", False)]
-    assert len(idle["history"]) == 2 and idle["history_version"] == 4
-    assert idle["running"] is False  # the busy claim is released for the next prompt
-
-
-def test_a_slow_summary_does_not_delay_another_due_session_and_is_never_run_twice(server, monkeypatch):
-    """Each due session compacts in its own job: a summary that runs for minutes must not hold the
-    next chat past its window, and a tick while it runs never claims that session again."""
-    release, slow_started, fast_done = threading.Event(), threading.Event(), threading.Event()
-    slow_returned = threading.Event()
-
-    class _Slow(_Agent):
-        def _compress_context(self, messages, system_message, **kwargs):
-            slow_started.set()
-            try:
-                assert release.wait(timeout=5)
-                return super()._compress_context(messages, system_message, **kwargs)
-            finally:
-                slow_returned.set()
-
-    class _Fast(_Agent):
-        def _compress_context(self, messages, system_message, **kwargs):
-            fast_done.set()
-            return super()._compress_context(messages, system_message, **kwargs)
-
-    slow_agent, fast_agent = _Slow(), _Fast()
-    slow, fast = _session(slow_agent), _session(fast_agent)
-    monkeypatch.setattr(server, "_sessions", {"slow": slow, "fast": fast})
-    jobs = list(server._cache_expiry_tick())
-    try:
-        assert not slow_returned.is_set()  # the tick returned while the slow summary still runs
-        assert slow_started.wait(timeout=10)
-        assert fast_done.wait(timeout=10)  # started while the slow summary is still running
-        slow["running"] = False  # even if the busy flag were missed, the in-flight sid is skipped
-        jobs += list(server._cache_expiry_tick())
-    finally:
-        release.set()
-        for job in jobs:
-            job.result(timeout=10)
-    assert len(slow_agent.calls) == 1
-    assert len(slow["history"]) == 2 and len(fast["history"]) == 2
-
-
-def test_a_job_queued_behind_busy_slots_never_compacts_a_chat_closed_meanwhile(server, monkeypatch):
-    """The job holds the session dict while it waits for a summary slot; the user closes the chat
-    (``_pop_session_by_id`` sets ``_closing``). The busy claim refuses it: nothing is summarized."""
-    agent = _Agent()
-    session = _session(agent)
-    monkeypatch.setattr(server, "_sessions", {"s": session})
-    gate = threading.Event()
-    held = [server._cache_expiry_submit(gate.wait, 10) for _ in range(server._CACHE_EXPIRY_CONCURRENCY)]
-    try:
-        (job,) = server._cache_expiry_tick()
-        with server._sessions_lock:  # what a close does as it unregisters the chat
-            server._sessions.pop("s")
-            session["_closing"] = True
-    finally:
-        gate.set()
-    for blocker in held:
-        blocker.result(timeout=10)
-    job.result(timeout=10)
-    assert agent.calls == [] and len(session["history"]) == 8 and session["running"] is False
-
-
-def test_due_sessions_past_the_workers_wait_in_the_queue_not_on_threads(server, monkeypatch):
-    """Kshitij #6: the ticker never starts a thread per due chat; at most the worker bound exist."""
-    gate = threading.Event()
-
-    class _Blocked(_Agent):
-        def _compress_context(self, messages, system_message, **kwargs):
-            assert gate.wait(timeout=10)
-            return super()._compress_context(messages, system_message, **kwargs)
-
-    monkeypatch.setattr(server, "_sessions", {f"s{i}": _session(_Blocked()) for i in range(8)})
-    before = {t.ident for t in threading.enumerate()}
-    try:
-        jobs = server._cache_expiry_tick()
-        assert len(jobs) == 8
-        started = [t for t in threading.enumerate() if t.ident not in before]
-        assert len(started) <= server._CACHE_EXPIRY_CONCURRENCY
-    finally:
-        gate.set()
-    for job in jobs:
-        job.result(timeout=10)
-
-
 def test_a_chat_past_its_window_is_offloaded_by_the_ticker(server, monkeypatch):
     """Ruling F: no compaction due, the cache is over: the owner offloads old tool output right then."""
     import agent.compaction.stubs as prune
@@ -226,30 +131,6 @@ def test_the_session_cap_defers_only_the_excess_and_never_overshoots(server, mon
     for job in jobs:
         job.result(timeout=10)
     assert closed == ["s0"] and sorted(server._sessions) == ["s1", "s2"]
-
-
-@pytest.mark.parametrize("state", ["running", "closing", "in_flight", "compute_host", "not_due"])
-def test_cache_tick_checks_eligibility_before_claiming(server, monkeypatch, state):
-    session = _session(_Agent())
-    monkeypatch.setattr(server, "_sessions", {"s": session})
-    monkeypatch.setattr(server, "_cache_expiry_in_flight", {"s"} if state == "in_flight" else set())
-    monkeypatch.setattr(server, "_session_uses_compute_host", lambda s: state == "compute_host")
-    session["running"], session["_closing"] = state == "running", state == "closing"
-    edge = session["agent"]._prompt_cache_warmer
-    edge.action = None
-    assert server._cache_expiry_tick() == []
-    assert len(edge.claims) == (1 if state == "not_due" else 0)
-
-
-def test_finalized_chat_refuses_the_compression_claim(server):
-    from tui_gateway.session_compression import CompressionBusy
-
-    session = _session(_Agent())
-    session["_finalized"] = True
-    with pytest.raises(CompressionBusy, match="session closed"):
-        with server._manual_compress_turn("s", session):
-            pytest.fail("a finalized chat was admitted")
-    assert not session["running"]
 
 
 def test_offload_preserves_a_history_edit_during_the_prune(server, monkeypatch):

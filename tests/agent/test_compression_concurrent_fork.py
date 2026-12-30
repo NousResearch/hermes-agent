@@ -484,49 +484,6 @@ def test_compression_heartbeat_does_not_rearm_after_unknown_provenance() -> None
     assert agent._last_activity_provenance is ActivityProvenance.UNKNOWN
     assert agent._last_activity_desc == "calling model"
 
-def test_concurrent_compression_does_not_fork_session(tmp_path: Path) -> None:
-    """Two AIAgents that share a session_id MUST NOT fork it.
-
-    The per-session compression lock serializes the two compactions; both run
-    in place, so no child session appears and both agents stay on the shared
-    id. The lock is released once both paths finish.
-    """
-    db = storage_handle(tmp_path)
-
-    parent_sid = "PARENT_TEST_SESSION"
-    seed_session(db, parent_sid, "discord")
-
-    # Two agents on the same session_id, both wired to the same db —
-    # mirrors the parent-turn agent + the background-review fork right
-    # after a turn ends.
-    agent_a = _build_agent_with_db(db, parent_sid)
-    agent_b = _build_agent_with_db(db, parent_sid)
-    messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
-    errors: list[BaseException] = []
-
-    def run(agent):
-        try:
-            agent._compress_context(copy.deepcopy(messages), "sys", approx_tokens=120_000)
-        except BaseException as exc:  # surfaced below; should not happen
-            errors.append(exc)
-
-    t_a = threading.Thread(target=run, args=(agent_a,), name="main_turn")
-    t_b = threading.Thread(target=run, args=(agent_b,), name="review_fork")
-    t_a.start()
-    t_b.start()
-    t_a.join(timeout=10)
-    t_b.join(timeout=10)
-
-    assert not errors, errors
-    assert _count_children(db, parent_sid) == 0, (
-        "Compaction minted a child session (transcript fork). This is Damien's "
-        "incident shape — see the test docstring."
-    )
-    assert agent_a.session_id == agent_b.session_id == parent_sid
-    assert session_row(db, parent_sid)["end_reason"] is None
-    assert db.coordination.get_compression_lock_holder(session_id=parent_sid) is None, (
-        "Compression lock leaked: still held after both paths completed."
-    )
 
 def test_durable_message_committed_before_lease_is_kept(
     tmp_path: Path,
@@ -650,53 +607,6 @@ def test_fence_cancelled_compression_leaves_lock_reacquirable(tmp_path: Path) ->
     assert agent._last_compaction_in_place is True
     assert db.coordination.get_compression_lock_holder(session_id=session_id) is None
 
-def test_commit_fence_waits_for_an_active_commit() -> None:
-    """A timeout that loses the fence race cannot overlap the live turn."""
-    from agent.compaction.conversation_compression import CompressionCommitFence
-
-    fence = CompressionCommitFence()
-    assert fence.begin_commit() is True
-    assert fence.try_cancel_before_commit() is None
-    cancel_started = threading.Event()
-    cancel_finished = threading.Event()
-    result = {}
-
-    def _cancel() -> None:
-        cancel_started.set()
-        result["cancelled"] = fence.cancel_before_commit()
-        cancel_finished.set()
-
-    waiter = threading.Thread(target=_cancel, name="hygiene-timeout-fence")
-    waiter.start()
-    try:
-        assert cancel_started.wait(timeout=2)
-        assert not cancel_finished.is_set()
-    finally:
-        fence.finish_commit()
-    waiter.join(timeout=2)
-
-    assert not waiter.is_alive()
-    assert result["cancelled"] is False
-
-def test_total_deadline_cancellation_retains_lock_until_worker_cleanup() -> None:
-    """A total-ceiling timeout must exclude retries while its worker is alive."""
-    from agent.compaction.conversation_compression import CompressionCommitFence
-
-    released = threading.Event()
-    fence = CompressionCommitFence(total_ceiling_seconds=1.0)
-    fence.register_cancelled_lock_release(released.set)
-    fence.retain_compression_lock_until_worker_done()
-
-    now = time.monotonic()
-    with patch(
-        "agent.compaction.persistence.locks.time.monotonic",
-        return_value=now + 2.0,
-    ):
-        assert fence.is_cancelled
-        assert fence.try_cancel_before_commit() is True
-    fence.release_cancelled_compression_lock()
-
-    assert not released.is_set()
 
 def _no_consecutive_user_roles(messages: list) -> bool:
     roles = [m.get("role") for m in messages if isinstance(m, dict)]

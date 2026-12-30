@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from agent.subagents.steer_notice import missed_steer_note
 from acp_adapter.tools import (
     build_tool_complete,
     build_tool_start,
@@ -144,6 +145,23 @@ class TestBuildToolComplete:
         assert "TODO: fix this" in text
         assert "Results truncated" in text
         assert result.raw_output is None
+
+
+    def test_delegate_result_renders_each_typed_missed_steer_once_beside_summary_and_error(self):
+        """A steer accepted after a child's last delivery boundary rides only as the typed ``missed_steer``
+        field; the ACP delegation result names it with the single owner's wording, after the exact summary."""
+        summary = '{"city": "Berlin"}'
+        result = build_tool_complete("tc-deleg", "delegate_task", json.dumps({"results": [
+            {"task_index": 0, "status": "completed", "summary": summary, "missed_steer": "use metric units"},
+            {"task_index": 1, "status": "failed", "summary": "", "error": "boom", "missed_steer": "check auth"},
+            {"task_index": 2, "status": "completed", "summary": "plain"},
+        ]}))
+        text = result.content[0].content.text
+        first, second, third = text.split("\n\n")[1:]
+        assert first.splitlines()[1:] == [summary, missed_steer_note("use metric units")]
+        assert second.splitlines()[1:] == ["Error: boom", missed_steer_note("check auth")]
+        assert "steer did not land" not in third
+        assert text.count("steer did not land") == 2
 
 
     def test_build_tool_complete_generically_formats_unknown_json_dict_without_raw_output(self):

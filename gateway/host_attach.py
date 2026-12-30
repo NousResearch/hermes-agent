@@ -343,7 +343,10 @@ def _coexisting_gateways(owner: Optional[HostGateway]):
         peer = HostGateway(pid, home, (), served_known=False)
         # A peer that just started (the multiplexer won the host lock a moment ago) has a live
         # pid before its control socket binds: give it the same bounded window as the owner.
-        identity = poll_until(lambda: _matching_peer_identity(peer, home), ATTACH_CHANNEL_WAIT_S, _CHANNEL_POLL_S)
+        identity = poll_until(lambda: live_gateway_pid_for_home(home) != pid or _matching_peer_identity(peer, home),
+                              ATTACH_CHANNEL_WAIT_S, _CHANNEL_POLL_S)
+        if identity is True:  # it exited while we waited
+            continue
         if identity is not None:
             peer = HostGateway(pid, home, _served_from_identity(identity),
                                standalone=identity.get("multiplex") is False)

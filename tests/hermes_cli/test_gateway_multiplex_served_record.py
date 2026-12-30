@@ -69,6 +69,7 @@ def test_a_restarted_gateway_never_answers_with_the_previous_ones_roster(served_
     """The old roster listed ``coder``; coder then opted out. Read as the new gateway's word, it refused coder's
     own gateway for good (#152451). It counts as unpublished until the new process writes its own."""
     from gateway import status
+    from hermes_cli import profiles
     from hermes_cli.gateway_multiplex_served import recorded_served_profiles
     state = served_root / "gateway_state.json"
     state.write_text(json.dumps({**json.loads(state.read_text()), "pid": os.getpid() + 1}))
@@ -77,6 +78,7 @@ def test_a_restarted_gateway_never_answers_with_the_previous_ones_roster(served_
     assert recorded_served_profiles() is None  # live, but has written nothing yet
     assert status.write_runtime_status(gateway_state="starting", wait_timeout=10)
     assert json.loads(state.read_text())["pid"] == os.getpid() and recorded_served_profiles() is None
+    assert profiles._live_default_multiplexer()  # it already holds the homes: a rename has to ask it first
     assert status.write_runtime_status(served_profiles=["default"], wait_timeout=10)
     assert recorded_served_profiles() == ["default"]
 

@@ -146,7 +146,10 @@ describe('secret-shaped fields', () => {
 
   it.each([
     ['inside a secret element', '<div data-secret><select>OPTIONS</select></div>'],
-    ['tied to a filled password field', '<input type="password" aria-describedby="hint" /><select id="hint">OPTIONS</select>'],
+    [
+      'tied to a filled password field',
+      '<input type="password" aria-describedby="hint" /><select id="hint">OPTIONS</select>'
+    ],
     ['with an option tied to one', '<input type="password" aria-describedby="hint" /><select>OPTIONS</select>']
   ])('keeps the options of a dropdown %s on the page', (_where, html) => {
     const id = html.includes('id="hint"') ? '' : ' id="hint"'
@@ -198,7 +201,8 @@ describe('secret-shaped fields', () => {
     page('<input id="pw" type="password" /><button>Show</button>')
     const pw = document.getElementById('pw') as HTMLInputElement
     pw.value = 'Made-Up-Secret-123'
-    const trip = () => (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
+    const trip = () =>
+      (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
 
     trip()
     pw.type = 'text'
@@ -245,8 +249,14 @@ describe('elements tied to a password field by markup', () => {
   const ties: [string, string][] = [
     ['label[for]', '<label id="target" for="pw">@</label><input id="pw" type="password" />'],
     ['a wrapping label', '<label id="target" tabindex="0">@ <input /><input id="pw" type="password" /></label>'],
-    ['an aria-labelledby source', '<button id="target">@</button><input id="pw" type="password" aria-labelledby="no target" />'],
-    ['an aria-describedby hint', '<p id="target" tabindex="0">@</p><input id="pw" type="password" aria-describedby="no target" />'],
+    [
+      'an aria-labelledby source',
+      '<button id="target">@</button><input id="pw" type="password" aria-labelledby="no target" />'
+    ],
+    [
+      'an aria-describedby hint',
+      '<p id="target" tabindex="0">@</p><input id="pw" type="password" aria-describedby="no target" />'
+    ],
     [
       'a focusable child of a hint',
       '<p id="hint">Strength <a id="target" href="#x">@</a></p><input id="pw" type="password" aria-describedby="hint" />'
@@ -298,7 +308,10 @@ describe('elements tied to a password field by markup', () => {
   // no-break space is part of an id.
   it('follows an id that contains a no-break space as one id', () => {
     const odd = 'target\u00a0hint'
-    show(`<button title="Check">${held}</button><output tabindex="0">${held}</output><input id="pw" type="password" />`, held)
+    show(
+      `<button title="Check">${held}</button><output tabindex="0">${held}</output><input id="pw" type="password" />`,
+      held
+    )
     document.querySelector('button')!.id = odd
     document.getElementById('pw')!.id = odd + '\u00a0pw'
     document.querySelector('input')!.setAttribute('aria-describedby', `gone\t${odd}\n`)
@@ -319,7 +332,9 @@ describe('elements tied to a password field by markup', () => {
     show(html, 'Password')
 
     expect(inventory({}).elements?.map(e => e.label)).toContain('Password')
-    expect(actInPage(document, {}, { kind: 'locate', selector: '#target' }).acted).toMatch(/^looking at \w+ "Password"$/)
+    expect(actInPage(document, {}, { kind: 'locate', selector: '#target' }).acted).toMatch(
+      /^looking at \w+ "Password"$/
+    )
   })
 
   it('falls back to the next name the element offers', () => {
@@ -356,7 +371,11 @@ describe('elements tied to a password field by markup', () => {
   })
 
   it('leaves an element with no tie to the field alone, whatever the field holds', () => {
-    show('<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>', 'x', '1')
+    show(
+      '<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>',
+      'x',
+      '1'
+    )
 
     expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-password', 'btn-step-1-of-2'])
   })
@@ -391,8 +410,14 @@ describe('elements tied to a password field by markup', () => {
     document.getElementById('pw')!.setAttribute('aria-describedby', 'gone ' + (odd + ' ').repeat(300))
 
     for (const engine of [actInPage, injected()]) {
-      expect(engine(document, {}, { kind: 'elements' }).elements?.map(e => e.label)).toEqual(['Save changes', 'Close', ''])
-      expect(engine(document, {}, { kind: 'locate', selector: 'button' }).acted).toBe('looking at button "Save changes"')
+      expect(engine(document, {}, { kind: 'elements' }).elements?.map(e => e.label)).toEqual([
+        'Save changes',
+        'Close',
+        ''
+      ])
+      expect(engine(document, {}, { kind: 'locate', selector: 'button' }).acted).toBe(
+        'looking at button "Save changes"'
+      )
     }
   })
 
@@ -939,6 +964,122 @@ describe('click', () => {
   })
 })
 
+describe('locate aims at the part of the target that is on screen', () => {
+  // A full-width field on a page laid out wider than the pane: scrollIntoView
+  // brings its leading edge in, and its box centre sits past the right edge.
+  it('aims a field wider than the viewport inside the viewport', () => {
+    const holder = page('<label for="name">App name</label><input id="name" style="width: 3000px">')
+    inventory(holder)
+
+    const found = actInPage(document, holder, { kind: 'locate', selector: '#name' })
+
+    expect(found.success).toBe(true)
+    expect(found.point!.x).toBeGreaterThanOrEqual(0)
+    expect(found.point!.x).toBeLessThan(window.innerWidth)
+  })
+
+  it('aims inside the clipping container rather than at the hidden half', () => {
+    const holder = page(
+      '<div style="overflow: hidden; width: 300px"><input id="name" style="left: 200px; width: 400px"></div>'
+    )
+    const field = document.getElementById('name')!
+    // jsdom cannot hit-test; stand in a page where only the visible slice of
+    // the field (x 200-300) is the field, and the rest belongs to the page.
+    ;(document as unknown as { elementFromPoint: (x: number) => Element }).elementFromPoint = (x: number) =>
+      x >= 200 && x < 300 ? field : document.body
+
+    const found = actInPage(document, holder, { kind: 'locate', selector: '#name' })
+
+    expect(found.point!.x).toBeGreaterThanOrEqual(200)
+    expect(found.point!.x).toBeLessThan(300)
+  })
+
+  it('still reports a target with nothing on screen as off-screen', () => {
+    const holder = page('<input id="name" style="left: 5000px; width: 200px">')
+
+    const found = actInPage(document, holder, { kind: 'locate', selector: '#name' })
+
+    expect(found.point!.x).toBeGreaterThan(window.innerWidth)
+  })
+
+  it('steps around a badge, and names what covers the whole target', () => {
+    const holder = page(
+      '<div id="stack"><button id="pay" style="width: 300px">Pay</button>' +
+        '<div id="notice"><b id="word">Cookie</b> notice</div></div>'
+    )
+
+    const [pay, word] = ['pay', 'word'].map(id => document.getElementById(id)!)
+    const locate = () => actInPage(document, holder, { kind: 'locate', selector: '#pay' })
+    document.elementFromPoint = (x: number) => (x > 100 && x < 200 ? word : pay)
+
+    expect(locate().blocked).toBeUndefined()
+    expect(locate().point!.x).toBeLessThanOrEqual(100)
+
+    document.elementFromPoint = () => word
+
+    expect(locate().blocked).toBe('is covered by div "Cookie notice" (selector to click it: #word)')
+  })
+
+  it.each([
+    ['a sibling with no id', '<p><input id="t"><span class="c">Message</span></p><p><span>Other</span></p>'],
+    [
+      'a span with an id in a plain wrapper',
+      '<div><input id="t"><div><span class="c" id="go">Message</span></div></div>'
+    ],
+    ['one of many with a shared test id', '<a data-testid="x">1</a><b id="t">T</b><a data-testid="x" class="c">2</a>']
+  ])('gives a selector for the very element on top: %s', (_, html) => {
+    const holder = page(html)
+    const top = document.querySelector('.c')!
+    document.elementFromPoint = () => top
+
+    const { blocked } = actInPage(document, holder, { kind: 'locate', selector: '#t' })
+    const selector = /selector to click it: (.+)\)$/.exec(blocked ?? '')?.[1]
+
+    expect(Array.from(document.querySelectorAll(selector!))).toEqual([top])
+    expect(actInPage(document, holder, { kind: 'locate', selector }).blocked).toBeUndefined()
+  })
+
+  it.each([
+    [
+      'the text of a card under its stretched link',
+      '<div><h3 id="t">Title</h3><a href="/x" class="c">Read</a></div>',
+      false
+    ],
+    ['a button under a stretched link', '<div><button id="t">Save</button><a href="/x" class="c">Read</a></div>', true],
+    ['a checkbox under its drawn box', '<div><input type="checkbox" id="t"><i class="c"></i></div>', false],
+    ['one of two checkboxes in a box', '<div><input type="checkbox" id="t"><input><i class="c"></i></div>', true],
+    ['a control in its own wrapper', '<div class="c"><button id="t">Save</button></div>', false],
+    ['a control under the veil of a form', '<div class="c"><button id="t">Save</button><button>No</button></div>', true]
+  ])('knows a cover that belongs to its target: %s', (_, html, refused) => {
+    const holder = page(html)
+    const top = document.querySelector('.c')!
+    const link = top.closest('a')
+    document.elementFromPoint = () => top
+
+    // The link's own box is only its words; its ::after covers the card.
+    if (link) {
+      link.getBoundingClientRect = () => new DOMRect(0, 500, 10, 10)
+    }
+
+    expect(!!actInPage(document, holder, { kind: 'locate', selector: '#t' }).blocked).toBe(refused)
+  })
+
+  it('takes the drawn box of a checkbox as the checkbox', () => {
+    const holder = page('<label id="agree"><input type="checkbox" id="real"><i id="drawn"></i>Agree</label>')
+    document.elementFromPoint = () => document.getElementById('drawn')
+
+    expect(actInPage(document, holder, { kind: 'locate', selector: '#real' }).blocked).toBeUndefined()
+  })
+
+  it('leaves an ordinary on-screen target aimed at its centre', () => {
+    const holder = page('<button id="save" style="left: 100px; width: 80px">Save</button>')
+
+    const found = actInPage(document, holder, { kind: 'locate', selector: '#save' })
+
+    expect(found.point).toEqual({ x: 140, y: 20 })
+  })
+})
+
 describe('stale refs', () => {
   it('names an unknown ref rather than acting on whatever is nearby', () => {
     const holder = page('<button>Only</button>')
@@ -1086,7 +1227,10 @@ describe('dropdown', () => {
     country.addEventListener('change', () => {
       document.getElementById('region')!.outerHTML =
         '<select id="region" aria-label="Region"><option>Ontario</option><option>Quebec</option></select>'
-      document.getElementById('account')!.outerHTML = account.replace('</select>', '<option>Made-Up-Secret-2</option></select>')
+      document.getElementById('account')!.outerHTML = account.replace(
+        '</select>',
+        '<option>Made-Up-Secret-2</option></select>'
+      )
     })
 
     const listed = act(document, holder, { kind: 'elements' }).elements!
@@ -1402,6 +1546,49 @@ describe('same-origin frames', () => {
     // Button 10,20 in the inner frame, that frame 100,200 (+7 padding) in the
     // outer one, which sits at 0,0 (+5 border); plus half of its 40px box.
     expect(actInPage(document, holder, { kind: 'locate', selector: '#go' }).point).toEqual({ x: 135, y: 247 })
+  })
+
+  it('says what covers a frame in the page around it, and aims past it where it can', () => {
+    const holder = page('<div id="slot"></div><div id="notice">Cookie notice</div>')
+    const { frame, inner } = frameIn(document.getElementById('slot')!, '<button id="go">Go</button>')
+    const [go, notice] = [inner.getElementById('go')!, document.getElementById('notice')!]
+    const locate = () => actInPage(document, holder, { kind: 'locate', selector: '#go' })
+    inner.elementFromPoint = () => go
+    document.elementFromPoint = () => notice
+
+    expect(locate().blocked).toBe('is covered by div "Cookie notice" (selector to click it: #notice)')
+
+    document.elementFromPoint = (x: number) => (x < 15 ? frame : notice)
+    expect(locate().blocked).toBeUndefined()
+    expect(locate().point!.x).toBeLessThan(15)
+  })
+
+  it('tells the selector of a cover inside a frame only when it leads to that cover', () => {
+    const holder = page('<div id="slot"></div>')
+
+    const { frame, inner } = frameIn(
+      document.getElementById('slot')!,
+      '<button id="go">Go</button><div id="veil">Notice</div>'
+    )
+
+    const told = () => {
+      const { blocked } = actInPage(document, holder, { kind: 'locate', selector: '#go' })
+
+      expect(blocked).toContain('is covered by div "Notice"')
+
+      return /selector to click it: (.+)\)$/.exec(blocked!)?.[1]
+    }
+
+    inner.elementFromPoint = () => inner.getElementById('veil')
+    document.elementFromPoint = () => frame
+    expect(told()).toBe('#veil')
+
+    // The same id in the page around it: `#veil` could mean that one.
+    document.body.insertAdjacentHTML('afterbegin', '<div id="veil">Menu</div>')
+    const selector = told()
+
+    expect(selector).not.toBe('#veil')
+    expect(!selector || actInPage(document, holder, { kind: 'locate', selector }).acted?.includes('Notice')).toBe(true)
   })
 
   it('retires a ref once its frame shows another document', () => {

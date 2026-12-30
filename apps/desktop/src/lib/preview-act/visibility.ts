@@ -35,11 +35,16 @@ export interface VisibilityKit {
   /** Drawn where a scroll can show it, however small or covered. Only a tick
    *  box, radio or file input may be see-through. */
   drawn(el: Element): boolean
+  /** `outer.contains(node)` that also follows slots and shadow hosts. */
+  holds(outer: Element, node: Element): boolean
   /** Still on the page: attached, and so is every frame around it, each still
    *  showing the document the element belongs to. */
   live(el: Element): boolean
   /** In the viewport right now, and not a page-sized wrapper. */
   onScreen(el: Element): boolean
+  /** The frame `el`'s document is shown in, and a point of that document in the
+   *  viewport the frame sits in; null in the top document. */
+  outward(el: Element, x: number, y: number): null | { frame: Element; x: number; y: number }
   /** The element's box in its own document's viewport. */
   rectOf(el: Element): DOMRect
   /** The element's box in the TOP document's viewport, which is where real
@@ -189,6 +194,13 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
     const top = frame.clientTop + ((style && parseFloat(style.paddingTop)) || 0)
 
     return { left: box.left + left * wide, tall, top: box.top + top * tall, wide }
+  }
+
+  const outward = (el: Element, x: number, y: number) => {
+    const frame = frameOf(el)
+    const up = frame && lift(frame)
+
+    return up ? { frame: frame!, x: up.left + x * up.wide, y: up.top + y * up.tall } : null
   }
 
   const place = (el: Element) => {
@@ -561,5 +573,5 @@ export function visibilityKit(doc: Document, win: null | Window, secrets: Secret
 
   const visible = (el: Element): boolean => reach(el) !== ''
 
-  return { bring, drawn, live, onScreen, place, reach, rectOf, shown, visible }
+  return { bring, drawn, holds, live, onScreen, outward, place, reach, rectOf, shown, visible }
 }

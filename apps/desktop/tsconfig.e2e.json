@@ -10,6 +10,7 @@
     "electron/backend-discovery.ts",
     "src/lib/preview-secret.ts",
     "src/lib/preview-act/act-in-page.ts",
+    "src/lib/preview-act/aim.ts",
     "src/lib/preview-act/click-only.ts",
     "src/lib/preview-act/dropdown.ts",
     "src/lib/preview-act/identity.ts",

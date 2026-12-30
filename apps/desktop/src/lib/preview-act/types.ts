@@ -95,6 +95,8 @@ export interface PreviewActAction {
 export interface PreviewActResult {
   /** What the action landed on, for the agent's own log. */
   acted?: string
+  /** locate: why no pointer can reach the target: 'is covered by …'. */
+  blocked?: string
   /** What moved since the last look. Present INSTEAD of `elements` once the
    *  agent holds a baseline for this page. */
   delta?: PreviewActDelta

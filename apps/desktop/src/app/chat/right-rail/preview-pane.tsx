@@ -94,6 +94,7 @@ import { watchPreviewDocumentLifecycle } from './preview-script-runner'
 import { PreviewSignIn, usePreviewSignIn } from './preview-sign-in'
 import { PreviewStartPage } from './preview-start-page'
 import { useKeptTabLocation } from './preview-tab-location'
+import { readPreviewView } from './preview-view'
 import { visitRecorder, watchVisitedPages } from './preview-visits'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
 
@@ -962,15 +963,16 @@ export function PreviewPane({
         throw new Error('preview webview is not ready')
       }
 
+      const started = Date.now()
+
       const text = await withPreviewDeadline(
         signal => readPreviewPageText(webview, signal),
         lifetime.signal
       )
 
-      return {
-        text,
-        ...guestPage(webview)
-      }
+      const page = { text, ...guestPage(webview) }
+
+      return { ...page, view: await readPreviewView(webview, tabId, started, lifetime.signal) }
     })
 
     return () => {

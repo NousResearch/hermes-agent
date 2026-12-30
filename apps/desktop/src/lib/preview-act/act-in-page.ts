@@ -17,7 +17,7 @@
  * imported binding named here would be renamed to something the injected
  * prelude never declared — and it would break in packaged builds only, staying
  * green in dev and in tests. So the core names nothing it does not receive:
- * `kit` carries the naming, visibility, and identity helpers, and
+ * `kit` carries the naming, visibility, identity and aiming helpers, and
  * `actEngineSource` is what assembles them into one injectable string.
  *
  * `actInPage` below is the ordinary in-process entry point. It is NOT
@@ -26,6 +26,8 @@
 
 import { secretKit } from '../preview-secret'
 
+import { aimKit } from './aim'
+import type { AimKit } from './aim'
 import { clickOnlyKit } from './click-only'
 import { dropdownKit } from './dropdown'
 import type { DropdownKit } from './dropdown'
@@ -61,6 +63,7 @@ export type {
 
 /** Everything the core needs that it cannot define for itself. */
 export interface ActKit {
+  aim: AimKit
   dropdown: DropdownKit
   identity: IdentityKit
   naming: NamingKit
@@ -80,6 +83,7 @@ export function buildActKit(doc: Document): ActKit {
   const targets = targetsKit(doc, secrets, visibility)
 
   return {
+    aim: aimKit(doc, secrets, naming, visibility, targets),
     dropdown,
     identity: identityKit(naming),
     naming,
@@ -104,7 +108,7 @@ export function actInPageCore(
 ): PreviewActResult {
   const { anchorOf, labelOf, stableOf } = kit.naming
   const { affinity, coin, shifted } = kit.identity
-  const { bring, live, place, rectOf, visible } = kit.visibility
+  const { bring, live, place, visible } = kit.visibility
 
   holder.live = live
   holder.place = place
@@ -378,11 +382,12 @@ export function actInPageCore(
 
   const fail = (error: string) => answer({ error, success: false })
 
-  /** Center of `el` in viewport coords, for pointer events that read position. */
+  /** Where to point at `el`, for pointer events that read position: in its own
+   *  document's viewport, as they are dispatched there. */
   const pointAt = (el: Element) => {
-    const rect = rectOf(el)
+    const { own } = kit.aim.aimAt(el)
 
-    return { clientX: Math.round(rect.left + rect.width / 2), clientY: Math.round(rect.top + rect.height / 2) }
+    return { clientX: own.x, clientY: own.y }
   }
 
   /** Press Enter in a control and submit the form it belongs to. */
@@ -469,12 +474,14 @@ export function actInPageCore(
       el.focus()
     }
 
-    const spot = place(el)
+    const spot = kit.aim.aimAt(el)
     const tag = el.tagName
 
     return answer({
       acted: 'looking at ' + describe(el),
-      point: { x: Math.round(spot.left + spot.width / 2), y: Math.round(spot.top + spot.height / 2) },
+      // Reported, not refused: a key press needs no pointer.
+      blocked: spot.blocked,
+      point: { x: spot.x, y: spot.y },
       success: true,
       tag,
       // Real typing starts with a select-all to clear the field. On anything
@@ -549,7 +556,7 @@ export function actInPageCore(
       // real editing pipeline the frameworks subscribe to (#98048).
       // ExecCommand is still supported in Chromium webviews (Electron ≥ 33).
       try {
-        el.ownerDocument.execCommand('insertText', false, text)
+        el.ownerDocument.execCommand('insertText', false, text.replace(/\r\n?/g, '\n'))
       } catch {
         // Fallback: direct textContent write + explicit InputEvent for
         // environments where execCommand fails (about:blank, some sandboxed
@@ -649,6 +656,7 @@ export function actEngineSource(): string {
   var clickOnly = (${clickOnlyKit.toString()})(naming, secrets, visibility);
   var targets = (${targetsKit.toString()})(doc, secrets, visibility);
   var kit = {
+    aim: (${aimKit.toString()})(doc, secrets, naming, visibility, targets),
     dropdown: dropdown,
     naming: naming,
     identity: (${identityKit.toString()})(naming),

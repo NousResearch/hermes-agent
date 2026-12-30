@@ -21,6 +21,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -98,6 +99,7 @@ if TYPE_CHECKING:
     from agent.compaction.context_compressor import _HandoffScan
 
 logger = logging.getLogger(__name__)
+_summary_call_route: ContextVar[dict[str, str] | None] = ContextVar("_summary_call_route", default=None)
 
 # ---- 1. Prompt rules -----------------------------------------------------------------------------
 
@@ -1166,16 +1168,15 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         self.summary_model = ""  # empty = use main model
         self._clear_compression_failure_cooldown()  # no cooldown — retry immediately
 
-    def _call_summary_llm(
-        self, messages: list[dict[str, str]], prompt_started_at: float, data_use: frozenset[str] = frozenset(),
-        *, route_info: dict[str, str] | None = None,
-    ) -> str:
+    def _call_summary_llm(self, messages: list[dict[str, str]], prompt_started_at: float, data_use: frozenset[str] = frozenset()) -> str:
         """Issue the single aux summary call; return validated content text.
         ``messages`` is the ``[system, user]`` pair from ``_build_summary_prompt``.
         Raises RuntimeError for empty content or a length-truncated (PARTIAL) summary so the failure
         routes through main-model fallback + cooldown instead of wiping the compacted turns."""
         # call_llm writes the route it actually selected; never pre-resolve a second, stale pair.
-        _aux_route = route_info if route_info is not None else {}
+        _aux_route = _summary_call_route.get()
+        if _aux_route is None:
+            _aux_route = {}
         call_kwargs: dict[str, Any] = {
             "task": "compression",
             "main_runtime": {
@@ -1329,11 +1330,10 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         messages = self._build_summary_prompt(content_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn)
         messages[1:1] = typed_turns
         messages[-1]["content"] += self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
-        route_info: dict[str, str] = {}
+        # Each attempt and its retry must record their own resolved route.
+        route_token = _summary_call_route.set({})
         try:
-            content = self._call_summary_llm(
-                messages, prompt_started_at, data_use_requirement(turns_to_summarize), route_info=route_info,
-            )
+            content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
             # Strip <think> blocks: they would be stored, injected, and compounded on every iterative update.
             from agent.agent_runtime_helpers import strip_think_blocks
             content = strip_think_blocks(None, content).strip() or content
@@ -1364,7 +1364,9 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             self._record_summary_success(summary)
             return self._with_summary_prefix(summary)
         except Exception as e:  # health: allow BLE001 -- unchanged summary boundary: every failure goes to _on_summary_failure
-            return self._on_summary_failure(e, turns_to_summarize, focus_topic, memory_context, route_info=route_info)
+            return self._on_summary_failure(e, turns_to_summarize, focus_topic, memory_context)
+        finally:
+            _summary_call_route.reset(route_token)
 
     def _record_summary_success(self, summary: str) -> None:
         """A healthy summary becomes the iterative base and clears the failure state."""
@@ -1547,7 +1549,6 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     def _on_summary_failure(
         self, e: Exception, turns_to_summarize: list[dict[str, Any]], focus_topic: Optional[str], memory_context: str,
-        *, route_info: dict[str, str],
     ) -> Optional[str]:
         """Classify a summary-call failure; retry once on the main model (returning its result) or arm a cooldown (None)."""
         # A detached stale attempt must not arm a failure cooldown or stamp error state the fallback
@@ -1560,7 +1561,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         verdict = classify_api_error(e)
         kind = _classify_summary_failure(e, verdict)
         self._record_summary_failure_telemetry(
-            route_info=route_info, reason=kind.fallback_reason(),
+            route_info=_summary_call_route.get() or {}, reason=kind.fallback_reason(),
             error_type=type(e).__name__, status_code=_exc_status_code(e),
         )
         # Only a genuine no-provider RuntimeError gets the long cooldown; empty/invalid-response

@@ -457,7 +457,7 @@ class GatewayModelCommandsMixin:
         )
         if live is None and not one_turn and not ctx.reasoning_effort and getattr(result, "alias_named", False):
             # A named alias is a preset: its effort, or none, replaces the session's. A plain pick keeps /reasoning.
-            self._set_session_reasoning_override(ctx.session_key, result.reasoning_config)
+            self._set_session_reasoning_override(ctx.session_key, result.reasoning_config)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if level:
             # Committed with the local pick: only the config write-through and the reply remain.
             saved = (ctx.persist_global and ctx.reasoning_effort and global_error is None

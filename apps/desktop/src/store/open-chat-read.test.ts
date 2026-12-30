@@ -26,7 +26,8 @@ import {
   _resetSessionOwnerHintsForTests,
   requestSessionResume,
   setSelectedStoredSessionId,
-  setSessions
+  setSessions,
+  setUnlistedSessionOwnerRows
 } from './session'
 import { $sessionTiles, clearAllSessionStates } from './session-states'
 import { $unreadWriteGuard, type HiddenChatRead, markSessionUnread, setHiddenChatReadRows } from './session-unread-remote'
@@ -128,6 +129,7 @@ describe('the chat on screen stays read for the other devices', () => {
     _resetSessionOwnerHintsForTests({ storage: true })
     $unreadWriteGuard.set(new Map())
     setHiddenChatReadRows('bots', [])
+    setUnlistedSessionOwnerRows([])
     patch.mockReset()
     patch.mockResolvedValue({ ok: true })
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
@@ -325,6 +327,24 @@ describe('the chat on screen stays read for the other devices', () => {
     setHiddenChatReadRows('bots', [botChat({ messageCount: 4, unread: true })])
     setHiddenChatReadRows('bots', [botChat({ messageCount: 4, unread: true })])
     expect(writes()).toEqual([false])
+  })
+
+  it('reads a reply to an open bot chat although its open left an older stub in the loaded rows', () => {
+    setUnlistedSessionOwnerRows([row({ connection_id: ops.connectionId, profile: ops.profile })])
+    setHiddenChatReadRows('bots', [botChat()])
+    requestSessionResume(id, ops)
+    setSelectedStoredSessionId(id)
+    expect(patch).not.toHaveBeenCalled()
+
+    setHiddenChatReadRows('bots', [botChat({ lastReadAt: 10, messageCount: 4, unread: true })])
+    expect(patch.mock.calls).toEqual([[id, false, ops]])
+  })
+
+  it('reads a bot chat marked unread elsewhere that a tab opened under its registry id', () => {
+    setHiddenChatReadRows('bots', [botChat({ id: 'bot-tip', lastReadAt: 0, otherIds: [id], unread: true })])
+    requestSessionResume(id, ops)
+    setSelectedStoredSessionId(id)
+    expect(patch.mock.calls).toEqual([['bot-tip', false, ops]])
   })
 
   it("leaves a bot chat's reply unread while the window is in the background", () => {

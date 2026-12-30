@@ -1,6 +1,9 @@
 // The unread dot and read state the SDK barrel re-exports whole: what a plugin writes for
 // sessions core cannot see, and the read state of chats no list shows.
 
+/** Whether a chat is in front of the user (visible, focused window; transcript not covered), and a
+ *  subscription to changes of that answer: the rule core's reads use, for a plugin's own dot. */
+export { chatInView, listenChatInView } from '@/store/open-chat-read'
 /** THE unread store behind `SessionStatusDot`'s emerald dot. A plugin that
  *  learns out-of-band that a session produced something the user hasn't seen
  *  (a roster poll's activity watermark, say) writes HERE rather than keeping

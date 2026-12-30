@@ -49,7 +49,7 @@ from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
-    _resolve_managed_path, _session_workspace, refuse_off_host_backend, save_in_place,
+    _resolve_managed_path, _session_workspace, refuse_off_host_backend, save_in_place, saved_for_plugin_chat,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
@@ -551,8 +551,9 @@ def _is_sent_copy(path: str, profile: Optional[str]) -> bool:
 
 
 def _remote_read_backend(path: str, profile: Optional[str]):
-    """``_remote_fs_backend`` for reads, which also finds the copies of sent files on this host."""
-    return None if _is_sent_copy(path, profile) else _remote_fs_backend(path, profile)
+    """``_remote_fs_backend`` for reads, which also finds sent files' copies and files Hermes saved on this host."""
+    here = _is_sent_copy(path, profile) or saved_for_plugin_chat(path, profile, _configured_terminal_backend)
+    return None if here else _remote_fs_backend(path, profile)
 
 
 def _raise_fs_backend_error(exc: Exception) -> None:
@@ -1300,7 +1301,7 @@ def _windows_drives() -> list[str]:
 
 @router.get("/api/fs/list")
 async def fs_list(path: str, request: Request, profile: Optional[str] = None):
-    backend = await asyncio.to_thread(_fs_backend, profile)
+    backend = await asyncio.to_thread(_remote_fs_backend, "", profile)  # "": no folder is a file of this host's own
     if backend is not None:
         try:
             listing = await asyncio.to_thread(backend.list_dir, path, _FS_READDIR_HIDDEN)
@@ -1309,7 +1310,6 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
         # Entry paths are the SSH host's own: hide its credential stores as the local scan does.
         listing["entries"] = [e for e in listing["entries"] if not _is_sensitive_path(PurePosixPath(e["path"]))]
         return listing
-    await asyncio.to_thread(lambda: refuse_off_host_backend(_configured_terminal_backend(profile), profile))
     target = _agent_fs_path(path, profile_home=_fs_profile_home(profile))
     await asyncio.to_thread(_hosted_fs_read_guard, target, request)
     # Windows has no folder above its drives, so ``/`` lists them (``Path("/")`` is the current drive's root).

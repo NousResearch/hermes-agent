@@ -13,7 +13,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from fastapi import HTTPException, Request
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, Optional
 
 from utils.files import atomic_write_bytes, default_new_file_mode
 
@@ -280,20 +280,58 @@ def refuse_off_host_backend(backend: str, profile: Optional[str] = None) -> None
     ``is_remote`` or ``is_container``, or the profile has not loaded it, so nothing vouches for a host
     path. A path would otherwise list, open and save this host's file of the same name as the agent's.
     Built-in backends keep their own handling (ssh has a reader, docker paths are translated)."""
-    from agent.terminal_env_registry import BUILTIN_BACKEND_NAMES, provider_flag
     from hermes_cli.web_server_profiles import _config_profile_scope
+    from terminal_backends.plugin_host import plugin_runs_elsewhere
 
-    if backend in BUILTIN_BACKEND_NAMES:
-        return
     with _config_profile_scope(profile):
-        with suppress(Exception):  # a failed scan leaves the backend unloaded, which is refused below
-            from hermes_cli.plugins import discover_plugins
-
-            discover_plugins()  # idempotent: a profile nobody opened a chat in has not registered its backends
-        off_host = provider_flag(backend, "is_remote", True) or provider_flag(backend, "is_container", True)
+        off_host = plugin_runs_elsewhere(backend)
     if off_host:
         raise HTTPException(
             status_code=501, detail=f"Workspace files are not available for terminal backend '{backend}'")
+
+
+def _saved_file_dirs(home: Path) -> tuple[Path, ...]:
+    """The folders of *home* (the active one) where Hermes itself saves files a chat then names, on this
+    host whatever the terminal backend: those it hands to every backend (media, attachments, pastes, long
+    tool results) and those it keeps here. Named one by one: the rest of ``cache/`` is not a chat's."""
+    from hermes_cli.home_layout import HomeLayout
+    from hermes_constants import get_hermes_dir
+    from terminal_backends.credential_files import _cache_dir_roots
+
+    layout = HomeLayout.for_home(home)
+    cache = layout.cache_dir
+    return (
+        *(folder for folder, _agents_path in _cache_dir_roots("", create_missing=False)),
+        cache / "browser-use" / "workspace",  # browser screenshots and the files a browser task collects
+        layout.connector_downloads_dir,
+        layout.exec_cache_dir, cache / "terminal-output",  # full output behind a shortened one
+        get_hermes_dir("cache/computer_use", "computer_use_cache", home=home),  # full element lists
+        cache / "blocked-scripts",  # a command too large to check, kept for the user to review
+    )
+
+
+def saved_for_plugin_chat(path: str, profile: Optional[str], backend_of: Callable[[Optional[str]], str]) -> bool:
+    """Whether *path* is a file Hermes saved on this host (``_saved_file_dirs`` of *profile*) while the
+    profile's terminal backend (*backend_of* it) is a plugin, whose own files the routes may refuse. Judged
+    after resolving symlinks and ``..``. It says only that a read is this host's to answer: it lifts no
+    credential guard and no locked files root, and writes never ask it. Built-in backends keep their own
+    routing."""
+    from hermes_cli.config import get_hermes_home
+    from hermes_cli.web_server_profiles import _config_profile_scope
+    from terminal_backends.config import _BUILTIN_BACKENDS
+
+    try:
+        native = Path(_file_url_path(path) if path.lower().startswith("file:") else path)
+        if not native.is_absolute():
+            return False
+        target = native.resolve(strict=True)  # first: a path that is not on this host needs no config read
+        if backend_of(profile) in _BUILTIN_BACKENDS:
+            return False
+        with _config_profile_scope(profile):
+            folders = _saved_file_dirs(get_hermes_home())
+        return any(target.is_relative_to(folder.resolve()) for folder in folders)
+    except (OSError, RuntimeError, ValueError):  # ValueError: a decoded NUL (``%00``)
+        return False
 
 
 def _agent_fs_path(

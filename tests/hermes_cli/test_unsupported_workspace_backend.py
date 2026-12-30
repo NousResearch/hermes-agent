@@ -144,6 +144,82 @@ def test_a_file_pasted_into_chat_still_opens(desk, monkeypatch, registry):
     assert response.status_code == 200, response.text
 
 
+_SAVED = ["cache/generated/images/a.png", "cache/generated/videos/a.mp4", "cache/generated/audio/a.mp3",
+          "cache/browser-use/workspace/task/shot.png", "cache/documents/files/report.pdf", "images/clip_1.png",
+          "cache/web/page.md", "cache/exec/out.txt", "cache/delegation/live/d1/task-0.log",
+          "cache/terminal-output/out-1.log", "cache/blocked-scripts/blocked-1.sh", "downloads/connectors/sheet.csv",
+          "cache/spillover/call_1.txt", "cache/pruned/s_tool.json", "cache/computer_use/elements_1.json",
+          "composer-pastes/paste.txt"]
+
+
+def _save(home: Path, name: str) -> Path:
+    target = home / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"SAVED BY HERMES")
+    return target
+
+
+@pytest.mark.parametrize("name", _SAVED)
+def test_files_hermes_saved_on_this_machine_still_open(desk, monkeypatch, registry, name):
+    """A generated image, a screenshot or a tool's full output is written here whatever the backend."""
+    home, _work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    saved = _save(home, name)
+
+    for route in ("/api/fs/read-text", "/api/fs/read-data-url", "/api/fs/stat", "/api/fs/download"):
+        assert client.get(route, params={"path": str(saved)}).status_code == 200, route
+    assert client.get("/api/fs/download", params={"path": saved.as_uri()}).content == b"SAVED BY HERMES"
+    if saved.suffix in {".mp3", ".mp4"}:
+        assert client.get("/api/files/stream", params={"path": str(saved)}).content == b"SAVED BY HERMES"
+
+    written = client.post("/api/fs/write-text", json={"path": str(saved), "content": "changed"})
+    assert written.status_code == 501, written.text
+    assert client.get("/api/fs/list", params={"path": str(saved.parent)}).status_code == 501
+    assert saved.read_bytes() == b"SAVED BY HERMES"
+
+
+def test_the_saved_folders_open_nothing_else(desk, monkeypatch, registry):
+    """Neither the rest of the home, nor a workspace file reached through a saved folder, nor another
+    profile's saved files."""
+    home, work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    generated = _save(home, "cache/generated/images/a.png")
+    other = _save(home / "profiles" / "other", "cache/generated/images/b.png")
+    outside = [_save(home, "cache/other.json"), _save(home, "notes.md"), other,
+               generated.parent / ".." / ".." / ".." / ".." / "project" / "notes.txt"]
+    assert outside[-1].samefile(work / "notes.txt")
+
+    for path in outside:
+        response = client.get("/api/fs/read-text", params={"path": str(path)})
+        assert response.status_code == 501, (path, response.text)
+
+
+def test_saved_files_are_the_requested_profiles_own(desk, registry):
+    home, _work, client = desk
+    runner = home / "profiles" / "runner"
+    runner.mkdir(parents=True)
+    for folder in (home, runner):
+        (folder / "config.yaml").write_text("terminal:\n  backend: sandbox\n", encoding="utf-8")
+    _register(registry, "sandbox")
+    saved = str(_save(runner, "cache/generated/images/a.png"))
+
+    assert client.get("/api/fs/download", params={"path": saved, "profile": "runner"}).content == b"SAVED BY HERMES"
+    assert client.get("/api/fs/download", params={"path": saved}).status_code == 501
+
+
+@pytest.mark.platforms("posix")
+def test_a_link_in_a_saved_folder_does_not_reach_the_workspace(desk, monkeypatch, registry):
+    home, work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    link = _save(home, "cache/generated/images/a.png").with_name("notes.txt")
+    link.symlink_to(work / "notes.txt")
+
+    assert client.get("/api/fs/read-text", params={"path": str(link)}).status_code == 501
+
+
 def test_folder_questions_about_this_machine_are_still_answered(desk, monkeypatch, registry):
     """The start folder of this machine's terminal, the repository lookup and rename answer as before."""
     _home, work, client = desk

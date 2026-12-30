@@ -254,6 +254,40 @@ def apply_attempt_note(conn, task_id, pid, dead) -> None:
     dead.error_text = f"{head} [{note}]{sep}{output}"
 
 
+def owner_interrupted_stop(conn, task_id) -> bool:
+    """True when the owner settled this run's admission ``terminal``/``interrupted``.
+
+    Read INSIDE the crash sweep's reclaim txn, before ``_end_run`` clears
+    ``tasks.current_run_id`` — after that the receipt names no run and cannot be
+    re-read, so this evidence must be captured on the ``_DeadWorker`` at sweep time.
+    """
+    receipt = _owner_receipt(conn, task_id)
+    if receipt is None:
+        return False
+    return _admission_row(receipt) == ('terminal', 'interrupted')
+
+
+def dead_owner_pid(conn, task_id):
+    """The receipt's owner pid when that process is GONE, else None.
+
+    ``_owner_process_gone`` is the same identity rule the reclaim pause already
+    applies: absent, or a pid whose ``birth`` no longer matches (a recycled number,
+    not the owner). A surviving owner returns None — its settled ``interrupted`` is
+    its own disposition (an unattended-loss settle, a cooperative stop, a restart
+    drain), not a host death.
+
+    Read INSIDE the reclaim txn for the same reason as ``owner_interrupted_stop``.
+    """
+    receipt = _owner_receipt(conn, task_id)
+    if receipt is None:
+        return None
+    try:
+        pid = int(receipt['pid'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return pid if _owner_process_gone(receipt) else None
+
+
 def owner_reclaim_blocked(conn, task_id, *, crash_sweep=False) -> bool:
     """True when a reclaim path must leave this task alone.
 

@@ -544,7 +544,7 @@ class FileSyncManager:
         mapped_dirs: frozenset[Path],
     ) -> int:
         """Copy one extracted remote file onto the host if it changed since push. Returns 1 if
-        applied, 0 if skipped (unchanged, unmapped, or an upload-only credential). A host file
+        applied, 0 if skipped (unchanged, unmapped, or upload-only). A host file
         modified since push is overwritten with the remote version (last-write-wins) with a warning."""
         pushed_hash = self._pushed_hashes.get(remote_path)
         if pushed_hash is not None and _sha256_file(staged_file) == pushed_hash:
@@ -557,13 +557,13 @@ class FileSyncManager:
             return 0
         host_path = destination.host_path
 
+        if _is_pruned_skill_path(destination.skill_path):
+            logger.debug("sync_back: skipping %s (a skill tree the upload prunes)", remote_path)
+            return 0
+
         if destination.upload_only:
             logger.warning("sync_back: the remote copy of %s differs and is not copied back: %s is in an external "
                            "or project skill directory", remote_path, host_path)
-            return 0
-
-        if _is_pruned_skill_path(destination.skill_path):
-            logger.debug("sync_back: skipping %s (a skill tree the upload prunes)", remote_path)
             return 0
 
         if self._is_upload_only_host_path(host_path, upload_only_host_paths):

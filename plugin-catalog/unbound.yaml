@@ -1,0 +1,25 @@
+name: unbound
+title: Unbound AI
+repo: https://github.com/UseUnboundAI/hermes-unbound
+sha: 3da641ffbdf922b800011153b9871c56180cafc3
+version: "1.0.0"
+maintainer: UseUnboundAI
+category: models
+tier: community
+requires_hermes: ">=1.1.2"
+docs_url: https://github.com/UseUnboundAI/hermes-unbound#readme
+description: >-
+  Use your own Unbound AI key for streaming chat and tool calls. The picker lists
+  compatible models from your account. Hermes can estimate usage costs from
+  current retail rates. Disclosure — UNBOUND_API_KEY authenticates requests to
+  api.useunbound.ai. Chat requests may contain prompts, history, tool definitions,
+  results and attachments. Unbound routes them to the selected model's backend.
+  Inference can incur charges. Hermes manages saved credentials. The plugin adds
+  no tools, telemetry, background services, shell commands or self-updates.
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - UNBOUND_API_KEY

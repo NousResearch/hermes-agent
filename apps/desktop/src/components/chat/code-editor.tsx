@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { useTheme } from '@/themes/context'
 
 import { applyText } from './code-editor-apply-text'
+import { fileIndentation } from './code-editor-indentation'
 import { keepLineEndings } from './code-editor-line-endings'
 import { type ParkedEditor, parkEditor } from './code-editor-parking'
 import { type LinePlace, openEditorAt } from './code-editor-place'
@@ -289,6 +290,7 @@ export function CodeEditor({
         resumed?.fields ?? [],
         drawSelection(),
         indentOnInput(),
+        fileIndentation(filePath, initialValue),
         bracketMatching(),
         keymap.of([
           // Ahead of the default keymap, whose own Mod-Enter inserts a blank line and would win.

@@ -5,7 +5,7 @@ generation. The collector's usual one-day grace kept every generation built in t
 volume that a day of plugin installs filled stayed full across restarts. A generation a live process
 still leases (a ``docker exec`` racing boot) is kept, as always.
 
-Runs the checked-in stage2 block with only its drop to the ``hermes`` user (``drop_to_hermes``) stubbed
+Runs the checked-in stage2 block with only its drop to the ``hermes`` user (``as_hermes``) stubbed
 (an ``s6-setuidgid`` call in the image).
 """
 
@@ -45,7 +45,7 @@ def _boot(root: Path, env: dict) -> str:
     if shutil.which("sh") is None:
         pytest.skip("sh not available")
     # The hook's drop to hermes, stubbed: the image's venv python is this one.
-    drop = f'drop_to_hermes() {{ shift; "{sys.executable}" "$@"; }}\n'
+    drop = f'as_hermes() {{ shift; "{sys.executable}" "$@"; }}\n'
     script = f'set -eu\n{drop}INSTALL_DIR="{REPO}"\n' + _block()
     proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=REPO,
                           stdin=subprocess.DEVNULL, env=env, check=False)

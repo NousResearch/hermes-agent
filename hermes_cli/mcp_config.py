@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.i18n import t
+from agent.redaction.cut import hidden_tail
 from hermes_cli.config import (
     cfg_get,
     load_config,
@@ -25,8 +26,9 @@ from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
 from tools.mcp.transport import _ENV_VAR_PATTERN
 from tools.mcp.models import _env_ref_name, mcp_server_enabled
-from tools.mcp.errors import liveness_for
+from tools.mcp.errors import NodeAbiMismatchError, liveness_for
 from hermes_cli.plugins import discover_plugins
+from utils.text import strip_ansi
 
 logger = logging.getLogger(__name__)
 
@@ -161,10 +163,20 @@ def redact_mcp_header_display(name: str, value: object) -> str:
     return "***"
 
 
-def _redact_probe_exception(exc: BaseException) -> Exception:
-    """Return a raise-able exception whose ``str()`` is safe to print."""
+def _server_output(server: Any) -> str:
+    """The last lines a stdio server's own process printed, masked like every probe string; ``""`` for none."""
+    text = strip_ansi(server.stderr_tail()).strip()
+    lines = [line for line in hidden_tail(text, 2000, redact_mcp_probe_text).splitlines() if line.strip()]
+    return "\n".join(f"  {line}" for line in lines[-8:])
+
+
+def _redact_probe_exception(exc: BaseException, server_output: str = "") -> Exception:
+    """Return a raise-able exception whose ``str()`` is safe to print. *server_output* (already masked) says
+    why a stdio server died or hung, which the bare transport error does not."""
     root = _unwrap_exception_group(exc)
     safe = redact_mcp_probe_text(root)
+    if server_output and not isinstance(root, NodeAbiMismatchError):  # that one already explains the output
+        safe += f"\nThe server wrote:\n{server_output}"
     if safe == str(root) and isinstance(root, Exception):
         return root
     try:
@@ -465,11 +477,11 @@ def _probe_single_server(
     config["connect_timeout"] = connect_timeout
 
     tools_found: list[tuple[str, str]] = []
+    claimed: list[Any] = []
 
     async def _probe():
         from tools.mcp.runtime import capture_connected_servers
 
-        claimed = []
         if details is not None:
             details["initialized"] = False
         try:
@@ -531,16 +543,20 @@ def _probe_single_server(
         finally:
             await server.shutdown()
 
+    failure: Optional[BaseException] = None
     try:
         with borrowed_mcp_loop():
             _run_on_mcp_loop(_probe, timeout=connect_timeout + PROBE_GRACE_SECONDS)
     except BaseException as exc:
-        redacted = _redact_probe_exception(exc)
-        with contextlib.suppress(Exception):
-            redacted.interrupted = isinstance(exc, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
-            redacted.failure_class = probe_failure_class(exc)
-        raise redacted from None
-    return tools_found
+        failure = exc
+    if failure is None:
+        return tools_found
+    # Raised outside the handler: as its ``__context__`` the original would be quoted a second time.
+    redacted = _redact_probe_exception(failure, _server_output(claimed[0]) if claimed else "")
+    with contextlib.suppress(Exception):
+        redacted.interrupted = isinstance(failure, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
+        redacted.failure_class = probe_failure_class(failure)
+    raise redacted from None
 
 
 def normalize_mcp_tools_filter(raw: object) -> dict[str, list[str]] | None:

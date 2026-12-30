@@ -196,38 +196,69 @@ def test_no_file_of_the_new_login_is_written_for_the_old_one(srv, monkeypatch, f
     srv.replace = replace
     with contextlib.suppress(OAuthNonInteractiveError):
         srv.connect(held)
+    assert srv.replace is None  # the new login did take place
     assert [data for name, data in written if name == file] == []
 
 
 def test_device_login_that_is_still_saving_is_waited_for(srv, monkeypatch) -> None:
-    """It saves its client and metadata first and its tokens last."""
+    """It saves its client and metadata first and its tokens last. The login pauses between them until the provider
+    either is refused the lock or reads the token file, so the recorded order does not depend on timing."""
+    from hermes_cli.auth import _file_lock
+    from tools.mcp.auth import storage as storage_module
     srv.signed_in("server_not_recorded", False)
-    saving, overtaken, save, left = threading.Event(), threading.Event(), HermesTokenStorage.save_oauth_metadata, []
+    saving, provider_came, events, left = threading.Event(), threading.Event(), [], []
+    read, write, lock = storage_module._read_json, storage_module._write_json, HermesTokenStorage._binding_lock
+
+    def provider_meets_the_login() -> bool:
+        return saving.is_set() and threading.get_ident() == srv.thread
+
+    def write_json(path, data) -> None:
+        write(path, data)
+        if threading.get_ident() != srv.thread:
+            events.append(f"login wrote {path.name}")
+            if path.name == "srv.meta.json":
+                saving.set()
+                assert provider_came.wait(30)
+
+    def read_json(path):
+        if provider_meets_the_login() and path.name == "srv.json":
+            events.append("provider read srv.json")
+            provider_came.set()
+        return read(path)
+
+    @contextlib.contextmanager
+    def binding_lock(storage):
+        if provider_meets_the_login() and not provider_came.is_set():
+            try:
+                with _file_lock(storage._client_binding_lock_path(), threading.local(), 0, "held by the login"):
+                    pass
+            except TimeoutError:
+                events.append("provider was refused the lock")
+                provider_came.set()
+        with lock(storage):
+            yield
 
     def device_login() -> None:
         srv.current = f"{AS2}/"
         srv.device_login()
         left.append(srv.storage.snapshot())
 
-    def slow_save(storage, *args, **kwargs) -> None:
-        save(storage, *args, **kwargs)
-        if threading.get_ident() == srv.thread:
-            overtaken.set()
-        else:
-            saving.set()
-            assert not overtaken.wait(0.5)
-
-    monkeypatch.setattr(HermesTokenStorage, "save_oauth_metadata", slow_save)
     login = threading.Thread(target=device_login)
 
     def replace() -> None:
         login.start()
-        assert saving.wait(10)
+        assert saving.wait(30)
 
+    monkeypatch.setattr(storage_module, "_write_json", write_json)
+    monkeypatch.setattr(storage_module, "_read_json", read_json)
+    monkeypatch.setattr(HermesTokenStorage, "_binding_lock", binding_lock)
     srv.host, srv.late_answer, srv.replace = "as1.example.com", True, replace
     srv.connect(srv.provider())
     login.join()
-    assert srv.refreshes == [] and not overtaken.is_set()
+    first_read = events.index("provider read srv.json")
+    assert {"provider was refused the lock", "login wrote srv.json"} <= set(events[:first_read]), events
+    assert not [event for event in events[first_read:] if event.startswith("login")], events
+    assert srv.refreshes == []
     assert srv.storage.snapshot() == left[0]
 
 

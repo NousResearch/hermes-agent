@@ -21,6 +21,7 @@ import type {
   HubAgentPluginRow,
   MemoryProviderConfig,
   MemoryProviderField,
+  MemoryProviderSetupResponse,
   MemoryProviderSetupResult,
   PluginsHubResponse,
 } from "@/lib/api";
@@ -281,7 +282,7 @@ export default function PluginsPage() {
   const [contextSel, setContextSel] = useState("compressor");
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [memorySetupBusy, setMemorySetupBusy] = useState(false);
-  const [memorySetupResults, setMemorySetupResults] = useState<MemoryProviderSetupResult[] | null>(null);
+  const [memorySetup, setMemorySetup] = useState<MemoryProviderSetupResponse | null>(null);
   const [contextBusy, setContextBusy] = useState(false);
   const [rowBusy, setRowBusy] = useState<string | null>(null);
 
@@ -289,15 +290,13 @@ export default function PluginsPage() {
   const { t } = useI18n();
   const { setAfterTitle } = usePageHeader();
 
-  const loadHub = useCallback((memorySelection?: string) => {
+  const loadHub = useCallback((keepMemorySelection = false) => {
     return api
       .getPluginsHub()
       .then((h) => {
         setHub(h);
         const p = h.providers;
-        setMemorySel(
-          memorySelection ?? (p.memory_provider ? p.memory_provider : MEMORY_PROVIDER_BUILTIN),
-        );
+        if (!keepMemorySelection) setMemorySel(p.memory_provider || MEMORY_PROVIDER_BUILTIN);
         setContextSel(p.context_engine || "compressor");
       })
       .catch(() => showToast(t.common.loading, "error"));
@@ -322,7 +321,7 @@ export default function PluginsPage() {
     void Promise.resolve().then(() => {
       if (cancelled) return;
       setSecretVisible({});
-      setMemorySetupResults(null);
+      setMemorySetup(null);
 
       if (!provider) {
         setMemoryConfig(null);
@@ -477,10 +476,10 @@ export default function PluginsPage() {
     if (!provider) return;
 
     setMemorySetupBusy(true);
-    setMemorySetupResults(null);
+    setMemorySetup(null);
     try {
       const result = await api.setupMemoryProvider(provider, currentVisibleMemoryValues());
-      setMemorySetupResults(result.results);
+      setMemorySetup(result);
       setMemoryConfig((current) => withSetupResult(current, result));
       const failed = result.results.filter((row) => row.status === "failed");
       if (failed.length) {
@@ -489,7 +488,7 @@ export default function PluginsPage() {
       } else {
         showToast("Provider setup finished", "success");
       }
-      await loadHub(provider);
+      await loadHub(true);
     } catch (e) {
       showToast(e instanceof Error ? e.message : "Provider setup failed", "error");
     } finally {
@@ -626,7 +625,7 @@ export default function PluginsPage() {
                       installing={memorySetupBusy}
                       onInstall={() => void onSetupMemoryProvider()}
                       provider={withOpenedSetup(selectedMemoryInfo, memoryConfig)}
-                      results={memorySetupResults}
+                      results={memorySetup?.provider === selectedMemoryName ? memorySetup.results : null}
                     />
                   )}
 

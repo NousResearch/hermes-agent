@@ -362,6 +362,7 @@ class GatewayConfigLoadersMixin:
         """
         resolved_session_key = self._resolve_session_key_or_none(source, session_key)
         if resolved_session_key:
+            self._rehydrate_session_reasoning_override(resolved_session_key)
             _r_state = self._peek_session_state(resolved_session_key)
             if _r_state is not None and _r_state.conversation.reasoning_override is not None:
                 return _r_state.conversation.reasoning_override
@@ -377,9 +378,61 @@ class GatewayConfigLoadersMixin:
             return
         # Per-session field write: a lazy ``_session_reasoning_overrides = {}`` init replaced the
         # WHOLE dict, racing concurrent sessions; a SessionState field reset cannot cross sessions.
-        self._session_state(session_key).conversation.reasoning_override = (
-            None if reasoning_config is None else dict(reasoning_config)
-        )
+        conversation = self._session_state(session_key).conversation
+        conversation.reasoning_override = None if reasoning_config is None else dict(reasoning_config)
+        # Until the persisted copy is nulled, a clear stays pending: the rehydrate below must not
+        # restore the override the user just cleared, and it retries the write each turn.
+        conversation.reasoning_clear_pending = reasoning_config is None
+        # Write through so the override survives a gateway restart, mirroring the /model leg.
+        # Clearing (None) nulls the persisted field too, so a later rehydrate cannot undo it.
+        store = getattr(self, "session_store", None)
+        if store is None:
+            return
+        try:
+            landed = store.set_reasoning_override(session_key, reasoning_config)
+            if reasoning_config is None and not landed:
+                # No entry (or the route moved): the clear is done only once no persisted
+                # copy remains to resurrect.
+                landed = store.get_reasoning_override(session_key) is None
+        except Exception:
+            logger.debug("Failed to persist session reasoning override", exc_info=True)
+            return
+        if reasoning_config is not None or landed:
+            conversation.reasoning_clear_pending = False
+
+    def _rehydrate_session_reasoning_override(self, session_key: str) -> None:
+        """Lazily restore a persisted /reasoning override after a restart (mirrors
+        ``_rehydrate_session_model_override``). The override carries no credential, so it is restored
+        verbatim. No-op when an in-memory override exists (live state wins) or nothing is persisted
+        (conversation boundaries drop the persisted field with the route)."""
+        state = self._peek_session_state(session_key)
+        if state is not None and state.conversation.reasoning_override is not None:
+            return
+        store = getattr(self, "session_store", None)
+        if store is None:
+            return
+        if state is not None and state.conversation.reasoning_clear_pending:
+            # A clear whose write-through failed: retry it, and never restore the stale copy.
+            try:
+                landed = store.set_reasoning_override(session_key, None)
+                if not landed:
+                    landed = store.get_reasoning_override(session_key) is None
+            except Exception:
+                logger.debug("Retry of a failed reasoning-override clear failed", exc_info=True)
+                return
+            if landed:
+                state.conversation.reasoning_clear_pending = False
+            return
+        try:
+            persisted = store.get_reasoning_override(session_key)
+        except Exception:
+            logger.debug("Failed to read persisted session reasoning override", exc_info=True)
+            return
+        if not isinstance(persisted, dict) or not persisted:
+            return
+        restored = dict(persisted)
+        self._session_state(session_key).conversation.reasoning_override = restored
+        logger.info("Rehydrated persisted /reasoning override for session=%s: %s", session_key, restored)
 
     def _resolve_session_service_tier(self, source=None, session_key: Optional[str] = None) -> Optional[str]:
         """Effective service tier: a session-scoped /fast override beats the config default.

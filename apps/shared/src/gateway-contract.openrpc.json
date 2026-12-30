@@ -9508,6 +9508,18 @@
             "default": null,
             "title": "Provider"
           },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scope"
+          },
           "providers": {
             "anyOf": [
               {
@@ -9619,18 +9631,6 @@
             ],
             "default": null,
             "title": "Key"
-          },
-          "scope": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Scope"
           },
           "options": {
             "anyOf": [
@@ -15417,6 +15417,18 @@
             ],
             "default": null,
             "title": "Provider"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scope"
           },
           "providers": {
             "anyOf": [

@@ -23,7 +23,7 @@ import os
 
 import pytest
 
-import gateway.relay as relay
+from gateway import relay
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +41,7 @@ def _clean_env(monkeypatch):
         "GATEWAY_RELAY_WAKE_URL",
     ):
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {}, raising=False)
+    monkeypatch.setattr("gateway.run._load_gateway_config", dict, raising=False)
 
 
 class _Resp:
@@ -61,7 +61,7 @@ class _Resp:
 
 
 def _post_returning(monkeypatch, body: str) -> None:
-    def _fake_json_post(url, token, payload, timeout):  # noqa: ANN001
+    def _fake_json_post(url, token, payload, timeout):
         return _Resp(body.encode())
 
     monkeypatch.setattr(relay, "_json_post", _fake_json_post, raising=True)
@@ -301,7 +301,7 @@ def test_all_platforms_withheld_warns_with_the_recovery_path(monkeypatch, caplog
 
 
 def _post_returning_bytes(monkeypatch, body: bytes) -> None:
-    def _fake_json_post(url, token, payload, timeout):  # noqa: ANN001
+    def _fake_json_post(url, token, payload, timeout):
         return _Resp(body)
 
     monkeypatch.setattr(relay, "_json_post", _fake_json_post, raising=True)
@@ -388,7 +388,7 @@ def test_read_time_socket_failure_raises_runtime_error(monkeypatch):
 def test_malformed_provision_url_raises_runtime_error(monkeypatch):
     """A connector URL urlopen rejects (e.g. no scheme) is a transport failure,
     not a bare ValueError escaping the contract."""
-    def _fake_json_post(url, token, payload, timeout):  # noqa: ANN001
+    def _fake_json_post(url, token, payload, timeout):
         raise ValueError("unknown url type: badurl")
 
     monkeypatch.setattr(relay, "_json_post", _fake_json_post, raising=True)
@@ -408,7 +408,7 @@ def test_malformed_provision_url_raises_runtime_error(monkeypatch):
 def test_post_policy_transport_failure_raises_runtime_error(monkeypatch):
     """_post_policy's documented contract is RuntimeError on transport failure;
     a socket-level failure inside _json_post must not escape as bare OSError."""
-    def _raise_reset(url, token, body, timeout):  # noqa: ANN001
+    def _raise_reset(url, token, body, timeout):
         raise ConnectionResetError("reset")
 
     monkeypatch.setattr(relay, "_json_post", _raise_reset, raising=True)

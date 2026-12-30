@@ -13,11 +13,11 @@ def build_slack_parser(subparsers, *, cmd_slack: Callable) -> None:
     slack_sub = slack_parser.add_subparsers(dest="slack_command")
     slack_manifest = slack_sub.add_parser(
         "manifest",
-        help="Print or write a Slack app manifest with every gateway command "
-        "registered as a native slash (/btw, /stop, /model, ...)",
-        description="Generate a Slack app manifest that registers every gateway "
-            "command in COMMAND_REGISTRY as a first-class Slack slash "
-            "command (matching Discord and Telegram parity). Paste the "
+        help="Print or write a Slack app manifest with the most-used gateway commands "
+        "registered as native slashes (/btw, /stop, /model, ...)",
+        description="Generate a Slack app manifest that registers the most-used gateway "
+            "commands as native Slack slash commands. Slack allows 25 per app; "
+            "the rest work as /hermes <command>. Paste the "
             "output into Slack app config → Features → App Manifest → "
             "Edit, then Save. Reinstall the app if Slack prompts for it.")
     slack_manifest.add_argument(

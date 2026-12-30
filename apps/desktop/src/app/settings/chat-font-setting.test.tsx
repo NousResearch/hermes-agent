@@ -44,7 +44,11 @@ vi.mock('@/store/notifications', () => ({
 
 vi.mock('../hooks/use-config-record', () => ({
   setHermesConfigCache: (config: Record<string, unknown>) => mocks.cache(config),
-  useHermesConfigRecord: () => ({ data: mocks.loadedConfig, dataUpdatedAt: mocks.configUpdatedAt, writeScope: mocks.writeScope })
+  useHermesConfigRecord: () => ({
+    data: mocks.loadedConfig,
+    dataUpdatedAt: mocks.configUpdatedAt,
+    writeScope: mocks.writeScope
+  })
 }))
 
 vi.mock('../hooks/use-on-profile-switch', () => ({
@@ -90,6 +94,18 @@ describe('ChatFontSetting', () => {
       { connectionId: 'connection-a', profile: 'default' }
     )
     expect(mocks.cache).toHaveBeenCalledWith({ desktop: { font_family: 'OpenDyslexic', repo_scan_enabled: true } })
+  })
+
+  it('persists a family picked right before the page closes, once', async () => {
+    const view = render(<ChatFontSetting />)
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Chat Font' }), { target: { value: 'OpenDyslexic' } })
+    view.unmount()
+    await flushAutosave()
+
+    expect(mocks.save.mock.calls).toEqual([
+      [{ desktop: { font_family: 'OpenDyslexic' } }, { connectionId: 'connection-a', profile: 'default' }]
+    ])
   })
 
   it('rolls back the optimistic family when autosave fails', async () => {

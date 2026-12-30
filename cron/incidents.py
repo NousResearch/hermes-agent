@@ -41,6 +41,11 @@ _FAILURE_TYPE_ORDER = (
 )
 MAX_ERROR_CHARS = 500
 _MAX_SIGNATURE_ERROR_CHARS = 200
+# Measured durations ("idle for 603s", "retry in 12.5 seconds") differ run to run for the same
+# failure, so they are masked out of the signature. Status codes and other numbers still count.
+_DURATION_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b"
+)
 
 _lock = threading.RLock()
 
@@ -125,7 +130,7 @@ def _redact_error(error: str) -> str:
 
 def _error_signature(job_id: str, error: str) -> str:
     """Dedup key: stable for same job + same normalized error prefix."""
-    normalized = _normalize_error(error)[:_MAX_SIGNATURE_ERROR_CHARS]
+    normalized = _DURATION_RE.sub("#s", _normalize_error(error))[:_MAX_SIGNATURE_ERROR_CHARS]
     return hashlib.sha256(job_id.encode() + normalized.encode()).hexdigest()[:12]
 
 
@@ -154,7 +159,7 @@ def upsert_incident(
 ) -> tuple[str, bool]:
     """Record (or refresh) the incident for ``job_id`` + ``error``; returns ``(incident_id,
     is_new)``. An existing row for the signature refreshes
-    ``last_seen_at``/``error``/``output_file`` and keeps its state — a ``closed`` incident stays
+    ``last_seen_at``/``error``/``failure_type``/``output_file`` and keeps its state — a ``closed`` incident stays
     closed, while a ``resolved`` one (job recovered, then broke the same way again) re-opens as
     ``detected`` so the operator is alerted once more. A changed error text mints a new incident."""
     job_id = str(job_id or "")
@@ -173,12 +178,12 @@ def upsert_incident(
             reopen = row["state"] == "resolved"
             conn.execute(
                 """UPDATE cron_incidents
-                   SET last_seen_at=?, error=?, output_file=?,
+                   SET last_seen_at=?, error=?, failure_type=?, output_file=?,
                        state=CASE WHEN state='resolved' THEN 'detected' ELSE state END,
                        alerted_at=CASE WHEN state='resolved' THEN NULL ELSE alerted_at END,
                        closed_at=CASE WHEN state='resolved' THEN NULL ELSE closed_at END
                    WHERE id=?""",
-                (now, stored_error, output_file, incident_id),
+                (now, stored_error, failure_type, output_file, incident_id),
             )
             return incident_id, reopen
         conn.execute(
@@ -234,6 +239,12 @@ def ack_incident(incident_id: str) -> bool:
     return set_incident_state(incident_id, "closed")
 
 
+DELIVERY_FAILURE_TYPE = "delivery_failed"
+"""``failure_type`` of a lane-keyed incident for a run whose result the platform refused
+(``cron.delivery_outcome``). The run itself may have succeeded, so a successful run does not
+resolve it; only a later clean send does (``resolve_delivery_incidents``)."""
+
+
 def close_incidents_for_recovered_job(job_id: str) -> int:
     """Mark every open incident for ``job_id`` ``resolved`` after a successful run; returns how many.
     Without this the ledger only ever grows: a one-off failure (a config drift skip, a provider
@@ -242,12 +253,23 @@ def close_incidents_for_recovered_job(job_id: str) -> int:
     one install). ``resolved`` is distinct from the operator's ``closed`` on purpose: a repeat of the
     same error re-opens a resolved incident and alerts again (see ``upsert_incident``), whereas
     ``closed`` keeps that signature silent."""
+    return _resolve_open(job_id, "failure_type != ?")
+
+
+def resolve_delivery_incidents(job_id: str) -> int:
+    """Resolve the job's open delivery incidents after a clean send. A successful run resolves
+    every other incident before its own send is known, so it must not touch these: otherwise a
+    lane that refuses every run would re-open (and re-notify) on every tick."""
+    return _resolve_open(job_id, "failure_type = ?")
+
+
+def _resolve_open(job_id: str, type_clause: str) -> int:
     now = _hermes_now().isoformat()
     with _transaction() as conn:
         cursor = conn.execute(
-            """UPDATE cron_incidents SET state='resolved', closed_at=?
-               WHERE job_id=? AND state IN ('detected', 'alerted')""",
-            (now, str(job_id or "")),
+            "UPDATE cron_incidents SET state='resolved', closed_at=?"
+            " WHERE job_id=? AND state IN ('detected', 'alerted') AND " + type_clause,
+            (now, str(job_id or ""), DELIVERY_FAILURE_TYPE),
         )
         return int(cursor.rowcount or 0)
 
@@ -256,19 +278,22 @@ def _state_filter(state: Optional[str]) -> tuple[str, tuple]:
     return ("", ()) if state is None else (" WHERE state=?", (state,))
 
 
-def list_incidents(state: Optional[str] = None) -> List[Dict[str, Any]]:
+def list_incidents(state: Optional[str] = None) -> list[dict[str, Any]]:
     """Return incidents, newest-activity first, optionally filtered by state."""
     if state is not None and state not in INCIDENT_STATES:
         return []
     where, params = _state_filter(state)
     with _transaction() as conn:
+        # last_seen_at carries a DST-varying offset: order by instant, not text.
         rows = conn.execute(
-            "SELECT * FROM cron_incidents" + where + " ORDER BY last_seen_at DESC, id DESC", params
+            "SELECT * FROM cron_incidents" + where
+            + " ORDER BY julianday(last_seen_at) DESC, last_seen_at DESC, id DESC",
+            params,
         ).fetchall()
     return [dict(row) for row in rows]
 
 
-def get_incident(incident_id: str) -> Optional[Dict[str, Any]]:
+def get_incident(incident_id: str) -> Optional[dict[str, Any]]:
     with _transaction() as conn:
         row = conn.execute(
             "SELECT * FROM cron_incidents WHERE id=?", (incident_id,)

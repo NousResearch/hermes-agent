@@ -53,7 +53,8 @@ export function tabStripScrollLeft({
 }
 
 /** Scroll `activeId`'s tab into view whenever the activation or the tab set
- *  changes. `last` drives the "+"-follows-the-final-tab case. */
+ *  changes, and keep it there while tabs or the strip change width. `last`
+ *  drives the "+"-follows-the-final-tab case. */
 export function useActiveTabVisible(
   scrollerRef: RefObject<HTMLDivElement | null>,
   activeId: string,
@@ -74,24 +75,92 @@ export function useActiveTabVisible(
       return
     }
 
-    // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
-    // scroller itself isn't positioned), so offsets would be measured against
-    // the wrong origin.
-    const view = scroller.getBoundingClientRect()
-    const rect = tab.getBoundingClientRect()
-    const tabStart = rect.left - view.left + scroller.scrollLeft
+    const target = () => {
+      // Right-to-left strips start at the right edge, and Chromium counts their
+      // scrollLeft from 0 down to -max: measure from the start edge and flip the
+      // sign. Read each time: a language switch flips it without a remount.
+      const sign = getComputedStyle(scroller).direction === 'rtl' ? -1 : 1
+      // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
+      // scroller itself isn't positioned), so offsets would be measured against
+      // the wrong origin.
+      const view = scroller.getBoundingClientRect()
+      const rect = tab.getBoundingClientRect()
+      const scrolled = sign * scroller.scrollLeft
+      const tabStart = (sign > 0 ? rect.left - view.left : view.right - rect.right) + scrolled
 
-    const next = tabStripScrollLeft({
-      clientWidth: scroller.clientWidth,
-      last,
-      scrollLeft: scroller.scrollLeft,
-      scrollWidth: scroller.scrollWidth,
-      tabEnd: tabStart + rect.width,
-      tabStart
+      return (
+        sign *
+        tabStripScrollLeft({
+          clientWidth: scroller.clientWidth,
+          last,
+          scrollLeft: scrolled,
+          scrollWidth: scroller.scrollWidth,
+          tabEnd: tabStart + rect.width,
+          tabStart
+        })
+      )
+    }
+
+    // Within a pixel counts as there: at fractional zoom the browser rounds the
+    // offset it was given (323 reads back as 323.2).
+    const inView = () => Math.abs(target() - scroller.scrollLeft) < 1
+
+    const reveal = () => {
+      if (!inView()) {
+        scroller.scrollLeft = target()
+      }
+    }
+
+    reveal()
+
+    if (typeof ResizeObserver !== 'function') {
+      return
+    }
+
+    // A width change with no scroll — a sent chat's title and status mark
+    // landing in its tab, the strip's own scroll arrow appearing and narrowing
+    // it — left the active tab clipped and pushed the "+" under that arrow, so
+    // a click on "+" scrolled instead of opening a tab. Follow those changes
+    // until the user scrolls the active tab out of view.
+    let following = true
+    let direction = getComputedStyle(scroller).direction
+
+    const onScroll = () => {
+      const now = getComputedStyle(scroller).direction
+
+      // A direction switch (a right-to-left language turned on or off) makes the
+      // browser reset the offset and fire a scroll of its own: not the user's.
+      if (now !== direction) {
+        direction = now
+
+        if (following) {
+          reveal()
+        }
+
+        return
+      }
+
+      following = inView()
+    }
+    const observer = new ResizeObserver(() => {
+      if (following) {
+        reveal()
+      }
     })
 
-    if (next !== scroller.scrollLeft) {
-      scroller.scrollLeft = next
+    observer.observe(scroller)
+
+    // The tabs themselves: their session wrappers are display: contents and
+    // never report a size of their own.
+    for (const child of [...scroller.children, ...scroller.querySelectorAll('[data-tree-tab]')]) {
+      observer.observe(child)
+    }
+
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+
+    return () => {
+      observer.disconnect()
+      scroller.removeEventListener('scroll', onScroll)
     }
   }, [activeId, enabled, last, scrollerRef, tabCount])
 }

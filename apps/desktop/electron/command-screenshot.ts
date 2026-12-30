@@ -7,6 +7,7 @@ import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import { createScreenshotCapture } from './command-screenshot-capture'
 import { CommandScreenshotMonitor } from './command-screenshot-monitor'
 import type { ScreenshotStatus } from './command-screenshot-types'
+import { sendToEveryWindow } from './presence'
 
 /** Device-local, opt-in native gesture. No renderer can request an arbitrary screenshot. */
 export function installCommandScreenshot({ rendererUrl }: { rendererUrl: string }): () => void {
@@ -18,10 +19,12 @@ export function installCommandScreenshot({ rendererUrl }: { rendererUrl: string 
   const expectedUrl = new URL(rendererUrl)
   const monitor = new CommandScreenshotMonitor({ appPath: app.getAppPath() })
   const hasScreenPermission = () => systemPreferences.getMediaAccessStatus('screen') === 'granted'
+
   const capture = createScreenshotCapture({
     hasScreenPermission,
     getSources: options => desktopCapturer.getSources(options)
   })
+
   const recipients = new Map<number, () => void>()
   let lastRecipient: BrowserWindow | null = null
   let enabled = false
@@ -65,11 +68,7 @@ export function installCommandScreenshot({ rendererUrl }: { rendererUrl: string 
   }
 
   const publish = () => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
-        win.webContents.send('hermes:screenshot:status', status())
-      }
-    }
+    sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:screenshot:status', status())
   }
 
   const start = (requestPermission = false) => {

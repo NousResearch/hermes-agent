@@ -58,7 +58,7 @@ export function groupTranscriptRowText(row: GroupTranscriptRow): string {
 
 /** Openers of the user-role rows the agent loop, compressor, cron and
  *  delegation plumbing inject into a transcript. Mirrors
- *  `agent/context_compressor.py::_SYNTHETIC_USER_ROW_PREFIXES` — keep the two
+ *  `agent/compaction/context_compressor.py::_SYNTHETIC_USER_ROW_PREFIXES` — keep the two
  *  lists in step. `session.resume` already drops `[System:` and
  *  `display_kind: hidden` rows and projects compaction carriers, so most of
  *  these only matter for rows persisted before the gateway typed them. */
@@ -67,12 +67,22 @@ export const SYNTHETIC_USER_ROW_PREFIXES = [
   '[CONTEXT',
   '[PRIOR CONTEXT',
   '[IMPORTANT: Background',
+  '[IMPORTANT: Shell hook wake.',
   '[Your active task list',
   '[Planning state preserved',
   '[ASYNC DELEGATION',
   '[OUT-OF-BAND',
   'Cronjob Response:'
 ]
+
+/** The Hermes-authored assistant row that closes a turn which failed before
+ *  the model answered (a provider 401, retry exhaustion, a refusal), typed
+ *  `display_kind: failed_turn` by `agent/turn_failure_copy.py`. A transcript
+ *  boundary, never the member's reply: read as one, the room posts it as the
+ *  bot speaking and loses the failure (#92760). */
+export function failedTurnBoundaryRow(row: GroupTranscriptRow): boolean {
+  return row.role === 'assistant' && row.display_kind === 'failed_turn'
+}
 
 /** A user row that carries no user words: typed scaffolding (auto-continue
  *  notes, steer markers, model-switch notices — anything but a skill
@@ -100,7 +110,7 @@ export function externalGroupTranscriptRows(rows: GroupTranscriptRow[]): string[
   for (const row of rows) {
     const text = groupTranscriptRowText(row)
 
-    if (!text || (row.role !== 'user' && row.role !== 'assistant')) {
+    if (!text || (row.role !== 'user' && row.role !== 'assistant') || failedTurnBoundaryRow(row)) {
       continue
     }
 

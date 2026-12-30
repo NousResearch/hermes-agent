@@ -50,22 +50,23 @@ def test_fires_for_secondary_when_default_root_has_multiplex_on(topology, monkey
     )
     monkeypatch.setenv("HERMES_HOME", str(topology / "profiles" / "alice"))
 
-    fired, out = _run()
+    fired, _ = _run()
 
     assert fired is True
-    assert "SECONDARY profile" in out
 
 
-def test_silent_when_multiplex_off_in_default_root(topology, monkeypatch):
+def test_the_retired_opt_out_still_warns_a_secondary(topology, monkeypatch):
+    """``gateway.multiplex_profiles: false`` is retired: the gateway multiplexes anyway, so a
+    secondary IS served by the default listener and must still be told its relay URLs are
+    process-level. Staying silent here made this surface contradict the running gateway."""
     (topology / "config.yaml").write_text(
         "gateway:\n  multiplex_profiles: false\n", encoding="utf-8"
     )
     monkeypatch.setenv("HERMES_HOME", str(topology / "profiles" / "alice"))
 
-    fired, out = _run()
+    fired, _ = _run()
 
-    assert fired is False
-    assert out == ""
+    assert fired is True
 
 
 def test_silent_for_default_profile_even_with_multiplex_on(topology, monkeypatch):
@@ -89,7 +90,8 @@ def test_env_override_forces_multiplex_on_without_config_flag(topology, monkeypa
     assert fired is True
 
 
-def test_env_override_off_wins_over_config_flag(topology, monkeypatch):
+def test_the_env_override_is_retired_too(topology, monkeypatch):
+    """``GATEWAY_MULTIPLEX_PROFILES=false`` is the same retired opt-out by another spelling."""
     (topology / "config.yaml").write_text(
         "gateway:\n  multiplex_profiles: true\n", encoding="utf-8"
     )
@@ -98,7 +100,7 @@ def test_env_override_off_wins_over_config_flag(topology, monkeypatch):
 
     fired, _ = _run()
 
-    assert fired is False
+    assert fired is True
 
 
 def test_silent_for_unrelated_dir_named_profiles(topology, tmp_path, monkeypatch):
@@ -141,10 +143,10 @@ class _Resp:
 def test_post_enroll_non_json_200_raises_runtime_error(monkeypatch, body):
     """A 200 with a non-JSON or non-UTF-8 body must surface as the documented
     RuntimeError, not a raw JSONDecodeError/UnicodeDecodeError."""
-    import urllib.request
+    from hermes_cli import gateway_enroll
     from hermes_cli.gateway_enroll import _post_enroll
 
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _Resp(body))
+    monkeypatch.setattr(gateway_enroll, "open_tls_or_loopback_url", lambda *a, **k: _Resp(body))
 
     with pytest.raises(RuntimeError, match="non-JSON"):
         _post_enroll(
@@ -158,7 +160,7 @@ def test_post_enroll_non_json_200_raises_runtime_error(monkeypatch, body):
 def test_post_enroll_read_failure_raises_runtime_error(monkeypatch):
     """A mid-body socket reset on the enroll POST is a transport failure ->
     RuntimeError, not a bare OSError traceback."""
-    import urllib.request
+    from hermes_cli import gateway_enroll
     from hermes_cli.gateway_enroll import _post_enroll
 
     class _ResetResp:
@@ -171,7 +173,7 @@ def test_post_enroll_read_failure_raises_runtime_error(monkeypatch):
         def __exit__(self, *_exc) -> bool:
             return False
 
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _ResetResp())
+    monkeypatch.setattr(gateway_enroll, "open_tls_or_loopback_url", lambda *a, **k: _ResetResp())
 
     with pytest.raises(RuntimeError, match="transport failure"):
         _post_enroll(

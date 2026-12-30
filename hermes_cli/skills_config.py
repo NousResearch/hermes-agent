@@ -9,7 +9,7 @@ from hermes_cli.platforms import PLATFORMS as _PLATFORMS
 PLATFORMS = {k: info.label for k, info in _PLATFORMS.items() if k != "api_server"}
 
 
-def _normalize_skill_names(values) -> Set[str]:
+def _normalize_skill_names(values) -> set[str]:
     """Config value -> set of skill names (mirrors ``agent.skill_utils._normalize_string_set``):
     ``None`` (YAML null) is empty and a bare scalar is a single-item list, NOT its characters.
 
@@ -25,7 +25,7 @@ def _normalize_skill_names(values) -> Set[str]:
         return set()
 
 
-def get_disabled_skills(config: dict, platform: Optional[str] = None) -> Set[str]:
+def get_disabled_skills(config: dict, platform: Optional[str] = None) -> set[str]:
     """Disabled skill names: the global list unioned with the platform list when given (globally
     disabled stays disabled everywhere; mirrors ``agent.skill_utils.get_disabled_skill_names``)."""
     skills_cfg = config.get("skills") or {}
@@ -40,7 +40,7 @@ def get_disabled_skills(config: dict, platform: Optional[str] = None) -> Set[str
     return disabled - ESSENTIAL_SKILLS
 
 
-def save_disabled_skills(config: dict, disabled: Set[str], platform: Optional[str] = None):
+def save_disabled_skills(config: dict, disabled: set[str], platform: Optional[str] = None):
     """Persist disabled skill names to config; essential skills (e.g. ``hermes-agent``) are
     silently dropped — they cannot be disabled from any surface."""
     from agent.skill_utils import ESSENTIAL_SKILLS
@@ -54,16 +54,16 @@ def save_disabled_skills(config: dict, disabled: Set[str], platform: Optional[st
     save_config(config)
 
 
-def _list_all_skills() -> List[dict]:
+def _list_all_skills() -> list[dict]:
     """Return all installed skills (ignoring disabled state)."""
     try:
-        from tools.skills_tool import _find_all_skills
-        return _find_all_skills(skip_disabled=True)
+        from tools.skills_tool import find_all_skills
+        return find_all_skills(skip_disabled=True)
     except Exception:
         return []
 
 
-def _get_categories(skills: List[dict]) -> List[str]:
+def _get_categories(skills: list[dict]) -> list[str]:
     """Return sorted unique category names (None -> 'uncategorized')."""
     return sorted({s["category"] or "uncategorized" for s in skills})
 
@@ -89,7 +89,7 @@ def _select_platform() -> Optional[str]:
     return None
 
 
-def _toggle_by_category(skills: List[dict], disabled: Set[str]) -> Set[str]:
+def _toggle_by_category(skills: list[dict], disabled: set[str]) -> set[str]:
     """Toggle all skills in a category at once."""
     from hermes_cli.curses_ui import curses_checklist
     categories = _get_categories(skills)
@@ -114,9 +114,19 @@ def skills_command(args=None):
     """Entry point for `hermes skills`."""
     from hermes_cli.curses_ui import curses_checklist
     config = load_config()
-    skills = _list_all_skills()
+    all_skills = _list_all_skills()
+    revoked = list(dict.fromkeys(s["revoked"] for s in all_skills if s.get("revoked")))
+    skills = [s for s in all_skills if not s.get("revoked")]
+    if revoked:
+        print()
+        for notice in revoked:
+            print(color(f"  {notice}", Colors.RED))
     if not skills:
-        print(color("  No skills installed.", Colors.DIM))
+        if revoked:
+            print()
+            print(color("  No configurable skills installed.", Colors.DIM))
+        else:
+            print(color("  No skills installed.", Colors.DIM))
         return
 
     platform = _select_platform()
@@ -133,6 +143,7 @@ def skills_command(args=None):
         return
 
     disabled = get_disabled_skills(config, platform)
+    visible_names = {s["name"] for s in skills}
     if mode == "2":
         new_disabled = _toggle_by_category(skills, disabled)
     else:
@@ -142,12 +153,14 @@ def skills_command(args=None):
         pre_selected = {i for i, s in enumerate(skills) if s["name"] not in disabled}
         chosen = curses_checklist(f"Skills for {platform_label}",
                                   labels, pre_selected, cancel_returns=pre_selected)
-        new_disabled = {skills[i]["name"] for i in range(len(skills)) if i not in chosen}
+        new_disabled = (disabled - visible_names) | {
+            skills[i]["name"] for i in range(len(skills)) if i not in chosen}
 
     if new_disabled == disabled:
         print(color("  No changes.", Colors.DIM))
         return
 
     save_disabled_skills(config, new_disabled, platform)
-    enabled_count = len(skills) - len(new_disabled)
-    print(color(f"✓ Saved: {enabled_count} enabled, {len(new_disabled)} disabled ({platform_label}).", Colors.GREEN))
+    disabled_count = sum(1 for s in skills if s["name"] in new_disabled)
+    enabled_count = len(skills) - disabled_count
+    print(color(f"✓ Saved: {enabled_count} enabled, {disabled_count} disabled ({platform_label}).", Colors.GREEN))

@@ -89,7 +89,6 @@ async def test_two_bots_same_chat_have_distinct_lanes_and_stop_cannot_cross(rig)
 
     async def handler(event):
         seen.append((identity_of(event.source).transport_profile, event.text))
-        return None
 
     for bot in (rig.bot_a, rig.bot_b):
         bot.set_message_handler(handler)
@@ -99,7 +98,8 @@ async def test_two_bots_same_chat_have_distinct_lanes_and_stop_cannot_cross(rig)
     rig.bot_b._enqueue_text_event(ev_b)
     key_a, key_b = rig.bot_a._event_session_key(ev_a), rig.bot_b._event_session_key(ev_b)
     assert key_a == f"agent:main:telegram:dm:{UID}" and key_b == f"agent:team_b:telegram:dm:{UID}"
-    assert list(rig.bot_a._pending_text_batches) == [key_a] and list(rig.bot_b._pending_text_batches) == [key_b]
+    assert list(rig.bot_a._pending_text_batches) == [f"{key_a}:from:{UID}"]
+    assert list(rig.bot_b._pending_text_batches) == [f"{key_b}:from:{UID}"]
     # The identity was pinned BEFORE the key was derived, and the two lanes never share a source.
     assert identity_of(ev_a.source).transport_profile == "default"
     assert identity_of(ev_b.source).transport_profile == "team_b"
@@ -120,7 +120,7 @@ async def test_two_bots_same_chat_have_distinct_lanes_and_stop_cannot_cross(rig)
     assert not guard_a.is_set()  # the command path replaced A's guard; the run was cancelled, not flagged
 
     # Clarify: pending prompts on both lanes; the plain-text answer on A resolves A only.
-    from tools import clarify_gateway
+    from approval import clarify_gateway
     clarify_gateway.register("c-a", key_a, "Which?", ["x", "y"])
     clarify_gateway.register("c-b", key_b, "Which?", ["x", "y"])
     clarify_gateway.mark_awaiting_text("c-a")
@@ -148,7 +148,6 @@ async def test_shared_bot_routed_chat_runs_as_satellite_and_unserved_route_is_dr
 
     async def handler(event):
         calls.append(event.text)
-        return None
 
     async def busy(event, session_key):
         calls.append(("busy", session_key, identity_of(event.source).runtime_profile))

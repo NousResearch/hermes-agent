@@ -1,0 +1,22 @@
+name: voicefinder
+title: Voicefinder
+repo: https://github.com/voicefinder-io/hermes-voicefinder
+sha: c403a3b22172d96f3a55fbb1cc799a6d2c832aab
+description: "Voicefinder text-to-speech for Hermes: the Voyager 1 model with 800+ voices in 55+ languages and accents, emotion tags such as [cheerful] or [whispers], and a read-style hint in your own words. Adds voicefinder as a text_to_speech provider with a voice picker in hermes tools, MP3 or WAV output, and sentence-by-sentence 24 kHz PCM for CLI/TUI voice mode and read-aloud. Every clip carries an AudioSeal watermark and C2PA Content Credentials. Disclosure — Sends spoken text, voice and style settings and your API key to api.voicefinder.io or a configured HTTPS endpoint (HTTP also allowed on loopback). Voice lists use the same account; synthesis consumes credits. Older hosts without secret scope use the environment key."
+maintainer: voicefinder-io
+tier: community
+category: voice
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/voicefinder-io/hermes-voicefinder#readme
+version: "0.1.0"
+readme: true
+platforms: []
+known_issues:
+  - "Replies are delivered as audio attachments, not voice bubbles: the API serves MP3 and WAV only, because Opus files cannot carry the C2PA Content Credentials."
+  - "Spoken replies start once the first sentence is fully rendered (about 2 seconds in our tests), not word by word."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - VOICEFINDER_API_KEY

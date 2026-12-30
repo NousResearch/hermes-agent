@@ -92,17 +92,18 @@ def plugin_route_owner(entry: Any) -> Optional[str]:
 
 def include_plugin_router(app: Any, name: str, router: Any, dependencies: list) -> bool:
     """``app.include_router`` for plugin ``name``; whether it now has routes. A router without any, or
-    one that fails to include, leaves the route table as it was, whatever the FastAPI version adds."""
+    one that fails to include or to be marked, leaves the route table as it was, whatever the FastAPI
+    version adds."""
     routes = app.router.routes
     before = len(routes)
     try:
         app.include_router(router, prefix=f"/api/plugins/{name}", dependencies=dependencies)
+        if not router.routes:
+            del routes[before:]
+        return claim_plugin_routes(routes[before:], name)
     except Exception:
         del routes[before:]
         raise
-    if not router.routes:
-        del routes[before:]
-    return claim_plugin_routes(routes[before:], name)
 
 
 def _build_routes(plugin: dict, enabled_set: set, disabled_set: set) -> Optional[list]:

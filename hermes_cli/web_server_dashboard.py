@@ -1317,10 +1317,16 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
             name, dashboard_dir, api_file, request.method, "/" + path, query, headers, body,
             timeout=timeout, authenticated=authenticated, revision=mounted_api_revision(name)))
 
-    app.add_api_route(f"/api/plugins/{name}/{{path:path}}", forward, include_in_schema=False,
-                      methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-                      dependencies=[Depends(_plugin_route_secret_scope)])
-    claim_plugin_routes(app.router.routes[-1:], name)
+    routes = app.router.routes
+    before = len(routes)
+    try:
+        app.add_api_route(f"/api/plugins/{name}/{{path:path}}", forward, include_in_schema=False,
+                          methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+                          dependencies=[Depends(_plugin_route_secret_scope)])
+        claim_plugin_routes(routes[before:], name)
+    except Exception:
+        del routes[before:]
+        raise
     _log.info("Mounted plugin API routes via the plugin host: /api/plugins/%s/", name)
 
 

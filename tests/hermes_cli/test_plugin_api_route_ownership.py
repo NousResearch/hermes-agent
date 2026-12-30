@@ -14,7 +14,7 @@ import shutil
 import sys
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from starlette.routing import BaseRoute, Match
 
 from hermes_cli import web_server, web_server_dashboard, web_server_plugin_remount
@@ -227,6 +227,68 @@ def test_a_router_that_fails_to_include_leaves_the_table_as_it_was(daemon, mount
     table = list(web_server.app.router.routes)
     monkeypatch.setattr(FastAPI, "include_router", include_partly)
     assert _get(daemon, "probe/version").status_code == 404
+    assert web_server.app.router.routes == table
+
+
+class _UnmarkableEntry(BaseRoute):
+    """A table entry that refuses new attributes, so it cannot be marked as the plugin's."""
+
+    def __setattr__(self, name, value):
+        raise AttributeError(f"cannot set {name}")
+
+    def matches(self, scope):
+        return Match.NONE, {}
+
+
+def _add_an_unmarkable_entry(monkeypatch, method):
+    """Make the app's ``method`` add its entries and then one that cannot be marked."""
+    add = getattr(FastAPI, method)
+
+    def with_unmarkable(app, *args, **options):
+        add(app, *args, **options)
+        app.router.routes.append(_UnmarkableEntry())
+
+    monkeypatch.setattr(FastAPI, method, with_unmarkable)
+
+
+def test_a_mount_whose_entries_cannot_be_marked_leaves_the_table_as_it_was(daemon, route_table, mounts, monkeypatch):
+    _write(daemon.launch, "probe", _API.format(version="v1"))
+    consent_gate._plugins(daemon.launch, enabled=["probe"])
+    plugin = next(p for p in web_server._get_dashboard_plugins(force_rescan=True) if p["name"] == "probe")
+    table = list(web_server.app.router.routes)
+    _add_an_unmarkable_entry(monkeypatch, "include_router")
+
+    router = APIRouter()
+    router.add_api_route("/version", _write)
+    with pytest.raises(AttributeError, match="cannot set"):
+        web_server_plugin_remount.include_plugin_router(web_server.app, "probe", router, [])
+    assert web_server.app.router.routes == table
+
+    assert web_server_dashboard._mount_one_plugin_api(web_server.app, plugin, {"probe"}, set()) is False
+    assert web_server.app.router.routes == table
+
+
+def test_an_update_whose_entries_cannot_be_marked_keeps_the_previous_version(daemon, route_table, mounts, monkeypatch):
+    _write(daemon.launch, "probe", _API.format(version="v1"))
+    consent_gate._plugins(daemon.launch, enabled=["probe"])
+    assert _get(daemon, "probe/version").json() == {"version": "v1", "calls": 1}
+    table = list(web_server.app.router.routes)
+
+    _write(daemon.launch, "probe", _API.format(version="v2"))
+    _add_an_unmarkable_entry(monkeypatch, "include_router")
+    assert remount_updated_plugin_apis() == {"remounted": [], "failed": ["probe"]}
+    assert web_server.app.router.routes == table
+    assert _get(daemon, "probe/version").json() == {"version": "v1", "calls": 2}
+
+
+def test_a_hosted_route_that_cannot_be_marked_is_not_left_behind(daemon, mounts, monkeypatch):
+    _write(daemon.launch, "probe", _API.format(version="v1"))
+    consent_gate._plugins(daemon.launch, enabled=["probe"], isolation="host")
+    plugin = next(p for p in web_server._get_dashboard_plugins(force_rescan=True) if p["name"] == "probe")
+    table = list(web_server.app.router.routes)
+    _add_an_unmarkable_entry(monkeypatch, "add_api_route")
+    with pytest.raises(AttributeError, match="cannot set"):
+        web_server_dashboard._mount_one_plugin_api(web_server.app, plugin, {"probe"}, set())
     assert web_server.app.router.routes == table
 
 

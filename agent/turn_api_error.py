@@ -91,9 +91,8 @@ def handle_api_error(
     if agent.thinking_callback:
         agent.thinking_callback("")
 
-    from agent.encrypted_content import encrypted_content_limit_result, is_encrypted_content_limit_error
-    from agent.error_classifier import _extract_error_body
-    if is_encrypted_content_limit_error(api_error, _extract_status_code(api_error), _extract_error_body(api_error)):
+    from agent.encrypted_content import encrypted_content_limit_result, encrypted_field_refused
+    if encrypted_field_refused(api_error):
         return _verdict("return", encrypted_content_limit_result(agent, messages, api_call_count))
 
     # A Persistent request whose reasoning setting the endpoint refused ends the turn before any

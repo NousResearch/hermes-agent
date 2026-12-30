@@ -8,8 +8,8 @@ import pytest
 from agent.encrypted_content import MAX_ENCRYPTED_CONTENT_CHARS
 
 
-@pytest.mark.parametrize("response_kind", ["checkpoint_only", "tool_call", "final_answer"])
-def test_new_oversized_checkpoint_preserves_response_and_stops_before_replay(monkeypatch, response_kind):
+@pytest.mark.parametrize("response_kind,limit", [("checkpoint_only", 4), ("tool_call", 4), ("tool_call", 1), ("final_answer", 4)])
+def test_new_oversized_checkpoint_preserves_response_and_stops_before_replay(monkeypatch, response_kind, limit):
     import run_agent
 
     monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kw: [{
@@ -20,7 +20,7 @@ def test_new_oversized_checkpoint_preserves_response_and_stops_before_replay(mon
     agent = run_agent.AIAgent(
         model="gpt-5.6", provider="openai-codex", api_mode="codex_responses",
         base_url="https://chatgpt.com/backend-api/codex", api_key="synthetic-unused",
-        quiet_mode=True, max_iterations=4, skip_context_files=True, skip_memory=True,
+        quiet_mode=True, max_iterations=limit, skip_context_files=True, skip_memory=True,
         skip_background_review=True, session_db=None,
     )
     agent.codex_responses_native_compaction = True
@@ -66,12 +66,16 @@ def test_new_oversized_checkpoint_preserves_response_and_stops_before_replay(mon
         # Eligible follow-ups must still stop before compression or replay.
         history = result["messages"]
         agent._persist_session.reset_mock()
-        result = agent.run_conversation("Complete the synthetic task.", conversation_history=history)
+        del agent._current_turn_id  # like a fresh managed worker resuming this history
+        result = agent.run_conversation("Complete the synthetic task.", conversation_history=history, hold_silence_reply=True)
+        assert result["silence_turn_id"] == agent._current_turn_id
         assert result["messages"] is history
         assert result["api_calls"] == 0
         # Repeating the old prompt must not label that historical row as this turn.
         assert "current_turn_user_idx" not in result
         agent._persist_session.assert_not_called()
+    else:
+        assert result["api_calls"] == 1
     assert result["failed"] is True
     assert result["failure_reason"] == "encrypted_content_too_large"
     assert result["failure_retryable"] is False
@@ -113,7 +117,10 @@ def test_omitted_oversized_checkpoint_allows_complete_history_continuation(
     )
     agent.codex_responses_native_compaction = native
     agent.runtime_capabilities = {"native_compaction": capable}
-    agent._codex_reasoning_replay_enabled = replay
+    agent._codex_reasoning_replay_enabled = True
+    if not replay:
+        # A cached fallback would replay the checkpoint, but the restored primary omits it.
+        agent._restore_primary_runtime = lambda: setattr(agent, "_codex_reasoning_replay_enabled", False)
     agent.compression_checkpoint_required = False
     agent._cleanup_task_resources = lambda task_id: None
     agent._persist_session = MagicMock()

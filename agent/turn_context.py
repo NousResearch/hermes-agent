@@ -1618,6 +1618,11 @@ def build_turn_context(
     )
     _reset_per_turn_agent_state(agent)
 
+    # Check the restored route and recovered history, after binding a fresh reply identity
+    # but before staging the user's input or running turn-start compression.
+    from agent.encrypted_content import check_turn_checkpoint
+    check_turn_checkpoint(agent, conversation_history)
+
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")
     _turn_fmt = (

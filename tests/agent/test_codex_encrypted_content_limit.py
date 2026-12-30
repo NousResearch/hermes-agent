@@ -183,7 +183,10 @@ def test_superseded_oversized_checkpoint_does_not_block_valid_newest_context():
     before = _fingerprint(messages)
     agent = SimpleNamespace(api_mode="codex_responses", model="gpt-5.6",
                             provider="openai-codex", base_url="https://chatgpt.com/backend-api/codex",
-                            codex_responses_native_compaction=True, runtime_capabilities={"native_compaction": True})
+                            codex_responses_native_compaction=True, runtime_capabilities={"native_compaction": True},
+                            capabilities={}, _native_compaction_rejected=False, codex_responses_compact_threshold=None,
+                            compression_enabled=True, compression_checkpoint_required=False, context_compressor=None)
+    assert has_oversized_latest_checkpoint(agent, messages[:-2])
     assert not has_oversized_latest_checkpoint(agent, messages)
     kwargs = ResponsesApiTransport().build_kwargs(
         "gpt-5.4", messages, instructions="Synthetic stable system.",
@@ -192,3 +195,13 @@ def test_superseded_oversized_checkpoint_does_not_block_valid_newest_context():
     wire = _preflight_codex_api_kwargs(kwargs)["input"]
     assert wire[0] == {"type": "compaction", "encrypted_content": "new-context"}
     assert _fingerprint(messages) == before
+
+
+def test_iteration_summary_checks_the_wire_even_without_middleware(monkeypatch):
+    from agent.iteration_summary import managed_summary_call
+
+    monkeypatch.setattr("hermes_cli.middleware.llm_execution_middleware_active", lambda: False)
+    agent = SimpleNamespace(api_mode="codex_responses", model="gpt-5.6")
+    request = {"input": [{"type": "reasoning", "encrypted_content": "x" * (CAP + 1)}]}
+    with pytest.raises(ValueError, match="encrypted_content.*exceeds"):
+        managed_summary_call(agent, "synthetic", request, lambda _: pytest.fail("summary sent"), retry_count=0)

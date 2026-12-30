@@ -37,12 +37,40 @@ def has_oversized_latest_checkpoint(agent: Any, messages: Any) -> bool:
 class EncryptedContentTooLarge(ValueError):
     """Replay cannot proceed safely; the retained context must remain intact."""
 
-    def __init__(self, *, item_type: str, index: int, length: int) -> None:
-        super().__init__(
-            f"Responses input[{index}].encrypted_content ({item_type}, {length} chars) "
-            f"exceeds the {MAX_ENCRYPTED_CONTENT_CHARS}-character limit. "
-            "Encrypted context cannot be truncated or silently removed."
-        )
+
+class OversizedCheckpointAtTurnStart(Exception):
+    """Keep the canonical history selected by session recovery, without staging new input."""
+
+    def __init__(self, history):
+        super().__init__("The selected checkpoint exceeds the provider's field limit.")
+        self.history = history
+
+
+def check_turn_checkpoint(agent: Any, history: Any) -> None:
+    if has_oversized_latest_checkpoint(agent, history):
+        raise OversizedCheckpointAtTurnStart(history)
+
+
+def validate_encrypted_fields(items: Any) -> None:
+    """Validate selected wire items, including auxiliary sends outside normal preflight."""
+    if not isinstance(items, list):
+        return
+    for index, item in enumerate(items):
+        if not isinstance(item, dict) or item.get("type") not in ("compaction", "reasoning"):
+            continue
+        encrypted = item.get("encrypted_content")
+        if isinstance(encrypted, str) and len(encrypted) > MAX_ENCRYPTED_CONTENT_CHARS:
+            raise EncryptedContentTooLarge(
+                f"Responses input[{index}].encrypted_content ({item['type']}, {len(encrypted)} chars) "
+                f"exceeds the {MAX_ENCRYPTED_CONTENT_CHARS}-character limit. "
+                "Encrypted context cannot be truncated or silently removed."
+            )
+
+
+def encrypted_field_refused(error: Exception) -> bool:
+    from agent.error_classifier import _extract_error_body, _extract_status_code
+
+    return is_encrypted_content_limit_error(error, _extract_status_code(error), _extract_error_body(error))
 
 
 def is_encrypted_content_limit_error(error: Exception, status: int | None, body: dict) -> bool:

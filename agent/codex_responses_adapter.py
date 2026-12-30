@@ -14,7 +14,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, TypeGuard
 
-from agent.encrypted_content import MAX_ENCRYPTED_CONTENT_CHARS, EncryptedContentTooLarge
+from agent.encrypted_content import MAX_ENCRYPTED_CONTENT_CHARS, validate_encrypted_fields
 from agent.message_sanitization import coerce_tool_name
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from agent.turn_tool_validation import fallback_call_id
@@ -1386,11 +1386,8 @@ def _preflight_codex_input_items(
         handler = _PREFLIGHT_ITEM_HANDLERS.get(item_type) if isinstance(item_type, str) else None
         normalized_item = (handler or _preflight_role_message)(item, idx, ctx)
         if normalized_item is not None:
-            encrypted = normalized_item.get("encrypted_content")
-            if (item_type in ("compaction", "reasoning") and isinstance(encrypted, str)
-                    and len(encrypted) > MAX_ENCRYPTED_CONTENT_CHARS):
-                raise EncryptedContentTooLarge(item_type=item_type, index=idx, length=len(encrypted))
             normalized.append(normalized_item)
+    validate_encrypted_fields(normalized)
     return normalized
 
 

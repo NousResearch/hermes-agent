@@ -312,6 +312,36 @@ def test_manual_native_compaction_skips_ineligible_calls(kwargs, agent_overrides
     assert called is False
 
 
+def test_manual_compaction_neither_sends_nor_summarizes_oversized_replay():
+    from agent.encrypted_content import MAX_ENCRYPTED_CONTENT_CHARS, EncryptedContentTooLarge
+
+    agent = _make_agent(responses_create=lambda **kw: pytest.fail("sent oversized request"))
+    messages = _sample_messages()
+    blob = "x" * (MAX_ENCRYPTED_CONTENT_CHARS + 1)
+    messages[1]["codex_reasoning_items"] = [{"type": "compaction", "encrypted_content": blob}]
+    dispatch = wrap_compress_with_native_manual(
+        agent, lambda *_: pytest.fail("local fallback"), system_message="Sys", force=True, focus_topic=None,
+    )
+    with pytest.raises(EncryptedContentTooLarge):
+        dispatch(messages)
+    assert messages[1]["codex_reasoning_items"][0]["encrypted_content"] is blob
+
+
+def test_remote_encrypted_field_limit_never_falls_back_to_local_summary():
+    def rejected(**kwargs):
+        error = RuntimeError("Synthetic rejection")
+        error.status_code = 400
+        error.body = {"code": "string_above_max_length", "param": "input[1].encrypted_content"}
+        raise error
+
+    dispatch = wrap_compress_with_native_manual(
+        _make_agent(responses_create=rejected), lambda *_: pytest.fail("local fallback"),
+        system_message="Sys", force=True, focus_topic=None,
+    )
+    with pytest.raises(ValueError, match="encrypted_content"):
+        dispatch(_sample_messages())
+
+
 def test_manual_native_compaction_falls_back_on_error_empty_or_failed_status():
     def boom(**_kw):
         raise RuntimeError("400 unsupported compaction_trigger")

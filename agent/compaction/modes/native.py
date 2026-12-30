@@ -788,6 +788,7 @@ def try_native_manual_compaction(
     # Keep heavy runtime imports lazy so importing conversation_compression never pulls
     # Codex/memory/transport modules into minimal bootstrap/updater environments.
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
+    from agent.encrypted_content import EncryptedContentTooLarge, encrypted_field_refused
 
     try:
         route = _resolve_native_manual_route(agent, force=force, focus_topic=focus_topic)
@@ -837,9 +838,11 @@ def try_native_manual_compaction(
             return None
         return _native_success(
             agent, _build_compacted_messages(messages, compaction_items), "via compaction_trigger", check_stale)
-    except AuxiliaryExplicitCancellation:
+    except (AuxiliaryExplicitCancellation, EncryptedContentTooLarge):
         raise
     except Exception as exc:
+        if encrypted_field_refused(exc):
+            raise EncryptedContentTooLarge("Responses encrypted_content exceeds the provider's field limit.") from None
         logger.warning(
             "Native compaction via compaction_trigger failed (%s: %s); falling back to local summarizer",
             type(exc).__name__, exc, exc_info=True,
@@ -884,6 +887,9 @@ class CheckpointRequest:
         from agent.memory_provider import spawn_context_thread
         from agent.sdk_transform_bypass import bypass_sdk_request_transform
 
+        from agent.encrypted_content import validate_encrypted_fields
+
+        validate_encrypted_fields(self.kwargs.get("input"))
         # Pass client=None so a timeout closes only this attempt's stream, never the chat's client.
         guard = _CodexStreamGuard(None, self.timeout)
         if guard.cancel_requested():

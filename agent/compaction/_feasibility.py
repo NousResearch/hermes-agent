@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import TYPE_CHECKING, Any, Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from agent.compaction.route_plan import RouteCompactionPlan
@@ -64,24 +64,17 @@ def _route_identity() -> tuple:
     return route + named + (str(pin or ""),)
 
 
-@runtime_checkable
-class _AuxCeilingHolder(Protocol):
-    """An engine carrying the summariser ceiling ``_lower_threshold_to_aux_context`` installed."""
-
-    _aux_context_ceiling: Optional[int]
-
-
 def _drop_stale_ceiling(agent: Any) -> None:
     """A warm agent met a compression route other than the one it probed: the ceiling it installed and
     any failure cooldown belong to the old summariser, so the trigger returns to the main window and the
     cooldown is cleared (in memory and in the session row) before the new probe."""
     agent._compression_feasibility_checked = False
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.compaction.protocols import CooldownEngine
     compressor = agent.context_compressor
     if isinstance(compressor, CooldownEngine):
         compressor._clear_compression_failure_cooldown()
-    # ``_lower_threshold_to_aux_context`` installs the ceiling on any engine, so any engine holding one drops it.
-    if isinstance(compressor, _AuxCeilingHolder) and compressor._aux_context_ceiling is not None:
+    if isinstance(compressor, ContextCompressor) and compressor._aux_context_ceiling is not None:
         compressor._aux_context_ceiling = None
         compressor.update_model(compressor.model, compressor.context_length, base_url=compressor.base_url,
                                 api_key=compressor.api_key, provider=compressor.provider,
@@ -181,27 +174,29 @@ def _emit_feasibility_notice(agent: Any, msg: str) -> None:
 def _lower_threshold_to_aux_context(
     agent: Any, *, aux_model: str, aux_context: int, aux_provider: str, aux_base_url: str
 ) -> None:
-    """Lower the live threshold to the aux model's window and tell the user how to fix config.
+    """Lower the built-in threshold to the aux model's window and tell the user how to fix config.
     The summariser sends one user prompt (no system/tools), so threshold == aux_context is safe.
     Retention is recalibrated through its selected policy: lean is window-relative;
     only legacy follows the lowered threshold."""
     compressor = agent.context_compressor
     old_threshold = compressor.threshold_tokens
-    new_threshold = compressor.threshold_tokens = aux_context
-    # Durable ceiling: update_model() recomputes threshold_tokens from the main model on every window
-    # correction and re-applies this through _apply_threshold_tokens_cap() (#114707).
-    compressor._aux_context_ceiling = aux_context
+    main_ctx = compressor.context_length
+    new_threshold = aux_context
     from agent.compaction.context_compressor import ContextCompressor as _CC
-    # Tail retention is a built-in policy: an external engine owns its own.
+    # Only the built-in summariser needs the whole window in one prompt. Plugins may summarise in pieces.
     if isinstance(compressor, _CC):
+        compressor.threshold_tokens = new_threshold
+        # Durable ceiling: update_model() recomputes threshold_tokens from the main model on every window
+        # correction and re-applies this through _apply_threshold_tokens_cap() (#114707).
+        compressor._aux_context_ceiling = aux_context
+        # Tail retention is a built-in policy: an external engine owns its own.
         if compressor.tail_mode == "lean":
             # Keep the window-relative policy owned by the compressor property.
             compressor._tail_token_budget = None
         elif isinstance(compressor.summary_target_ratio, (int, float)):
             compressor.tail_token_budget = int(new_threshold * compressor.summary_target_ratio)
-    main_ctx = compressor.context_length
-    if main_ctx:
-        compressor.threshold_percent = new_threshold / main_ctx
+        if main_ctx:
+            compressor.threshold_percent = new_threshold / main_ctx
     safe_pct = int((aux_context / main_ctx) * 100) if main_ctx else 50
     # Mirror the compressor's threshold math (percent floor, output reservation, 64K floor): a suggestion it
     # would override is silently ignored and this warning reappears every session. External engines: keep it plain.
@@ -230,6 +225,17 @@ def _lower_threshold_to_aux_context(
             _aux_provider_label = aux_base_url or "auto"
     _main_label = f"{_main_model} ({_main_provider})" if _main_provider else _main_model
     _aux_label = f"{aux_model} ({_aux_provider_label})"
+    if not isinstance(compressor, _CC):
+        msg = (
+            f"⚠ Compression model {_aux_label} context is {aux_context:,} tokens, below the context engine's "
+            f"{old_threshold:,}-token trigger for {_main_label}. The context engine's threshold is unchanged."
+        )
+        _emit_feasibility_notice(agent, msg)
+        logger.warning(
+            "Auxiliary compression model %s has %d token context, below the context engine's threshold of %d "
+            "tokens — the engine keeps its own threshold.", aux_model, aux_context, old_threshold,
+        )
+        return
     msg = (
         f"⚠ Compression model {_aux_label} context is {aux_context:,} tokens, but the main model "
         f"{_main_label}'s compression threshold was {old_threshold:,} tokens. "

@@ -53,7 +53,6 @@ from persistence.sqlite.conversation._store.compaction_display import later_copy
 from persistence.sqlite.conversation._store.identity import _uid_list
 from persistence.sqlite.conversation._store.messages import _dedupe_display_generations, _with_removed_identities
 from persistence.sqlite.conversation._store.messages_sql import _lineage_rows_sql
-from persistence.sqlite.conversation._store.timeline import _DEDUPE_COLUMNS
 from persistence.sqlite.conversation._store.tool_preview import is_plain_tool_output
 from persistence.sqlite.conversation._store.rare_rows import ABSORBED, covered_from, rare_ids_sql
 from persistence.sqlite.conversation._store.sql_common import _in_one_read, _placeholders
@@ -131,8 +130,7 @@ def _read_suffix(holder: StoreHolder, session_ids: list[str], start: int, *, dis
     cut = (tip, since)
 
     def read(conn):
-        rows = fetch_rows(
-            conn, _lineage_rows_sql(_DEDUPE_COLUMNS, suffix, f"{active_clause} AND id >= {int(since)}"), tuple(suffix))
+        rows = fetch_rows(conn, _lineage_rows_sql("*", suffix, f"{active_clause} AND id >= {int(since)}"), tuple(suffix))
         if display:
             rows = _with_removed_identities(holder, rows, suffix, conn, since=since)
         uids = set().union(*map(_row_uids, rows))

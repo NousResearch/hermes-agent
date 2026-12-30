@@ -72,35 +72,30 @@ def _is_model_only(metadata: Any) -> bool:
     return isinstance(metadata, dict) and bool(metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
 
-def is_occurrence(row: Any) -> bool:
-    """Whether *row* is a display-visible occurrence of its uid (the Python twin of ``_OCCURRENCE``)."""
-    keys = row.keys()
-    if not (row["active"] or ("compacted" in keys and row["compacted"])):
-        return False  # a removed row (rewound, or replaced) is no occurrence: read without its body
-    uid = row["message_uid"] if "message_uid" in keys else None
-    if not uid or row["_compressed_summary"]:
-        return False
-    metadata, content = row["display_metadata"], row["content"]
-    if _is_model_only(metadata) or (isinstance(metadata, str) and INFLIGHT_TASK_RESTATEMENT in metadata):
-        return False
-    return not (isinstance(content, str) and _FRAME_LEAD in content[:_FRAME_SCAN])
+def is_occurrence(row: Any, *, has_compacted: Optional[bool] = None, has_uid: Optional[bool] = None) -> bool:
+    """Whether *row* is a display-visible occurrence of its uid (the Python twin of :func:`_occurrence_sql`).
 
-
-def _is_occurrence_fast(row: Any, has_compacted: bool, has_uid: bool) -> bool:
+    *has_compacted*/*has_uid* state whether every row of a bulk read carries those columns, so a caller over
+    many rows checks them once instead of per row; None checks the row itself."""
+    if has_compacted is None or has_uid is None:
+        keys = row.keys()
+        if has_compacted is None:
+            has_compacted = "compacted" in keys
+        if has_uid is None:
+            has_uid = "message_uid" in keys
     if not (row["active"] or (has_compacted and row["compacted"])):
-        return False
+        return False  # a removed row (rewound, or replaced) is no occurrence: read without its body
     uid = row["message_uid"] if has_uid else None
     if not uid or row["_compressed_summary"]:
         return False
     metadata, content = row["display_metadata"], row["content"]
-    if metadata is not None:
-        if isinstance(metadata, str):
-            if INFLIGHT_TASK_RESTATEMENT in metadata:
-                return False
-            if MODEL_ONLY_DISPLAY_METADATA_KEY in metadata and _is_model_only(metadata):
-                return False
-        elif isinstance(metadata, dict) and metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY):
+    if isinstance(metadata, str):
+        # A stored JSON string holding the key's text is the only way it can decode to that key.
+        if INFLIGHT_TASK_RESTATEMENT in metadata or (
+                MODEL_ONLY_DISPLAY_METADATA_KEY in metadata and _is_model_only(metadata)):
             return False
+    elif isinstance(metadata, dict) and metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY):
+        return False
     return not (isinstance(content, str) and _FRAME_LEAD in content[:_FRAME_SCAN])
 
 
@@ -129,7 +124,7 @@ class UidGroups:
             groups = self.groups
             for row in rows_list:
                 rid = row["id"]
-                if rid in skipped or not _is_occurrence_fast(row, has_compacted, has_uid):
+                if rid in skipped or not is_occurrence(row, has_compacted=has_compacted, has_uid=has_uid):
                     continue
                 occ_add(rid)
                 sid = row["session_id"] if has_sid else None

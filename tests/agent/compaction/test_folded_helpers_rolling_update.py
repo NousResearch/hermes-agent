@@ -3,7 +3,8 @@
 Each case runs in a fresh interpreter that first plays the pre-update process: it holds what that process
 had already imported, then loads the updated modules from disk.
 
-* An idle TUI or gateway started on the previous release already holds ``agent.compaction.policy``,
+* An idle TUI or gateway (or a cron scheduler that has not built an agent yet) started on the previous
+  release already holds ``agent.compaction.policy``,
   ``session``, ``attempt`` and ``assembly``, without the folded names. Every module that loads after the
   update, and every lazy import a running process makes, must still import cleanly. So callers import the
   folded names from the new ``agent.compaction._*`` modules, never from those four owners.
@@ -58,6 +59,8 @@ def precache(owner):
 
 stale = {owner: precache(owner) for owner in OWNERS}
 assert not hasattr(stale["policy"], "in_place_compaction")
+assert not [n for n in ("MAX_TAIL_MESSAGE_FLOOR", "TAIL_MAX_THRESHOLD_FRACTION", "tail_soft_ceiling",
+                        "lean_trigger_limit", "min_tail_rows") if hasattr(stale["policy"], n)]
 assert not hasattr(stale["session"], "context_engine_persistence")
 assert not hasattr(stale["attempt"], "revalidate_compression_feasibility")
 assert not hasattr(stale["assembly"], "is_user_role_scaffolding")
@@ -109,6 +112,10 @@ from types import SimpleNamespace
 agent = SimpleNamespace(compression_enabled=False, context_compressor=object())
 revalidate_compression_feasibility(agent)
 assert agent._compression_feasibility_checked is True
+# The compressor loaded beside the stale policy builds and prices its tail from the fresh _tail_limits.
+from agent.compaction.context_compressor import ContextCompressor
+cc = ContextCompressor(model="test-model", config_context_length=256_000, quiet_mode=True)
+assert cc._tail_soft_ceiling(10_000) == 15_000
 """)
 
 
@@ -149,16 +156,19 @@ import agent.compaction.attempt, agent.compaction.policy, agent.compaction.stubs
 heavy = ("agent.compaction.context_compressor", "agent.conversation_compression", "agent.compaction.conversation_compression",
          "agent.compaction.summary", "utils")
 assert not [name for name in heavy if name in sys.modules], [name for name in heavy if name in sys.modules]
-from agent.compaction import _engine_bindings, _feasibility, _in_place, _scaffolding
+from agent.compaction import _engine_bindings, _feasibility, _in_place, _scaffolding, _tail_limits
 from agent.compaction import assembly, attempt, policy, session
 assert policy.in_place_compaction is _in_place.in_place_compaction
+assert policy.tail_soft_ceiling is _tail_limits.tail_soft_ceiling
+assert policy.lean_trigger_limit is _tail_limits.lean_trigger_limit
 assert session.finalize_context_engine_compression_notification is _engine_bindings.finalize_context_engine_compression_notification
 assert attempt.revalidate_compression_feasibility is _feasibility.revalidate_compression_feasibility
 assert assembly.is_user_role_scaffolding is _scaffolding.is_user_role_scaffolding
 """)
 
 
-_FOLDED = {"policy": "_in_place", "session": "_engine_bindings", "attempt": "_feasibility", "assembly": "_scaffolding"}
+_FOLDED = {"policy": ("_in_place", "_tail_limits"), "session": ("_engine_bindings",), "attempt": ("_feasibility",),
+           "assembly": ("_scaffolding",)}
 _SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", "tests", "apps", "web"}
 
 
@@ -174,8 +184,9 @@ def _module_names(path: Path) -> set[str]:
 
 def test_no_caller_imports_a_folded_name_from_its_owner() -> None:
     """Also covers function-local imports, which the import cases above only reach when the function runs."""
-    folded = {f"agent.compaction.{owner}": _module_names(REPO / "agent" / "compaction" / f"{new}.py")
-              for owner, new in _FOLDED.items()}
+    folded = {f"agent.compaction.{owner}": set().union(*(_module_names(REPO / "agent" / "compaction" / f"{new}.py")
+                                                         for new in news))
+              for owner, news in _FOLDED.items()}
     offenders = []
     for path in REPO.rglob("*.py"):
         rel = path.relative_to(REPO)

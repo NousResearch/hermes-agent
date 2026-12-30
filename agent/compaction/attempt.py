@@ -45,6 +45,7 @@ from agent.compaction._feasibility import (
     replay_compression_warning,
     revalidate_compression_feasibility,
 )
+from agent.compaction._tail_limits import TAIL_MAX_THRESHOLD_FRACTION
 
 # Every non-stdlib dependency is imported at call time: light modules (``agent.compaction.stubs``, whose ``elide`` the
 # tool layer and platform adapters import, the guard and the status filters) import this one at top level, and the
@@ -367,13 +368,6 @@ def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
     return compute_tail_budget(context_length, threshold_tokens)
 
 
-def lean_trigger_limit(tokens: int, threshold_tokens: int, *, floor: bool = False) -> int:
-    """Apply the same trigger share to the nominal budget and the optional whole-row allowance — delegates to
-    :func:`agent.compaction.policy.lean_trigger_limit`."""
-    from agent.compaction.policy import lean_trigger_limit as _lean_trigger_limit
-    return _lean_trigger_limit(tokens, threshold_tokens, floor=floor)
-
-
 def is_demoted_stub(content: str) -> bool:
     """True for a tail tool result already replaced by ``_lean_recovery_stub`` (plus an optional reload marker),
     or for a prune stub naming its archived original (re-summarizing it would drop the only pointer back)."""
@@ -534,8 +528,6 @@ def unread_delegation_result_cut(compressor: Any, messages: list[dict[str, Any]]
     children finishing together), so the older ones were summarized while only the newest stayed verbatim. The
     resulting tail is bounded by :data:`TAIL_MAX_THRESHOLD_FRACTION` of the trigger, so the oldest results of a pile
     larger than that are still summarized and compaction keeps making progress."""
-    from agent.compaction.policy import TAIL_MAX_THRESHOLD_FRACTION
-
     start = max(_last_index_with_role(messages, "assistant"), head_end) + 1
     unread = [i for i in range(start, min(cut_idx, len(messages))) if _is_delegation_result(messages[i])]
     if not unread:

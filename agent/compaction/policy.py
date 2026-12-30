@@ -12,6 +12,15 @@ from agent.compaction._in_place import (
     IN_PLACE_DEPRECATION_WARNING,
     in_place_compaction,
 )
+# Re-exported API; in-tree callers import agent.compaction._tail_limits directly (its docstring says why).
+from agent.compaction._tail_limits import (
+    MAX_TAIL_MESSAGE_FLOOR,
+    MIN_SUMMARY_TOKENS as _MIN_SUMMARY_TOKENS,
+    TAIL_MAX_THRESHOLD_FRACTION,
+    lean_trigger_limit,
+    min_tail_rows,
+    tail_soft_ceiling,
+)
 from agent.compaction.cut_plan import (
     align_boundary_backward,
     align_boundary_forward,
@@ -26,16 +35,8 @@ FALLBACK_CONTEXT_LENGTH = 256_000  # when neither config nor the provider row kn
 _MIN_CONTEXT = 64_000  # trigger never sits below this unless the window is smaller
 _SMALL_WINDOW, _SMALL_WINDOW_RATIO = 512_000, 0.75
 _MIN_TRIGGER_RATIO = 0.85
-_TAIL_FLOOR, _TAIL_CAP, _TAIL_SHARE = 10_000, 25_000, 0.20
-_MIN_SUMMARY_TOKENS, _SUMMARY_CEILING = 2_000, 10_000
-# Hard floor of verbatim recent rows when the budget is exhausted; the full protect_last_n would
-# recreate the nothing-compactable large-tool-output case.
-MAX_TAIL_MESSAGE_FLOOR = 8
-# The lean tail never claims more than this share of the trigger. A configured ``threshold_tokens`` (or aux
-# summariser ceiling) far below the window left the 10K floor at 83% of a 12K trigger, and the 2.5%-of-window term at
-# 216% of it on a 1M window, so head + summary + tail stayed over threshold and every pre-API pass refused as "would
-# grow" (the window-side twin is ``_TAIL_SHARE``).
-TAIL_MAX_THRESHOLD_FRACTION = 0.50
+_TAIL_FLOOR, _TAIL_CAP = 10_000, 25_000
+_SUMMARY_CEILING = 10_000
 # Wire overhead one empty row costs in the tail walk (``_estimate_msg_budget_tokens({})``).
 ROW_OVERHEAD_TOKENS = 10
 DEFAULT_IMAGE_COST = 1_500  # tokens per picture until provider usage teaches a better price
@@ -105,32 +106,6 @@ def compute_tail_budget(context_length: int, threshold: int) -> int:
     floor_lim = min(_TAIL_FLOOR, half)
     win_lim = window_term if threshold <= _MIN_SUMMARY_TOKENS else min(window_term, half)
     return max(floor_lim, win_lim)
-
-
-def tail_soft_ceiling(tail_budget: int, context_length: int) -> int:
-    """Optional tail rows may overrun *tail_budget* by 1.5x so whole rows are kept, but never past a fifth
-    of a known window; required anchors and atomic tool groups may still exceed it."""
-    ceiling = int(tail_budget * 1.5)
-    if context_length > 0:
-        ceiling = min(ceiling, int(context_length * _TAIL_SHARE))
-    return max(ceiling, tail_budget)
-
-
-def lean_trigger_limit(tokens: int, threshold: int, *, floor: bool = False) -> int:
-    """Apply the lean trigger share to the nominal budget and to the optional whole-row allowance."""
-    if threshold <= 0 or (not floor and threshold <= _MIN_SUMMARY_TOKENS):
-        return tokens
-    return min(tokens, int(threshold * TAIL_MAX_THRESHOLD_FRACTION))
-
-
-def min_tail_rows(n_messages: int, head_end: int, protect_last_n: int) -> int:
-    """Rows the tail keeps whatever their price: ``protect_last_n`` capped at :data:`MAX_TAIL_MESSAGE_FLOOR`,
-    leaving at least two non-head rows summarizable so a tiny middle still saves something."""
-    available = max(0, n_messages - head_end - 1)
-    if available <= 1:
-        return 0
-    floor = max(3, min(protect_last_n, MAX_TAIL_MESSAGE_FLOOR))
-    return min(floor, max(3, available - 2), available)
 
 
 def _require_int(owner: object, name: str, value: object, lo: int) -> None:

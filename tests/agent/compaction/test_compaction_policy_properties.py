@@ -226,6 +226,21 @@ def test_compressor_policy_matches_its_own_budgets(policy: CompactionPolicy) -> 
     assert snapshot.soft_ceiling == compressor._tail_soft_ceiling(compressor.tail_token_budget)
 
 
+def test_negative_protected_counts_clamp_to_zero_before_the_validated_policy() -> None:
+    """A negative ``compression.protect_last_n`` (parsed with a bare ``int``) always meant 0; it must not raise."""
+    compressor = ContextCompressor(
+        model="test-model", config_context_length=256_000, quiet_mode=True, protect_first_n=-2, protect_last_n=-1,
+    )
+    assert (compressor.policy.protect_first_n, compressor.policy.protect_last_n) == (0, 0)
+    compressor.apply_config(protect_last_n=-5)
+    assert compressor.policy.protect_last_n == 0
+    with pytest.raises(ValueError, match="protect_last_n must be >= 0"):
+        dataclasses.replace(compressor.policy, protect_last_n=-1)
+    odd = ContextCompressor(model="test-model", config_context_length=256_000, quiet_mode=True, protect_last_n=2.5)
+    with pytest.raises(TypeError, match="protect_last_n must be int"):
+        _ = odd.policy
+
+
 def test_default_policy_matches_default_compressor() -> None:
     compressor = ContextCompressor(model="test-model", config_context_length=256_000, quiet_mode=True)
     default = CompactionPolicy.from_config({"model": {"context_length": 256_000}})

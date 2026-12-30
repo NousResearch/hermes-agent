@@ -43,12 +43,11 @@ from agent.compaction.attempt import (
     _restore_compressor_attempt_state,
     _snapshot_compressor_attempt_state,
     lean_tail_budget,
-    lean_trigger_limit,
     resolve_model_threshold,
     tail_cut_progress_floor,
 )
 from agent.compaction.context_compressor import _MIN_SUMMARY_TOKENS, ContextCompressor
-from agent.compaction.policy import TAIL_MAX_THRESHOLD_FRACTION
+from agent.compaction._tail_limits import TAIL_MAX_THRESHOLD_FRACTION, lean_trigger_limit
 from agent.compaction.skills import LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
 from agent.model_metadata import CHARS_PER_TOKEN, MINIMUM_CONTEXT_LENGTH
 from persistence_assembly import open_persistence, profile_scope

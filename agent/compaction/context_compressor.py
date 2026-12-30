@@ -41,7 +41,7 @@ from agent.compaction.attempt import (
     _last_assistant_index, _last_index_with_role, _memory_provider_section, _model_threshold_key_rank,
     _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text, _tc_get, _tool_calls_by_id,
     resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset, summary_view,
-    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, elide_keeping_skill_safety_rule,
+    demote_stale_tail_tools, lean_tail_budget, is_demoted_stub, elide_keeping_skill_safety_rule,
     with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
 from agent.compaction.media import (
@@ -92,9 +92,11 @@ from agent.compaction.guard import (
 from agent.compaction.session import CompactionSession
 from agent.compaction.policy import (
     DEFAULT_IMAGE_COST as _POLICY_DEFAULT_IMAGE_COST,
-    MAX_TAIL_MESSAGE_FLOOR as _MAX_TAIL_MESSAGE_FLOOR,
     CompactionPolicy,
     compute_threshold as _policy_compute_threshold,
+)
+from agent.compaction._tail_limits import (
+    MAX_TAIL_MESSAGE_FLOOR as _MAX_TAIL_MESSAGE_FLOOR,
     tail_soft_ceiling as _policy_tail_soft_ceiling,
 )
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
@@ -907,7 +909,9 @@ class ContextCompressor(
                                   else self._effective_threshold_percent(resolved, self._base_threshold_percent))
         # Effective trigger = min(ratio threshold, cap); re-applied in update_model().
         self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(threshold_tokens_cap)
-        self.protect_last_n = protect_last_n
+        # A negative count always meant 0; clamp it here so the validated CompactionPolicy (which still rejects
+        # negatives and non-ints) never sees one.
+        self.protect_last_n = max(0, protect_last_n)
         # Proactive prune runs independently of the full-compression trigger. 0 = disabled.
         self.proactive_prune_tokens = int(proactive_prune_tokens or 0)
         # Floor at 200 chars: below that a summary can exceed what it replaces and pass 2 re-summarizes
@@ -1052,7 +1056,7 @@ class ContextCompressor(
         )
         # Aux summariser window installed by the feasibility probe; None until it runs.
         self._aux_context_ceiling: int | None = None
-        self.protect_first_n = protect_first_n
+        self.protect_first_n = max(0, protect_first_n)
         # Rearm after a committed prune only once the prompt regrows; cold prunes credit the next warm gate.
         self._proactive_prune_rearm_tokens = self._proactive_prune_cold_credit = 0
         # Dedup key for the over-threshold "reclamation no-oped" warning

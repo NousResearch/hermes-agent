@@ -114,6 +114,7 @@ def _run_gate(
         agent = SimpleNamespace(
             context_compressor=comp, compression_enabled=True, model="test", provider=provider,
             base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True, tools=None,
+            _compression_feasibility_route=None, _last_compression_timed_out=None,
             _emit_status=lambda _m: None, _compress_context=_summary, session_id="s",
             iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
             compression_checkpoint_required=False, _emit_warning=lambda _m: None, max_tokens=4096,
@@ -421,6 +422,7 @@ def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = "
         agent = SimpleNamespace(
             context_compressor=comp, compression_enabled=True, model="test", provider=provider,
             base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True, tools=None,
+            _compression_feasibility_route=None, _last_compression_timed_out=None,
             _emit_status=lambda _m: None, _compress_context=_summary, session_id="s",
             _interrupt_requested=False, compression_checkpoint_required=False, _emit_warning=lambda _m: None,
             max_tokens=4096, prefill_messages=[], ephemeral_system_prompt=None, _session_db=db, persistence=db,

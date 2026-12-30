@@ -19,6 +19,7 @@ from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
+from gateway.session_results import settled_outcome
 from persistence.conversation.messages import ConversationRequest
 from session_rules.api_payloads import history_without_audio
 
@@ -78,8 +79,9 @@ def _budget_exhausted(result: Any) -> bool:
     return reason.startswith(("budget_exhausted", "max_iterations_reached("))
 
 
-def _finish_reason(completed, is_partial, is_failed, err_msg, agent_error=None, *, budget_exhausted=False) -> str:
-    """OpenAI ``finish_reason``: "length" for truncation, "error" for failure, else "stop"."""
+def _finish_reason(completed, is_partial, is_failed, err_msg, agent_error=None, *, interrupted, budget_exhausted=False) -> str:
+    """OpenAI ``finish_reason``: "length" for truncation, "error" for failure, "cancelled" for an
+    interrupted turn, else "stop"."""
     # OpenAI uses "length" for truncation, "stop" for normal completion, and downstream SDKs accept "error"
     # / custom codes. See issue #22496.
     if is_partial and err_msg and "truncat" in err_msg.lower():
@@ -90,7 +92,10 @@ def _finish_reason(completed, is_partial, is_failed, err_msg, agent_error=None, 
     # and a broker reading "cancelled" discards a usable wrap-up answer.
     if budget_exhausted:
         return "length"
-    return 'cancelled' if not completed else 'stop'
+    if completed:
+        return "stop"
+    # Nobody stopped this one: the loop gave up without an ``error`` (a restart limit).
+    return "cancelled" if interrupted else "error"
 
 
 _RESPONSES_FINGERPRINT_KEYS = (
@@ -138,13 +143,10 @@ def _store_nonstream_response(store, snapshot, replay_record, conversation, term
 
 
 def _response_status(result):
-    if result.get('interrupted'):
-        return 'cancelled'
-    if result.get('failed') or result.get('error'):
-        return 'failed'
-    if result.get('completed') is False:
-        return 'incomplete'
-    return 'completed'
+    outcome = settled_outcome(result)
+    if outcome == 'completed':
+        return 'incomplete' if result.get('completed') is False else 'completed'
+    return 'cancelled' if outcome == 'interrupted' else 'failed'
 
 
 def _hermes_extras(completed, is_partial, is_failed, err_msg, finish_reason: str, *,
@@ -1028,10 +1030,12 @@ class OpenAICompatRoutesMixin:
                 history = []
         else:
             # Stable id from the conversation fingerprint so Open WebUI-style clients map onto
-            # one Hermes session; namespaced by the routed profile (#123989).
+            # one Hermes session; namespaced by the routed profile (#123989) and by the declared
+            # X-Hermes-Session-Key, so a multi-user frontend's users who open alike stay apart.
             first_user = next(
                 (cm.get("content", "") for cm in conversation_messages if cm.get("role") == "user"), "")
-            session_id = _derive_chat_session_id(system_prompt, first_user, _api_request_profile.get())
+            session_id = _derive_chat_session_id(
+                system_prompt, first_user, _api_request_profile.get(), gateway_session_key)
             session_id, lookup_error = await self._implicit_chat_session(request, session_id)
             if lookup_error is not None:
                 return lookup_error
@@ -1128,7 +1132,8 @@ class OpenAICompatRoutesMixin:
         if err_msg:
             err_msg = _redact_api_error_text(err_msg)
         budget_exhausted = _budget_exhausted(result)
-        finish_reason = _finish_reason(completed, is_partial, is_failed, err_msg, budget_exhausted=budget_exhausted)
+        finish_reason = _finish_reason(completed, is_partial, is_failed, err_msg,
+                                       interrupted=result.get("interrupted"), budget_exhausted=budget_exhausted)
         # Same #13437 identity contract as the SSE path: an explicit-header client is echoed
         # the stable id it sent; a fingerprint-derived (header-less) turn keeps reporting the
         # id the agent actually resolved, so headerless clients still learn where the turn went.
@@ -1329,8 +1334,9 @@ class OpenAICompatRoutesMixin:
             if err_msg:
                 err_msg = _redact_api_error_text(err_msg)
             budget_exhausted = _budget_exhausted(result)
-            finish_reason = _finish_reason(completed, is_partial, is_failed, err_msg, agent_error,
-                                           budget_exhausted=budget_exhausted)
+            finish_reason = _finish_reason(
+                completed, is_partial, is_failed, err_msg, agent_error,
+                interrupted=isinstance(result, dict) and result.get("interrupted"), budget_exhausted=budget_exhausted)
             effective_model = self._effective_response_model(result, usage, model)
             finish_chunk = _chunk({}, finish_reason, usage=_chat_usage_payload(usage))
             finish_chunk["model"] = effective_model

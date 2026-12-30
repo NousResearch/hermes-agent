@@ -1155,6 +1155,9 @@ def build_cache_parity_fork(
     review_agent._end_session_on_close = False
     review_agent._session_db = review_agent.persistence = None
     review_agent.session_id = agent.session_id
+    # Routed or not, the fork replays the parent's rows: the signed blocks the parent retired or had refused stay
+    # out (a copy), and the request's own route decides whether any suppression applies.
+    inherit_rejected_thinking(review_agent, agent)
     # No DB, so the fork can't walk to the root itself: plugin tool hooks get the parent's conversation.
     review_agent._inherited_conversation_id = conversation_id(agent)
     # Same model only: share the warm cached system prompt (~26% cost cut; a rebuilt prompt misses
@@ -1175,7 +1178,6 @@ def build_cache_parity_fork(
         review_agent._static_rebuild_failed_for = getattr(agent, "_static_rebuild_failed_for", None)
         review_agent.session_start = agent.session_start
         inherit_videos(review_agent, agent)
-        inherit_rejected_thinking(review_agent, agent)
         # Cache-scope parity (#109964): the fork shares the parent's physical session_id and
         # byte-identical prefix, but is _persist_disabled (declared scope fails closed) and
         # _session_db=None (lineage walk skipped) — so BOTH cache-identity resolvers keyed it
@@ -1635,6 +1637,8 @@ def _run_review_in_thread(
         with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
             _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit,
                              media=media)
+        # Muting controls delivery, not the outcome recorded in the completion log.
+        mode = str(getattr(agent, "memory_notifications", "on") or "on").lower()
         # A buggy/legacy tool response shape must NOT take down the whole review (the outer
         # except would discard every action the fork DID complete), so coerce to an empty list.
         try:
@@ -1648,8 +1652,7 @@ def _run_review_in_thread(
             # empty actions list so the partial valid actions from earlier in the messages are returned
             # instead.
             actions = summarize_background_review_actions(
-                st.review_messages, messages_snapshot,
-                notification_mode=getattr(agent, "memory_notifications", "on"),
+                st.review_messages, messages_snapshot, notification_mode="on" if mode == "off" else mode,
             )
         except Exception as e:
             logger.warning(
@@ -1660,7 +1663,7 @@ def _run_review_in_thread(
             )
             actions = []
         _log_review_completion(st.review_usage, _classify_review_result(actions))
-        if actions:
+        if actions and mode != "off":
             _publish_review_summary(agent, actions)
     except Exception as e:
         logger.warning("Background memory/skill review failed: %s", e)

@@ -1,6 +1,7 @@
 """Exact execution results commit with settlement, before delivery/publication."""
 import re
 from contextvars import ContextVar
+from typing import Any, Literal
 
 from persistence.authority.admissions import SteerTransfers
 
@@ -61,16 +62,26 @@ def retain_result(store, *, epoch, row, result):
                                                  result=_redacted(result)))
 
 
+SettledOutcome = Literal["completed", "failed", "interrupted"]
+
+
+def settled_outcome(value: Any, *, default: SettledOutcome = "completed") -> SettledOutcome:
+    """How the turn that returned *value* ended, as settlement commits it; *default* when its flags
+    say neither. Every surface that names a turn's ending projects this."""
+    if value.get("interrupted"):
+        return "interrupted"
+    if value.get("failed") or value.get("error"):
+        return "failed"
+    return default
+
+
 def prepare_result(row, response, outcome, result=None):
     """``(outcome, stored_result)``: the outcome the result's own flags imply and the compact,
     redacted copy settlement stores. Pure CPU work, safe off-loop and outside the stream lock."""
     if result is None:
         result = {'result': {'final_response': response or '', 'messages': []}, 'usage': {}}
     value = result['result']
-    if value.get('interrupted'):
-        outcome = 'interrupted'
-    elif value.get('failed') or value.get('error'):
-        outcome = 'failed'
+    outcome = settled_outcome(value, default=outcome)
     if outcome in ('failed', 'interrupted'):
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False

@@ -44,7 +44,7 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write # needed by lint (PR comment) + supply-chain review_status
+  pull-requests: read # detect lists the PR's files; ci-review-comment.yml posts the PR comment
 
 # cancel-in-progress applies to PR events and to manual dispatches on a non-main
 # branch: a re-dispatch on the same fix/debug branch replaces the stale run

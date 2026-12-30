@@ -300,6 +300,7 @@ export function ModelPickerDialog({
               currentProvider={optionsProvider || currentProvider}
               downloads={downloads}
               error={error}
+              highlight={highlight}
               loading={loading}
               loadingModels={loadingModels}
               offerCustom={slugEntry}
@@ -337,6 +338,7 @@ function ModelResults({
   currentModel,
   currentProvider,
   downloads,
+  highlight,
   loadingModels,
   onReauth,
   onSelectModel,
@@ -351,6 +353,8 @@ function ModelResults({
   currentModel: string
   currentProvider: string
   downloads: { jobId: string; target: string }[]
+  /** cmdk value (`slug:model`) of the highlighted row. */
+  highlight: string
   loadingModels: Record<string, LocalModelLoadProgress>
   onReauth: (provider: string) => void
   onSelectModel: (provider: ModelOptionProvider, model: string) => void
@@ -363,6 +367,22 @@ function ModelResults({
   const copy = t.modelPicker
   // Per-million-token prices are opt-in chrome; the usage-window multiplier/Free chip is not.
   const showPricing = useStore($showModelPricing)
+
+  // The list arrives after cmdk's mount-time scroll ran, so center the highlighted row (the one
+  // Enter picks) once per open; this component unmounts with the dialog. Only the list moves:
+  // `scrollIntoView` would also scroll the dialog body and push its title out of a short window.
+  const positioned = useRef(false)
+
+  const centerInList = (node: HTMLDivElement | null) => {
+    const list = node?.closest<HTMLElement>('[data-slot="command-list"]')
+
+    if (node && list && !positioned.current) {
+      positioned.current = true
+      const row = node.getBoundingClientRect()
+      const view = list.getBoundingClientRect()
+      list.scrollTop += row.top + row.height / 2 - (view.top + view.height / 2)
+    }
+  }
 
   if (loading) {
     return <LoadingResults />
@@ -486,6 +506,7 @@ function ModelResults({
                   onSelectModel(provider, model)
                 }
               }}
+              ref={highlight === `${provider.slug}:${model}` ? centerInList : undefined}
               value={`${provider.slug}:${model}`}
             >
               <span className={cn('min-w-0 flex-1 truncate', dimmed && !isCurrent && 'text-muted-foreground')}>

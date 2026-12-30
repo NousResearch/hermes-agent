@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.context_engine.contract import ContextEngine
 from run_agent import AIAgent
 
 
@@ -80,7 +81,7 @@ def _pressured_compressor() -> MagicMock:
     preflight and the pre-API pressure gate stand down — isolating the
     post-tool gate as the only compression site under test.
     """
-    compressor = MagicMock()
+    compressor = MagicMock(spec=ContextEngine, last_real_prompt_tokens=0)
     compressor.protect_first_n = 3
     compressor.protect_last_n = 20
     compressor.threshold_tokens = 10_000
@@ -89,7 +90,7 @@ def _pressured_compressor() -> MagicMock:
     compressor.awaiting_real_usage_after_compression = False
     compressor.should_compress.return_value = True
     compressor.should_defer_preflight_to_real_usage.return_value = True
-    compressor.get_active_compression_failure_cooldown.return_value = None
+    compressor.get_active_compression_failure_cooldown = MagicMock(return_value=None)
     return compressor
 
 

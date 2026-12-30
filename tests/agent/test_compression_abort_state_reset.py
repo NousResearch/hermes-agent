@@ -57,10 +57,34 @@ class _InPlaceSuccessCompressor:
 
 
 class _BreakerBlockedCompressor(_InPlaceSuccessCompressor):
-    """Trips the pre-lock automatic-compression breaker gate."""
+    """Trips the pre-lock automatic-compression breaker gate (declares the ``CooldownEngine`` role the gate reads)."""
 
-    def _automatic_compression_blocked(self):
+    _consecutive_timeout_failures = 0
+    _fallback_compression_streak = 0
+
+    def _automatic_compression_blocked(self, *, ignore_cooldown=False):
         return True
+
+    def _compression_block_reason(self, *, ignore_cooldown=False):
+        return "ineffective"
+
+    def get_active_compression_failure_cooldown(self, *, refresh=False):
+        return None
+
+    def _record_compression_failure_cooldown(self, cooldown_seconds, error):
+        pass
+
+    def _clear_compression_failure_cooldown(self):
+        pass
+
+    def lift_structural_backoff_if_grown(self, n_messages):
+        pass
+
+    def record_timeout_failure(self, error, failure_kind="timeout"):
+        pass
+
+    def _record_structural_no_op(self, reason, n_messages=0):
+        pass
 
     def compress(self, messages, **_kwargs):  # pragma: no cover - must not run
         raise AssertionError("compress() must not be reached when blocked")

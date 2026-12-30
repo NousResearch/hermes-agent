@@ -207,6 +207,19 @@ function rememberRecentSelection(provider: string, model: string, deferred?: Def
   }
 }
 
+function resolvePresetTier(
+  preset: ReturnType<ModelSelectController['presetFor']>,
+  caps: NonNullable<ModelOptionProvider['capabilities']>[string] | undefined
+): 'normal' | 'priority' | 'ultrafast' {
+  const rememberedTier = preset.serviceTier ?? (preset.fast ? 'priority' : 'normal')
+
+  if (rememberedTier === 'ultrafast') {
+    return caps?.ultrafast ? 'ultrafast' : 'normal'
+  }
+
+  return rememberedTier === 'priority' && caps?.fast ? 'priority' : 'normal'
+}
+
 /** One row's commit: variant-fast expansion, remembered presets, telemetry. */
 export function useSelectModelFamily({
   controller,
@@ -242,16 +255,7 @@ export function useSelectModelFamily({
         return false
       }
 
-      const rememberedTier = preset.serviceTier ?? (preset.fast ? 'priority' : 'normal')
-
-      const tier =
-        rememberedTier === 'ultrafast'
-          ? caps?.ultrafast
-            ? 'ultrafast'
-            : 'normal'
-          : rememberedTier === 'priority' && caps?.fast
-            ? 'priority'
-            : 'normal'
+      const tier = resolvePresetTier(preset, caps)
 
       controller.applyPreset(
         {
@@ -259,7 +263,11 @@ export function useSelectModelFamily({
           ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
         },
         { model: family.id, provider: provider.slug },
-        pickToken
+        pickToken,
+        {
+          inheritEffort: preset.effort === undefined,
+          inheritSpeed: (preset.serviceTier ?? preset.fast) === undefined
+        }
       )
 
       if (recordRecent) {

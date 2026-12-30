@@ -1119,7 +1119,8 @@ def _command_requires_pipe_stdin(command: str) -> bool:
 
 from tools.terminal_tool_guards import (
     _foreground_background_guidance, _safe_command_preview, _validate_workdir,
-    gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
+    gateway_lifecycle_block, locked_skill_block, malformed_command_error, self_repo_block,
+    trailing_amp_background_command,
 )
 from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
 from tools.terminal_tool_result import (
@@ -1374,11 +1375,9 @@ def _plan_execution(
     command, non-positive or over-cap timeout, a foreground command that must
     run in the background).
     """
-    if not isinstance(command, str):
-        logger.warning("Rejected invalid terminal command value: %s", type(command).__name__)
-        raise _Rejected(_error_json(
-            f"Invalid command: expected string, got {type(command).__name__}", status="error",
-        ))
+    if malformed := malformed_command_error(command):
+        logger.warning("Rejected terminal call: %s", malformed)
+        raise _Rejected(_error_json(malformed, status="error"))
 
     config = _get_env_config()
     # Per-task overrides (RL/benchmark envs, ACP workspace cwd, a device task's bound backend) win

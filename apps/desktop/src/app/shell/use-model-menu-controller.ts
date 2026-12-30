@@ -25,6 +25,7 @@ import {
   type ModelPreset,
   modelPresetKey,
   modelPresetServiceTier,
+  optionOwner,
   setModelPreset
 } from '@/store/model-presets'
 import { notify } from '@/store/notifications'
@@ -33,15 +34,17 @@ import { $defaultReasoningEffort, markComposerSelectionManual } from '@/store/se
 import type { ModelMenuController } from './model-catalog-menu'
 
 const UNKNOWN_SERVICE_TIER = atom('')
-const optionEdits = new Map<string, symbol>()
+const presetEdits = new Map<string, symbol>()
 const selectCallEpochs = new Map<number, number>()
 let nextSelectCallId = 0
 
-const nextEdit = (key: string) => {
-  const revision = Symbol(key)
-  optionEdits.set(key, revision)
+/** Marks this as the newest edit of a model's remembered effort or speed; the answer tells whether it still is. */
+const nextPresetEdit = (row: { model: string; provider: string }, dimension: 'effort' | 'speed') => {
+  const key = `${modelPresetKey(row.provider, row.model)}::${dimension}`
+  const edit = Symbol(key)
+  presetEdits.set(key, edit)
 
-  return revision
+  return () => presetEdits.get(key) === edit
 }
 
 export interface ModelSelection {
@@ -53,6 +56,9 @@ export interface ModelSelection {
 }
 
 export interface ModelMenuHostProps {
+  /** The menu changes the open chat and nothing else (`useModelControls`' `chatOnly`): it applies a model's
+   *  remembered effort and speed but never records them, for every chat shares those. */
+  chatOnly?: boolean
   gateway?: HermesGateway
   ownerConnectionId?: string
   onSelectModel: (selection: ModelSelection) => Promise<boolean | DeferredModelPick> | void
@@ -68,6 +74,7 @@ export interface ModelMenuHostProps {
  * pills edit the same session through one code path.
  */
 export function useModelMenuController({
+  chatOnly = false,
   gateway,
   onSelectModel,
   ownerConnectionId,
@@ -89,7 +96,7 @@ export function useModelMenuController({
   const currentReasoningEffortPending = useStore(view.$reasoningEffortPending)
   const modelPresets = useStore($modelPresets)
   const defaultEffort = useStore($defaultReasoningEffort) || DEFAULT_REASONING_EFFORT
-  const touchesPrimary = view.kind === 'primary'
+  const touchesPrimary = view.kind === 'primary' && !chatOnly
 
   // Subscribe to the SAME query the menu runs (identical key ⇒ React Query
   // dedupes, no second fetch). It must be a live subscription, not a cache
@@ -107,7 +114,7 @@ export function useModelMenuController({
     modelOptions.data
   )
 
-  const hostScope = `${ownerConnectionId ?? ''}::${profile}`
+  const hostScope = optionOwner(ownerConnectionId, profile)
   const latestHostScope = useRef(hostScope)
   latestHostScope.current = hostScope
 
@@ -156,89 +163,54 @@ export function useModelMenuController({
   const patchPreset = (
     patch: ModelPreset,
     row: { model: string; provider: string },
-    failMessage: string,
-    guard?: { pickEpoch?: number; surfaceRoute: { model: string; provider: string } }
+    {
+      fromModelSelect = false,
+      inheritEffort = false,
+      inheritSpeed = false
+    }: { fromModelSelect?: boolean; inheritEffort?: boolean; inheritSpeed?: boolean } = {}
   ) => {
-    const surfaceRoute = guard?.surfaceRoute ?? resolvedSurfaceRoute(row)
-    const pickEpoch = guard?.pickEpoch
+    const isNewest = {
+      effort: chatOnly || patch.effort === undefined ? undefined : nextPresetEdit(row, 'effort'),
+      speed: chatOnly || modelPresetServiceTier(patch) === undefined ? undefined : nextPresetEdit(row, 'speed')
+    }
 
-    const dimensions = [
-      ...(patch.effort !== undefined ? ['effort' as const] : []),
-      ...(modelPresetServiceTier(patch) !== undefined ? ['speed' as const] : [])
-    ]
-
-    const stamps = new Map(
-      dimensions.map(dimension => {
-        const ownerKey = `${hostScope}::${activeSessionId ?? 'draft'}::${dimension}`
-        const presetKey = `${modelPresetKey(row.provider, row.model)}::${dimension}`
-
-        return [dimension, { ownerKey, presetKey, owner: nextEdit(ownerKey), preset: nextEdit(presetKey) }]
+    // Selecting a model's fallback must not turn that default into a remembered pick.
+    if (!chatOnly) {
+      setModelPreset(row.provider, row.model, {
+        ...patch,
+        ...(inheritEffort ? { effort: undefined } : {}),
+        ...(inheritSpeed ? { fast: undefined, serviceTier: undefined } : {})
       })
-    )
-
-    setModelPreset(row.provider, row.model, patch)
+    }
 
     // A model selection owns its composer route, including when its preset is queued.
-    if (touchesPrimary && !guard) {
+    if (touchesPrimary && !fromModelSelect) {
       markComposerSelectionManual()
     }
 
+    if (!matchesSurface(resolvedSurfaceRoute(row))) {
+      return
+    }
+
     void applyModelPreset(patch, {
-      failMessage,
+      chatOnly,
+      failMessage: t.shell.modelOptions.updateFailed,
       scope: hostScope,
       primary: touchesPrimary,
-      // A level picked while a reply streams is the owner's for the next turn, like a model pick.
-      request: async <T>(method: string, params?: Record<string, unknown>) => {
-        const result = await requestGateway<T>(method, params)
-
-        if ((result as { status?: unknown } | undefined)?.status === 'deferred') {
-          notify({
-            id: `model-pick-deferred-${activeSessionId}`,
-            kind: 'info',
-            message: t.shell.modelMenu.pickDeferred(String(params?.value ?? ''))
-          })
-        }
-
-        return result
-      },
+      request: requestGateway,
       sessionId: activeSessionId,
-      isCurrent: dimension => {
-        const stamp = stamps.get(dimension)!
-
-        return (
-          optionEdits.get(stamp.ownerKey) === stamp.owner &&
-          (pickEpoch === undefined || currentModelPickEpoch(pickLedgerKey) === pickEpoch) &&
-          matchesSurface(surfaceRoute)
-        )
-      },
+      inheritEffort,
+      inheritSpeed,
       onFailure: (dimension, confirmed) => {
-        const stamp = stamps.get(dimension)!
-
-        if (optionEdits.get(stamp.presetKey) !== stamp.preset) {
-          return
-        }
-
         const current = getModelPreset(row.provider, row.model)
 
-        if (dimension === 'effort' && current.effort === patch.effort) {
-          setModelPreset(row.provider, row.model, { effort: confirmed.effort })
-        } else if (dimension === 'speed' && modelPresetServiceTier(current) === modelPresetServiceTier(patch)) {
-          setModelPreset(row.provider, row.model, {
-            fast: confirmed.fast ?? false,
-            serviceTier: modelPresetServiceTier(confirmed) ?? 'normal'
-          })
-        }
-      }
-    }).finally(() => {
-      // A settled request only releases its own stamps; a newer writer keeps
-      // its identity, even when another session edits the same model preset.
-      for (const stamp of stamps.values()) {
-        if (optionEdits.get(stamp.ownerKey) === stamp.owner) {
-          optionEdits.delete(stamp.ownerKey)
-        }
+        const unchanged =
+          dimension === 'effort'
+            ? current.effort === patch.effort
+            : modelPresetServiceTier(current) === modelPresetServiceTier(patch)
 
-        if (optionEdits.get(stamp.presetKey) === stamp.preset) {
-          optionEdits.delete(stamp.presetKey)
+        if (isNewest[dimension]?.() && unchanged) {
+          setModelPreset(row.provider, row.model, confirmed)
         }
       }
     })
@@ -248,7 +220,7 @@ export function useModelMenuController({
     consumeConfirmCommit: selection => consumePendingConfirmCommit(pickLedgerKey, selection),
     // Selecting a model row restores that model's remembered preset onto the
     // session (effort/fast). applyModelPreset owns the batched gateway write.
-    applyPreset: (preset, row, pickToken) => {
+    applyPreset: (preset, row, pickToken, options) => {
       let pickEpoch: number | undefined
 
       if (pickToken !== undefined) {
@@ -260,16 +232,13 @@ export function useModelMenuController({
         }
       }
 
-      const surfaceRoute = resolvedSurfaceRoute(row)
-
-      if (!matchesSurface(surfaceRoute)) {
-        return
+      if (matchesSurface(resolvedSurfaceRoute(row))) {
+        patchPreset(preset, row, { ...options, fromModelSelect: true })
       }
-
-      patchPreset(preset, row, t.shell.modelOptions.updateFailed, { pickEpoch, surfaceRoute })
     },
 
     beginSelect: () => ++nextSelectCallId,
+    chatOnly,
 
     current: {
       effort: currentReasoningEffort,
@@ -339,21 +308,25 @@ export function useModelMenuController({
       // everywhere); the active model also gets it pushed onto its OWN session.
       // Non-active edits stay preset-only — no model switch, no session write.
       if (!row.isActive) {
+        if (chatOnly) {
+          return
+        }
+
         setModelPreset(row.provider, row.model, patch)
 
         // Invalidate a pending rollback for the same globally remembered dimension.
         if (patch.effort !== undefined) {
-          nextEdit(`${modelPresetKey(row.provider, row.model)}::effort`)
+          nextPresetEdit(row, 'effort')
         }
 
         if (modelPresetServiceTier(patch) !== undefined) {
-          nextEdit(`${modelPresetKey(row.provider, row.model)}::speed`)
+          nextPresetEdit(row, 'speed')
         }
 
         return
       }
 
-      patchPreset(patch, row, t.shell.modelOptions.updateFailed)
+      patchPreset(patch, row)
     }
   }
 

@@ -706,6 +706,10 @@ export const host = {
    *  roster tags them `local`. False in native Desktop and on a self-hosted Webapp. */
   servedByHermesCloud: (): boolean => servedByHermesCloud(),
 
+  /** Registry changes, including an endpoint replacement under an existing id. */
+  onConnectionsChanged: (listener: (change: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) => void) =>
+    window.hermesDesktop?.connections?.onChanged?.(listener) ?? null,
+
   /** The registered connection list (labels, kinds, primary) — token bytes
    *  never included. Rejects on Desktop builds without the registry. */
   connections: async () => {

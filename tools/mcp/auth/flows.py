@@ -1096,15 +1096,23 @@ def _device_oauth_metadata_cls():
 
         class DeviceOAuthMetadata(OAuthMetadata):
             authorization_endpoint: AnyHttpUrl | None = None  # ty: ignore[incompatible-attribute-override]  # RFC 8628 device-grant servers may omit authorization_endpoint
-            device_authorization_endpoint: AnyHttpUrl
+            device_authorization_endpoint: AnyHttpUrl | None = None  # a refresh does not need it
 
         _DEVICE_OAUTH_METADATA_CLS = DeviceOAuthMetadata
     return _DEVICE_OAUTH_METADATA_CLS
 
 
-def device_only_metadata(response) -> Any:
-    """The document of a server that offers device login and no ``authorization_endpoint``, which the SDK's
-    model refuses; None for anything else."""
+def issuer_named_in(response) -> str:
+    """The issuer that a document names, also when nothing else in it is usable."""
+    try:
+        return str(response.json().get("issuer") or "").rstrip("/") if response.status_code == 200 else ""
+    except (ValueError, AttributeError):
+        return ""
+
+
+def refresh_metadata(response) -> Any:
+    """The document when a refresh can use it: the endpoints only a new sign-in opens may be missing, unlike in
+    the SDK's model. None for anything else."""
     try:
         return _device_oauth_metadata_cls().model_validate_json(response.content)
     except ValueError:
@@ -1183,24 +1191,26 @@ def _endpoints_on_issuer_origin(metadata) -> bool:
     return all(_origin(url) == _origin(metadata.issuer) for url in endpoints if url)
 
 
-async def _named_issuer_metadata(client, server_url, metadata, document_url):
+async def _named_issuer_metadata(client, server_url, metadata, document_url, *, owner=None):
     """``(metadata, server, url)`` to use when no protected-resource metadata exists and the MCP host served
     *metadata*. An issuer on another origin is the server the client gets bound to, so the endpoints must be
     that issuer's: they are on its origin, or its own document lists them (Google's token host differs from its
     issuer). *server* is the named issuer once its own document was read and accepted, else None: that document
     may name only the origin of a path-scoped server (``metadata_issued_by_origin``). *url* is where the
-    returned document was read. ``SignInServerPublishesNothing`` when the issuer answered without a usable one."""
+    returned document was read. ``SignInServerPublishesNothing`` when the issuer answered without a usable one.
+    *owner* is the issuer of a sign-in to refresh, which needs no device login, nor *metadata* of the MCP host."""
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- coordinator imports flows
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing, fetch_server_metadata  # health: allow PLC0415 -- coordinator imports flows
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    named, issuer, served_from = str(metadata.issuer), _origin(metadata.issuer), _origin(document_url)
-    if issuer == served_from:
+    named = owner or str(metadata.issuer)
+    issuer, served_from = _origin(named), _origin(document_url or server_url)
+    if metadata and issuer == served_from:
         return metadata, None, document_url
-    mismatch = f"Authorization server metadata issuer mismatch: {document_url.copy_with(userinfo=b'')} names {named}"
+    mismatch = f"Authorization server metadata issuer mismatch: {document_url.copy_with(userinfo=b'') if document_url else 'the sign-in'} names {named}"
     if served_from[0] == "https" != issuer[0]:
         raise OAuthFlowError(f"{mismatch}, which does not use https")
-    if _endpoints_on_issuer_origin(metadata):
+    if metadata and _endpoints_on_issuer_origin(metadata):
         if metadata.authorization_endpoint and _origin(metadata.authorization_endpoint) != issuer:
             # Device login never opens it, but it would be saved, and a browser sign-in can start from saved metadata.
             metadata = metadata.model_copy(update={"authorization_endpoint": None})
@@ -1208,16 +1218,17 @@ async def _named_issuer_metadata(client, server_url, metadata, document_url):
     httpx, reason, answered = sdk_httpx(), "No OAuth authorization server metadata found", True
     for url in build_oauth_authorization_server_metadata_discovery_urls(named, server_url):
         try:
-            response = await client.get(url)
+            response, definite = await fetch_server_metadata(client, url)
         except httpx.HTTPError:
             reason, answered = "OAuth metadata network request failed; check the connection and try again", False
             continue
-        answered = answered and response.status_code < 500 and response.status_code != 429
+        answered = answered and definite
         if response.status_code == 404:
             continue
         try:
             own = _device_metadata_from(response, named)
-            _require_device_grant(own)
+            if not owner:
+                _require_device_login(own)
             return own, named, response.url
         except (RuntimeError, OAuthFlowError) as exc:
             reason = str(exc)
@@ -1228,13 +1239,10 @@ async def _named_issuer_metadata(client, server_url, metadata, document_url):
 
 
 def _device_metadata_from(response, auth_server_url):
-    """The device-login metadata in *response*, which must name *auth_server_url* as its issuer when given."""
+    """The metadata in *response*, which must name *auth_server_url* as its issuer when given."""
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import entra_issuer_template_matches, metadata_issued_by_origin  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    data = _payload(response, "OAuth metadata")
-    if not data.get("device_authorization_endpoint"):
-        raise RuntimeError("Server does not advertise device authorization; use --flow browser if supported")
-    metadata = _device_oauth_metadata_cls().model_validate(data)
+    metadata = _device_oauth_metadata_cls().model_validate(_payload(response, "OAuth metadata"))
     expected = auth_server_url.rstrip("/") if auth_server_url else auth_server_url
     if expected and not metadata_issued_by_origin(metadata, expected, response):
         if (
@@ -1245,7 +1253,9 @@ def _device_metadata_from(response, auth_server_url):
     return metadata
 
 
-def _require_device_grant(metadata) -> None:
+def _require_device_login(metadata) -> None:
+    if not metadata.device_authorization_endpoint:
+        raise RuntimeError("Server does not advertise device authorization; use --flow browser if supported")
     grants = metadata.grant_types_supported
     if grants is not None and DEVICE_GRANT not in grants:
         raise RuntimeError("Server does not advertise the device_code grant")
@@ -1255,15 +1265,15 @@ async def _device_metadata(client, server_url, auth_server_url):
     """``(metadata, server, url)``: *server* is the advertised server, or the named issuer whose own document was
     read, and *url* is where the document was read."""
     from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- coordinator imports flows
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing, fetch_server_metadata  # health: allow PLC0415 -- coordinator imports flows
     for url in build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url):
-        response = await client.get(url)
+        response, _definite = await fetch_server_metadata(client, url)
         if response.status_code == 404:
             continue
         metadata, server, url = _device_metadata_from(response, auth_server_url), auth_server_url, response.url
         if not auth_server_url:
             metadata, server, url = await _named_issuer_metadata(client, server_url, metadata, url)
-        _require_device_grant(metadata)
+        _require_device_login(metadata)
         return metadata, server, url
     if auth_server_url:
         raise SignInServerPublishesNothing("No OAuth authorization server metadata found", auth_server_url)

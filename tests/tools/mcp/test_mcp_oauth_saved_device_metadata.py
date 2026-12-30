@@ -19,7 +19,8 @@ pytest.importorskip("mcp.client.auth.oauth2")
 
 HOST, ISSUER, ELSEWHERE = "https://mcp.example.com", NamedIssuerServer.ISSUER, "https://api.third.example"
 NOT_PUBLISHED = rf"The sign-in server {ISSUER} does not publish .* The stored sign-in is kept and not refreshed; the server's operator"
-OAUTH = "/.well-known/oauth-authorization-server"
+OAUTH, OIDC = "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"
+NEW = "https://auth.new.example"
 OTHER_PLACES = pytest.mark.parametrize("place", [ELSEWHERE, f"{HOST}/as"], ids=["third_host", "mcp_host"])
 CLIENTS = pytest.mark.parametrize("configured_client", [True, False], ids=["configured_client", "registered_client"])
 
@@ -67,6 +68,53 @@ def _signed_in_before(hermes_home, monkeypatch, place: str, *, configured_client
     srv.expire_tokens()
     srv.token_posts, srv.grants, srv.requests = [], [], []
     return srv
+
+
+def _answers(srv, monkeypatch, answers: dict) -> list:
+    """Metadata requests to a host in *answers* get that status, body, redirect target or network error (None).
+    Returns the list that every metadata request is added to."""
+    handle, asked = srv._handle, []
+
+    def answering(request):
+        if "/.well-known/" not in request.url.path:
+            return handle(request)
+        asked.append(request)
+        if request.url.host not in answers or "/oauth-protected-resource" in request.url.path:
+            return handle(request)
+        srv.requests.append((request.url.host, request.url.path))
+        answer = answers[request.url.host]
+        if answer is None:
+            raise srv.httpx2.ConnectError("network unreachable")
+        if isinstance(answer, str):
+            return srv.httpx2.Response(302, headers={"Location": answer})
+        return srv.httpx2.Response(answer) if isinstance(answer, int) else srv.httpx2.Response(200, json=answer)
+
+    monkeypatch.setattr(srv, "_handle", answering)
+    return asked
+
+
+def _advertise(srv, monkeypatch, *servers: str) -> None:
+    handle = srv._handle
+
+    def advertising(request):
+        if "/oauth-protected-resource" in request.url.path:
+            return srv.httpx2.Response(200, json={"resource": srv.MCP_URL, "authorization_servers": list(servers)})
+        return handle(request)
+
+    monkeypatch.setattr(srv, "_handle", advertising)
+
+
+def _failed_login(srv, hermes_home, capsys, *, flow: str | None = "device", action: str = "login") -> str:
+    from hermes_cli.mcp_config import mcp_command
+    (hermes_home.path / "config.yaml").write_text(json.dumps(
+        {"mcp_servers": {"srv": {"url": srv.MCP_URL, "auth": "oauth", "oauth": srv._configured_oauth()}}}))
+    kept = _storage(srv)._tokens_path().read_bytes()
+    every = action == "reauth"
+    assert mcp_command(argparse.Namespace(mcp_action=action, name=None if every else "srv", flow=flow, all=every)) == 1
+    assert _storage(srv)._tokens_path().read_bytes() == kept
+    printed = capsys.readouterr().out
+    assert "Your previous sign-in to srv is still saved." in printed
+    return printed
 
 
 def _discovery(srv) -> list:
@@ -131,24 +179,115 @@ def test_file_that_records_no_server_follows_the_same_rule(
         assert (srv.token_posts, _storage(srv)._tokens_path().read_bytes()) == ([], kept)
 
 
-@pytest.mark.parametrize("answer", ["network", 503, 429])
-def test_issuer_that_cannot_be_asked_right_now_is_called_temporary(hermes_home, monkeypatch, answer) -> None:
+TEMPORARY = pytest.mark.parametrize("answer", [
+    None, 503, 429, 403, 408, f"{ISSUER}{OAUTH}", f"{ELSEWHERE}{OAUTH}"],
+    ids=["network", "503", "429", "403", "408", "endless_redirect", "redirect_to_another_host"])
+
+
+@TEMPORARY
+@pytest.mark.parametrize("advertised", [False, True], ids=["no_resource_metadata", "issuer_advertised"])
+def test_issuer_that_cannot_be_asked_right_now_is_called_temporary(hermes_home, monkeypatch, advertised, answer) -> None:
+    """The document behind a redirect to another host names the issuer, and is not the issuer's."""
     srv = _signed_in_before(hermes_home, monkeypatch, ELSEWHERE)
-    held, handle = srv.provider(), srv._handle
-
-    def issuer_down(request):
-        if request.url.host != "auth.other.example":
-            return handle(request)
-        if answer == "network":
-            raise srv.httpx2.ConnectError("network unreachable")
-        return srv.httpx2.Response(answer)
-
-    for status, message in ((answer, "temporarily unavailable.* mcp login srv --flow device$"), (404, NOT_PUBLISHED)):
-        answer = status
-        monkeypatch.setattr(srv, "_handle", issuer_down)
+    if advertised:
+        _advertise(srv, monkeypatch, ISSUER)
+    answers = {"auth.other.example": answer, "api.third.example": srv._named_document(ELSEWHERE, ISSUER)}
+    _answers(srv, monkeypatch, answers)
+    held = srv.provider()
+    for answers["auth.other.example"], message in (
+            (answer, "temporarily unavailable.* mcp login srv --flow device$"), (404, NOT_PUBLISHED), (410, NOT_PUBLISHED),
+            ({"issuer": ISSUER}, NOT_PUBLISHED)):
         with pytest.raises(ConnectionError, match=message):
             srv.connect(held)
-    assert srv.token_posts == []
+    assert srv.token_posts == [] and "api.third.example" not in srv.hosts_asked()
+
+
+@TEMPORARY
+@pytest.mark.parametrize("advertised", [False], ids=["no_resource_metadata"])
+def test_login_names_the_operator_only_after_a_definite_answer(hermes_home, monkeypatch, capsys, advertised, answer) -> None:
+    srv = _signed_in_before(hermes_home, monkeypatch, ELSEWHERE)
+    if advertised:
+        _advertise(srv, monkeypatch, ISSUER)
+    answers = {"auth.other.example": answer}
+    _answers(srv, monkeypatch, answers)
+    printed = _failed_login(srv, hermes_home, capsys)
+    assert "does not publish" not in printed and "hermes mcp login srv --flow device`" in printed
+    for answers["auth.other.example"] in (404, 410, {"issuer": ISSUER}):
+        printed = _failed_login(srv, hermes_home, capsys)
+        assert f"The sign-in server {ISSUER} does not publish its details" in printed and "mcp login srv --flow" not in printed
+    assert srv.token_posts == [] and "api.third.example" not in srv.hosts_asked()
+
+
+@pytest.mark.parametrize("login", [True, False], ids=["login", "refresh"])
+@pytest.mark.parametrize("advertised", [False, True], ids=["no_resource_metadata", "issuer_advertised"])
+def test_issuer_may_redirect_on_its_own_host_and_sees_hermes(hermes_home, monkeypatch, advertised, login) -> None:
+    srv = _signed_in_before(hermes_home, monkeypatch, ELSEWHERE)
+    if advertised:
+        _advertise(srv, monkeypatch, ISSUER)
+    handle, asked = srv._handle, []
+
+    def redirecting(request):
+        if request.url.host == "auth.other.example" and "/.well-known/" in request.url.path:
+            asked.append(request)
+            if "moved" not in request.url.query.decode():
+                return srv.httpx2.Response(308, headers={"Location": f"{request.url.path}?moved"})
+        return handle(request)
+
+    monkeypatch.setattr(srv, "_handle", redirecting)
+    srv.device_login() if login else srv.connect(srv.provider(flow="device"))
+    assert {post[0] for post in srv.token_posts} == {ISSUER} and _saved(srv)["hermes_served_from"] == ISSUER
+    assert asked and all(request.headers["user-agent"].startswith("Hermes-Agent/") for request in asked)
+    assert all(request.extensions["timeout"]["read"] == 10 for request in asked)
+    _refreshes_without_discovery(srv, ISSUER)
+
+
+@CLIENTS
+@pytest.mark.parametrize("changes", [
+    {"device_authorization_endpoint": None}, {"grant_types_supported": ["authorization_code", "refresh_token"]},
+    {"device_authorization_endpoint": None, "authorization_endpoint": None}],
+    ids=["no_device_endpoint", "no_device_grant", "token_endpoint_only"])
+def test_refresh_needs_no_device_login_from_the_issuer(hermes_home, monkeypatch, changes, configured_client) -> None:
+    srv = _signed_in_before(hermes_home, monkeypatch, ELSEWHERE, configured_client=configured_client)
+    srv.issuer_answers = dict.fromkeys((OAUTH, OIDC), changes)
+    srv.connect(srv.provider(flow="device"))
+    assert (srv.grants, [post[0] for post in srv.token_posts]) == (["refresh_token"], [ISSUER])
+    _refreshes_without_discovery(srv, ISSUER)
+
+
+@CLIENTS
+@pytest.mark.parametrize("issuer_recorded", [True, False], ids=["issuer_recorded", "issuer_not_recorded"])
+@pytest.mark.parametrize("host_answers", [
+    404, 503, None, {"error": "none"}, {"issuer": ISSUER},
+    {**NamedIssuerServer._named_document(ELSEWHERE, ISSUER), "device_authorization_endpoint": None}],
+    ids=["404", "503", "network", "no_document", "unusable_document", "no_device_endpoint"])
+def test_issuer_of_the_sign_in_is_asked_when_the_mcp_host_does_not_help(
+        hermes_home, monkeypatch, host_answers, issuer_recorded, configured_client) -> None:
+    srv = _signed_in_before(hermes_home, monkeypatch, ELSEWHERE, configured_client=configured_client)
+    if not issuer_recorded:
+        path = _storage(srv)._tokens_path()
+        path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "hermes_issuer"}))
+    kept, answers = _storage(srv)._tokens_path().read_bytes(), {"mcp.example.com": host_answers, "auth.other.example": 404}
+    asked = _answers(srv, monkeypatch, answers)
+    held = srv.provider(flow="device")
+    with pytest.raises(ConnectionError, match=NOT_PUBLISHED):
+        srv.connect(held)
+    assert (srv.token_posts, _storage(srv)._tokens_path().read_bytes()) == ([], kept)
+    del answers["auth.other.example"]
+    srv.connect(held)
+    assert (srv.grants, [post[0] for post in srv.token_posts]) == (["refresh_token"], [ISSUER])
+    at_issuer = [request for request in asked if request.url.host == "auth.other.example"]
+    assert all((request.method, request.content) == ("GET", b"") and not {"authorization", "cookie"} & set(request.headers)
+               for request in at_issuer) and at_issuer
+    _refreshes_without_discovery(srv, ISSUER)
+
+
+@pytest.mark.parametrize("document", [{"issuer": NEW}, NamedIssuerServer._named_document(NEW, NEW)], ids=["unusable", "complete"])
+def test_issuer_is_not_asked_when_the_mcp_host_names_another(hermes_home, monkeypatch, document) -> None:
+    srv = _signed_in_before(hermes_home, monkeypatch, ELSEWHERE)
+    asked = _answers(srv, monkeypatch, {"mcp.example.com": document})
+    with pytest.raises(ConnectionError, match="stored sign-in is kept"):
+        srv.connect(srv.provider(flow="device"))
+    assert srv.token_posts == [] and {request.url.host for request in asked} == {"mcp.example.com"}
 
 
 @pytest.mark.parametrize("tenant", [False, True], ids=["issuer", "tenant_whose_document_names_its_origin"])

@@ -734,8 +734,11 @@ function paletteTabStops(dialog: HTMLElement): HTMLElement[] {
   )
 }
 
-/** Manage focus and Escape directly so the opening shortcut can hand its next key to the palette. */
-function usePaletteFocusAndEscape(inputRef: React.RefObject<HTMLInputElement | null>): void {
+function usePaletteFocusAndEscape(
+  inputRef: React.RefObject<HTMLInputElement | null>,
+  page: string | null,
+  goBack: () => void
+): void {
   useLayoutEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
 
@@ -766,6 +769,14 @@ function usePaletteFocusAndEscape(inputRef: React.RefObject<HTMLInputElement | n
 
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault()
+
+        if (page) {
+          event.stopPropagation()
+          goBack()
+
+          return
+        }
+
         setCommandPaletteOpen(false)
       }
     }
@@ -784,7 +795,7 @@ function usePaletteFocusAndEscape(inputRef: React.RefObject<HTMLInputElement | n
         })
       }
     }
-  }, [inputRef])
+  }, [goBack, inputRef, page])
 }
 
 interface PaletteSubPageArgs {
@@ -1918,7 +1929,7 @@ function CommandPaletteBody() {
     setSelectTick(tick => tick + 1)
   }, [])
 
-  usePaletteFocusAndEscape(inputRef)
+  usePaletteFocusAndEscape(inputRef, page, goBack)
 
   if (typeof document === 'undefined') {
     return null
@@ -1995,7 +2006,6 @@ function CommandPaletteBody() {
               value={search}
             />
             <CommandList className="dt-portal-scrollbar max-h-[min(20rem,56vh)]">
-              {/* Server-driven pages render their own list; the rest show groups. */}
               {page === 'pets' ? (
                 <PetPalettePage
                   onGenerate={() => {

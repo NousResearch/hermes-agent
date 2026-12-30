@@ -514,7 +514,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
   sizes.observe(viewport)
   sizes.observe(content)
-  viewport.addEventListener('scroll', schedule, { passive: true })
+  viewport.addEventListener('scroll', scheduleReconcile, { passive: true })
   window.addEventListener('resize', scheduleWithShellOrigin)
   window.visualViewport?.addEventListener('resize', scheduleWithShellOrigin)
   window.visualViewport?.addEventListener('scroll', scheduleWithShellOrigin)
@@ -530,7 +530,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     intersections.disconnect()
     sizes.disconnect()
     glassObserver.disconnect()
-    viewport.removeEventListener('scroll', schedule)
+    viewport.removeEventListener('scroll', scheduleReconcile)
     window.removeEventListener('resize', scheduleWithShellOrigin)
     window.visualViewport?.removeEventListener('resize', scheduleWithShellOrigin)
     window.visualViewport?.removeEventListener('scroll', scheduleWithShellOrigin)

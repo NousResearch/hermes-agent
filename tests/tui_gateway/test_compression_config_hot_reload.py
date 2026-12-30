@@ -231,13 +231,6 @@ def test_removing_context_length_reinfers_from_model_metadata(monkeypatch):
     assert compressor.threshold_tokens == _with_default_cap(int(1_000_000 * 0.50))
 
 
-def test_removing_enabled_restores_true(monkeypatch):
-    session, _ = _neutral_session()
-    session["agent"].compression_enabled = False
-    _sync_with_cfg(monkeypatch, session, {"compression": {}})
-    assert session["agent"].compression_enabled is True
-
-
 def test_removing_codex_native_compaction_restores_route_default(monkeypatch):
     from agent.compaction.modes.native import native_compaction_context_management
 

@@ -252,6 +252,20 @@ def test_a_login_header_value_is_hidden_wherever_it_shows_up_again(tmp_path):
                      {"authorization": f"Bearer {token}", "x-echo": token, "cookie": "lang=en-US; sid=s%3Acookie-TEST-81"}}
 
 
+@pytest.mark.parametrize("sent, kept", [
+    ([("new", 200), ("expired", 302)], "new"),
+    ([("new", 304), ("expired", 302)], "new"),
+    ([("old", 304), ("new", 200)], "new"),
+    ([("refused", 401), ("form", 302)], "form"),
+    ([("form", 302), ("refused", 401)], "form"),
+])
+def test_a_redirect_replaces_only_a_refused_login(tmp_path, sent, kept):
+    url = "https://api.example.com/v1/x"
+    _summary(tmp_path / "out.har", [_entry(url, {"X-Auth-Token": token}, status=status) for token, status in sent])
+
+    assert json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8")) == {f"GET {url}": {"x-auth-token": kept}}
+
+
 def test_a_refused_request_does_not_replace_an_accepted_login(tmp_path):
     url = "https://api.example.com/graphql"
     _summary(tmp_path / "out.har", [

@@ -158,10 +158,12 @@ class Redactor:
 def save_logins(har: str, sent: list) -> None:
     """Write the login headers to a new file only its owner can read and move it into place: an
     existing file or link at that path is replaced, never written through."""
-    logins = {}
-    for endpoint, status, login in (s for s in sent if s[2]):  # a refused request never replaces what an accepted one sent
-        old = logins.get(endpoint, {})
-        logins[endpoint] = {**old, **login} if str(status)[:1] in ("2", "3") else {**login, **old}
+    logins = {endpoint: {} for endpoint, _, login in sent if login}
+    # What an accepted request sent wins, then a redirected one: it may be the way to a login page.
+    rank = {"2": 2, "304": 2, "3": 1}
+    for endpoint, _, login in sorted(sent, key=lambda s: rank.get(str(s[1]), rank.get(str(s[1])[:1], 0))):
+        if login:
+            logins[endpoint].update(login)
     if not logins:
         return
     path = os.path.abspath(os.path.splitext(har)[0] + ".login.json")

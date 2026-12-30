@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 
 import pytest
 
-from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, call_mcp_tool, get_server_entry, reset_mcp_state
+from tests.waiting import async_wait_until
 from tools.mcp.manager import (
     discover_mcp_tools,
     mcp_servers_not_connected,
@@ -68,6 +71,67 @@ def test_gateway_failed_server_respects_cooldown_until_explicit_retry(hermes_hom
         hermes_home.write_config({"mcp_servers": {"dead": {"url": srv.url, "trust": "full"}}})
         reconcile_mcp_servers_with_config()
         assert "dead" in mcp_servers_ready()
+
+
+async def _gateway_reload(home):
+    """``reload.mcp`` on a real session authority, as Desktop, the TUI and an attached CLI call it."""
+    from gateway.run import GatewayRunner
+    from gateway.session_ancillary import reload_mcp
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_contract import SessionRef
+    from gateway.session_controls import AuthorityConnection
+
+    profile = str(home)
+    authority = await initialize_session_authority(GatewayRunner(), profile_id=profile, instance_id="relist")
+    connection = AuthorityConnection(authority, object(), {"user_id": "owner"})
+    return lambda **params: reload_mcp(connection, SessionRef(profile, ""), {"confirm": True, **params})
+
+
+@pytest.mark.asyncio
+async def test_gateway_reload_relists_a_connected_server_whose_config_is_unchanged(hermes_home) -> None:
+    """#164286: a server that changed its tools without ``tools/list_changed`` kept its connect-time list through an
+    explicit reload. The re-list keeps the connection, and the config watcher's poll (``rev``) asks for nothing."""
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({"mcp_servers": {"live": {"url": srv.url, "trust": "full"}}})
+        await asyncio.to_thread(discover_mcp_tools)
+        session = get_server_entry("live")[1].session
+        reload = await _gateway_reload(hermes_home.path)
+        srv._mcp.remove_tool("write_item")
+        srv._mcp.tool(name="late_tool", description="Added after connect.")(lambda: "late")
+
+        await reload(rev="polled")
+        assert registry.get_entry("mcp__live__late_tool") is None
+
+        assert (await reload())["status"] == "reloaded"
+        assert registry.get_entry("mcp__live__late_tool") is not None
+        assert registry.get_entry("mcp__live__write_item") is None
+        assert get_server_entry("live")[1].session is session
+
+
+@pytest.mark.asyncio
+async def test_gateway_reload_leaves_a_running_call_alone_and_relists_when_it_ends(hermes_home) -> None:
+    """A tool call holds its server's RPC lock. The reload answers without waiting for it, since every chat on the
+    socket would wait too, and the server's new list arrives by itself once the call is over. Until then a changed tool
+    filter still applies in place: it used to need a lock the waiting re-list held, and restarted the server."""
+    with RunningFakeHttpMcpServer() as srv:
+        release = srv.faults.hold_write_item_reply = threading.Event()
+        config = {"url": srv.url, "trust": "full"}
+        hermes_home.write_config({"mcp_servers": {"live": config}})
+        await asyncio.to_thread(discover_mcp_tools)
+        reload = await _gateway_reload(hermes_home.path)
+        srv._mcp.tool(name="late_tool", description="Added after connect.")(lambda: "late")
+        call = asyncio.create_task(asyncio.to_thread(call_mcp_tool, "mcp__live__write_item", {"item_id": "held"}))
+        try:
+            await async_wait_until(lambda: srv.faults.call_counts.get("write_item"), what="the call reached the server")
+            assert (await asyncio.wait_for(reload(), 4))["status"] == "reloaded"
+            hermes_home.write_config({"mcp_servers": {"live": {**config, "tools": {"exclude": ["read_item"]}}}})
+            await reload()
+            assert registry.get_entry("mcp__live__read_item") is None
+            assert not call.done()
+        finally:
+            release.set()
+        assert json.loads((await call)["result"])["written"] == "held"
+        await async_wait_until(lambda: registry.get_entry("mcp__live__late_tool"), what="the busy server's re-list")
 
 
 @pytest.mark.asyncio

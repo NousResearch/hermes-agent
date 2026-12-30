@@ -852,7 +852,10 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     }
 
 
-def refresh_live_mcp_server_tools() -> None:
+def refresh_live_mcp_server_tools(*, timeout: float = 30.0, wait_for_busy: bool = True) -> None:
+    """Re-list the tools of the current scope's connected servers, waiting up to ``timeout`` for them. Each re-list is
+    its server's own task, shared with ``tools/list_changed``, and goes on when this stops waiting for it.
+    ``wait_for_busy=False`` does not wait for a server whose RPC lock is held, as a running tool call does."""
     scope = _models._mcp_registry_scope()
     with _store.lock:
         live = [
@@ -860,18 +863,21 @@ def refresh_live_mcp_server_tools() -> None:
             for key, srv in _store.servers.items()
             if _store.scope_keys.get(key) == scope
             and getattr(srv, "session", None) is not None
-            and callable(getattr(srv, "_refresh_tools", None))
+            and callable(getattr(srv, "_schedule_tools_refresh", None))
         ]
     if not live or _running_loop() is None:
         return
 
     async def _refresh_all() -> None:
-        await asyncio.gather(*(srv._refresh_tools() for srv in live), return_exceptions=True)
+        relists = [(srv._rpc_lock.locked(), srv._schedule_tools_refresh()) for srv in live]
+        # ``wait``, not ``gather``: the timeout cancels this wait and must leave the servers' tasks running.
+        if waited := [task for busy, task in relists if wait_for_busy or not busy]:
+            await asyncio.wait(waited)
 
     try:
-        _run_on_mcp_loop(_refresh_all, timeout=30.0)
+        _run_on_mcp_loop(_refresh_all, timeout=timeout)
     except Exception:
-        logger.debug("MCP live tool refresh skipped", exc_info=True)
+        logger.debug("MCP live tool refresh not waited out", exc_info=True)
 
 
 def visible_mcp_server_names(scope: Optional[str] = None) -> set[str]:

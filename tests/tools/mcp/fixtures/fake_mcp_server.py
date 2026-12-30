@@ -448,7 +448,7 @@ class _FaultASGIWrapper:
             if not consumed:
                 consumed = True
                 return {"type": "http.request", "body": raw_body, "more_body": False}
-            return {"type": "http.disconnect"}
+            return await receive()
 
         await self._inner(scope, replay_receive, send)
 
@@ -480,8 +480,10 @@ class RunningFakeHttpMcpServer:
         ssl_keyfile: str | None = None,
         ssl_ca_certs: str | None = None,
         ssl_cert_reqs: int | None = None,
+        json_response: bool = True,
     ) -> None:
         self.stateless = stateless
+        self.json_response = json_response
         self.legacy_sse = legacy_sse
         self.ssl_certfile = ssl_certfile
         self.ssl_keyfile = ssl_keyfile
@@ -608,7 +610,7 @@ class RunningFakeHttpMcpServer:
         else:
             starlette_app = self._mcp.streamable_http_app(
                 streamable_http_path="/mcp",
-                json_response=True,
+                json_response=self.json_response,
                 stateless_http=self.stateless,
                 host="127.0.0.1",
             )

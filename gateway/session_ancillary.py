@@ -436,7 +436,8 @@ async def kill_process(connection, ref, params):
 
 async def reload_mcp(connection, ref, params):
     """Desktop's MCP add / toggle / repair: bring THIS profile's live MCP servers in step with its
-    config (the owner's housekeeping reconcile, run now) and refresh this profile's cached agents.
+    config (the owner's housekeeping reconcile, run now), re-list their tools unless the call names ``rev``, and
+    refresh this profile's cached agents.
     Never the sidecar's teardown of every server, which cut every chat's in-flight MCP calls. The calling
     session's MCP servers then change as a new policy generation when it is idle (``session``: applied,
     unchanged or busy); other sessions take theirs when next attached. A configured server that did not
@@ -467,8 +468,13 @@ async def reload_mcp(connection, ref, params):
                 discovery.retry_mcp_connections_now()
             reconciled = discovery.reconcile_mcp_servers_with_config()
             if 'rev' not in params:
-                from tools.mcp.runtime import wake_disconnected_mcp_servers  # health: allow PLC0415 -- keep mcp lazy
+                from tools.mcp.runtime import (  # health: allow PLC0415 -- keep mcp lazy
+                    refresh_live_mcp_server_tools, wake_disconnected_mcp_servers)
                 wake_disconnected_mcp_servers()
+                # Reconcile skips a connected server whose config is unchanged, so only this finds tools it changed
+                # without ``tools/list_changed``. This socket's next requests wait for the reply, so a slow list is
+                # waited for briefly and another chat's tool call not at all: either list still arrives by itself.
+                refresh_live_mcp_server_tools(timeout=5.0, wait_for_busy=False)
             return reconciled, *discovery.mcp_reload_outcome()
     result, ready, failed = await asyncio.to_thread(reconcile)
 

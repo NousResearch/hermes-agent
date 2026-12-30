@@ -145,6 +145,7 @@ class MCPServerTask:
         self._listing_drops: dict[str, str] = {}
         self._parked_tool_names: set[str] = set()
         self._adopter_tool_names: dict[str, set[str]] = {}
+        self._adopter_lists: dict[str, list] = {}  # the ``_tools`` each adopter's tools were built from
         self._in_connect_attempt: bool = False
         self._connect_failure_seq: int = 0
         self._config: dict = {}
@@ -286,6 +287,9 @@ class MCPServerTask:
         return _on_log
 
     def _make_message_handler(self):
+        # The connection's own context: a notice inside the answer to another profile's call arrives in that profile's.
+        owner = contextvars.copy_context()
+
         async def _handler(message):
             try:
                 if isinstance(message, Exception):
@@ -297,7 +301,7 @@ class MCPServerTask:
                 payload = getattr(message, "root", message)
                 if isinstance(payload, globals()['ToolListChangedNotification']):
                     logger.info("MCP server '%s': received tools/list_changed notification", self.name)
-                    self._schedule_tools_refresh()
+                    owner.run(self._schedule_tools_refresh)
                     await asyncio.sleep(0)
                 elif isinstance(payload, globals()['PromptListChangedNotification']):
                     logger.debug("MCP server '%s': prompts/list_changed (ignored)", self.name)
@@ -320,26 +324,31 @@ class MCPServerTask:
         if not self._advertises_tools():
             self._dropped_tools = {}  # no catalog fetched: status must not report the old one's drops
             return
+        async with self._rpc_lock:
+            session = self.session
+            gen = getattr(self, "_generation", 0)
+            if session is None:
+                logger.debug("MCP server '%s': skipping dynamic tool refresh; session not connected", self.name)
+                return
+            new_mcp_tools = await self._list_all_tools(session)
+        # Only now: a config reload that cannot get this lock in time restarts the server, and the list above waits for
+        # as long as a tool call runs.
         async with self._refresh_lock:
             old_tool_names = set(self._registered_tool_names)
-            async with self._rpc_lock:
-                session = self.session
-                gen = getattr(self, "_generation", 0)
-                if session is None:
-                    logger.debug("MCP server '%s': skipping dynamic tool refresh; session not connected", self.name)
-                    return
-                new_mcp_tools = await self._list_all_tools(session)
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
+            # Only what the server stopped offering: this removes a name for every profile sharing the connection, and
+            # the generated resource and prompt tools in ``old_tool_names`` would come back for the owner alone.
             self._deregister_owned(
-                old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
+                {mcp_prefixed_tool_name(self.name, tool.name) for tool in self._tools}
+                - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
             )
             self._tools = new_mcp_tools
             registered_names = _registration._register_server_tools(self.name, self, self._config)
             self._deregister_owned(old_tool_names - set(registered_names))
-            self._registered_tool_names = registered_names
-            new_tool_names = set(registered_names)
+            _registration._record_tool_names(self, registered_names)
+            new_tool_names = set(self._registered_tool_names)
             changes = [
                 f"{label}: {', '.join(sorted(names))}"
                 for label, names in (

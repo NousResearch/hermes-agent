@@ -48,7 +48,7 @@ import { CatalogAlert } from './catalog-alert'
 import { CatalogCard, type CatalogCardVariant } from './catalog-card'
 import { type CatalogEntry, type CatalogKind, type CatalogViewKind, useCatalog } from './catalog-data'
 import { CatalogDetail } from './catalog-detail'
-import { CatalogDetailDialog } from './catalog-detail-dialog'
+import { CatalogDetailSheet } from './catalog-detail-sheet'
 import { CatalogDiscovery, ProviderMoreButton, type SourceMore } from './catalog-discovery'
 import { type CatalogDrilldown, CatalogDrilldownHead, useCatalogDrilldown } from './catalog-drilldown'
 import { CatalogFilterBar, CatalogToolbar } from './catalog-filter-bar'
@@ -1118,7 +1118,7 @@ function AgentCatalog({
       )}
       <InstalledListLibraryLink label={banner.browse} shown={Boolean(installedOnly)} to={browse} />
       {selected && (
-        <CatalogDetailDialog
+        <CatalogDetailSheet
           onEscapeKeyDown={event => {
             if (onDetailEscape?.()) {
               event.preventDefault()
@@ -1131,7 +1131,7 @@ function AgentCatalog({
           selectedId={selected.id}
         >
           {details}
-        </CatalogDetailDialog>
+        </CatalogDetailSheet>
       )}
     </div>
   )
@@ -1292,7 +1292,7 @@ function CatalogDetailOverlay({
   }
 
   return (
-    <CatalogDetailDialog
+    <CatalogDetailSheet
       onEscapeKeyDown={event => {
         if (onEscape?.()) {
           event.preventDefault()
@@ -1305,7 +1305,7 @@ function CatalogDetailOverlay({
       selectedId={selected.id}
     >
       {details}
-    </CatalogDetailDialog>
+    </CatalogDetailSheet>
   )
 }
 interface CatalogClassicListProps {
@@ -1657,7 +1657,6 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const details = selected ? (
     <CatalogDetail
       action={entryAction(selected, true, 'detail')}
-      dialog={inDialog}
       entry={selected}
       kind={kind}
       management={renderInstalledDetail?.(selected, inDialog)}
@@ -1666,6 +1665,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
       onSearch={searchFor}
       onTag={leave.toggleTag}
       related={related}
+      sheet={inDialog}
     />
   ) : null
 

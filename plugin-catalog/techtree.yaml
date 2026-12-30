@@ -1,0 +1,43 @@
+name: techtree
+repo: https://github.com/regents-ai/techtree
+sha: 1e20c06da7e840adf0986bd5b48b2296360f8caf
+subdir: plugin
+title: Techtree
+description: >-
+  Test whether a Skill actually improves an agent. Techtree runs the same tasks with and
+  without the Skill on your own machine and writes a signed result you can check offline.
+  From Hermes you can see what a test measures, prepare a run, start it after approval,
+  follow it, read the result and verify a proof. Disclosure — the plugin's own code opens
+  no connection and runs exactly one local program, the regents command (regents-cli),
+  with a fixed argument list and no shell. With your approval it installs regents-cli
+  from PyPI through uv. A run starts Docker containers on your machine and sends the
+  tasks to the model provider you configured, on your account and at your cost. Nothing
+  is uploaded to Techtree unless you publish a run yourself, which makes the result and
+  the measured Skill public. Installing, starting a run and publishing are three separate
+  approvals. No credentials or environment variables are requested.
+maintainer: regents-ai
+tier: community
+category: tools
+docs_url: https://github.com/regents-ai/techtree/tree/main/plugin#readme
+version: "0.7.34"
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+    - techtree_bootstrap_check
+    - techtree_bootstrap_install
+    - techtree_system_check
+    - techtree_climb_list
+    - techtree_climb_inspect
+    - techtree_climb_prepare
+    - techtree_demo_prepare
+    - techtree_climb_start
+    - techtree_run_status
+    - techtree_run_cancel
+    - techtree_run_result
+    - techtree_proof_verify
+    - techtree_publish_run
+  provides_hooks:
+    - on_session_start
+    - on_session_end
+  provides_middleware: []
+  requires_env: []

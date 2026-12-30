@@ -202,6 +202,11 @@ def partial_result(
     }
 
 
+def is_partial_stream_stub(response: Any) -> bool:
+    """The stream delivered text and then stopped early: continue the answer, never take it as finished."""
+    return getattr(response, "id", "") == PARTIAL_STREAM_STUB_ID
+
+
 @dataclass
 class TruncationVerdict:
     """Outcome of ``recover_from_truncation``.
@@ -260,7 +265,7 @@ class _Trunc(TruncationVerdict):
 
     @property
     def is_stub(self) -> bool:
-        return getattr(self.response, "id", "") == PARTIAL_STREAM_STUB_ID
+        return is_partial_stream_stub(self.response)
 
 
 def _abort_reason(agent: Any, content: Any, has_tool_calls: bool) -> Optional[tuple]:

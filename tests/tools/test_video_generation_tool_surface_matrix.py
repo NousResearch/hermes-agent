@@ -13,10 +13,9 @@ the network.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import types
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 import hermes_yaml as yaml
@@ -79,12 +78,17 @@ def matrix_env(tmp_path, monkeypatch):
         def json(self):
             return self._p
     class _Client:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *a): return None
-        async def post(self, url, headers=None, json=None, timeout=None):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def post(self, url, headers=None, json=None, timeout=None):
             xai_calls.append({"url": url, "json": json})
             return _Resp({"request_id": "req-1"})
-        async def get(self, url, headers=None, timeout=None):
+
+        def get(self, url, headers=None, timeout=None):
             payload = xai_calls[-1]["json"]
             storage_options = payload.get("storage_options") or {}
             return _Resp({
@@ -102,9 +106,7 @@ def matrix_env(tmp_path, monkeypatch):
                 "model": payload.get("model", "grok-imagine-video"),
             })
     import plugins.video_gen.xai as xai_plugin
-    monkeypatch.setattr(xai_plugin.httpx, "AsyncClient", lambda: _Client())
-    async def _no_sleep(*a, **k): return None
-    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(xai_plugin.httpx, "Client", _Client)
 
     # Reset FAL plugin's lazy fal_client cache so it picks up the stub
     from plugins.video_gen import fal as fal_plugin

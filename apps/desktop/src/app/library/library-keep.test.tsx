@@ -1,0 +1,144 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+
+import { chatKey, encodeSnapshot, type IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import { _resetItemIndexForTests } from '@/store/item-index'
+import { $libraryKeep, _resetLibraryKeepForTests } from '@/store/library-keep'
+import { $notifications, clearNotifications } from '@/store/notifications'
+import { $shellChoice } from '@/store/shell-variant'
+
+import { LibraryPage } from './library-page'
+
+const chat = (sessionId: string, files: string[]): IndexedChat => ({
+  connectionId: 'local',
+  items: files.map((value, index) => ({
+    href: value,
+    id: `${sessionId}:${value}`,
+    kind: 'file',
+    label: value.split('/').pop()!,
+    profile: 'default',
+    sessionId,
+    sessionTitle: sessionId,
+    timestamp: 1000 + index,
+    value
+  })),
+  key: chatKey('local', 'default', sessionId),
+  lastActive: 1000,
+  marker: '1:1',
+  profile: 'default',
+  sessionId,
+  title: sessionId,
+  updatedAt: 1000
+})
+
+/** The page paints from a stored index checked just now, so nothing is fetched. */
+function storeIndex(...chats: IndexedChat[]) {
+  _resetItemIndexForTests()
+  window.localStorage.setItem(
+    'hermes:item-index:v1:local',
+    encodeSnapshot({
+      chats: Object.fromEntries(chats.map(entry => [entry.key, entry])),
+      checkedAt: Date.now(),
+      removed: {}
+    })
+  )
+}
+
+const mount = () =>
+  render(
+    <MemoryRouter initialEntries={['/?tab=file']}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+
+beforeEach(() => {
+  $shellChoice.set(true)
+  storeIndex(chat('Moodboard', ['/out/brief.txt', '/out/notes.txt']))
+})
+
+afterEach(() => {
+  cleanup()
+  $shellChoice.set(null)
+  clearNotifications()
+  window.localStorage.clear()
+  _resetItemIndexForTests()
+  _resetLibraryKeepForTests()
+})
+
+const file = (name: string) => screen.queryByRole('button', { name })
+
+async function openMenu(trigger: HTMLElement) {
+  fireEvent.keyDown(trigger, { key: 'Enter' })
+
+  return screen.findByRole('menu')
+}
+
+const itemMenu = (name: string) =>
+  openMenu(within(file(name)!.closest('tr')!).getByRole('button', { name: 'Organize' }))
+
+async function pickSaved(role: 'menuitem' | 'menuitemcheckbox' | 'menuitemradio', name: RegExp) {
+  await openMenu(screen.getByRole('button', { name: 'Saved' }))
+  fireEvent.click(await screen.findByRole(role, { name }))
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+}
+
+it('keeps a favorite listed after its chat left the recent chats', async () => {
+  mount()
+  await itemMenu('brief.txt')
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Add to favorites' }))
+
+  cleanup()
+  _resetLibraryKeepForTests()
+  storeIndex(chat('Newer', ['/out/newer.txt']))
+  mount()
+  expect(file('brief.txt')).toBeNull()
+
+  await pickSaved('menuitemradio', /^Favorites/)
+  expect(file('brief.txt')).toBeTruthy()
+  expect(file('newer.txt')).toBeNull()
+})
+
+it('hides an item from the list and its counts, and Undo brings it back', async () => {
+  mount()
+  await itemMenu('brief.txt')
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide from Library' }))
+
+  await waitFor(() => expect(file('brief.txt')).toBeNull())
+  expect(screen.getByRole('tab', { name: /Files,\s*1/ })).toBeTruthy()
+
+  act(() => $notifications.get()[0].action!.onClick())
+  expect(file('brief.txt')).toBeTruthy()
+})
+
+it('makes a collection from an item and shows only what is in it', async () => {
+  mount()
+  await itemMenu('notes.txt')
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'Collections' }), { key: 'ArrowRight' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'New collection…' }))
+
+  const dialog = await screen.findByRole('dialog', { name: 'New collection' })
+  fireEvent.change(within(dialog).getByRole('textbox', { name: 'Name' }), { target: { value: 'Launch' } })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  await pickSaved('menuitemradio', /^Launch/)
+  expect(file('notes.txt')).toBeTruthy()
+  expect(file('brief.txt')).toBeNull()
+})
+
+it('runs a saved search over what the Library holds now', async () => {
+  mount()
+  fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'brief' } })
+  await pickSaved('menuitem', /^Save this search/)
+
+  cleanup()
+  storeIndex(chat('Moodboard', ['/out/brief.txt', '/out/notes.txt']), chat('Later', ['/out/brief-2.txt']))
+  mount()
+  await pickSaved('menuitemcheckbox', /brief/)
+
+  await waitFor(() => expect(file('notes.txt')).toBeNull())
+  expect(file('brief.txt')).toBeTruthy()
+  expect(file('brief-2.txt')).toBeTruthy()
+  expect(Object.values($libraryKeep.get().local.searches)).toHaveLength(1)
+})

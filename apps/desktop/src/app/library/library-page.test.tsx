@@ -23,8 +23,20 @@ vi.mock('@/store/session', async () => ({ ...(await vi.importActual('@/store/ses
 
 const IMAGES = 30
 
+/** jsdom delivers no intersections: every thumbnail here is in view as soon as it is watched. */
+class InViewObserver {
+  constructor(private readonly onChange: IntersectionObserverCallback) {}
+  observe(target: Element) {
+    const entry = { isIntersecting: true, target } as unknown as IntersectionObserverEntry
+    this.onChange([entry], this as unknown as IntersectionObserver)
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
 beforeEach(() => {
   $shellChoice.set(true)
+  vi.stubGlobal('IntersectionObserver', InViewObserver)
   listAllProfileSessions.mockResolvedValue({
     sessions: [
       { id: 'art', title: 'Moodboard', profile: 'design', connection_id: 'studio', last_active: 10, message_count: 4 }
@@ -256,7 +268,8 @@ it('previews markdown files inline in Library with Rendered/Source toggle and Es
 
   fireEvent.keyDown(preview.closest('[data-slot="library-markdown-preview"]')!, { key: 'Escape' })
   await waitFor(() => expect(window.document.querySelector('[data-slot="library-markdown-preview"]')).toBeNull())
-  expect(stage.scrollTop).toBe(450)
+  // The list comes back where it was, and the file that opened the preview has the focus again.
+  expect(container.querySelector('.library-stage')!.scrollTop).toBe(450)
   expect(window.document.activeElement).toBe(screen.getByRole('button', { name: 'brief.md' }))
 })
 

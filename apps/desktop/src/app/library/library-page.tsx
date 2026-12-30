@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useCallback,
   useDeferredValue,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -19,7 +20,6 @@ import { SearchField } from '@/components/ui/search-field'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
 
 import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
@@ -32,8 +32,11 @@ import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-secti
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
 import { ImageGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
-import { ImageLightbox, ImagePreview } from './library-image-view'
-import { MarkdownPreviewView } from './library-markdown-view'
+import { filePreviewKind } from './library-file-kind'
+import { forgetImageReads } from './library-image-reads'
+import { ItemPreview, usePreviewedItem } from './library-item-preview'
+import { useLibraryPreviewCopy } from './library-preview-copy'
+import { usePreviewBeside } from './library-preview-parts'
 import { useItemIndex } from './use-item-index'
 
 const IMAGE_PAGE = 24
@@ -54,23 +57,6 @@ function matches(item: ArtifactRecord, chat: IndexedChat | undefined, query: str
     (chat?.title ?? item.sessionTitle).toLowerCase().includes(query)
   )
 }
-
-const isMarkdownItem = (item: ArtifactRecord) => item.kind === 'file' && isMarkdownDocumentPath(item.value)
-
-function findPreviewMarkdown(
-  preview: null | string,
-  previewIndex: number,
-  rows: readonly ArtifactRecord[]
-): ArtifactRecord | null {
-  if (preview === null || previewIndex >= 0) {
-    return null
-  }
-
-  return rows.find(item => item.id === preview && isMarkdownItem(item)) ?? null
-}
-
-const isPreviewMissing = (preview: null | string, previewIndex: number, previewMarkdown: ArtifactRecord | null) =>
-  preview !== null && previewIndex < 0 && previewMarkdown === null
 
 function LibrarySkeleton({ label }: { label: string }) {
   return (
@@ -227,29 +213,41 @@ function LibraryState({ body, error, loading, noMatches, onRetry, shown }: Libra
   )
 }
 
+function previewContainer(beside: boolean, label: string) {
+  return beside
+    ? { 'aria-label': label, className: 'library-pane', role: 'complementary' }
+    : { className: 'library-stage page-stage', 'data-scrolls': '' }
+}
+
 /** The redesign's Library (Figma 1163:17584): the page panel with the kinds and their counts, the
  *  stage with the current kind, an image's preview on the stage and its full-window view. It paints
  *  from the shared item index (store/item-index.ts), so a revisit shows the last list at once. */
 export function LibraryPage(props: ComponentProps<'section'>) {
   const { t } = useI18n()
   const copy = useLibraryCopy()
+  const previewCopy = useLibraryPreviewCopy()
   const navigate = useNavigate()
   const index = useItemIndex()
   const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
   const [searchText, setSearchText] = useState('')
   const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
   const [preview, setPreview] = useState<null | string>(null)
-  const [lightbox, setLightbox] = useState(false)
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
   const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
   const stickyPinned = usePageStickyTitle(scrollNode, sentinelNode)
   const searchRef = useRef<HTMLInputElement>(null)
-  const enlargeRef = useRef<HTMLButtonElement>(null)
-  // Preview replaces the list, so its original button won't survive the round trip.
+  // Where the list was when the preview opened: it returns there when the preview closes.
   const returnTo = useRef<{ id: string; top: number } | null>(null)
-  const { chats, items } = index
+  const { chats, items, refresh: checkIndex } = index
 
-  useRefreshHotkey(() => void index.refresh())
+  const refreshItems = useCallback(() => {
+    forgetImageReads()
+
+    return checkIndex()
+  }, [checkIndex])
+
+  useEffect(() => forgetImageReads, [])
+  useRefreshHotkey(() => void refreshItems())
 
   const query = normalize(useDeferredValue(searchText))
   const { images, rows, counts } = useMemo(() => {
@@ -279,12 +277,11 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   )
 
   const page = Math.min(pages[tab], pageCount)
-  const previewIndex = preview ? images.findIndex(item => item.id === preview) : -1
+  const previewed = usePreviewedItem(preview, images, rows)
+  const beside = usePreviewBeside() && previewed !== null
 
-  // The full-window view lives inside a preview: closing the preview closes it too.
   const closePreview = useCallback(() => {
     setPreview(null)
-    setLightbox(false)
   }, [])
 
   const openPreview = useCallback(
@@ -295,36 +292,59 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [scrollNode]
   )
 
+  // The previewed item left the list (a refresh dropped its chat): close it here, so neither view
+  // reopens by itself should the item come back.
+  if (preview !== null && !previewed) {
+    closePreview()
+  }
+
+  const selectTab = useCallback(
+    (next: ArtifactFilter) => {
+      closePreview()
+      setTab(next)
+    },
+    [closePreview, setTab]
+  )
+
+  // Opening a preview replaces the list (unless it sits beside it), so its stage starts at the top;
+  // closing it puts the list back where it was and focuses what opened the preview.
   useLayoutEffect(() => {
     if (!scrollNode) {
       return
     }
+
     if (preview !== null) {
-      scrollNode.scrollTop = 0
+      if (!beside) {
+        scrollNode.scrollTop = 0
+      }
+
       return
     }
+
     const saved = returnTo.current
-    if (saved) {
-      returnTo.current = null
-      scrollNode.scrollTop = saved.top
-      const opener = Array.from(scrollNode.querySelectorAll<HTMLElement>('[data-library-id]')).find(
-        node => node.dataset.libraryId === saved.id
-      )
-      if (opener) {
-        opener.focus({ preventScroll: true })
-      } else {
-        searchRef.current?.focus()
-      }
-    }
-  }, [preview, scrollNode])
 
-  const previewMarkdown = findPreviewMarkdown(preview, previewIndex, rows)
-
-  useLayoutEffect(() => {
-    if (isPreviewMissing(preview, previewIndex, previewMarkdown)) {
-      closePreview()
+    if (!saved) {
+      return
     }
-  }, [closePreview, preview, previewIndex, previewMarkdown])
+
+    returnTo.current = null
+    scrollNode.scrollTop = saved.top
+
+    // A search beside the open preview dropped its item: the typing goes on.
+    if (document.activeElement === searchRef.current) {
+      return
+    }
+
+    const opener = Array.from(scrollNode.querySelectorAll<HTMLElement>('[data-library-id]')).find(
+      node => node.dataset.libraryId === saved.id
+    )
+
+    if (opener) {
+      opener.focus({ preventScroll: true })
+    } else {
+      searchRef.current?.focus()
+    }
+  }, [beside, preview, scrollNode])
 
   const openChat = useCallback(
     (item: ArtifactRecord) => openItemChat(item, chatOfItem(chats, item), navigate),
@@ -339,7 +359,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   )
   const openItem = useCallback(
     (item: ArtifactRecord) => {
-      if (isMarkdownItem(item)) {
+      if (filePreviewKind(item)) {
         openPreview(item)
 
         return
@@ -358,7 +378,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         className="library-refresh"
         data-busy={index.refreshing || undefined}
         disabled={index.refreshing}
-        onClick={() => void index.refresh()}
+        onClick={() => void refreshItems()}
         size="icon"
         variant="secondary"
       >
@@ -391,15 +411,12 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       onOpenImage={openPreview}
       onOpenItem={openItem}
       onPage={next => setPages(current => ({ ...current, [tab]: next }))}
-      onTab={setTab}
+      onTab={selectTab}
       page={page}
       rows={rows}
       tab={tab}
     />
   )
-
-  const viewImage =
-    previewIndex >= 0 ? { chats, index: previewIndex, items: images, onDownload: download, onOpenChat: openChat } : null
 
   const tabItems = useMemo(
     () =>
@@ -411,68 +428,66 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [copy.tabs, counts, loading]
   )
 
-  return (
-    <section {...props} aria-label={t.simplifiedAgents.library} className="library-page" data-page-surface="">
-      <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
-        {viewImage ? (
-          <ImagePreview
-            {...viewImage}
-            backLabel={copy.tabs[tab]}
-            enlargeRef={enlargeRef}
-            onBack={closePreview}
-            onEnlarge={() => setLightbox(true)}
-            onIndex={next => setPreview(images[next]?.id ?? null)}
-          />
-        ) : previewMarkdown ? (
-          <MarkdownPreviewView
-            backLabel={copy.tabs[tab]}
-            chats={chats}
-            item={previewMarkdown}
-            key={previewMarkdown.id}
-            onBack={closePreview}
-            onDownload={download}
-            onOpenChat={openChat}
-            onOpenExternal={openFileExternal}
-          />
-        ) : (
-          <>
-            <PageHeader description={t.pageDescriptions.library} title={t.simplifiedAgents.library} />
-            <PageHeaderSentinel ref={setSentinelNode} />
-            <PageStickyBar
-              showTitle={stickyPinned}
-              tabs={
-                <PageTabs
-                  label={t.simplifiedAgents.library}
-                  onChange={id => setTab(id as ArtifactFilter)}
-                  tabs={tabItems}
-                  value={tab}
-                />
-              }
-              title={t.simplifiedAgents.library}
-            >
-              {search}
-              {refresh}
-            </PageStickyBar>
-            <LibraryState
-              body={body}
-              error={index.error}
-              loading={loading}
-              noMatches={query ? searchText : ''}
-              onRetry={() => void index.refresh()}
-              shown={images.length + rows.length}
-            />
-          </>
-        )}
-      </div>
+  const previewView = previewed && (
+    <ItemPreview
+      backLabel={copy.tabs[tab]}
+      chats={chats}
+      onBack={closePreview}
+      onDownload={download}
+      onOpenChat={openChat}
+      onOpenExternal={openFileExternal}
+      onPreview={setPreview}
+      previewed={previewed}
+    />
+  )
 
-      {viewImage && lightbox && (
-        <ImageLightbox
-          {...viewImage}
-          onClose={() => setLightbox(false)}
-          onIndex={next => setPreview(images[next]?.id ?? null)}
-          returnFocus={enlargeRef}
-        />
+  return (
+    <section
+      {...props}
+      aria-label={t.simplifiedAgents.library}
+      className="library-page"
+      data-page-surface=""
+      data-preview-beside={beside ? '' : undefined}
+      onKeyDown={event => {
+        // Beside the list, Escape closes the preview from the list too.
+        if (beside && event.key === 'Escape' && !event.defaultPrevented) {
+          event.preventDefault()
+          closePreview()
+        }
+      }}
+    >
+      {(!previewView || beside) && (
+        <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
+          <PageHeader description={t.pageDescriptions.library} title={t.simplifiedAgents.library} />
+          <PageHeaderSentinel ref={setSentinelNode} />
+          <PageStickyBar
+            showTitle={stickyPinned}
+            tabs={
+              <PageTabs
+                label={t.simplifiedAgents.library}
+                onChange={id => selectTab(id as ArtifactFilter)}
+                tabs={tabItems}
+                value={tab}
+              />
+            }
+            title={t.simplifiedAgents.library}
+          >
+            {search}
+            {refresh}
+          </PageStickyBar>
+          <LibraryState
+            body={body}
+            error={index.error}
+            loading={loading}
+            noMatches={query ? searchText : ''}
+            onRetry={() => void refreshItems()}
+            shown={images.length + rows.length}
+          />
+        </div>
       )}
+
+      {/* One element in both places: moving the preview would reload its document and restart its clip. */}
+      {previewView && <div {...previewContainer(beside, previewCopy.pane)}>{previewView}</div>}
     </section>
   )
 }

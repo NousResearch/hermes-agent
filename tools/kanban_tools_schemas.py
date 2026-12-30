@@ -211,7 +211,11 @@ KANBAN_SCHEDULE_SCHEMA = _schema(
         "``SCHEDULED_UNTIL=<ISO8601>`` marker in ``reason``) the dispatcher "
         "wakes it automatically once the deadline passes; without one "
         "(an event-park) an orchestrator must unblock it. A marker or "
-        "``until`` that cannot be read is refused instead of parked."
+        "``until`` that cannot be read is refused instead of parked. A "
+        "time-bearing ``until``/marker MUST carry an offset (``Z`` or "
+        "``-08:00``): a naive stamp is ambiguous and a UTC wall-clock read "
+        "as local time lands hours late. The result echoes the resolved "
+        "deadline in the Hermes timezone — check it against the time you meant."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
@@ -220,8 +224,9 @@ KANBAN_SCHEDULE_SCHEMA = _schema(
             "the completed run and scheduled event."
         )),
         "until": _prop("string", (
-            "Optional ISO8601 wake deadline, e.g. 2026-10-14T09:30:00+03:00; "
-            "a stamp without an offset is in the configured Hermes timezone."
+            "Optional ISO8601 wake deadline, e.g. 2026-10-14T09:30:00+03:00. "
+            "An offset is required on time-bearing stamps (``Z`` or ``-08:00``); "
+            "a naive stamp is refused, not read as Hermes-local time."
         )),
     },
     [],

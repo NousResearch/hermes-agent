@@ -479,6 +479,28 @@ def test_schedule_until_persists_deadline(worker_env):
         assert (task.status, task.scheduled_until) == ("ready", None)
 
 
+def test_schedule_naive_until_rejected_and_offset_echoed(worker_env):
+    """t_e5791789: a naive UTC wall-clock must be refused (not read as PT),
+    and an offset stamp echoes its resolved Hermes-tz deadline."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    out = json.loads(kt._handle_schedule({"until": "2026-12-30T02:06:00"}))
+    assert "naive" in out["error"] and "offset" in out["error"]
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, worker_env).status == "running"
+
+    out = json.loads(kt._handle_schedule({"until": "2026-12-30T02:06:00Z"}))
+    assert out["ok"] is True
+    assert out["scheduled_until"] == int(
+        datetime.datetime(2026, 12, 30, 2, 6, tzinfo=datetime.UTC).timestamp())
+    # Echo is tz-aware and denotes the same instant (in PT this reads 18:06).
+    echoed = datetime.datetime.fromisoformat(out["scheduled_until_local"])
+    assert echoed.utcoffset() is not None
+    assert int(echoed.timestamp()) == out["scheduled_until"]
+
+
 def test_schedule_rejects_unparseable_until(worker_env):
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc

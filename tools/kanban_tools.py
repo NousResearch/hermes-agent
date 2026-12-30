@@ -913,11 +913,21 @@ def _handle_schedule(args: dict, **kw) -> str:
                "blocker, or kanban_complete so the completion judge can evaluate it.")
         try:
             ok = kb.schedule_task(
-                conn, tid, reason=reason, expected_run_id=_worker_run_id(tid), until=until)
+                conn, tid, reason=reason, expected_run_id=_worker_run_id(tid),
+                until=until, require_offset=True)
         except ValueError as e:
             raise _Reject(str(e)) from e
         _check(ok, f"could not schedule {tid} (unknown id or not in todo/ready/running/blocked)")
-        return _ok_landed(kb, conn, tid, "scheduled", reason=reason)
+        # Echo the resolved deadline in the Hermes timezone: the worker's
+        # only feedback loop, and the thing that would have exposed a naive
+        # UTC wall-clock read as PT (+8h) at park time (t_e5791789).
+        landed = kb.get_task(conn, tid)
+        extra: dict = {"reason": reason}
+        if landed is not None and landed.scheduled_until is not None:
+            from hermes_cli.kanban_db_schedule import format_deadline
+            extra["scheduled_until"] = landed.scheduled_until
+            extra["scheduled_until_local"] = format_deadline(landed.scheduled_until)
+        return _ok_landed(kb, conn, tid, "scheduled", **extra)
 
 
 @_kanban_handler("kanban_request_review")

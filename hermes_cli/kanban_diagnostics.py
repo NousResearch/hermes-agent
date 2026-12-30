@@ -186,6 +186,51 @@ def _runs_newest_first(runs) -> list[Any]:
 
 # --- Rule implementations ---
 
+def _rule_scheduled_reason_drift(task, events, runs, now, cfg) -> list[Diagnostic]:
+    """A ``scheduled`` park whose stored ``scheduled_until`` disagrees with a
+    zone-qualified time stated in its latest ``scheduled`` event's reason by
+    > ``schedule_drift_tolerance_seconds`` (default 30m) — the naive UTC
+    wall-clock read as Hermes-local misread (+8h, t_e5791789). Flagged for
+    the fleet supervisor; auto-clears on re-park with an offset-bearing
+    stamp. Latest scheduled event only, so a corrected re-park clears it."""
+    if _task_field(task, "status") != "scheduled":
+        return []
+    deadline = _task_field(task, "scheduled_until")
+    if deadline is None:
+        return []
+    latest = next((ev for ev in reversed(list(events)) if _event_kind(ev) == "scheduled"), None)
+    if latest is None:
+        return []
+    reason = str(_parse_payload(latest).get("reason") or "")
+    if not reason:
+        return []
+    from hermes_cli.kanban_db_schedule import (
+        _SCHEDULE_DRIFT_TOLERANCE_SECONDS, check_reason_time_drift, format_deadline)
+    tolerance = _positive_int(cfg.get("schedule_drift_tolerance_seconds"),
+                              _SCHEDULE_DRIFT_TOLERANCE_SECONDS)
+    hits = check_reason_time_drift(reason, int(deadline), tolerance=tolerance)
+    if not hits:
+        return []
+    hit = hits[0]
+    task_id = str(_task_field(task, "id") or "")
+    return [Diagnostic(
+        kind="scheduled_reason_drift", severity="warning",
+        title=f"Scheduled wake disagrees with the reason's stated time by "
+              f"{hit['drift_seconds'] // 3600}h {hit['drift_seconds'] % 3600 // 60}m",
+        detail=f"This park wakes at {format_deadline(int(deadline))} but its reason "
+               f"states {hit['stated']} — likely a naive stamp (UTC wall-clock, no "
+               f"offset) read in the Hermes timezone. Re-park with an offset-bearing "
+               f"stamp, e.g. `hermes kanban schedule {task_id} --until "
+               f"{format_deadline(hit['stated_epoch'])}`.",
+        actions=[_cli_hint(f"Re-park {task_id} with an offset",
+                           f"hermes kanban schedule {task_id} --until "
+                           f"{format_deadline(hit['stated_epoch'])}", suggested=True)],
+        first_seen_at=_event_ts(latest) or now, last_seen_at=now, count=len(hits),
+        data={"stated": hit["stated"], "stated_epoch": hit["stated_epoch"],
+              "scheduled_until": hit["scheduled_until"],
+              "drift_seconds": hit["drift_seconds"]},
+    )]
+
 # Each rule: (task, events, runs, now_ts, config) -> list[Diagnostic].
 # ``events``/``runs`` are kanban_db rows/dataclasses or same-shaped dicts.
 
@@ -809,6 +854,7 @@ def _rule_stale_running(task, events, runs, now, cfg) -> list[Diagnostic]:
 
 # Order matters: earlier rules render first on severity ties.
 _RULES: list[RuleFn] = [
+    _rule_scheduled_reason_drift,
     _rule_hallucinated_cards,
     _rule_triage_aux_unavailable,
     _rule_prose_phantom_refs,
@@ -838,6 +884,9 @@ DEFAULT_CONFIG = {
     # still `running` an hour past its expiry means every reclaim path declined
     # it. Same hour the heartbeat backstop uses.
     "stale_running_grace_seconds": 60 * 60,
+    # Reason-stated vs stored wake deadline; below 30m the difference is
+    # ordinary backoff wording, not an offset misread.
+    "schedule_drift_tolerance_seconds": 30 * 60,
 }
 
 

@@ -50,6 +50,154 @@ def parse_until_iso(text: str) -> Optional[int]:
         return None
 
 
+def _stamp_has_time(stamp: datetime.datetime) -> bool:
+    return (stamp.hour, stamp.minute, stamp.second, stamp.microsecond) != (0, 0, 0, 0)
+
+
+def _require_offset_error(raw: str, what: str) -> ValueError:
+    return ValueError(
+        f"naive {what} {raw!r}: a time without an offset is ambiguous — a UTC "
+        f"wall-clock read in the Hermes timezone lands 8h late. Add an offset, "
+        f"e.g. {raw}-08:00 or {raw.replace(' ', 'T')}Z")
+
+
+def _check_offset(stamp_text: str, what: str, *, require_offset: bool) -> None:
+    """Refuse a time-bearing stamp with no offset when ``require_offset``.
+
+    Date-only stamps carry no time-of-day ambiguity and stay allowed. The
+    agent/CLI schedule paths require an offset; kernel callers (backfill,
+    legacy tests) keep the naive-as-Hermes-tz reading.
+    """
+    if not require_offset:
+        return
+    try:
+        parsed = datetime.datetime.fromisoformat(stamp_text)
+    except ValueError:
+        return  # parse errors are reported by the caller
+    if parsed.tzinfo is None and _stamp_has_time(parsed):
+        raise _require_offset_error(stamp_text, what)
+
+
+def format_deadline(epoch: int) -> str:
+    """Epoch -> ISO8601 in the configured Hermes timezone (server-local when
+    unset), so a worker/operator sees the deadline in the zone they reasoned
+    in — not a bare epoch that hides an 8h misread."""
+    zone = get_timezone() or datetime.datetime.now().astimezone().tzinfo
+    try:
+        return datetime.datetime.fromtimestamp(epoch, tz=zone).isoformat()
+    except (ValueError, OSError, OverflowError):
+        return datetime.datetime.fromtimestamp(epoch, tz=datetime.UTC).isoformat()
+
+
+# --- Reason-stated time vs stored deadline (drift guard) --------------------
+
+_ZONE_ALIASES = {
+    "PT": "America/Los_Angeles", "PST": "America/Los_Angeles",
+    "PDT": "America/Los_Angeles", "LA": "America/Los_Angeles",
+    "ET": "America/New_York", "EST": "America/New_York",
+    "EDT": "America/New_York", "NYC": "America/New_York",
+    "UTC": "UTC", "GMT": "UTC", "Z": "UTC",
+}
+# "18:06 PT", "18:06-08:00", "02:06 UTC", "at 17:30 PST". A bare "18:06" is
+# deliberately not matched: without a stated zone there is nothing to drift from.
+_REASON_TIME_RE = re.compile(
+    r"(?P<hh>\d{1,2}):(?P<mm>\d{2})(?::(?P<ss>\d{2}))?"
+    r"\s*(?P<off>[+-]\d{2}:?\d{2})?\s*(?:(?P<zone>PT|PST|PDT|ET|EST|EDT|UTC|GMT|LA|NYC)\b)?",
+    re.IGNORECASE)
+_SCHEDULE_DRIFT_TOLERANCE_SECONDS = 30 * 60
+
+
+def _reason_time_candidates(match: re.Match, deadline: int) -> list[int]:
+    """Epoch candidates for a reason-stated time-of-day, on the deadline's
+    local date +/- 1 day (the stated day may differ by the very offset error
+    being checked)."""
+    hh, mm = int(match.group("hh")), int(match.group("mm"))
+    if hh > 23 or mm > 59:
+        return []
+    if match.group("ss") and int(match.group("ss")) > 59:
+        return []
+    off, zone_name = match.group("off"), (match.group("zone") or "").upper()
+    if off:
+        sign = 1 if off[0] == "+" else -1
+        digits = off[1:].replace(":", "")
+        try:
+            tz = datetime.timezone(sign * datetime.timedelta(
+                hours=int(digits[:2]), minutes=int(digits[2:] or "0")))
+        except (ValueError, OverflowError):
+            return []
+    elif zone_name in _ZONE_ALIASES:
+        try:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(_ZONE_ALIASES[zone_name])
+        except Exception:
+            return []
+    else:
+        return []  # bare time-of-day: no zone stated
+    anchor = datetime.datetime.fromtimestamp(deadline, tz=tz)
+    out = []
+    for delta in (-1, 0, 1):
+        day = anchor.date() + datetime.timedelta(days=delta)
+        try:
+            out.append(int(datetime.datetime(
+                day.year, day.month, day.day, hh, mm, int(match.group("ss") or 0),
+                tzinfo=tz).timestamp()))
+        except (ValueError, OverflowError, OSError):
+            continue
+    return out
+
+
+def check_reason_time_drift(reason: Optional[str], deadline: int, *,
+                            tolerance: int = _SCHEDULE_DRIFT_TOLERANCE_SECONDS) -> list[dict]:
+    """Flag every explicit zone-qualified time stated in ``reason`` whose
+    closest candidate instant disagrees with ``deadline`` by > ``tolerance``.
+    One entry per distinct stated time; empty when nothing is stated or all
+    stated times agree (within tolerance)."""
+    if not reason or deadline is None:
+        return []
+    hits: list[dict] = []
+    seen: set[str] = set()
+    for match in _REASON_TIME_RE.finditer(reason):
+        stated = f"{match.group('hh')}:{match.group('mm')}"
+        if stated in seen:
+            continue
+        candidates = _reason_time_candidates(match, deadline)
+        if not candidates:
+            continue
+        seen.add(stated)
+        closest = min(candidates, key=lambda c: abs(c - deadline))
+        drift = abs(closest - deadline)
+        if drift > tolerance:
+            hits.append({"stated": stated, "stated_epoch": closest,
+                         "scheduled_until": deadline, "drift_seconds": drift})
+    return hits
+
+
+def scheduled_drift_report(conn: sqlite3.Connection, *,
+                           tolerance: int = _SCHEDULE_DRIFT_TOLERANCE_SECONDS) -> list[dict]:
+    """Every ``scheduled`` park whose stored deadline disagrees with a
+    zone-qualified time stated in its latest ``scheduled`` event reason by
+    more than ``tolerance`` — the fleet-supervisor view of the +8h misread."""
+    rows = conn.execute(
+        "SELECT t.id, t.scheduled_until FROM tasks t "
+        "WHERE t.status = 'scheduled' AND t.scheduled_until IS NOT NULL").fetchall()
+    report: list[dict] = []
+    for row in rows:
+        task_id, deadline = row["id"], row["scheduled_until"]
+        ev = conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'scheduled' "
+            "ORDER BY rowid DESC LIMIT 1", (task_id,)).fetchone()
+        if ev is None:
+            continue
+        try:
+            reason = (json.loads(ev["payload"] or "{}") or {}).get("reason")
+        except (ValueError, AttributeError):
+            continue
+        for hit in check_reason_time_drift(reason if isinstance(reason, str) else None,
+                                           deadline, tolerance=tolerance):
+            report.append({"task_id": task_id, **hit})
+    return report
+
+
 def _marker_token(value: str) -> str:
     return re.split(r"[\s,;]", value.strip(), maxsplit=1)[0].strip("`'\"()[]<>")
 
@@ -87,13 +235,18 @@ def parse_scheduled_marker(text: Optional[str]) -> tuple[Optional[str], Optional
     return raw, parse_until_iso(stamp[:-1] + "+00:00" if stamp[-1] in "Zz" else stamp)
 
 
-def resolve_deadline(reason: Optional[str], until: Optional[str]) -> Optional[int]:
+def resolve_deadline(reason: Optional[str], until: Optional[str], *,
+                     require_offset: bool = False) -> Optional[int]:
     """Park deadline: explicit ``until`` beats a ``SCHEDULED_UNTIL=<ISO8601>``
     marker in ``reason``. A non-blank ``until`` or a marker that does not parse
     raises ``ValueError`` before any write, so a park the caller meant to be
-    timed never silently becomes one only ``unblock`` can end."""
+    timed never silently becomes one only ``unblock`` can end. With
+    ``require_offset`` a time-bearing stamp without an offset is also refused:
+    naive stamps are read in the Hermes timezone, so a UTC wall-clock with
+    the Z dropped lands one zone-offset late (t_e5791789)."""
     until = (until or "").strip()
     if until:
+        _check_offset(until, "until", require_offset=require_offset)
         deadline = parse_until_iso(until)
         if deadline is None:
             raise ValueError(
@@ -104,6 +257,8 @@ def resolve_deadline(reason: Optional[str], until: Optional[str]) -> Optional[in
         raise ValueError(
             f"unreadable SCHEDULED_UNTIL marker {raw!r}: expected "
             "SCHEDULED_UNTIL=<ISO8601>, e.g. SCHEDULED_UNTIL=2026-10-14T09:30:00+03:00")
+    if raw is not None and require_offset:
+        _check_offset(raw, "SCHEDULED_UNTIL marker", require_offset=True)
     return deadline
 
 
@@ -159,6 +314,7 @@ def wake_due_scheduled(conn: sqlite3.Connection, now: int) -> int:
 def schedule_task(
     conn: sqlite3.Connection, task_id: str, *, reason: Optional[str] = None,
     expected_run_id: Optional[int] = None, until: Optional[str] = None,
+    require_offset: bool = False,
 ) -> bool:
     """Park in ``scheduled`` (waiting on time, not a human; not dispatchable).
 
@@ -170,7 +326,7 @@ def schedule_task(
     write, so the caller learns its park would have had no timer."""
     from hermes_cli import kanban_db as _kb
 
-    deadline = resolve_deadline(reason, until)
+    deadline = resolve_deadline(reason, until, require_offset=require_offset)
     with _kb.write_txn(conn):
         params: list[Any] = [deadline, task_id]
         sql = """

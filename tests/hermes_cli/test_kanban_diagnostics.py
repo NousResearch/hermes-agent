@@ -221,3 +221,22 @@ def test_severity_at_or_above_uses_threshold_semantics():
     assert kd.severity_at_or_above("error", "critical") is False
     assert kd.severity_at_or_above("mystery", "warning") is False
     assert kd.severity_at_or_above("warning", None) is True
+
+
+def test_scheduled_reason_drift_rule():
+    import datetime as _dt
+    stored = int(_dt.datetime(2026, 12, 30, 10, 6, tzinfo=_dt.UTC).timestamp())
+    task = _task(status="scheduled", scheduled_until=stored)
+    events = [_event("scheduled", ts=stored - 3600, reason="Retry ONLY adv at 18:06 PT")]
+    diags = kd.compute_task_diagnostics(task, events, [], now=stored - 60)
+    hits = [d for d in diags if d.kind == "scheduled_reason_drift"]
+    assert len(hits) == 1
+    assert hits[0].data["stated"] == "18:06"
+    assert hits[0].data["drift_seconds"] >= 30 * 60
+    # Matching deadline clears it; non-scheduled tasks never fire.
+    ok_events = [_event("scheduled", ts=stored - 3600, reason="Retry ONLY adv at 02:06 PT")]  # stored is 02:06 PT Dec 30
+    assert not [d for d in kd.compute_task_diagnostics(task, ok_events, [], now=stored - 60)
+                if d.kind == "scheduled_reason_drift"]
+    assert not [d for d in kd.compute_task_diagnostics(
+        _task(status="ready", scheduled_until=None), events, [], now=stored - 60)
+        if d.kind == "scheduled_reason_drift"]

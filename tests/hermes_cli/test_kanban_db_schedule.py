@@ -279,3 +279,83 @@ def test_interrupted_upgrade_backfill_retries_on_next_open(kanban_home, monkeypa
         kbc._migrate_add_optional_columns(conn)
         assert kb.get_task(conn, t).scheduled_until == int(
             datetime.datetime.fromisoformat(PAST).timestamp())
+
+
+# --- t_e5791789: naive UTC wall-clock read as Hermes tz (+8h drift) ---
+
+def test_require_offset_rejects_naive_until_without_parking(kanban_home):
+    """A time-bearing stamp with no offset is refused on agent paths: the
+    worker who converts 18:06 PT to 02:06 UTC and drops the Z silently gets
+    02:06 PT next day (8h late) under the legacy naive-as-local rule."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="wait", assignee="ops")
+        with pytest.raises(ValueError, match="naive.*offset"):
+            kbs.resolve_deadline(None, "2026-12-30T02:06:00", require_offset=True)
+        assert kb.get_task(conn, t).status == "ready"
+
+
+def test_require_offset_accepts_offset_and_zulu(kanban_home):
+    assert kbs.resolve_deadline(None, "2026-12-30T02:06:00Z", require_offset=True) == \
+        int(datetime.datetime(2026, 12, 30, 2, 6, tzinfo=datetime.UTC).timestamp())
+    assert kbs.resolve_deadline(None, "2026-12-29T18:06:00-08:00", require_offset=True) == \
+        int(datetime.datetime(2026, 12, 30, 2, 6, tzinfo=datetime.UTC).timestamp())
+
+
+def test_require_offset_rejects_naive_reason_marker(kanban_home):
+    with pytest.raises(ValueError, match="naive.*offset"):
+        kbs.resolve_deadline("SCHEDULED_UNTIL=2026-12-30T02:06:00 retry", None,
+                             require_offset=True)
+    # Date-only markers carry no time-of-day ambiguity: still allowed.
+    assert kbs.resolve_deadline("SCHEDULED_UNTIL=2026-12-30", None, require_offset=True) is not None
+
+
+def test_naive_still_allowed_without_require_offset(kanban_home):
+    # Kernel default unchanged for internal/backfill callers.
+    assert kbs.resolve_deadline(None, "2026-10-14T09:30:00") is not None
+
+
+def test_format_deadline_renders_hermes_timezone(kanban_home, monkeypatch):
+    import hermes_time
+    (kanban_home / "config.yaml").write_text("timezone: America/Los_Angeles\n", encoding="utf-8")
+    with monkeypatch.context() as m:
+        m.delenv("HERMES_TIMEZONE", raising=False)
+        hermes_time.reset_cache()
+        try:
+            epoch = int(datetime.datetime(2026, 12, 30, 2, 6, tzinfo=datetime.UTC).timestamp())
+            rendered = kbs.format_deadline(epoch)
+            assert rendered.startswith("2026-12-29T18:06:00"), rendered
+            assert "-08:00" in rendered
+        finally:
+            hermes_time.reset_cache()
+
+
+def test_reason_time_drift_flags_eight_hour_misread():
+    # Live incident shape: reason says 18:06 PT, stored deadline is 02:06 PT next day.
+    stored = int(datetime.datetime(2026, 12, 30, 2, 6, tzinfo=datetime.UTC).timestamp())  # 18:06 PT Dec 29 intended
+    drifted = stored + 8 * 3600  # 10:06Z = 02:06 PT Dec 30
+    hits = kbs.check_reason_time_drift("Retry ONLY adv at 18:06 PT", drifted)
+    assert len(hits) == 1
+    assert hits[0]["stated"] == "18:06"
+    assert hits[0]["drift_seconds"] >= 30 * 60
+    # Correct deadline: no flag. Within 30m: no flag.
+    assert kbs.check_reason_time_drift("Retry ONLY adv at 18:06 PT", stored) == []
+    assert kbs.check_reason_time_drift("Retry at 18:06 PT", stored + 29 * 60) == []
+    # No explicit zone in the prose: never guess.
+    assert kbs.check_reason_time_drift("Retry at 18:06", drifted) == []
+
+
+def test_reason_time_drift_offset_and_utc_forms():
+    stored = int(datetime.datetime(2026, 12, 30, 2, 6, tzinfo=datetime.UTC).timestamp())
+    assert kbs.check_reason_time_drift("Retry at 18:06-08:00", stored) == []
+    assert kbs.check_reason_time_drift("Retry at 02:06 UTC", stored) == []
+    assert len(kbs.check_reason_time_drift("Retry at 02:06 UTC", stored + 3600)) == 1
+
+
+def test_scheduled_drift_report_scans_parked_tasks(kanban_home):
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="wait", assignee="ops")
+        assert kb.schedule_task(conn, t, reason="Retry ONLY adv at 18:06 PT",
+                                until="2026-12-30T10:06:00Z")  # 02:06 PT next day
+        report = kbs.scheduled_drift_report(conn)
+        assert [r["task_id"] for r in report] == [t]
+        assert report[0]["stated"] == "18:06"

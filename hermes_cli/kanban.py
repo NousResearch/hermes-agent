@@ -1053,22 +1053,24 @@ def _cmd_block(args: argparse.Namespace) -> int:
 
 
 def _cmd_schedule(args: argparse.Namespace) -> int:
-    from hermes_cli.kanban_db_schedule import resolve_deadline
+    from hermes_cli.kanban_db_schedule import format_deadline, resolve_deadline
 
     reason = _joined_words(args.reason)
     until = getattr(args, "until", None)
     try:
         # Validate before any write so a bad --until never half-applies a bulk park.
-        resolve_deadline(reason, until)
+        deadline = resolve_deadline(reason, until, require_offset=True)
     except ValueError as e:
         return _err(f"kanban schedule: {e}")
     author = _profile_author()
     ids = _bulk_ids(args)
     suffix = f": {reason}" if reason else ""
+    echo = f" (wakes {format_deadline(deadline)})" if deadline is not None else ""
     with kbc.connect_closing() as conn:
         op = _commented(conn, reason, author, "SCHEDULED", lambda tid: kb.schedule_task(
-            conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid), until=until))
-        return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{suffix}", lambda tid: f"cannot schedule {tid}")
+            conn, tid, reason=reason, expected_run_id=_worker_run_id_for(tid),
+            until=until, require_offset=True))
+        return _bulk_apply(ids, op, lambda tid: f"Scheduled {tid}{echo}{suffix}", lambda tid: f"cannot schedule {tid}")
 
 
 def _acts_for_a_person() -> bool:

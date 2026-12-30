@@ -261,6 +261,25 @@ const FOCUSED_ELEMENT = `(function () {
   return at;
 })()`
 
+/** Wait for the keyboard focus that the host has just given the page to arrive.
+ *
+ *  Chromium does that in two steps: the frame that had the focus last gets it
+ *  back, then the top window takes it from that frame. A click between the two
+ *  focuses a field in a frame and the second step takes the focus off it again,
+ *  so the click has to come after both. With `keep` there is no click to come:
+ *  the target had the focus already, and gets it back. */
+const buildFocusArrivalScript = (keep: boolean) => `(async function () {
+  // hermes-focus-arrival
+  for (var left = 25; left > 0; left--) {
+    var at = document.activeElement;
+    if (document.hasFocus() && !(at && /^I?FRAME$/.test(at.tagName))) { break; }
+    await new Promise(function (resolve) { setTimeout(resolve, 20); });
+  }
+  var aimed = ${keep} && window.__hermesActHolder && window.__hermesActHolder.aimed;
+  if (aimed && ${FOCUSED_ELEMENT} !== aimed) { aimed.focus({ preventScroll: true }); }
+  return JSON.stringify({ success: true });
+})()`
+
 /** After the locate click: the located editable must itself be
  *  document.activeElement. A click that only mounts the editor leaves focus
  *  on body, and the characters that follow would be page input. */
@@ -772,7 +791,7 @@ async function typeInto(
   input: PreviewInputHandle,
   action: PreviewActAction,
   found: PreviewActResult,
-  takeFocus: () => void,
+  takeFocus: (keep: boolean) => Promise<void>,
   signal?: AbortSignal
 ): Promise<null | PreviewActResult> {
   const field = lineField(found.tag)
@@ -789,7 +808,7 @@ async function typeInto(
     return stoppedType(signal, 0, text.length)
   }
 
-  takeFocus()
+  await takeFocus(!!found.blocked)
 
   // A field the pointer cannot reach is typed into only when it has the focus
   // already, as after a click on a cover that hands it on.
@@ -846,7 +865,7 @@ async function driveAction(
   run: PreviewScriptRunner,
   input: PreviewInputHandle,
   action: PreviewActAction,
-  takeFocus: () => void,
+  takeFocus: (keep: boolean) => Promise<void>,
   documentNow: DocumentNow,
   signal?: AbortSignal
 ): Promise<PreviewActResult> {
@@ -922,7 +941,7 @@ async function driveAction(
       }
     }
 
-    takeFocus()
+    await takeFocus(true)
     await pressKey(input, key)
   }
   // hover is the glide and nothing else — the pointer is already sitting on the
@@ -1136,9 +1155,9 @@ export async function actOnActivePreview(
   // the chat on screen is visible there, so a chat that is not in front must
   // not: the user's next keys would go into the page. Checked at the moment of
   // use, since the user can switch chats mid-action.
-  const takeFocus = () => {
-    if (!isOffscreenRequest(owner)) {
-      input?.focus()
+  const takeFocus = async (keep: boolean) => {
+    if (!isOffscreenRequest(owner) && input?.focus()) {
+      await runJson(run, buildFocusArrivalScript(keep))
     }
   }
 
@@ -1171,7 +1190,7 @@ async function actWithChannels(
   typed: PreviewActAction,
   run: PreviewScriptRunner,
   input: PreviewInputHandle | null,
-  takeFocus: () => void,
+  takeFocus: (keep: boolean) => Promise<void>,
   documentNow: DocumentNow,
   signal?: AbortSignal
 ): Promise<PreviewActResult> {

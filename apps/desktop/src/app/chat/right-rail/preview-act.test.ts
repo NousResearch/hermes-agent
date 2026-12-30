@@ -1192,6 +1192,57 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     }
   })
 
+  it('clicks into a field only after the keyboard focus it asked for has arrived in the page', async () => {
+    document.body.innerHTML = '<input id="answer">'
+    const field = document.getElementById('answer') as HTMLInputElement
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 40, 40))
+    let arrived = false
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockImplementation(() => arrived)
+
+    // Chromium gives the focus to the page's top window a moment after it was
+    // asked to, and takes it off a field in a frame that a click got it to.
+    const focus = vi.fn(() => {
+      setTimeout(() => (arrived = true), 60)
+
+      return true
+    })
+
+    const send = vi.fn((event: { type: string }) => {
+      if (event.type === 'mouseDown') {
+        field.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        field.focus()
+
+        if (!arrived) {
+          field.blur()
+        }
+      }
+    })
+
+    const tabId = openBrowserTab()
+    cleanups.push(registerPreviewScriptRunner(tabId, async code => await new Function('return ' + code)()))
+    cleanups.push(registerPreviewInput(tabId, { focus, send }))
+
+    try {
+      expect(await actOnActivePreview({ kind: 'type', selector: '#answer', text: 'hi' })).toMatchObject({ success: true })
+
+      // A key press is not preceded by a click: the field gets the focus back.
+      arrived = false
+      focus.mockImplementationOnce(() => {
+        field.blur()
+        arrived = true
+
+        return true
+      })
+      await actOnActivePreview({ key: 'Enter', kind: 'press', selector: '#answer' })
+      expect(document.activeElement).toBe(field)
+    } finally {
+      hasFocus.mockRestore()
+      rect.mockRestore()
+      document.body.replaceChildren()
+      delete (window as unknown as { __hermesActHolder?: unknown }).__hermesActHolder
+    }
+  })
+
   it('reports a hidden target as the problem, and the page as live, when it stays off-screen', async () => {
     document.body.innerHTML = '<button id="far">Far</button>'
     const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({

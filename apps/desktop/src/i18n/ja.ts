@@ -3795,6 +3795,8 @@ export const jaOverrides = {
     diskChangedTitle: 'ファイルがディスク上で変更されました',
     diskChangedBody:
       'このファイルは開いてから変更されています。あなたの版で上書きするか、編集を破棄して再読み込みしますか？',
+    diskChangedKeepBoth: '編集中に、Hermes または別のプログラムがこのファイルを変更しました。変更箇所が重なっていないため、両方を残せます。',
+    keepBoth: '両方を残す',
     overwrite: '上書き',
     discardReload: '破棄して再読み込み',
     console: {

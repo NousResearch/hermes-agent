@@ -9,6 +9,7 @@ import { tryFormatJson } from '@/lib/json-format'
 import { cn } from '@/lib/utils'
 import { useTheme } from '@/themes/context'
 
+import { applyText } from './code-editor-apply-text'
 import { keepLineEndings } from './code-editor-line-endings'
 import { type ParkedEditor, parkEditor } from './code-editor-parking'
 import { type LinePlace, openEditorAt } from './code-editor-place'
@@ -36,6 +37,8 @@ function applyFormatJson(view: EditorView, onError?: (error: string) => void): F
 /** Imperative surface for callers that drive selection from outside (e.g. a
  *  config list focusing its block in the document). */
 export interface CodeEditorApi {
+  /** Turn the text into this one as a single undoable edit, leaving the caret and scroll where the user is. */
+  applyText: (text: string) => void
   focus: () => void
   formatJson: () => FormatOutcome
   setCursor: (pos: number) => void
@@ -338,6 +341,11 @@ export function CodeEditor({
 
     if (apiRef) {
       apiRef.current = {
+        applyText: text => {
+          applyText(view, lineEndings.read(view.state), text, lineEndings.replaceWith(text))
+          // Also when nothing differed: what the parent compares the text with may have moved.
+          onChangeRef.current(lineEndings.read(view.state))
+        },
         focus: () => viewRef.current?.focus(),
         formatJson: () => {
           const view = viewRef.current

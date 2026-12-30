@@ -12,6 +12,7 @@ import { $connection } from '@/store/session'
 
 import { compactUrl } from './preview-console'
 import type { ConsoleEntry } from './preview-console-state'
+import type { DiskText } from './preview-disk-conflict'
 
 const FILE_RELOAD_DEBOUNCE_MS = 200
 
@@ -247,9 +248,9 @@ export function useLocalFileAutoRefresh(
   editingRef: RefObject<boolean>,
   savingRef: RefObject<boolean>,
   baselineRef: RefObject<string>,
-  setConflict: (value: boolean) => void,
+  onDiskChanged: (disk: DiskText) => void,
   setSelfReload: (updater: (n: number) => number) => void,
-  readText: (filePath: string, sessionId?: string) => Promise<{ binary?: boolean; text?: string }>
+  readText: (filePath: string, sessionId?: string) => Promise<NonNullable<DiskText>>
 ): void {
   useEffect(() => {
     if (autoReloadKey === 0) {
@@ -279,7 +280,7 @@ export function useLocalFileAutoRefresh(
       }
 
       if ((current.text ?? '') !== baseline) {
-        setConflict(true)
+        onDiskChanged(current)
       }
     }
 
@@ -290,7 +291,7 @@ export function useLocalFileAutoRefresh(
     return () => {
       active = false
     }
-  }, [autoReloadKey, baselineRef, editingRef, filePath, readText, savingRef, sessionId, setConflict, setSelfReload])
+  }, [autoReloadKey, baselineRef, editingRef, filePath, onDiskChanged, readText, savingRef, sessionId, setSelfReload])
 }
 
 export async function resolveBinaryPreviewDataUrl(

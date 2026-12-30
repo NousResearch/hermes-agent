@@ -12,14 +12,12 @@ import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, u
 import { flushSync } from 'react-dom'
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown'
 
-import { getApiRequestConnection } from '@/api/client'
 import { requestComposerFocus, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { HERMES_PATHS_MIME } from '@/app/chat/hooks/use-composer-actions'
 import { RichCodeBlock } from '@/components/assistant-ui/embeds'
 import { CodeEditor } from '@/components/chat/code-editor'
 import { FileDiffPanel } from '@/components/chat/diff-lines'
-import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { FileHistoryButton } from '@/components/chat/file-history-button'
 import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-window'
 import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
@@ -72,8 +70,9 @@ import { $connection, $currentCwd } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
+import { DiskConflictNotice, type DiskText, fileEditScopeKey, lostBytes, useDiskConflict } from './preview-disk-conflict'
 import { usePreviewEditKey } from './preview-edit-key'
-import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { resolveBinaryPreviewDataUrl } from './preview-file-watch'
 import { useLeaveEdit } from './preview-leave-edit'
 import { MarkdownSpan } from './preview-math'
 import { type SaveRequest, useQueuedSave } from './preview-queued-save'
@@ -209,12 +208,6 @@ interface LocalPreviewState {
   /** Some bytes are not UTF-8: they were read as U+FFFD, and writing `text` back would destroy them. */
   lossy?: boolean
   truncated?: boolean
-}
-
-function fileEditScopeKey() {
-  // The REST wrapper has its own routing authority. Include it while the
-  // resolved connection descriptor is catching up with an activation.
-  return JSON.stringify([desktopFsCacheKey(), getApiRequestConnection()])
 }
 
 function filePathForTarget(target: PreviewTarget) {
@@ -869,7 +862,7 @@ async function runCoordinatedFileSave(options: {
   saveTarget: PreviewTarget
   sessionId?: string
   source?: TextFileSource
-}): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
+}): Promise<{ disk: DiskText; kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
   const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId, source } =
     options
   const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
@@ -924,7 +917,7 @@ async function runCoordinatedFileSave(options: {
     }
 
     if (!force && (!current || current.binary || (current.text ?? '') !== baseline)) {
-      return { kind: 'conflict' }
+      return { disk: current, kind: 'conflict' }
     }
 
     // Sample the live draft immediately before writing so keystrokes typed
@@ -1062,11 +1055,6 @@ function FilePreviewWarning({ target, state, onSelectRendered, showHistory, show
   )
 }
 
-// A file can also hold U+FFFD itself. Its text then still encodes to the size on disk.
-function lostBytes({ byteSize, text }: { byteSize?: number; text: string }): boolean {
-  return text.includes('\uFFFD') && new TextEncoder().encode(text).length !== byteSize
-}
-
 /** Says why the pane does not offer the file as it is on disk. */
 function PreviewNotice({ lossy, truncated }: Pick<LocalPreviewState, 'lossy' | 'truncated'>) {
   const { t } = useI18n()
@@ -1175,7 +1163,6 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const stayOpenRef = useRef(false) // Overwrite finishes a stopped save, and stays or leaves as that one would have.
   const [savedEdit, setSavedEdit] = useState<null | number>(null) // The `editorKey` of an edit that has saved.
   const [saveError, setSaveError] = useState<null | string>(null)
-  const [conflict, setConflict] = useState(false)
   const [selfReload, setSelfReload] = useState(0)
   const readViewRef = useRef<HTMLDivElement>(null)
   const placeRef = useRef<null | ReadingPlace>(null)
@@ -1188,7 +1175,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, savingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+  const { conflict, editorRef, forgetMerges, keepBoth, raiseConflict, savingRef, setConflict, trackMerges } = useDiskConflict({
+    autoReloadKey, baselineRef, draftRef, editingRef, editorScopeRef, filePath, filePathRef, readText: readTextPreview, sessionId, setSelfReload
+  })
 
   useInPlaceRenameReset(
     filePath,
@@ -1205,7 +1194,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       setSaving(false)
       renameAbortErrorRef.current = false
       setSaveError(null)
-      setConflict(false)
+      setConflict(null)
       draftRef.current = parked.draft
       baselineRef.current = parked.baseline
       editorScopeRef.current = parked.scope
@@ -1362,7 +1351,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     const { current: draft } = draftRef
     const { current: baseline } = baselineRef
     setPreviewDraft(tabId, draft === baseline && !savingRef.current ? null : { baseline, draft, scope: editorScopeRef.current })
-  }, [tabId])
+  }, [savingRef, tabId])
 
   const handleEditorChange = useCallback(
     (value: string) => {
@@ -1371,7 +1360,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       setDirty(prev => (prev === next ? prev : next))
       parkDraft()
     },
-    [parkDraft]
+    [parkDraft, savingRef]
   )
 
   // Leaving edit mode, or reaching a clean buffer, drops the parked draft.
@@ -1390,11 +1379,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     editorScopeRef.current = fileEditScopeKey()
     baselineRef.current = text
     draftRef.current = text
+    forgetMerges()
     setDirty(false)
     setEditorKey(key => key + 1)
     setSaving(false)
     setSaveError(null)
-    setConflict(false)
+    setConflict(null)
     setEditing(true)
   }
 
@@ -1408,9 +1398,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setSelfReload(n => n + 1)
   }
 
-  const leaveEdit = useLeaveEdit({ editing, label: target.label, savingRef, tabId }, () => {
+  const leaveEdit = useLeaveEdit({ editing, editorApi: editorRef, label: target.label, savingRef, tabId }, () => {
     setSaveError(null)
-    setConflict(false)
+    setConflict(null)
 
     // The baseline moves when a save lands while the user types on, which leaves the editor open.
     if (autoReloadKey !== editStartAutoKeyRef.current || baselineRef.current !== state.text) {
@@ -1421,7 +1411,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   })
 
   const discardAndReload = () => {
-    setConflict(false)
+    setConflict(null)
     setSaveError(null)
     closeAndReload()
   }
@@ -1467,15 +1457,13 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       }
 
       if (outcome.kind === 'conflict') {
-        setConflict(true)
-
-        return
+        return raiseConflict(outcome.disk)
       }
 
       editor = 'open'
       baselineRef.current = outcome.writtenDraft
       setSavedEdit(editorKey)
-      setConflict(false)
+      setConflict(null)
       notifyWorkspaceChanged()
 
       // Keep the editor open and dirty if the user typed additional edits while
@@ -1519,7 +1507,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
   }
 
-  const { queueSave, saveSettled } = useQueuedSave(filePath, { conflict, editing, saveError, savingRef }, request => void saveEdit(request))
+  const { queueSave, saveSettled } = useQueuedSave(filePath, { conflict: conflict !== null, editing, saveError, savingRef }, request => void saveEdit(request))
 
   // Rendered before the loading/error branches so a background re-read (file
   // watcher, workspace tick) can't unmount the editor and drop the draft. Uses
@@ -1536,16 +1524,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           saved={savedEdit === editorKey}
           saving={saving}
         />
-        {conflict && <DiskChangedNotice onDiscard={discardAndReload} onOverwrite={() => void saveEdit({ force: true, stayOpen: stayOpenRef.current })} />}
+        <DiskConflictNotice conflict={conflict} onDiscard={discardAndReload} onKeepBoth={keepBoth} onOverwrite={() => void saveEdit({ force: true, stayOpen: stayOpenRef.current })} />
         <SaveError reason={saveError} />
         <EditorPlaceBox place={placeRef}>
           <CodeEditor
-            apiRef={leaveEdit.editorApi}
+            apiRef={editorRef}
             filePath={filePath}
             key={editorKey}
             {...resumablePreviewEditor(tabId, draftRef.current)}
             onCancel={leaveEdit.requestLeave}
-            onChange={value => handleEditorChange(leaveEdit.typedOn(value))}
+            onChange={trackMerges(value => handleEditorChange(leaveEdit.typedOn(value)))}
             onSave={() => void saveEdit({ stayOpen: true })}
             onSaveAndClose={() => void saveEdit({ stayOpen: false })}
             startAt={editorStart(placeRef)}

@@ -96,7 +96,20 @@ def test_single_rule_prompt_is_unchanged(monkeypatch):
 ])
 @pytest.mark.parametrize("order", ["{0} && {1}", "{1} && {0}"])
 def test_an_approved_rule_does_not_cover_a_chained_guard_setting(approved, chained, order, monkeypatch):
-    command = order.format(approved, chained)
+    _assert_asks_for_the_chained_rule_only(order.format(approved, chained), approved, chained, monkeypatch)
+
+
+@pytest.mark.parametrize("approved", [SET_APPROVALS, SET_SECURITY])
+@pytest.mark.parametrize("chained", [
+    "git clean -fd",  # a table row after the config-set rows
+    "python -c 'print(1)'",  # a check that runs after the whole table
+])
+@pytest.mark.parametrize("order", ["{0} && {1}", "{1} && {0}"])
+def test_an_approved_guard_setting_does_not_cover_a_chained_command(approved, chained, order, monkeypatch):
+    _assert_asks_for_the_chained_rule_only(order.format(approved, chained), approved, chained, monkeypatch)
+
+
+def _assert_asks_for_the_chained_rule_only(command, approved, chained, monkeypatch):
     approved_key, chained_key = (detect_dangerous_command(c)[1] for c in (approved, chained))
     approval_module.approve_permanent(approved_key)
 

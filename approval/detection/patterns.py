@@ -954,14 +954,17 @@ _PS_QUOTED_SCRIPT_LAUNCHERS = frozenset({
 # keys). They describe WHAT the command carries rather than which verb runs it, so a command that also
 # matches one of them needs consent for it even when its first, verb-level rule is already approved.
 # The two `hermes config set` rules are here for the same reason: they change the guards themselves, so
-# no other rule's saved approval (nor each other's) may cover them in a chained command.
-_CONTENT_RULE_DESCRIPTIONS = frozenset({
-    "upload a secret or credential file via curl/wget (possible exfiltration)",
-    "pipe a credential file into a curl/wget upload (possible exfiltration)",
-    "invisible or bidirectional Unicode control character (possible obfuscation)",
+# no other rule's saved approval (nor each other's) may cover them in a chained command. Nor may theirs
+# cover the rest of the command: they are the first match only when no other rule matches.
+_CONFIG_SET_DESCRIPTIONS = frozenset({
     "hermes config set approval settings",
     "hermes config set security or hook settings",
 })
+_CONTENT_RULE_DESCRIPTIONS = _CONFIG_SET_DESCRIPTIONS | {
+    "upload a secret or credential file via curl/wget (possible exfiltration)",
+    "pipe a credential file into a curl/wget upload (possible exfiltration)",
+    "invisible or bidirectional Unicode control character (possible obfuscation)",
+}
 
 # Descriptions whose blast radius is the OPERATOR's own work rather than anything the session
 # owns, so an auxiliary-LLM APPROVE is not consent for them: smart mode asks the human instead of
@@ -1941,10 +1944,14 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
 
 
 def detect_dangerous_command(command: str) -> tuple:
-    """Check dangerous patterns -> (is_dangerous, pattern_key, description) for the first match."""
+    """Check dangerous patterns -> (is_dangerous, pattern_key, description) for the first match; a
+    ``hermes config set`` rule counts only when nothing else matches (``_CONFIG_SET_DESCRIPTIONS``)."""
     try:
         with _parser_budget.parser_budget(command):
-            description = next(_iter_dangerous_descriptions(command), None)
+            matches = _iter_dangerous_descriptions(command)
+            description = next(matches, None)
+            if description in _CONFIG_SET_DESCRIPTIONS:
+                description = next((d for d in matches if d not in _CONFIG_SET_DESCRIPTIONS), description)
     except _parser_budget.ParserBudgetExceeded:
         description = _SCAN_INCOMPLETE_DESCRIPTION
     except RecursionError:

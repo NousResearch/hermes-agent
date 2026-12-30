@@ -192,8 +192,9 @@ def _profile_model_request(cfg: Mapping[str, Any]) -> dict[str, Any]:
     request: dict[str, Any] = {"target_model": model or None}
     if not isinstance(model, str) or not model.strip():
         return request
+    # The model came from config, so its provider is a pin: a vendor prefix stays in the model id (#125578).
     startup = resolve_startup_model_route(
-        model, current_provider=cfg_provider.lower(), user_providers=cfg.get("providers"),
+        model, current_provider=cfg_provider.lower(), pinned_provider=cfg_provider, user_providers=cfg.get("providers"),
         custom_providers=cfg.get("custom_providers"), alias_config=dict(cfg))
     if startup is not None:
         request = {"target_model": startup.model, "requested": startup.provider or None,

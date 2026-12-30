@@ -9,8 +9,10 @@ from agent.credential_pool.entries import (
     STRATEGY_FILL_FIRST,
     SUPPORTED_POOL_STRATEGIES,
 )
-from agent.custom_entry_pool import bare_custom_owns_keyed_pool
-from hermes_cli.auth import read_credential_pool
+from agent.credential_persistence import is_borrowed_credential_source
+from agent.custom_entry_pool import bare_custom_owns_keyed_pool, custom_entry_for_identity
+from hermes_cli.auth import BUILTIN_PROVIDER_IDS, _plugin_aliases, read_credential_pool, uses_single_use_refresh_grants
+from providers import list_providers
 
 
 def _load_config_safe() -> Optional[dict]:
@@ -252,6 +254,26 @@ def credential_pool_matches_provider(
     return _legacy_custom_pool_matches(pool_provider, provider_norm, runtime_url)
 
 
+def provider_pool_key(provider: Optional[str]) -> str:
+    """The key a built-in's logins are kept under, whichever alias it goes by: ``/model`` and fallbacks carry the
+    models.dev id (``opencode``), the pool the provider's own (``opencode-zen``). A provider's own id is never an
+    alias, even when another plugin lists it as one. An alias keeps its own pool while keys are saved under it (the
+    dashboard stored the name as typed), as does a name the config gives to a custom endpoint, and an alias of a
+    single-use refresh provider, whose recovery goes by the literal name."""
+    name = str(provider or "").strip().lower()
+    owner = _plugin_aliases().get(name, name)
+    if owner in (name, "custom") or name in BUILTIN_PROVIDER_IDS or any(p.name == name for p in list_providers()):
+        return name
+    if uses_single_use_refresh_grants(owner):
+        return name
+    if any(isinstance(row, dict) and not is_borrowed_credential_source(row.get("source"), name)
+           for row in read_credential_pool(name)):
+        return name
+    config = _load_config_safe() or {}
+    claimed = custom_entry_for_identity(name, config) or custom_entry_for_identity(owner, config)
+    return name if claimed else owner
+
+
 def resolve_runtime_pool_key(provider: Optional[str], base_url: Optional[str]) -> str:
     """Resolve the credential-pool key for a runtime provider identity.
 
@@ -259,7 +281,8 @@ def resolve_runtime_pool_key(provider: Optional[str], base_url: Optional[str]) -
     be stored under the durable ``providers.<key>`` slug or legacy
     ``custom:<name>``. Return that scoped key only when the canonical
     provider/endpoint boundary accepts it; otherwise preserve the normalized
-    runtime identity so callers fail closed.
+    runtime identity so callers fail closed. A built-in gets the key of its
+    own logins (``provider_pool_key``).
     """
     provider_norm = str(provider or "").strip().lower()
     if not provider_norm:
@@ -283,4 +306,4 @@ def resolve_runtime_pool_key(provider: Optional[str], base_url: Optional[str]) -
                         return candidate
     except Exception:
         pass
-    return provider_norm
+    return provider_pool_key(provider_norm)

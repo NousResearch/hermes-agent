@@ -62,6 +62,7 @@ from agent.credential_pool.providers import (
     get_custom_provider_pool_key,
     get_pool_strategy,
     list_custom_pool_providers,
+    provider_pool_key,
     resolve_runtime_pool_key,
 )
 from agent.credential_pool.seeding import (
@@ -136,6 +137,7 @@ __all__ = [
     "load_pool",
     "model_cooldown_until",
     "persist_pool_entries",
+    "provider_pool_key",
     "read_credential_pool",
     "resolve_runtime_pool_key",
     "write_credential_pool",

@@ -6,6 +6,8 @@ import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
+from agent.credential_pool import credential_pool_entry_serves_endpoint, provider_pool_key
+from agent.custom_entry_pool import pool_matches_runtime
 from utils import base_url_hostname, is_truthy_value, same_base_url_origin
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.config_read_errors import FailedConfigRead, _backups_dir_display
@@ -275,23 +277,20 @@ def _inherit_parent_endpoint(parent_agent, surface_base_url: Optional[str], surf
     return (surface_base_url or None), surface_api_key
 
 def _loaded_pool(key: Any):
-    """``load_pool(key)`` when it holds credentials, else None."""
+    """The pool of ``key`` (a provider under any declared name, or a custom pool) when it holds credentials, else None."""
     from agent.credential_pool import load_pool
-    pool = load_pool(key)
+    pool = load_pool(provider_pool_key(key))
     return pool if pool is not None and pool.has_credentials() else None
 
 def _pool_serves_endpoint(pool: Any, provider: Optional[str], base_url: Optional[str]) -> bool:
     """Provider identity AND at least one entry for the child's endpoint; pools without entry metadata pass."""
-    from agent.credential_pool import (
-        credential_pool_entry_serves_endpoint as _entry_serves_endpoint, credential_pool_matches_provider,
-    )
-    if not credential_pool_matches_provider(pool, provider, base_url=base_url):
+    if not pool_matches_runtime(pool, provider, None, base_url):
         return False
     entries_fn = getattr(pool, "entries", None)
     if not callable(entries_fn):
         return True
     entries = entries_fn()
-    return not isinstance(entries, list) or any(_entry_serves_endpoint(entry, base_url) for entry in entries)
+    return not isinstance(entries, list) or any(credential_pool_entry_serves_endpoint(entry, base_url) for entry in entries)
 
 def _resolve_child_credential_pool(
     effective_provider: Optional[str], parent_agent, effective_base_url: Optional[str] = None,

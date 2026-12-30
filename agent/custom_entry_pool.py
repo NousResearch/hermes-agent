@@ -276,15 +276,27 @@ def pool_matches_runtime(pool: Any, provider: Optional[str], requested_provider:
                          base_url: Optional[str]) -> bool:
     """``credential_pool_matches_provider`` for a live runtime: a named entry's runtime carries
     ``provider: custom`` and its entry in ``requested_provider``, whose own pool is not the bare
-    route's owner when entries share the URL."""
-    from agent.credential_pool import credential_pool_matches_provider
-    prov = str(provider or "").strip().lower()
+    route's owner when entries share the URL. A built-in may be spelled by an alias (``/model``, fallbacks)."""
+    from agent.credential_pool import credential_pool_matches_provider, provider_pool_key
+    prov, key = str(provider or "").strip().lower(), provider_pool_key(provider)
     if prov == "custom" and (name := custom_runtime_name(provider, requested_provider, base_url)):
         return credential_pool_matches_provider(pool, name, base_url=base_url)
     requested = requested_provider.strip().lower() if isinstance(requested_provider, str) else ""
-    return credential_pool_matches_provider(pool, provider, base_url=base_url) or bool(
+    if key != prov and not _logins_stay_home(pool, base_url):
+        key = prov
+    return credential_pool_matches_provider(pool, key, base_url=base_url) or bool(
         requested and requested != prov
         and credential_pool_matches_provider(pool, requested, base_url=base_url))
+
+
+def _logins_stay_home(pool: Any, base_url: Optional[str]) -> bool:
+    """Whether a session spelled by an alias may use its built-in's ``pool`` at ``base_url``. Rotation holds a login to
+    its recorded address, but lets one saved without any go everywhere: a relay with its own key, a ``model_aliases``
+    endpoint. Such a login belongs to the provider's own address; elsewhere the alias finds no pool, as before."""
+    from utils import same_base_url_origin
+    rows = pool.entries() if callable(getattr(pool, "entries", None)) else ()
+    return all(str(getattr(row, "base_url", "") or "").strip() for row in rows) or same_base_url_origin(
+        builtin_pool_address(getattr(pool, "provider", "")) or "", str(base_url or ""))
 
 
 def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool:
@@ -482,7 +494,10 @@ def load_runtime_pool(
 def load_route_pool(provider: Optional[str], base_url: Optional[str], requested_provider: Optional[str] = None) -> Any:
     """The pool to attach when a live agent moves onto a route (fallback activation, ``/model``): a
     custom identity gets its entry's origin-bound view (``load_runtime_pool``), a built-in its own pool."""
-    from agent.credential_pool import load_pool
+    from agent.credential_pool import load_pool, provider_pool_key
     if _custom_identity(provider, requested_provider, base_url)[0]:
         return load_runtime_pool(provider, base_url, requested_provider)
-    return load_pool(str(provider or "").strip().lower())
+    pool = load_pool(key := provider_pool_key(provider))
+    if key != str(provider or "").strip().lower() and not _logins_stay_home(pool, base_url):
+        return None
+    return pool

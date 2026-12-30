@@ -501,15 +501,16 @@ class PluginLlm:
         self, messages: list[dict[str, Any]], *, provider: Optional[str] = None, model: Optional[str] = None,
         temperature: Optional[float] = None, max_tokens: Optional[int] = None,
         timeout: Optional[float] = None, agent_id: Optional[str] = None, profile: Optional[str] = None,
-        purpose: Optional[str] = None, task: Optional[str] = None,
+        purpose: Optional[str] = None, task: Optional[str] = None, report_route: bool = False,
     ) -> PluginLlmCompleteResult:
         """Run a host-owned chat completion against the user's active model.
 
         ``provider``/``model``/``agent_id``/``profile`` are each gated by
         ``plugins.entries.<id>.llm.allow_*_override``. ``task`` routes through a
-        plugin-registered auxiliary slot (see :func:`_check_task`)."""
+        plugin-registered auxiliary slot (see :func:`_check_task`). With
+        ``report_route``, collect the selected route even without a task."""
         agent, kw = self._gate(provider, model, agent_id, profile, task, messages, temperature, max_tokens, timeout)
-        return self._finish("complete", agent, kw, self._invoke_sync(kw), purpose)
+        return self._finish("complete", agent, kw, self._invoke_sync(kw, report_route=report_route), purpose)
 
     def complete_structured(
         self, *, instructions: str, input: Sequence[PluginLlmInput], json_schema: Optional[Any] = None,
@@ -531,11 +532,11 @@ class PluginLlm:
         self, messages: list[dict[str, Any]], *, provider: Optional[str] = None, model: Optional[str] = None,
         temperature: Optional[float] = None, max_tokens: Optional[int] = None,
         timeout: Optional[float] = None, agent_id: Optional[str] = None, profile: Optional[str] = None,
-        purpose: Optional[str] = None, task: Optional[str] = None,
+        purpose: Optional[str] = None, task: Optional[str] = None, report_route: bool = False,
     ) -> PluginLlmCompleteResult:
         """Async sibling of :meth:`complete`."""
         agent, kw = self._gate(provider, model, agent_id, profile, task, messages, temperature, max_tokens, timeout)
-        return self._finish("acomplete", agent, kw, await self._invoke_async(kw), purpose)
+        return self._finish("acomplete", agent, kw, await self._invoke_async(kw, report_route=report_route), purpose)
 
     async def acomplete_structured(
         self, *, instructions: str, input: Sequence[PluginLlmInput], json_schema: Optional[Any] = None,
@@ -599,14 +600,13 @@ class PluginLlm:
         return cls(**fields, audit=audit)
 
     @staticmethod
-    def _host_kwargs(kw: dict[str, Any]) -> tuple[dict[str, Any], Optional[dict[str, str]]]:
+    def _host_kwargs(kw: dict[str, Any], *, report_route: bool) -> tuple[dict[str, Any], Optional[dict[str, str]]]:
         """Call kwargs → ``call_llm`` kwargs. The auth profile rides in
-        ``extra_body.metadata.auth_profile``; ``route_info`` is only requested when
-        routing through a task slot."""
+        ``extra_body.metadata.auth_profile``; a task slot or ``report_route`` requests route information."""
         merged_extra = dict(kw["extra_body"] or {})
         if kw["profile_override"]:
             merged_extra.setdefault("metadata", {})["auth_profile"] = kw["profile_override"]
-        route_info: Optional[dict[str, str]] = {} if kw["task"] else None
+        route_info: Optional[dict[str, str]] = {} if kw["task"] or report_route else None
         return dict(task=kw["task"], provider=kw["provider_override"], model=kw["model_override"],
                     messages=kw["messages"], temperature=kw["temperature"], max_tokens=kw["max_tokens"],
                     timeout=kw["timeout"], extra_body=merged_extra or None, route_info=route_info), route_info
@@ -616,22 +616,22 @@ class PluginLlm:
         return (*_resolve_attribution(provider_override=kw["provider_override"], model_override=kw["model_override"],
                                       response=response, route_info=route_info), response)
 
-    def _invoke_sync(self, kw: dict[str, Any]) -> tuple[str, str, Any]:
+    def _invoke_sync(self, kw: dict[str, Any], *, report_route: bool = False) -> tuple[str, str, Any]:
         """Host ``call_llm`` (lazy import: circular deps at plugin discovery) →
         ``(provider, model, response)``. An injected ``sync_caller`` replaces the
         whole path and receives the call kwargs."""
         if self._sync_caller is not None:
             return self._sync_caller(**kw)
         from agent.auxiliary_client import call_llm
-        call_kw, route_info = self._host_kwargs(kw)
+        call_kw, route_info = self._host_kwargs(kw, report_route=report_route)
         return self._attributed(kw, call_llm(**call_kw), route_info)
 
-    async def _invoke_async(self, kw: dict[str, Any]) -> tuple[str, str, Any]:
+    async def _invoke_async(self, kw: dict[str, Any], *, report_route: bool = False) -> tuple[str, str, Any]:
         """Async sibling of :meth:`_invoke_sync` (``async_call_llm`` / ``async_caller``)."""
         if self._async_caller is not None:
             return await self._async_caller(**kw)
         from agent.auxiliary_client import async_call_llm
-        call_kw, route_info = self._host_kwargs(kw)
+        call_kw, route_info = self._host_kwargs(kw, report_route=report_route)
         return self._attributed(kw, await async_call_llm(**call_kw), route_info)
 
 

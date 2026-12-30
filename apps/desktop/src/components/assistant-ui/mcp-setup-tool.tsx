@@ -523,6 +523,7 @@ function McpSetupRow({ action, onReissue, owner, reissueBlocked, reissuing, requ
         onOpenBrowser={() => void signIn()}
         open={setupOpen}
         pending={sending || target.state === 'initiated'}
+        problem={reason}
         server={displayServer}
         status={target.state}
         url={target.connectUrl}

@@ -199,6 +199,11 @@ Hermes asks a person every single time:
   `unattended_mode` set to `approve`. The message says to run it from an interactive chat. The direct `!command` route
   has no prompt, so it is refused there too: ask the agent to run it.
 
+Hermes recognizes these commands by their text. It does not look up what a path points to, so a relative path
+(`../dev/sda`), a symlink to a disk, or a device name held in a variable can get past the question. It guards against
+accidents and is not a security boundary: to protect a disk from the agent, run Hermes as a user or in a container that
+cannot write to it.
+
 Rehearsals (`wipefs -n`, `mke2fs -n`, `sgdisk --pretend`), disk images and loop devices (except with `mkfs`), and
 commands sent to another machine (`ssh host '...'`, `adb shell ...`, `fastboot ...`) are not affected, and neither is an
 isolated container backend. `dd` or `>` onto any other disk path (`/dev/rdisk4`, `/dev/disk/by-id/*`), as when flashing an SD card, is an

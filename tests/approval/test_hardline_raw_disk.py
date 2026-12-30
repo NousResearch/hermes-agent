@@ -11,7 +11,6 @@ import pytest
 from approval import context as approval_context
 from approval import gate
 from approval import smart as approval_smart
-from approval.detection.patterns import detect_dangerous_command
 from approval.detection.raw_disk import DISK_WIPE_DESCRIPTIONS
 from approval.gate import (
     check_all_command_guards, check_preconfirmed_command_guards, detect_dangerous_command, detect_hardline_command)

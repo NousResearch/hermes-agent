@@ -128,9 +128,9 @@ def _credential_role(key: object, value: object, parent: str) -> str:
 
 
 class _ConfigScrub:
-    """Masks a loaded config in place. *text* is the file it came from: a URL anywhere in it switches the
-    redactor's key-name rules off, and they stay off for the fields that name no credential, so that
-    ``password_store: auto`` is kept."""
+    """Masks a loaded config in place. *text* is the file it came from: with a URL anywhere in it the
+    redactor's key-name rules are off (``url_stops_key_names``), and they stay off for the fields that name
+    no credential, so that ``password_store: auto`` is kept."""
 
     def __init__(self, text: str) -> None:
         self.changed = False
@@ -176,7 +176,7 @@ class _ConfigScrub:
         if not isinstance(value, str):
             return value
         line = f"{prefix}{value}{self._context}"
-        redacted = redact_sensitive_text(line, force=True)
+        redacted = redact_sensitive_text(line, force=True, url_stops_key_names=True)
         if redacted == line or _NOT_A_CREDENTIAL_RE.fullmatch(value):
             return value
         if not (redacted.startswith(prefix) and redacted.endswith(self._context)):  # masked in the prefix as well
@@ -205,8 +205,8 @@ def _is_literal_credential(name: str, value: object, role: str) -> bool:
 
 def _scrub_config(text: str) -> str:
     """config.yaml keeps credentials under plain keys (``api_key``, ``password_hash``, ``secret``) that
-    only the redactor's key-name pass sees, and that pass skips any text holding a URL, where
-    ``token=`` may be a query param meant to pass through. A config nearly always holds one
+    only the redactor's key-name pass sees, and that pass skips lines holding a URL, where
+    ``token=`` may be a query param meant to pass through, and is off here for any text with one. A config nearly always holds one
     (``base_url``), so each field is judged on its key and parsed value. The round-trip keeps
     comments and layout, and a masked value stays valid YAML."""
     import hermes_yaml
@@ -239,7 +239,7 @@ def _text_pass(text: str, *, key_names: bool) -> str:
     from agent.redact import redact_sensitive_text
 
     def redact(part: str) -> str:
-        return redact_sensitive_text(part, force=True, code_file=not key_names)
+        return redact_sensitive_text(part, force=True, code_file=not key_names, url_stops_key_names=True)
 
     redacted = redact(text)
     if redacted == text:

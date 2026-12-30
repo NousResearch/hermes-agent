@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { getAggregateVotesInPollMessage } from '@whiskeysockets/baileys';
+import { getAggregateVotesInPollMessage, prepareWAMessageMedia } from '@whiskeysockets/baileys';
 
 import {
   addMentions,
@@ -363,6 +363,19 @@ import {
   assert.equal(payload.mimetype, 'image/gif');
   assert.equal(payload.caption, 'loop');
   console.log('  ✓ local GIF helper fallback stays truthful; live bridge converts to gifPlayback when possible');
+}
+
+{
+  // Baileys only makes the preview when an image library is installed, and sends the image without one otherwise.
+  const { imageMessage } = await prepareWAMessageMedia(mediaPayloadForFile({
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAADAAAAAYCAMAAACLI47uAAAAA1BMVEX/AAAZ4gk3AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVQ4jWNgGAWjYBSMgsEFAASYAAHKGPyHAAAAAElFTkSuQmCC', 'base64'),
+    filePath: '/tmp/red.png',
+    mediaType: 'image',
+  }), { upload: async () => ({ mediaUrl: 'https://mmg.whatsapp.net/x', directPath: '/x' }) });
+
+  assert.deepEqual([...Buffer.from(imageMessage.jpegThumbnail || '', 'base64').subarray(0, 2)], [0xff, 0xd8], 'outbound image has no JPEG preview');
+  assert.deepEqual([imageMessage.width, imageMessage.height], [48, 24]);
+  console.log('  ✓ outbound images carry a preview and their dimensions');
 }
 
 {

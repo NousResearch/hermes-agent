@@ -23,7 +23,7 @@ import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
 import { $resumeVisit } from './session-resume-visit'
 import { $workingSessionIds } from './session-states'
 import { isFocusedChat, isOwnedByOpenedChat } from './session-unread'
-import { $listedRows, clearUnreadOnOpen, holdOpenReads, keepOpenChatRead } from './session-unread-remote'
+import { $hiddenChatRows, $listedRows, clearUnreadOnOpen, holdOpenReads, keepOpenChatRead } from './session-unread-remote'
 import { isBrowserWindow, isHudWindow, isSecondaryWindow } from './windows'
 
 /** Chats opened while something covered them or the window was away: read once their transcript shows. */
@@ -104,6 +104,7 @@ export function watchOpenChatRead(): void {
   }
 
   $listedRows.listen(readChatsInView)
+  $hiddenChatRows.listen(readChatsInView)
   $workingSessionIds.listen(readChatsInView)
   window.addEventListener('focus', readChatsInView)
   document.addEventListener('visibilitychange', readChatsInView)

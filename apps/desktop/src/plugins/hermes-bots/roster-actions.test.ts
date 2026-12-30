@@ -18,12 +18,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
 
-const { ackMock, hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
+const { ackMock, hiddenMock, hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
   let focused = ''
   let focusedOwner: { connectionId: string; profile: string } | null = null
 
   return {
     ackMock: vi.fn(),
+    hiddenMock: vi.fn(),
     hostMock: {
       notify: vi.fn(),
       request: vi.fn(),
@@ -55,6 +56,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     markSessionUnreadFinished: markUnreadMock,
     queryClient: { invalidateQueries: vi.fn() },
     setBotChatUnreadOwners: vi.fn(),
+    setHiddenChatReadRows: hiddenMock,
     useQuery: vi.fn(),
     useValue: vi.fn(),
     waitForBotChatReply: vi.fn(async () => true)
@@ -154,6 +156,39 @@ describe('backend read state shared across devices', () => {
 
     expect(markUnreadMock).not.toHaveBeenCalled()
     stop()
+  })
+})
+
+describe('a Bot Chat is read through core, like a listed chat', () => {
+  it("publishes each chat's backend read state under the id it opens as, and forgets them on stop", async () => {
+    const { bindRosterReads } = await loadActions()
+    const { $lastRoster } = await import('./data')
+
+    const stop = bindRosterReads()
+    $lastRoster.set([
+      {
+        canonical_session: { earlier_ids: ['old'], id: 'reg', last_read_at: 120, message_count: 4, resolved_id: 'tip', unread: true },
+        connectionId: 'remote-a',
+        name: 'ops',
+        targetProfile: 'backend-ops'
+      } as RosterRow,
+      // An older gateway sends no watermark: nothing to record.
+      { canonical_session: { id: 'legacy-chat', message_count: 2 }, name: 'legacy' } as RosterRow
+    ])
+
+    expect(hiddenMock).toHaveBeenLastCalledWith('hermes-bots', [
+      {
+        connectionId: 'remote-a',
+        id: 'tip',
+        lastReadAt: 120,
+        messageCount: 4,
+        otherIds: ['reg', 'old'],
+        profile: 'backend-ops',
+        unread: true
+      }
+    ])
+    stop()
+    expect(hiddenMock).toHaveBeenLastCalledWith('hermes-bots', [])
   })
 })
 

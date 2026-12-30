@@ -78,6 +78,33 @@ class TestAutoVoiceReplyFormat:
 
         assert runner._should_send_voice_reply(telegram, "hello", []) is True
 
+    def test_should_send_voice_reply_api_server_ignores_global_auto_tts(self):
+        """HTTP API clients consume JSON: voice.auto_tts and /voice must not attach audio.
+
+        Regression for #166573: the HTTP API got a useless synthesized audio attachment
+        plus a wasted synthesis call even though the adapter has no native send_voice.
+        """
+        runner = _make_runner()
+        api = Platform.API_SERVER
+        adapter = _make_adapter(api)
+        adapter._should_auto_tts_for_chat = MagicMock(return_value=True)
+        runner.adapters[api] = adapter
+        event = _make_event(api, chat_id="api")
+
+        assert runner._should_send_voice_reply(event, "the reply", []) is False
+
+        # Even an explicit /voice mode does not force audio onto HTTP clients.
+        runner._voice_mode[runner._voice_key_for_source(event.source)] = "all"
+        assert runner._should_send_voice_reply(event, "the reply", []) is False
+
+        # The same global default still voices a human platform.
+        telegram_adapter = _make_adapter(Platform.TELEGRAM)
+        telegram_adapter._should_auto_tts_for_chat = MagicMock(return_value=True)
+        runner.adapters[Platform.TELEGRAM] = telegram_adapter
+        telegram = _make_event(Platform.TELEGRAM, chat_id="999")
+
+        assert runner._should_send_voice_reply(telegram, "hello", []) is True
+
     def test_should_send_voice_reply_local_session_never_synthesizes(self):
         """A local session cannot play owner audio. A saved mode ``all`` (``/voice tts``)
         must not start a provider call."""
@@ -130,6 +157,24 @@ class TestAutoVoiceReplyFormat:
             runner._sync_voice_mode_state_to_adapter(telegram_adapter)
 
         assert a2a_adapter._auto_tts_default is False
+        assert telegram_adapter._auto_tts_default is True
+
+    def test_sync_voice_mode_state_never_inherits_global_auto_tts_for_api_server(self):
+        """The adapter-side default must match the runner-side skip for api_server (#166573)."""
+        runner = _make_runner()
+        api_adapter = _make_adapter(Platform.API_SERVER)
+        api_adapter._auto_tts_disabled_chats = set()
+        api_adapter._auto_tts_enabled_chats = set()
+
+        telegram_adapter = _make_adapter(Platform.TELEGRAM)
+        telegram_adapter._auto_tts_disabled_chats = set()
+        telegram_adapter._auto_tts_enabled_chats = set()
+
+        with patch("hermes_cli.config.load_config", return_value={"voice": {"auto_tts": True}}):
+            runner._sync_voice_mode_state_to_adapter(api_adapter)
+            runner._sync_voice_mode_state_to_adapter(telegram_adapter)
+
+        assert api_adapter._auto_tts_default is False
         assert telegram_adapter._auto_tts_default is True
 
 def _make_runner() -> GatewayRunner:

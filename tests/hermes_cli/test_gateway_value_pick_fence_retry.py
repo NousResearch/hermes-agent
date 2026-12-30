@@ -73,3 +73,29 @@ async def test_a_value_pick_survives_another_viewers_write(tmp_path, monkeypatch
             assert bridge.mutates == [operation]
     finally:
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('second, lands', [
+    (('rename', {'title': 'mine'}), True),        # retires the pick's pending entry; the pick is sent again
+    (('reasoning', {'effort': 'high'}), False),   # the user's newer pick: the older one must not land over it
+])
+async def test_a_pick_overlapped_on_one_client(tmp_path, monkeypatch, second, lands):
+    """An editor's controls share one ``PreparedMutations``; the second starts and lands inside the first's write."""
+    from hermes_cli.gateway_client import GatewayClientError
+    from hermes_cli.gateway_mutations import PreparedMutations
+
+    store, connection, sid = await _authority(tmp_path, monkeypatch)
+    try:
+        shared = PreparedMutations()
+        bridge = _Bridge(connection)
+        bridge.before_mutate = lambda: shared.apply(_Bridge(connection), sid, *second)
+        first = shared.apply(bridge, sid, 'reasoning', {'effort': 'low'})
+        if lands:
+            assert (await first)['operation'] == 'reasoning'
+        else:
+            with pytest.raises(GatewayClientError, match='revision_conflict'):
+                await first
+        assert len(bridge.mutates) == (2 if lands else 1)
+    finally:
+        store.close_all_db_handles()

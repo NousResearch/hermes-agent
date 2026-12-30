@@ -280,8 +280,13 @@ for _name, (_code, _build) in _SIMPLE_RPCS.items():
     # Look the builder up at call time: bind_module rebinds the table's lambdas onto server globals.
     _rpc(_name, _code)(lambda rid, params, _n=_name: _ok(rid, _SIMPLE_RPCS[_n][1](params)))
 del _name, _code, _build
-_rpc("process.list", 5010, live_session=True)(
-    lambda rid, params, session: _ok(rid, {"processes": _session_processes(session)}))
+@_rpc("process.list", 5010)
+def _(rid, params: dict) -> dict:
+    """Desktop polls this every 5 s per open chat: resolve without building an isolation-routed agent."""
+    session, err = _sess_key_only(params, rid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    if err:
+        return err
+    return _ok(rid, {"processes": _session_processes(session)})
 
 
 @_rpc("process.kill", live_session=True, fail_code=5010)

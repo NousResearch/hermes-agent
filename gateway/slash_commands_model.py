@@ -618,9 +618,7 @@ class GatewayModelCommandsMixin:
             # Chat `/model` is a read path: catalogs come from the disk cache and stale ones warm
             # in the background, and only the selected custom endpoint is probed live, so one
             # degraded provider can't stall the reply (#74003). Mirrors the GUI read path.
-            # An explicit `--refresh` already busted every cache, so list blocking: the caller
-            # asked to wait for fresh data, and a non-blocking read would spawn the warm and
-            # render the same open without it (#178502 review).
+            # `--refresh` just emptied the caches, so it waits for the new lists.
             non_blocking_catalogs=not force_refresh, probe_custom_providers=force_refresh,
             probe_current_custom_provider=True, renew_logins=False,
         )

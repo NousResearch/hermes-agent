@@ -559,6 +559,10 @@ export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
   // The file editor's own keymap (components/chat/code-editor.tsx), so these keys can be found.
   { id: 'editor.save', category: 'editor', keys: ['mod+s', 'mod+enter'] },
   { id: 'editor.comment', category: 'editor', keys: ['mod+/'] },
+  { id: 'editor.find', category: 'editor', keys: ['mod+f'] },
+  { id: 'editor.replace', category: 'editor', keys: isMacPlatform() ? ['mod+alt+f'] : ['mod+h'] },
+  { id: 'editor.goToLine', category: 'editor', keys: ['alt+g'] },
+  { id: 'editor.selectNext', category: 'editor', keys: ['mod+d'] },
   { id: 'editor.indent', category: 'editor', keys: ['tab', 'mod+]'] },
   { id: 'editor.outdent', category: 'editor', keys: ['shift+tab', 'mod+['] },
   { id: 'editor.moveLine', category: 'editor', keys: ['alt+up', 'alt+down'] },

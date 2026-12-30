@@ -9,9 +9,9 @@ import { cn } from '@/lib/utils'
 import { useTheme } from '@/themes/context'
 
 import { applyText } from './code-editor-apply-text'
+import { useCodeEditorSearch } from './code-editor-find-panel'
 import { fileIndentation } from './code-editor-indentation'
 import { loadEditorLanguage } from './code-editor-language'
-import { useCodeEditorSearch } from './code-editor-find-panel'
 import { keepLineEndings } from './code-editor-line-endings'
 import { type ParkedEditor, parkEditor } from './code-editor-parking'
 import { type LinePlace, openEditorAt } from './code-editor-place'
@@ -287,7 +287,7 @@ export function CodeEditor({
         fileIndentation(filePath, initialValue),
         bracketMatching(),
         search.extension(),
-        EditorView.contentAttributes.of(() => ({ 'aria-label': baseName(filePathRef.current) })),
+        EditorView.contentAttributes.of(() => ({ 'aria-label': filePathRef.current.split(/[\\/]/).pop() ?? '' })),
         keymap.of([
           // Ahead of the default keymap, whose own Mod-Enter inserts a blank line and would win.
           { key: 'Mod-Enter', run: saveAndClose },

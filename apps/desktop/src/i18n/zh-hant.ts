@@ -48,6 +48,10 @@ export const zhHantOverrides = {
     actions: {
       'editor.save': '儲存檔案',
       'editor.comment': '註解或取消註解行',
+      'editor.find': '在檔案中尋找',
+      'editor.replace': '在檔案中取代',
+      'editor.goToLine': '移至行',
+      'editor.selectNext': '選取下一個相符項目',
       'editor.indent': '增加縮排',
       'editor.outdent': '減少縮排',
       'editor.moveLine': '上移 / 下移行',

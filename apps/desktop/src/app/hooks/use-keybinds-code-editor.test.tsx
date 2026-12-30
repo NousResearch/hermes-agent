@@ -22,7 +22,7 @@ function App() {
   return (
     <>
       <output>{pathname}</output>
-      <div className="cm-editor">
+      <div data-code-editor="">
         <div contentEditable data-testid="editor" suppressContentEditableWarning />
       </div>
       <textarea aria-label="composer" />

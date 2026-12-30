@@ -71,6 +71,10 @@ export const jaOverrides = {
     actions: {
       'editor.save': 'ファイルを保存',
       'editor.comment': '行のコメントを切り替え',
+      'editor.find': 'ファイル内を検索',
+      'editor.replace': 'ファイル内を置換',
+      'editor.goToLine': '行へ移動',
+      'editor.selectNext': '次の出現箇所を選択',
       'editor.indent': 'インデントを増やす',
       'editor.outdent': 'インデントを減らす',
       'editor.moveLine': '行を上 / 下へ移動',

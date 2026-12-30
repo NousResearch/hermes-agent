@@ -161,6 +161,7 @@ def test_install_and_rediscover(market, monkeypatch):
         "installed": [
             {"id": "daily-brief", "name": "renamed", "display_name": "Daily Brief"}
         ],
+        "model_key": None,
     }
 
 

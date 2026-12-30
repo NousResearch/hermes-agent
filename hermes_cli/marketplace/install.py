@@ -33,14 +33,17 @@ from hermes_cli.agent_catalog import (
     _inside,
 )
 from hermes_cli.config import DEFAULT_CONFIG, atomic_config_write, read_user_config_raw
-from hermes_cli.config_backend import require_file_tooling
+from hermes_cli.config_backend import ConfigBackendUnavailable, require_file_tooling
 from hermes_cli.config_model_section import _normalize_root_model_keys
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.marketplace import lifecycle, ownership, recall
 from hermes_cli.profile_distribution import DistributionManifest, InstallPlan
 from hermes_cli.profile_model_seed import (
     _selected_model_seed,
+    copy_model_key,
     credential_refs,
+    launch_model_keys,
+    model_key_to_copy,
     model_key_warnings,
 )
 from hermes_cli.profile_provision import (
@@ -52,6 +55,7 @@ from hermes_cli.profiles_run_elsewhere import home_runs_elsewhere
 from hermes_cli.version_info import get_version_info
 from hermes_cli.web_models import MCPServerCreate
 from hermes_constants import get_hermes_home
+from home_retirement import release_soon, retire
 from pm.filesystem import is_junction
 from utils import atomic_yaml_write
 
@@ -647,6 +651,53 @@ def _apply_mcp_headers(result: ProvisionResult, pkg: AgentPackage) -> None:
             atomic_config_write(result.path / "config.yaml", config)
 
 
+_KEY_NOT_COPIED = "Your model key was not copied. Set it for this agent before starting a chat."
+
+
+def _copy_key(source: dict, home: Path) -> bool:
+    """Best effort, after Add. The check that follows also says what is still missing."""
+    try:
+        return copy_model_key(source, home)
+    # health: allow BLE001 -- the agent exists already; only the type is logged, messages can quote the key
+    except (Exception, ConfigBackendUnavailable) as exc:
+        _log.warning("Could not copy the model key (%s)", type(exc).__name__)
+        return False
+
+
+def offered_model_key() -> dict[str, str | None] | None:
+    """The key an Add could copy for the launch profile's model: its variable, or None when it is written
+    in the config. None when a new agent needs no key or it cannot be copied. Never the key itself."""
+    from tui_gateway.launch_profile_policy import profile_config_scope
+
+    try:
+        with bind_profile_scope(get_hermes_home(), hydrate_secrets=False):
+            source = _normalize_root_model_keys(read_user_config_raw())
+            keys = launch_model_keys(source)
+            if not keys:
+                return None
+            settings = _launch_settings()
+            provider = _provider_install(settings)
+            # Ask an empty profile with the settings a new agent gets, so this and Add cannot disagree.
+            with tempfile.TemporaryDirectory(
+                prefix="hermes-new-agent-", ignore_cleanup_errors=True
+            ) as tmp:
+                home = Path(tmp)
+                try:
+                    with profile_config_scope(home):
+                        atomic_config_write(home / "config.yaml", settings)
+                        if provider:
+                            _stage_provider(home, *provider)
+                    found = model_key_to_copy(source, home, keys)
+                finally:
+                    retire(home)
+                    release_soon(home)
+    # health: allow BLE001 -- an optional hint never breaks the listing; messages can quote the key
+    except (Exception, ConfigBackendUnavailable) as exc:
+        _log.info("Model key lookup unavailable (%s)", type(exc).__name__)
+        return None
+    return {"name": found.name} if found else None
+
+
 def install_agent(
     key: str,
     name: str,
@@ -654,6 +705,7 @@ def install_agent(
     display_name: str | None = None,
     expected_version: str | None = None,
     expected_sha: str | None = None,
+    use_model_key: bool = False,
 ) -> ProvisionResult:
     entry = resolve_market_entry(
         key, expected_version=expected_version, expected_sha=expected_sha
@@ -668,7 +720,13 @@ def install_agent(
             mcp_servers=_mcp_requests(pkg, entry),
         )
         return _provision(
-            request, root, entry, pkg, manifest, display_name or pkg.title
+            request,
+            root,
+            entry,
+            pkg,
+            manifest,
+            display_name or pkg.title,
+            use_model_key=use_model_key,
         )
 
 
@@ -679,6 +737,8 @@ def _provision(
     pkg: AgentPackage,
     manifest: DistributionManifest | None,
     title: str,
+    *,
+    use_model_key: bool = False,
 ) -> ProvisionResult:
     from tui_gateway.launch_profile_policy import profile_config_scope
 
@@ -742,7 +802,11 @@ def _provision(
         try:
             with bind_profile_scope(get_hermes_home(), hydrate_secrets=False):
                 source = _normalize_root_model_keys(read_user_config_raw())
-                result.warnings.extend(model_key_warnings(source, result.path))
+                copied = not use_model_key or _copy_key(source, result.path)
+                needed = model_key_warnings(source, result.path)
+                if not copied or (use_model_key and needed):
+                    result.warnings.append(_KEY_NOT_COPIED)
+                result.warnings.extend(needed)
         except (OSError, ValueError):
             # The agent already exists. Say what was not checked instead of failing its Add.
             result.warnings.append(

@@ -1384,13 +1384,13 @@ router.include_router(market_setup.router)
 @router.get("/api/profiles/catalog")
 def list_catalog_profiles(request: Request, include_entries: bool = True):
     from hermes_cli.agent_catalog import catalog_entries_payload
-    from hermes_cli.marketplace.install import installed_agents
+    from hermes_cli.marketplace.install import installed_agents, offered_model_key
 
     market_setup.validate_query(request, "include_entries")
     installed = installed_agents(live=include_entries)
     if not include_entries:
         return {"installed": installed}
-    return {"installed": installed, "entries": catalog_entries_payload()}
+    return {"installed": installed, "entries": catalog_entries_payload(), "model_key": offered_model_key()}
 
 
 @router.post("/api/profiles/catalog")
@@ -1406,7 +1406,8 @@ def install_catalog_profile(body: ProfileCatalogInstall, request: Request):
         market_setup.require_writable(name)
         # Pass review guards to the installer itself: a separate lookup can race a refresh.
         guards = body.model_dump(include={"expected_version", "expected_sha"}, exclude_none=True)
-        result = install_agent(body.id, name, display_name=body.display_name, **guards)
+        result = install_agent(body.id, name, display_name=body.display_name,
+                               use_model_key=body.use_model_key, **guards)
     return {"name": result.path.name, "warnings": result.warnings}
 
 

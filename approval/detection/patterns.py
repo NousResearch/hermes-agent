@@ -1869,7 +1869,7 @@ def _rule_matches(pattern_re, description: str, command_lower: str) -> bool:
 def _is_home_path_rule(pattern_re) -> bool:
     """Whether the rule names a path below a home variable, or writes or deletes below /etc. Every home rule is
     built from the shared path fragments, so a new one is found here without being listed."""
-    return any(path in getattr(pattern_re, "pattern", "") for path in (r"\$home", _PROJECT_SENSITIVE_WRITE_TARGET, rf"\s{_SYSTEM_CONFIG_PATH}", "(?:[a-z]:)?/"))
+    return any(path in getattr(pattern_re, "pattern", "") for path in (r"\$home", _PROJECT_SENSITIVE_WRITE_TARGET, _SYSTEM_CONFIG_PATH, "(?:[a-z]:)?/"))
 
 
 def _unquoted_home_uploads(texts, patterns):

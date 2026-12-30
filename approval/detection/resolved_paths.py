@@ -11,8 +11,7 @@ import posixpath
 import re
 
 from approval.detection.hermes_store import _HERMES_STORE_PATH
-from approval.detection.home_fold import (
-    _rewrite_resolved_hermes_home, _rewrite_resolved_user_home, unquoted_home_variables)
+from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home, unquoted_home_variables
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.parser_budget import _quoted_heredoc_body_spans
 
@@ -21,19 +20,19 @@ from approval.detection.parser_budget import _quoted_heredoc_body_spans
 _PROTECTED_RE = re.compile(
     r"~/\.(?!/|hermes/)|(?:/private)?/etc(?:/|$)|/dev/sd|~/\.hermes/(?:profiles/[^/]+/)?(?:(?:\.op)?\.env|config\.yaml|$)"
     rf"|~/\.hermes/profiles/[^/]+$|{_HERMES_STORE_PATH}", re.IGNORECASE)
-_DOTTED_PATH_RE = re.compile(  # a word with a `.` or `..` in it, also glued to its option letter (`-C/root/../etc`)
-    r"""(?<![^\s"'`;|&<>()=])(-\w)?([~/$][^\s"'`;|&<>()=]*?/\.\.?(?![^\s"'`;|&<>()=/~])[^\s"'`;|&<>()=]*)""")
+# A word with a `.` or `..` in it, also glued to its option letter (`-C/root/../etc`).
+_DOTTED_PATH_RE = re.compile(r"""(?<![^\s"'`;|&<>()=])(-\w)?([~/$][^\s"'`;|&<>()=]*?/\.\.?(?![^\s"'`;|&<>()=/~])[^\s"'`;|&<>()=]*)""")
 _CD_RE = re.compile(r"\b(?:cd|pushd)\b")
 # Words that leave the next one in command position.
-_PREFIXES = frozenset("if then elif else do while until ! { time sudo env exec nohup setsid command builtin nice "
-                      "timeout xargs".split())
+_PREFIXES = frozenset(("if then elif else do while until ! { time sudo doas env exec nohup setsid command builtin nice timeout "
+                       "stdbuf busybox toybox xargs").split())
 # Commands whose plain operands the path rules read. `echo done` after a `cp` is not a file to them.
 _WRITERS = frozenset("touch mkdir ln cp mv install rsync rm unlink shred truncate tee dd sqlite3 sed perl ruby".split())
-_SCRIPT_RE = re.compile(r"s([/|#,:!]).*\1.*\1\w*")
+_ARITHMETIC = r"\$?\(\s*\((?:(?!\bcd\b)[\s\S]){0,200}?\)\)|"  # `((n > 5))` compares; a variant breaks the line in it
 _PIECE_RE = re.compile(
-    r"(?P<open>[$<>]?\()|(?P<redirect>\d*(?:<<<|<<-?|[<>]&\s*(?:\d+|-)?|>>|>\||<>|[<>])|&>>?)|(?P<end>&&|\|\|?|[;&\n)])"
+    _ARITHMETIC + r"(?P<open>[$<>]?\()|(?P<redirect>\d*(?:<<<|<<-?|[<>]&\s*(?:\d+|-)?|>>|>\||<>|[<>])|&>>?)|(?P<end>&&|\|\|?|[;&\n)])"
     r"""|(?P<skip>[^\S\n]+|(?<![^\s;&|()`])\#[^\n]*)|'[^']*'|[^\s'"`$()<>|;&]++|.""")
-_QUOTED_PIECE_RE = re.compile(r'(?P<open>\$\()|[^"`$]++|.', re.DOTALL)
+_QUOTED_PIECE_RE = re.compile(_ARITHMETIC + r'(?P<open>\$\()|[^"`$]++|.', re.DOTALL)
 
 
 def _resolve(path: str, cwd: str | None) -> str | None:
@@ -48,7 +47,7 @@ def _resolve(path: str, cwd: str | None) -> str | None:
     # The home fold also folds inside a word: `/work/../home/me/x` arrives as `/work/..~/x`.
     before, home, below = path.rpartition("~/")
     if home and posixpath.normpath(before or "/") == "/":
-        path = "~/" + posixpath.normpath(below)
+        path = "~/" + posixpath.normpath(below.lstrip("/"))
         if path.startswith("~/.."):
             path = os.path.expanduser("~") + path[1:]
     if path.startswith("/"):
@@ -73,22 +72,24 @@ class _Shell:
     def end_command(self, text: str, end: int, separator: str, edits: list) -> None:
         self.end_word(text, end)
         words, self.words = self.words, []
-        args = [word for word in words if not word[3]]
+        args = [word for word in words if not word[3]]  # without the redirections
         while args and (args[0][2] in _PREFIXES or re.match(r"-|\d|\w+=", args[0][2])):
-            del args[:2 if args[0][2] in ("-u", "-g", "-I") else 1]  # `sudo -u NAME`, `xargs -I {}`
+            del args[:2 if args[0][2] in ("-u", "--user", "-g", "--group", "-I") else 1]  # `sudo -u NAME`, `xargs -I {}`
         name = posixpath.basename(args[0][2]).lower() if args else ""
-        targets = [(a, b, "", value) for a, b, value, redirect in words if ">" in redirect]
+        targets = [(a, b, "", value) for a, b, value, redirect in words if ">" in redirect and name not in ("[", "[[")]
         if name in _WRITERS:
-            targets += [(a, b, "of=" * value.startswith("of="), value.removeprefix("of="))
-                        for a, b, value, _ in args[-1 if name in ("cp", "install", "rsync") else 1:]  # copying out is no write
-                        if not _SCRIPT_RE.fullmatch(value)]
+            operands = [word for word in args[1:] if word[2][:1] != "-"]
+            if name in ("cp", "install", "rsync"):  # copying out is no write; a variant breaks the line after a `{`
+                operands = [word for word in operands[-1:] if word[2] != "{"]
+            operands = operands[name in ("sed", "perl", "ruby"):]  # without the script
+            targets += [(a, b, "of=" * value.startswith("of="), value.removeprefix("of=")) for a, b, value, _ in operands]
         elif name in OUTPUT_OPTION_TOOLS:
             paths = [path for path, _ in output_operands(name, [word[2] for word in args[1:]])][:100]
             for a, b, value, _ in args[1:]:  # the path as its own word or glued to its option
                 path = next((path for path in paths if value == path or value[:1] == "-" and value.endswith(path)), "")
                 targets.append((a, b, value.removesuffix(path), path))
         for a, b, before, value in targets if self.cwd else ():
-            if not re.search(r"^[-~/$]|[\s:`(]|^$", value):
+            if not re.search(r"^[-~/$]|[\s:`();&|<>]|^\d*$", value):  # a number is an option's value or a comparison
                 edits.append((a, b, before, _resolve(value, self.cwd)))
         if name in ("cd", "pushd", "popd") and separator not in ("|", "&"):
             operand = next((word[2] for word in args[1:] if not re.match("-.", word[2])), "~" if name == "cd" else "-")
@@ -117,7 +118,7 @@ def _follow_cd(text: str) -> list:
         elif kind == "end":
             shell.end_word(text, begin)
             heredocs += [(word, redirect == "<<-", True) for _, _, word, redirect in shell.words
-                         if redirect in ("<<", "<<-") and not word.isdigit()]  # not the shift in `$((1<<2))`
+                         if redirect in ("<<", "<<-")]
             shell.end_command(text, begin, piece, edits)
             if piece == "\n" and heredocs:  # their bodies are data
                 pos = _quoted_heredoc_body_spans(text, begin, heredocs)[-1][1]

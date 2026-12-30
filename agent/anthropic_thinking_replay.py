@@ -80,12 +80,16 @@ def rejected_thinking_fingerprints(session_db: Any, session_id: Any, *, persiste
 
 
 def session_rejected_thinking(holder: Any, session_db: Any, session_id: Any, *, persistence: Any = None) -> set[str]:
-    """``holder``'s in-memory fingerprints for ``session_id``, else the persisted ones. The in-memory
-    set is authoritative: it outlives a failed or disabled persist."""
+    """``holder``'s fingerprints for ``session_id``: the persisted ones merged into its in-memory set. The merge
+    keeps local entries whose persist failed, and picks up what another live client on the same session stored
+    (a compaction there commits in place, so the id never changes), so a later write-back carries the other
+    client's entries instead of erasing them. Merged into the cached set itself, which the compressor shares."""
+    persisted = rejected_thinking_fingerprints(session_db, session_id, persistence=persistence)
     cached = getattr(holder, "_anthropic_rejected_thinking", None)
     if isinstance(cached, tuple) and cached[0] == session_id:
+        cached[1].update(persisted)
         return cached[1]
-    return rejected_thinking_fingerprints(session_db, session_id, persistence=persistence)
+    return persisted
 
 
 def _bind(agent: Any, session_id: Any, rejected: set[str]) -> None:
@@ -194,19 +198,23 @@ def apply_rejected_thinking_suppression(agent: Any, messages: Any) -> int:
     return sum(strip_rejected_thinking(message, rejected) for message in messages)
 
 
-def remember_rejected_thinking(agent: Any, api_messages: Any) -> int:
-    """Fingerprint the rejected request and repair its retry copy without mutating history."""
-    if not isinstance(api_messages, list):
-        return 0
-
-    current = {
+def _signed_fingerprints(messages: list) -> set[str]:
+    return {
         fingerprint
-        for message in api_messages
+        for message in messages
         if isinstance(message, dict)
         for key in _CARRIERS
         for block in (message.get(key) if isinstance(message.get(key), list) else ())
         if (fingerprint := _fingerprint(block)) is not None
     }
+
+
+def remember_rejected_thinking(agent: Any, api_messages: Any) -> int:
+    """Fingerprint the rejected request and repair its retry copy without mutating history."""
+    if not isinstance(api_messages, list):
+        return 0
+
+    current = _signed_fingerprints(api_messages)
     # The provider-visible history changed while the canonical content fingerprint did
     # not, so a previous prompt-token anchor is no longer valid for this request shape.
     from agent.compaction.context_accounting import set_usage_anchor
@@ -220,6 +228,33 @@ def remember_rejected_thinking(agent: Any, api_messages: Any) -> int:
     rejected.update(current)
     _persist(agent, rejected)
     return sum(strip_rejected_thinking(message, rejected) for message in api_messages)
+
+
+def thinking_retired_by_compaction(kept: list) -> set[str]:
+    """The fingerprints a committed compaction retires: every signed block in the rows it kept.
+
+    A signature binds the system prompt, the tools and every message before its block. Compaction
+    summarizes the head and rebuilds the system prompt, so each block in the rows it kept was signed
+    against a prefix the API never sees again, and preserved-thinking enforcement refuses the first
+    one with a 400 (#139791). Retiring them through the same store the 400 recovery writes spares
+    that failed request and its second full-prompt cache write; blocks produced after the boundary
+    still replay. Recorded whatever route compacts: a session that compacts on another provider and
+    switches back to a signed route would otherwise replay them, and the suppression itself stays
+    gated by the route each request is built for (``apply_rejected_thinking_suppression``). Both commit
+    paths use it: the agent's ``compress_context`` and the gateway's ``session.mutate compress`` receipt."""
+    return _signed_fingerprints(kept)
+
+
+def retire_thinking_at_compaction(agent: Any, kept: list) -> int:
+    """Store ``thinking_retired_by_compaction`` for ``agent``'s session before its next request is
+    built. Returns how many fingerprints were retired."""
+    current = thinking_retired_by_compaction(kept)
+    if not current:
+        return 0
+    rejected = _rejected(agent)
+    rejected.update(current)
+    _persist(agent, rejected)
+    return len(current)
 
 
 def drop_rejected_details(agent: Any, api_messages: Any) -> int:

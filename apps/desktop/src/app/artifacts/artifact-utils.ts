@@ -244,7 +244,7 @@ function artifactKind(value: string): ArtifactKind {
   return 'link'
 }
 
-function artifactHref(value: string, profile?: string, sessionId?: string): string {
+export function artifactHref(value: string, profile?: string, sessionId?: string): string {
   if (value.startsWith('http://') || value.startsWith('https://') || value.startsWith('data:')) {
     return value
   }
@@ -344,6 +344,17 @@ function collectStringValues(
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
     collectStringValues(child, keyPath ? `${keyPath}.${key}` : key, collector)
   }
+}
+
+/** The string values of parsed tool payloads, one per line: their text without JSON's escapes. */
+function decodedPayloadText(payloads: unknown[]): string {
+  const values: string[] = []
+
+  for (const payload of payloads) {
+    collectStringValues(payload, '', value => values.push(value))
+  }
+
+  return values.join('\n')
 }
 
 /** Whether the line holding `text[index]` announces a creation before that point. */
@@ -466,9 +477,11 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
   const payloads = parseToolPayloads(text)
 
   // A terminal result that parses is read field by field below: its raw JSON would put key names
-  // (`"output": "/x/notes.md"`) in front of every path as if they were prose.
+  // (`"output": "/x/notes.md"`) in front of every path as if they were prose. A producer's report
+  // that parses is scanned as its decoded strings: raw JSON doubles every backslash, and that
+  // spelling of a Windows path would be the one the row keeps and copies (#175973).
   if (text && (producerTool || (terminalTool && payloads.length === 0))) {
-    collectArtifactsFromText(text, pushValue, producerTool)
+    collectArtifactsFromText(payloads.length ? decodedPayloadText(payloads) : text, pushValue, producerTool)
   }
 
   if (name === 'browser_vision' && text) {

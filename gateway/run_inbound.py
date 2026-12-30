@@ -20,6 +20,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from agent.i18n import t
+from gateway.bot_peer_notices import mark_public_followup, public_failure_notice
 from gateway.config import Platform
 from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
@@ -954,10 +955,10 @@ class GatewayInboundMixin(
         async def _execute():
             if command == "new":  # /reset is an alias; Cancel must leave held input intact.
                 self._hm_drop_held_input(event)
-            return await handler(event)
+            async with self._async_profile_scope_for_source(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin; a button press binds none
+                return await handler(event)
         return True, await self._maybe_confirm_destructive_slash(
-            event=event, command=command, title=f"/{command}", detail=detail, execute=_execute,
-        )
+            event=event, command=command, title=f"/{command}", detail=detail, execute=_execute)
 
     async def _hm_cmd_new(self, event, source, _quick_key):
         from gateway.session_ingress_burst import fence_held_burst
@@ -1099,36 +1100,6 @@ class GatewayInboundMixin(
             return await getattr(self, f"_hm_cmd_{canonical}")(event, source, _quick_key)
         return False, None
 
-    def _hm_bundle_slash_rewrite(
-        self, event: MessageEvent, source: SessionSource, _quick_key: str, command: str
-    ) -> bool:
-        """Rewrite ``/<bundle>`` to the bundle invocation message; True when handled.
-        Skill bundles take precedence over individual skill commands (mirrors CLI dispatch)."""
-        try:
-            from agent.skill_bundles import (
-                build_bundle_invocation_message, resolve_bundle_command_key
-            )
-            bundle_key = resolve_bundle_command_key(command)
-            if bundle_key is None:
-                return False
-            # Pass the platform explicitly: bundle skill loading bypasses get_skill_commands()'
-            # scan-time disabled filter, and one gateway process serves several platforms, so
-            # env-var platform resolution can't be trusted here.
-            # Mirrors the stacked-skill gate (#58888).
-            bundle_result = build_bundle_invocation_message(
-                bundle_key, event.get_command_args().strip(), task_id=_quick_key,
-                platform=source.platform.value if source.platform else None,
-            )
-            if not bundle_result:
-                return False
-            event.text, _loaded, missing = bundle_result
-            if missing:
-                logger.info("Bundle %s skipped missing skills: %s", bundle_key, ", ".join(missing))
-            return True  # Fall through to normal message processing with bundle content
-        except Exception as exc:
-            logger.warning("Bundle dispatch failed: %s", exc)
-            return False
-
     @staticmethod
     def _hm_unknown_slash_reply(command: str, source: SessionSource) -> Optional[str]:
         """Reply for a /command that is not built-in/plugin/skill; None when it is known."""
@@ -1155,8 +1126,11 @@ class GatewayInboundMixin(
         """Rewrite ``/<bundle>`` / ``/<skill>`` invocations into the skill prompt on ``event.text``;
         returns a reply string when the command is disabled/unknown/failed, else None.
         resolve_skill_command_key() handles the Telegram underscore/hyphen round-trip (/claude_code)."""
-        if not command or self._hm_bundle_slash_rewrite(event, source, _quick_key, command):
+        if not command:
             return None
+        handled, denied = self._hm_bundle_slash_rewrite(event, source, _quick_key, command)
+        if handled:
+            return denied
         try:
             from agent.skill_commands import (
                 get_skill_commands, build_skill_invocation_message, resolve_skill_command_key
@@ -1178,6 +1152,8 @@ class GatewayInboundMixin(
             except Exception:
                 _build_stacked = None
                 extra_keys, stacked_instruction = [], user_instruction
+            if (denied := self._hm_skill_slash_denied(event, source, cmd_key, *extra_keys)) is not None:
+                return denied
             _skill_name = skill_cmds[cmd_key].get("name", "")
             if _plat and (_skill_name or extra_keys):
                 # Per-platform disabled check: get_skill_commands() only applies the *global*
@@ -1442,7 +1418,7 @@ class GatewayInboundMixin(
             # only fall to zero. Reversible.
             if self._external_drain_active:
                 logger.info("Refusing new turn for session %s — external drain active.", _quick_key)
-                return t("gateway.busy.draining_maintenance")
+                return public_failure_notice(event) or t("gateway.busy.draining_maintenance")
 
         # Claim this session before any await: many awaits sit between here and _run_agent
         # registering the real AIAgent; without this sentinel a second message during any of them
@@ -1450,7 +1426,8 @@ class GatewayInboundMixin(
         _active_session_lease, _limit_message = self._claim_active_session_slot(_quick_key, source)
         if _limit_message is not None:
             logger.info("Rejecting new active session %s: max_concurrent_sessions reached", _quick_key)
-            return _limit_message
+            mark_public_followup(event, self._delivery_adapter_for(source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return public_failure_notice(event) or _limit_message
 
         event, source, is_internal = self._hm_rescue_orphaned_fifo(event, source, is_internal, _quick_key)
 

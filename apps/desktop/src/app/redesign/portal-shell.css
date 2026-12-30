@@ -84,8 +84,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
   -webkit-app-region: no-drag;
 }
 
-/* The columns inside the frame meet square. The tree clips them to the frame's own outer radius
-   (below), so no inner panel carries a corner of its own. */
+/* The columns inside the frame meet square. Only the outer edges follow the frame radius. */
 
 /* ── Workspace frame ── the chat sidebar and the stage (or a page's nav and body), and in developer
    mode the side tool panes, sit in one card on the canvas, the artwork around it (Content
@@ -189,8 +188,9 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
      (Failed Hit Test) on every GestureScrollBegin; each child [data-tree-group] already clips its
      own rectangle. */
   :root[data-shell='portal'] [data-slot='layout-tree'] {
+    --frame-stroke-width: 1px;
     overflow: visible;
-    border: 1px solid var(--portal-stroke-hairline);
+    border: var(--frame-stroke-width) solid var(--portal-stroke-hairline);
     border-radius: var(--portal-radius-frame);
   }
 
@@ -250,6 +250,35 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-dra
           var(--portal-surface-canvas) var(--corner-outer)
         )
         100% 100% / var(--corner-r) var(--corner-r) no-repeat;
+  }
+
+  /* The docked sidebar sits over artwork or native Glass, not a flat canvas. Round only the outer
+     corners it actually reaches inside the frame stroke; the zone and content column already clip
+     overflow square. */
+  :root[data-shell='portal']
+    [data-tree-group][data-zone-pane='sessions'][data-window-start][data-window-top]:not([data-zone-header])
+    .portal-sidebar {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    overflow: visible;
+    border-start-start-radius: var(--frame-inner-radius);
+  }
+
+  :root[data-shell='portal']
+    [data-tree-group][data-zone-pane='sessions'][data-window-start][data-window-bottom]
+    .portal-sidebar {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    overflow: visible;
+    border-end-start-radius: var(--frame-inner-radius);
+  }
+
+  /* Leave the real backdrop visible through each sidebar-owned outer corner while keeping the
+     opposite masks anchored. Target `.portal-layout-tree` (not `[data-slot='layout-tree']`) so
+     toggling the root corner flags never invalidates every `[data-slot]` element in the document. */
+  :root[data-shell='portal'][data-sessions-corner-top]:not([data-sessions-fold-preview]) .portal-layout-tree::before,
+  :root[data-shell='portal'][data-sessions-corner-bottom]:not([data-sessions-fold-preview]) .portal-layout-tree::after {
+    padding-inline-start: var(--corner-r);
+    background-origin: border-box;
+    background-clip: content-box;
   }
 
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {
@@ -1498,6 +1527,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-simple-panel-toggle-wrap {
     padding-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
   }
+
+  :root[data-shell='portal']
+    [data-tree-group][data-window-controls-reach='part']:not([data-window-end])
+    > .portal-simple-panel-toggle-wrap {
+    padding-right: max(0.75rem, var(--zone-controls-reach));
+  }
 }
 
 :root[data-shell='portal'] .portal-simple-panel-toggle {
@@ -1911,9 +1946,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 @media (min-width: 640px) {
-  /* The card's 6px inset + the 48px chat bar = 54px (3.375rem) under the - □ × cluster. */
+  /* The card's 6px inset, its 1px frame and the 48px chat bar: 55px, the bottom of the - □ × cluster. */
   :root[data-shell='portal'][data-window-controls-end] [data-narrow-overlay-side='right'] {
-    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height));
+    padding-block-start: calc(var(--portal-workspace-inset-top) + 1px + var(--portal-chat-bar-height));
   }
 }
 
@@ -2017,6 +2052,23 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 @media (min-width: 640px) {
   :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
     padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));
+  }
+
+  /* A zone the buttons reach past a narrower one at the edge (a minimized rail) clears the part it
+     has under them, and a zone with no room for a header beside them starts below them
+     (pane-shell/window-controls-reserve.ts measures both). */
+  :root[data-shell='portal']
+    [data-tree-group][data-window-controls-reach='part']:not([data-window-end])
+    > [data-panel-header] {
+    padding-right: var(--zone-controls-reach);
+  }
+
+  :root[data-shell='portal'] [data-tree-group][data-window-controls-reach='whole'] {
+    padding-block-start: var(--zone-controls-reach);
+  }
+
+  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-controls-reach='whole'] > [data-panel-header] {
+    padding-inline-end: 0.5rem;
   }
 }
 /* ── Safe areas (browser host, viewport-fit=cover: app/redesign/browser-chrome.ts) ──────────────

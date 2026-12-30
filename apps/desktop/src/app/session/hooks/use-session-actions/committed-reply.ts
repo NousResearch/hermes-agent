@@ -259,6 +259,10 @@ const rawTextAfterLastTool = (parts: ChatMessage['parts']) =>
 
 /** What the stored reply already shows past the text the live row streamed, '' when unknown. */
 function storedTailPast(stored: string, streamed: string): string {
+  if (stored.startsWith(streamed)) {
+    return stored.slice(streamed.length)
+  }
+
   const shown = stored.trimStart()
   const said = streamed.trim()
 
@@ -269,7 +273,19 @@ function storedTailPast(stored: string, streamed: string): string {
   const rest = shown.slice(said.length)
   const trailing = streamed.slice(streamed.trimEnd().length)
 
-  return rest.startsWith(trailing) ? rest.slice(trailing.length) : rest
+  if (rest.startsWith(trailing)) {
+    return rest.slice(trailing.length)
+  }
+
+  if (trailing.length > 0) {
+    const restLeadingWs = rest.length - rest.trimStart().length
+
+    if (restLeadingWs > 0) {
+      return rest.slice(Math.min(trailing.length, restLeadingWs))
+    }
+  }
+
+  return rest
 }
 
 /**

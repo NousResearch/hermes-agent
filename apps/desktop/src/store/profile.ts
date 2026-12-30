@@ -720,9 +720,15 @@ export function resolveActiveSourceOwnerRoute(profile: string): AgentProfileRout
 // currently-open session (store/projects). The chat controller subscribes and
 // resets to the intro draft, so we never strand the user in an orphaned view.
 export const $freshSessionRequest = atom(0)
-export const $freshSessionRequestOptions = atom<{ preserveRoute?: boolean }>({})
+interface FreshSessionRequestOptions {
+  /** The user's own New chat, not a reset after a switch or a delete. */
+  byHand?: boolean
+  preserveRoute?: boolean
+}
 
-export function requestFreshSession(options: { preserveRoute?: boolean } = {}): void {
+export const $freshSessionRequestOptions = atom<FreshSessionRequestOptions>({})
+
+export function requestFreshSession(options: FreshSessionRequestOptions = {}): void {
   invalidateNewChatIntent()
   $freshSessionRequestOptions.set(options)
   $freshSessionRequest.set($freshSessionRequest.get() + 1)
@@ -1622,13 +1628,13 @@ function restorePreservedDraftOwner(owner: AgentProfileRoute): void {
   $newChatConnectionId.set(owner.connectionId)
 }
 
-export function newSessionInProfile(name: string): void {
+export function newSessionInProfile(name: string, { byHand = true }: { byHand?: boolean } = {}): void {
   // The pick counts once the profile opened (a Retry that lands included).
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
-  requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
+  requestFreshSession({ byHand, ...(preservedDraftOwner && { preserveRoute: true }) })
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
   const pickConnectionId = profilePickConnectionId(target)
@@ -1686,13 +1692,13 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
 /** Start a draft owned by a specific registry agent. Foreground activation is
  * only a presentation step; the route stays attached to the draft for the
  * eventual session.create request. */
-export function newSessionInAgent(route: AgentProfileRoute): void {
+export function newSessionInAgent(route: AgentProfileRoute, { byHand = true }: { byHand?: boolean } = {}): void {
   // The pick counts once the agent's backend opened.
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
-  requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
+  requestFreshSession({ byHand, ...(preservedDraftOwner && { preserveRoute: true }) })
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
 

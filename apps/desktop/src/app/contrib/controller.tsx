@@ -2,7 +2,7 @@ import '../redesign/portal-stylesheets'
 
 import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'
-import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } from 'react'
+import { type CSSProperties, lazy, type ReactElement, type PointerEvent as ReactPointerEvent, Suspense } from 'react'
 
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
@@ -137,6 +137,11 @@ import { ContribShellFrame } from './shell-frame'
 import { ContribWiring, WiredPane } from './wiring'
 import { WorkspaceFrame } from './workspace-frame'
 import { WorkspacePageHeaderHostContext } from './workspace-page-header'
+
+// Lazy: it brings the Settings field renderer, which a chat without a setting row never needs.
+const SettingDirective = lazy(async () => ({
+  default: (await import('@/components/assistant-ui/setting-directive')).SettingDirective
+}))
 
 /**
  * Stripped-down app root (bb/contrib-areas) on the layout TREE model, mounting
@@ -417,6 +422,19 @@ registry.registerMany([
     data: {
       name: 'preview',
       render: ({ attrs, streaming }) => <InlinePreviewDirective attrs={attrs} streaming={streaming} />
+    } satisfies TranscriptDirectiveContribution
+  },
+  // `::setting{key="…"}`: the Settings row for one key, live in the reply (setting-directive.tsx).
+  {
+    id: 'transcript.setting',
+    area: TRANSCRIPT_DIRECTIVE_AREA,
+    data: {
+      name: 'setting',
+      render: ({ attrs }) => (
+        <Suspense fallback={null}>
+          <SettingDirective attrs={attrs} />
+        </Suspense>
+      )
     } satisfies TranscriptDirectiveContribution
   },
   {

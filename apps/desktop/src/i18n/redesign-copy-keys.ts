@@ -28,6 +28,9 @@ import { discoveryCopy } from '@/app/discovery/discovery-copy'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
 import { libraryCopy } from '@/app/library/library-copy'
+import { libraryHistoryCopy } from '@/app/library/library-history-copy'
+import { libraryPreviewCopy } from '@/app/library/library-preview-copy'
+import { librarySelectionCopy } from '@/app/library/library-selection-copy'
 import { pageFrameCopy } from '@/app/overlays/page-frame-copy'
 import { designSystemCopy } from '@/app/redesign/design-system/design-system-copy'
 import { portalStatusBarCopy } from '@/app/redesign/portal-status-bar-copy'
@@ -43,6 +46,7 @@ import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
 import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 import { voiceKindsCopy } from '@/app/settings/voice-kinds-copy'
+import { settingDirectiveCopy } from '@/components/assistant-ui/setting-directive-copy'
 import { lightSetupCopy } from '@/components/remote-setup/light-setup-copy'
 
 import type { RedesignCopy } from './redesign-copy'
@@ -66,6 +70,9 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   firstTimeCopy,
   hiddenAgentCopy,
   libraryCopy,
+  libraryHistoryCopy,
+  libraryPreviewCopy,
+  librarySelectionCopy,
   lightRipgrepCopy,
   lightSetupCopy,
   lightToolsCopy,
@@ -81,6 +88,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   readingWidthLabels,
   redesignNavigationCopy,
   routinesCopy,
+  settingDirectiveCopy,
   settingsHomeCopy,
   settingsPagesCopy,
   usageStatsCopy,
@@ -93,7 +101,9 @@ function indexTuples(value: unknown): unknown {
     return Object.fromEntries(value.map((slot, index) => [String(index), indexTuples(slot)]))
   }
 
-  return isRecord(value) ? Object.fromEntries(Object.entries(value).map(([key, slot]) => [key, indexTuples(slot)])) : value
+  return isRecord(value)
+    ? Object.fromEntries(Object.entries(value).map(([key, slot]) => [key, indexTuples(slot)]))
+    : value
 }
 
 /** `{ [namespace]: english copy }`: the tree whose dotted leaves a pack may translate. */

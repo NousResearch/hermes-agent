@@ -33,17 +33,27 @@ TTS_WIRE_ELEVENLABS = "elevenlabs-tts"
 def _client_direct_enabled() -> bool:
     try:
         from hermes_cli.config import load_config
-        voice_cfg = load_config().get("voice") or {}
+        from hermes_cli.config_read_errors import FailedConfigRead
+        config = load_config()
+        # A file that could not be read is served from an older copy or the defaults: what it
+        # says about the switch is unknown, and relay always works.
+        if isinstance(config, FailedConfigRead):
+            return False
+        voice_cfg = config.get("voice")
+        if voice_cfg is None:
+            voice_cfg = {}
         if not isinstance(voice_cfg, dict):
-            return True
+            return False
         value = voice_cfg.get("client_direct", True)
     except Exception:
+        return False
+    if value is None:  # ``client_direct:`` with nothing after it is an unset key: the default
         return True
-    if isinstance(value, bool):
-        return value
+    if isinstance(value, (bool, int)):  # YAML ``1`` / ``0`` are the switch written as a number
+        return bool(value)
     if isinstance(value, str):
         return value.strip().lower() not in {"0", "false", "no", "off"}
-    return True
+    return False
 
 
 # The Nous managed audio gateway answers no CORS preflight (a renderer fetch is blocked) and its
@@ -281,10 +291,15 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
     # display-only live words (speech/transcription/preview.py).
     from speech.transcription.preview import preview_available
     from speech.transcription.streaming import streaming_available
-    # Direct speech uses renderer HTTP, so only a relay needs the host's TTS dependencies.
+    # Direct speech uses renderer HTTP, so only a relay needs the host's TTS dependencies. A client
+    # that relays a direct entry after all reads `relay_available`: whether this host can synthesize.
     from tools.tts_tool import check_tts_requirements
+    host_field = "available"
+    if out["tts"]["mode"] == "direct":
+        out["tts"]["available"] = True
+        host_field = "relay_available"
     try:
-        out["tts"]["available"] = out["tts"]["mode"] == "direct" or bool(check_tts_requirements())
+        out["tts"][host_field] = bool(check_tts_requirements())
     except Exception:
         logger.debug("TTS availability probe failed", exc_info=True)
     try:

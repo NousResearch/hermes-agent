@@ -2,8 +2,55 @@ import type { WorkspaceMode } from '@/contrib/types'
 
 import { normalizeProfileKey } from './profile'
 import { TILE_PANE_PREFIX } from './session-focus'
-import { isSessionOwnerRoute, type SessionOwnerScope } from './session-request-router'
-import type { SessionTile } from './session-states'
+import { isSessionOwnerRoute, type SessionOwnerRoute, type SessionOwnerScope } from './session-request-router'
+
+/** Edge a tile docks against main when it first joins the tree. Shared by
+ *  session tiles and route (page) tiles. */
+export type SplitDir = 'bottom' | 'left' | 'right' | 'top'
+
+/** Where a tile lands on adoption: an edge split, or `center` = stack into
+ *  the anchor's zone as a tab (a drop on the zone's tab strip). */
+export type TileDock = 'center' | SplitDir
+
+export interface SessionTile {
+  /** Stored session id — the durable identity (runtime ids are ephemeral). */
+  storedSessionId: string
+  /** Dock against `anchor` on adoption (default right; center = stack). */
+  dir?: TileDock
+  /** Pane to dock against (a drop's target zone) — default the workspace.
+   *  Persisted so a restart re-docks in place; a stale id falls back to the
+   *  workspace (findGroupOfPane misses → the move is skipped). */
+  anchor?: string
+  /** Center docks: stack BEFORE this pane id (`null`/omitted = append) — the
+   *  strip divider's slot. Persisted, like `anchor`; a stale id appends. */
+  before?: null | string
+  /** Live runtime id once the tile's resume has bound one. */
+  runtimeId?: string
+  /** Resume failed terminally (shown in the tile; retryable). */
+  error?: string
+  /** Presentation workspace this tab belongs to. Missing legacy values are Sessions. */
+  workspaceMode?: WorkspaceMode
+  /** Exact opaque owner key for Bot Mode tabs. */
+  workspaceOwnerKey?: string
+  /** Legacy profile-pool owner when no registry connection identifies the route. */
+  ownerProfile?: string
+  /** Credential-free exact route used to resume this tab after relaunch. */
+  ownerRoute?: SessionOwnerRoute
+  /** Stable title for hidden relationship chats absent from the Sessions list. */
+  workspaceTabTitle?: string
+  /** Backend scope the tab was opened in (session-tile-window.ts). Bookkeeping, never a route. */
+  openedIn?: string
+}
+
+export interface SessionTileWorkspaceScope {
+  /** A reopened tab's original backend scope; a new tab takes the active one. */
+  openedIn?: string
+  ownerProfile?: string
+  ownerRoute?: SessionOwnerRoute
+  workspaceMode: WorkspaceMode
+  workspaceOwnerKey?: string
+  workspaceTabTitle?: string
+}
 
 export function ownerProfileKey(owner: SessionOwnerScope): string | undefined {
   if (isSessionOwnerRoute(owner)) {
@@ -110,6 +157,7 @@ export type StoredTile = Pick<
   | 'anchor'
   | 'before'
   | 'dir'
+  | 'openedIn'
   | 'ownerProfile'
   | 'ownerRoute'
   | 'storedSessionId'
@@ -122,6 +170,7 @@ export const toStoredTile = (t: SessionTile): StoredTile => ({
   anchor: t.anchor,
   before: t.before,
   dir: t.dir,
+  ...(t.openedIn ? { openedIn: t.openedIn } : {}),
   ...(t.ownerProfile ? { ownerProfile: t.ownerProfile } : {}),
   ...(t.ownerRoute ? { ownerRoute: t.ownerRoute } : {}),
   storedSessionId: t.storedSessionId,
@@ -150,6 +199,7 @@ export function parseTileList(value: unknown): StoredTile[] {
                 : undefined,
             before: typeof raw.before === 'string' || raw.before === null ? raw.before : undefined,
             dir: raw.dir,
+            openedIn: typeof raw.openedIn === 'string' ? raw.openedIn : undefined,
             ownerProfile: typeof raw.ownerProfile === 'string' ? normalizeProfileKey(raw.ownerProfile) : undefined,
             ownerRoute:
               raw.ownerRoute &&

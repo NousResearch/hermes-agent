@@ -830,6 +830,9 @@ it('fits on the activation frame itself and drops a pending fit once the tab is 
   // Exactly one fit: the activation frame's start-or-fit. The open-tab focus
   // frame repaints and focuses but must not fit a second time.
   expect(emulator.fits).toBe(1)
+  // The focus frame may queue the shared redraw behind it (redrawAllTerminals). It never fits.
+  act(() => frames.flush())
+  expect(emulator.fits).toBe(1)
   expect(frames.pending()).toBe(0)
 
   // A resize burst already waiting on its frame dies with deactivation.

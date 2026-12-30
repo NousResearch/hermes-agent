@@ -290,10 +290,14 @@ def _enforce_worker_link_scope(kb, conn, child_id: str) -> None:
     copies the parent's notify subscriptions. Unscoped, a worker could park an unrelated card
     behind its own and receive that card's updates. Fan-out stays possible because the cards an
     orchestrator worker files carry its profile as creator. Callers without an owned card (CLI,
-    chat orchestrators) are not restricted. An unknown child is left to ``link_tasks`` to report.
+    chat orchestrators) are not restricted, except that a run which merely inherited the worker's
+    card may not change it. An unknown child is left to ``link_tasks`` to report.
     """
     own_tid = owned_kanban_task()
-    if not own_tid or child_id == own_tid:
+    if not own_tid:
+        _reject_inherited_task_mutation(child_id)
+        return
+    if child_id == own_tid:
         return
     child = kb.get_task(conn, child_id)
     if child is not None and child.created_by != _persisted_identity():

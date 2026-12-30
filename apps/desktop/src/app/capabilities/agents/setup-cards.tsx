@@ -76,7 +76,7 @@ export function SetupTasks({ setup, items }: { setup: Setup; items: Setup['items
   return groups.map(
     ({ title, rows }) =>
       rows.length > 0 && (
-        <section className="market-text app-pack" key={title}>
+        <section className="market-text app-pack" data-required={rows[0].required || undefined} key={title}>
           <h3>
             {title} <span className="market-quiet">{pack.progress(rows)}</span>
           </h3>

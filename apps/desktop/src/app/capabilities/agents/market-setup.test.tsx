@@ -1326,3 +1326,36 @@ it('can check the new release again when that failed', async () => {
   fireEvent.click(dialog.getByRole('button', { name: 'Try again' }))
   await waitFor(() => expect(add.disabled).toBe(false))
 })
+
+it.each([
+  ['Start chat', need({ required: false }), 'Start chat'],
+  ['what must be set up first', need({}), 'Configure']
+])('moves the focus after Add to %s', async (_what, row, name) => {
+  mount([], id => ({ ...setup(id), requirements: [id ? row : { ...row, status: 'unknown', missing_env: [] }] }))
+  const add = await button('Add agent')
+  await waitFor(() => expect(add.disabled).toBe(false))
+  add.focus()
+  fireEvent.click(add)
+  await screen.findByText('Installed')
+  await waitFor(async () => expect((await button(name)).matches(':focus')).toBe(true))
+})
+
+it('moves the focus after an update to Start chat', async () => {
+  const update = { ...release([]), active_routines: [] }
+  let updated = false
+  mount(['copy-a'], name => ({
+    ...setup(name),
+    plugins: [],
+    ...(updated ? {} : { version: '1.0', update })
+  }))
+  apply.mockImplementation(() => {
+    updated = true
+    return { name: 'copy-a', version: '2.0', warnings: [] }
+  })
+  await click('Review update')
+  const go = await button('Update this copy')
+  go.focus()
+  fireEvent.click(go)
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Review update' })).toBeNull())
+  await waitFor(async () => expect((await button('Start chat')).matches(':focus')).toBe(true))
+})

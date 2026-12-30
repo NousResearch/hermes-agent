@@ -5,6 +5,7 @@ import json
 import httpx
 import pytest
 
+import run_agent
 from agent import turn_api_error
 from agent.error_surface import build_error_surface_from_result
 from agent.managed_worker import accept_result, encode_frame, read_frame, result_frame
@@ -20,6 +21,8 @@ from tests.gateway.test_authority_turn_error_surface import _authority_turn, _co
 from tests.hermes_cli.anon_portal import make_jwt
 
 LIMITED = "stepfun/step-3.7-flash:free"
+CORRECTION = "answer from memory instead"
+FALLBACK = {"provider": "nous", "model": "c/three", "base_url": NAMED, "api_key": "k"}
 GUIDANCE = "Available now with /model: a/one:free, b/two:free.\n\nFor a higher limit: https://portal.example/upgrade"
 
 
@@ -38,7 +41,7 @@ def turn(tmp_path, monkeypatch):
             return httpx.Response(404)
         asked.append(json.loads(request.content)["model"])
         tool_round = run.tool_first and len(asked) == 1
-        if asked[-1] != LIMITED or tool_round:
+        if asked[-1] != LIMITED or tool_round or CORRECTION.encode() in request.content:
             delta = {"role": "assistant", "content": "answered"}
             if tool_round:
                 delta = {"role": "assistant", "content": None, "tool_calls": [{
@@ -132,12 +135,41 @@ def test_an_opted_in_wait_is_kept(turn, tmp_path):
 
 def test_explicit_reset_keeps_the_configured_wait_despite_a_long_retry_after(turn, tmp_path):
     (tmp_path / "config.yaml").write_text("fallback:\n  min_switch_reset_seconds: 600\n", encoding="utf-8")
-    fallback = {"provider": "nous", "model": "c/three", "base_url": NAMED, "api_key": "k"}
-    _, asked, waits = turn(retry_after=835, resets_in_seconds=120, fallback_model=[fallback])
+    _, asked, waits = turn(retry_after=835, resets_in_seconds=120, fallback_model=[FALLBACK])
     assert asked == [LIMITED] * 3
     assert len(waits) == 2
 
 
 def test_a_configured_fallback_still_answers(turn):
-    result, asked, waits = turn(fallback_model=[{"provider": "nous", "model": "c/three", "base_url": NAMED, "api_key": "k"}])
+    result, asked, waits = turn(fallback_model=[FALLBACK])
     assert (result["final_response"], asked, waits) == ("answered", [LIMITED, "c/three"], [])
+
+
+@pytest.mark.parametrize("fallbacks", [[], [FALLBACK]], ids=["alone", "fallback"])
+@pytest.mark.parametrize("correction", [None, CORRECTION], ids=["stop", "redirect"])
+def test_an_interrupt_landing_on_the_cutoff_wins_over_it(turn, monkeypatch, correction, fallbacks):
+    """The cutoff skips the wait that would have noticed the person's Stop or correction. A fallback is still
+    pending there when credential rotation held back the earlier switch."""
+    decide, decided, agents = turn_api_error.long_cooldown_ends_turn, [], []
+    monkeypatch.setattr(run_agent, "_pool_may_recover_from_rate_limit", lambda *_args, **_kwargs: bool(fallbacks))
+
+    def interrupted_after_deciding(agent, *args, **kwargs):
+        agents.append(agent)
+        decided.append((decide(agent, *args, **kwargs), agent._has_pending_fallback()))
+        if correction is None:
+            agent.interrupt()
+        else:
+            agent._model_request_active.set()  # a correction is only accepted against a live request
+            assert agent.redirect(correction)
+            agent._model_request_active.clear()
+        return decided[-1][0]
+
+    monkeypatch.setattr(turn_api_error, "long_cooldown_ends_turn", interrupted_after_deciding)
+    result, asked, waits = turn(fallback_model=fallbacks)
+    assert (decided, waits) == ([(True, bool(fallbacks))], [])
+    assert not result.get("failed")
+    assert not agents[0]._fallback_activated  # the route stays where the person left it
+    if correction is None:
+        assert (result["interrupted"], asked) == (True, [LIMITED])
+    else:
+        assert (result["final_response"], asked) == ("answered", [LIMITED, LIMITED])

@@ -434,6 +434,16 @@ def settle_unrecovered_error(
     if is_rate_limited and retry_count < max_retries and long_cooldown_ends_turn(
         agent, api_error, _base, reason=classified.reason, reset_at=reset_at,
     ):
+        # Ending the cycle skips the wait and its interrupt check; a Stop or correction still wins over
+        # the failed result and the fallback.
+        if is_interrupt_requested(agent):
+            stopped = end_turn_on_interrupt(
+                agent, _retry, messages=messages, conversation_history=conversation_history,
+                api_call_count=api_call_count,
+                abort_message="Interrupt detected before ending retries, aborting.",
+                interrupt_text=f"Operation interrupted: rate limited (attempt {retry_count}/{max_retries}).",
+            )
+            return _verdict("break") if stopped is None else _verdict("return", stopped)
         logger.info("%sCooldown outlasts the attended wait — ending retries after attempt %s",
                     agent.log_prefix, retry_count)
         retry_count = max_retries

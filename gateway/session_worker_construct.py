@@ -6,6 +6,7 @@ worker must never reload the profile), so the owner resolves them per turn, mode
 and they ride the hydrated request beside ``turn_v1``. The child validates the closed shape.
 """
 import json
+from typing import Any
 from pathlib import Path
 
 KEYS = frozenset({'fallback_model', 'ephemeral_system_prompt', 'prefill_messages'})
@@ -161,19 +162,26 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
     from hermes_cli.runtime_provider import (
         frozen_runtime_config, resolve_named_at_url, resolve_runtime_provider, resolve_runtime_with_fallback,
     )
-    from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
-    from gateway.session_policy import typed_with_provider
-    provider = (frozen.get('model') or {}).get('provider')
+    from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _resolve_named_custom_runtime
+    from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+    from gateway.session_policy import KEYLESS, TYPED_ENDPOINT, typed_base_url
+    block = frozen.get('model') or {}
+    provider = block.get('provider')
     request = json.loads(policy.request_json)
     launch_url = request.get('base_url')
     if launch_url:
         # The creation request is immutable identity, not the current selection: once a canonical
         # model mutation moved the route off the launch endpoint, the policy's selection wins.
         from hermes_cli.route_identity import normalize_route_base_url
-        if normalize_route_base_url(launch_url) != normalize_route_base_url((frozen.get('model') or {}).get('base_url')):
+        if normalize_route_base_url(launch_url) != normalize_route_base_url(block.get('base_url')):
             launch_url = None
-    # Named together, the provider's own key goes to the URL.
-    resolve = resolve_named_at_url if launch_url and typed_with_provider(request) else resolve_runtime_provider
+    if launch_url and provider == 'custom' and frozen.get(TYPED_ENDPOINT) == KEYLESS:
+        # No saved key belongs to this URL, unless a later /model picked an alias that brings its own. As the launch
+        # key, the placeholder wins over every pool, environment and host-name lookup below and in the side calls.
+        key = block.get('api_key') or _model_cfg_key_env_for(block, launch_url) or NO_KEY_PLACEHOLDER
+    # The provider's own key goes to the URL: named together, or the URL is its own.
+    named = launch_url and provider not in (None, '', 'auto') and typed_base_url(request)
+    resolve = resolve_named_at_url if named else resolve_runtime_provider
     # Every rung reads the session's FROZEN config, never live config.yaml: a later
     # ``model.base_url`` edit must not carry this route's frozen credential to the new host
     # (R2-M2). The auth-store pool is not config, so refresh/rotation still applies.

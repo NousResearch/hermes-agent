@@ -1171,8 +1171,26 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
     from hermes_cli.config import coerce_provider_id, is_provider_enabled
     ep_groups: dict[tuple, dict] = {}
     for ep_name, ep_cfg in user_providers.items():
-        if not isinstance(ep_cfg, dict) or not is_provider_enabled(ep_cfg) or ep_name.lower() in b.seen_slugs:
+        if not isinstance(ep_cfg, dict) or not is_provider_enabled(ep_cfg):
             continue
+        # User-defined provider takes precedence over a same-slug built-in/canonical row:
+        # a models.dev provider with credentials shows as an empty "(no key)" skeleton and then
+        # blocks the user's own providers.<name> row (seen_slugs skip). Remove that row so the
+        # user config (api_mode, headers, explicit key_env) wins. Hermes overlay rows are the
+        # exception: they merge providers.<overlay>.models into the overlay row (#27989), so a
+        # same-slug user provider keeps the origin/main skip instead of replacing that row.
+        slug_lower = ep_name.lower()
+        if slug_lower in b.seen_slugs:
+            _idx = next((i for i, r in enumerate(b.results)
+                         if str(r.get("slug", "")).lower() == slug_lower
+                         and not r.get("is_user_defined")), None)
+            if _idx is not None:
+                _src = b.results[_idx].get("source")
+                if _src == "hermes":
+                    continue
+                if _src in ("built-in", "canonical"):
+                    b.results.pop(_idx)
+                    b.seen_slugs.discard(slug_lower)
         display_name = coerce_provider_id(ep_cfg.get("name")) or ep_name
         api_url = _entry_base_url(ep_cfg, ("base_url", "api", "url"))
         inline_api_key, key_env, cred_identity = _entry_credentials(ep_cfg, "key_env", "api_key_env")

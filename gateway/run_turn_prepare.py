@@ -48,6 +48,50 @@ _TIER_FROM_RUNNER = object()
 _FIRST_CONTACT_CLAIM = threading.Lock()
 
 
+def sync_session_model_from_agent(store, session_id: str | None, agent: Any, *, retain_billing: bool = False) -> None:
+    """Persist the standing route separately from the model that served a gateway or API turn."""
+    if not session_id or agent is None or store is None:
+        return
+    model = getattr(agent, "model", None)
+    if not model:
+        return
+    from hermes_cli.runtime_provider_custom import session_provider_identity
+    from persistence.conversation.sessions import ReplaceSessionConfig
+    # A fallback serves this turn only: the column records it, the session's route stays the primary (#167360).
+    pre = getattr(agent, "_pre_agent_fallback", False) is True
+    primary = getattr(agent, "_pre_agent_primary_route" if pre else "_primary_runtime", None)
+    use_primary = (pre or getattr(agent, "_provider_fallback_active", False) is True) and isinstance(primary, dict) \
+        and bool(primary.get("provider") and primary.get("model"))
+    route = primary.get if use_primary else (lambda k: getattr(agent, k, None))
+    runtime = {
+        "provider": session_provider_identity(route("provider"), route("requested_provider"),
+                                              route("base_url"), route("model")),
+        "base_url": route("base_url"),
+        "api_mode": route("api_mode"),
+        "model": route("model"),
+    }
+    runtime["fallback_active"] = pre or bool(getattr(agent, "_fallback_activated", False))
+    runtime = {k: v for k, v in runtime.items() if v not in (None, "")}
+    try:
+        row = store.sessions.get(session_id)
+        if not row:
+            return
+        config = dict(row.model_config)
+        gateway_runtime = dict(config.get("gateway_runtime") or {})
+        if pre and gateway_runtime.get("provider"):
+            runtime = {**gateway_runtime, "fallback_active": True}
+        if retain_billing:
+            # Standalone API accounting owns the model column. Only annotate the fallback.
+            store.sessions.patch_model_config(session_id, {"gateway_runtime": runtime})
+            return
+        if row.model == model and all(gateway_runtime.get(k) == v for k, v in runtime.items()):
+            return
+        config["gateway_runtime"] = runtime
+        store.sessions.replace_session_config(session_id, ReplaceSessionConfig(model_config=config, model=model))
+    except Exception:
+        logger.debug("Failed to sync gateway session model metadata", exc_info=True)
+
+
 def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notice=True) -> tuple[str, dict]:
     """``_resolve_session_agent_runtime`` for a session bound to a launch policy: the route's FROZEN
     config and launch credential, walking its own fallback chain on an AuthError unless
@@ -446,49 +490,7 @@ class GatewayTurnPrepareMixin:
         """Persist the runtime model/provider a gateway turn actually used (provider fallback can
         switch them after the row was created). Runs in the ``run_sync`` executor thread, so it
         calls the plain verbs, not their awaitable view."""
-        store = self.persistence
-        if not session_id or agent is None or store is None:
-            return
-        model = getattr(agent, "model", None)
-        if not model:
-            return
-        from hermes_cli.runtime_provider_custom import session_provider_identity
-        from persistence.conversation.sessions import ReplaceSessionConfig
-        # A fallback serves this turn only: the column records it, the session's route stays the primary (#167360).
-        pre = getattr(agent, "_pre_agent_fallback", False) is True
-        primary = getattr(agent, "_pre_agent_primary_route" if pre else "_primary_runtime", None)
-        use_primary = (pre or getattr(agent, "_provider_fallback_active", False) is True) and isinstance(primary, dict) \
-            and bool(primary.get("provider") and primary.get("model"))
-        route = primary.get if use_primary else (lambda k: getattr(agent, k, None))
-        runtime = {
-            "provider": session_provider_identity(route("provider"), route("requested_provider"),
-                                                  route("base_url"), route("model")),
-            "base_url": route("base_url"),
-            "api_mode": route("api_mode"),
-            "model": route("model"),
-        }
-        runtime["fallback_active"] = pre or bool(getattr(agent, "_fallback_activated", False))
-        runtime = {k: v for k, v in runtime.items() if v not in (None, "")}
-        try:
-            row = store.sessions.get(session_id)
-            if not row:
-                return
-            # Legacy backfill: canonical Bot Chats created BEFORE the follow_profile_config contract existed
-            # carry no marker, yet they are still the plugin-owned forever-DM. The plugin's own identity
-            # rule is "the profile's session titled exactly 'Bot Chat'" (UNIQUE(title) makes that an exact
-            # registry, and pre-policy rows may be visible OR hidden), so mirror that rule here. Without
-            # this, every Bot Chat that already exists in the field stays pinned to its stale stored
-            # provider until the user deletes it — the exact live-report shape (#89497 / #94818).
-            config = dict(row.model_config)
-            gateway_runtime = dict(config.get("gateway_runtime") or {})
-            if pre and gateway_runtime.get("provider"):
-                runtime = {**gateway_runtime, "fallback_active": True}
-            if row.model == model and all(gateway_runtime.get(k) == v for k, v in runtime.items()):
-                return
-            config["gateway_runtime"] = runtime
-            store.sessions.replace_session_config(session_id, ReplaceSessionConfig(model_config=config, model=model))
-        except Exception:
-            logger.debug("Failed to sync gateway session model metadata", exc_info=True)
+        sync_session_model_from_agent(self.persistence, session_id, agent)
 
     async def _hmwa_resolve_session(self, event, source):
         """Resolve ``source`` to its session entry (topic recovery, internal-route guards, Telegram

@@ -1,9 +1,9 @@
 name: identyclaw-auth
 title: IdentyClaw Auth
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 73a9432445d19e4b70161fa7743da23a56740fa5
+sha: a038bc61f229c7cdf62398ec6b2726a3a2d07cca
 subdir: packages/auth
-version: "0.4.23"
+version: "0.4.27"
 description: >-
   Passport identity for Hermes: enroll a NEAR account, host-login JWT sessions,
   HOLA peer handshake, thin QR/MFSK encode-decode channel tools (@rodit/hola-*),
@@ -31,8 +31,12 @@ description: >-
   rejects no-nonce bodies 400 LOGIN_NONCE_REQUIRED); credentials (sidecar
   token, NEAR credentials-file) resolve via the active profile secret scope —
   an unscoped read under multiplexing fails closed to 'not configured', never
-  ambient os.environ; the Node child env is an explicit non-secret allowlist
-  (identity vars set only from the active profile); private keys stay on the
+  ambient os.environ; identity folders resolve from the active profile secrets
+  directory (optional IDENTYCLAW_SECRETS_DIR from secret_scope only) and that
+  resolved path is stamped onto the Node child; NEAR_RPC_URL is read with
+  secret_scope only and is not loaded from $HERMES_HOME/.env; the Node child
+  env is an explicit non-secret allowlist (identity vars set only from the
+  active profile); private keys stay on the
   host and are never sent to the API; Passport mint is a human
   checkout at purchase.identyclaw.com; no telemetry. No Anam/LiveKit/Recall
   secrets — those stay on the worker host.

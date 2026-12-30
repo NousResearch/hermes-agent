@@ -1,9 +1,9 @@
 name: identyclaw-webhooks
 title: IdentyClaw Webhooks + Passport A2A
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 73a9432445d19e4b70161fa7743da23a56740fa5
+sha: a038bc61f229c7cdf62398ec6b2726a3a2d07cca
 subdir: packages/webhooks
-version: "0.3.5"
+version: "0.3.9"
 description: >-
   Consolidated IdentyClaw peer platform for Hermes: RODiT-signed /hooks/wake and
   /hooks/agent (Ed25519 via the identyclaw-auth sidecar) plus Passport A2A beside
@@ -17,15 +17,17 @@ description: >-
   allowlist; cancel/push-config/subscribe stay trusted-only. Outbound
   identyclaw_a2a_call retries once on read timeout (same A2A messageId) and on
   HTTP 401 (clear JWT cache → remint → same messageId); peer timeout remains
-  config-bound (default 120s). Requires identyclaw-auth (>=0.4.23) with sidecar
+  config-bound (default 120s). Requires identyclaw-auth (>=0.4.27) with sidecar
   on :9910 (bearer token). Since rodit-auth-be
   11.0.0 the login nonce is compulsory: both peers of a Passport
   login need an 11.0.0+ sidecar (GET /api/login/timestamp issues a single-use
   nonce; no-nonce logins are rejected 400 LOGIN_NONCE_REQUIRED). Disclosure — opens a local HTTP listener for /hooks/*
   (default 127.0.0.1:9911; prefer profile config.extra host/port over env);
-  verifies inbound signatures via the localhost auth sidecar (secret_scope then
-  token file; redirects refused; non-loopback IDENTYCLAW_AUTH_HOST needs
-  opt-in); outbound send_rodit_webhook posts signed payloads only to https
+  verifies inbound signatures via the localhost auth sidecar (address and
+  token captured once at adapter create/connect while the profile is active;
+  secret_scope then token file; redirects refused; non-loopback IDENTYCLAW_AUTH_HOST needs
+  opt-in); A2A task handlers receive the caller identity so peers can find
+  their own tasks; outbound send_rodit_webhook posts signed payloads only to https
   public hosts with hook_path hooks/wake|hooks/agent; inbound user_id is the
   verified signer (optional IDENTYCLAW_HOOKS_ALLOWED_USERS); treat /hooks/agent
   and inbound A2A as untrusted peer content. A2A listener default bind is

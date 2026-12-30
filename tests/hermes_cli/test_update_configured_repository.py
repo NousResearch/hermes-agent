@@ -288,6 +288,63 @@ def test_agent_file_tool_cannot_write_config(hermes_home):
     assert err is not None and "config" in err.lower()
 
 
+def test_default_type_and_type_without_url_keep_todays_commands(hermes_home):
+    for body in (
+        "updates:\n  repository_type: gitlab\n",
+        "updates:\n  repository_type: nope\n",
+        "updates:\n  repository_url: \"\"\n  repository_type: gitlab\n",
+    ):
+        _write_config(hermes_home, body)
+        assert repo.configured_repository_url() is None
+        assert repo.apply_fetch_args(None, False, "origin/main", "main") == [
+            "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main",
+        ]
+
+
+def test_git_and_gitlab_clone_urls(hermes_home):
+    _write_config(hermes_home, "updates:\n  repository_type: git\n  repository_url: https://git.example.com/group/repo\n")
+    assert repo.configured_repository_url() == "https://git.example.com/group/repo"
+    _write_config(hermes_home, "updates:\n  repository_type: gitlab\n  repository_url: https://gitlab.example.com/group/repo.git\n")
+    assert repo.configured_repository_url() == "https://gitlab.example.com/group/repo.git"
+
+
+def test_invalid_type_with_url_stops(hermes_home):
+    _write_config(hermes_home, "updates:\n  repository_type: svn\n  repository_url: https://gitlab.example.com/group/repo.git\n")
+    with pytest.raises(repo.RepositoryUrlError, match="git or gitlab"):
+        repo.configured_repository_url()
+
+
+@pytest.mark.parametrize("pasted, clone", [
+    ("https://gitlab.example.com/platform/mirrors/hermes-agent/-/tree/main",
+     "https://gitlab.example.com/platform/mirrors/hermes-agent.git"),
+    ("https://gitlab.example.com:8443/platform/mirrors/hermes-agent/?ref=main#readme",
+     "https://gitlab.example.com:8443/platform/mirrors/hermes-agent.git"),
+    ("https://gitlab.example.com/platform/mirrors/hermes-agent/",
+     "https://gitlab.example.com/platform/mirrors/hermes-agent.git"),
+])
+def test_gitlab_web_url_normalizes(hermes_home, pasted, clone):
+    _write_config(hermes_home, f"updates:\n  repository_type: gitlab\n  repository_url: {pasted}\n")
+    assert repo.configured_repository_url() == clone
+
+
+def test_gitlab_web_url_with_credentials_is_refused(hermes_home):
+    _write_config(
+        hermes_home,
+        "updates:\n  repository_type: gitlab\n"
+        "  repository_url: https://user:secret@gitlab.example.com/group/repo/-/tree/main\n",
+    )
+    with pytest.raises(repo.RepositoryUrlError, match="credentials"):
+        repo.configured_repository_url()
+
+
+def test_web_url_before_gitlab_type_says_to_set_the_type(hermes_home):
+    _write_config(hermes_home, "updates:\n  check: true\n")
+    refusal = repo.config_set_refusal(
+        "updates.repository_url", "https://gitlab.example.com/group/repo/-/tree/main",
+    )
+    assert refusal is not None and "repository_type" in refusal
+
+
 def test_project_config_does_not_set_the_update_repository(hermes_home, tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
@@ -297,3 +354,64 @@ def test_project_config_does_not_set_the_update_repository(hermes_home, tmp_path
     monkeypatch.chdir(project)
     _write_config(hermes_home, "updates:\n  check: true\n")
     assert repo.configured_repository_url() is None
+
+
+def test_unset_history_fetch_still_names_origin(hermes_home):
+    _write_config(hermes_home, "updates:\n  check: true\n")
+    assert repo.history_fetch_remote_args() == ["origin"]
+    assert repo.promisor_origin_override() == ()
+
+
+def test_shallow_heal_uses_configured_repository(hermes_home, https_remote, tmp_path, monkeypatch):
+    url, bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    _write_config(hermes_home, f"updates:\n  repository_url: {url}\n")
+    checkout = tmp_path / "shallow"
+    subprocess.run(
+        ["git", "clone", "--depth", "1", url, str(checkout)], check=True, capture_output=True,
+        env={**os.environ, "GIT_SSL_CAINFO": str(cert)},
+    )
+    _git(checkout, "remote", "set-url", "origin", "https://127.0.0.1:1/unreachable.git")
+    origin_before = _git(checkout, "remote", "get-url", "origin")
+    from hermes_cli.gitlock import heal_shallow_history
+
+    assert heal_shallow_history(checkout, "main") is True
+    assert _git(checkout, "remote", "get-url", "origin") == origin_before
+    assert _git(checkout, "rev-parse", "HEAD") == _git(bare, "rev-parse", "main")
+
+
+def test_tag_refresh_uses_configured_repository(hermes_home, https_remote, tmp_path, monkeypatch):
+    url, bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    _write_config(hermes_home, f"updates:\n  repository_url: {url}\n")
+    checkout = tmp_path / "tagged"
+    subprocess.run(
+        ["git", "clone", "--no-tags", url, str(checkout)], check=True, capture_output=True,
+        env={**os.environ, "GIT_SSL_CAINFO": str(cert)},
+    )
+    _git(checkout, "remote", "set-url", "origin", "https://127.0.0.1:1/unreachable.git")
+    from hermes_cli.gitlock import fetch_full_commit_graph
+
+    fetch_full_commit_graph(checkout)
+    assert _git(checkout, "rev-parse", "v1.2.3") == _git(bare, "rev-parse", "v1.2.3")
+    assert "127.0.0.1:1" in _git(checkout, "remote", "get-url", "origin")
+
+
+def test_downgrade_guard_does_not_call_github(hermes_home, https_remote, tmp_path, monkeypatch):
+    url, bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    _write_config(hermes_home, f"updates:\n  repository_url: {url}\n")
+    checkout = tmp_path / "guard"
+    subprocess.run(
+        ["git", "clone", url, str(checkout)], check=True, capture_output=True,
+        env={**os.environ, "GIT_SSL_CAINFO": str(cert)},
+    )
+    _git(checkout, "remote", "set-url", "origin", "https://127.0.0.1:1/unreachable.git")
+    sha = _git(bare, "rev-parse", "main")
+
+    def _no_http(*_args, **_kwargs):
+        raise AssertionError("GitHub must not be contacted")
+
+    monkeypatch.setattr("urllib.request.urlopen", _no_http)
+    # The fixture tree has no runtime ledger, so a readable target predates it.
+    assert repo.mirror_runtime_verdict(["git"], checkout, sha) is True

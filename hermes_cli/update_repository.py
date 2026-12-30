@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 from hermes_cli.update_channel import STABLE_TAG_RE, is_canary_tag
 
 CONFIG_KEY = "updates.repository_url"
+TYPE_KEY = "updates.repository_type"
+_ALLOWED_TYPES = ("git", "gitlab")
 _ACCEPT_FILE = ".update_repository_accepted"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _HTTPS = re.compile(
@@ -88,20 +90,85 @@ def validate_repository_url(value: object) -> str:
     )
 
 
+def configured_repository_type(updates: Optional[dict] = None) -> str:
+    """``git`` or ``gitlab``. Missing, null, empty, and whitespace mean ``git``.
+
+    The type is read only when a URL is set. Callers that have no URL ignore it.
+    """
+    if updates is None:
+        from hermes_cli.config_effective import load_user_config_effective
+
+        loaded = (load_user_config_effective() or {}).get("updates")
+        updates = loaded if isinstance(loaded, dict) else {}
+    raw = updates.get("repository_type")
+    if _unset(raw):
+        return "git"
+    if not isinstance(raw, str):
+        raise RepositoryUrlError("updates.repository_type must be git or gitlab")
+    kind = raw.strip().lower()
+    if kind not in _ALLOWED_TYPES:
+        raise RepositoryUrlError("updates.repository_type must be git or gitlab")
+    return kind
+
+
+def normalize_repository_url(value: str, kind: str) -> str:
+    """Return the clone URL. ``gitlab`` also accepts a pasted project web URL."""
+    if kind != "gitlab":
+        return value
+    text = value.strip()
+    if "://" not in text:
+        return text
+    parts = urlsplit(text)
+    path = parts.path or ""
+    marker = path.find("/-/")
+    if marker != -1:
+        path = path[:marker]
+    path = path.rstrip("/")
+    if path and not path.endswith(".git"):
+        path += ".git"
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    userinfo = ""
+    if parts.username is not None:
+        userinfo = parts.username
+        if parts.password is not None:
+            userinfo += f":{parts.password}"
+        userinfo += "@"
+    return f"{parts.scheme}://{userinfo}{host}{path}"
+
+
+def _looks_like_gitlab_web_url(value: str) -> bool:
+    if "://" not in value:
+        return False
+    parts = urlsplit(value)
+    path = parts.path or ""
+    return "/-/" in path or bool(parts.query) or bool(parts.fragment)
+
+
 def configured_repository_url() -> Optional[str]:
-    """Validated URL only when the owner config actually sets one. Otherwise None.
+    """Validated clone URL only when the owner config actually sets one. Otherwise None.
 
     Reads the user file and managed overlay, not DEFAULT_CONFIG, so a missing
-    key stays missing. Invalid non-empty values raise RepositoryUrlError.
+    key stays missing. The type is ignored when the URL is unset. Invalid
+    non-empty values raise RepositoryUrlError.
     """
     from hermes_cli.config_effective import load_user_config_effective
 
     updates = (load_user_config_effective() or {}).get("updates")
-    raw = updates.get("repository_url") if isinstance(updates, dict) else None
+    updates = updates if isinstance(updates, dict) else {}
+    raw = updates.get("repository_url")
     if _unset(raw):
         _forget_acceptance()
         return None
-    return validate_repository_url(raw)
+    kind = configured_repository_type(updates)
+    if not isinstance(raw, str):
+        raise RepositoryUrlError("updates.repository_url must be an https or ssh git URL")
+    if any(ch.isspace() for ch in raw) or _CONTROL.search(raw) or raw.startswith("-"):
+        raise RepositoryUrlError(
+            "updates.repository_url must not contain whitespace, control characters, or start with '-'"
+        )
+    return validate_repository_url(normalize_repository_url(raw, kind))
 
 
 def config_set_refusal(key: str, value: str) -> Optional[str]:
@@ -110,10 +177,26 @@ def config_set_refusal(key: str, value: str) -> Optional[str]:
         from hermes_cli.config_language import display_language_error
 
         return display_language_error(value)
+    if key == TYPE_KEY:
+        if _unset(value) or value in ("null", '""'):
+            return None
+        if value.strip().lower() not in _ALLOWED_TYPES:
+            return "updates.repository_type must be git or gitlab"
+        return None
     if key != CONFIG_KEY or _unset(value) or value in ("null", '""'):
         return None
+    from hermes_cli.config_effective import load_user_config_effective
+
+    updates = (load_user_config_effective() or {}).get("updates")
+    updates = updates if isinstance(updates, dict) else {}
     try:
-        validate_repository_url(value)
+        kind = configured_repository_type(updates)
+    except RepositoryUrlError as exc:
+        return str(exc)
+    if kind != "gitlab" and isinstance(value, str) and _looks_like_gitlab_web_url(value):
+        return "Set updates.repository_type to gitlab before saving a GitLab project web URL"
+    try:
+        validate_repository_url(normalize_repository_url(value, kind))
     except RepositoryUrlError as exc:
         return str(exc)
     return None
@@ -237,6 +320,68 @@ def announce_update_origin(origin_url: Optional[str], *, assume_yes: bool, is_fo
         return is_fork
     confirm_source_change(origin_url, url, assume_yes=assume_yes)
     return False
+
+
+def history_fetch_remote_args() -> list[str]:
+    """Remote arguments for the shallow-history and tag refresh fetch.
+
+    Unset key: ``["origin"]``, the command used today. Set key: protocol flags,
+    ``--``, and the configured URL. Origin's stored URL is not changed.
+    """
+    url = configured_repository_url()
+    if url is None:
+        return ["origin"]
+    # Protocol flags are added by run_git, before the fetch subcommand.
+    return ["--", url]
+
+
+def promisor_origin_override() -> tuple[str, ...]:
+    """Command-scope origin URL for lazy partial-clone fetches while the key is set.
+
+    Git's promisor remote is ``origin``. Overriding ``remote.origin.url`` for one
+    process keeps a later blob fetch on the configured repository without writing
+    ``.git/config``. Empty when the key is unset, so today's commands stay the same.
+    """
+    url = configured_repository_url()
+    if url is None:
+        return ()
+    return (*GIT_PROTOCOL_ARGS, "-c", f"remote.origin.url={url}")
+
+
+def mirror_runtime_verdict(git_cmd, root: Path, sha: str) -> Optional[bool]:
+    """Whether ``sha`` predates the gateway runtime, using local objects or the configured repository.
+
+    True: schema sources are present and none define the runtime ledger.
+    False: the ledger marker is present.
+    None: the answer is unknown. Callers keep the guard's existing unknown handling.
+    GitHub is not contacted.
+    """
+    from hermes_cli.update_downgrade_guard import SCHEMA_SOURCES, _RUNTIME_SCHEMA_MARKER
+
+    url = configured_repository_url()
+    if url is None or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None
+    present = subprocess.run(
+        [*git_cmd, "cat-file", "-e", f"{sha}^{{commit}}"], cwd=root, capture_output=True,
+        env=mirror_git_env(), check=False, timeout=30,
+    )
+    if present.returncode != 0:
+        fetched = subprocess.run(
+            [*git_cmd, *GIT_PROTOCOL_ARGS, "fetch", "--no-tags", "--no-recurse-submodules", "--", url, sha],
+            cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=mirror_git_env(), check=False, timeout=120,
+        )
+        if fetched.returncode != 0:
+            return None
+    grep = subprocess.run(
+        [*git_cmd, "grep", "-q", "-F", _RUNTIME_SCHEMA_MARKER, sha, "--", *SCHEMA_SOURCES],
+        cwd=root, capture_output=True, env=mirror_git_env(), check=False, timeout=30,
+    )
+    if grep.returncode == 0:
+        return False
+    if grep.returncode == 1:
+        return True
+    return None
 
 
 def configured_fetch_args(depth_args: list[str], refspec: str) -> Optional[list[str]]:

@@ -87,6 +87,12 @@ def _refuses(git_cmd: list[str], root: Path, target: str, repository: str) -> bo
         return result.stdout if result is not None and result.returncode == 0 else None
 
     def remote(sha: str):
+        from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url, mirror_runtime_verdict
+        try:
+            if configured_repository_url() is not None:
+                return mirror_runtime_verdict(git_cmd, root, sha)
+        except RepositoryUrlError:
+            return None
         return _github_predates_runtime(repository, sha, get_hermes_home() / "source-checks" / "release-runtime.json")
     # read: what is local is asked without the promisor walk a missing-object lookup costs (#148759).
     return would_refuse(root, target, git=git, remote=remote, read=read)

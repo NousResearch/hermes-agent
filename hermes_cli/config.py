@@ -2907,7 +2907,7 @@ def set_config_value(key: str, value: str, force: bool = False):
         from hermes_cli.config_key_notices import unknown_subkey_refusal
         _exit_invalid(unknown_subkey_refusal(key, suggestion))
 
-    if key in ("display.language", "updates.repository_url"):
+    if key in ("display.language", "updates.repository_url", "updates.repository_type"):
         from hermes_cli.update_repository import config_set_refusal
         if refusal := config_set_refusal(key, value):
             _exit_invalid(refusal)

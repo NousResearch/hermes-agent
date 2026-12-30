@@ -8,6 +8,7 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
+import { $pendingBotOpen, getBotOpenGeneration } from '@/plugins/hermes-bots/shared'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $desktopBoot, completeDesktopBoot } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -361,6 +362,19 @@ it('targets the agent pinned for the draft on screen, not the ambient profile', 
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))
   expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'default' })
   profile.$newChatRoute.set(null)
+})
+
+it('starts with the agent whose card was just clicked while its chat is still on the way (#179294)', () => {
+  onTestFinished(() => $pendingBotOpen.set(null))
+  const view = render(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
+  const generation = getBotOpenGeneration()
+
+  act(() => $pendingBotOpen.set({ generation, key: 'alpha::default' }))
+  act(() => void fireEvent.click(view.container.querySelector('.portal-new-session-main')!))
+
+  expect(profile.newSessionInAgent).toHaveBeenCalledExactlyOnceWith({ connectionId: 'alpha', profile: 'default' })
+  // The clicked chat must not land on top of the new one.
+  expect(getBotOpenGeneration()).toBeGreaterThan(generation)
 })
 
 it('starts blank with the saved default agent on this machine and keeps remote defaults separate', () => {

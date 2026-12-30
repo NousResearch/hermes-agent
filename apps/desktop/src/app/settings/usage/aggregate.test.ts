@@ -73,6 +73,7 @@ it('sums totals and nullable counters', () => {
     total_actual_cost: 3,
     total_api_calls: 2,
     total_cache_read: 5,
+    total_cache_write: 0,
     total_estimated_cost: 7,
     total_input: 16,
     total_output: 4,
@@ -145,4 +146,57 @@ it('returns a well-formed empty period for no responses', () => {
     skills: { top_skills: [] },
     totals: { total_input: 0, total_sessions: 0 }
   })
+})
+
+it('preserves the cache split across agents and ranks models by their full token volume', () => {
+  const merged = mergeUsageAnalytics(
+    [
+      response({
+        daily: [{ ...daily('2026-12-12', 10, 5), cache_read_tokens: 900, cache_write_tokens: 20 }],
+        by_model: [
+          {
+            api_calls: 1,
+            estimated_cost: 0,
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_tokens: 900,
+            cache_write_tokens: 20,
+            model: 'cached',
+            sessions: 1
+          }
+        ],
+        totals: { ...response().totals, total_input: 10, total_output: 5, total_cache_read: 900, total_cache_write: 20 }
+      }),
+      response({
+        daily: [{ ...daily('2026-12-12', 100, 5), cache_read_tokens: 10, cache_write_tokens: 30 }],
+        by_model: [
+          {
+            api_calls: 1,
+            estimated_cost: 0,
+            input_tokens: 100,
+            output_tokens: 5,
+            cache_read_tokens: 10,
+            cache_write_tokens: 30,
+            model: 'uncached',
+            sessions: 1
+          }
+        ],
+        totals: { ...response().totals, total_input: 100, total_output: 5, total_cache_read: 10, total_cache_write: 30 }
+      })
+    ],
+    7
+  )
+  expect(merged.daily[0]).toMatchObject({
+    input_tokens: 110,
+    output_tokens: 10,
+    cache_read_tokens: 910,
+    cache_write_tokens: 50
+  })
+  expect(merged.totals).toMatchObject({
+    total_input: 110,
+    total_output: 10,
+    total_cache_read: 910,
+    total_cache_write: 50
+  })
+  expect(merged.by_model.map(row => row.model)).toEqual(['cached', 'uncached'])
 })

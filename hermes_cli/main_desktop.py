@@ -1116,7 +1116,8 @@ def _installed_desktop_launch_target(desktop_dir: Path, packaged_executable: Pat
     """
     if sys.platform != "darwin":
         return packaged_executable
-    _refresh_installed_desktop_apps(desktop_dir)
+    if not parked_update.update_waits(desktop_dir):  # else ``release/`` is the old build
+        _refresh_installed_desktop_apps(desktop_dir)
     rebuilt_hash = _app_asar_hash(packaged_executable.parents[2])
     for app in _installed_desktop_apps():
         if rebuilt_hash is not None and _app_asar_hash(app) == rebuilt_hash:

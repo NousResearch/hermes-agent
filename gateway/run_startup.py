@@ -18,7 +18,7 @@ from contextlib import nullcontext, suppress
 from functools import partial
 from pathlib import Path
 from agent.i18n import t
-from gateway.config import Platform
+from gateway.config import Platform, platform_served
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
 from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
 from gateway.platforms.base import BasePlatformAdapter
@@ -1028,7 +1028,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         # reminder would be unactionable monitoring noise (#115439).
         non_messaging = {Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK}
         has_messaging = any(
-            cfg.enabled and platform not in non_messaging for platform, cfg in self.config.platforms.items()
+            platform_served(cfg) and platform not in non_messaging for platform, cfg in self.config.platforms.items()
         )
         if has_messaging and not any(os.getenv(v) for v in allowed_vars) and not any(
             os.getenv(v, "").lower() in {"true", "1", "yes"} for v in allow_all_vars
@@ -1227,7 +1227,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         for platform, platform_config in self.config.platforms.items():
             if await self._abort_startup_if_shutdown_requested():
                 return True, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
-            if not platform_config.enabled:
+            if not platform_served(platform_config):
                 continue
             # Multiplex: a platform enabled in the shared config.yaml may hold its token only in a
             # secondary profile's .env; an empty primary would queue a reconnect loop that never heals

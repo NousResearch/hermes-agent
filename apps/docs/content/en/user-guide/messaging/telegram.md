@@ -1333,6 +1333,19 @@ TELEGRAM_GROUP_ALLOWED_USERS="-1001234567890"
 TELEGRAM_GROUP_ALLOWED_CHATS="-1001234567890"
 ```
 
+### Send-only bot (`receive`)
+
+If another service owns the bot's inbound updates (for example, its webhook points at your own backend), set `receive: false`. Hermes keeps sending as the bot (`send_message`, `hermes send`, cron delivery, notices), but the gateway starts no polling and registers no webhook, so the two do not compete for updates:
+
+```yaml
+platforms:
+  telegram:
+    enabled: true
+    receive: false         # default: true
+```
+
+`enabled: false` also stops the polling, but it switches sending off too. `receive` works the same way for every other messaging platform.
+
 ### Guest @mention bypass (`guest_mode`)
 
 In a typical setup, `group_allowed_chats` is a hard gate: messages from groups outside the list are silently dropped, even if a member explicitly @mentions the bot. That's the right default for support / team bots.

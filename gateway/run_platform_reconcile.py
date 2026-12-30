@@ -712,10 +712,10 @@ class GatewayPlatformReconcileMixin:
     def _primary_platform_wanted(self, platform, platform_config) -> bool:
         """Boot's and the reconcile's one filter: enabled, and under multiplex only with a credential in
         the default profile's own secrets (a secondary may own the token instead)."""
-        from gateway.config import Platform
+        from gateway.config import Platform, platform_served
         from gateway.run import _platform_has_bot_credential
         from hermes_cli.pool_claim import is_pool_unclaimed
-        if not platform_config.enabled or (platform is Platform.RELAY and is_pool_unclaimed()):
+        if not platform_served(platform_config) or (platform is Platform.RELAY and is_pool_unclaimed()):
             return False  # an unclaimed warm-pool slot has no login to provision the relay with
         return not self._multiplex_on() or _platform_has_bot_credential(platform, platform_config)
 
@@ -1114,9 +1114,10 @@ class GatewayPlatformReconcileMixin:
         """The build print of every one of *platforms* a named profile wants: enabled, with a credential in
         its own scope."""
         from contextvars import copy_context
+        from gateway.config import platform_served
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-            wanted = {p: c for p, c in platforms.items() if c.enabled and _platform_has_bot_credential(p, c)}
+            wanted = {p: c for p, c in platforms.items() if platform_served(c) and _platform_has_bot_credential(p, c)}
             ctx = copy_context()
         return await asyncio.to_thread(
             ctx.run, lambda: {p: self._secondary_build_print(profile_home, p, c) for p, c in wanted.items()})
@@ -1268,9 +1269,10 @@ class GatewayPlatformReconcileMixin:
     # ``unavailable``: wanted, yet no adapter runs or is queued (no plugin/dependency, refused claim,
     # non-retryable connect failure). Every other state needs nothing a restart would add.
     def _primary_platform_states(self) -> dict:
+        from gateway.config import platform_served
         failed = getattr(self, "_failed_platforms", None) or {}
         states = {p.value: ("connected" if p in self.adapters else "retrying" if p in failed
-                            else "disabled" if not c.enabled
+                            else "disabled" if not platform_served(c)
                             else "unavailable" if self._primary_platform_wanted(p, c) else "not_configured")
                   for p, c in self.config.platforms.items()}
         for name in getattr(self, "_primary_blocked_platforms", None) or {}:
@@ -1278,7 +1280,7 @@ class GatewayPlatformReconcileMixin:
         return states
 
     def _secondary_platform_states(self, profile_name: str) -> dict:
-        from gateway.config import SHARED_LISTENER_MIRROR_PLATFORMS, Platform
+        from gateway.config import SHARED_LISTENER_MIRROR_PLATFORMS, Platform, platform_served
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
         cfg = (getattr(self, "_profile_configs", None) or {}).get(profile_name)
         home = (self._served_profile_homes or {}).get(profile_name)
@@ -1290,7 +1292,7 @@ class GatewayPlatformReconcileMixin:
         with _profile_runtime_scope(home, hydrate_secrets=False):
             for p, c in cfg.platforms.items():
                 states[p.value] = (
-                    "connected" if p in live else "retrying" if p in queued else "disabled" if not c.enabled
+                    "connected" if p in live else "retrying" if p in queued else "disabled" if not platform_served(c)
                     # Served through the default profile's listener / shared ingress (startup's skips).
                     else "shared" if p is Platform.RELAY or p.value in SHARED_LISTENER_MIRROR_PLATFORMS
                     else "unavailable" if _platform_has_bot_credential(p, c) else "not_configured")

@@ -315,7 +315,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                         await adapter.send_document(chat_id=chat_id, file_path=media_path, metadata=_thread_meta)
                 except Exception as e:
                     logger.warning("[%s] Post-stream media delivery failed: %s", adapter.name, e)
-            await send_addresses(adapter, chat_id, addresses, _thread_meta)
+            await send_addresses(adapter, event, session_key, addresses, _thread_meta)
         return captioned
 
 
@@ -398,10 +398,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         # they succeeded — mirrors the ``not agent_result.get("failed")`` completed-turn guard.
         if not deliver_media:
             return True
+        event = self._queued_ledger_event(source, inbound_message_id, session_key)
+        event.message_id = event_message_id
         await self._deliver_media_from_response(
-            response, MessageEvent(text="", source=source, message_id=event_message_id), adapter,
-            thread_metadata=metadata, session_key=session_key,
-        )
+            response, event, adapter, thread_metadata=metadata, session_key=session_key)
         return True
 
     def _queued_ledger_event(self, source: SessionSource, inbound_message_id: Optional[str],

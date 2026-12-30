@@ -23,7 +23,7 @@ from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
-from gateway.reply_images import HTML_IMAGE_TAG_PATTERN, IMAGE_URL_MARKERS as _IMAGE_URL_MARKERS, MD_IMAGE_TAG_PATTERN, session_seen, unseen_as_text
+from gateway.reply_images import HTML_IMAGE_TAG_PATTERN, IMAGE_URL_MARKERS as _IMAGE_URL_MARKERS, MD_IMAGE_TAG_PATTERN, send_addresses, session_seen, sort_pictures
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -1493,6 +1493,7 @@ class _ExtractedResponse:
     force_document_attachments: bool
     pre_extract: str
     staging_failed: bool = False
+    addresses: str = ""  # pictures that are not fetched, as text for a message of their own
 
 
 _PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -2437,13 +2438,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return _collect_history_media_paths(history)
 
     async def _bounded_history_media_paths_for_session(
-            self, session_key: str, read: Optional[Callable[[str], Any]] = None, *,
+            self, session_key: str, read: Optional[Callable[[str], Any]] = None, *, admitted: Any = None,
             effect: str = "delivering bare local file path(s) without history dedup") -> Any:
-        """Run best-effort history lookup (``read``: another reader of the session) in a bounded isolated daemon thread."""
+        """Run best-effort history lookup (``read``: another reader, in its slot ``admitted``) in a bounded isolated daemon thread."""
         def _fail_open(reason: str, *, exc_info: bool = False) -> None:
-            logger.warning("[%s] " + reason + " %s; " + effect, self.name, session_key, exc_info=exc_info)
-        admission = _HISTORY_MEDIA_LOOKUP_ADMISSION
-        if not admission.acquire(blocking=False):
+            logger.warning(f"[%s] {reason} %s; {effect}", self.name, session_key, exc_info=exc_info)
+        admission = admitted or _HISTORY_MEDIA_LOOKUP_ADMISSION
+        if not admitted and not admission.acquire(blocking=False):
             _fail_open("Media-delivery history lookup capacity exhausted for")
             return None
         loop = asyncio.get_running_loop()
@@ -4096,9 +4097,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 "[%s] Failed to send error notification to user: %s", self.name, notify_err, exc_info=True)
         return _thread_metadata
 
-    async def _deliver_attachments(self, event: MessageEvent, extracted: _ExtractedResponse,
-                                   metadata: dict[str, Any], *, anything_sent: bool,
-                                   record_delivery: Callable) -> None:
+    async def _deliver_attachments(
+        self, event: MessageEvent, extracted: _ExtractedResponse, metadata: dict[str, Any], *,
+        anything_sent: bool, record_delivery: Callable, session_key: Optional[str] = None) -> None:
         """Send image URLs, MEDIA files and bare local files (human-paced) on the CURRENT transport,
         like the final text: a reconnect can retire this adapter mid-turn. Results feed ``record_delivery``."""
         live = self._final_delivery_adapter(event.source)
@@ -4111,9 +4112,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event, media_files, local_files,
             force_document_attachments=extracted.force_document_attachments,
             human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
+        if extracted.addresses:
+            record_delivery(await send_addresses(self, event, session_key, extracted.addresses, metadata))
         if extracted.staging_failed:
             await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
-        elif not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
+        elif not (anything_sent or images or local_files or media_files or extracted.addresses) and extracted.pre_extract.strip():
             logger.error("[%s] response_delivery_dropped: non-empty response "
                          "(%d chars) produced no delivered message or attachment "
                          "for %s (empty after extract, recovery yielded nothing).", self.name,
@@ -4144,7 +4147,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
             media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
-            images, text_content = self.extract_images(unseen_as_text(self, response, seen))
+            images, text_content, addresses = sort_pictures(self, response, seen)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
             # the body for extract_local_files below to pick up rather than silently dropped (#34517).
@@ -4165,7 +4168,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if local_files:
             logger.info("[%s] extract_local_files found %d file(s) in response", self.name, len(local_files))
         # Recover text only when extraction left no attachments (#29346).
-        if not (text_content or images or local_files or media_files):
+        if not (text_content or images or local_files or media_files or addresses):
             _recovered = _strip_media_directives(response).strip()
             if _recovered:
                 logger.warning("[%s] response_delivery_recovered: extract pipeline "
@@ -4178,7 +4181,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             before_staging = len(media_files) + len(local_files)
             media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
         return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
-            staging_failed=len(media_files) + len(local_files) < before_staging,
+            addresses=addresses, staging_failed=len(media_files) + len(local_files) < before_staging,
             local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547
 
     async def _fire_post_delivery_callback(self, session_key: str, generation: int | None) -> None:
@@ -4274,7 +4277,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     with contextlib.suppress(OSError):
                         os.remove(_tts_requested_path)
                 # Suspend the typing refresh before sending: a stalled acknowledgement must not keep typing alive.
-                if text_content or extracted.images or extracted.media_files or extracted.local_files \
+                if text_content or extracted.images or extracted.media_files or extracted.local_files or extracted.addresses \
                         or _tts_paths or _tts_caption_delivered:
                     self.pause_typing_for_chat(event.source.chat_id)
                 if text_content and not _tts_caption_delivered and not voice_only:
@@ -4284,7 +4287,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 await self._deliver_attachments(
                     event, extracted, _final_thread_metadata,
                     anything_sent=delivery_attempted or _tts_caption_delivered or voice_only,
-                    record_delivery=_record_delivery)
+                    record_delivery=_record_delivery, session_key=session_key)
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else (not response or voice_only)
             # Clean up the per-turn streaming-TTS flag.

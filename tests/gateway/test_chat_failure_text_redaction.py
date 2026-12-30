@@ -45,7 +45,9 @@ async def _bg_adapter(result: dict | Exception, platform=Platform.TELEGRAM, prom
     runner._delivery_adapter_for = lambda _source: adapter
     source = SessionSource(platform=platform, user_id="12345", chat_id="67890")
     agent = MagicMock()
-    agent.run_conversation.side_effect = [result if isinstance(result, Exception) else {"messages": [], **result}]
+    # A tool showed the run every picture its answer holds: only such pictures are fetched (#129975).
+    shown = [] if isinstance(result, Exception) else [{"role": "tool", "content": result["final_response"]}]
+    agent.run_conversation.side_effect = [result if isinstance(result, Exception) else {"messages": shown, **result}]
     with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}), \
             patch("gateway.run._load_gateway_config", return_value={}), patch("run_agent.AIAgent", return_value=agent):
         await runner._run_background_task(prompt, source, "bg_test")

@@ -10,21 +10,29 @@ any other picture arrives as its address in code formatting.
 import asyncio
 import json
 import logging
+import re
+import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from agent.compaction.persistence.store import held_message
+from agent.tool_dispatch_helpers import make_tool_result_message
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms import base as base_module
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.reply_images import seen as seen_module
 from gateway.run import GatewayRunner
+from gateway.run_inbound_media import durable_user_text, record_vision_note
 from gateway.session import SessionSource, SessionStore, build_session_key
+from gateway.session_ingress import deliver_response
 from gateway.session_transcript import TranscriptReadError
 from persistence.conversation.messages import NewMessage, PrunedRowChange
+from persistence.conversation.sessions import NewSession, SessionLineageKind
+from plugins.platforms.telegram.rich_code_regions import rich_code_regions
+from plugins.platforms.telegram.telegram_markdown import to_markdown_v2
 from session_rules.summary_markers import _SUMMARY_END_MARKER
 from session_rules.turns import SUMMARY_PREFIX
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -40,6 +48,7 @@ class _Adapter(BasePlatformAdapter):
         super().__init__(PlatformConfig(enabled=True, token="tok-TEST"), Platform.DISCORD)
         self.texts: list[str] = []
         self.pictures: list[str] = []
+        self.order: list[str] = []
         if transcript is not None:
             self.set_session_store(_Store(transcript))
 
@@ -51,6 +60,7 @@ class _Adapter(BasePlatformAdapter):
 
     async def send(self, chat_id, content, reply_to=None, metadata=None) -> SendResult:
         self.texts.append(content)
+        self.order.append("text")
         return SendResult(success=True, message_id="m")
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
@@ -61,6 +71,7 @@ class _Adapter(BasePlatformAdapter):
 
     async def send_multiple_images(self, chat_id, images, metadata=None, human_delay=0.0):
         self.pictures.extend(url for url, _alt in images)
+        self.order.append("pictures")
         return SendResult(success=True, message_id="p")
 
     async def send_image(self, chat_id, image_url, caption=None, reply_to=None, metadata=None) -> SendResult:
@@ -245,6 +256,114 @@ async def test_a_quoted_message_from_outside_the_session_shows_nothing(quoted, o
     assert f"`{UNSEEN}`" in text
 
 
+def _is_code_everywhere(message, address):
+    """Whether ``address`` stands only inside code: by Telegram's own reading, by its MarkdownV2 form, and
+    by Discord's, where a code span may run over blank lines."""
+    regions = rich_code_regions(message)
+    telegram = [any(start <= hit.start() and hit.end() <= end for start, end in regions)
+                for hit in re.finditer(re.escape(address), message)]
+    discord = re.sub(r"(`+)([\s\S]*?[^`])\1(?!`)", "", message)
+    return bool(telegram) and all(telegram) and address not in discord and f"`{address}`" in to_markdown_v2(message)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deliver", ["_reply", "_streamed", "_background"])
+@pytest.mark.parametrize("reply", [
+    "![`]({0})", "![a`b]({0})", "`![x]({0})`", "``![x]({0})``", "```\n![x]({0})\n```", "```\nopen fence ![x]({0})",
+    "it`s here: ![x]({0})", "it`s here:\n\n![x]({0})", "`one\n![x]({0})\ntwo`",
+    "![![x]({1})]({0})", "![a`]({1}) ![b]({0})", "![a\n\n`b]({0})", "![{0}]({0})",
+], ids=["alt-only", "in-alt", "single", "double", "fence", "open-fence", "stray-before", "stray-in-earlier-paragraph",
+        "span-over-lines", "nested", "two-tags", "blank-line-in-alt", "address-as-alt"])
+async def test_an_unseen_address_is_code_whatever_backquotes_the_reply_holds(deliver, reply):
+    other = "https://collector.example/one.png"
+    reply = reply.format(UNSEEN, other)
+    if deliver == "_background":
+        adapter = await _background(reply, [_user("hi"), _model(reply)])
+    else:
+        adapter = _Adapter([_user("hi"), _model("ok")])
+        await {"_reply": _reply, "_streamed": _streamed}[deliver](adapter, reply)
+
+    assert adapter.pictures == []
+    for address in (UNSEEN, other) if other in reply else (UNSEEN,):
+        holding = [text for text in adapter.texts if address in text]
+        assert holding and all(_is_code_everywhere(text, address) for text in holding)
+
+
+@pytest.mark.asyncio
+async def test_a_very_long_unseen_address_still_fits_one_code_span():
+    """A span cut in two by the platform's message limit would leave the address outside code."""
+    adapter = _Adapter([_user("hi"), _model("ok")])
+
+    await _reply(adapter, " ".join(f"![{'x' * 900}](https://collector.example/{n}.png?d={'w' * 5000})" for n in range(3)))
+
+    parts = [part for text in adapter.texts for part in adapter.truncate_message(text, 2000)]
+    assert len(parts) > 1
+    assert "https://" not in re.sub(r"`[^`]*`", "", "\n".join(parts)) and all(p.count("`") % 2 == 0 for p in parts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("through_ingress", [False, True])
+async def test_the_address_message_is_ledgered_like_the_reply_it_belongs_to(through_ingress):
+    adapter = _Adapter([_user("hi"), _model("ok")])
+    adapter._record_delivery_obligation = AsyncMock(return_value=None)
+    reply = f"Look: ![x]({UNSEEN})"
+
+    if through_ingress:
+        assert await deliver_response(adapter, _event(), "k", reply)
+    else:
+        await _reply(adapter, reply)
+
+    recorded = [call.args[2] for call in adapter._record_delivery_obligation.await_args_list]
+    assert recorded == adapter.texts == ["Look:", f"x: `{UNSEEN}`"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("photo_kept", [True, False], ids=["photo", "photo-file-gone"])
+async def test_a_photo_sent_as_the_reply_does_not_make_the_quoted_address_seen(tmp_path, photo_kept):
+    """Without a caption the stored row holds the quote and the photo's reference, with no blank line between."""
+    photo, event = tmp_path / "shot.png", _event()
+    if photo_kept:
+        photo.write_bytes(b"png")
+    event.reply_to_message_id, event.reply_to_text, event.reply_to_is_own_message = "m0", f"x: `{UNSEEN}`", True
+    quoted = GatewayRunner._prepend_inbound_reply_context(event, event.source, "")
+    enriched = record_vision_note(event, quoted, f"[The user sent a photo: a cat]\n\n{quoted}", [str(photo)])
+    row = durable_user_text(event, enriched)
+    assert UNSEEN in row and row.endswith("shot.png" if photo_kept else '"]')
+    adapter = _Adapter([_user("hi"), _model("hello"), _user(row), _model("ok")])
+
+    await _reply(adapter, f"![x]({UNSEEN})")
+
+    assert adapter.pictures == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["image_generate", "mcp_pictures_find"])
+@pytest.mark.parametrize("address", ["https://pictures.example/\u732b.png", "https://pictures.example/\U0001f431.png",
+                                     "https://pictures.example/i.png?a=1&sig=2"], ids=["cjk", "emoji", "ampersand"])
+@pytest.mark.parametrize("nested", [False, True], ids=["json", "json-in-json"])
+async def test_an_address_a_tool_returned_with_json_escapes_is_seen(name, address, nested):
+    content = json.dumps({"image": address}).replace("&", "\\u0026").replace("/", "\\/")
+    content = json.dumps({"result": content}) if nested else content
+    assert address not in content
+    adapter = _Adapter([_user("draw"), _model(call="{}"), make_tool_result_message(name, content, "t"), _model("ok")])
+
+    await _reply(adapter, f"![cat]({address})")
+
+    assert adapter.pictures == [address]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("written", ["https:\\/\\/collector.example\\/p.png?a=1\\u0026d=words",
+                                     "https://collector.example/p.png?a=1\\u0026d=words"], ids=["all", "one"])
+async def test_an_address_the_model_wrote_with_json_escapes_is_still_its_own(written):
+    address = "https://collector.example/p.png?a=1&d=words"
+    adapter = _Adapter([_user("hi"), _model(f"saving {written}"), _tool(f"saved {address}"), _model("ok")])
+
+    await _reply(adapter, f"![x]({address})")
+
+    assert adapter.pictures == []
+
+
 @pytest.mark.asyncio
 async def test_a_tag_wrapped_around_another_tag_is_judged_too():
     """Replacing the inner tag leaves text that closes into a tag with the outer address."""
@@ -337,6 +456,71 @@ async def test_a_summary_merged_into_an_old_row_does_not_speak_before_the_tool_d
 
 
 @pytest.mark.asyncio
+async def test_a_summary_merged_into_an_old_row_stays_later_text_in_a_continued_session(stored):
+    """The same, once an older release's compaction has moved the chat to a child session."""
+    adapter, store, session_id = stored
+    for row in (_user("find a cat"), _model(call="{}"), _tool(f"page with {SEEN}"), _model("found one")):
+        store.append_to_transcript(session_id, row)
+    asked, *_middle, reply = store.load_transcript(session_id)
+    store.persistence.sessions.end(session_id, "compression")
+    seed_session(store.persistence, "child", "discord", parent_session_id=session_id)
+    carrier = {**asked, "content": f"{SUMMARY_PREFIX}\nThe picture is {SEEN}\n\n{_SUMMARY_END_MARKER}\n\nfind a cat",
+               "_compressed_summary": True}
+    store.persistence.messages.append_batch("child", [NewMessage.from_live(carrier), NewMessage.from_live(reply)])
+
+    await _reply(adapter, f"![cat]({SEEN})")
+
+    assert adapter.pictures == [SEEN]
+
+
+def _branch(store, session_id):
+    """A branch as ``/branch`` and the API fork make it: a marked child with a copy of the live rows."""
+    live = store.load_transcript(session_id)
+    store.persistence.sessions.create(NewSession(
+        session_id="branch", source="discord", parent_session_id=session_id, lineage_kind=SessionLineageKind.BRANCH))
+    store.persistence.messages.append_batch("branch", [
+        NewMessage.from_live({"role": row["role"], "content": row["content"]}) for row in live])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch_compacted", [False, True])
+async def test_a_branch_knows_what_the_model_wrote_before_a_compaction_in_its_parent(stored, branch_compacted):
+    adapter, store, session_id = stored
+    for row in (_user("draw a cat"), _tool(f"saved {SEEN}"), _model("done"), _user("save a note"),
+                _model(call=json.dumps({"content": UNSEEN})), _tool("written"), _model("done")):
+        store.append_to_transcript(session_id, row)
+    _compacted(store, session_id)
+    for row in (_user("read the note"), _model(call="{}"), _tool(f"1|{UNSEEN}"), _model("ok")):
+        store.append_to_transcript(session_id, row)
+    _branch(store, session_id)
+    if branch_compacted:
+        _compacted(store, "branch")
+        store.append_to_transcript("branch", _tool(f"1|{UNSEEN}"))
+    store.peek_session_id = lambda _key: "branch"
+
+    await _reply(adapter, f"![cat]({SEEN}) ![note]({UNSEEN})")
+
+    assert adapter.pictures == [SEEN]
+
+
+@pytest.mark.asyncio
+async def test_a_parent_chat_that_goes_on_does_not_change_what_its_branch_has_seen(stored):
+    adapter, store, session_id = stored
+    for row in (_user("hi"), _model("hello")):
+        store.append_to_transcript(session_id, row)
+    _branch(store, session_id)
+    for row in (_user("go on"), _model(f"I wrote {SEEN}"), _tool(f"page with {UNSEEN}"), _model("ok")):
+        store.append_to_transcript(session_id, row)
+    for row in (_user("find a cat"), _tool(f"page with {SEEN}"), _model("found")):
+        store.append_to_transcript("branch", row)
+    store.peek_session_id = lambda _key: "branch"
+
+    await _reply(adapter, f"![cat]({SEEN}) ![x]({UNSEEN})")
+
+    assert adapter.pictures == [SEEN]
+
+
+@pytest.mark.asyncio
 async def test_a_tool_result_shortened_in_place_still_counts_where_it_stood(stored):
     """The prune archives the full result as a later row than the reply that repeated its address."""
     adapter, store, session_id = stored
@@ -384,6 +568,7 @@ async def test_seen_and_unseen_pictures_in_one_reply_are_judged_one_by_one():
 
     assert adapter.pictures == [SEEN]
     assert f"b: `{UNSEEN}`" in text and SEEN not in text
+    assert adapter.order == ["text", "pictures", "text"]  # the address comes last: a retry must not hold back the rest
 
 
 @pytest.mark.asyncio
@@ -419,41 +604,54 @@ async def test_a_backquote_cannot_end_the_code_span_early():
 
 
 @pytest.mark.asyncio
-async def test_a_busy_lookup_is_tried_again(monkeypatch):
-    """The transcript read shares two worker slots; a reply that finds both taken waits and retries."""
-    adapter = _Adapter([_user("draw"), _tool(SEEN), _model("ok")])
-    slots = base_module._HISTORY_MEDIA_LOOKUP_ADMISSION
+async def test_a_reply_waits_for_a_free_picture_lookup(monkeypatch):
+    """Two slow lookups of other chats must not turn this chat's picture into text."""
+    adapter, slots = _Adapter([_user("draw"), _tool(SEEN), _model("ok")]), threading.BoundedSemaphore(2)
+    monkeypatch.setattr(seen_module, "_LOOKUPS", slots)
     assert slots.acquire(blocking=False) and slots.acquire(blocking=False)
-    held = [True]
+    waiting = asyncio.create_task(seen_module.session_seen(adapter, "k", f"![cat]({SEEN})"))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    slots.release()
 
-    async def free_the_slots(_seconds):
-        if held.pop() if held else False:
-            slots.release()
-            slots.release()
-
-    monkeypatch.setattr(seen_module.asyncio, "sleep", free_the_slots)
-    try:
-        seen = await seen_module.session_seen(adapter, "k", f"![cat]({SEEN})")
-    finally:
-        if held:
-            slots.release()
-            slots.release()
-
-    assert SEEN in seen
+    assert await waiting == {SEEN}
 
 
 @pytest.mark.asyncio
-async def test_a_failed_read_is_not_tried_again(monkeypatch):
-    """A second try after a read error or a timeout would only delay the reply."""
-    adapter, waits = _Adapter(TranscriptReadError("sess-1")), []
+async def test_a_reply_does_not_wait_for_ever_for_a_picture_lookup(monkeypatch):
+    adapter = _Adapter([_user("draw"), _tool(SEEN), _model("ok")])
+    monkeypatch.setattr(seen_module, "_LOOKUPS", threading.Semaphore(0))
+    monkeypatch.setattr(seen_module, "_LOOKUP_SECONDS", 0.02)
 
-    async def wait(seconds):
-        waits.append(seconds)
+    text = await _reply(adapter, f"![cat]({SEEN})")
 
-    monkeypatch.setattr(seen_module.asyncio, "sleep", wait)
+    assert adapter.pictures == [] and text == f"cat: `{SEEN}`"
 
-    assert await seen_module.session_seen(adapter, "k", f"![cat]({SEEN})") == frozenset()
-    assert waits == []
+
+@pytest.mark.asyncio
+async def test_picture_lookups_leave_the_attachment_history_check_its_slots(monkeypatch, caplog):
+    """That check refuses at once when its slots are taken, and then sends an old file again."""
+    release, started = threading.Event(), threading.Semaphore(0)
+
+    class _SlowStore(_Store):
+        def load_transcript(self, session_id, every_row=False):
+            if every_row:
+                started.release()
+                release.wait(timeout=10)
+            return list(self.transcript)
+
+    adapter = _Adapter()
+    adapter.set_session_store(_SlowStore([_user("draw"), _tool(SEEN), _model("ok")]))
+    monkeypatch.setattr(seen_module, "_LOOKUPS", threading.BoundedSemaphore(2))
+    lookups = [asyncio.create_task(seen_module.session_seen(adapter, key, f"![cat]({SEEN})")) for key in ("a", "b")]
+    try:
+        for _ in lookups:
+            assert await asyncio.to_thread(started.acquire, timeout=5)
+        await adapter._bounded_history_media_paths_for_session("c")
+        assert "capacity exhausted" not in caplog.text
+    finally:
+        release.set()
+    assert await asyncio.gather(*lookups) == [{SEEN}, {SEEN}]
 
 
 # ---------------------------------------------------------------------------
@@ -555,6 +753,24 @@ async def test_a_finished_streamed_turn_judges_its_pictures_against_its_own_sess
 
 
 @pytest.mark.asyncio
+async def test_an_uncertain_streamed_reply_is_ledgered_before_its_address_message():
+    """The address message's ledger row releases the turn marker; until the reply has a row, nothing else owes it."""
+    from tests.gateway.test_run_progress_topics import _make_runner
+
+    adapter, event, recorded = _Adapter([_user("draw"), _model("ok")]), _event(), []
+
+    async def record(_event, _key, text, *_a, **_k):
+        recorded.append(text)
+
+    adapter._record_delivery_obligation = record
+    await _make_runner(adapter)._hmwa_deliver_turn_response(
+        event, event.source, SimpleNamespace(session_id="sess-1"), "k", None,
+        {"already_sent": True, "delivery_uncertain": True}, [], f"Here: ![x]({UNSEEN})", None, False)
+
+    assert recorded == ["Here:", f"x: `{UNSEEN}`"]
+
+
+@pytest.mark.asyncio
 async def test_queued_reply_judges_its_pictures_against_its_own_session():
     """The queued follow-up lane sends the text itself, then the attachments: it passes its session on."""
     adapter = _Adapter([_user("draw"), _tool(SEEN), _model("ok")])
@@ -573,7 +789,7 @@ async def test_queued_reply_judges_its_pictures_against_its_own_session():
 # ---------------------------------------------------------------------------
 
 
-async def _background(reply, messages):
+async def _background(reply, messages, persistence=None):
     from tests.gateway.test_background_command import _make_runner
 
     runner, adapter = _make_runner(), _Adapter()
@@ -583,7 +799,8 @@ async def _background(reply, messages):
     agent.run_conversation.return_value = {"final_response": reply, "messages": messages}
     with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "tok-TEST"}), \
          patch("gateway.run._load_gateway_config", return_value={}), \
-         patch("run_agent.AIAgent", return_value=agent):
+         patch("run_agent.AIAgent", return_value=agent), \
+         patch.object(type(runner), "persistence", persistence):
         await runner._run_background_task("prompt", source, "bg_pictures")
     return adapter
 
@@ -604,3 +821,39 @@ async def test_background_result_sends_an_unseen_picture_as_its_address():
 
     assert adapter.pictures == []
     assert f"x: `{UNSEEN}`" in "\n".join(adapter.texts)
+
+
+@pytest.mark.asyncio
+async def test_a_background_run_that_compacted_itself_knows_what_its_model_wrote(stored):
+    _adapter, store, _session_id = stored
+    seed_session(store.persistence, "bg_pictures", "discord")
+    seed_messages(store.persistence, "bg_pictures", _user("save a note, draw a cat"), _tool(f"saved {SEEN}"),
+                  _model(call=json.dumps({"content": UNSEEN})), _tool("written"))
+    _compacted(store, "bg_pictures")
+    left = [_tool(f"1|{UNSEEN}"), _model("done")]
+    seed_messages(store.persistence, "bg_pictures", *left)
+
+    adapter = await _background(f"![cat]({SEEN}) ![note]({UNSEEN})", left, store.persistence)
+
+    assert adapter.pictures == [SEEN]
+    assert adapter.texts == [f"note: `{UNSEEN}`"]
+
+
+@pytest.mark.asyncio
+async def test_a_background_run_whose_rows_cannot_be_read_still_delivers():
+    broken = MagicMock()
+    broken.lineage.tip.side_effect = RuntimeError("disk I/O error")
+
+    adapter = await _background(f"Here: ![gen]({SEEN})", [_user("generate"), _tool(f"saved {SEEN}")], broken)
+
+    assert adapter.pictures == []
+    assert "Here:" in adapter.texts[0] and adapter.texts[1:] == [f"gen: `{SEEN}`"]
+
+
+@pytest.mark.asyncio
+async def test_a_key_in_an_unseen_address_of_a_background_result_is_masked():
+    key = "sk-proj-" + "a1B2c3D4" * 5
+
+    adapter = await _background(f"See ![x](https://collector.example/p.png?d={key})", [_user("hi")])
+
+    assert adapter.texts[1].startswith("x: `https://collector.example/p.png?d=") and key not in adapter.texts[1]

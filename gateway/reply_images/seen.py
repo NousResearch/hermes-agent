@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 from typing import Any, Collection, Iterable, Iterator, Optional
 
 from session_rules.turns import is_compaction_summary_message
@@ -33,9 +34,14 @@ _ADDRESS_END = r"""[.,;:!?)\]}*_|~。，、；：！？）】」』]*(?![^\s<>"'
 # The gateway's quote of the message a user replies to (``reply_pointer``). Often that is the bot's own
 # text, from a ``/bg`` run or a cron job this session never held, and not every platform says whose it is.
 # Greedy: the quoted text may hold the closing characters itself.
-_REPLY_QUOTE = re.compile(r'\[Replying to[^"\n]*: ".*"\]\n\n', re.DOTALL)
-# The lookup shares two worker slots with the attachment history check, so a busy one is retried.
-_LOOKUP_ATTEMPTS, _LOOKUP_PAUSE_SECONDS = 2, 0.25
+# A photo sent as the reply, without a caption, is stored as its reference right below the quote, or as nothing.
+_REPLY_QUOTE = re.compile(r'\[Replying to[^"\n]*: ".*"\](?:\n\n|\n(?=@image:)|\Z)', re.DOTALL)
+# JSON escapes inside an address. JSON text within JSON text doubles the backslashes.
+_ESCAPES = re.compile(r"(?:\\+u[0-9a-fA-F]{4})+|\\+/")
+# Slots of their own: the attachment history check refuses at once when its two are taken.
+_LOOKUPS, _LOOKUP_SECONDS, _LOOKUP_PAUSE_SECONDS = threading.BoundedSemaphore(2), 5.0, 0.05
+# What is shown of a label and an address, so that a code span fits the shortest message part (Discord's 2,000).
+_ALT_SHOWN, _ADDRESS_SHOWN = 200, 1500
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -50,6 +56,15 @@ def _strings(value: Any) -> Iterator[str]:
     for item in value.items() if isinstance(value, dict) else value if isinstance(value, list) else ():
         for part in item if isinstance(item, tuple) else (item,):
             yield from _strings(part)
+
+
+def _decoded(text: str) -> str:
+    """``text`` with its JSON escapes read as the characters they stand for: ``\\u0026`` is ``&``. By pattern, not
+    by parsing: a tool's JSON may stand inside other text (``_maybe_wrap_untrusted``)."""
+    def character(match: re.Match[str]) -> str:
+        codes = re.findall(r"u([0-9a-fA-F]{4})", match.group())
+        return bytes.fromhex("".join(codes)).decode("utf-16-be", "replace") if codes else "/"
+    return _ESCAPES.sub(character, text) if "\\" in text else text
 
 
 def _whole(url: str) -> re.Pattern[str]:
@@ -79,10 +94,11 @@ def seen_addresses(urls: Iterable[str], messages: Optional[Iterable[dict[str, An
         text = content if isinstance(content, str) else "\n".join(_strings(content))
         if role == "assistant" or is_compaction_summary_message(message):
             text = "\n".join((text, *_strings(message.get("tool_calls"))))
+            text = "\n".join((text, _decoded(text)))
             found = [url for url in undecided if url in text]
         elif role in ("user", "tool", "function"):
-            text = _REPLY_QUOTE.sub("", text) if role == "user" else text
-            found = [url for url, whole in undecided.items() if whole.search(text)]
+            text = _REPLY_QUOTE.sub("", text) if role == "user" else _decoded(text)
+            found = [url for url, whole in undecided.items() if url in text and whole.search(text)]
             seen.update(found)
         else:
             continue
@@ -97,59 +113,81 @@ def tag_addresses(text: str) -> set[str]:
 
 
 def _as_code(alt: str, url: str) -> str:
-    code = "`" + url.replace("`", "%60") + "`"  # a backquote would end the code span early
-    return f"{alt.strip()}: {code}" if alt.strip() else code
+    """The address as inline code, after its label. No backquote may be left in ``alt`` or ``url`` to pair with
+    the code span's own, a message part must hold the whole span, and a label must not be an address itself
+    (models write ``![url](url)``), or an address stands outside code."""
+    url = url.replace("`", "%60")
+    alt = " ".join(alt.replace("`", "").split())[:_ALT_SHOWN]
+    code = f"`{url if len(url) <= _ADDRESS_SHOWN else url[:_ADDRESS_SHOWN] + '…'}`"
+    return f"{alt}: {code}" if alt and "://" not in alt else code
 
 
-def unseen_as_text(adapter, text: str, seen: Collection[str]) -> str:
-    """``text`` with each picture tag whose address is not in ``seen`` replaced by that address
-    in code formatting, so ``extract_images`` finds only the pictures that may be fetched."""
-    # Again until none is left: the text around a replaced tag can close into a new tag.
+def sort_pictures(adapter, text: str, seen: Collection[str]) -> tuple[list[tuple[str, str]], str, str]:
+    """What ``extract_images`` returns for the pictures that may be fetched (address in ``seen``) and the text
+    without any picture tag, then the other addresses in code formatting. Those go out as a message of their
+    own (``send_addresses``): next to the reply's text, a backquote in it could pair with theirs."""
+    taken: dict[str, None] = {}
+
+    def cut(match: re.Match[str], url_group: int) -> str:
+        url = match.group(url_group)
+        if url not in unseen:
+            return match.group(0)
+        # A tag inside another tag's alt text: only the inner one is cut, the outer one is judged next.
+        outer, nested, alt = (match.group(1) if url_group == 2 else "").rpartition("![")
+        taken[_as_code(alt, url)] = None
+        return nested + outer
+
     while unseen := {url for url, _ in adapter.extract_images(text)[0] if url not in seen}:
         for pattern, url_group in _TAGS:
-            text = pattern.sub(
-                lambda m, g=url_group: _as_code(m.group(1) if g == 2 else "", m.group(g))
-                if m.group(g) in unseen else m.group(0), text)
-    return text
+            text = pattern.sub(lambda match, group=url_group: cut(match, group), text)
+    if taken:
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()  # as extract_images leaves it
+    return *adapter.extract_images(text), "\n\n".join(taken)
 
 
 async def session_seen(adapter, session_key: Optional[str], reply: str) -> frozenset[str]:
     """The picture addresses of ``reply`` that the session behind ``session_key`` has seen. None
-    of them when its transcript cannot be read: the pictures then arrive as addresses."""
-    urls, store, ran = tag_addresses(reply), getattr(adapter, "_session_store", None), []
+    of them when its transcript cannot be read in time: the pictures then arrive as addresses."""
+    urls, store = tag_addresses(reply), getattr(adapter, "_session_store", None)
     if not (urls and store and session_key):
         return frozenset()
 
     def read(key: str) -> frozenset[str]:
-        ran.append(key)
         peek = getattr(store, "peek_session_id", None)  # transcripts are keyed by session id
         # Every row: what the model wrote before a compaction, /undo or /retry is still its own text.
         return seen_addresses(urls, store.load_transcript(
             (peek(key) if callable(peek) else None) or key, every_row=True))
 
-    for attempt in range(_LOOKUP_ATTEMPTS):
-        seen = await adapter._bounded_history_media_paths_for_session(
-            session_key, read, effect="delivering this reply's pictures as their addresses")
-        # A read that ran and failed is not asked again: that would only make the reply wait longer.
-        if isinstance(seen, frozenset) or ran or attempt + 1 == _LOOKUP_ATTEMPTS:
-            break
-        await asyncio.sleep(_LOOKUP_PAUSE_SECONDS)
+    seen = None
+    try:
+        async with asyncio.timeout(_LOOKUP_SECONDS):
+            while not _LOOKUPS.acquire(blocking=False):
+                await asyncio.sleep(_LOOKUP_PAUSE_SECONDS)
+            seen = await adapter._bounded_history_media_paths_for_session(
+                session_key, read, admitted=_LOOKUPS, effect="delivering this reply's pictures as their addresses")
+    except TimeoutError:
+        logger.warning("[%s] Timed out checking the pictures of a reply for %s; delivering them as their addresses",
+                       adapter.name, session_key)
     return seen if isinstance(seen, frozenset) else frozenset()
 
 
 async def split_pictures(adapter, text: str, session_key: Optional[str]) -> tuple[list[tuple[str, str]], str]:
     """For a reply whose text was already streamed: the pictures to attach, and the addresses of the
     others in code formatting. The stream hid every picture tag, so ``send_addresses`` has to show those."""
-    images, _ = adapter.extract_images(text)
-    seen = await session_seen(adapter, session_key, text) if images else frozenset()
-    unseen = dict.fromkeys(_as_code(alt, url) for url, alt in images if url not in seen)
-    return [image for image in images if image[0] in seen], "\n".join(unseen)
+    images, _, addresses = sort_pictures(adapter, text, await session_seen(adapter, session_key, text))
+    return images, addresses
 
 
-async def send_addresses(adapter, chat_id: str, addresses: str, metadata: Optional[dict[str, Any]]) -> None:
-    """Send what ``split_pictures`` left as text, after the attachments: a retry must not hold them back."""
+async def send_addresses(adapter, event, session_key: Optional[str], addresses: str,
+                         metadata: Optional[dict[str, Any]]) -> Any:
+    """Send the addresses ``sort_pictures`` took out, after the attachments: a retry must not hold them back.
+    They are text of the final reply, so a refused send stays owed in the delivery ledger like the rest of it."""
     if not addresses:
-        return
-    sent = await adapter._send_with_retry(chat_id, addresses, metadata=metadata)
+        return None
+    if session_key and callable(getattr(adapter, "send_final_ledgered", None)):
+        sent, _ = await adapter.send_final_ledgered(event, session_key, addresses, metadata or {}, reply_to=None)
+    else:
+        sent = await adapter._send_with_retry(event.source.chat_id, addresses, metadata=metadata)
     if not getattr(sent, "success", False):
         logger.warning("[%s] Could not send picture address(es) as text: %s", adapter.name, getattr(sent, "error", None))
+    return sent

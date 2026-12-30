@@ -730,7 +730,7 @@ class SessionTranscriptMixin(SessionStoreHost):
 
         ``repair_alternation`` (default) heals a durable user;user wedge once for live replay. The restart
         resume note passes False: that repair prunes the unanswered tool calls the note has to name.
-        ``every_row`` returns the stored rows of the whole lineage instead, archived and rewound ones included."""
+        ``every_row`` returns every stored row the conversation was built from instead (``every_stored_row``)."""
         if not self._persistence_for_session_id(session_id):
             return []
         session_id = self._follow_reroutes(session_id)
@@ -739,11 +739,11 @@ class SessionTranscriptMixin(SessionStoreHost):
             store = self._persistence_for_session_id(session_id)
             session_id = store.lineage.tip(session_id) or session_id
         try:
-            from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
+            from persistence.conversation.messages import ConversationRequest
             store = self._persistence_for_session_id(session_id)
             if every_row:
-                return [row.as_wire_row() for row in store.messages.read_transcript(
-                    session_id, TranscriptRead(view=TranscriptView.ALL, include_lineage=True))]
+                from gateway.reply_images import every_stored_row
+                return every_stored_row(store, session_id)
             return [m.as_openai_message() for m in store.messages.read_conversation(
                 session_id, ConversationRequest(repair_alternation=repair_alternation))]
         except Exception as e:

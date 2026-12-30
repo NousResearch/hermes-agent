@@ -217,7 +217,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # (kills the turn) and gateway_notify_interval. 0 = disable.
         # See #76354.
         "session_stall_timeout": 300,
-        "codex_app_server_initialize_timeout": 10,  # seconds; non-positive ignored, 10 used
+        "codex_app_server_initialize_timeout": 10,  # seconds; invalid, non-finite or too large keeps 10
         # Transcript-sanitiser heal escalation: after this many pre-send heal passes within a
         # 10-minute window, log one ERROR and queue a ONE-TIME out-of-band notice pointing at /debug
         # share or `hermes doctor` (status channel only; prompt cache untouched). 0 = no escalation

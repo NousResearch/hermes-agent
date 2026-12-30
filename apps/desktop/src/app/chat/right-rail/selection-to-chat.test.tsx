@@ -317,3 +317,25 @@ it.each([
   expect(refs).toEqual([])
   expect(inserts).toEqual(['`/w/ref.py:1`\n```\none\n```'])
 })
+
+it('sends a line reference again after a save that keeps the editor open', async () => {
+  let disk = CODE
+  stubFile(CODE, {
+    readFileText: async () => ({ binary: false, path: '/w/ref.py', text: disk, truncated: false }),
+    writeTextFile: async (path: string, text: string) => {
+      disk = text
+
+      return { path }
+    }
+  })
+  const { container } = render(<LocalFilePreview reloadKey={0} tabId="file:ref" target={REF_TARGET} />)
+  const view = await openEditor(container)
+  act(() => view.dispatch({ changes: { from: 0, insert: 'x' }, selection: { anchor: 0, head: 4 } }))
+  fireEvent.keyDown(view.contentDOM, { ctrlKey: true, key: 's' })
+  await waitFor(() => expect(disk).toBe(`x${CODE}`))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy())
+  await pressComposerChord()
+
+  expect(inserts).toEqual([])
+  expect(refs).toEqual(['@line:/w/ref.py:1'])
+})

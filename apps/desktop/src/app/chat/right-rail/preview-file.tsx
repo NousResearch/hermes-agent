@@ -1369,7 +1369,11 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   }
 
   // A restored draft can be older than the file just loaded, and no `conflict` says so.
-  const diskMatches = () => !conflict && baselineRef.current === state.text && previewFileIsWatched(sessionId)
+  // A save that keeps the editor open moves the baseline past the loaded text, and it is on disk too.
+  const savedTextRef = useRef<string | undefined>(undefined)
+
+  const diskMatches = () =>
+    !conflict && [state.text, savedTextRef.current].includes(baselineRef.current) && previewFileIsWatched(sessionId)
 
   const leaveEdit = useLeaveEdit({ editing, editorApi: editorRef, label: target.label, savingRef, tabId }, () => {
     setSaveError(null)
@@ -1435,6 +1439,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
       editor = 'open'
       baselineRef.current = outcome.writtenDraft
+      savedTextRef.current = outcome.writtenDraft
       setSavedEdit(editorKey)
       setConflict(null)
       notifyWorkspaceChanged()

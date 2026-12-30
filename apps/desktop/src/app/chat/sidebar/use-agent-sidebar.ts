@@ -18,6 +18,7 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import { $pinnedOrder, inPinnedOrder, rememberPinnedOrder } from '@/store/pinned-order'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
@@ -204,6 +205,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const portalNonExplicitShelf = useStore($portalNonExplicitShelfSessions)
   const portalNoProjectPreview = useStore($portalNoProjectPreviewSessions)
   const pinIds = useStore($pinnedSessionIds)
+  const pinnedOrder = useStore($pinnedOrder)
   const unconfirmed = useStore($unconfirmedPinWrites)
   const loading = useStore($sessionsLoading)
   const archivedLoading = useStore($archivedSessionsLoading)
@@ -429,8 +431,11 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       showArchived
         ? []
         : filterPortalSessions(
-            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner, installIdOf, row =>
-              isUnconfirmedPinWriteForRow(row, unconfirmed, installIdOf)
+            inPinnedOrder(
+              simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner, installIdOf, row =>
+                isUnconfirmedPinWriteForRow(row, unconfirmed, installIdOf)
+              ),
+              pinnedOrder
             ),
             statusFilter,
             dotStates,
@@ -444,11 +449,17 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       installIdOf,
       pinIds,
       pinWrites.value,
+      pinnedOrder,
       showArchived,
       statusFilter,
       unconfirmed
     ]
   )
+  // The first sight of a pinned chat gives it its slot, here where every machine's pins are listed.
+  useEffect(() => {
+    rememberPinnedOrder([...pinIds, ...pinnedBase.map(sessionPinId)])
+  }, [pinIds, pinnedBase])
+
   // Every row is handed these two sets, so each is a new object only when its members change: one
   // chat starting anywhere re-buckets the list, and must not redraw every row for it.
   const pinnedKey = JSON.stringify(pinnedBase.map(row => sessionRowKey(row)))

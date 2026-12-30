@@ -63,15 +63,15 @@ it('only opens on click and preserves the exact gateway and target profile', () 
   )
 })
 
-it('records an agent tap as an explicit open so the narrow Chats drawer can dismiss', () => {
+it('does not record an explicit open before openRosterBot fronts or opens the chat', () => {
   render(<SimplifiedBotChatRow agent={agent} />)
   const before = $userSessionOpenRevision.get()
   fireEvent.click(screen.getByRole('button', { name: 'Alpha' }))
 
-  // A Bot Chat that is already open is fronted inside Bot Mode, never through
-  // openSession, so the row itself has to record the user's open: the shell
-  // folds the narrow drawer on this revision.
-  expect($userSessionOpenRevision.get()).toBeGreaterThan(before)
+  // Cold opens record via openSession after prepareBotSource succeeds, and
+  // already-open fronts record inside focusWorkspaceOwnerSessionTile; tapping
+  // must not fold the narrow drawer prematurely while connecting or on error.
+  expect($userSessionOpenRevision.get()).toBe(before)
   expect(openRosterBot).toHaveBeenCalledTimes(1)
 })
 

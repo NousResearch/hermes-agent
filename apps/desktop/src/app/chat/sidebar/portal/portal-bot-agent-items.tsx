@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { lazy, Suspense } from 'react'
 
+import { togglePaneReveal } from '@/components/pane-shell'
 import { Codicon } from '@/components/ui/codicon'
 import {
   ContextMenuCheckboxItem,
@@ -168,22 +169,11 @@ export function PortalBotAgentItems({ agent, kit }: { agent: SimplifiedAgent; ki
   return (
     <>
       <kit.Separator />
-      <kit.Item
-        onSelect={() => {
-          noteUserSessionOpen()
-          void openRosterBot(bot, { intent: 'tab', label: agent.label })
-        }}
-      >
+      <kit.Item onSelect={() => void openRosterBot(bot, { intent: 'tab', label: agent.label })}>
         <Codicon aria-hidden name="go-to-file" size="1rem" />
         <span>Open in new tab</span>
       </kit.Item>
-      <kit.Item
-        disabled={!hasRecent}
-        onSelect={() => {
-          noteUserSessionOpen()
-          void openBotRecentSession(bot)
-        }}
-      >
+      <kit.Item disabled={!hasRecent} onSelect={() => void openBotRecentSession(bot)}>
         <Codicon aria-hidden name="history" size="1rem" />
         <span>Open recent session</span>
       </kit.Item>
@@ -213,7 +203,12 @@ export function PortalBotAgentItems({ agent, kit }: { agent: SimplifiedAgent; ki
       </kit.Item>
       <AgentSectionSubmenu agent={agent} kit={kit} onNewSection={row => $portalSectionBot.set(row)} />
       <kit.Separator />
-      <kit.Item onSelect={() => void openAgentScreen(owner.connectionId, owner.profile)}>
+      <kit.Item
+        onSelect={() => {
+          togglePaneReveal('sessions', 'close')
+          void openAgentScreen(owner.connectionId, owner.profile)
+        }}
+      >
         <Monitor aria-hidden />
         <span>{b.screen.menu}</span>
       </kit.Item>
@@ -263,7 +258,10 @@ export function PortalBotAgentDialogs() {
         <LazyGroupDialog
           bot={grouping}
           onClose={() => $portalGroupBot.set(null)}
-          onCreated={(group, origin) => openGroupChat(group, origin)}
+          onCreated={(group, origin) => {
+            noteUserSessionOpen()
+            openGroupChat(group, origin)
+          }}
         />
       ) : null}
       {filing ? (

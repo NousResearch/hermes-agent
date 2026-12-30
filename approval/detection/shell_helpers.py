@@ -164,7 +164,7 @@ def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
             alternate = _ALTERNATE_RE.match(match[4] or "")
             # `"${1:+word}"` is text of the body, `"${@+"$@"}"` the call's words.
             word = alternate and _PARAMETER_RE.fullmatch(alternate[2].strip('"'))
-            is_text = alternate and not (word and not re.match(":?[-=+]", word[4] or ""))
+            is_text = alternate and not (word and not re.match(":?[-=+?]", word[4] or ""))
             if quote and not is_text and parts[-1] == '"' and body.startswith('"', resume):
                 parts.pop()
                 resume += 1
@@ -190,10 +190,10 @@ def _pipeline_starts(command: str, starts: list[int]) -> list[int]:
 
 
 def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None, as_written: bool):
-    """Yield ``(line, as_code, moment)`` per call of a helper in *source*, which runs at *moment* (None: the
-    command itself, where each call has its own). *as_code* is the helper's text with the arguments as written:
-    a helper it calls may read them as code. A source that is such text (*as_written*) adds only what the calls
-    in it run, never the text around them, where a message would read as commands."""
+    """Yield ``(line, as_code, moment, is_read)`` per call of a helper in *source*, which runs at *moment* (None:
+    the command itself, where each call has its own). *as_code* is the helper's text with the arguments as
+    written: a helper it calls may read them as code. In a source that is such text (*as_written*) a message
+    would read as commands, so the rules read only the calls that run a program that reads code."""
     starts = sorted(_iter_shell_command_starts(source))
     begins = _pipeline_starts(source, starts)
     for start, end, word in _iter_shell_command_word_spans(source):
@@ -211,9 +211,8 @@ def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None
                 as_code, text = (_with_arguments(body, chosen, code_words) for chosen in (code_words, words))
             elif is_function and "|" not in pipeline:
                 continue  # nothing to fill in: the body is read where it stands
-            elif as_written and not is_function and not _code_spans(text):
-                text = " ".join([body, *words])
-            yield pipeline + text, as_code, at
+            is_read = not as_written or bool(_code_spans(text))
+            yield pipeline + text, as_code, at, is_read
 
 
 def inline_shell_helpers(command: str) -> str:
@@ -223,22 +222,23 @@ def inline_shell_helpers(command: str) -> str:
         return ""
     helpers = _Helpers(command)
     lines: dict[str, None] = {}
-    seen: set[tuple[str, str, tuple[int, bool]]] = set()
+    seen: set[tuple[str, str, tuple[int, bool], bool]] = set()
     room = _MAX_WRITTEN_CHARS
     sources: dict[tuple[tuple[int, bool] | None, bool], list[str]] = {(None, False): [command]}
     for _ in range(_MAX_NESTED_HELPERS if helpers.found else 0):
         written: dict[tuple[tuple[int, bool] | None, bool], list[str]] = {}
         for (moment, as_written), texts in sources.items():
-            for line, as_code, at in _written_out("\n".join(texts), helpers, moment, as_written):
-                if (line, as_code, at) in seen:
+            for line, as_code, at, is_read in _written_out("\n".join(texts), helpers, moment, as_written):
+                if (line, as_code, at, is_read) in seen:
                     continue
                 room -= 1 if line in lines else len(line)
                 if room < 0:
                     return "\n".join(lines)
-                seen.add((line, as_code, at))
-                lines[line] = None
-                written.setdefault((at, False), []).append(line)
-                if not line.endswith(as_code):
+                seen.add((line, as_code, at, is_read))
+                if is_read:
+                    lines[line] = None
+                    written.setdefault((at, False), []).append(line)
+                if not (is_read and line.endswith(as_code)):
                     written.setdefault((at, True), []).append(as_code)
         sources = written
     return "\n".join(lines)

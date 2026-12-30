@@ -47,14 +47,11 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
 
     probe = tmp_path / "probe.py"
     # The child's view goes to a file: browser_exec output is redacted, so an env dump on stdout
-    # would show its API keys as *** rather than what the child actually received. browser_exec also
-    # runs a trusted landed-URL probe afterwards; keep the FIRST run's view — that is the code's child.
+    # would show its API keys as *** rather than what the child actually received.
     child_view = tmp_path / "child.json"
-    probe.write_text("import json, os, sys, pathlib\n"
-                     f"p = pathlib.Path({str(child_view)!r})\n"
-                     "data = {'argv': sys.argv, 'stdin': sys.stdin.read(), 'env': dict(os.environ)}\n"
-                     "if not p.exists():\n"
-                     "    p.write_text(json.dumps(data), encoding='utf-8')\n"
+    probe.write_text("import json, os, sys\n"
+                     f"open({str(child_view)!r}, 'w', encoding='utf-8').write(json.dumps("
+                     "{'argv': sys.argv, 'stdin': sys.stdin.read(), 'env': dict(os.environ)}))\n"
                      "print('ok')\n",
                      encoding="utf-8")
     monkeypatch.setattr(bu, "_find_cli", lambda: [sys.executable, str(probe)])

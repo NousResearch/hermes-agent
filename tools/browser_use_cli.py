@@ -35,8 +35,8 @@ from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
-    daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
-    namespace_harness_dirs, sidecar_daemon_name)
+    daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_page_url,
+    harness_pid_file, namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
@@ -1123,98 +1123,28 @@ def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
         env["BH_OWNER"] = hashlib.sha256(conversation.encode()).hexdigest()[:20]
 
 
-# The trusted landed-URL observation: after browser_exec's code has run, a second, Hermes-authored
-# harness process reads the page the browser actually ended on; its report is checked against the same
-# backend-aware URL policy the literal pre-check uses. The marker is long and unlikely to occur in page
-# text, and only the probe process's own stdout is parsed, so page content cannot forge the report.
-_LANDED_URL_MARKER = "__HERMES_BROWSER_EXEC_LANDED_URL__:"
-# Env keys the model can influence in the first (untrusted) invocation that make a new harness process
-# load model-written workspace code (``$BH_AGENT_WORKSPACE/agent_helpers.py`` and its ``.env``) or log
-# into this call's target file: the probe must not inherit them, or a helper planted by the model could
-# rebind js/print and forge (or suppress) the landing report.
-_MODEL_CONTROLLED_PROBE_ENV = frozenset({"BH_AGENT_WORKSPACE", "BU_WORKSPACE", CREATED_TARGETS_ENV})
-# The probe gets whatever is left of the call's timeout budget, capped so a stuck probe cannot hold the
-# call open; a call with less than the floor left skips the probe (no observation = no claim).
-_LANDED_URL_PROBE_MAX_S = 30.0
-_LANDED_URL_PROBE_MIN_S = 1.0
-
-
-def _trusted_landing_probe_code() -> str:
-    """Hermes-authored probe reading window.location.href in a fresh harness process.
-
-    No caller code is present, so js/print/str are the harness's own helpers and cannot have been
-    rebound. The marker literal is split across a concatenation so the probe's source text never
-    contains it (the CLI echoes code in some modes; a source echo must not read as a landing report).
-    """
-    head, tail = _LANDED_URL_MARKER[:16], _LANDED_URL_MARKER[16:]
-    return f"print({head!r} + {tail!r} + str(js('window.location.href')))"
-
-
-def _landed_url(stdout: str) -> Optional[str]:
-    """Return the http(s) URL the trusted probe reported on its last marker line, or None."""
-    landed = None
-    for line in (stdout or "").splitlines():
-        idx = line.rfind(_LANDED_URL_MARKER)
-        if idx == -1:
-            continue
-        candidate = line[idx + len(_LANDED_URL_MARKER):].strip()
-        if candidate.lower().startswith(("http://", "https://")):
-            landed = candidate
-    return landed
-
-
-def _trusted_landed_url(cmd, env, timeout: float) -> Optional[str]:
-    """Run the trusted probe against the same session and return the landed URL, or None.
-
-    The probe runs the harness's own module entry (``cmd``, before ``harness_command`` wraps it with the
-    launcher that pins the approved workspace files) through the same managed process-group runner as
-    the main call, with the model-controlled workspace env stripped: the fresh namespace imports no
-    model-written helper, so its report cannot be rebound or poisoned. Any failure (timeout, launch
-    error, no marker, non-http landing) returns None — no observation, no claim; the caller keeps the
-    documented fail-open behavior (same as ``browser_cdp_tool._current_page_private_url``).
-    """
-    probe_env = {key: value for key, value in env.items() if key not in _MODEL_CONTROLLED_PROBE_ENV}
-    try:
-        proc = _run_cli_killing_process_group(cmd, _trusted_landing_probe_code(), probe_env, timeout)
-    except (subprocess.TimeoutExpired, OSError):
+def _landing_refusal(env: dict, *, local_sidecar: bool, local_browser: bool) -> Optional[str]:
+    """Why this call's output must be withheld: the page its tab ended on is one the browser may not open (an
+    address put together at run time, or a redirect; ``_code_url_verdict`` reads only the literals). None otherwise,
+    also when the daemon does not answer or drives no web page. Asked of the daemon, not of the script's helpers,
+    so nothing the script defined or printed answers for it."""
+    from tools.browser_url_policy import hybrid_routes_locally, landing_error  # health: allow PLC0415 -- as _code_url_verdict: the policy loads with the first browser call
+    url = harness_page_url(env)
+    if url is None:
         return None
-    return _landed_url(proc.stdout)
-
-
-def _landed_url_refusal(landed: str, *, local_sidecar: bool) -> Optional[str]:
-    """Refuse a landing that fails the browser URL policy, or None when the policy allows it.
-
-    Uses the backend-aware policy the literal pre-check uses (``evaluate_url_safety``): cloud-metadata
-    endpoints are refused on every posture, while a private address is refused only where the policy
-    refuses it (a cloud/CDP/remote-terminal browser without ``allow_private_urls``) and allowed where
-    main deliberately allows it (the hybrid local sidecar this call was routed to, a local Chromium with
-    a local terminal, ``browser.allow_private_urls``). The website blocklist applies to landings too.
-    """
-    from tools.browser_url_policy import evaluate_url_safety  # health: allow PLC0415 -- policy pulls website-policy/config modules; only a landing check needs it
-    err = evaluate_url_safety(landed, auto_local=local_sidecar)
-    if not err:
+    # A LOCAL browser beside a cloud provider may show what the hybrid sidecar may (a fallback, the real profile).
+    err = landing_error(url, auto_local=local_sidecar or (local_browser and hybrid_routes_locally(url)))
+    if err is None:
         return None
-    return (
-        f"{err.get('error', 'Blocked: unsafe URL')} — the browser ended on {landed!r} after the code ran, "
-        "so the page output was withheld. The pre-execution check only sees URL literals in the code; "
-        "this landing was reached at runtime (a constructed URL, or a redirect from the page that was "
-        "opened)."
-    )
+    logger.warning("browser_exec: output withheld, the page it ended on is refused: %s", err)
+    return (f"{err} The browser ended on that page after the code ran, so the output was withheld. The code's clicks, "
+            "typing and submits already happened: do not repeat them. Open another page to continue.")
 
 
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False, conversation: Optional[str] = None):
     """Run Python code through the browser-use CLI, and return its output. ``conversation`` (default
-    ``task_id``) owns the tab a call without ``session`` drives.
-
-    Security posture: URL literals in ``code`` are checked before anything runs, and after the code
-    finishes a separate trusted harness process (no model code, no model-controlled workspace env)
-    reports the page's final ``window.location.href``; if that landing fails the backend-aware URL
-    policy, the whole output is withheld. This is an END-STATE observation, not per-navigation
-    enforcement: code that navigates to a blocked address, prints its content, and navigates back to a
-    public page before the call ends is not caught, and neither are direct network requests the code
-    makes itself. If the probe cannot run, the output is returned as before (fail-open).
-    """
+    ``task_id``) owns the tab a call without ``session`` drives."""
     from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
@@ -1237,7 +1167,6 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if not cmd:
         return tool_error("browser-harness is missing from Hermes's Python environment. "
                           "Run `hermes update` to re-sync it.")
-    probe_cmd = cmd  # unwrapped module entry: the trusted probe must not go through the pinned launcher
 
     env = _base_subprocess_env()
     if session:
@@ -1312,17 +1241,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                     return {"error_result": tool_error(_STOPPED_BEFORE_START)}
                 voided.update(cloud_fallback)  # from here on the script may act in that browser
                 proc = _run_cli_killing_process_group(cmd, code, env, timeout)
-                remaining = timeout - (time.time() - started)
-                landed = None
-                if remaining >= _LANDED_URL_PROBE_MIN_S:
-                    landed = _trusted_landed_url(probe_cmd, env, min(remaining, _LANDED_URL_PROBE_MAX_S))
-                # Post-execution landing check (trusted probe, run inside dispatch). Withhold the whole
-                # output when the browser ended on a URL the navigation policy rejects; the check is
-                # backend-aware, so a private landing the policy allows (local Chromium, hybrid local
-                # sidecar, allow_private_urls) still passes.
-                if landed and (refusal := _landed_url_refusal(landed, local_sidecar=local_sidecar)):
-                    logger.warning("browser_exec output withheld: page ended on a URL the navigation policy rejects (%s)", landed)
-                    return {"error_result": tool_error(refusal)}
+                if refusal := _landing_refusal(env, local_sidecar=local_sidecar, local_browser=bot_desktop_browser):
+                    return {"error_result": tool_error(refusal, **cloud_fallback)}
                 return {"proc": proc}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(

@@ -106,6 +106,7 @@ def test_the_machine_that_systemd_runs_is_recognised(monkeypatch):
 
 
 @needs_choom
+@pytest.mark.skipif(not os.path.exists("/sys/fs/cgroup/cgroup.controllers"), reason="no cgroup v2 here")
 @pytest.mark.parametrize("group, marked", [("0", True), ("1", False)])
 def test_no_mark_where_one_kill_takes_the_whole_cgroup(group, marked, own_score, tmp_path, monkeypatch):
     """Kubernetes sets ``memory.oom.group`` on its containers. A marked idle command would be picked

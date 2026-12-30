@@ -90,10 +90,11 @@ def drop_inherited_oom_preference() -> None:
 def unscoped_oom_prefix() -> list[str]:
     """argv prefix that raises a command's OOM score where the command gets no scope of its own, in a
     container: the kernel then kills the command, not the larger gateway. Set before the command
-    starts, so it cannot allocate first. Empty off Linux; where one kill would end more than the
-    command (a systemd machine, where only a command in its own scope is marked,
-    ``_OOM_PREFERENCE_PREFIX``, and a cgroup with ``memory.oom.group``); and where ``choom`` is
-    missing or refused: it would exit without running the command."""
+    starts, so it cannot allocate first. Empty off Linux; on a systemd machine (only a command in its
+    own scope is marked there, ``_OOM_PREFERENCE_PREFIX``) and in a cgroup with ``memory.oom.group``,
+    where one kill would end more than the command; and where ``choom`` is missing or refused: it
+    would exit without running the command. A container with no cgroup of its own stays in its
+    caller's unit, which cannot be seen from inside."""
     global _unscoped_oom_prefix
     if not _IS_LINUX or os.path.isdir(_SYSTEMD_RUNTIME_DIR) or _oom_kill_takes_the_whole_cgroup():
         return []

@@ -1064,7 +1064,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         if sender_email and space_name:
             self._last_sender_by_chat[space_name] = _sender_token_key(msg)
         chat_type = "dm" if space_type in {"DIRECT_MESSAGE", "DM"} else "group"
-        text = restore_link_urls((msg.get("argumentText") or msg.get("text") or "").strip(), msg.get("formattedText"))
+        text = (msg.get("argumentText") or msg.get("text") or "").strip()
+        if not msg.get("slashCommand") and not text.startswith("/"):  # a command's arguments stay as typed
+            text = restore_link_urls(text, msg.get("formattedText"))
         # Slash command: emit MessageType.COMMAND with normalized text.
         slash = msg.get("slashCommand") or {}
         if slash:

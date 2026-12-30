@@ -14,6 +14,10 @@ async def test_the_agent_receives_a_labelled_link_with_its_url():
     msg["formattedText"] = "see (<https://jira.example/AIG-1646|AIG-1646>) and <https://docs.example/a|Docs> please"
     event = await GoogleChatAdapter(_base_config())._build_message_event(msg, env)
     assert event.text == "see ([AIG-1646](https://jira.example/AIG-1646)) and [Docs](https://docs.example/a) please"
+    # A command's arguments stay the words that were typed, as its handler expects.
+    msg["text"] = msg["argumentText"] = "/title AIG-1646"
+    msg["formattedText"] = "/title <https://jira.example/AIG-1646|AIG-1646>"
+    assert (await GoogleChatAdapter(_base_config())._build_message_event(msg, env)).text == "/title AIG-1646"
 
 
 def test_a_link_lands_on_the_linked_words_only():

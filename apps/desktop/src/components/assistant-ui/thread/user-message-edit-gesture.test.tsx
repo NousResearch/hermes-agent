@@ -25,7 +25,7 @@ afterEach(() => {
 
 stubThreadViewportSize()
 
-function Harness({ onEdit }: { onEdit: (message: AppendMessage) => Promise<void> }) {
+function Harness({ onEdit }: { onEdit?: (message: AppendMessage) => Promise<void> }) {
   const repository = ExportedMessageRepository.fromArray([userMessage(), assistantMessage()])
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
@@ -128,6 +128,19 @@ describe('tap on a sent message (#176642)', () => {
     // The control: the same bubble does open on a tap.
     press(text)
     expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
+  })
+
+  it('does nothing in a chat that takes no edits', async () => {
+    const failed = vi.fn((event: ErrorEvent) => event.preventDefault())
+    window.addEventListener('error', failed)
+    $touchPointer.set(true)
+    render(<Harness />)
+
+    press(await screen.findByText('edit me please'))
+    await settle()
+    window.removeEventListener('error', failed)
+    expect(failed).not.toHaveBeenCalled()
+    expect(editor()).toBeNull()
   })
 })
 

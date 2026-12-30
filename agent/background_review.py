@@ -12,6 +12,7 @@ import copy
 import json
 import logging
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -1528,7 +1529,7 @@ def _user_taught_nothing(
                 temperature=0, max_tokens=_ASK_FIRST_MAX_TOKENS, data_use=data_use_requirement(messages_snapshot),
                 fallback=False)
         answer = agent._strip_think_blocks(response.choices[0].message.content or "")
-        return answer.strip().lower().startswith("no")
+        return re.fullmatch(r"\W*no\W*", answer, re.IGNORECASE) is not None  # not "nothing" or "not sure"
     except (Exception, AuxiliaryExplicitCancellation) as exc:  # health: allow BLE001 -- a failed question never costs a review
         logger.info("Question before the background review got no answer: %s", exc)
         return False

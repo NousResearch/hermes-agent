@@ -27,6 +27,7 @@ class _Binding:
     name: str
     entry: Any
     asked: bool = False
+    revivable: bool = False
 
 
 _OUTSIDE = object()
@@ -57,7 +58,13 @@ def bind_policy(name) -> None:
     from tools.registry import registry  # health: allow PLC0415 -- avoid loading the registry at agent import
 
     if name and _current.get() == name:
-        _current.set(_Binding(name, registry.get_entry(name)))
+        entry = registry.get_entry(name)
+        revivable = False
+        if entry is None and name.startswith("mcp__"):
+            from tools.mcp.manager import awaits_revival  # health: allow PLC0415 -- keep MCP runtime lazy
+
+            revivable = awaits_revival(name)
+        _current.set(_Binding(name, entry, revivable=revivable))
 
 
 def expect_prompt():
@@ -90,9 +97,10 @@ def note_asked() -> None:
 
 def bind_revival(name: str, entry) -> None:
     """A parked MCP tool is registered after policy, by the revival path of this call or of a parallel
-    call that was checked while the tool was parked too."""
+    call that was checked while the tool was parked too. A tool that was missing for another reason (its server
+    stopped offering it) is not adopted when it comes back: nobody was asked about that one."""
     bound = _current.get()
-    if isinstance(bound, _Binding) and bound.name == name and bound.entry is None:
+    if isinstance(bound, _Binding) and bound.name == name and bound.revivable and bound.entry is None:
         _current.set(replace(bound, entry=entry))
 
 

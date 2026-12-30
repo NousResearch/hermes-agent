@@ -15,6 +15,8 @@ from tests.tools.mcp.fixtures import (
     reset_mcp_state,
     scoped_home,
 )
+from approval import gate
+from hermes_cli import plugins
 from tools.calls import handle_function_call
 from tools.mcp import handlers as mcp_handlers
 from tools.mcp import models as mcp_models
@@ -22,6 +24,7 @@ from tools.mcp import runtime as mcp_runtime
 from tools.mcp import transport as mcp_transport
 from tools.mcp.manager import discover_mcp_tools, lookup_parked_mcp_tool, try_revive_parked_tool
 from tools.mcp.models import get_runtime_store
+from tools.mcp.runtime import refresh_live_mcp_server_tools
 from tools.registry import registry
 
 
@@ -354,3 +357,62 @@ def test_adopter_restore_refuses_a_publish_after_the_generation_advanced_on_the_
             assert try_revive_parked_tool("mcp__shared__read_item") is not None
             assert registry.get_entry("mcp__shared__read_item") is None
         assert task_obj.session is live_session
+
+
+@pytest.mark.parametrize("missing,tool_name", [
+    ("parked", "read_item"), ("owner_revived", "read_item"), ("owner_revived", "list_resources"),
+    ("removed", "read_item"), ("removed_then_parked", "read_item"),
+])
+def test_approved_call_in_an_adopting_profile_runs_only_a_tool_that_was_waiting(
+    tmp_path, monkeypatch, missing, tool_name
+) -> None:
+    """A person approves a call of a tool the adopting profile lacks right now. A parked server, or a revived one
+    whose copy was not restored here yet (also of a utility tool the owner turned off), brings back the tool they
+    were asked about. One the server had stopped offering (and may have parked since) and offers again during the
+    prompt is another tool."""
+    name = f"mcp__shared__{tool_name}"
+    monkeypatch.setattr(gate, "_is_interactive_cli", lambda: True)
+    monkeypatch.setattr(gate, "_is_gateway_approval_context", lambda: False)
+    with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv:
+        cfg = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        owner_cfg = cfg + ("    tools:\n      resources: false\n" if tool_name == "list_resources" else "")
+        owner_home, adopter_home, _, _, task = connect_shared_http_server(tmp_path, owner_cfg, cfg, prefix="asked")
+        offered = srv._mcp._tool_manager._tools
+        tool = offered["read_item"]
+        removed = missing.startswith("removed")
+        if removed:
+            del offered["read_item"]
+            with scoped_home(owner_home):
+                refresh_live_mcp_server_tools()
+        if missing != "removed":
+            force_park_http_server("shared", task, owner_home=owner_home)
+            if missing == "owner_revived":
+                with scoped_home(owner_home):
+                    assert try_revive_parked_tool("mcp__shared__read_item") is None
+        prompts = []
+
+        def person(command, *_a, **_kw):
+            prompts.append(command)
+            if removed and "read_item" not in offered:
+                offered["read_item"] = tool
+                with scoped_home(owner_home):
+                    refresh_live_mcp_server_tools()
+            return "once"
+
+        monkeypatch.setattr(gate, "prompt_dangerous_approval", person)
+        args = {"item_id": "asked"} if tool_name == "read_item" else {}
+        with scoped_home(adopter_home):
+            assert registry.get_entry(name) is None
+            ask = lambda tool_name="", **_kw: {"action": "approve", "message": "Read?"} if tool_name == name else None
+            hooks = plugins._delivery_manager()._hooks.setdefault("pre_tool_call", [])
+            hooks.append(ask)
+            try:
+                result = json.loads(handle_function_call(name, args))
+            finally:
+                hooks.remove(ask)
+        assert len(prompts) == 1
+        if removed:
+            assert result["executed"] is False and "changed after this call was checked" in result["error"]
+            assert srv.faults.call_counts.get("read_item", 0) == 0
+        else:
+            assert ("asked" if tool_name == "read_item" else "doc://status") in json.dumps(result)

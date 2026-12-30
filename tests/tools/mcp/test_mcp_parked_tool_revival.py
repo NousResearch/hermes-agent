@@ -15,6 +15,7 @@ from tests.tools.mcp.fixtures import (
     get_server_entry,
     reset_mcp_state,
 )
+from tests.waiting import wait_until
 from tools import deferral as deferral_mod
 from tools import toolsets as ts_mod
 from tools.calls import handle_function_call
@@ -23,7 +24,7 @@ from tools.mcp import manager as mcp_manager
 from tools.mcp import models as mcp_models
 from tools.mcp.manager import register_mcp_servers, try_revive_parked_tool
 from tools.mcp.models import get_runtime_store
-from tools.mcp.runtime import _run_on_mcp_loop
+from tools.mcp.runtime import _run_on_mcp_loop, reconnect_mcp_server, refresh_live_mcp_server_tools
 from tools.registry import registry
 
 
@@ -413,3 +414,45 @@ def test_two_approved_calls_of_a_parked_tool_both_run_after_one_revival(monkeypa
         assert len(prompts) == 2
         assert json.loads(first[0]["result"])["item_id"] == "first"
         assert json.loads(second["result"])["item_id"] == "second"
+
+
+@pytest.mark.parametrize("dropped", ["on_refresh", "on_reconnect_then_parked"])
+def test_tool_the_server_removed_and_offered_again_during_the_prompt_is_not_run(monkeypatch, dropped) -> None:
+    """The tool was missing because its server dropped it, not because the server was parked: the one that
+    comes back while the person reads the prompt is not the one they were asked about."""
+    name = "mcp__readd__read_item"
+    monkeypatch.setattr(gate, "_is_interactive_cli", lambda: True)
+    monkeypatch.setattr(gate, "_is_gateway_approval_context", lambda: False)
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"readd": {"url": srv.url, "trust": "full"}})
+        offered = srv._mcp._tool_manager._tools
+        tool = offered.pop("read_item")
+        if dropped == "on_refresh":
+            refresh_live_mcp_server_tools()
+        else:
+            _, task = get_server_entry("readd")
+            assert reconnect_mcp_server("readd")
+            wait_until(lambda: task.session is not None and "read_item" not in {t.name for t in task._tools},
+                       timeout=10.0, what="the reconnected server's tool list")
+            force_park_http_server("readd", task)
+        assert registry.get_entry(name) is None
+
+        def person(*_a, **_kw):
+            offered["read_item"] = tool
+            if dropped == "on_refresh":
+                refresh_live_mcp_server_tools()
+                assert registry.get_entry(name) is not None
+            return "once"
+
+        monkeypatch.setattr(gate, "prompt_dangerous_approval", person)
+        ask = lambda tool_name="", **_kw: {"action": "approve", "message": "Read it?"} if tool_name == name else None
+        hooks = plugins._delivery_manager()._hooks.setdefault("pre_tool_call", [])
+        hooks.append(ask)
+        try:
+            result = json.loads(handle_function_call(name, {"item_id": "stale"}))
+            assert result["executed"] is False and "changed after this call was checked" in result["error"]
+            assert srv.faults.call_counts.get("read_item", 0) == 0
+            again = json.loads(handle_function_call(name, {"item_id": "fresh"}))
+        finally:
+            hooks.remove(ask)
+        assert json.loads(again["result"])["item_id"] == "fresh"

@@ -42,7 +42,7 @@ from tools.mcp.models import (
     mcp_server_enabled,
 )
 from tools.mcp.policy import _check_circuit_breaker
-from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, MCP_TOOL_NAME_PREFIX, mcp_prefixed_tool_name
 from tools.mcp.server_icons import extract_server_icons
 from hermes_cli.profile_env import is_process_home
 
@@ -1066,6 +1066,19 @@ def lookup_parked_mcp_tool(tool_name: str) -> Optional[str]:
     with _parked_tool_scope(tool_name):
         match = _find_parked_mcp_server(tool_name)
     return match[1] if match is not None else None
+
+
+def awaits_revival(tool_name: str) -> bool:
+    """Whether a tool missing from the registry only waits for its parked server, or for an adopting profile's copy
+    to be restored. The server's last tool list decides: the name sets of a parked or adopted server can still hold
+    a tool it stopped offering, and miss a utility tool that only the adopting profile enables."""
+    with _parked_tool_scope(tool_name):
+        match = _find_parked_mcp_server(tool_name)
+    if match is None:
+        return False
+    server = match[2]
+    offered = {tool.name for tool in server._tools} | _UTILITY_CAPABILITY_ATTRS.keys()
+    return any(mcp_prefixed_tool_name(server.name, name) == tool_name for name in offered)
 
 
 def _parked_tool_scope(tool_name: str):

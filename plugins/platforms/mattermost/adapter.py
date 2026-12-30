@@ -269,7 +269,19 @@ class MattermostAdapter(BasePlatformAdapter):
         if not self._base_url or not self._token:
             logger.error("Mattermost: URL or token not configured")
             return False
-        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), trust_env=gateway_trust_env())
+        # Same proxy rules as the standalone send path: MATTERMOST_PROXY first, then the
+        # standard env proxies. Session-level so the initial users/me check, every REST
+        # call and the WebSocket all take the same route; with no proxy resolved,
+        # trust_env keeps the standard environment handling.
+        from gateway.platforms.base import proxy_kwargs_for_aiohttp, resolve_proxy_url
+        proxy = resolve_proxy_url(platform_env_var="MATTERMOST_PROXY")
+        session_kwargs, request_kwargs = proxy_kwargs_for_aiohttp(proxy)
+        if "proxy" in request_kwargs:  # HTTP without aiohttp-socks: lift to the session
+            session_kwargs = {**session_kwargs, "proxy": request_kwargs["proxy"]}
+        if not session_kwargs:
+            session_kwargs = {"trust_env": gateway_trust_env()}
+        self._session = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=30), **session_kwargs)
         self._closing = False
         me = await self._api_get("users/me")
         if not me or "id" not in me:
@@ -839,3 +851,4 @@ def register(ctx) -> None:
         env_overrides=gateway_env.ENV_OVERRIDES,
         env_enable_credentials=gateway_env.ENV_ENABLE_CREDENTIALS, **gateway_env.AUTHZ,
     )
+

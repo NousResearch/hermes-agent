@@ -750,3 +750,60 @@ def test_configured_mattermost_bot_is_authorized(monkeypatch):
     assert runner._is_user_authorized(source) is False
     monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "mentions")
     assert runner._is_user_authorized(source) is True
+
+
+class TestMattermostConnectProxy:
+    """#179820: connect() applies MATTERMOST_PROXY to its session, like standalone send."""
+
+    async def _connect_capturing_session_kwargs(self, monkeypatch):
+        import aiohttp
+
+        captured = {}
+
+        class _FakeSession:
+            closed = False
+
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+            async def close(self):
+                self.closed = True
+
+        adapter = _make_adapter()
+        adapter._api_get = AsyncMock(return_value={"id": "bot1", "username": "bot"})
+        adapter._ws_loop = AsyncMock()
+        adapter._mark_connected = lambda: None
+        adapter._wire_plugin_handlers = lambda _handlers: None
+        monkeypatch.setattr(aiohttp, "ClientSession", _FakeSession)
+
+        assert await adapter.connect() is True
+        await adapter._ws_task
+        return captured
+
+    @pytest.mark.asyncio
+    async def test_connect_applies_mattermost_proxy(self, monkeypatch):
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                     "http_proxy", "https_proxy", "all_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("MATTERMOST_PROXY", "http://mm-proxy.example:8888")
+
+        captured = await self._connect_capturing_session_kwargs(monkeypatch)
+
+        # HTTP proxy is session-level (proxy=), or a connector when aiohttp-socks
+        # is installed; either way it must not fall back to trust_env alone.
+        assert captured.get("proxy") == "http://mm-proxy.example:8888" or "connector" in captured
+        assert captured.get("trust_env") is not True
+
+    @pytest.mark.asyncio
+    async def test_connect_without_proxy_keeps_trust_env(self, monkeypatch):
+        from gateway.platforms.base import gateway_trust_env
+
+        for name in ("MATTERMOST_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                     "http_proxy", "https_proxy", "all_proxy"):
+            monkeypatch.delenv(name, raising=False)
+
+        captured = await self._connect_capturing_session_kwargs(monkeypatch)
+
+        assert "proxy" not in captured
+        assert "connector" not in captured
+        assert captured.get("trust_env") == gateway_trust_env()

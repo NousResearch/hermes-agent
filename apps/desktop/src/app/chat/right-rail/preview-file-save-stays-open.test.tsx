@@ -16,12 +16,14 @@ const path = '/workspace/note.txt'
 const target = { kind: 'file' as const, label: 'note.txt', path, previewKind: 'text' as const, source: path, url: `file://${path}` }
 let disk = ''
 let afterRead: () => Promise<void> = async () => undefined
+let beforeWrite: () => Promise<void> = async () => undefined
 
 beforeEach(() => {
   // jsdom has no text layout, and CodeMirror measures on the first frame it gets.
   Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] })
   disk = 'on disk'
   afterRead = async () => undefined
+  beforeWrite = async () => undefined
   vi.stubGlobal('hermesDesktop', {
     readFileText: async () => {
       const text = disk
@@ -30,6 +32,7 @@ beforeEach(() => {
       return { binary: false, path, text, truncated: false }
     },
     writeTextFile: async (_file: string, content: string) => {
+      await beforeWrite()
       disk = content
 
       return { path }
@@ -122,4 +125,38 @@ it('does not take its own save for a change by someone else', async () => {
   disk = 'agent wrote'
   fileChanged(2)
   expect(await screen.findByRole('alert')).toBeTruthy()
+})
+
+it('runs a save asked for while another is still writing', async () => {
+  const { chord, type } = await openEditor()
+  let land: (() => void) | null = null
+  beforeWrite = () => new Promise(resolve => (land = resolve))
+
+  const writing = () => waitFor(() => expect(land).not.toBeNull())
+
+  const finish = () => {
+    const done = land!
+    land = null
+    done()
+  }
+
+  type('A')
+  chord('s')
+  await writing()
+  type('B')
+  chord('s')
+  finish()
+  await writing()
+  finish()
+  await saved('ABon disk')
+
+  type('C')
+  chord('s')
+  await writing()
+  chord('Enter')
+  finish()
+  await writing()
+  finish()
+  await screen.findByRole('button', { name: 'Edit' })
+  expect(disk).toBe('ABCon disk')
 })

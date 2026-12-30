@@ -73,6 +73,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
 import { MarkdownSpan } from './preview-math'
+import { type SaveRequest, useQueuedSave } from './preview-queued-save'
 import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
@@ -1467,8 +1468,10 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     closeAndReload()
   }
 
-  const saveEdit = async ({ force = false, stayOpen }: { force?: boolean; stayOpen: boolean }) => {
+  const saveEdit = async ({ force = false, stayOpen }: SaveRequest) => {
     if (saving) {
+      queueSave({ stayOpen })
+
       return
     }
 
@@ -1551,6 +1554,8 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       }
     }
   }
+
+  const queueSave = useQueuedSave(filePath, { conflict, editing, saveError, saving }, request => void saveEdit(request))
 
   // Rendered before the loading/error branches so a background re-read (file
   // watcher, workspace tick) can't unmount the editor and drop the draft. Uses

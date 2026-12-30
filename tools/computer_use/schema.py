@@ -125,7 +125,7 @@ _PROPERTIES: dict[str, Any] = {
         "items": {"type": "number"},
         "description": "zoom: [x1,y1,x2,y2] in captured pixels.",
     },
-    "from_zoom": {"type": "boolean", "description": "coordinate is in the last zoom image."},
+    "from_zoom": {"type": "boolean", "description": "single clicks: coordinate is in the last zoom image."},
     "menu_path": {
         "type": "array",
         "items": {"type": "string"},

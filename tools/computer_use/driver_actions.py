@@ -5,10 +5,40 @@
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from functools import partial
-from typing import Any
+from typing import Any, Optional
 
 from tools.computer_use.backend import ActionResult
+
+
+_ZOOM_CLICKS = frozenset({"click", "double_click", "right_click", "middle_click"})
+# The menu twins of tool._BLOCKED_KEY_COMBOS, plus power off. English labels only. "Restart" and a longer
+# "Shut Down ..." are ordinary app commands (a notebook's Kernel menu), so those count only in the Apple menu.
+_SYSTEM_MENU = re.compile(r"log ?out\b|empty (the )?(trash|(recycle )?bin)\b|(lock( screen)?|shut ?down|power off|reboot)$")
+_APPLE_MENU = re.compile(r"log ?out\b|lock screen|restart|shut ?down")
+
+
+def _menu_label(label: Any) -> str:
+    """As the user reads it: no accelerator marks, invisible characters or trailing dots."""
+    text = "".join(ch for ch in str(label) if ch not in "&_" and unicodedata.category(ch) != "Cf")
+    return " ".join(text.casefold().split()).rstrip(".\u2026 ")
+
+
+def reject_unsafe(action: str, args: dict[str, Any]) -> Optional[str]:
+    """JSON error for input refused at every approval level, else None. Runs before the approval prompt."""
+    if args.get("from_zoom") and action not in _ZOOM_CLICKS:
+        return json.dumps({"ok": False, "action": action, "code": "unsupported_action",
+                           "error": "from_zoom works for a single click only. Use full-window coordinates here."})
+    path = args.get("menu_path")
+    if action == "invoke_menu" and isinstance(path, list):
+        labels = [_menu_label(label) for label in path]
+        blocked = _APPLE_MENU if labels[:1] in (["apple"], ["\uf8ff"]) else _SYSTEM_MENU
+        if hit := next((raw for raw, label in zip(path, labels) if blocked.match(label) or _SYSTEM_MENU.match(label)), None):
+            return json.dumps({"error": f"blocked menu command: {hit!r}",
+                               "hint": "Logging out, locking, powering off and emptying the trash are hard-blocked."})
+    return None
 
 
 def _do_listing(backend, action, args, key, **_):

@@ -55,6 +55,17 @@ def test_shell_text_blocked_in_type_cannot_go_through_the_clipboard(monkeypatch)
     assert backend.calls == []
 
 
+def test_menus_cannot_reach_what_blocked_keys_cannot(monkeypatch):
+    monkeypatch.setattr(tool, "_request_approval", lambda action, a: None)
+    backend = _Desk()
+    for path in (["Apple", "Log Out Ada…"], ["Apple", "Restart…"], ["Finder", "Empty Trash…"], ["Session", "L&og\u200b Out", "Yes"],
+                 ["System", "Power Off"], ["\uf8ff", "Lock Screen"]):
+        assert "blocked menu command" in _handle(monkeypatch, backend, {"action": "invoke_menu", "menu_path": path})["error"], path
+    assert backend.calls == []
+    for path in (["Kernel", "Restart"], ["Kernel", "Shut Down Kernel"], ["File", "Export"], ["Edit", "Block Comment"]):
+        assert _handle(monkeypatch, backend, {"action": "invoke_menu", "menu_path": path})["ok"] is True, path
+
+
 def test_menus_run_only_in_the_captured_window_and_other_backends_say_unsupported(monkeypatch):
     monkeypatch.setattr(tool, "_request_approval", lambda action, a: None)
     backend = _Desk()
@@ -90,6 +101,10 @@ def test_zoom_points_are_never_sent_as_window_points():
     assert cua.sent == [("zoom", {"pid": 42, "window_id": 7, "x1": 10, "y1": 20, "x2": 30, "y2": 40, "session": "s"})]
     tool._dispatch(cua, "click", {"coordinate": [5, 6], "from_zoom": True})
     assert cua.sent[-1][1]["from_zoom"] is True
+    click = {"action": "click", "coordinate": [5, 6]}
+    for args in ({"action": "scroll", "coordinate": [5, 6]}, {"action": "drag", "from_coordinate": [5, 6], "to_coordinate": [7, 8]},
+                 {"action": "run_steps", "steps": [click, click]}, {"action": "program", "code": "click(5, 6)"}):
+        assert json.loads(tool._preflight(args["action"], {**args, "from_zoom": True}))["code"] == "unsupported_action"
     older = _Cua(reply, click_fields=())
     assert json.loads(tool._dispatch(older, "click", {"coordinate": [5, 6], "from_zoom": True}))["ok"] is False
     assert older.sent == []

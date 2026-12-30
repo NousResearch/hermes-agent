@@ -31,7 +31,7 @@ from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
-from tools.computer_use.driver_actions import ACTIONS as _DRIVER_ACTIONS
+from tools.computer_use.driver_actions import ACTIONS as _DRIVER_ACTIONS, reject_unsafe as _reject_driver_action
 from tools.computer_use.notebook import Dialog, Notebook, binding, established, lookup
 
 if TYPE_CHECKING:
@@ -71,6 +71,8 @@ def _canon_key_combo(keys: str) -> frozenset:
 
 def _reject_unsafe(action: str, args: dict[str, Any]) -> Optional[str]:
     """JSON error for hard-blocked input, else None. Runs BEFORE the approval prompt."""
+    if (err := _reject_driver_action(action, args)) is not None:
+        return err
     text = str(args.get("text") or "") if action in ("type", "clipboard_write") else ""
     if pat := next((p.pattern for p in _BLOCKED_TYPE_PATTERNS if p.search(text)), None):
         return json.dumps({"error": f"blocked pattern in {action} text: {pat!r}",

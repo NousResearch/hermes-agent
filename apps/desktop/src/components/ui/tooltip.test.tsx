@@ -1,6 +1,9 @@
-import { describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { suppressNonKeyboardFocusOpen } from './tooltip'
+import { middleClickHandlers } from '@/lib/middle-click'
+
+import { suppressNonKeyboardFocusOpen, Tip } from './tooltip'
 
 // Radix opens tooltips on ANY trigger focus; menus/dialogs restore focus to
 // their trigger on close, which left tips stuck open after a mouse pick (e.g.
@@ -70,5 +73,74 @@ describe('suppressNonKeyboardFocusOpen', () => {
     suppressNonKeyboardFocusOpen(pointer.event, 'pointer')
 
     expect(pointer.preventDefault).toHaveBeenCalledOnce()
+  })
+})
+
+// The tip is portaled out of the row's DOM, but React still bubbles its
+// synthetic events through the tree that opened it. A floating label must not
+// become a second hit area for the row underneath: clicking it resumes nothing,
+// and a middle gesture only counts when BOTH ends land on the row itself.
+describe('portaled tooltip content activation', () => {
+  afterEach(cleanup)
+
+  function Row({ onAction, onRow }: { onAction: () => void; onRow: () => void }) {
+    return (
+      <div data-testid="row" onClick={onRow} {...middleClickHandlers(onRow)}>
+        <Tip
+          hoverable
+          label={
+            <>
+              Floating <button onClick={onAction}>copy</button> path
+            </>
+          }
+          open
+        >
+          <button>row title</button>
+        </Tip>
+      </div>
+    )
+  }
+
+  const setup = (handlers: { onAction: () => void; onRow: () => void }) => {
+    render(<Row {...handlers} />)
+
+    return { row: screen.getByTestId('row'), tip: screen.getByRole('tooltip') }
+  }
+
+  it('does not activate the row when the floating label is clicked', () => {
+    const onRow = vi.fn()
+    const { tip } = setup({ onAction: vi.fn(), onRow })
+
+    fireEvent.click(tip)
+
+    expect(onRow).not.toHaveBeenCalled()
+  })
+
+  it('still runs a control inside the tip, exactly once', () => {
+    const onAction = vi.fn()
+    const onRow = vi.fn()
+    setup({ onAction, onRow })
+
+    fireEvent.click(screen.getByRole('button', { name: 'copy' }))
+
+    expect(onAction).toHaveBeenCalledOnce()
+    expect(onRow).not.toHaveBeenCalled()
+  })
+
+  it('activates a row only when a middle click starts and ends on it', () => {
+    const onRow = vi.fn()
+    const { row, tip } = setup({ onAction: vi.fn(), onRow })
+
+    fireEvent.pointerDown(tip, { button: 1 })
+    fireEvent.pointerUp(tip, { button: 1 })
+    expect(onRow).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(row, { button: 1 })
+    fireEvent.pointerUp(tip, { button: 1 })
+    expect(onRow).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(row, { button: 1 })
+    fireEvent.pointerUp(row, { button: 1 })
+    expect(onRow).toHaveBeenCalledOnce()
   })
 })

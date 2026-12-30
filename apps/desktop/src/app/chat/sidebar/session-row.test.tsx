@@ -249,6 +249,45 @@ describe('SidebarSessionRow', () => {
     })
   })
 
+  // The card (Inbox) title is a span inside the row button. Chromium gives an
+  // INLINE span no client/scroll box at all (`0/0`), so neither the marquee nor
+  // the overflow tip can see a clipped title; the flat row avoids that by
+  // blockifying its label.
+  describe('card title measurement box', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const title = 'A very long card title that the card cannot possibly fit'
+
+    const label = () => screen.getByText(title).closest('[data-slot="tooltip-trigger"]') as HTMLElement
+
+    /** Chromium: an inline layout box reports zero for both widths. Only a
+     *  blockified span reports the real overflow the browser paints. */
+    const modelInlineBox = (el: HTMLElement) => {
+      const blockified = ['block', 'inline-block', 'flex', 'grid'].some(name => el.classList.contains(name))
+
+      Object.defineProperty(el, 'clientWidth', { configurable: true, value: blockified ? 120 : 0 })
+      Object.defineProperty(el, 'scrollWidth', { configurable: true, value: blockified ? 420 : 0 })
+    }
+
+    it.each([false, true])('reveals a clipped title on hover (card=%s)', card => {
+      vi.useFakeTimers()
+      renderRow(makeSession({ title }), { card })
+
+      const el = label()
+      modelInlineBox(el)
+
+      act(() => {
+        fireEvent.pointerEnter(el)
+        vi.advanceTimersByTime(750)
+      })
+
+      expect(el.dataset.marquee).toBe('true')
+      expect(screen.getByRole('tooltip').textContent).toContain(title)
+    })
+  })
+
   // The Archived view reuses the row menu, and the menu needs the row's
   // archived state to label its shared verb Unarchive (#98813).
   it('forwards the archived state to the row menu', () => {

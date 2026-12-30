@@ -159,6 +159,13 @@ interface TooltipContentProps extends React.ComponentProps<typeof TooltipPrimiti
   boundary?: 'pane' | 'viewport'
 }
 
+/** The tip is portaled out of its row's DOM, but not out of its React tree: a
+ *  click on the floating label still bubbles to the row's resume/open handlers.
+ *  The tip is not a second hit area for the row (controls INSIDE it keep their
+ *  own handlers — they run before the event reaches this boundary), and a
+ *  middle click must land both its press and its release on the row itself. */
+const keepActivationInsideTip = (event: React.SyntheticEvent) => event.stopPropagation()
+
 /** `display: contents` (and detached) elements report an all-zero rect. */
 function hasLayout(element: Element | null): boolean {
   const rect = element?.getBoundingClientRect()
@@ -245,6 +252,12 @@ function PaneClippedContent({
       side={side ?? preferred.side}
       sideOffset={sideOffset}
       {...props}
+      onAuxClick={keepActivationInsideTip}
+      onClick={keepActivationInsideTip}
+      onMouseDown={keepActivationInsideTip}
+      onMouseUp={keepActivationInsideTip}
+      onPointerDown={keepActivationInsideTip}
+      onPointerUp={keepActivationInsideTip}
     >
       <div className="tooltip-bubble-label" data-slot="tooltip-label">
         {children}

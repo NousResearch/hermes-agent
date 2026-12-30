@@ -9,6 +9,7 @@ as agent/deadline.py kill_process_tree) and sweeps any snapshotted survivor
 outside the (now-dead) group with SIGKILL afterwards.
 """
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -112,6 +113,51 @@ def _sh_quote(s: str) -> str:
     import shlex
 
     return shlex.quote(s)
+
+
+@pytest.mark.live_system_guard_bypass
+@pytest.mark.parametrize("with_start_time", [True, False], ids=["start-time", "no-start-time"])
+def test_escaped_child_is_stopped_when_the_group_number_is_reused_during_the_grace(monkeypatch, with_start_time):
+    """The leader ends on SIGTERM and its number goes to another process group before the SIGKILL.
+    That group is left alone; the child seen before the first signal is still ours to stop."""
+    psutil = pytest.importorskip("psutil")
+    leader = subprocess.Popen(
+        [sys.executable, "-c",
+         "import subprocess, time\n"
+         "print(subprocess.Popen(['sleep', '60'], start_new_session=True, stdout=subprocess.DEVNULL).pid, flush=True)\n"
+         "time.sleep(60)"],
+        stdout=subprocess.PIPE, text=True, start_new_session=True)
+    child = psutil.Process(int(leader.stdout.readline()))
+    leader._hermes_pgid = leader.pid
+    if with_start_time:
+        leader._hermes_pgid_start = 1_000
+    group_signals = []
+    real_kill, real_killpg = os.kill, os.killpg
+
+    def reused(pid):
+        return pid == leader.pid and leader.poll() is not None
+
+    def fake_killpg(pgid, sig):
+        if sig:
+            group_signals.append(sig)
+        if not reused(pgid):
+            real_killpg(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", fake_killpg)
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None if reused(pid) else real_kill(pid, sig))
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: 900_000 if reused(pid) else 1_000)
+    try:
+        object.__new__(LocalEnvironment)._kill_process(leader)
+
+        assert group_signals == [signal.SIGTERM]
+        _, alive = psutil.wait_procs([child], timeout=5)
+        assert alive == [], "the child that left the group outlived the stop"
+    finally:
+        for process in (leader, child):
+            with contextlib.suppress(psutil.NoSuchProcess):
+                process.kill()
+        leader.wait(timeout=10)
+        leader.stdout.close()
 
 
 def test_kill_process_survives_psutil_snapshot_failure(monkeypatch):

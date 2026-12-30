@@ -1252,9 +1252,8 @@ def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
     return _PendingPosixGroupKill(proc, pgid, expected_start, descendants, time.monotonic())
 
 
-def _complete_posix_group_item(item: _PendingPosixGroupKill, *, sweep: bool, stop_scopes: bool) -> None:
-    if sweep:
-        _sweep_escaped_descendants(item.descendants, item.pgid)
+def _complete_posix_group_item(item: _PendingPosixGroupKill, *, stop_scopes: bool) -> None:
+    _sweep_escaped_descendants(item.descendants, item.pgid)
     if stop_scopes:
         _stop_foreground_scope_unit(item.proc)
 
@@ -1269,17 +1268,18 @@ def _sleep_until_earliest(earliest_due: float | None, pause: float = 0.05) -> No
 
 def _escalate_posix_group(item: _PendingPosixGroupKill, *, stop_scopes: bool) -> tuple[_PendingPosixGroupKill, float] | None:
     if not _leader_is_ours(item.pgid, item.expected_start, item.proc):
-        # Leader exited during the grace window; do not SIGKILL a recycled PGID.
-        _complete_posix_group_item(item, sweep=False, stop_scopes=stop_scopes)
+        # Leader exited during the grace window; do not SIGKILL a recycled PGID. The descendants
+        # seen before the first signal are still ours: each is checked on its own.
+        _complete_posix_group_item(item, stop_scopes=stop_scopes)
         return None
     try:
         os.killpg(item.pgid, signal.SIGKILL)  # windows-footgun: ok — POSIX only (caller gated)
     except ProcessLookupError:
-        _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
+        _complete_posix_group_item(item, stop_scopes=stop_scopes)
         return None
     except PermissionError:
         _kill_known_pids(item.proc, item.descendants)
-        _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
+        _complete_posix_group_item(item, stop_scopes=stop_scopes)
         return None
     return (item, time.monotonic())
 
@@ -1305,7 +1305,7 @@ def _finish_posix_group_kills(
         earliest_due: float | None = None
         for item in waiting:
             if not _group_is_alive(item.proc, item.pgid):
-                _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
+                _complete_posix_group_item(item, stop_scopes=stop_scopes)
                 continue
             due = item.term_sent_at + term_grace_s
             if now >= due:
@@ -1328,7 +1328,7 @@ def _finish_posix_group_kills(
             if not _group_is_alive(item.proc, item.pgid) or now >= due:
                 with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                     item.proc.wait(timeout=0.2)
-                _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
+                _complete_posix_group_item(item, stop_scopes=stop_scopes)
             else:
                 still_escalated.append((item, kill_sent_at))
                 earliest_due = due if earliest_due is None else min(earliest_due, due)

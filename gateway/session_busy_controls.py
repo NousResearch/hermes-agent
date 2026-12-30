@@ -41,16 +41,19 @@ def authorize(connection, ref, params, capability):
     require_profile(connection, params)
 
 
-def authorize_unscoped(connection, ref, params, capability):
+def authorize_unscoped(connection, ref, params):
     """A verb a plugin connection reaches without naming a session (``shell.exec`` from a Desktop
-    plugin, #143503): the same capability and the same profile scope as a session-scoped call, and
-    the same serving fence, with no session to look up."""
+    plugin, #143503): the same profile scope and serving fence as a session-scoped call, with no
+    session to look up. The capability boundary is the full interactive grant
+    (``runtime_bootstrap.interactive_grant``), not one of its capabilities: a caller holding only
+    ``session:control`` is refused."""
+    from gateway.runtime_bootstrap import interactive_grant
     from gateway.session_authorities import require_serving
     authority = connection.authority
     require_serving(authority)
     if connection.actor.profile_id != authority.profile_id or ref.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
-    if capability not in connection.actor.capabilities:
+    if not interactive_grant() <= connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     require_profile(connection, params)
 

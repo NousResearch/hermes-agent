@@ -7,8 +7,9 @@ Here the command runs for exactly one local session, in its frozen launch cwd, b
 hardline/dangerous-command refusal, with Hermes-managed secrets scrubbed from the child and the
 output redacted before it crosses the wire. Nothing enters the transcript or the admission FIFO.
 A Desktop plugin's generic ``host.request('shell.exec')`` names no session (#143503): that call
-keeps the TUI gateway's session-less shape, running in the owner's cwd for a connection that may
-control a session, and never on a sandboxed terminal backend.
+keeps the TUI gateway's session-less shape, running in the owner's cwd for a connection holding the
+full interactive grant, never on a sandboxed terminal backend. Only an omitted or null ``session_id``
+is session-less; an explicit empty string is a malformed session-bound call and is refused.
 """
 import asyncio
 from functools import partial
@@ -35,8 +36,12 @@ def _refused(command):
 
 async def shell_exec(connection, ref, params):
     command = params.get('command')
-    session_id = ref.session_id or ''
-    if (set(params) - {'session_id', 'profile', 'command'} or not isinstance(session_id, str)
+    session_id = params.get('session_id')
+    # Only omission or the declared null is the plugin's session-less call. ``''`` (or any other
+    # value that is not a non-empty string) is a malformed session-bound one and stays refused: it
+    # must not select the owner's directory.
+    if (set(params) - {'session_id', 'profile', 'command'}
+            or (session_id is not None and (not isinstance(session_id, str) or not session_id))
             or not isinstance(command, str) or not command.strip()):
         raise AuthorityRefusal('invalid_params')
     from gateway.session_busy_controls import authorize, authorize_unscoped
@@ -44,11 +49,11 @@ async def shell_exec(connection, ref, params):
     if session_id:
         authorize(connection, ref, params, 'session:control')
     else:
-        # A Desktop plugin has no session to name (#143503): the connection's capability and the
-        # profile scope still gate the call, without a session to look up.
-        authorize_unscoped(connection, ref, params, 'session:control')
+        # A Desktop plugin has no session to name (#143503): the full interactive grant and the
+        # profile scope gate the call, without a session to look up.
+        authorize_unscoped(connection, ref, params)
     authority._require_admission_open()
-    cwd = _session_cwd(authority, ref) if session_id else _owner_cwd()
+    cwd = _session_cwd(authority, ref) if session_id else _owner_cwd(authority)
     # The scan is pure Python and takes seconds on some inputs (#140091), so it runs off the loop:
     # inline it stalled every session this owner serves. Admission can close while it runs.
     refused = await asyncio.to_thread(_refused, command)
@@ -76,17 +81,31 @@ def _session_cwd(authority, ref):
     return policy.cwd
 
 
-def _owner_cwd():
+def _owner_cwd(authority):
     """A plugin's call names no session, so it runs in the owner's cwd, as it did in the TUI
-    gateway's own ``shell.exec`` before #106742 routed plugin RPCs here. Host shell only: a profile
-    whose terminal backend is a sandbox meant every command it starts to run there. ``process_cwd``
-    reads a cwd the process has outlived (a deleted worktree or temp dir) as ``""``, which ``_run``
-    already answers as ``cwd_unavailable`` rather than raising out of the dispatch boundary."""
+    gateway's own ``shell.exec`` before #106742 routed plugin RPCs here. Host shell only, and the
+    backend is the target profile's own: a routed profile's policy is built from its files as a
+    session freezes it (``build_profile_terminal_scope``), never this process's ambient one, while
+    the launch profile keeps the bridged ambient read. An unreadable policy is a refusal, not an
+    exception out of the dispatch boundary. ``process_cwd`` reads a cwd the process has outlived (a
+    deleted worktree or temp dir) as ``""``, which ``_run`` already answers as ``cwd_unavailable``."""
+    from pathlib import Path
+
     from agent.runtime_cwd import process_cwd
-    from terminal_backends.config import _tenv
-    from tools.terminal_tool import _ensure_terminal_env_bridged
-    _ensure_terminal_env_bridged()
-    _require_host_backend(_tenv('TERMINAL_ENV', 'local'))
+    from hermes_constants import get_hermes_home
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
+    try:
+        if Path(authority.profile_id).resolve() == Path(get_hermes_home()).resolve():
+            from terminal_backends.config import _tenv
+            from tools.terminal_tool import _ensure_terminal_env_bridged
+            _ensure_terminal_env_bridged()
+            backend = _tenv('TERMINAL_ENV', 'local')
+        else:
+            backend = build_profile_terminal_scope(authority.profile_id).get('TERMINAL_ENV')
+    except TerminalPolicyUnavailable as exc:
+        raise AuthorityRefusal('storage_unavailable', field='terminal',
+                               detail='the profile terminal policy cannot be read') from exc
+    _require_host_backend(backend)
     return process_cwd()
 
 

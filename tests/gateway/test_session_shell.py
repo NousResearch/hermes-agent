@@ -82,12 +82,14 @@ async def test_shell_exec_refusal_names_a_sandboxed_terminal_backend(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_shell_exec_without_a_session_needs_the_control_capability(tmp_path):
-    """A plugin sends ``shell.exec`` with no ``session_id`` (#143503): the owner serves it only to a
-    connection that may control a session, and the refusal carries the same domain reason a
-    session-scoped one does."""
+async def test_shell_exec_without_a_session_needs_the_full_interactive_grant(tmp_path):
+    """A plugin sends ``shell.exec`` with no ``session_id`` (#143503): the boundary is the whole
+    interactive grant the Desktop socket is minted with (``runtime_bootstrap.interactive_grant``),
+    not one of its capabilities, so a narrowed connection holding only ``session:control`` is
+    refused with the same domain reason a session-scoped call gives."""
     from types import SimpleNamespace
 
+    from gateway.runtime_bootstrap import interactive_grant
     from gateway.session_authority import LiveSession, SessionAuthority
     from gateway.session_controls import AuthorityConnection
     from persistence_assembly import open_persistence, profile_scope
@@ -99,12 +101,18 @@ async def test_shell_exec_without_a_session_needs_the_control_capability(tmp_pat
         authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id=str(tmp_path / 'home'),
                                      instance_id='current', persistence=storage_handle(db.scope.profile_dir), epoch=epoch)
         authority.sessions['s'] = LiveSession(None, 'route')
-        reader = AuthorityConnection(authority, object(), {'user_id': 'owner',
-                                                          'capabilities': frozenset({'session:read'})})
-        refused = await reader.dispatch({'id': 1, 'method': 'shell.exec', 'params': {'command': 'echo ran'}})
+        for capabilities in ({'session:read'}, {'session:control'}):
+            narrowed = AuthorityConnection(authority, object(), {'user_id': 'owner',
+                                                                'capabilities': frozenset(capabilities)})
+            refused = await narrowed.dispatch({'id': 1, 'method': 'shell.exec', 'params': {'command': 'echo ran'}})
+            assert refused['error']['message'] == 'permission_denied', refused
+        one_short = AuthorityConnection(authority, object(), {
+            'user_id': 'owner', 'capabilities': interactive_grant() - {'session:respond'}})
+        refused = await one_short.dispatch({'id': 2, 'method': 'shell.exec', 'params': {'command': 'echo ran'}})
         assert refused['error']['message'] == 'permission_denied', refused
-        plugin = AuthorityConnection(authority, object(), {'user_id': 'owner'})
-        ran = await plugin.dispatch({'id': 2, 'method': 'shell.exec', 'params': {'command': 'echo ran'}})
+        plugin = AuthorityConnection(authority, object(), {
+            'user_id': 'owner', 'capabilities': interactive_grant()})
+        ran = await plugin.dispatch({'id': 3, 'method': 'shell.exec', 'params': {'command': 'echo ran'}})
         assert ran.get('result', {}).get('stdout', '').strip() == 'ran', ran
 
 
@@ -218,3 +226,138 @@ async def test_shell_exec_rechecks_admission_after_the_scan(tmp_path, monkeypatc
         refused = await connection.dispatch(dict(_EXEC))
         assert refused['error']['data'].get('reason') == 'runtime_draining', refused
         assert ran == []
+
+
+@pytest.mark.asyncio
+async def test_shell_exec_without_a_session_keeps_an_empty_session_id_refused(tmp_path):
+    """Only an omitted or null ``session_id`` is the plugin's session-less call. An explicit empty
+    string is a malformed session-bound request and must stay ``invalid_params`` rather than run in
+    the owner's directory (#143503 review)."""
+    from types import SimpleNamespace
+
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='current')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id=str(tmp_path / 'home'),
+                                     instance_id='current', persistence=storage_handle(db.scope.profile_dir), epoch=epoch)
+        authority.sessions['s'] = LiveSession(None, 'route')
+        plugin = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+        empty = await plugin.dispatch({'id': 1, 'method': 'shell.exec',
+                                       'params': {'session_id': '', 'command': 'echo ran'}})
+        assert empty['error']['message'] == 'invalid_params', empty
+        null = await plugin.dispatch({'id': 2, 'method': 'shell.exec',
+                                      'params': {'session_id': None, 'command': 'echo ran'}})
+        assert null.get('result', {}).get('stdout', '').strip() == 'ran', null
+
+
+@pytest.mark.asyncio
+async def test_shell_exec_without_a_session_refuses_an_unreadable_terminal_policy(tmp_path):
+    """A profile whose terminal policy cannot be read refuses the session-less call with
+    ``storage_unavailable`` and ``field='terminal'``, the shape ``gateway/session_ancillary.py``
+    gives the same exception, instead of letting it out of the dispatch boundary as ``-32603``."""
+    from types import SimpleNamespace
+
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    (home / 'config.yaml').write_text('model: [unclosed\n', encoding='utf-8')
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='current')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id=str(home),
+                                     instance_id='current', persistence=storage_handle(db.scope.profile_dir), epoch=epoch)
+        authority.sessions['s'] = LiveSession(None, 'route')
+        plugin = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+        refused = await plugin.dispatch({'id': 1, 'method': 'shell.exec', 'params': {'command': 'echo ran'}})
+        assert refused['error']['data'] == {'reason': 'storage_unavailable', 'field': 'terminal',
+                                            'detail': 'the profile terminal policy cannot be read'}, refused
+
+
+@pytest.mark.asyncio
+async def test_shell_exec_without_a_session_reads_the_routed_profiles_terminal(tmp_path, monkeypatch):
+    """A host-scoped socket routes a plugin's session-less call by ``profile``. The backend is the
+    routed profile's own terminal policy, never this process's ambient one: a local routed profile
+    runs, a sandboxed one is refused naming its backend, and an unreadable one is a
+    ``storage_unavailable`` refusal."""
+    from types import SimpleNamespace
+
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from hermes_cli.profiles import get_profile_dir
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    homes = {name: get_profile_dir(name) for name in ('alpha', 'beta', 'gamma')}
+    for home in homes.values():
+        home.mkdir(parents=True)
+    (homes['beta'] / 'config.yaml').write_text('terminal:\n  backend: docker\n', encoding='utf-8')
+    (homes['gamma'] / 'config.yaml').write_text('model: [unclosed\n', encoding='utf-8')
+    runner = SimpleNamespace(_draining=False)
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='current')
+        handle = storage_handle(db.scope.profile_dir)
+        authorities = {}
+        for name, home in homes.items():
+            authority = SessionAuthority(runner, profile_id=str(home), instance_id='current',
+                                         persistence=handle, epoch=epoch)
+            authority.sessions['s'] = LiveSession(None, 'route')
+            authorities[name] = authority
+        runner.session_authorities = list(authorities.values())
+        desktop = AuthorityConnection(authorities['alpha'], object(), {'user_id': 'owner',
+                                                                      'profile_scope': 'host'})
+
+        async def routed(profile):
+            return await desktop.dispatch({'id': 1, 'method': 'shell.exec',
+                                           'params': {'profile': profile, 'command': 'echo ran'}})
+
+        local = await routed('alpha')
+        assert local.get('result', {}).get('stdout', '').strip() == 'ran', local
+        sandboxed = await routed('beta')
+        assert sandboxed['error']['data'] == {'reason': 'unsupported_terminal_backend',
+                                              'field': 'terminal.backend', 'detail': 'docker'}, sandboxed
+        unreadable = await routed('gamma')
+        assert unreadable['error']['data'] == {'reason': 'storage_unavailable', 'field': 'terminal',
+                                               'detail': 'the profile terminal policy cannot be read'}, unreadable
+
+
+@pytest.mark.asyncio
+async def test_shell_exec_without_a_session_refuses_an_unreadable_ambient_scope(tmp_path, monkeypatch):
+    """The launch profile's own terminal policy can fail to resolve too (a refusal scope): the
+    session-less call answers the same ``storage_unavailable`` refusal with ``field='terminal'``
+    rather than letting ``TerminalPolicyUnavailable`` out of the dispatch boundary."""
+    from types import SimpleNamespace
+
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import open_persistence, profile_scope
+    from terminal_backends.terminal_scope import TerminalPolicyRefusal, reset_terminal_scope, set_terminal_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='current')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id=str(home),
+                                     instance_id='current', persistence=storage_handle(db.scope.profile_dir), epoch=epoch)
+        authority.sessions['s'] = LiveSession(None, 'route')
+        plugin = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+        token = set_terminal_scope(TerminalPolicyRefusal('unreadable profile policy'))
+        try:
+            refused = await plugin.dispatch({'id': 1, 'method': 'shell.exec', 'params': {'command': 'echo ran'}})
+        finally:
+            reset_terminal_scope(token)
+        assert refused['error']['data'] == {'reason': 'storage_unavailable', 'field': 'terminal',
+                                            'detail': 'the profile terminal policy cannot be read'}, refused

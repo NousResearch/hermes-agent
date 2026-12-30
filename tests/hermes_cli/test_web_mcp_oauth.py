@@ -124,6 +124,22 @@ def test_webapp_public_url_callback_completes_flow_and_rejects_replay(mcp_webapp
     assert replay.status_code in (404, 409)
 
 
+def test_a_non_ascii_state_is_refused_and_leaves_the_flow_waiting(mcp_webapp):
+    from hermes_cli.web_server_mcp import _mcp_oauth_flows
+
+    body = mcp_webapp.browser.post("/api/mcp/servers/reports/auth").json()
+    anon = TestClient(mcp_webapp.server.app, base_url="http://localhost", raise_server_exceptions=False)
+    refused = anon.get("/api/mcp/oauth/callback/reports", params={"code": "c", "state": "é"})
+    assert refused.status_code == 404
+    # The Desktop relays a callback over RPC straight to the flow; JSON can hold a lone surrogate.
+    with pytest.raises(ValueError, match="state mismatch"):
+        _mcp_oauth_flows[body["flow_id"]].deliver_callback(code="c", state="\ud800", error=None)
+
+    state = parse_qs(urlparse(body["authorization_url"]).query)["state"][0]
+    accepted = anon.get("/api/mcp/oauth/callback/reports", params={"code": "c", "state": state})
+    assert accepted.status_code == 200
+
+
 def test_server_name_with_slash_starts_and_completes_over_http(mcp_webapp):
     # The Webapp sends encodeURIComponent(name); the ASGI path arrives decoded, so `/` must not split the route.
     _write_mcp_config(mcp_webapp.home, {"org/reports": {"auth": "oauth", "url": "https://mcp.example/org"}})

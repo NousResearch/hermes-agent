@@ -1991,6 +1991,18 @@
   padding-inline: var(--discovery-welcome-inset);
 }
 
+/* A window too short for the pitch scrolls it, and its actions stay on the dialog's floor (the
+   pitch's alone: the waiting view swaps its row for a taller confirmation). The negative margin
+   gives back the plate's own padding, so an unscrolled dialog keeps its spacing. */
+:root[data-shell='portal'] .updates-portal-actions {
+  position: sticky;
+  z-index: 1;
+  inset-block-end: 0;
+  margin-block: -0.75rem;
+  padding-block: 0.75rem;
+  background-color: var(--portal-surface-elevated);
+}
+
 :root[data-shell='portal'] .updates-portal-row {
   display: flex;
   align-items: center;

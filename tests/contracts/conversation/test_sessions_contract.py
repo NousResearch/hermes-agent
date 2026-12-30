@@ -426,6 +426,31 @@ def test_child_inherits_parent_metadata_nulls_only(backend, scope_a):
     assert row.cwd == "/own"
 
 
+def test_branch_child_starts_with_the_parents_rejected_thinking(backend, scope_a):
+    from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as key
+    store_a = backend.open(scope_a)
+    store_a.sessions.create(_new("sess-thk-par"))
+    store_a.sessions.patch_model_config(SessionId("sess-thk-par"), {key: ["fp-a", "fp-b"], "other": 1})
+    store_a.sessions.create(_new("sess-thk-br", parent_session_id=SessionId("sess-thk-par"),
+                                 lineage_kind=SessionLineageKind.BRANCH))
+    store_a.sessions.create(_new("sess-thk-mk", parent_session_id=SessionId("sess-thk-par"),
+                                 model_config={"max_iterations": 3, "_branched_from": "sess-thk-par"}))
+    # CONTRACT: a branch child (``_branched_from`` naming its parent) starts with the parent's rejected-thinking
+    # fingerprints beside its own keys; no other parent key rides along.
+    for child in ("sess-thk-br", "sess-thk-mk"):
+        assert store_a.sessions.get_model_config_value(SessionId(child), key) == ["fp-a", "fp-b"]
+        assert store_a.sessions.get_model_config_value(SessionId(child), "other") is None
+    assert store_a.sessions.get_model_config_value(SessionId("sess-thk-mk"), "max_iterations") == 3
+    # CONTRACT: reset and delegate children copy no transcript and start with none.
+    for kind in (SessionLineageKind.RESET, SessionLineageKind.DELEGATE):
+        child = SessionId(f"sess-thk-{kind.value}")
+        store_a.sessions.create(_new(child, parent_session_id=SessionId("sess-thk-par"), lineage_kind=kind))
+        assert store_a.sessions.get_model_config_value(child, key) is None
+    # CONTRACT: a copy: the branch's later write never reaches the parent.
+    store_a.sessions.patch_model_config(SessionId("sess-thk-br"), {key: ["fp-a", "fp-b", "fp-c"]})
+    assert store_a.sessions.get_model_config_value(SessionId("sess-thk-par"), key) == ["fp-a", "fp-b"]
+
+
 def test_compression_fork_inherits_routing_columns(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(

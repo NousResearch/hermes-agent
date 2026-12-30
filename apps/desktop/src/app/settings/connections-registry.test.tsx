@@ -10,6 +10,7 @@ import { $machineVersions } from '@/store/machine-versions'
 import { $notifications } from '@/store/notifications'
 import { $connection, setGatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { $updateOverlayOpen, $updateRunningWork } from '@/store/updates'
 import { deferred } from '@/test/deferred'
 
 import { connectionTargetKey } from '../../../electron/connection-target'
@@ -381,6 +382,32 @@ describe('ConnectionsRegistrySection', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
+  it('shows Agent tools only on a tool-only SSH machine row', async () => {
+    const sshRegistry: DesktopConnectionsRegistry = {
+      ...registry,
+      connections: [
+        registry.connections[0],
+        {
+          agentExec: true,
+          agentToolsOnly: true,
+          host: 'hass.lan',
+          id: 'hass',
+          kind: 'ssh',
+          label: 'Home Assistant',
+          tokenPreview: null,
+          tokenSet: false
+        }
+      ]
+    }
+
+    list.mockResolvedValueOnce(sshRegistry)
+    render(<ConnectionsRegistrySection />)
+
+    await screen.findByText('Home Assistant')
+    expect(screen.getByText('Agent tools only')).toBeTruthy()
+    expect(checkHermesUpdate.mock.calls.some(([, owner]) => owner?.connectionId === 'hass')).toBe(false)
+  })
+
   it('disables Local on create while the managed entry exists', async () => {
     render(<ConnectionsRegistrySection />)
 
@@ -657,6 +684,47 @@ describe.each([
       redesign ? 'Every machine is up to date.' : en.settings.connections.updateAllNothing
     )
     expect(updateAll).not.toHaveBeenCalled()
+  })
+
+  it('opens the update dialog when running work stopped the update of this device', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({
+      ok: true,
+      results: [
+        {
+          activeWork: [{ kind: 'chat' }],
+          connectionId: 'local',
+          kind: 'local',
+          label: 'This device',
+          ok: false,
+          reason: 'active-work',
+          skipped: true
+        }
+      ]
+    })
+    const apply = vi.fn()
+    Object.assign(window.hermesDesktop, { updates: { apply, check: vi.fn() } })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: confirmName }))
+
+    await waitFor(() => expect($updateRunningWork.get()).toHaveLength(1))
+    expect($updateOverlayOpen.get()).toBe(true)
+    expect($notifications.get()).toContainEqual(
+      expect.objectContaining({ message: en.settings.connections.updateSkippedRunningWork, title: 'This device' })
+    )
+    // Asking again could answer differently, and install.
+    expect(apply).not.toHaveBeenCalled()
+    $updateOverlayOpen.set(false)
+    $updateRunningWork.set([])
   })
 
   it('says a machine pointed elsewhere after the dialog was not updated', async () => {

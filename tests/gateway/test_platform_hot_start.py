@@ -108,16 +108,14 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1]))) as hold:
 """
 
 
-_SMS = ("TWILIO_ACCOUNT_SID=AC0\nTWILIO_AUTH_TOKEN=token\nTWILIO_PHONE_NUMBER=+15550000000\n"
-        "SMS_INSECURE_NO_SIGNATURE=true\nSMS_WEBHOOK_HOST=127.0.0.1\n")
+_WEBHOOK = "WEBHOOK_ENABLED=true\n"
 
 
 @pytest.mark.platforms("linux")
 @pytest.mark.spawns_gateway_lookalike
 @pytest.mark.parametrize("before, after", [
     ("", "WEBHOOK_ENABLED=true\nWEBHOOK_PORT={port}\n"),
-    # SMS reads its port from os.environ when built: boot's adapter has the old one.
-    (_SMS + "SMS_WEBHOOK_PORT={old}\n", _SMS + "SMS_WEBHOOK_PORT={port}\n"),
+    (_WEBHOOK + "WEBHOOK_PORT={old}\n", _WEBHOOK + "WEBHOOK_PORT={port}\n"),
 ], ids=["platform enabled", "port of a running platform moved"])
 def test_an_edit_while_the_gateway_boots_is_applied_once_it_runs(tmp_path, before, after):
     """The start reads its config, then still discovers MCP tools (up to the servers' connect timeout)
@@ -693,7 +691,7 @@ def test_racing_reconciles_report_each_change_to_exactly_one_ask(tmp_path, monke
     for step in range(14):
         op = rng.choice(["edit", "install", "plugin", "watcher", "ask", "pending"])
         if op == "edit" or (op == "install" and rng.random() < 0.5):
-            gw.edit(f"START_{next(fresh, 'SMS')}=1")
+            gw.edit(f"START_{next(fresh, 'EMAIL')}=1")
         elif op == "install":
             gw.edit(f"INSTALL_{seed}n{step}=1")
         elif op in ("plugin", "watcher"):
@@ -712,7 +710,7 @@ def test_racing_reconciles_report_each_change_to_exactly_one_ask(tmp_path, monke
     assert gw.settled_ask()["started"] == []  # taken: asked again about the same files, nothing is new
 
 
-_NAMED_FRESH = [p.value.upper() for p in (Platform.TELEGRAM, Platform.WHATSAPP_CLOUD, Platform.SMS, Platform.BLUEBUBBLES,
+_NAMED_FRESH = [p.value.upper() for p in (Platform.TELEGRAM, Platform.WHATSAPP_CLOUD, Platform.BLUEBUBBLES,
                                           Platform.DISCORD, Platform.WHATSAPP)]
 
 
@@ -802,7 +800,7 @@ def test_racing_named_and_launch_reconciles_report_each_change_once(tmp_path, mo
         if not answer.get("pending"):
             answers.append(answer)
     ops = {
-        "edit": lambda step: gw.edit(f"START_{next(fresh, 'SMS')}=1"),
+        "edit": lambda step: gw.edit(f"START_{next(fresh, 'EMAIL')}=1"),
         "edit_b": lambda step: gw.edit(f"START_{next(named_fresh, 'WEIXIN')}=1", "b"),
         "install_b": lambda step: gw.edit(f"INSTALL_{seed}b{step}=1", "b"),
         "secret_b": lambda step: gw.edit(f"SECRET={next(secrets)}", "b"),
@@ -1130,6 +1128,78 @@ def test_a_value_edited_while_the_gateway_boots_restarts_the_adapter_built_befor
     runner._hot_start_primary_platforms = _hot_start
     asyncio.run(runner._reconcile_primary_platforms_if_changed(reason="watcher"))
     assert retired == [Platform.SLACK] and started == [Platform.SLACK]
+
+
+def test_a_user_env_edit_leaves_managed_env_pins_alone_in_a_running_gateway(tmp_path, monkeypatch):
+    """The watcher reads the user's ``.env`` again after an edit. A name the managed ``.env`` pins keeps its
+    value, whether the user's line differs, is new, is deleted, or was read before the name was pinned, and no
+    adapter restarts over it; an edit to any other name still applies and restarts its platform."""
+    from gateway.config import load_gateway_config
+    from gateway.run import GatewayRunner
+    from gateway.run_platform_reconcile import _credential_print, boot_platform_baseline
+    from hermes_cli import env_loader, managed_scope
+
+    home, managed = tmp_path / "hermes", tmp_path / "managed"
+    home.mkdir()
+    managed.mkdir()
+    for name in ("HERMES_CONFIG_BACKEND", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SAME_VALUE",
+                 "PINNED_LATER", "SLACK_PINNED_LATER", "SLACK_NEW_LINE"):
+        monkeypatch.setenv(name, "")  # restored after the test, whatever the loads below publish
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(env_loader, "_MANAGED_DOTENV_KEYS", set())
+    monkeypatch.setattr(env_loader, "_DOTENV_PUBLISHED", {})
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    pins = "HERMES_CONFIG_BACKEND=file\nSLACK_APP_TOKEN=xapp-org\nSAME_VALUE=org\nSLACK_NEW_LINE=org\n"
+    (managed / ".env").write_text(pins, encoding="utf-8")
+    (managed / "config.yaml").write_text("model:\n  default: org/pinned\n", encoding="utf-8")
+    (home / "config.yaml").write_text("platforms: {}\n", encoding="utf-8")
+    managed_scope.invalidate_managed_cache()
+
+    def _user_env(text):
+        (home / ".env").write_text(text, encoding="utf-8")
+        invalidate_env_file_cache(home / ".env")
+
+    _user_env("SLACK_BOT_TOKEN=xoxb-1\nSLACK_APP_TOKEN=xapp-1\nSAME_VALUE=org\nPINNED_LATER=org\n"
+              "SLACK_PINNED_LATER=user\n")
+    env_loader.load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
+    baseline = boot_platform_baseline(home)
+    runner = GatewayRunner(load_gateway_config())
+    runner._boot_platform_baseline = baseline
+    asyncio.run(runner._note_boot_platform_signature())
+    settings = runner.config.platforms[Platform.SLACK]
+    runner.adapters[Platform.SLACK] = types.SimpleNamespace(config=settings)
+    runner._primary_build_prints = {Platform.SLACK: runner._primary_build_print(Platform.SLACK, settings)}
+    runner._running = True
+    restarted = []
+
+    async def _retire(platform):
+        restarted.append(platform)
+
+    async def _hot_start(items):
+        runner._primary_build_prints.update({platform: build_print for platform, _config, build_print in items})
+
+    runner._retire_primary_platform = _retire
+    runner._hot_start_primary_platforms = _hot_start
+
+    def _edit(text):
+        _user_env(text)
+        runner._primary_credential_print = _credential_print(home)  # no plugin recovery
+        asyncio.run(runner._reconcile_primary_platforms_if_changed(reason="watcher"))
+
+    (managed / ".env").write_text(pins + "PINNED_LATER=org\nSLACK_PINNED_LATER=org\n", encoding="utf-8")
+    env_loader.load_hermes_dotenv(hermes_home=home, load_external_secrets=False)  # as the next turn does
+    _edit("HERMES_CONFIG_BACKEND=remote\nSLACK_BOT_TOKEN=xoxb-1\nSLACK_APP_TOKEN=xapp-2\n"
+          "SLACK_NEW_LINE=user\n")
+    assert os.environ["HERMES_CONFIG_BACKEND"] == "file"
+    assert managed_scope.load_managed_config() == {"model": {"default": "org/pinned"}}
+    assert os.environ["SLACK_APP_TOKEN"] == "xapp-org"
+    assert os.environ.get("SAME_VALUE") == "org" and os.environ.get("PINNED_LATER") == "org"
+    assert os.environ["SLACK_PINNED_LATER"] == "org"
+    assert restarted == []
+
+    _edit("SLACK_BOT_TOKEN=xoxb-2\nSLACK_APP_TOKEN=xapp-2\n")
+    assert os.environ["SLACK_BOT_TOKEN"] == "xoxb-2" and restarted == [Platform.SLACK]
 
 
 def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_path, monkeypatch):

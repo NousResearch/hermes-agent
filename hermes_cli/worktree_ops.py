@@ -210,7 +210,9 @@ def _resolve_worktree_base(repo_root: str, fetch_timeout: float = 5,
             fetch_head = Path(repo_root) / gd.stdout.strip() / "FETCH_HEAD"
             if not fetch_head.exists():
                 return None
-            return max(0.0, time.time() - fetch_head.stat().st_mtime)
+            info = fetch_head.stat()
+            # git empties the file when a fetch starts: a sibling launch's fetch has not moved the ref yet.
+            return max(0.0, time.time() - info.st_mtime) if info.st_size else None
         except Exception:
             return None
 
@@ -349,9 +351,12 @@ def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
 
 
 def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str, base_label: str):
-    """``git worktree add`` with a local-HEAD retry -> ``(base_ref, base_label)``, or None on failure.
+    """``git worktree add`` with retries -> ``(base_ref, base_label)``, or None on failure.
 
-    Every failed attempt is swept with ``_cleanup_failed_worktree_add`` so the retry is not poisoned.
+    A remote base gets a second try before local ``HEAD``, which can be hundreds of commits behind:
+    git never waits for ``config.lock``, so of several sessions launched at once some fail on the
+    upstream write, which ``--no-track`` skips. Every failed attempt is swept with
+    ``_cleanup_failed_worktree_add`` so the retry is not poisoned.
     """
     from hermes_cli._subprocess_compat import workspace_git_requirement
 
@@ -363,9 +368,9 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
         _cprint(f"\033[31m✗ Failed to create worktree: {reason}\033[0m")
         return None
 
-    def _add(cfg):
+    def _add(cfg, *track):
         # 120s: on a multi-agent box the ~10k-file checkout contends for disk (113s measured under load).
-        return _git([*cfg, "worktree", "add", str(wt_path), "-b", branch_name, base_ref], repo_root,
+        return _git([*cfg, "worktree", "add", *track, str(wt_path), "-b", branch_name, base_ref], repo_root,
                     timeout=120, stdin=subprocess.DEVNULL, env=env, executable=git)
 
     # checkout.workers parallelizes materialization; older git ignores unknown -c keys.
@@ -373,6 +378,14 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
         result = _add(["-c", "checkout.workers=8", "-c", "checkout.thresholdForParallelism=100"])
         if result.returncode != 0:
             if base_ref != "HEAD":
+                logger.info("worktree add from %s failed (%s); retrying it untracked", base_ref, result.stderr.strip())
+                _cleanup_failed_worktree_add(repo_root, wt_path, branch_name)
+                result = _add([], "--no-track")
+                if result.returncode == 0:
+                    # Best effort: `git status` and `git pull` in the tree still know the upstream.
+                    _git_quiet(["branch", f"--set-upstream-to={base_ref}", branch_name], repo_root, timeout=15,
+                               stdin=subprocess.DEVNULL, env=env, executable=git)
+                    return base_ref, base_label
                 # A partial fetch can leave the remote ref unusable; never hard-fail on a sync hiccup.
                 logger.warning("worktree add from %s failed (%s); retrying from local HEAD",
                                base_ref, result.stderr.strip())

@@ -19,6 +19,7 @@ import stat
 import tempfile
 import threading
 from hermes_dir_acl import make_user_dir
+from pm.filesystem import long_root
 
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
@@ -47,6 +48,15 @@ _releases = {}
 # against every release until main's media age passes (path -> expiry). ``sweep_settled_media``'s
 # orphan pass collects them once that age passes and nothing names them.
 _holds = {}
+
+
+def _fs(path):
+    """*path* spelled for this module's own file calls. A retained input sits at
+    ``<profile>/cache/documents/native-inputs/<sha256>/<name>``, which passes Windows' 260-character
+    MAX_PATH for an ordinary upload name when LongPathsEnabled is 0 (the default), and plain
+    spellings then fail as if the file were missing. References, prompts and identity checks keep
+    the plain spelling. Off Windows this returns *path* unchanged."""
+    return long_root(Path(path))
 
 
 def _touch(path):
@@ -273,12 +283,17 @@ def ingress_fingerprint(payload, raw=None):
 
 
 # Native event fields an adapter fills in on arrival, not from the provider: the history a thread's
-# first reply re-fetches in a fresh process. A redelivery of the same message may differ in these alone.
-_ARRIVAL_EVENT_FIELDS = ('channel_context',)
+# first reply re-fetches in a fresh process, and a download that failed this time. A redelivery of the same
+# message may differ in these alone.
+_ARRIVAL_EVENT_FIELDS = ('channel_context', 'attachment_note')
+# The same for the source of a "dm", where they are not part of the session key: Matrix looks the
+# member count up on arrival, and the lookup can fail or change between two deliveries. Not for Matrix
+# alone: an upgrade that makes an adapter set the flag can restart into a replay of a stored message.
+_ARRIVAL_DM_SOURCE_FIELDS = ('shared_session', 'shared_session_assumed')
 
 
 def _committed_arrival_context(payload, retained):
-    """Keep committed arrival context and native Slack's re-fetched sender display name."""
+    """Keep committed arrival context, a "dm"'s shared flag and native Slack's re-fetched sender name."""
     envelope = payload['native_text_v1']
     event = {key: value for key, value in envelope.get('event', {}).items()
              if key not in _ARRIVAL_EVENT_FIELDS}
@@ -287,6 +302,11 @@ def _committed_arrival_context(payload, retained):
     envelope = {**envelope, 'event': event}
     source = envelope.get('source', {})
     prior = retained['native_text_v1'].get('source', {})
+    if (source.get('chat_type') == prior.get('chat_type') == 'dm'
+            and 'relay' not in envelope.get('provenance', {})):
+        source = {key: value for key, value in source.items() if key not in _ARRIVAL_DM_SOURCE_FIELDS}
+        source.update({key: prior[key] for key in _ARRIVAL_DM_SOURCE_FIELDS if key in prior})
+        envelope['source'] = source
     # Slack resolves this label from users.info on each fresh process. It is not sender
     # identity. Never replace IDs or other source fields, nor a relay's sealed source.
     if (source.get('platform') == prior.get('platform') == 'slack'
@@ -316,7 +336,9 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
     process (Slack's ``channel_context``, after a restart): the committed row's stands in (or its
     absence does), so a provider's redelivery of the message is the admission it already is.
     Native Slack also re-fetches the sender's display name: with the same user id, the committed
-    source's ``user_name`` stands in. Sender IDs and relay-sealed sources are never substituted."""
+    source's ``user_name`` stands in. So does the committed ``shared_session`` of a "dm" (with its
+    marker for a guess), which Matrix derives from a member lookup. Sender IDs and relay-sealed
+    sources are never substituted."""
     fresh = payload.get('native_text_v1', {}).get('media') or []
     row = store.admissions.find(principal_id=principal_id, session_id=session_id, request_id=request_id)
     retained = row.payload if row is not None else {}
@@ -347,7 +369,7 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
 
 def _check_staged(path):
     """Staging must not provide a second name for a file outside it."""
-    if path.lstat().st_nlink != 1:
+    if _fs(path).lstat().st_nlink != 1:
         raise AuthorityRefusal('invalid_params')
 
 
@@ -384,9 +406,9 @@ def restore_attachments(payload):
 
 
 def _open_regular(path):
-    if not path.is_absolute() or path.is_symlink():
+    if not path.is_absolute() or _fs(path).is_symlink():
         raise ValueError('native media must be a local regular file')
-    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
+    fd = os.open(_fs(path), os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise ValueError('native media must be a regular file')
@@ -456,7 +478,7 @@ def _short_path(path, *, publish=False):
         return None
     if publish and not hasattr(os, 'link'):
         return None
-    if publish and path.stat().st_nlink > 1 and (existing := _short_path(path)):
+    if publish and _fs(path).stat().st_nlink > 1 and (existing := _short_path(path)):
         return existing  # a shorter, formerly occupied name may have become free
     if publish:
         from hermes_constants import get_hermes_home
@@ -471,7 +493,7 @@ def _short_path(path, *, publish=False):
         alias = files / name
         if publish and _reserved(slots / name, identity):
             try:
-                os.link(path, alias, follow_symlinks=False)
+                os.link(_fs(path), _fs(alias), follow_symlinks=False)
             except FileExistsError:
                 pass
         try:
@@ -515,11 +537,11 @@ def capture_native_media(paths):
                     scope.append(str(target))
                     _leases[str(target)] += 1
                 _touch(str(target))
-                if target.exists() or target.is_symlink():
+                if _fs(target).exists() or _fs(target).is_symlink():
                     restore_native_media([reference])
-                    os.utime(target)  # a fresh capture restarts the retention age (sweep_settled_media)
+                    os.utime(_fs(target))  # a fresh capture restarts the retention age (sweep_settled_media)
                 else:
-                    os.replace(temporary, target)
+                    os.replace(_fs(temporary), _fs(target))
                 short_media_path(target, publish=True)
             fsync_directory(target.parent)
         # The store and its parents hold every file's directory: one sync covers the batch.
@@ -528,7 +550,7 @@ def capture_native_media(paths):
                 fsync_directory(directory)
     finally:
         for temporary in staged:
-            temporary.unlink(missing_ok=True)
+            _fs(temporary).unlink(missing_ok=True)
     return references
 
 
@@ -564,7 +586,7 @@ def _capture_file(path, limit, total, references, staged):
         reference = {'path': str(target), 'sha256': digest.hexdigest(), 'size': size}
         with _lease_lock:
             _drop_misplaced_encode(target.parent)
-        if target.exists() or target.is_symlink():
+        if _fs(target).exists() or _fs(target).is_symlink():
             restore_native_media([reference])
         references.append(reference)
 
@@ -610,7 +632,7 @@ def admission_media_references(payload):
 
 
 def _file_identity(path):
-    saved = path.stat(follow_symlinks=False)
+    saved = _fs(path).stat(follow_symlinks=False)
     if not stat.S_ISREG(saved.st_mode) or not saved.st_ino:
         raise ValueError('uncertain native file identity')
     return saved.st_dev, saved.st_ino
@@ -679,7 +701,7 @@ def sweep_settled_media(store, *, now=None):
     for media in store.admissions.settled_media():
         for reference in media:
             try:
-                if Path(reference['path']).stat(follow_symlinks=False).st_mtime < cutoff:
+                if _fs(reference['path']).stat(follow_symlinks=False).st_mtime < cutoff:
                     stale[reference['path']] = reference
             except OSError:
                 continue
@@ -698,7 +720,7 @@ def _aged_tool_images(store, cutoff):
     aged = {}
     for path in _media_root().glob('*/tool_*'):
         with suppress(OSError):
-            if _TOOL_IMAGE_NAME.fullmatch(path.name) and path.stat(follow_symlinks=False).st_mtime < cutoff:
+            if _TOOL_IMAGE_NAME.fullmatch(path.name) and _fs(path).stat(follow_symlinks=False).st_mtime < cutoff:
                 aged[str(path)] = {'path': str(path), 'sha256': path.parent.name}
     return aged
 
@@ -724,7 +746,7 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
                     or _API_IMAGE_NAME.fullmatch(path.name)):
                 continue
             try:
-                if path.stat(follow_symlinks=False).st_mtime < cutoff:
+                if _fs(path).stat(follow_symlinks=False).st_mtime < cutoff:
                     orphans.append({'path': str(path), 'sha256': path.parent.name})
             except OSError:
                 continue
@@ -767,7 +789,7 @@ def collect_unheld_api_images(store):
 
 def _collectable(references, root):
     return [reference for reference in references if Path(reference['path']).parent.parent == root
-            and Path(reference['path']).parent.name == reference['sha256'] and Path(reference['path']).exists()]
+            and Path(reference['path']).parent.name == reference['sha256'] and _fs(reference['path']).exists()]
 
 
 _KEPT_ENCODE_SUFFIX = '.sent.mp4'
@@ -811,7 +833,7 @@ def _unlink_unheld(references, held, identities, touched):
                     continue
                 if alias := short_media_path(path):
                     alias.unlink(missing_ok=True)
-                path.unlink()
+                _fs(path).unlink()
                 released += 1
                 _drop_misplaced_encode(path.parent)
                 path.parent.rmdir()

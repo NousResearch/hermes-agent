@@ -67,7 +67,7 @@ export function beginResumeVisit(request: SessionResumeRequest, runtimeId?: stri
   $resumeVisit.set({ expiredSequence: $resumeVisit.get().expiredSequence, request, runtimeId })
 }
 
-/** After a reload no request names the agent, only the pop-out's own URL. A pop-out opens
+/** After a reload, Back or Forward no request names the agent, only the pop-out's own URL. A pop-out opens
  * with no owner in its hash, so one naming another profile on the same machine is a chat the user had moved
  * to: resuming it on the window's own profile answers not_found until the retries give up (#168649). */
 export function restoreResumeVisit(storedId: string, route: null | SessionProfileRoute) {

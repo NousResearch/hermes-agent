@@ -76,6 +76,7 @@ export interface ToolView {
 
 export interface ToolMeta {
   done: string
+  failed?: string
   icon?: string
   pending: string
   pendingAction: string
@@ -83,6 +84,8 @@ export interface ToolMeta {
 }
 
 export interface ToolMetaSpec {
+  /** Copy for a row whose call failed; without it the done title stands. */
+  failedKey?: string
   icon?: string
   tone: ToolTone
 }

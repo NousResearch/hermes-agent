@@ -9,6 +9,7 @@ maintainer: Biohazard VFX
 tier: community
 category: tools
 docs_url: https://glassandgrain.dev/use/#agents
+image: https://raw.githubusercontent.com/Biohazard-VFX/glass-and-grain/3b33efbc75d001516f9c6a9a331bdfde3acb3afe/design/hermes-catalog.png
 requires_hermes: ">=0.21.6"
 readme: true
 platforms: []

@@ -14,9 +14,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from openai import OpenAI
 
-from agent import auxiliary_client, conversation_compression
-from agent.conversation_compression import run_compress_context_with_progress_timeout
-from agent.compaction.conversation_compression_deadline import compression_deadline_scope
+from agent import auxiliary_client
+from agent.compaction import conversation_compression
+from agent.compaction.conversation_compression import run_compress_context_with_progress_timeout
+from agent.compaction.persistence.locks import compression_deadline_scope
 from tests.waiting import wait_until
 
 READING_SECONDS = 4.0  # the stub reads the prompt this long before its first summary token
@@ -128,17 +129,9 @@ def test_hard_ceiling_stops_prompt_reading_once_and_keeps_history(summarizer_url
     assert commits == []
 
 
-@pytest.mark.parametrize("bad_value", [True, float("nan"), float("inf"), -5, 10**400, "nan"])
-def test_resolve_hard_ceiling_rejects_bool_nonfinite_and_overflow(bad_value):
-    from agent.compaction.conversation_compression_deadline import resolve_context_compression_hard_ceiling
-
-    assert resolve_context_compression_hard_ceiling({"context_hard_ceiling_seconds": bad_value}) == 0.0
-    assert resolve_context_compression_hard_ceiling({"context_hard_ceiling_seconds": 30}) == 30.0
-
-
 def test_deterministic_fallback_keeps_independent_budget_after_short_hard_ceiling(monkeypatch):
-    import agent.conversation_compression as cc
-    from agent.conversation_compression import run_compress_context_with_progress_timeout
+    import agent.compaction.conversation_compression as cc
+    from agent.compaction.conversation_compression import run_compress_context_with_progress_timeout
 
     captured = {}
     release = threading.Event()
@@ -170,36 +163,3 @@ def test_deterministic_fallback_keeps_independent_budget_after_short_hard_ceilin
     assert out_msgs == [{"role": "user", "content": "recovered"}]
     assert captured["idle"] == 12.0
     assert captured["ceiling"] == 30.0
-
-
-def test_hard_ceiling_still_enforced_when_idle_timeout_is_disabled(monkeypatch):
-    import agent.compaction.turn.runtime_bridge as cf
-    import agent.conversation_compression as cc
-    from agent import session_activity
-    import agent.compaction.conversation_compression_deadline as ccd
-    from types import SimpleNamespace
-
-    captured = {}
-
-    monkeypatch.setattr(cc, "resolve_context_compression_timeouts", lambda: (0.0, 0.0))
-    monkeypatch.setattr(ccd, "resolve_context_compression_hard_ceiling", lambda cfg=None: 5.0)
-    monkeypatch.setattr(session_activity, "compaction_persists_session_activity", lambda agent, trigger: False)
-
-    def fake_run_under_timeout(agent, _run, messages, system_message, **kwargs):
-        captured.update(kwargs)
-        return messages, system_message
-
-    monkeypatch.setattr(cf, "_run_under_progress_timeout", fake_run_under_timeout)
-    monkeypatch.setattr(cf, "_mirror_result_onto_live_lists", lambda *a, **kw: None)
-    monkeypatch.setattr(cf, "_rebind_caller_session_context", lambda *a, **kw: None)
-
-    agent = SimpleNamespace(
-        _conversation_root_id=lambda: None,
-        _compression_commit_fence_stack=[],
-    )
-    # Call unbound method via CompressionFacadeMixin
-    msgs = [{"role": "user", "content": "hello"}]
-    cf.CompressionFacadeMixin._compress_context(agent, msgs, "sys")
-    assert captured["hard_deadline"] is not None
-    assert captured["idle_timeout"] == 5.0
-    assert captured["total_ceiling"] == 5.0

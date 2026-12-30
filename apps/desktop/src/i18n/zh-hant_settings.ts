@@ -21,6 +21,7 @@ export const zhHantSettings = {
     connections: {
       updateAllConfirmTitle: '要在所有地方更新 Hermes 嗎？',
       updateAllConfirmDesc: 'Hermes 會在以下每一項上更新並重新啟動。正在執行的回合會停止，直到它恢復。',
+      updateSkippedRunningWork: '尚未更新：這裡仍有任務在執行',
       updateSkippedTargetChanged: '未更新：它現在指向的位址與你確認的不同',
       updateUpToDate: '已是最新',
       updateAvailableShort: '有可用更新',
@@ -748,7 +749,9 @@ export const zhHantSettings = {
       },
       memory: {
         memoryEnabled: '儲存有助於未來工作階段的持久記憶。',
-        userProfileEnabled: '維護一份精簡的使用者偏好設定檔。'
+        userProfileEnabled: '維護一份精簡的使用者偏好設定檔。',
+        memoryCharLimit: 'Hermes 對其工作和你的環境所做的筆記。以字元計算。',
+        userCharLimit: 'Hermes 對你的了解。以字元計算。'
       },
       context: {
         engine: '長對話接近上下文上限時的管理策略。'
@@ -1713,6 +1716,7 @@ export const zhHantSettings = {
     },
     providers: {
       connectAccount: '連結帳號',
+      signInCheckFailed: '無法檢查此登入狀態',
       haveApiKey: '改用 API 金鑰？',
       intro: '使用訂閱登入，無需複製 API 金鑰。Hermes 會在應用程式中為您完成瀏覽器登入。',
       connected: '已連線',

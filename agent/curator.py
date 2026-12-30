@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 
 from hermes_constants import get_hermes_home
+from agent.child_identity import ChildIdentity
 from agent.skill_utils import get_disabled_skill_names
 from tools import skill_usage
 from utils import atomic_json_write
@@ -1118,7 +1119,7 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
         acp_command = rp.get("command")
         if isinstance(acp_command, str) and acp_command:
             agent_kwargs.update(acp_command=acp_command, acp_args=list(rp.get("args") or []))
-        from agent.compaction.conversation_compression_checkpoint import checkpoint_required_from_config
+        from agent.compaction.persistence.store import checkpoint_required_from_config
         from hermes_cli.config import load_config_readonly
         from hermes_constants import resolve_reasoning_config
 
@@ -1140,14 +1141,13 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
             # A curation run can compact (50-100 calls): under compression.checkpoint_required it needs the
             # provider it checkpoints with, scoped as a fork.
             skip_memory=not checkpoint_required_from_config(), memory_agent_context="subagent",
+            # Tag as autonomous background curation so skill_manage's background-review write guards
+            # (external/bundled/hub) fire; turn_context binds this onto the write-origin ContextVar at turn start.
+            child_identity=ChildIdentity(write_origin="background_review"),
         )
         # Disable recursive nudges — the curator must never spawn its own review.
         review_agent._memory_nudge_interval = 0
         review_agent._skill_nudge_interval = 0
-        # Tag as autonomous background curation so skill_manage's background-review
-        # write guards (external/bundled/hub) fire; turn_context binds this onto
-        # the write-origin ContextVar at turn start.
-        review_agent._memory_write_origin = "background_review"
         # Seed a shared read-before-write marks store in THIS context before any
         # tool worker spawns: workers run on copied contexts, so a store
         # auto-created later stays private to one worker and every patch is

@@ -133,10 +133,12 @@ class CanonicalPendingPrompt(Result):
     command: str | None = None
     description: str | None = None
     # Which approval card (``ApprovalKind``); absent = command. Not ``kind``: that names the prompt type.
-    approval_kind: Literal['command', 'access', 'network', 'schedule', 'schedule_edit'] | None = None
+    approval_kind: Literal['command', 'access', 'network', 'schedule', 'schedule_edit', 'spend'] | None = None
     # A job Hermes suggested: typing a message instead of answering dismisses the card. Absent = required.
     optional: bool | None = None
     edit: dict[str, JsonValue] | None = None
+    # Each file a multi-file edit changes: [path, text now or null, text after]. Absent when ``edit`` says it all.
+    edit_changes: list[list[str | None]] | None = None
     # A batched schedule card's jobs ({index, name, summary}); ``include`` on the answer names those kept.
     jobs: list[ApprovalJob] | None = None
     question: str | None = None
@@ -261,7 +263,9 @@ class CanonicalSessionListRow(Result):
     # conversation's first row: ``cwd`` and ``workspace`` (its ``workspace_key``, the row the filter
     # reads). From its current segment (the compression tip, as the stored listing projects it): the
     # first prompt there (``preview``), the newest reply (``last_reply``, shortened as ``preview`` is;
-    # a compaction handoff is no reply), ``git_branch``, ``last_active_at`` and ``pinned``.
+    # a compaction handoff is no reply), ``git_branch``, ``last_active_at``, ``pinned`` and the read state
+    # every device shares (#171466): ``unread``, and its ``last_read_at`` watermark (null = never tracked,
+    # which reads as read; 0 = marked unread).
     preview: str | None = None
     last_reply: str | None = None
     cwd: str | None = None
@@ -269,6 +273,8 @@ class CanonicalSessionListRow(Result):
     workspace: str | None = None
     last_active_at: float | None = None
     pinned: bool | None = None
+    unread: bool | None = None
+    last_read_at: float | None = None
 
 
 class CanonicalListResult(Result):
@@ -337,6 +343,10 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     clarify_batch: bool = False
     # Interactive CLI with explicitly selected computer_use only; never a grant of input permission.
     observe_computer: bool = False
+    # The client sent this prompt by itself (the CLI's ``/goal`` and ``/loop`` turns), nobody typed it: the
+    # turn is not stamped with the connection's client and is no presence. Sent only where ``gateway.ready``
+    # says ``automatic_turns``.
+    automatic: bool = False
 
 
 class CanonicalVoiceStopped(Result):

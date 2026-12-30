@@ -35,6 +35,9 @@ from hermes_platform.resolver.git import resolve_usable_git
 from utils import atomic_write_bytes
 
 _REGULAR_MODES = frozenset({"100644", "100755"})
+# How long a restore waits for the store. The daily prune held it 8-9 s for its gc of a 180 MB store; past
+# this the user hears "busy" while Desktop still listens (its request deadline is 30 s).
+_RESTORE_LOCK_WAIT_S = 15.0
 
 
 class FileVersionError(ValueError):
@@ -181,7 +184,9 @@ class CheckpointedFile:
         """Write the version at ``commit_hash``, or raise and leave the file alone. ``current_hash`` is
         the digest the user saw; other content on disk is work they have not compared."""
         try:
-            with store_lock(_resolve_checkpoint_base()):
+            # The user asked for this one write: wait out another chat's snapshot or the gateway's own
+            # periodic prune instead of refusing. ``current_hash`` is checked once the lock is held.
+            with store_lock(_resolve_checkpoint_base(), timeout=_RESTORE_LOCK_WAIT_S):
                 self._restore(manager, commit_hash, current_hash)
         except PruneError as exc:
             raise OSError(str(exc)) from exc

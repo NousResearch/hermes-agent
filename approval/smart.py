@@ -14,6 +14,7 @@ import time
 import unicodedata
 from approval import context as _ctx
 from approval.detection.patterns import _scan_shell
+from tools.context import call_abandoned, is_interrupted
 
 logger = logging.getLogger("approval.gate")
 
@@ -272,9 +273,17 @@ def _smart_approve(command: str, description: str) -> str:
         return "escalate"
 
 
+def _call_stopped() -> bool:
+    """This tool call was stopped or timed out, so the turn already reported something else for it. The
+    interrupt flag alone is not enough: the end of the turn clears it, and a slow review outlives the turn."""
+    gone = call_abandoned.get()
+    return is_interrupted() or (gone is not None and gone.is_set())
+
+
 def _smart_verdict(command: str, description: str, pattern_key: str,
                    pattern_keys: list[str], session_key: str) -> str:
-    """Run the guardian LLM with observer hooks; 'approve' | 'deny' | 'escalate'.
+    """Run the guardian LLM with observer hooks; 'approve' | 'deny' | 'escalate', or 'cancelled' when
+    the tool call was stopped or timed out while the guardian was still answering.
     Redaction is observer-payload preparation, not approval policy: if it fails,
     skip observability rather than leak raw data or block the LLM decision."""
     try:
@@ -291,6 +300,13 @@ def _smart_verdict(command: str, description: str, pattern_key: str,
     else:
         _ctx._fire_approval_hook("pre_approval_request", **payload)
     verdict = _smart_approve(command, description)
+    if _call_stopped():
+        # The caller already reported this call as stopped, so no verdict may start the command now:
+        # the kill that follows an interrupt comes too late for a short command and never for a background one.
+        logger.info("Smart approvals: %s verdict dropped, the tool call was stopped during the review", verdict)
+        if payload is not None:
+            _ctx._fire_approval_hook("post_approval_response", **payload, choice="cancelled")
+        return "cancelled"
     if payload is not None and verdict in {"approve", "deny"}:
         _ctx._fire_approval_hook("post_approval_response", **payload, choice=f"smart_{verdict}", decided_by="aux_llm")
     return verdict

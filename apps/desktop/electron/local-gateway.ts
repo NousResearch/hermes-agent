@@ -117,25 +117,37 @@ export function gatewayOwnerProfile(endpoint: GatewayEndpoint): string {
 // bounded so a wedged drain cannot hang Restart. The gateway's own drain is unaffected by the kill.
 export const GATEWAY_RESTART_CLIENT_TIMEOUT_MS = 120_000
 
-/** `hermes --profile P gateway restart --detach`: without a service, the CLI would otherwise run the
- *  replacement as this bounded client, a child its timeout kills. A runtime older than `--detach`
- *  names the flag argparse rejects (exit 2); it gets its old restart, which still works wherever a
- *  service owns the gateway, instead of no restart at all. */
+/** `hermes --profile P gateway restart --when-idle --detach`. `--when-idle`: a gateway with live work
+ *  finishes it and then restarts; without the flag the CLI refuses, and the stale owner stayed for good.
+ *  `--detach`: without a service, the CLI would otherwise run the replacement as this bounded client, a
+ *  child its timeout kills. A runtime older than a flag names the ones argparse rejects (exit 2); it gets
+ *  the restart it knows instead of no restart at all. */
 export async function runGatewayOwnerRestart(
   run: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>,
   ownerProfile: string
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const args = ['--profile', ownerProfile, 'gateway', 'restart']
-  const result = await run([...args, '--detach'])
+  const flags = ['--when-idle', '--detach']
+  const result = await run([...args, ...flags])
+  const rejected = result.code === 2 ? /unrecognized arguments:(.*)/.exec(result.stderr)?.[1].trim().split(/\s+/) ?? [] : []
+  const known = flags.filter(flag => !rejected.includes(flag))
 
-  return result.code === 2 && /unrecognized arguments:.*--detach/.test(result.stderr) ? run(args) : result
+  return known.length < flags.length ? run([...args, ...known]) : result
+}
+
+/** One line for desktop.log. The CLI names a refusal first and prints unrelated startup hints on
+ *  stderr after it, so the last line alone hid why a restart was refused (#168592). */
+export function gatewayRestartReason(result: { stdout: string; stderr: string }): string {
+  const lines = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+
+  return [...new Set([lines(result.stdout)[0], [...lines(result.stdout), ...lines(result.stderr)].pop()])].filter(Boolean).join(' | ')
 }
 
 /** The Models page's "Restart Hermes" for the descriptor `connection` resolved to: restarts the owner
  *  only when it is this machine's gateway. Returns whether a restart ran. */
 export async function restartLocalGatewayBehind(
   connection: { gatewayEndpoint?: GatewayEndpoint } | null | undefined,
-  restart: (ownerProfile: string) => Promise<void>
+  restart: (ownerProfile: string) => Promise<unknown>
 ): Promise<boolean> {
   const endpoint = connection?.gatewayEndpoint
 
@@ -147,13 +159,14 @@ export async function restartLocalGatewayBehind(
 
 /** One restart per (owner process, stale gateway, client) per Desktop process. An owner a restart cannot move
  *  (a service unit pinned to another checkout) is then attached as-is instead of being restarted
- *  on every dial. */
+ *  on every dial. A restart that failed (`restart` answers false or rejects) is asked for again by the
+ *  next dial. */
 export function createStaleGatewayRestarter(
-  restart: (ownerProfile: string) => Promise<void>,
+  restart: (ownerProfile: string) => Promise<void | boolean>,
   log: (message: string) => void
 ): StaleGatewayRestart {
   // Concurrent dials (primary + a served profile) that see the same stale owner share ONE restart;
-  // a dial arriving after it finished attaches as-is.
+  // a dial arriving after it was accepted attaches as-is.
   const restarts = new Map<string, { done: boolean; promise: Promise<void> }>()
 
   return async (endpoint, stale) => {
@@ -171,9 +184,10 @@ export function createStaleGatewayRestarter(
     }
 
     log(`[gateway] owner runs ${stale.gateway} but this Hermes is ${stale.client}; restarting it`)
-    const entry = { done: false, promise: restart(gatewayOwnerProfile(endpoint)).catch(() => undefined) }
+    const accepted = restart(gatewayOwnerProfile(endpoint)).catch(() => false)
+    const entry = { done: false, promise: accepted.then(() => undefined) }
     restarts.set(key, entry)
-    void entry.promise.then(() => { entry.done = true })
+    void accepted.then(ok => { if (ok === false) { restarts.delete(key) } else { entry.done = true } })
 
     return { done: entry.promise }
   }
@@ -575,13 +589,13 @@ export const GATEWAY_TICKET_PURPOSES = ['interactive', 'native-http', 'native-pr
 
 export type GatewayTicketPurpose = (typeof GATEWAY_TICKET_PURPOSES)[number]
 
-/** The native grant a REST request needs. Creating a profile and renaming/deleting the one a path
- *  names are registry operations with grants of their own; every other route is `native-http`. */
+/** The native grant a REST request needs. Creating a profile (blank or from an imported archive) and
+ *  renaming/deleting the one a path names are registry operations with grants of their own; every other route is `native-http`. */
 export function nativeGrantPurpose(url: string, method = 'GET'): GatewayTicketPurpose {
   const verb = method.toUpperCase()
   const pathname = new URL(url).pathname.replace(/\/+$/, '')
 
-  if (verb === 'POST' && pathname === '/api/profiles') {return 'native-profile-create'}
+  if (verb === 'POST' && (pathname === '/api/profiles' || pathname === '/api/profiles/import')) {return 'native-profile-create'}
   const suffix = profileRouteSuffix(pathname)
 
   // Method-aware: PATCH/DELETE of `/api/profiles/active|import|sessions` is the profile of that name.

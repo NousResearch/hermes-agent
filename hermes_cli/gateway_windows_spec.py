@@ -114,8 +114,10 @@ def task_action_for(launcher_path: Path, *, startup: bool = False) -> tuple[str,
                 return format_exec_action(requires, str(spec_path), packaged=True, startup=startup)
             # Never pair a preserved unpackaged pythonw.exe with a versioned Store/MSIX
             # gateway_windows_launcher.py that the next package update will delete.
-            if argv and not _needs_repair(argv[0]) and not is_packaged_program(launcher_script_path()):
-                return format_exec_action(gui_python_for(argv[0]), str(spec_path), packaged=False, startup=startup)
+            gui_python = gui_python_for(argv[0]) if argv else None
+            if gui_python and not (_needs_repair(argv[0]) or _needs_repair(gui_python)
+                                   or is_packaged_program(launcher_script_path())):
+                return format_exec_action(gui_python, str(spec_path), packaged=False, startup=startup)
     w = _w()
     python_path, _working_dir, _home, _profile_arg = w._launcher_settings()
     python_exe, _venv_dir, _extra = w._resolve_detached_python(python_path)

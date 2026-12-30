@@ -348,10 +348,12 @@ def task_launcher_script() -> Path | None:
     Normally re-rendered for this install. On a Store install, a working launcher that runs another
     install's program (a script install sharing the home) is left untouched by returning ``None``:
     automatic paths never take auto-start over from it or rewrite its registration with a versioned
-    Store ``gateway_windows_launcher.py`` path; only an explicit ``hermes gateway install`` does. The
-    other way round, a script install leaves a Store install's working launcher alone too.
+    Store ``gateway_windows_launcher.py`` path; only an explicit ``hermes gateway install`` does. A
+    working launcher of another package is left alone by every install.
     """
     w = _w()
+    if runs_store_launcher(w._hermes_home(), w.get_task_name()):
+        return None
     if is_packaged_program(_python()):
         found = _launcher_identity(w._hermes_home(), w.get_task_name())
         if found:
@@ -364,8 +366,6 @@ def task_launcher_script() -> Path | None:
                 and _exists(program)
             ):
                 return None
-    elif runs_store_launcher(w._hermes_home(), w.get_task_name()):
-        return None
     return w._write_task_script()
 
 
@@ -374,10 +374,9 @@ _VBS_ALIAS_GUARD = re.compile(
 
 
 def runs_store_launcher(home: Path, task_name: str) -> bool:
-    """Whether the login item of ``home`` starts a Store install through an alias that is still there, seen
-    from an install outside the package: its update must not take auto-start over from the Store app."""
-    if is_packaged_program(_python()):
-        return False
+    """Whether the login item of ``home`` starts another package's install (the Store app, or the package
+    downloaded directly) through an alias that is still there: no update or repair may take auto-start
+    over from it."""
     launcher, command = _registered_launcher_info(home, task_name)
     if launcher is not None and command is not None:
         return _starts_store_alias(launcher)
@@ -387,6 +386,7 @@ def runs_store_launcher(home: Path, task_name: str) -> bool:
 
 
 def _starts_store_alias(launcher: Path) -> bool:
+    """Whether ``launcher`` runs an alias that is there and is not this install's own."""
     try:
         text = launcher_text(read_definition(launcher))
         if launcher.name.lower().endswith(LAUNCHER_SUFFIX):
@@ -396,7 +396,7 @@ def _starts_store_alias(launcher: Path) -> bool:
             alias = guard[1].replace('""', '"') if guard else None
     except (OSError, ValueError):
         return False
-    return alias is not None and alias_present(alias)
+    return alias is not None and alias_present(alias) and not (is_own_gateway_alias(alias) or is_own_alias(alias))
 
 
 def registered_task_can_start(home: Path, task_name: str) -> bool:

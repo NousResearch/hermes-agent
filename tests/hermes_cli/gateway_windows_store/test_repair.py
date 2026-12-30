@@ -1,4 +1,5 @@
 """An install the old build broke heals after the Store update; a script install is left alone (#154335)."""
+import json
 import time
 
 import pytest
@@ -137,6 +138,50 @@ def test_a_script_update_leaves_the_store_apps_working_login_item_alone(store, m
     after = {path.name: path.read_bytes() for path in cmd.parent.iterdir()}
     assert (after == before) is alias_on
     assert replaced == ([] if alias_on or not described else [name])
+
+
+@pytest.mark.parametrize("alias_on", [True, False])
+def test_one_packages_repair_leaves_another_packages_working_task_alone(store, monkeypatch, drifted, alias_on):
+    """The Store and the direct-download package can share one home. Each registers its own alias, so to
+    either one the other's task looks outdated."""
+    other = PER_PACKAGE_GATEWAY.replace("sznbd6dv1j3v4", "0123456789abc")
+    store.present.update({PER_PACKAGE_GATEWAY, other} if alias_on else {PER_PACKAGE_GATEWAY})
+    name = f"Hermes_Gateway_{service.service_suffix(store.home)}"
+    cmd = store.home / "gateway-service" / f"{name}.cmd"
+    cmd.parent.mkdir(exist_ok=True)
+    gateway_windows._write_launcher_scripts(gateway_windows._render_launchers(gateway_windows._launcher_settings(store.home), cmd))
+    spec = gateway_windows.launcher_spec_path(cmd)
+    data = json.loads(spec.read_text(encoding="utf-8"))
+    data["requires"] = other
+    data["argv"][0] = data["argv"][0].replace("sznbd6dv1j3v4", "0123456789abc")
+    spec.write_text(json.dumps(data), encoding="utf-8")
+    before = spec.read_bytes()
+    xml = gateway_windows._build_scheduled_task_xml(name, spec, "DESKTOP-1\\owner")
+    monkeypatch.setattr(gateway_windows, "get_task_name", lambda: name)
+    monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: cmd)
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
+    monkeypatch.setattr(gateway_windows, "_query_scheduled_task_xml", lambda _name: xml)
+
+    assert gateway_windows.reconcile_scheduled_task(name) is not alias_on
+    assert (spec.read_bytes() == before) is alias_on
+    assert bool(drifted) is not alias_on
+
+
+@pytest.mark.parametrize("gui_python", [True, False])
+def test_a_task_is_not_pointed_at_a_missing_pythonw(store, monkeypatch, tmp_path, gui_python):
+    """The spec's python.exe can outlive its pythonw.exe; comparing the task with that dead command found
+    nothing to repair."""
+    as_unpackaged(monkeypatch)
+    _name, spec, python = _script_install(store, monkeypatch, tmp_path)
+    recorded = gateway_windows.gui_python_for(python)
+    if gui_python:
+        (tmp_path / "hermes-agent" / "venv" / "Scripts" / "pythonw.exe").touch()
+    current = str(tmp_path / "new" / "python.exe")
+    monkeypatch.setattr(gateway, "get_python_path", lambda: current)
+
+    command, _arguments = gateway_windows._task_action_for(spec)
+
+    assert command == (recorded if gui_python else gateway_windows.gui_python_for(current))
 
 
 @pytest.mark.parametrize("vbscript, python_exists, verified, starts", [

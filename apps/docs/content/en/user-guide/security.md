@@ -952,6 +952,27 @@ The [managed scope](./managed-scope.md) can set the same list (an administrator'
 
 Both lists apply to `terminal`, `execute_code` and `no_agent` cron scripts alike. A declared variable is forwarded with the value of the agent the child runs for: when one process serves several agents (multi-agent gateway, Desktop/dashboard backend) each agent's declared value comes from its own `.env` / secret sources, never from the process environment the launch agent populated, and the launch agent's `.env` credentials are dropped from a served agent's children.
 
+### Withholding credentials Hermes does not know [#strict-env-filter]
+
+By default the local terminal withholds only the credentials Hermes knows by name. Your own secrets, such as `MY_SERVICE_TOKEN`, `NPM_TOKEN` or a `DATABASE_URL` from a vault, reach the commands the agent runs. To withhold them too:
+
+```yaml
+terminal:
+  env_filter: strict        # default | strict
+  env_passthrough:          # the ones your commands need
+    - NPM_TOKEN
+```
+
+`strict` applies to foreground and background commands, sandboxes that take their environment from the local terminal, and `no_agent` cron scripts. It withholds:
+
+- names that contain `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `AUTH`, `DSN`, `WEBHOOK`, `COOKIE` or similar, and names that end in `_PASS`, as `execute_code` does
+- database URLs with a password in them
+- every variable an [external secret source](secrets/index.md) supplies, whatever its name (a Kanban task runs in its own process, which goes by names and database URLs only)
+
+The rule looks at names, so it also withholds some variables your tools may rely on, for example `SSH_AUTH_SOCK` (SSH agent), `GIT_AUTHOR_NAME`, `XAUTHORITY`, `AWS_SECRET_ACCESS_KEY` and `CLAUDE_CODE_OAUTH_TOKEN`. List the ones you need in `env_passthrough`. Any other value than `default` or `strict` counts as `strict`.
+
+It filters the variables Hermes hands to a command. A secret that your shell's startup files export, or that a command reads from a file, is not covered: this is not containment (see [SECURITY.md](https://github.com/NousResearch/hermes-agent/blob/main/SECURITY.md) §2.3). The [managed scope](./managed-scope.md) can set it for every agent on a machine.
+
 ### Credential File Passthrough (OAuth tokens, etc.) [#credential-file-passthrough]
 
 Some skills need **files** (not just env vars) in the sandbox — for example, Google Workspace stores OAuth tokens as `google_token.json` under the active agent's `HERMES_HOME`. Skills declare these in frontmatter:

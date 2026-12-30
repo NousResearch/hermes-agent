@@ -8,7 +8,6 @@ PYTHONPATH hygiene, UTF-8 forcing, TZ) cannot drift between them.
 import logging
 import os
 import platform
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -21,6 +20,7 @@ from hermes_cli.profile_env import is_global_env
 from pm.environments import site_import_paths, site_packages
 from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
+from terminal_backends.command_env import holds_password
 from terminal_backends.local_env_policy import (
     _bootstrap_token_env_now, _is_always_strip, _plugin_terminal_env_strip_folded)
 from terminal_backends.local import routed_terminal_base
@@ -40,20 +40,6 @@ _IS_WINDOWS = platform.system() == "Windows"
 # HERMES_RPC_SOCKET / HERMES_RPC_DIR / TZ / HOME are injected after scrubbing.
 _SAFE_ENV_PREFIXES = ("PATH", "HOME", "USER", "LANG", "LC_", "TERM", "TMPDIR", "TMP", "TEMP", "SHELL",
                       "LOGNAME", "XDG_", "PYTHONPATH", "VIRTUAL_ENV", "CONDA")
-
-# The prefixes also admit an operator's own names (``USER_PASS``, ``HOME_DB_URL``), so a password suffix
-# or a database URL with a password in it still withholds one. A bare "PASS" substring would hit
-# COMPASS_DIR (session_rules.local_create); other URL schemes stay, a package index may need its login.
-# The password is the login's (clients accept a raw ``@`` in the user name and ``/?#`` or a space in the
-# password, so only a port or a list of hosts after the ``:`` rules one out) or a query field's (MySQL
-# numbers them for multi-factor logins: ``password1=``). SQL Server
-# puts ``;name=value`` settings right after the host, where an ``@`` belongs to a setting and not to a login.
-_DB_URL_PASSWORD_RE = re.compile(
-    r"[\s\"']*(?:(?:jdbc|r2dbcs?):(?:[\w-]+:)?)?"
-    r"(?:postgres(?:ql)?|postgis|cockroachdb|mysql2?|mariadb|mssql|(?P<settings>sqlserver)|oracle|clickhouse|mongodb|rediss?|amqps?)"
-    r"(?:[+:][\w.-]+)*://(?:(?(settings)(?![^:;/?#@\s]*(?::\d+)?;[\w\s]+=))"
-    r"[^:/?#\[\s]*:(?!\d+(?:,[^/?#@\s]*)?(?:[/?#]|['\"]?[;,]?\s))[^\r\n]+@"
-    r"|[^\r\n]*[?&;]\s*\w*(?:password|passwd|pwd)\d*\s*=[ \t]*[^&;\s])", re.IGNORECASE)
 
 # Non-secret runtime-location flags that repo-root modules a sandbox script
 # imports may read at import time. HERMES_DELEGATED_CHILD_CONTEXT must ride
@@ -77,15 +63,11 @@ _WINDOWS_ESSENTIAL_ENV_VARS = frozenset({
 })
 
 
-def _holds_password(name: str, value: str) -> bool:
-    return name.upper().endswith("_PASS") or _DB_URL_PASSWORD_RE.match(value) is not None
-
-
 def _client_toolchain() -> frozenset[str]:
     """The names a local session's client opts in. Its built-in prefixes (``CONDA_``, ``NODE_``) also collect
     an operator's own ``CONDA_PASS``; a password passes only under a name its config lists."""
     listed = listed_tool_names()
-    return frozenset(name for name, value in tool_env().items() if name in listed or not _holds_password(name, value))
+    return frozenset(name for name, value in tool_env().items() if name in listed or not holds_password(name, value))
 
 
 def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain=frozenset()):
@@ -95,7 +77,7 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     through the active profile secret scope — an absent scoped value is
     omitted; (2) secret-substring, Tier-1 (``_is_always_strip``) and
     plugin-secret names are blocked; (3) safe prefixes pass
-    unless the variable holds a password (``_holds_password``), as do a local
+    unless the variable holds a password (``holds_password``), as do a local
     session's client ``toolchain`` names (``_client_toolchain``: NVM_DIR, GOPATH...);
     (4) operational HERMES_* pass by exact name; (5) on Windows the
     OS-essential allowlist passes by exact name.
@@ -134,7 +116,7 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
         # otherwise ride in as a local session's opted-in toolchain names.
         if is_secret_env_name(k) or _is_always_strip(k) or k.upper() in bootstrap or k.upper() in plugin_secrets:
             continue
-        if ((k.startswith(_SAFE_ENV_PREFIXES) and not _holds_password(k, v)) or k in toolchain
+        if ((k.startswith(_SAFE_ENV_PREFIXES) and not holds_password(k, v)) or k in toolchain
                 or k in _HERMES_CHILD_ALLOWED
                 or (is_windows and k.upper() in _WINDOWS_ESSENTIAL_ENV_VARS)):
             scrubbed[k] = v

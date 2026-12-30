@@ -1588,8 +1588,9 @@ class HostEnvShell(BaseEnvironment):
         numbered suffix matches too."""
         numbered = _home_declared_key_env() | _bootstrap_token_env_now()
         withheld = _plugin_terminal_env_strip_folded() | numbered
-        # A sandbox's commands may set these names themselves: only this host's values are kept from them (_make_run_env).
-        from_commands = withheld_from_commands() if self.uses_host_filesystem else frozenset()
+        # A sandbox's commands may set the sign-in themselves: only this host's values are kept from them (_make_run_env).
+        from_commands = withheld_from_commands(
+            {**os.environ, **(current_secret_scope() or {})}, sign_in=self.uses_host_filesystem)
         # The profile-suffixed spelling of a withheld name is withheld with it (``_filter_secret_env``).
         return withheld | _profile_suffixed(withheld) | from_commands | plugin_secret_env(), numbered
 

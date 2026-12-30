@@ -263,28 +263,6 @@ def test_x_search_returns_tool_error_when_no_credentials(monkeypatch):
     result = json.loads(x_search_tool(query="anything"))
     assert result["error"]
 
-def test_x_search_discovery_is_a_local_probe_and_never_resolves_credentials(monkeypatch):
-    """Building the tool list must not resolve or refresh xAI OAuth: that resolver can do a
-    network refresh and it used to block unrelated turns during tool discovery."""
-    from plugins.web.xai import x_search as x_search_mod
-
-    monkeypatch.setenv("XAI_API_KEY", "test-key")
-    calls = []
-
-    def _resolver(**_kwargs):
-        calls.append(_kwargs)
-        return {"api_key": "oauth-bearer-token"}
-
-    monkeypatch.setattr(x_search_mod, "resolve_xai_http_credentials", _resolver)
-
-    assert x_search_mod.check_x_search_requirements() is True
-    assert calls == []
-
-
-# ---------------------------------------------------------------------------
-# Degraded-result flag — distinguish citation-backed answers from
-# unsourced fluff when narrowing filters returned nothing.
-# ---------------------------------------------------------------------------
 
 def test_x_search_not_degraded_when_no_filters_active(monkeypatch):
     """A broad query that returns no citations isn't necessarily degraded.

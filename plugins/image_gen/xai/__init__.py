@@ -16,7 +16,7 @@ from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio,
 from plugins.image_gen._common import (
     StaticImageGenProvider, catalog_rows, collect_source_images, error_factory,
     load_image_gen_config, materialize_image, post_json)
-from hermes_cli.auth_xai import resolve_xai_http_credentials
+from hermes_cli.auth_xai import has_xai_credentials, resolve_xai_http_credentials
 from hermes_cli.version_info import hermes_user_agent
 from .storage import (
     build_xai_storage_options, maybe_mark_xai_storage_notice_seen, read_xai_imagine_storage_config,
@@ -217,14 +217,14 @@ class XAIImageGenProvider(StaticImageGenProvider):
     label = "xAI (Grok)"
 
     def is_available(self) -> bool:
-        return bool(resolve_xai_http_credentials().get("api_key"))
+        return has_xai_credentials()  # tool discovery: never an OAuth refresh (#178544)
 
     def list_models(self) -> list[dict[str, Any]]:
         return catalog_rows(_catalog(), ("display", "speed", "strengths"))
 
     def default_model(self) -> Optional[str]:
-        # First live/static catalog row (inherited ImageGenProvider behaviour).
-        return next(iter(_catalog()), None)
+        # The tool description names it, so no live catalog here: that may refresh the sign-in (#178544).
+        return DEFAULT_MODEL
 
     def get_setup_schema(self) -> dict[str, Any]:
         # Auth goes through the shared ``xai_grok`` post_setup hook (same OAuth-or-key choice everywhere).

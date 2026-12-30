@@ -129,16 +129,19 @@ def _substitutions(body: str) -> list[str]:
             at = _scan_backtick_end(body, opener.start()) or len(body) + 1
             found.append(re.sub(r"\\([`$\\])", r"\1", body[start:at - 1]))
         elif opener[0] == "$(":
-            at = _closing_paren(body, start) + 1
-            found.append(body[start:at - 1])
+            end, at = _closing_paren(body, start)
+            found.append(body[start:end])
     return found
 
 
-def _closing_paren(body: str, start: int) -> int:
-    """Where the `$(` before *start* closes; the end of *body* when it does not."""
-    end = _first_closing_paren(body, start)
-    if "<<" not in body[start:end]:
-        return end
+def _closing_paren(body: str, start: int) -> tuple[int, int]:
+    """(where the `$(` before *start* closes, where to look for the next one).
+
+    Not every `)` is told apart: one can end a pattern (`case x in x)`) or stand in `${x%)}`. When it is unclear
+    which one closes, the last that can is taken, and the next `$(` is looked for from the first."""
+    end, after = _first_closing_paren(body, start)
+    if "<<" not in body[start:end if after > end else None]:  # not past *end*: unclear
+        return end, after
     charge(len(body) - start)  # the body of a nested heredoc is text: no quote or parenthesis in it counts
     pieces, cursor = [body[:start]], start
     for first, last in _heredoc_bodies(body[start:]):
@@ -147,18 +150,26 @@ def _closing_paren(body: str, start: int) -> int:
     return _first_closing_paren("".join(pieces) + body[cursor:], start)
 
 
-def _first_closing_paren(body: str, start: int) -> int:
+def _first_closing_paren(body: str, start: int) -> tuple[int, int]:
     depth, plain = 1, []  # *plain*: what stands outside quotes, with a `_` for the rest
+    closing: list[int] = []
+    bare_end = start
     for kind, i, _, quote in _scan_shell(body, start, subst="q", comments=True):
         bare = kind == "char" and quote is None
         plain.append(body[i] if bare else "_")
-        if bare and body[i] in "()":
+        if not bare:
+            continue
+        bare_end = i + 1
+        if body[i] in "()":
             depth += 1 if body[i] == "(" else -1
+            if body[i] == ")":
+                closing.append(i)
             if not depth:
-                # In a `case`, a pattern's `)` closes nothing. Which one does is not worked out: all of it is read.
-                unsure = _CASE_RE.search("".join(plain)) and _ESAC_RE.search(body, start)
-                return len(body) if unsure else i
-    return len(body)
+                text = "".join(plain)
+                if "${" not in text and not (_CASE_RE.search(text) and _ESAC_RE.search(body, start)):
+                    return i, i + 1
+    # Both ends stand outside quotes, so that nothing this text leaves open hides what is read after it.
+    return (closing[-1], closing[0]) if closing else (bare_end, start)
 
 
 def _heredoc_pipeline(line: str, opener: int) -> str:

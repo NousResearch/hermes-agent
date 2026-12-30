@@ -89,7 +89,12 @@ _RUN = 'find . -exec sudo rm {} +'
     ("$(case x in x) date;; y) date;; esac; RUN)", True), ("$(case x\n  in\n    x) date;; esac; RUN)", True),
     ("$(case x in x) echo esac;; y) date;; esac; RUN)", True),
     ("$( (case x in x) echo y;; esac); RUN)", True), ("$(cat <<X\nit's 1) or (2\nX\nRUN)", True),
-    ("$(cat <<X\n$(RUN)\nX\n)", True), ("$(cat <<< v1.2; RUN)", True), ("$(echo $((1<<2)); RUN)", True)])
+    ("$(cat <<X\n$(RUN)\nX\n)", True), ("$(cat <<< v1.2; RUN)", True), ("$(echo $((1<<2)); RUN)", True),
+    # Where the first substitution ends is unclear; a later one is still seen.
+    ("$(case x in x) date;; esac)\nit's $(RUN)", True), ("$(case x in x) date;; esac) # $(RUN)", True),
+    ("$(case x in x) date;; esac) it's $(case x in x) date;; esac) don't $(RUN)", True),
+    ("$(case x in x) cat <<'X'\nit's )\nX\n;; esac; RUN)", True), ("$(echo ${x%)*}; RUN)", True),
+    ("$(echo ${x#(}) it's (c $(RUN; case x in x) echo 'a)b';; esac)", True)])
 def test_the_text_after_a_substitution_in_a_heredoc_is_not_code(substitution, runs):
     """What stands in the `$(...)` runs, the note around it does not. With a `case` in it the two are not told apart."""
     note = f"cat <<EOF\nBuilt {substitution.replace('RUN', _RUN)} today\n{_RUN}\nEOF"

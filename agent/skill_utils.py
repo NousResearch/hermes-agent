@@ -353,6 +353,31 @@ def _expand_path(entry: str) -> Path:
     return Path(os.path.expanduser(os.path.expandvars(entry)))
 
 
+_SKILL_PATH_REF = re.compile(r"\$\{([^}]*)\}|\$(\w+)" + (r"|%([^%]+)%" if os.name == "nt" else ""))
+
+
+def _expand_skill_root(entry: str) -> Path:
+    """Resolve skill path references in the active profile, rejecting missing values."""
+    from hermes_constants import get_hermes_home
+    from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
+
+    @one_override_scope_per_read
+    def expand() -> Path:
+        def replace(match: re.Match) -> str:
+            name = next(group for group in match.groups() if group is not None).strip().removeprefix("env:").strip()
+            value = str(get_hermes_home()) if name == "HERMES_HOME" else _env_ref_lookup(name)
+            if not value:
+                raise ValueError("Unresolved skill path reference")
+            return value
+
+        expanded = os.path.expanduser(_SKILL_PATH_REF.sub(replace, entry))
+        if expanded.startswith("~") or _SKILL_PATH_REF.search(expanded):
+            raise ValueError("Unresolved skill path reference")
+        return Path(expanded)
+
+    return expand()
+
+
 def _home_relative(p: Path) -> Path:
     """Anchor a relative config path at HERMES_HOME; absolute paths pass through."""
     from hermes_constants import get_hermes_home
@@ -407,12 +432,12 @@ def _normalize_string_set(values) -> set[str]:
     return {name.strip() for name in parse_config_string_list(values) if name.strip()}
 
 
-# config identity -> expanded external_dirs entries. Called once per skill during
+# config identity -> external_dirs entries as written. Called once per skill during
 # banner / tool-registry scans; re-parsing config each time dominated cold-start.
-# Only the parse is cached: symlink resolution and existence are re-read per call,
-# because an installer that retargets a ``current`` symlink (or creates a dir after
-# startup) leaves config.yaml untouched and a cached resolve pinned the old target.
-_EXTERNAL_DIRS_CACHE: dict[tuple[str, int, int, int, int], list[Path]] = {}
+# Only the parse is cached: variable expansion, symlink resolution and existence are
+# re-read per call, because a scoped variable can change, an installer can retarget a
+# ``current`` symlink, or a dir can appear, all while config.yaml stays untouched.
+_EXTERNAL_DIRS_CACHE: dict[tuple[str, int, int, int, int], list[str]] = {}
 
 
 def _external_dirs_cache_clear() -> None:
@@ -442,13 +467,16 @@ def get_external_skills_dirs() -> list[Path]:
         skills_cfg = _skills_cfg()
         if skills_cfg is None:
             return []
-        entries = [_home_relative(_expand_path(e)) for e in _config_str_list(skills_cfg.get("external_dirs"))]
+        entries = _config_str_list(skills_cfg.get("external_dirs"))
         if cache_key is not None:
             _EXTERNAL_DIRS_CACHE[cache_key] = entries
     local_skills = get_skills_dir().resolve()
     result: list[Path] = []
     for entry in entries:
-        p = entry.resolve()
+        try:
+            p = _home_relative(_expand_skill_root(entry)).resolve()
+        except (ValueError, OSError):
+            continue
         if p == local_skills or p in result:
             continue
         if p.is_dir():
@@ -465,7 +493,10 @@ def get_skill_create_dir() -> Optional[Path]:
     entry = str(raw).strip() if raw and isinstance(raw, (str, os.PathLike)) else ""
     if not entry:
         return None
-    p = _home_relative(_expand_path(entry))
+    try:
+        p = _home_relative(_expand_skill_root(entry))
+    except (ValueError, OSError):
+        return None
     try:
         resolved = p.resolve()
     except OSError:

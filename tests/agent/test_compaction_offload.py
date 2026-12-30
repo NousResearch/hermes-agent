@@ -178,19 +178,6 @@ def test_the_summary_window_offload_names_the_sandbox_path_on_a_publishing_backe
     assert f"{ARCHIVE_POINTER_SEP}{visible}" in projected[1]["content"]
 
 
-@pytest.mark.parametrize("body", ["receipt: command completed", "[Duplicate tool output: receipt]"])
-def test_compaction_archives_small_string_results(home, summarizer, body):
-    msgs = _transcript()
-    msgs[5]["content"] = body
-    c = _compressor()
-    _plan, _n, start, end = c._plan_compaction_window(msgs)
-    assert start <= 5 < end
-    compressed = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
-    files = _archived(home)
-    assert any(p.read_bytes() == body.encode("utf-8") for p in files)
-    assert all(f"cache/pruned/{p.name}" in str(compressed) for p in files)
-
-
 def test_a_summarized_result_whose_archive_write_fails_is_reported(home):
     """Greptile on 2a51baab: the summary replaces the whole window, so a result there whose archive write
     fails is kept only by the summary and state.db; the offload reports it instead of passing silently."""

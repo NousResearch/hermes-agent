@@ -294,3 +294,28 @@ def test_words_a_launcher_passes_on_as_data_are_not_a_script(command):
 ])
 def test_the_program_a_launcher_starts_is_found(command):
     assert detect_hardline_command(command) == (True, "system shutdown/reboot")
+
+
+# A directory, a URL scheme or a file extension called ssh or cmd starts neither.
+@pytest.mark.parametrize("command", [
+    r'grep -E "\"a|reboot\"" ~/.ssh/config',
+    r'grep -E "\"a|reboot\"" /etc/ssh/sshd_config',
+    r'grep -E "\"a|reboot\"" build.cmd',
+    r'echo ssh://git@host/x; grep -E "\"a|reboot\"" log',
+    r'git commit -m "see ./cmd/x: \"a; python3 -c x\""',
+])
+@pytest.mark.platforms("posix")
+def test_a_path_named_like_ssh_or_cmd_does_not_change_the_reading(command):
+    assert detect_hardline_command(command) == (False, None)
+    assert detect_dangerous_command(command) == (False, None, None)
+
+
+@pytest.mark.parametrize("command", [
+    r'/usr/bin/ssh win "dir \"logs\\\" & shutdown /s /t 0"',
+    r'true;ssh win "dir \"logs\\\" & shutdown /s /t 0"',
+    r'/mnt/c/Windows/System32/cmd.exe /c "dir \"logs\\\" & shutdown /s /t 0"',
+    r'"C:\Windows\System32\cmd" /c "dir \"logs\\\" & shutdown /s /t 0"',
+    r'%COMSPEC% /c "dir \"logs\\\" & shutdown /s /t 0"',
+])
+def test_a_path_to_ssh_or_cmd_itself_still_does(command):
+    assert detect_hardline_command(command) == (True, "system shutdown/reboot")

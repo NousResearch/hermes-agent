@@ -12,8 +12,9 @@ from hermes_platform.host import facts
 _INERT_SINGLE_QUOTED_RE = re.compile(r"(?:'[^']*'|\\'|\"'\")+")
 # cmd and PowerShell take a backslash literally, and ssh hands its text to a remote shell that may be
 # either. Matched with quotes removed and backslashes both dropped and turned into `/`, so `c\md`,
-# `"cmd"` and `C:\Windows\System32\cmd.exe` count.
-_LITERAL_BACKSLASH_SHELL_RE = re.compile(r"(?i)(?<![\w-])(?:cmd|comspec|pwsh(?:-preview)?|powershell|(?:auto)?ssh|plink|mosh|psexec(?:64)?|winrs)(?![\w-])")
+# `"cmd"` and `C:\Windows\System32\cmd.exe` count. A directory (`~/.ssh/config`, `./cmd/x`), a URL scheme
+# (`ssh://`) and a file extension (`build.cmd`) run nothing.
+_LITERAL_BACKSLASH_SHELL_RE = re.compile(r"(?i)(?<![\w.-])(?:cmd|comspec|pwsh(?:-preview)?|powershell|(?:auto)?ssh|plink|mosh|psexec(?:64)?|winrs)(?![\w/-]|:/)")
 
 
 def _names_literal_backslash_shell(text: str) -> bool:

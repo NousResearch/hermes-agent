@@ -282,8 +282,8 @@ def test_operator_status_move_releases_past_escalation(board, monkeypatch):
 
 def test_triage_selection_preserves_tenant_and_priority(board):
     with kbc.connect_closing() as conn:
-        low = kb.create_task(conn, title="lower", triage=True, assignee="worker", tenant="selected", priority=1)
-        high = kb.create_task(conn, title="higher", triage=True, assignee="worker", tenant="selected", priority=2)
+        low = kb.create_task(conn, title="lower", triage=True, assignee="worker", tenant="selected", priority=2)
+        high = kb.create_task(conn, title="higher", triage=True, assignee="worker", tenant="selected", priority=1)
         kb.create_task(conn, title="other tenant", triage=True, assignee="worker", tenant="other", priority=3)
     assert decompose.list_triage_ids(tenant="selected") == [high, low]
     assert specify.list_triage_ids(tenant="selected") == [high, low]

@@ -1,7 +1,7 @@
 """Kanban dashboard plugin: the board's done column is completion history.
 
 ``GET /board`` buckets one ``list_tasks()`` fetch, so every column inherits
-the shared ``priority DESC, created_at ASC`` order — which says nothing
+the shared ``priority ASC, created_at ASC`` order — which says nothing
 about when finished work finished. These pin the done column to
 newest-completed-first while a queue lane keeps the FIFO default.
 """

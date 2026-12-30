@@ -2680,7 +2680,7 @@
         title: "Permanently delete selected tasks. This cannot be undone.",
       }, tx(t, "delete", "Delete")),
       h("div", { className: "hermes-kanban-bulk-priority",
-                 title: "Set priority on selected tasks. Higher = claimed first." },
+                 title: "Set priority on selected tasks. Lower = claimed first." },
         h(Input, {
           type: "number",
           value: priority,
@@ -3226,7 +3226,7 @@
               : null,
             t.priority > 0
               ? h(Badge, { className: "hermes-kanban-priority",
-                           title: `Priority ${t.priority}. Higher-priority tasks are claimed first by the dispatcher.` }, `P${t.priority}`)
+                           title: `Priority ${t.priority}. Lower numbers are claimed first by the dispatcher.` }, `P${t.priority}`)
               : null,
             t.tenant
               ? h(Badge, { variant: "outline", className: "hermes-kanban-tag",
@@ -3417,7 +3417,7 @@
                 onChange: function (e) { setPriority(e.target.value); },
                 placeholder: "pri",
                 className: "h-8 text-sm",
-                title: "Priority. Higher-priority tasks are claimed first by the dispatcher. 0 = default.",
+                title: "Priority. Lower numbers are claimed first by the dispatcher. 0 = default.",
               }),
             ),
           ),

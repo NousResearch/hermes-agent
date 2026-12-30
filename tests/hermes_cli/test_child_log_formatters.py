@@ -37,8 +37,9 @@ def test_the_default_plugin_installer_log(tmp_path, monkeypatch):
     monkeypatch.setattr(default_plugins, "install_and_record", _boom)
     with _bare_root_logger():
         default_plugins._run_child()
+        logging.getLogger().info("installing caf\udce9")  # not encodable: escaped, not dropped
     text = (tmp_path / "logs" / "default-plugins.log").read_text()
-    assert "default-plugins" in text and "example.com" in text
+    assert "default-plugins" in text and "example.com" in text and "installing caf\\udce9" in text
     assert KEY not in text
 
 

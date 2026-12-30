@@ -339,7 +339,7 @@ def _run_child(*, run_id: str = "", home: Optional[Path] = None) -> int:
 
     root = Path(dependency_home_root())
     (root / "logs").mkdir(parents=True, exist_ok=True)
-    handler = logging.FileHandler(root / "logs" / "default-plugins.log")
+    handler = logging.FileHandler(root / "logs" / "default-plugins.log", errors="backslashreplace")
     handler.setFormatter(RedactingFormatter("%(asctime)s default-plugins %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     if run_id:

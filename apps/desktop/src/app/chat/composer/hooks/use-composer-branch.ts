@@ -2,6 +2,7 @@ import { type MutableRefObject, useCallback } from 'react'
 
 import { listRepoBranches, requestStartWorkSession, startWorkInRepo, switchBranchInRepo } from '@/store/projects'
 
+import { composerMarkdownText } from '../composer-lists'
 import { useComposerScope } from '../scope'
 
 interface UseComposerBranchOptions {
@@ -25,7 +26,7 @@ export function useComposerBranch({ clearDraft, cwd, draftRef }: UseComposerBran
   // travels to the new session instead of getting stashed under this one.
   const openInWorktree = useCallback(
     (path: string) => {
-      const text = draftRef.current
+      const text = composerMarkdownText(draftRef.current)
       clearDraft()
       scope.attachments.clear()
       requestStartWorkSession(path, text)

@@ -232,10 +232,20 @@ All settings live in `~/.hermes/.env`.  Required values are in **bold**.
 | `WHATSAPP_CLOUD_WEBHOOK_HOST` | unset (dual-stack: all interfaces, IPv4+IPv6) | Interface the webhook server binds to. |
 | `WHATSAPP_CLOUD_WEBHOOK_PORT` | `8090` | Port the webhook server binds to.  Must match the port your tunnel forwards. |
 | `WHATSAPP_CLOUD_WEBHOOK_PATH` | `/whatsapp/webhook` | URL path Meta posts to. |
-| `WHATSAPP_CLOUD_API_VERSION` | `v20.0` | Meta Graph API version. Only override if a newer version is recommended in Meta's docs. |
+| `WHATSAPP_CLOUD_API_VERSION` | `v27.0` | Meta Graph API version. Leave it unset to follow the Hermes default; see [Graph API version](#graph-api-version) if you set it. |
 | `WHATSAPP_CLOUD_HOME_CHANNEL` | — | wa_id to use as the bot's home channel (for cron jobs etc). |
 
 You can have **both** the Baileys (`whatsapp`) and Cloud (`whatsapp_cloud`) adapters enabled simultaneously, targeting different phone numbers.
+
+### Graph API version
+
+Meta keeps each Graph API version for about two years. After that it does not reject calls to the old version: it silently answers them with the oldest version still available, so a stale version keeps working until a behavior change breaks it. Older Hermes releases default to `v20.0`, which Meta removed on September 24, 2026; the default is now `v27.0`.
+
+A version you set yourself always wins over the default. To check for an old one:
+
+- Look for `WHATSAPP_CLOUD_API_VERSION` in `~/.hermes/.env` and `api_version` in the `whatsapp_cloud` section of `config.yaml`. Remove it to use the default.
+- The gateway log names the version in use at startup: `[whatsapp_cloud] Listening on ... (Graph v27.0, phone_id=...)`.
+- Compare it with the "Available until" dates in [Meta's Graph API changelog](https://developers.facebook.com/documentation/development/graph-api/changelog). `v21.0` is removed on January 21, 2027 and `v22.0` on May 20, 2027.
 
 ---
 

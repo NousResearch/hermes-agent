@@ -50,7 +50,7 @@ optional_env:
     prompt: "Webhook path"
     password: false
   - name: WHATSAPP_CLOUD_API_VERSION
-    description: "Graph API version (default: v20.0)"
+    description: "Graph API version (default: v27.0)"
     prompt: "Graph API version"
     password: false
   - name: WHATSAPP_CLOUD_ALLOWED_USERS

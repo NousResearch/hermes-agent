@@ -6,7 +6,7 @@ Required env: WHATSAPP_CLOUD_PHONE_NUMBER_ID, WHATSAPP_CLOUD_ACCESS_TOKEN. Optio
 WHATSAPP_CLOUD_APP_ID, _APP_SECRET (HMAC key for X-Hub-Signature-256),
 _WABA_ID (when set, inbound webhooks must match it),
 _VERIFY_TOKEN (hub.verify_token), _WEBHOOK_HOST (unset → dual-stack all interfaces),
-_WEBHOOK_PORT (8090), _WEBHOOK_PATH (/whatsapp/webhook), _API_VERSION (v20.0)."""
+_WEBHOOK_PORT (8090), _WEBHOOK_PATH (/whatsapp/webhook), _API_VERSION (v27.0)."""
 
 from __future__ import annotations
 
@@ -58,7 +58,9 @@ from hermes_constants import get_hermes_dir, mkdir_under_hermes_home
 logger = logging.getLogger(__name__)
 
 
-DEFAULT_API_VERSION = "v20.0"
+# Meta serves each version for about two years, then silently answers calls to it with the oldest live one.
+# Removal dates: developers.facebook.com/documentation/development/graph-api/changelog
+DEFAULT_API_VERSION = "v27.0"
 # ``None`` → aiohttp binds one socket per address family; "0.0.0.0" was unreachable on IPv6-only hosts.
 DEFAULT_WEBHOOK_HOST = None
 DEFAULT_WEBHOOK_PORT = 8090

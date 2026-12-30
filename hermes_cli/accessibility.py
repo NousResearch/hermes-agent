@@ -65,17 +65,10 @@ def _macos_screen_reader() -> bool:
 
 
 def _linux_screen_reader() -> bool:
-    # AT-SPI publishes the reader flag on the session bus; without a bus there is no reader.
-    if not (os.environ.get("DBUS_SESSION_BUS_ADDRESS") or os.environ.get("XDG_RUNTIME_DIR")):
-        return False
-    out = _run_probe(["busctl", "--user", f"--timeout={_PROBE_TIMEOUT_S}s", "get-property",
-                      "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "ScreenReaderEnabled"])
-    if out:
-        return out.strip().endswith("true")
-    out = _run_probe(["gdbus", "call", "--session", "--dest", "org.a11y.Bus",
-                      "--object-path", "/org/a11y/bus", "--method",
-                      "org.freedesktop.DBus.Properties.Get", "org.a11y.Status", "ScreenReaderEnabled"])
-    return "true" in out
+    # Not AT-SPI's ScreenReaderEnabled: the computer-use driver turns that flag on so that apps expose
+    # their accessibility tree, and it stays on with no reader running.
+    uid = str(os.getuid())  # windows-footgun: ok — Linux branch only
+    return bool(_run_probe(["pgrep", "-x", "-u", uid, "orca"]).strip())
 
 
 @lru_cache(maxsize=1)

@@ -37,7 +37,6 @@ def test_explicit_settings_beat_the_screen_reader_probe(monkeypatch):
 def test_probe_is_bounded_and_fails_closed_to_animations(monkeypatch):
     """A hung/absent probe command means 'no reader' and returns within the timeout budget."""
     monkeypatch.setattr(accessibility.sys, "platform", "linux")
-    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
     seen: list[float] = []
 
     def hung(argv, **kwargs):

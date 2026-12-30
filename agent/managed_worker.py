@@ -475,6 +475,7 @@ def retire_agent(agent):
     if manager is not None:
         manager.flush_pending(timeout=10)
     messages = getattr(agent, '_session_messages', None)
+    agent._borrows_session = True
     agent.shutdown_memory_provider(messages if isinstance(messages, list) else None)
     agent.release_clients()
 

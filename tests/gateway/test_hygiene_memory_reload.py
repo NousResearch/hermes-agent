@@ -45,12 +45,15 @@ def test_the_turn_after_hygiene_reloads_memory_once(monkeypatch, operation, pres
         runtime = {"provider": "custom", "base_url": srv.base_url, "api_key": "sk-fake-e2e"}
         hygiene, _ = asyncio.run(
             runner._hmwa_hygiene_build_agent("fake-model", runtime, SimpleNamespace(session_id="chat-a")))
-        hygiene.compression_in_place, hygiene._end_session_on_close = True, False
+        hygiene.compression_in_place = True
+        ends = []
+        monkeypatch.setattr(hygiene.context_compressor, "on_session_end", lambda sid, messages: ends.append(sid))
         monkeypatch.setattr(hygiene.context_compressor, "compress", lambda *_a, **_k: [
             {"role": "user", "content": "[CONTEXT COMPACTION] summary"}, {"role": "assistant", "content": "kept"}])
         history, _ = hygiene._compress_context(history, "", approx_tokens=100_000, trigger="gateway_hygiene")
         assert hygiene._last_compaction_in_place is True
-        hygiene.close()
+        runner._cleanup_agent_resources(hygiene)
+        assert ends == []
 
         history, first = _turn(srv, home, "chat-a", "next", history)
         history, second = _turn(srv, home, "chat-a", "and again", history)

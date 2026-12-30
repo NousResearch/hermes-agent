@@ -1080,6 +1080,9 @@ class GatewaySessionCommandsMixin:
         tmp_agent = AIAgent(**runtime_kwargs, model=model, max_iterations=4, quiet_mode=True,
                             skip_memory=not _checkpoint_required, enabled_toolsets=["memory"],
                             session_id=session_id, persistence=getattr(self, "persistence", None))
+        # close() must not end the session the gateway entry points at (a rotated one included), nor the engine's.
+        tmp_agent._borrows_session = True
+        tmp_agent._end_session_on_close = False
         _seed_hygiene_system_prompt(tmp_agent, session_row)
         # Real platform during construction (context engines bind correctly); the stamp afterwards
         # only marks this agent as no real surface. Since #104414 Platform is not a restore-identity
@@ -1088,8 +1091,6 @@ class GatewaySessionCommandsMixin:
         tmp_agent.platform = _GATEWAY_HYGIENE_PLATFORM
         refresh_auto_cache_ttl(tmp_agent)
         tmp_agent._print_fn = lambda *a, **kw: None
-        # close() must not end the rotated session the gateway entry now points at.
-        tmp_agent._end_session_on_close = False
         return tmp_agent
 
     async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed, *, touch_activity=True) -> bool:

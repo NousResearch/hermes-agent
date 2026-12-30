@@ -1826,8 +1826,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             chat_type = "dm" if home_chat_id.startswith("D") else "group"
             scope_for_chat = getattr(transport.adapter, "scope_id_for_chat", None)
             scope_id = home.scope_id or (scope_for_chat(home_chat_id) if callable(scope_for_chat) else None)
-        if platform == Platform.MATRIX or (not is_thread and platform not in (Platform.TELEGRAM, Platform.SLACK)):
-            # Matrix keys replies on the room's type (#112918); a turn in no fresh thread keeps the home's
+        if platform == Platform.MATRIX or platform.value == "google_chat" or (not is_thread and platform not in (Platform.TELEGRAM, Platform.SLACK)):
+            # Matrix and Google Chat key replies on the room's type (#112918); a turn in no fresh thread keeps the home's
             # real type on every platform: a group home is not a DM (its DM-only statuses, #101003).
             chat_type = await self._handoff_home_chat_type(transport.adapter, home_chat_id, platform)
         # Discord builds in-thread messages with ``chat_id == thread id``: key on the thread's OWN id.

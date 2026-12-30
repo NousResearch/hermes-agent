@@ -251,7 +251,8 @@ def _maybe_mirror_cron_delivery(
 # key the shared "thread" lane; Slack, Matrix and Telegram (forum topics: ``_build_message_event``
 # types every supergroup "group") keep the parent channel/room's "group" — a seed on the wrong slot
 # is a row no reply ever resolves to (#111896, #112918).
-_THREAD_REPLY_CHAT_TYPE = {"slack": "group", "matrix": "group", "telegram": "group"}
+# Google Chat only opens threads in a DM whose app keeps one thread per session, so there it is "dm".
+_THREAD_REPLY_CHAT_TYPE = {"slack": "group", "matrix": "group", "telegram": "group", "google_chat": "dm"}
 
 
 def _open_continuable_cron_thread(job: dict, adapter, chat_id: str, loop) -> Optional[str]:
@@ -1316,7 +1317,7 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         # Leave named DM topics on the target so the router can resolve and refresh them (#80483).
         if route_thread_id and _named_dm_topic(t) is None:
             route_metadata["thread_id"] = route_thread_id
-        media_metadata = {"notify": t.notify_delivery}
+        media_metadata = {"job_id": job["id"], "notify": t.notify_delivery}
         if thread_id:
             media_metadata["thread_id"] = thread_id
 

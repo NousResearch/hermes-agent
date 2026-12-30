@@ -95,6 +95,16 @@ def streaming_config_for_source(runner, source):
     return getattr(config, "streaming", None) or StreamingConfig()
 
 
+def draft_streaming_enabled(runner, source) -> bool:
+    """Whether ``source``'s turn streams its reply through native drafts, where the adapter has them."""
+    from gateway.display_config import resolve_display_setting
+    from gateway.run import _load_gateway_config, _platform_config_key
+    scfg = streaming_config_for_source(runner, source)
+    if not scfg.globally_enabled or scfg.transport == "edit":
+        return False
+    return scfg.enabled_for(resolve_display_setting(_load_gateway_config(), _platform_config_key(source.platform), "streaming"))
+
+
 def _allow_silence_value(value: Any) -> Optional[bool]:
     """One parse for a room's and a platform's ``allow_silence``: a bool as is; a falsy token
     (a quoted ``"false"``) is False at both levels; anything else, a quoted ``"true"`` included,

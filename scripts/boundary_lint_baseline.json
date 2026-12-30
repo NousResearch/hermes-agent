@@ -336,6 +336,7 @@
     "plugins/platforms/google_chat/adapter.py gateway.parked_route_refusal.ParkedRouteRefused": 1,
     "plugins/platforms/google_chat/adapter.py gateway.parked_route_refusal.retryable_ingress": 1,
     "plugins/platforms/google_chat/adapter.py hermes_cli.setup_platforms.declines_reconfigure": 1,
+    "plugins/platforms/google_chat/native_stream.py gateway.run_config_loaders.draft_streaming_enabled": 1,
     "plugins/platforms/google_chat/oauth.py utils.atomic_write_text": 1,
     "plugins/platforms/google_chat/oauth.py utils.warn_if_credential_file_broadly_readable": 1,
     "plugins/platforms/google_chat/setup_files.py agent.i18n.t": 1,

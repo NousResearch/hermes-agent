@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
-import { isMessagingSource, sessionSourceSearchTerms } from './session-source'
+import {
+  isMessagingSource,
+  registerMessagingPlatformSources,
+  resetDiscoveredMessagingSourcesForTests,
+  sessionSourceLabel,
+  sessionSourceSearchTerms
+} from './session-source'
 
 // Regression guard for #46761 / PR #47395: Photon (iMessage) must keep its own
 // sidebar section. refreshMessagingSessions() filters rows through
@@ -27,5 +33,38 @@ describe('photon messaging source registration', () => {
     expect(isMessagingSource('cli')).toBe(false)
     expect(isMessagingSource(null)).toBe(false)
     expect(isMessagingSource(undefined)).toBe(false)
+  })
+})
+
+// OneBot v11 adapters (NapCat and friends) are plugin-registered platforms. A
+// connected adapter is admitted by runtime discovery, so the static registry
+// entry is about what discovery has not seen yet: saved OneBot chats must
+// already be classified as messaging — own sidebar section, kept out of recents
+// — and must carry the QQ branding and search aliases.
+describe('onebot messaging source registration', () => {
+  afterEach(() => {
+    resetDiscoveredMessagingSourcesForTests()
+  })
+
+  it('classifies saved onebot chats as messaging without runtime discovery', () => {
+    expect(isMessagingSource('onebot')).toBe(true)
+  })
+
+  it('leaves plugin discovery to handle ids that have no static entry', () => {
+    expect(isMessagingSource('somechatplugin')).toBe(false)
+
+    registerMessagingPlatformSources(['somechatplugin'])
+
+    expect(isMessagingSource('somechatplugin')).toBe(true)
+  })
+
+  it('exposes the QQ/napcat search aliases so OneBot sessions are findable', () => {
+    const terms = sessionSourceSearchTerms('onebot')
+    expect(terms).toContain('qq')
+    expect(terms).toContain('napcat')
+  })
+
+  it('labels the plugin platform for the section header', () => {
+    expect(sessionSourceLabel('onebot')).toBe('QQ (OneBot)')
   })
 })

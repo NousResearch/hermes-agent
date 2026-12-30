@@ -25,6 +25,7 @@ const SOURCE_LABELS: Record<string, string> = {
   matrix: 'Matrix',
   mattermost: 'Mattermost',
   ntfy: 'ntfy',
+  onebot: 'QQ (OneBot)',
   oneshot: 'One-shot',
   photon: 'Photon',
   qqbot: 'QQ',
@@ -50,6 +51,7 @@ const SOURCE_ALIASES: Record<string, string[]> = {
   cli: ['terminal'],
   desktop: ['app', 'gui'],
   local: ['machine'],
+  onebot: ['qq', 'napcat'],
   qqbot: ['qq'],
   telegram: ['tg'],
   tui: ['terminal'],
@@ -106,6 +108,13 @@ export const MESSAGING_SESSION_SOURCE_IDS = [
   'weixin',
   'wecom',
   'qqbot',
+  // OneBot v11 adapters (e.g. NapCat) arrive through the plugin path, so runtime
+  // discovery (registerMessagingPlatformSources) already admits a connected one.
+  // The static entry keeps saved OneBot chats classified as messaging — their own
+  // sidebar section, excluded from recents — before discovery has run. The static
+  // entry also carries the QQ label and search aliases below; platform-icon.tsx
+  // maps the QQ glyph.
+  'onebot',
   'yuanbao',
   'dingtalk',
   'feishu'

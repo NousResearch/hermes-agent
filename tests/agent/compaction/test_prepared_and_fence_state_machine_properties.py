@@ -967,6 +967,7 @@ def test_overflow_while_another_path_holds_the_lock_defers_and_recovers(chat_ser
     """A provider 413 whose compaction loses the real per-session lock ends the turn as a soft deferral (the
     user turn kept, no session wipe), and spends no attempt: once the holder lets go, the next 413 compacts
     for real and the retried request is answered."""
+    from agent.title_generator import wait_for_title_upgrades
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
     from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -1012,6 +1013,7 @@ def test_overflow_while_another_path_holds_the_lock_defers_and_recovers(chat_ser
             finally:
                 agent.close()
         finally:
+            wait_for_title_upgrades()  # that thread holds the store open past our close and would write in ``tmp``
             db.close()
 
 
@@ -1019,6 +1021,7 @@ def test_lock_lost_passes_before_the_overflow_spend_no_attempt(chat_server) -> N
     """Turn-start and pre-send compactions lose the lock to another holder and leave the request unchanged; the
     holder lets go while the provider answers 413. With a budget of ONE attempt the 413 recovery still compacts
     and the retry is answered: the lock-lost passes were refunded, not counted as attempts."""
+    from agent.title_generator import wait_for_title_upgrades
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
     from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -1062,4 +1065,5 @@ def test_lock_lost_passes_before_the_overflow_spend_no_attempt(chat_server) -> N
             assert model.count("inline") >= 1
             assert db.coordination.get_compression_lock_holder(session_id=sid) is None, "lock leaked"
         finally:
+            wait_for_title_upgrades()  # that thread holds the store open past our close and would write in ``tmp``
             db.close()

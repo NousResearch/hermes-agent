@@ -629,11 +629,14 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if not ok or not parts:
             return print(f"  {_t('import.usage')}")
         try:
-            profile_dir = import_profile(" ".join(parts), name=name)  # paths may contain spaces
+            left_out: list[str] = []
+            profile_dir = import_profile(" ".join(parts), name=name, left_out=left_out)  # paths may contain spaces
         except (ValueError, FileExistsError, FileNotFoundError) as e:
             return print(f"  {_t('shared.error', error=e)}")
         imported = profile_dir.name
         print(f"  {_t('import.imported', name=imported, path=profile_dir)}")
+        if left_out:
+            print(f"  {_t('import.left_out', settings=', '.join(left_out))}")
         with suppress(Exception):
             if not check_alias_collision(imported):
                 wrapper_path = create_wrapper_script(imported)

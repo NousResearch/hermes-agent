@@ -508,7 +508,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             # deadline worker that cannot re-acquire the sweep's RLock; the flag is already set for the
             # whole sweep, so return where the locked re-entry used to. Every other caller still waits.
             return
-        with self._discovery_lock, _plugin_home_scope(self.owner_home):
+        with self._discovery_lock, _plugin_home_scope(self.owner_home), self._callbacks_kept_during_sweep(force):
             if self._discovered and not force:
                 return
             # ``on_plugin_loaded`` reports the plugins this sweep loads that the process did not have before
@@ -1219,20 +1219,32 @@ _delivery_join_abandoned = False
 _DELIVERY_SWEEP_WAIT_SECONDS = 5.0
 
 
+def _kept_callbacks_serve(manager: PluginManager) -> bool:
+    """A forced sweep is rebuilding the tables and delivery reads the kept copy: there is nothing to wait for."""
+    return getattr(manager, "_sweep_view", (0, None))[1] is not None
+
+
 def _delivery_manager() -> PluginManager:
     """Active manager, lazily discovering if it never ran — delivery must not depend on WHICH
     surface imported us (dashboards/TUI/cron never import model_tools: #50776, #64178).
     ``getattr`` default ``True`` leaves test doubles untouched."""
     global _delivery_join_abandoned
     manager = get_plugin_manager()
+    if _kept_callbacks_serve(manager):
+        return manager
     # ``_discovered`` flips when a scan STARTS (re-entrancy guard), so an in-flight background scan
     # must be joined first or a hook fired during startup sees a half-loaded registry. A scan still
     # running after one full join is hung (a plugin's register() blocked): later hooks stop waiting.
     if not _delivery_join_abandoned:
         _delivery_join_abandoned = _join_background_discovery()
-    if not getattr(manager, "_discovered", True):
+    # Both flags are read before the last look at the kept copy: a forced sweep that starts after that look
+    # clears them, and this call would wait for a reload whose kept callbacks serve it.
+    discovered, finished = getattr(manager, "_discovered", True), getattr(manager, "_sweep_finished", True)
+    if _kept_callbacks_serve(manager):
+        return manager  # that sweep started during the join above
+    if not discovered:
         manager.discover_and_load()
-    elif not (getattr(manager, "_sweep_finished", True) or manager._sweep_wait_abandoned or in_plugin_load_worker()):
+    elif not (finished or manager._sweep_wait_abandoned or in_plugin_load_worker()):
         # A sweep another thread's hook started is still in flight: wait for its lock instead of reading the
         # half-loaded registry and dropping this delivery. Bounded, and given up for good on THIS manager after
         # one miss (each profile has its own): a register() that never returns costs one wait, not every hook.
@@ -1263,7 +1275,8 @@ async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     """:func:`invoke_hook` for callers on an event loop: ``async def`` callbacks are awaited
     there instead of bridged through a helper thread (see ``PluginManager.ainvoke_hook``)."""
     # A first sweep still in flight is waited for off the loop: the wait is a blocking lock acquire.
-    settled = getattr(get_plugin_manager(), "_sweep_finished", True)
+    manager = get_plugin_manager()
+    settled = getattr(manager, "_sweep_finished", True) or _kept_callbacks_serve(manager)
     manager = _delivery_manager() if settled else await asyncio.to_thread(_delivery_manager)
     return await manager.ainvoke_hook(hook_name, **kwargs)
 

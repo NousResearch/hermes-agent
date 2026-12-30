@@ -45,6 +45,7 @@ import { $portalGroupChatsSectionOpen } from '@/store/agent-sidebar-preferences'
 import { confirm } from '@/store/confirm'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import { PortalSectionHeader } from './portal-section-header'
 
@@ -53,6 +54,7 @@ const LazyCreateGroupChatDialog = lazy(() =>
 )
 
 function openGroupChatLazy(...args: Parameters<typeof openGroupChat>): void {
+  noteUserSessionOpen()
   void import('@/plugins/hermes-bots/group-chat-view').then(m => m.openGroupChat(...args))
 }
 

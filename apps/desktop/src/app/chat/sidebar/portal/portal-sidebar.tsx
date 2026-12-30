@@ -54,7 +54,7 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
-import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
+import { refreshProjects, refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -82,7 +82,6 @@ import { CreateAccountCard } from './create-account-card'
 import { AgentSessions, isOwnerSessionPinned } from './portal-agent-sessions'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 import { countPortalTopLevelClusters } from './portal-branch-groups'
-import { PortalCreateProjectDialog } from './portal-create-project-dialog'
 import { PortalActiveFilterBar } from './portal-filter-menu'
 import {
   type GroupChatMatches,
@@ -469,7 +468,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       return
     }
 
-    const timer = window.setTimeout(() => void refreshProjectTree().finally(() => void scanAndRecordRepos()), 1_200)
+    const timer = window.setTimeout(() => {
+      void refreshProjects()
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
+    }, 1_200)
 
     return () => window.clearTimeout(timer)
   }, [activeConnection, activeProfile, gatewayState])
@@ -943,7 +945,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         />
       </SidebarContent>
       <ProjectDialog />
-      <PortalCreateProjectDialog />
       {botModeLoaded && <PortalBotAgentDialogs />}
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}
       <WorktreeDialog />

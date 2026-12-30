@@ -70,6 +70,13 @@ from typing import Callable, Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.ci.list_os_marked_tests import gated_specs, spec_hosts
 from scripts.run_tests import slots
+from scripts.run_tests.node_ids import translate_node_id_selectors
+from scripts.run_tests.quarantine import (
+    add_quarantine_and_junit_arguments,
+    apply_quarantine_selection,
+    create_junit_collector,
+    unfinished_files,
+)
 from scripts.run_tests.split import plan_chunks
 from scripts.run_tests_launch import start_pytest
 
@@ -583,12 +590,27 @@ def _clean_pass_durations(
     return list(summed.items())
 
 
+def _junit_flag_present(pytest_args: list[str]) -> bool:
+    return any(tok == "--junitxml" or tok.startswith("--junitxml=") for tok in pytest_args)
+
+
+def _read_junit_text(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+
+
 def _run_one_file(
     file: Path,
     pytest_args: list[str],
     repo_root: Path,
     file_timeout: float,
     retries: int = 0,
+    *,
+    junit_collector=None,
 ) -> tuple[Path, int, str, dict[str, int], float]:
     """Run ``python -m pytest <file> <pytest_args>`` in a fresh subprocess.
 
@@ -622,10 +644,14 @@ def _run_one_file(
     orphan onto PID 1. This outer timeout exists only to
     bound a pathologically slow or hung file as a whole.
     """
+    attempt_junits: list[str] = []
+    first_junit: list[str] | None = [] if junit_collector is not None else None
     with slots.worker_slot(os.getcwd()):
         file, rc, output, summary, subproc_wall = _run_one_file_once(
-            file, pytest_args, repo_root, file_timeout
+            file, pytest_args, repo_root, file_timeout, junit_out=first_junit,
         )
+    if first_junit:
+        attempt_junits.append(first_junit[-1])
     attempt = 0
     # A worker killed by signal (OOM, SIGKILL) or the file timeout is a runaway, not a flake:
     # relaunching it doubles the damage while the first tree is still being reaped.
@@ -634,11 +660,14 @@ def _run_one_file(
     while rc != 0 and attempt < retries:
         attempt += 1
         first_output = output
+        retry_junit: list[str] | None = [] if junit_collector is not None else None
         with slots.worker_slot(os.getcwd()):
             file, rc, output, summary, subproc_wall2 = _run_one_file_once(
-                file, pytest_args, repo_root, file_timeout
+                file, pytest_args, repo_root, file_timeout, junit_out=retry_junit,
             )
         subproc_wall += subproc_wall2
+        if retry_junit:
+            attempt_junits.append(retry_junit[-1])
         if rc == 0:
             output = (
                 f"⚠ FLAKY: failed on attempt 1, passed on retry "
@@ -652,6 +681,15 @@ def _run_one_file(
                 # The run stays green; the annotation keeps the flake on the run page.
                 print(f"::warning title=FLAKY test file::{_format_file(file, repo_root)} failed once and "
                       "passed on its in-job retry; the first attempt's output is in the job log", flush=True)
+    if junit_collector is not None and attempt_junits:
+        rel_file = _format_file(file, repo_root).replace("\\", "/")
+        # A case can recover even when a different case fails the final attempt.
+        if len(attempt_junits) >= 2:
+            junit_collector.add_retry_healed(
+                attempt_junits[:-1], attempt_junits[-1], default_file=rel_file,
+            )
+        elif attempt_junits[-1]:
+            junit_collector.add_xml(attempt_junits[-1], default_file=rel_file)
     return file, rc, output, summary, subproc_wall
 
 
@@ -668,6 +706,8 @@ def _run_one_file_once(
     pytest_args: list[str],
     repo_root: Path,
     file_timeout: float,
+    *,
+    junit_out: list[str] | None = None,
 ) -> tuple[Path, int, str, dict[str, int], float]:
     """Single attempt of a per-file pytest subprocess (see _run_one_file)."""
 
@@ -694,13 +734,21 @@ def _run_one_file_once(
     # parent's cleanup of ``temproot`` removes them too instead of leaving them in /tmp.
     env["TMPDIR"] = temproot
     env[slots.WORKER_SLOT_ENV] = "1"
+    junit_path = Path(temproot) / "junit.xml" if junit_out is not None else None
+    effective_args = (
+        [*pytest_args, f"--junitxml={junit_path}"]
+        if junit_path is not None and not _junit_flag_present(pytest_args)
+        else pytest_args
+    )
 
     subproc_start = time.monotonic()
-    proc, pgid = start_pytest(file, pytest_args, repo_root, env, _runner_scratch_root())
+    proc, pgid = start_pytest(file, effective_args, repo_root, env, _runner_scratch_root())
 
+    quarantine_empty = False
     try:
         output, _ = proc.communicate(timeout=file_timeout)
         rc = proc.returncode
+        quarantine_empty = rc == 5 and (Path(temproot) / "quarantine-empty.json").is_file()
     except subprocess.TimeoutExpired:
         _kill_tree(proc, pgid=pgid)
         try:
@@ -724,6 +772,8 @@ def _run_one_file_once(
 
         output +=  "\n"
     finally:
+        if junit_out is not None and junit_path is not None:
+            junit_out.append(_read_junit_text(junit_path))
         _kill_detached_leftovers(temproot)
         # Delete the temp root for this attempt. Nothing reads it after the
         # subprocess exits. More than 3000 of them fill the disk of the
@@ -747,6 +797,12 @@ def _run_one_file_once(
         # (venv without pytest, -k that matches nothing) can't report green.
         rc = 0
     summary = _parse_pytest_summary(output)
+    if quarantine_empty:
+        summary["quarantine_empty"] = 1
+    if rc == 124:
+        summary["timed_out"] = 1
+    if rc != 0 and junit_out is not None and not junit_out[-1]:
+        summary["no_report"] = 1  # e.g. an unloadable conftest.py: pytest stopped before its report
     if rc != 0 and _COLLECTION_ERROR_RE.search(output):
         summary["collect_error"] = 1
     crash = _describe_interpreter_crash(rc, output) if rc != 0 else None
@@ -1396,6 +1452,51 @@ def _add_pooled_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--strict-pooled", action="store_true", default=env_strict, help="Fail immediately on pooled batch failures without isolated per-file retry.")
 
 
+def _empty_selection_failed(file_count: int, quarantine_emptied: bool) -> bool:
+    # A manifest alone doesn't prove that the user's selectors matched anything.
+    if quarantine_emptied:
+        print("All selected tests were excluded by quarantine.")
+        return False
+    print()
+    print(
+        "=== ✗ NO TESTS RAN — 0 collected across "
+        f"{file_count} file{'s' if file_count != 1 else ''}. "
+        "This is NOT a pass. ==="
+    )
+    print(
+        "  Common causes: the selected venv has no pytest; a -k/-m filter "
+        "matched nothing; or collection errored in every file."
+    )
+    print("  Check the per-file output above for the real error.")
+    return True
+
+
+def _print_time_distribution(
+    file_times: list[tuple[Path, float]], elapsed: float, jobs: int, repo_root: Path,
+) -> None:
+    if not file_times:
+        return
+    times = sorted([t for _, t in file_times])
+    total_subproc = sum(times)
+    p50 = times[len(times) // 2]
+    p90 = times[int(len(times) * 0.90)]
+    p95 = times[int(len(times) * 0.95)]
+    p99 = times[min(int(len(times) * 0.99), len(times) - 1)]
+    max_t = times[-1]
+    fast = sum(1 for t in times if t < 1.0)
+    fast_2s = sum(1 for t in times if t < 2.0)
+    print()
+    print("=== Per-file subprocess time distribution ===")
+    print(f"  Files:   {len(times)}")
+    print(f"  Total subprocess CPU-wall: {total_subproc:.1f}s  (runner wall: {elapsed:.1f}s, parallelism: {jobs}x)")
+    print(f"  P50: {p50:.2f}s  P90: {p90:.2f}s  P95: {p95:.2f}s  P99: {p99:.2f}s  Max: {max_t:.2f}s")
+    print(f"  <1s: {fast} files ({fast/len(times)*100:.0f}%)  <2s: {fast_2s} files ({fast_2s/len(times)*100:.0f}%)")
+    slowest = sorted(file_times, key=lambda x: x[1], reverse=True)[:10]
+    print("  Top 10 slowest:")
+    for f, t in slowest:
+        print(f"    {t:>6.2f}s  {_format_file(f, repo_root)}")
+
+
 def _add_run_shape_arguments(parser: argparse.ArgumentParser) -> None:
     """--fail-on-skip and --split-over: what counts as a pass, and how a slow file runs."""
     parser.add_argument("--fail-on-skip", action="store_true", help="Fail the run if any test is skipped.")
@@ -1420,6 +1521,7 @@ def _dispatch_suite_work(
     on_done,
 ) -> None:
     """Execute *files* via pooled batches when ``--pooled`` is on, else per-file."""
+    junit_collector = getattr(args, "junit_collector", None)
     if getattr(args, "pooled", False) and len(files) > 1:
         if str(repo_root / "scripts") not in sys.path:
             sys.path.insert(0, str(repo_root / "scripts"))
@@ -1435,7 +1537,10 @@ def _dispatch_suite_work(
             timeout = _effective_file_timeout(file, repo_root, args.file_timeout, timeout_durations)
             for unit_args in _file_units(file, args.split_over, pytest_passthrough, repo_root):
                 t0 = time.monotonic()
-                fut = pool.submit(_run_one_file, file, unit_args, repo_root, timeout, args.file_retries)
+                fut = pool.submit(
+                    _run_one_file, file, unit_args, repo_root, timeout, args.file_retries,
+                    junit_collector=junit_collector,
+                )
                 fut.add_done_callback(slots.unless_stopped(lambda f, file=file, t0=t0: on_done(file, t0, f)))
                 futures.append(fut)
         for fut in futures:
@@ -1596,6 +1701,7 @@ def main() -> int:
     )
     parser.add_argument("--require-paths", action="store_true", help="Refuse to run with no test path (`just test`).")
     _add_pooled_arguments(parser)
+    add_quarantine_and_junit_arguments(parser)
     _add_run_shape_arguments(parser)
     parser.add_argument("paths_positional", nargs="*", metavar="PATH", help="Restrict discovery to these paths (directories or .py files); '--' forwards trailing flags to pytest.")
     OUR_FLAGS = {
@@ -1603,6 +1709,7 @@ def main() -> int:
         "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--write-slice-weights", "--files",
         "--files-from", "--fail-on-skip", "--require-paths", "--pooled", "--no-pooled", "--split-over",
         "--batch-size", "--shuffle", "--strict-pooled",
+        "--quarantine-mode", "--quarantine-manifest", "--junit-xml",
     }
     # pytest short flags that consume the NEXT token as their value.
     PYTEST_VALUE_FLAGS = {"-k", "-m", "-p", "-o", "-c", "-r", "-W"}
@@ -1663,43 +1770,7 @@ def main() -> int:
             parser.error(flag_error)
 
     # ── Node-id selectors → file + ``-k`` filter ────────────────────────────
-    # This runner is FILE-granular: it spawns one ``pytest <file>`` per test
-    # file. A pytest node id (``tests/foo.py::TestBar::test_baz``) is not an
-    # existing path, so discovery silently dropped it and the run exited with
-    # "No test files to run" — the selector looked accepted but nothing ran.
-    # Translate instead: run the FILE and narrow with ``-k`` on the last
-    # segment, which is what the caller meant.
-    node_id_selectors: list[tuple[str, str]] = []
-    if args.paths_positional:
-        translated: list[str] = []
-        for raw in args.paths_positional:
-            if "::" not in raw:
-                translated.append(raw)
-                continue
-            file_part, _, selector = raw.partition("::")
-            leaf = selector.rsplit("::", 1)[-1]
-            # Strip a parametrized id (``test_x[case]``) down to the function
-            # name; ``-k`` matches substrings, and brackets are -k syntax.
-            leaf = leaf.split("[", 1)[0]
-            node_id_selectors.append((raw, leaf))
-            translated.append(file_part)
-        if node_id_selectors:
-            args.paths_positional = translated
-            keys = [leaf for _, leaf in node_id_selectors]
-            expr = " or ".join(dict.fromkeys(keys))
-            for raw, leaf in node_id_selectors:
-                print(
-                    f"note: '{raw}' is a pytest node id; this runner is "
-                    f"file-granular. Running the file with -k {leaf!r}.",
-                    file=sys.stderr,
-                )
-            # Only inject -k when the caller didn't pass one themselves; their
-            # explicit filter wins over our inferred one.
-            if not any(
-                t == "-k" or t.startswith("-k=") or (t.startswith("-k") and len(t) > 2)
-                for t in bare_passthrough + explicit_passthrough
-            ):
-                bare_passthrough = bare_passthrough + ["-k", expr]
+    bare_passthrough = translate_node_id_selectors(args, bare_passthrough, explicit_passthrough)
 
     # Bare flags run before any explicit ``--`` passthrough so ordering is
     # intuitive (``run_tests.sh tests/foo.py -q -- --tb=long`` → ``-q --tb=long``).
@@ -1715,10 +1786,13 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
 
     files, roots = _select_files(args, pytest_passthrough, repo_root)
-
+    files, quarantine_ids, skip_quarantine = apply_quarantine_selection(files, args, repo_root)
+    if skip_quarantine:
+        return 0
     if not files:
         print("No test files to run", file=sys.stderr)
         return 1
+    args.junit_collector = create_junit_collector(args)
 
     # --generate-slices: compute LPT distribution and emit JSON, then exit.
     if args.generate_slices is not None:
@@ -1767,6 +1841,7 @@ def main() -> int:
     # nothing-ran guard, whereas a file that died before collection reports
     # nothing at all and must.
     tests_collected = 0
+    quarantine_emptied = False
     files_crashed = 0
     lock = threading.Lock()
 
@@ -1779,8 +1854,9 @@ def main() -> int:
         dur: float | None = None,
     ) -> None:
         nonlocal files_done, tests_done, pass_count, fail_count, tests_passed, tests_failed, tests_skipped
-        nonlocal tests_collected, files_crashed, tests_errored
+        nonlocal tests_collected, files_crashed, tests_errored, quarantine_emptied
         with lock:
+            quarantine_emptied |= bool(summary.get("quarantine_empty"))
             files_done += 1
             tests_done += test_counts.get(fpath, 0)
             tests_passed += summary.get("passed", 0)
@@ -1822,7 +1898,15 @@ def main() -> int:
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
     _sweep_killed_run_roots(_runner_scratch_root())
-    _dispatch_suite_work(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
+    if quarantine_ids:
+        os.environ["HERMES_TEST_QUARANTINE_MODE"] = args.quarantine_mode
+        os.environ["HERMES_TEST_QUARANTINE_IDS"] = json.dumps(quarantine_ids)
+    try:
+        _dispatch_suite_work(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
+    finally:
+        if quarantine_ids:
+            os.environ.pop("HERMES_TEST_QUARANTINE_MODE", None)
+            os.environ.pop("HERMES_TEST_QUARANTINE_IDS", None)
 
     elapsed = time.monotonic() - started
     print()
@@ -1844,26 +1928,10 @@ def main() -> int:
                 f"SKIPPED on this host ({sys.platform}); they run on {lanes}."
             )
 
-    # Zero tests collected across the WHOLE run is NOT a pass. Per-file rc=5
-    # is deliberately tolerated above (platform-gated files), but if NOTHING
-    # ran anywhere the invocation itself was broken — a venv without pytest, a
-    # -k/-m filter that matched nothing, or collection erroring everywhere.
-    # The summary line above reads green at a glance ("0 failed ... 100%
-    # complete"), which has been misread as a successful verification, so say
-    # it plainly AND fail the exit code.
-    no_tests_ran_at_all = bool(files) and tests_collected == 0 and not files_crashed
-    if no_tests_ran_at_all:
-        print()
-        print(
-            "=== ✗ NO TESTS RAN — 0 collected across "
-            f"{len(files)} file{'s' if len(files) != 1 else ''}. "
-            "This is NOT a pass. ==="
-        )
-        print(
-            "  Common causes: the selected venv has no pytest; a -k/-m filter "
-            "matched nothing; or collection errored in every file."
-        )
-        print("  Check the per-file output above for the real error.")
+    empty_selection_failed = (
+        bool(files) and tests_collected == 0 and not files_crashed
+        and _empty_selection_failed(len(files), quarantine_emptied and not failures)
+    )
 
     # Flaky files: failed once, passed on the automatic retry. Green, but
     # loudly reported so they get fixed instead of silently re-flaking.
@@ -1880,35 +1948,15 @@ def main() -> int:
     clean_times = _clean_pass_durations(
         file_times, failures, _FLAKY_RESULTS,
     )
-    if clean_times:
+    if clean_times and args.quarantine_mode != "only":
         _save_durations(clean_times, repo_root)
         print(f"  Durations cached to {_DURATIONS_FILE} ({len(clean_times)} files)")
 
-    # Per-file time distribution (throwaway diagnostic — shows how
-    # subprocess time is distributed so we can see if startup dominates).
-    if file_times:
-        times = sorted([t for _, t in file_times])
-        total_subproc = sum(times)
-        median_t = times[len(times) // 2]
-        p50 = median_t
-        p90 = times[int(len(times) * 0.90)]
-        p95 = times[int(len(times) * 0.95)]
-        p99 = times[min(int(len(times) * 0.99), len(times) - 1)]
-        max_t = times[-1]
-        # How many files finish in <1s? That's roughly "just startup".
-        fast = sum(1 for t in times if t < 1.0)
-        fast_2s = sum(1 for t in times if t < 2.0)
-        print()
-        print("=== Per-file subprocess time distribution ===")
-        print(f"  Files:   {len(times)}")
-        print(f"  Total subprocess CPU-wall: {total_subproc:.1f}s  (runner wall: {elapsed:.1f}s, parallelism: {args.jobs}x)")
-        print(f"  P50: {p50:.2f}s  P90: {p90:.2f}s  P95: {p95:.2f}s  P99: {p99:.2f}s  Max: {max_t:.2f}s")
-        print(f"  <1s: {fast} files ({fast/len(times)*100:.0f}%)  <2s: {fast_2s} files ({fast_2s/len(times)*100:.0f}%)")
-        # Top 10 slowest files — likely the ones dragging the run.
-        slowest = sorted(file_times, key=lambda x: x[1], reverse=True)[:10]
-        print("  Top 10 slowest:")
-        for f, t in slowest:
-            print(f"    {t:>6.2f}s  {_format_file(f, repo_root)}")
+    if args.junit_collector is not None and args.junit_xml:
+        written = args.junit_collector.write(Path(args.junit_xml), unfinished=unfinished_files(failures))
+        print(f"  JUnit XML written to {args.junit_xml} ({written} test cases)")
+
+    _print_time_distribution(file_times, elapsed, args.jobs, repo_root)
 
     skips_fail_the_run = bool(args.fail_on_skip) and _report_skips(skipped_files, repo_root)
 
@@ -1916,7 +1964,7 @@ def main() -> int:
         _print_failure_report(failures, repo_root)
         return 1
 
-    if no_tests_ran_at_all or skips_fail_the_run:
+    if empty_selection_failed or skips_fail_the_run:
         return 1
 
     return 0

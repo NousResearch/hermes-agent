@@ -612,7 +612,7 @@ def _write_cache_file(cache_dir: Path, prefix: str, ext: str, data: bytes) -> st
     platforms where POSIX mode bits are advisory (Windows): falls back to a
     plain write rather than failing the media write.
     """
-    filepath = cache_dir / f"{prefix}_{uuid.uuid4().hex[:12]}{ext}"
+    filepath = cache_dir / fit_name_component("", f"{prefix}_{uuid.uuid4().hex[:12]}{ext}")
     try:
         fd = os.open(str(filepath), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     except OSError:
@@ -1528,7 +1528,8 @@ class SendResult:
     message_id: Optional[str] = None
     error: Optional[str] = None
     # Adapter-specific metadata. Contracts: raw_response["partial_overflow"] (Telegram edit-overflow partial: the stream
-    # consumer sends the missing tail); raw_response["failure_notice_sent"] (a failed media send already posted a notice).
+    # consumer sends the missing tail); on a failed media send, raw_response["failure_notice_sent"] (the adapter posted a
+    # notice) or ["caption_sent"] (only the caption is in the chat).
     raw_response: Any = None
     retryable: bool = False  # transient connection error — base retries automatically
     retry_after: Optional[float] = None  # server-requested delay (Telegram FloodWait) beats our backoff
@@ -2873,9 +2874,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                                          reply_to=reply_to, metadata=shown_metadata)
         if result is not None:
             return result
-        if caption:
-            await self.send(chat_id, caption, reply_to=reply_to, metadata=metadata)
-        return SendResult(success=False, error=notice)
+        sent = await self.send(chat_id, caption, reply_to=reply_to, metadata=metadata) if caption else None
+        return SendResult(success=False, error=notice, raw_response={"caption_sent": True} if sent and sent.success else None)
 
     def warning_text(self, visible: str, hidden: Optional[str] = "", *, logical_platform=None, chat_id=None, metadata=None) -> Optional[str]:
         """Project mixed content: the diagnostic variant when visible, else the requested remainder.
@@ -3558,8 +3558,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return result
 
     def _can_merge_text_debounce_events(self, existing: MessageEvent, event: MessageEvent) -> bool:
-        """Same sender, and not replies to different messages (a merged event keeps one reply)."""
-        return existing.same_burst_sender(event) and not existing.reply_context_conflicts(event)
+        """Same sender, not replies to different messages (a merged event keeps one reply), and no command: that runs alone."""
+        return (existing.same_burst_sender(event) and not existing.reply_context_conflicts(event)
+                and not event.get_command())
 
     def _pending_takes_text(self, pending: MessageEvent, event: MessageEvent) -> bool:
         """The slot can absorb debounced text: ``merge_pending_message_event`` joins it into a TEXT
@@ -3898,16 +3899,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             merge_pending_message_event(self._pending_messages, session_key, event)
             event._gateway_accepted = True
             return
-        if self._is_queue_text_debounce_candidate(event):
-            logger.debug("[%s] New text message while session %s is active — "
-                         "debouncing follow-up (busy_text_mode=queue, window=%.2fs)", self.name,
-                         session_key, self._busy_text_debounce_seconds)
+        waiting = self._pending_messages.get(session_key)  # text never joins a wake (a /loop tick): that runs as its own sender
+        if self._is_queue_text_debounce_candidate(event) or (waiting is not None and waiting.internal):
+            logger.debug("[%s] New text message while session %s is active — debouncing follow-up "
+                         "(busy_text_mode=queue, window=%.2fs)", self.name, session_key, self._busy_text_debounce_seconds)
             await self._queue_text_debounce(session_key, event)
         else:
             logger.debug("[%s] New message while session %s is active — queuing follow-up "
                          "(no interrupt, will cascade after current turn)", self.name, session_key)
-            merge_pending_message_event(self._pending_messages, session_key, event,
-                                        merge_text=event.message_type == MessageType.TEXT)
+            merge_pending_message_event(self._pending_messages, session_key, event, merge_text=event.message_type == MessageType.TEXT)
             event._gateway_accepted = True
 
     def _get_human_delay(self) -> float:

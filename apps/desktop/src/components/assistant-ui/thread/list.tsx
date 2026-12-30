@@ -69,7 +69,6 @@ import {
   useThreadScrollStorageKey
 } from './list-scroll-helpers'
 import { resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommitTracker } from './prepend-anchor'
-
 import { readingAnchorTop } from './reading-anchor'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
@@ -884,7 +883,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
     useTranscriptWindow()
 
-  const { hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
+  const { clearanceRef, hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
     isHistorical, resolveThreadScrollTarget, hasTranscriptTextSelection
   )
   const { contentRef, scrollRef, stopScroll } = stick
@@ -933,7 +932,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // scroll listener and ResizeObserver.
   const isRunningRef = useRef(isRunning)
   isRunningRef.current = isRunning
-  const clearanceRef = useRef<HTMLDivElement>(null)
 
   // Record where the view should land once a prepend has grown the content,
   // measured from the BOTTOM so the added height doesn't invalidate it. A
@@ -1640,6 +1638,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       record()
     }
   }, [
+    clearanceRef,
     applyRestoreRef,
     contentRef,
     hasGroups,

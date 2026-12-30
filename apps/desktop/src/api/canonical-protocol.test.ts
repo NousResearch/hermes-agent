@@ -274,6 +274,22 @@ test('a branch refused for a live compression lock is not retained for its retry
   expect(retried.request_id).not.toBe(refused.request_id)
 })
 
+test.each([
+  ['reasoning', (value: string) => ({ key: 'reasoning', value, session_id: 's' })],
+  ['model', (value: string) => ({ key: 'model', value: `model-${value} --provider lab`, session_id: 's' })]
+])('the answer to one quick %s edit does not cost the next one its retry', (_operation, params) => {
+  const protocol = new CanonicalDesktopProtocol()
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 3, execution_generation: 1 })
+  const conflict = { data: { reason: 'revision_conflict', revision: 4, execution_generation: 2 } }
+  const [first, second, third] = ['high', 'low', 'medium'].map(value => protocol.prepare('config.set', params(value)))
+
+  // All three left at revision 3. The first commits: its broadcast and its answer arrive before the refusals.
+  protocol.event({ type: 'session.updated', session_id: 's', payload: { session_id: 's', revision: 4 } })
+  protocol.result('config.set', first, { session_id: 's', revision: 4, execution_generation: 2 })
+  // Only the newest is sent again: resending the second would undo the third.
+  expect([second, third].map(edit => protocol.retryableFence(edit, conflict))).toEqual([false, true])
+})
+
 test('a refused branch retries once at a fresh revision_conflict, never on stale_generation', () => {
   const protocol = new CanonicalDesktopProtocol()
   for (const id of ['s', 'p']) {

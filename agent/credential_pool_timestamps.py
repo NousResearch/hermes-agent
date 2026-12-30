@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Optional
 
 
@@ -32,7 +32,7 @@ def _parse_absolute_timestamp(value: Any) -> Optional[float]:
         # are de-facto UTC, so a naive value must not read as host-local time
         # (.timestamp() would skew the cooldown by the host UTC offset).
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
+            parsed = parsed.replace(tzinfo=UTC)
         return parsed.timestamp()
     return None
 

@@ -4,7 +4,7 @@ Cluster: every consumer of ``Retry-After`` / free-text reset grammars goes throu
 so an HTTP-date header or a "resets in 2 hours 5 minutes" body yields the same wait everywhere.
 """
 
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import datetime, timedelta, UTC
 from email.utils import format_datetime
 import os
 import time
@@ -94,7 +94,7 @@ class TestAbsoluteTimestampParsing:
             time.tzset()
             # The process zone really moved to UTC+8, so a host-local read differs.
             assert time.timezone == -8 * 3600
-            utc_epoch = datetime(2030, 1, 1, tzinfo=timezone.utc).timestamp()
+            utc_epoch = datetime(2030, 1, 1, tzinfo=UTC).timestamp()
             assert _parse_absolute_timestamp("2030-01-01T00:00:00") == utc_epoch
             # The offset-bearing forms were never ambiguous.
             assert _parse_absolute_timestamp("2030-01-01T00:00:00Z") == utc_epoch
@@ -110,22 +110,22 @@ class TestAbsoluteTimestampParsing:
     @pytest.mark.platforms("posix")  # time.tzset() is POSIX-only
     def test_naive_iso_sibling_expiry_parsers_agree_on_utc(self, monkeypatch):
         """The sibling credential-seam parsers must read a naive expiry as UTC too."""
-        import agent.credential_pool.seeding as seeding
+        from agent.credential_pool import seeding
         import hermes_cli.auth as auth_mod
-        import hermes_cli.auth_minimax as auth_minimax
-        import hermes_cli.nous_account as nous_account
+        from hermes_cli import auth_minimax
+        from hermes_cli import nous_account
 
         original_tz = os.environ.get("TZ")
         try:
             os.environ["TZ"] = "Asia/Shanghai"
             time.tzset()
             assert time.timezone == -8 * 3600
-            utc_epoch = datetime(2030, 1, 1, tzinfo=timezone.utc).timestamp()
+            utc_epoch = datetime(2030, 1, 1, tzinfo=UTC).timestamp()
             assert nous_account._parse_iso_timestamp("2030-01-01T00:00:00") == utc_epoch
             assert auth_mod._parse_iso_timestamp("2030-01-01T00:00:00") == utc_epoch
 
             # One hour past, naive: UTC says expired; a UTC+8 host-local read says fresh.
-            expired_naive = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+            expired_naive = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
             expired_state = {"access_token": "token", "expires_at": expired_naive}
             monkeypatch.setattr(auth_mod, "get_provider_auth_state", lambda provider: expired_state)
             assert auth_minimax._minimax_token_is_fresh(expired_state) is False

@@ -701,18 +701,20 @@ export const removeQueuedPrompt = (
 }
 
 /**
- * Remove an entry its send has delivered. A new chat's queue (a fresh draft key) moves to the chat's
- * stored id the moment `session.create` assigns it (use-composer-draft's announced handoff), while the
- * send that creates the session is still in flight. When that send is the queue's own entry, the
- * entry has moved too: it is removed from whichever queue holds it now, or it would be sent again.
+ * The queues a send's own rows may be in when it settles. A new chat's queue (a fresh draft key) moves to the
+ * chat's stored id the moment `session.create` assigns it (use-composer-draft's announced handoff), while the
+ * send that creates the session is still in flight. Rows looked for only where they started would be sent again.
  */
+const queuesAfterSend = (drainedFrom: string): string[] =>
+  isFreshDraftScope(drainedFrom) ? Object.keys(current()) : [drainedFrom]
+
+/** Remove an entry its send has delivered, from whichever queue holds it now. */
 export const removeSentQueuedPrompt = (drainedFrom: string, sent: QueuedPromptEntry[]): void => {
   // Remove the accepted snapshot in one write. A concurrent edit retains its entry id but
   // gets a new submission id, so it must survive the acknowledgement of the previous text.
   const submissions = new Set(sent.map(queuedSubmissionId))
-  const sessions = isFreshDraftScope(drainedFrom) ? Object.keys(current()) : [drainedFrom]
 
-  for (const sid of sessions) {
+  for (const sid of queuesAfterSend(drainedFrom)) {
     mutateSession(sid, queue => {
       const next = queue.filter(entry => entry.serverStatus || !submissions.has(queuedSubmissionId(entry)))
 
@@ -763,12 +765,16 @@ export const clearQueuedPromptDrainFailures = (key: string | null | undefined, i
 
 /** Hold the entries of a send that may have arrived (`QueuedPromptEntry.deliveryUnknown`). */
 export const holdUnconfirmedQueuedPrompts = (key: string | null | undefined, entries: QueuedPromptEntry[]): void => {
-  const sid = sidOf(key)
+  const drainedFrom = sidOf(key)
   // By submission: words edited since were never sent.
   const sent = new Set(entries.map(queuedSubmissionId))
 
-  if (sid) {
-    mutateSession(sid, queue => queue.map(e => (sent.has(queuedSubmissionId(e)) ? { ...e, deliveryUnknown: true } : e)))
+  for (const sid of drainedFrom ? queuesAfterSend(drainedFrom) : []) {
+    mutateSession(sid, queue =>
+      queue.some(e => sent.has(queuedSubmissionId(e)))
+        ? queue.map(e => (sent.has(queuedSubmissionId(e)) ? { ...e, deliveryUnknown: true } : e))
+        : null
+    )
   }
 }
 

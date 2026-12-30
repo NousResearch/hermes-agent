@@ -32,8 +32,9 @@ def test_a_json_value_is_masked_past_an_embedded_quote(value, key, depth):
     assert fields["path"] == 'C:\\tmp "x"' and fields[key] != value
 
 
-def test_a_value_cut_off_inside_an_escape_is_still_masked_to_its_quote():
-    assert redact_sensitive_text(f'{{"password": "{SECRET}\\"') == '{"password": "***"'
+@pytest.mark.parametrize("key", ["password", "DB_PASSWORD"])
+def test_a_value_cut_off_inside_an_escape_is_still_masked_to_its_quote(key):
+    assert redact_sensitive_text(f'{{"{key}": "{SECRET}\\"') == f'{{"{key}": "***"'
 
 
 @pytest.mark.parametrize("key", ["password", "DB_PASSWORD"])
@@ -54,3 +55,27 @@ def test_a_field_cut_in_the_middle_leaves_the_next_key_to_be_found(first, encode
 def test_the_value_after_one_that_ends_in_a_raw_backslash_is_masked():
     out = redact_sensitive_text(f'{{"password": "C:\\dir\\", "token": "{SECRET}", "n": 1}}')
     assert SECRET not in out and '"token": "' in out and '"n": 1' in out
+
+
+@pytest.mark.parametrize("depth", [1, 2, 3])
+@pytest.mark.parametrize("key", ["password", "DB_PASSWORD"])
+@pytest.mark.parametrize("end", ['\\"', "\\"])
+def test_an_encoded_value_cut_off_inside_an_escape_is_masked(end, key, depth):
+    text = f'{{"{key}": "{SECRET}{end}'
+    for _ in range(depth):
+        text = json.dumps({"output": text, "n": 1})
+    out = redact_sensitive_text(text)
+    assert SECRET not in out and json.loads(out)["n"] == 1
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("key", ["password", "DB_PASSWORD"])
+def test_a_value_that_ends_in_a_raw_backslash_does_not_take_the_next_lines(key, newline):
+    field, lines = f'{{"{key}": "C:\\Zqdir\\"}}', newline.join(["", "build ok", "error: 2", 'see "log"'])
+    out = redact_sensitive_text(field + lines)
+    assert "Zqdir" not in out and out.endswith(lines)
+    # The field encoded, the line breaks raw or encoded with it.
+    out = redact_sensitive_text(json.dumps(field)[1:-1] + lines.replace('"', '\\"'))
+    assert "Zqdir" not in out and out.endswith(lines.replace('"', '\\"'))
+    out = redact_sensitive_text(json.dumps({"output": field + lines}))
+    assert "Zqdir" not in out and json.loads(out)["output"].endswith(lines)

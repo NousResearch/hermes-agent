@@ -34,7 +34,9 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
-from agent.redaction.json_values import JSON_VALUE, escaped_json_value, mask_escaped_fields, without_escapes
+from agent.redaction.json_values import (
+    JSON_VALUE, JSON_VALUE_ONE_LINE, escaped_json_value, mask_escaped_fields, without_escapes,
+)
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redact_credential_stores import (
@@ -536,20 +538,20 @@ _JSON_KEY_NAMES = (
     r"|secret_value|raw_secret|secret_input|key[_.\-]?material|client[_.\-]?key[_.\-]?data"
     rf"|{_KEY_QUALIFIED_NAME})"
 )
-_JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"{JSON_VALUE}(?=")', re.IGNORECASE)
+_JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"{JSON_VALUE}', re.IGNORECASE)
 # The same field inside a JSON-encoded string (``{"output": "{\\"api_key\\": \\"…\\"}"}``): every tool result
 # that wraps a config dump in JSON escapes the quotes, so the rule above never saw the value (#115104).
 # The backreference keeps the key's and value's escape depth equal.
-_JSON_FIELD_ESCAPED_RE = re.compile(rf'((\\+)"{_JSON_KEY_NAMES}\2")\s*:\s*\2"{escaped_json_value()}(?=\2")', re.IGNORECASE)
+_JSON_FIELD_ESCAPED_RE = re.compile(rf'((\\+)"{_JSON_KEY_NAMES}\2")\s*:\s*\2"{escaped_json_value()}', re.IGNORECASE)
 # Any other identifier-shaped key (``"API_TOKEN"``, ``"DB_PASSWORD"``, ``"client_secret"``): the closed
 # list above misses affixed names that the ENV and YAML passes already accept (#147240). The callback
 # applies the YAML pass's word set at a word boundary, then the shared assignment gate.
 # The value may carry JSON escapes (``"s3cret\\value"``): ``\\.`` consumes each escape pair whole.
-_JSON_ANY_KEY_FIELD_RE = re.compile(r'("([A-Za-z0-9_.\-]{1,128}+)")\s*+:\s*+"((?:[^"\\\n]|\\.)++)(?=")')
+_JSON_ANY_KEY_FIELD_RE = re.compile(rf'("([A-Za-z0-9_.\-]{{1,128}}+)")\s*+:\s*+"{JSON_VALUE_ONE_LINE}')
 # The same field inside a JSON-encoded string (``{"output": "{\\"DB_PASSWORD\\": \\"…\\"}"}``),
 # like _JSON_FIELD_ESCAPED_RE does for the closed key list: group 2 is the escape run.
 _JSON_ANY_KEY_FIELD_ESCAPED_RE = re.compile(
-    rf'((\\++)"([A-Za-z0-9_.\-]{{1,128}}+)\2")\s*+:\s*+\2"{escaped_json_value(one_line=True)}(?=\2")')
+    rf'((\\++)"([A-Za-z0-9_.\-]{{1,128}}+)\2")\s*+:\s*+\2"{escaped_json_value(one_line=True)}')
 _JSON_KEY_NAMES_FULL_RE = re.compile(_JSON_KEY_NAMES, re.IGNORECASE)
 
 # Python ``repr`` uses single-quoted mapping fields, so opaque credentials in

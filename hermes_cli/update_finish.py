@@ -8,7 +8,7 @@ import sys
 
 def finish_update(*, root, assume_yes, gateway_mode, pre_update_snapshot_id,
                   had_desktop_app_before_update, pre_update_version,
-                  plan, windows_resume, followups=None) -> None:
+                  plan, windows_resume, followups=None, webapp_failed=False) -> None:
     """Finish the selected checkout; never fetch, switch branches or restore a stash.
 
     Same contract as the current completion (C3): the code is committed, so a failed build,
@@ -34,7 +34,7 @@ def finish_update(*, root, assume_yes, gateway_mode, pre_update_snapshot_id,
             assume_yes=assume_yes, gateway_mode=gateway_mode,
             pre_update_snapshot_id=pre_update_snapshot_id,
             had_desktop_app_before_update=had_desktop_app_before_update,
-            pre_update_version=pre_update_version, followups=owed,
+            pre_update_version=pre_update_version, followups=owed, webapp_failed=webapp_failed,
         )
     except (Exception, SystemExit) as exc:  # health: allow BLE001 -- the code is committed; retry later
         reason = str(exc) or type(exc).__name__
@@ -146,18 +146,20 @@ def main(context: Path, result: Path) -> int:
                 except OSError as exc:  # stale dependencies still trigger the next launch's sync
                     print(f"  ⚠ Could not record the owed source-update tail: {exc}")
                 owed: list[tuple[str, str]] = []
+                webapp_failed = False
                 try:
                     build_update_products(root, desktop=desktop)
                 except (Exception, SystemExit) as exc:  # health: allow BLE001 -- committed code: owed, not failed
                     reason = str(exc) or type(exc).__name__
                     update_receipt.record_followup("build", reason)
                     owed.append(("build", reason))
+                    webapp_failed = getattr(exc, "webapp_failed", False)
                 finish_update(
                     root=root, assume_yes=request["assume_yes"], gateway_mode=request["gateway_mode"],
                     pre_update_snapshot_id=request.get("pre_update_snapshot_id"),
                     had_desktop_app_before_update=desktop,
                     pre_update_version=request.get("pre_update_version"),
-                    plan=plan, windows_resume=token, followups=owed,
+                    plan=plan, windows_resume=token, followups=owed, webapp_failed=webapp_failed,
                 )
         code = 0
     except SystemExit as exc:

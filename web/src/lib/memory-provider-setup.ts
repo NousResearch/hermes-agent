@@ -37,20 +37,24 @@ export function isNotActiveYet(provider: MemoryProviderInfo): boolean {
   return Boolean(provider.not_loaded) && provider.status === "needs_config";
 }
 
-/** The provider as the open panel knows it: opening its settings checked the setup the list left alone. */
+/** The provider as the open panel knows it: opening its settings checked the setup the list left alone.
+ *  Until its own settings arrive, `config` is still the previously selected provider's and does not count. */
 export function withOpenedSetup(
   provider: MemoryProviderInfo,
   config: MemoryProviderConfig | null,
 ): MemoryProviderInfo {
-  return isNotActiveYet(provider) ? { ...provider, setup: config?.setup } : provider;
+  if (!isNotActiveYet(provider)) return provider;
+  return { ...provider, setup: config?.name === provider.name ? config.setup : undefined };
 }
 
-/** The open settings after a setup run, with the dependency state it left. */
+/** The open settings after a setup run of the same provider, with the dependency state it left. */
 export function withSetupResult(
   config: MemoryProviderConfig | null,
   result: MemoryProviderSetupResponse,
 ): MemoryProviderConfig | null {
-  return config && result.status?.setup ? { ...config, setup: result.status.setup } : config;
+  return config?.name === result.provider && result.status?.setup
+    ? { ...config, setup: result.status.setup }
+    : config;
 }
 
 /** Whether to ask for credentials: a provider the list did not load may need none at all. */
@@ -60,7 +64,8 @@ export function needsCredentials(
 ): boolean {
   if (provider.status !== "needs_config") return false;
   if (!isNotActiveYet(provider)) return true;
+  if (config?.name !== provider.name) return false;
   return Boolean(
-    config?.setup?.dependencies_installed && config.fields.some((field) => field.required && !field.is_set),
+    config.setup?.dependencies_installed && config.fields.some((field) => field.required && !field.is_set),
   );
 }

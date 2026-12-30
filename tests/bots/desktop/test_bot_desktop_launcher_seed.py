@@ -100,3 +100,35 @@ def test_look_is_seeded_with_wallpaper_and_theme(tmp_path):
     assert str(LAUNCHER.with_name("wallpaper.png")) in desktop
     assert "PLACEHOLDER" not in desktop + xsettings
     assert os.path.isfile(LAUNCHER.with_name("wallpaper.png"))
+
+
+def test_launcher_overrides_host_xdg_session_variables(tmp_path):
+    """Host Wayland/Hyprland/GNOME/KDE session vars (XDG_MENU_PREFIX=hyprland-, etc.) must not leak
+    into Xfce: garcon/xfce4-panel looks up ${XDG_MENU_PREFIX}applications.menu and fails if it is not xfce-."""
+    _seed(tmp_path, ["xfce4-terminal"])
+    captured = tmp_path / "captured.env"
+    xauth = tmp_path / "bin" / "xauth"
+    env_bin = shutil.which("env")
+    assert env_bin is not None
+    xauth.write_text(f"#!/bin/sh\n{env_bin} > {captured}\nexit 0\n", encoding="utf-8")
+    xauth.chmod(0o755)
+    env = {
+        "PATH": str(tmp_path / "bin"),
+        "HOME": str(tmp_path),
+        "HERMES_BD_PROFILE": "t", "HERMES_BD_DISPLAY_NUM": "99",
+        "HERMES_BD_SOCKET": str(tmp_path / "rfb.sock"), "HERMES_BD_XAUTH": str(tmp_path / "Xauthority"),
+        "HERMES_BD_ENV_FILE": str(tmp_path / "env"), "HERMES_BD_CONFIG_HOME": str(tmp_path / "xdg"),
+        "HERMES_BD_SEED_ONLY": "1",
+        "XDG_MENU_PREFIX": "hyprland-",
+        "XDG_SESSION_DESKTOP": "Hyprland",
+        "XDG_BACKEND": "wayland",
+        "XDG_CURRENT_DESKTOP": "Hyprland",
+        "XDG_SESSION_TYPE": "wayland",
+    }
+    subprocess.run(["bash", str(LAUNCHER)], env=env, check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    parsed = dict(line.split("=", 1) for line in captured.read_text(encoding="utf-8").splitlines() if "=" in line)
+    assert parsed.get("XDG_MENU_PREFIX") == "xfce-"
+    assert parsed.get("XDG_CURRENT_DESKTOP") == "XFCE"
+    assert parsed.get("XDG_SESSION_TYPE") == "x11"
+    assert "XDG_SESSION_DESKTOP" not in parsed
+    assert "XDG_BACKEND" not in parsed

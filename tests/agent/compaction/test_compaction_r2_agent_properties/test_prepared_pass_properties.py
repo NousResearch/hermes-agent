@@ -265,6 +265,12 @@ def _prepared(agent: Any, messages: list[dict[str, Any]]) -> Any:
     return entry
 
 
+def _commit(cc: Any) -> None:
+    """What the commit paths tell the engine once the compacted transcript is saved."""
+    assert cc.prepared_compaction._entry is not None, "until the transcript commits, a refused compaction can retry"
+    cc.on_session_start(cc._session_id, boundary_reason="compression", old_session_id=cc._session_id)
+
+
 def _empty(state: pc.PreparedCompaction) -> bool:
     with state._lock:
         return state._entry is None and state._pending is None
@@ -517,6 +523,7 @@ def test_p5_candidate_splices_at_its_boundary_wherever_the_fresh_plan_cuts(r2b_l
             assert original["content"] in str(row["content"]), "rows after the candidate stay verbatim, in order"
         summary_at = [i for i, m in enumerate(compressed) if m.get(COMPRESSED_SUMMARY_METADATA_KEY)]
         assert summary_at == [len(compressed) - len(kept) - 1], "the candidate boundary starts the tail"
+        _commit(cc)
         assert _empty(state)
 
 
@@ -662,6 +669,7 @@ def test_p9_compaction_waits_for_a_running_pass_and_forwards_its_progress(r2b_ll
         assert summariser.count == 1, "the pass's summary was spliced, no inline call"
         assert "Summary 1" in _summary_text(compressed)
         assert progress and compacting not in progress, "the pass's streamed progress reached the waiting host"
+        _commit(cc)
         assert _empty(state)
 
 
@@ -947,6 +955,7 @@ def test_p14_splice_carries_the_passs_main_model_fallback_and_telemetry(r2b_llm,
         assert telemetry["aux_model"] and telemetry["aux_call_duration_ms"] is not None
         assert telemetry["method"] == "aux_fallback_main"
         assert telemetry["summary_output_chars"] == len(entry.body)
+        _commit(cc)
         # A later fresh request discards the pending body and measures its own inline result.
         pending = _prepared(agent, msgs)
         _compress(cc, msgs, fresh_summary=True)
@@ -1079,6 +1088,7 @@ def test_p16_turn_end_pass_is_scheduled_only_when_the_turn_was_not_stopped(r2b_l
 @example(args="here 1", running=False)
 @given(args=st.sampled_from(["", "keep the codenames", "here 1"]), running=st.booleans())
 def test_p17_plain_manual_compress_splices_the_prepared_summary(r2b_llm, args, running):
+    from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
     from agent.compaction.modes.manual import compress_now, parse_compress_args
     from tests.agent.test_compaction_offload import _transcript as offload_transcript
 
@@ -1108,4 +1118,6 @@ def test_p17_plain_manual_compress_splices_the_prepared_summary(r2b_llm, args, r
         summary = next(str(m["content"]) for m in result.after_messages if "## Goal" in str(m.get("content")))
         assert summariser.count == (2 if fresh else 1)
         assert ("Summary 2" if fresh else "Summary 1") in summary
+        assert (state._entry is None) is fresh, "a spliced summary stays until the host commits its history"
+        finalize_context_engine_compression_notification(agent, committed=result.committed)
         assert _empty(state)

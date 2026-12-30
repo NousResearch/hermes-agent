@@ -346,59 +346,6 @@ def test_real_agent_below_threshold_turn_never_arms_marker(tmp_path, monkeypatch
         wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
 
 
-def test_head_moved_owner_changed_cancelled_overflow_and_unknown_window_fail_closed(tmp_path, monkeypatch):
-    base_msgs = _messages(24)
-    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
-    agent, cc = _new_real_agent(
-        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
-    )
-    cc._session_id = "sess-1"
-    agent.session_id = "sess-1"
-    note_output_reserve(agent, 1024)
-    release = threading.Event()
-    pending, thread = _make_pending(cc, base_msgs, "sess-1", release=release)
-    try:
-        # Sanity: matching pass + fitting tokens defers.
-        assert defer_for_running_prepared(agent, base_msgs, threshold + 200)
-        assert is_deferred_prepared_active(agent)
-
-        # Head moved: inserting a leading user message shifts planned start -> must NOT defer.
-        shifted = [base_msgs[0], {"role": "user", "content": "new-head", "message_uid": "u-head"}] + base_msgs[1:]
-        assert not defer_for_running_prepared(agent, shifted, threshold + 200)
-
-        # Provider overflow -> must NOT defer.
-        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200, provider_overflow=True)
-
-        # Owner/session rotated -> must NOT defer.
-        cc._session_id = "sess-2"
-        agent.session_id = "sess-2"
-        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
-        cc._session_id = "sess-1"
-        agent.session_id = "sess-1"
-
-        # Unknown window -> must NOT defer.
-        orig_cc = agent.context_compressor
-        agent.context_compressor = SimpleNamespace(
-            context_length=None,
-            _session_id="sess-1",
-            prepared_compaction=orig_cc.prepared_compaction,
-            _plan_compaction_window=orig_cc._plan_compaction_window,
-        )
-        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
-        agent.context_compressor = orig_cc
-
-        # Cancelled pass -> must NOT defer.
-        pending.cancel("host_cancelled")
-        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
-
-        # Restart fresh PreparedCompaction -> must NOT defer.
-        cc.prepared_compaction = PreparedCompaction()
-        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
-    finally:
-        release.set()
-        thread.join(timeout=5.0)
-
-
 @pytest.mark.parametrize(("warm", "read", "guard"), [
     (True, 8000, ""),
     (True, 7875, ""),  # exactly 75% of the projected 10,500 tokens

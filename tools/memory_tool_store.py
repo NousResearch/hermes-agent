@@ -128,11 +128,24 @@ def _hidden_masks(entry: str) -> set[str]:
     return set() if shown == entry else set(_masks(shown) - _masks(entry))
 
 
+def _stars(text: str) -> int:
+    return sum(match[0] == "***" for match in _MASK_RE.finditer(text))
+
+
+def _lost_value(before: list[str], after: list[str]) -> bool:
+    # Consolidation can move a value to a different label, in either operation order.
+    removed, added = set(before) - set(after), set(after) - set(before)
+    return (sum(map(_stars, added)) > sum(map(_stars, removed))
+            and any(_stars(mask_credentials(e)) > _stars(e) for e in removed))
+
+
 def _mask_error(new: str, old: str, hidden: set[str]) -> Optional[str]:
     """Why *new* cannot be saved in place of *old* ("" for an add): it holds a mask that the model was shown instead of a
     real value. A mask the user wrote, or one already saved in *old*, is ordinary text."""
     from agent.redact import _redact_enabled  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
     copied = next((m for m in _masks(new) - _masks(old) if m in hidden or m.startswith("«redacted")), None)
+    if copied is None and old and _lost_value([old], [new]):
+        copied = "***"
     if copied is None or not _redact_enabled():
         return None
     return (f"The new text contains '{copied}', which stands for a hidden credential and is not its real value, so nothing "
@@ -1021,7 +1034,8 @@ class MemoryStore:
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
                 matched.append(previous_content)
                 # A short old_text may match an entry that outside text was glued onto since the caller read it.
-                if act == "remove" and previous_content in (old_text, op.get("matched_entry")):
+                if act == "remove" and (previous_content in (old_text, op.get("matched_entry"))
+                                        or _quotes_masked_entry(previous_content, old_text)):
                     dropped.append(previous_content)
                 if after is not None:
                     produced[i + 1] = after
@@ -1043,6 +1057,9 @@ class MemoryStore:
                     f"final entry deliberately, remove it alone in a one-item batch."), "would_empty")
             # Match reload order only after every op has seen the full working list.
             working = _final_entries(working)
+            if _lost_value(entries, working):
+                return self._batch_failure(target, "A new *** may replace a hidden credential. "
+                                           "Patch only the surrounding text or omit the placeholder.", "invalid_args")
             new_total = len(ENTRY_DELIMITER.join(working))  # budget check against the FINAL state only
             # A remove-only batch or a lone duplicate add never grows the store, so like the
             # legacy remove/add it is not refused for excess left by a lowered cap.

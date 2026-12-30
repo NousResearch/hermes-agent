@@ -214,6 +214,38 @@ def test_a_staged_replacement_by_masked_form_is_reviewed_as_it_will_be_saved(sto
     assert store._entries_for("memory") == ["Staging uses SSO"]
 
 
+@pytest.mark.parametrize("masked", [False, True])
+def test_full_remove_and_add_after_lowering_the_limit(store, tmp_path, monkeypatch, masked):
+    monkeypatch.setattr(redact, "_REDACT_ENABLED", masked)
+    entry = HIDDEN[0]
+    assert store.add("memory", entry)["success"]
+    store.memory_char_limit = 24
+    shown = _shown(store)
+    assert (shown != entry) == masked
+    add = {"action": "add", "content": "Staging uses SSO"}
+    assert not _ask(store, {"action": "remove", "old_text": "Staging"}, add)["success"]
+    reply = store.apply_batch("memory", [{"action": "remove", "old_text": shown}, add])
+    assert reply["success"]
+    assert store._entries_for("memory") == [add["content"]]
+    assert (tmp_path / reply["drift_backup"]).read_text(encoding="utf-8") == entry
+
+
+@pytest.mark.parametrize("route", ["patch", "remove-add", "add-remove"])
+def test_rewording_a_service_note_does_not_save_the_placeholder(store, tmp_path, route):
+    entry = HIDDEN[1]
+    assert store.add("memory", entry)["success"]
+    shown = _shown(store)
+    assert "***" in shown
+    content = "Service host.example.com, user user, password ***"
+    remove = {"action": "remove", "old_text": shown}
+    add = {"action": "add", "content": content}
+    ops = {"patch": [{**remove, **add, "action": "patch"}],
+           "remove-add": [remove, add], "add-remove": [add, remove]}
+    reply = _ask(store, *ops[route])
+    assert not reply["success"]
+    assert (tmp_path / "MEMORY.md").read_text(encoding="utf-8") == entry
+
+
 def _look_alikes(store, tmp_path, count, *others):
     """*count* saved credentials with the same wording, and the one text the model sees for all of them."""
     entries = [f"Deploy key ghp_{SECRET}{n}" for n in range(count)]

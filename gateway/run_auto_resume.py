@@ -60,7 +60,9 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
     never the runner-wide one the last turn of another conversation left), with the parent's session id and the
     profile's own store. It runs no turn. Its toolsets are the child's own, so the rebuild keeps every tool it had."""
     from gateway.session_authorities import active_authority
+    from gateway.run import _load_gateway_config
     from gateway.session_worker_construct import session_routing
+    from hermes_cli.config import cfg_get
     from run_agent import AIAgent
     pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing
     key = route["session_key"] or None
@@ -73,6 +75,7 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
                      providers_allowed=pr.get("only"), providers_ignored=pr.get("ignore"), providers_order=pr.get("order"),
                      provider_sort=pr.get("sort"), provider_require_parameters=pr.get("require_parameters", False),
                      provider_data_collection=pr.get("data_collection"),
+                     openrouter_min_coding_score=cfg_get(_load_gateway_config(), "openrouter", "min_coding_score"),
                      quiet_mode=True, verbose_logging=False, session_id=route["session_id"], platform="gateway",
                      gateway_session_key=route["session_key"] or None, skip_memory=True, skip_context_files=True,
                      skip_memory_prompt=bool(policy and policy.ignore_rules),  # the resumed child inherits it

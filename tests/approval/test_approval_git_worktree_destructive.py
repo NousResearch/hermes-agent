@@ -46,6 +46,10 @@ _DESTROYS_UNCOMMITTED_WORK = [
     "git restore -SW app.py",
     "git restore -S -W app.py",
     "git restore -s HEAD~1 app.py",
+    "git checkout .; git status",
+    "git checkout -q .",
+    "git checkout HEAD .",
+    "(git checkout ./)",
     # still caught when it is not the first command in the line
     "cd /repo && git restore .",
     "git fetch && git checkout -- .",
@@ -58,6 +62,7 @@ _MUST_NOT_PROMPT = [
     "git restore --staged .",
     "git restore -S app.py",
     "git -C /repo checkout main",
+    "git checkout -b fix.v2 origin/main",
     # switching branches refuses rather than discards
     "git checkout main",
     "git checkout -b feature/x",

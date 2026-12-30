@@ -901,7 +901,7 @@ DANGEROUS_PATTERNS = [
     # `--pathspec-from-file` and `--ours`/`--theirs` overwrite without spelling `--`; `git switch --discard-changes`
     # (`-f`/`--force`) is where an agent steered off `checkout -f` goes next.
     (rf'{_GIT}restore\b(?:(?![^\n;|&`]*\s(?:--staged|(?-i:-S))\b)|(?=[^\n;|&`]*\s(?:--worktree|(?-i:-W))\b))', "git restore (discards uncommitted working-tree changes)"),
-    (rf'{_GIT}checkout\b(?:[^\n;|&`]*?\s--\s|[^\n;|&`]*?\s(?:--force|--pathspec-from-file|--ours|--theirs)\b|[^\n;|&`]*?\s-f\b|\s+\.(?:\s|$))', "git checkout with pathspec or --force (discards uncommitted working-tree changes)"),
+    (rf'{_GIT}checkout\b(?:[^\n;|&`]*?\s--\s|[^\n;|&`]*?\s(?:--force|--pathspec-from-file|--ours|--theirs)\b|[^\n;|&`]*?\s-f\b|[^\n;|&`]*?\s\.\/?(?=[\s;|&)]|$))', "git checkout with pathspec or --force (discards uncommitted working-tree changes)"),
     (rf'{_GIT}switch\b[^\n;|&`]*?\s(?:--discard-changes|--force|-f)\b', "git switch --discard-changes (discards uncommitted working-tree changes)"),
     # chmod +x then immediate run: the script content may hold dangerous commands individual patterns miss.
     (r'\bchmod\s+\+x\b.*[;&|]+\s*\./', "chmod +x followed by immediate execution"),

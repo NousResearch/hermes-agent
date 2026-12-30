@@ -146,13 +146,13 @@ describe('createSlashHandler', () => {
     expect(gatewayWork(ctx)).toEqual([])
   })
 
-  it('blocks immediate resume-by-id while a turn is busy', () => {
+  it('resumes by id while the current session is busy', () => {
     patchUiState({ busy: true, sid: 'sid-abc' })
-    const ctx = buildCtx({ session: { ...buildSession(), guardBusySessionSwitch: vi.fn(() => true) } })
+    const ctx = buildCtx()
 
     expect(createSlashHandler(ctx)('/resume sid-old')).toBe(true)
-    expect(ctx.session.guardBusySessionSwitch).toHaveBeenCalled()
-    expect(ctx.session.resumeById).not.toHaveBeenCalled()
+    expect(ctx.session.guardBusySessionSwitch).not.toHaveBeenCalled()
+    expect(ctx.session.resumeById).toHaveBeenCalledWith('sid-old')
   })
 
   it('opens the grid-test overlay locally', () => {
@@ -341,6 +341,27 @@ describe('createSlashHandler', () => {
       expect(writeOsc52Clipboard).toHaveBeenCalledWith('remote answer')
     })
     expect(writeClipboardText).not.toHaveBeenCalled()
+  })
+
+  it('bare /copy skips interrupt markers and failure cards for the last real answer', async () => {
+    const writeClipboardText = vi.spyOn(ClipboardModule, 'writeClipboardText').mockResolvedValue(true)
+    vi.spyOn(TerminalSetupModule, 'isRemoteShellSession').mockReturnValue(false)
+
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [
+          { role: 'assistant', text: 'the real answer' },
+          { noAnswer: true, role: 'assistant', text: '*[interrupted]*' },
+          { noAnswer: true, role: 'assistant', text: 'Provider error: 503' }
+        ])
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/copy')).toBe(true)
+    await vi.waitFor(() => {
+      expect(writeClipboardText).toHaveBeenCalledWith('the real answer')
+    })
   })
 
   it('keeps native-first copy in local tmux sessions', async () => {

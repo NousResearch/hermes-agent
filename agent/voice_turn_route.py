@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS
+from agent.turn_surface_tools import request_tools
 from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY
 
 logger = logging.getLogger(__name__)
@@ -265,7 +266,7 @@ def _fits(agent: Any, messages: list[dict[str, Any]], system_prompt: str) -> boo
     if not limit:
         return True
     tokens = estimate_request_tokens_rough(
-        messages, system_prompt=system_prompt or "", tools=getattr(agent, "tools", None) or None)
+        messages, system_prompt=system_prompt or "", tools=request_tools(agent, getattr(agent, "tools", None)) or None)
     return tokens < limit
 
 

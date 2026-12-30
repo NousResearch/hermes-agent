@@ -228,6 +228,14 @@ describe('settings helpers', () => {
         expect(narrowed).toEqual(['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'])
       }
 
+      // The Realtime API refuses the three Speech-only voices.
+      const realtime = enumOptionsFor('tts.openai.voice', 'alloy', {
+        tts: { openai: { model: 'gpt-realtime-2.1-mini' } }
+      })
+
+      expect(realtime).toHaveLength(10)
+      expect(realtime).not.toContain('onyx')
+
       // A hand-typed custom voice still stays selectable on tts-1.
       const custom = enumOptionsFor('tts.openai.voice', 'my-cloned-voice', { tts: { openai: { model: 'tts-1' } } })
       expect(custom).toContain('my-cloned-voice')

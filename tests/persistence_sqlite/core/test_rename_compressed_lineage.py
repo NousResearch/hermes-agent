@@ -14,6 +14,7 @@ from persistence.authority import runtime as rt
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, SessionQuery, SessionWindow, TitleSource
+from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -117,3 +118,50 @@ def test_clearing_through_a_canonical_bot_chat_ancestor_keeps_its_name(db):
     with pytest.raises(ValueError, match="canonical Bot Chat"):
         _rename(db, epoch, "chat", "", "b1")
     assert db.sessions.resolve_by_title(CANONICAL_BOT_CHAT_TITLE) is not None
+
+
+def _listed_fence(row: dict) -> dict:
+    return {"expected_revision": row["runtime_revision"], "expected_generation": row["runtime_generation"]}
+
+
+def test_a_listed_tip_carries_the_counters_its_own_mutation_fence_checks(db):
+    """The listed id is the tip's; the root's counters beside it refused every rename and delete (#151582)."""
+    epoch = _compressed(db)
+    # Turns after the compression advance the tip's counters alone.
+    db.sessions._store.holder()._execute_write(lambda conn: conn.execute(
+        "UPDATE sessions SET runtime_revision=7, runtime_generation=8 WHERE id='chat-2'"))
+    row = _listed(db)
+    assert row["id"] == "chat-2"
+
+    def send(command: Any, request_id: str, fence: dict) -> Any:
+        return db.runtime.mutate(epoch, principal_id="human", session_id=row["id"], request_id=request_id,
+                                 command=command, owner=None, **fence).result
+
+    assert send(rt.Sidebar(title="From the list"), "r2", _listed_fence(row))["title"] == "From the list"
+    # A copy of the row read before that rename is stale: still refused.
+    for request_id, command in (("r3", rt.Sidebar(title="Stale")), ("r4", rt.Delete())):
+        with pytest.raises(AuthorityRefusal, match="revision_conflict"):
+            send(command, request_id, _listed_fence(row))
+    send(rt.Delete(), "r5", _listed_fence(_listed(db)))
+    assert db.sessions.get("chat-2") is None
+
+
+@pytest.mark.parametrize("compact_rows", [True, False])
+def test_every_projected_tip_row_names_one_rows_fence(db, compact_rows):
+    """Full rows (dashboard ``?full=1``) and the pinned back-fill go through the same projector:
+    whatever id a listed row carries, its counters are that row's own (#151582)."""
+    _compressed(db)
+    seed_session(db, "fresh", "desktop")
+    seed_messages(db, "fresh", {"role": "user", "content": "newer, unpinned"})
+    db.sessions.set_pinned("chat", True)
+    holder = db.sessions._store.holder()
+    for sid, started, revision, generation in (("chat", 1000.0, 3, 2), ("chat-2", 1001.0, 9, 5), ("fresh", 5e9, 4, 4)):
+        holder._execute_write(lambda conn, row=(started, revision, generation, sid): conn.execute(
+            "UPDATE sessions SET started_at=?, runtime_revision=?, runtime_generation=? WHERE id=?", row))
+
+    # limit=1 fills the page with "fresh"; the pinned lineage arrives only through the back-fill.
+    rows = list_sessions_rich(holder, compact_rows=compact_rows, include_pinned=True, limit=1)
+    assert [r["id"] for r in rows] == ["fresh", "chat-2"]
+    for row in rows:
+        own = db.sessions.get(row["id"])
+        assert (row["runtime_revision"], row["runtime_generation"]) == (own.runtime_revision, own.runtime_generation)

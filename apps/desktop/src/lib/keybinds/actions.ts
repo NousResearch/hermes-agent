@@ -14,7 +14,7 @@ import { isMacPlatform } from '@/lib/platform'
 
 import { inChromiumAppWindow } from './app-window'
 
-export type KeybindCategory = 'composer' | 'profiles' | 'session' | 'navigation' | 'view'
+export type KeybindCategory = 'composer' | 'profiles' | 'session' | 'navigation' | 'view' | 'editor'
 
 // A browser tab acts on some chords before the page sees the keydown: new
 // window / tab / private window, close tab / window, reopen tab, and tab
@@ -79,6 +79,7 @@ function hostAction(
     get defaults() {
       return inChromiumAppWindow() ? native : tab
     },
+    everyDefault: [...native, ...tab],
     // Alt+letter has no Cmd/Ctrl, so it needs the editable-target opt-in to
     // fire from the composer the way the native ⌘/Ctrl chord does. Fixed, not
     // keyed on the window kind: a user's Alt rebind outlives a move into an
@@ -91,15 +92,24 @@ function hostAction(
 // the panel subtitle (not as its own row).
 export const KEYBIND_PANEL_ACTION = 'keybinds.openPanel'
 
-// `composer` is read-only; the rest are rebindable. `view` is the catch-all for
-// layout, appearance, and the panel-opener.
-export const KEYBIND_CATEGORIES: readonly KeybindCategory[] = ['composer', 'profiles', 'session', 'navigation', 'view']
+// `editor` holds only fixed rows. `view` is the catch-all for layout, appearance,
+// and the panel-opener.
+export const KEYBIND_CATEGORIES: readonly KeybindCategory[] = [
+  'composer',
+  'profiles',
+  'session',
+  'navigation',
+  'view',
+  'editor'
+]
 
 export interface KeybindActionMeta {
   id: string
   category: KeybindCategory
   /** Default combos. Empty = shipped unbound (user can assign one). */
   defaults: readonly string[]
+  /** Its defaults in every kind of browser window, when `defaults` follows the window. */
+  everyDefault?: readonly string[]
   /** Display label for CONTRIBUTED actions (built-ins use i18n). */
   label?: string
   /**
@@ -142,6 +152,7 @@ function browserTabUnboundAction(
     get defaults() {
       return yieldsToBrowserTab && !inChromiumAppWindow() ? [] : native
     },
+    everyDefault: native,
     ...(options.passthrough ? { passthrough: true as const } : {})
   }
 }
@@ -331,6 +342,9 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // and a user who prefers a dedicated chord can bind one.
   { id: 'view.findNext', category: 'view', defaults: [] },
   { id: 'view.findPrevious', category: 'view', defaults: [] },
+  // ⌘E — "e" for edit: opens the editor on the file preview on screen. `passthrough` and `never`:
+  // Ctrl+E is end-of-line in a terminal, and the key belongs to any text field that has focus.
+  { id: 'view.editPreview', category: 'view', defaults: ['mod+e'], editableTargetPolicy: 'never', passthrough: true },
   { id: 'appearance.toggleMode', category: 'view', defaults: ['shift+x'] },
   { id: 'keybinds.openPanel', category: 'view', defaults: ['mod+/'] }
 ]
@@ -541,5 +555,15 @@ export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
   { id: 'view.terminalCopy', category: 'view', keys: isMacPlatform() ? ['mod+c'] : ['mod+shift+c'] },
   { id: 'view.terminalPaste', category: 'view', keys: isMacPlatform() ? ['mod+v'] : ['mod+shift+v'] },
   // Global OS chord registered in main while HUD mode is up.
-  { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] }
+  { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] },
+  // The file editor's own keymap (components/chat/code-editor.tsx), so these keys can be found.
+  { id: 'editor.save', category: 'editor', keys: ['mod+s', 'mod+enter'] },
+  { id: 'editor.comment', category: 'editor', keys: ['mod+/'] },
+  { id: 'editor.indent', category: 'editor', keys: ['tab', 'mod+]'] },
+  { id: 'editor.outdent', category: 'editor', keys: ['shift+tab', 'mod+['] },
+  { id: 'editor.moveLine', category: 'editor', keys: ['alt+up', 'alt+down'] },
+  { id: 'editor.deleteLine', category: 'editor', keys: ['mod+shift+k'] },
+  { id: 'editor.undo', category: 'editor', keys: ['mod+z'] },
+  { id: 'editor.redo', category: 'editor', keys: isMacPlatform() ? ['mod+shift+z'] : ['mod+y'] },
+  { id: 'editor.cancel', category: 'editor', keys: ['escape'] }
 ]

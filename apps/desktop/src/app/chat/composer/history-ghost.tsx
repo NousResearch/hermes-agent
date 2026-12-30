@@ -42,11 +42,15 @@ const MIRRORED_STYLES = [
 function caretAtEnd(editor: HTMLElement): boolean {
   const selection = window.getSelection()
 
-  if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
+  if (!selection || selection.rangeCount === 0) {
     return false
   }
 
   const caret = selection.getRangeAt(0)
+
+  if (!caret.collapsed || (selection.rangeCount > 1 && !selection.isCollapsed)) {
+    return false
+  }
 
   if (!editor.contains(caret.endContainer)) {
     return false

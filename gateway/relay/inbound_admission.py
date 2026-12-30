@@ -2,9 +2,20 @@
 import asyncio
 import logging
 
+from gateway.bot_loop_guard import configured_bot_user
+from gateway.config import PlatformConfig
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger("gateway.relay.adapter")
+
+
+def mark_configured_bot(adapter, source):
+    """Mark *source* as a bot when the operator listed its sender in the relay's ``bot_users``. The wire
+    carries no bot flag, and ``_event_from_wire`` skips ``build_source``, where native adapters apply it.
+    Read from ``platforms.relay.extra.<platform>`` and from the flat relay ``extra``."""
+    section = PlatformConfig(extra=adapter._relay_platform_extra(source.platform.value))
+    if configured_bot_user(section, source.user_id) or configured_bot_user(adapter.config, source.user_id):
+        source.is_bot = True
 
 
 async def admit_relay_delivery(adapter, runner, event):

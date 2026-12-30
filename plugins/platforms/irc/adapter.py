@@ -21,7 +21,8 @@ from gateway.platforms._shared import (
 )
 from agent.i18n import t
 from gateway.platforms.base import BasePlatformAdapter, SendResult
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import (
+    EMPHASIS_RULES, MD_LINK_LABEL, cancel_task, link_label_and_url, strip_prose_markdown)
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 
@@ -31,14 +32,10 @@ logger = logging.getLogger(__name__)
 _TRUTHY = {"1", "true", "yes"}
 _EOF = object()  # _standalone_send: server closed the connection
 _MARKDOWN_RULES = (
-    (r"\*\*(.+?)\*\*", r"\1"),  # bold
-    (r"__(.+?)__", r"\1"),
-    (r"\*(.+?)\*", r"\1"),  # italic
-    (r"(?<!\w)_(.+?)_(?!\w)", r"\1"),
-    (r"`(.+?)`", r"\1"),  # inline code
-    (r"```\w*\n?", ""),  # code fences
+    *EMPHASIS_RULES,
+    (r"```\w*\n?", ""),  # stray code fences
     (r"!\[([^\]]*)\]\(([^)]+)\)", r"\2"),  # images → url (must precede links)
-    (r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)"),  # links → text (url)
+    (r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)", link_label_and_url),  # links → text (url)
 )
 
 
@@ -215,6 +212,11 @@ class IRCAdapter(BasePlatformAdapter):
                    metadata: Optional[dict[str, Any]] = None):
         if not self._writer or self._writer.is_closing():
             return SendResult(success=False, error="Not connected")
+        # As in _standalone_send: a target is one word, so none of these may end or split the line.
+        # Outer spaces are dropped first: a saved home channel such as "#ops " has always been delivered.
+        chat_id = str(chat_id).strip(" ")
+        if not chat_id or any(ch in chat_id for ch in ("\r", "\n", "\x00", " ")):
+            return SendResult(success=False, error="chat_id contains illegal IRC characters")
         for line in self._split_message(content, chat_id):
             try:
                 await self._send_raw(f"PRIVMSG {chat_id} :{line}")
@@ -237,10 +239,14 @@ class IRCAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _strip_markdown(text: str) -> str:
-        """Convert basic markdown to plain text for IRC."""
-        for pattern, repl in _MARKDOWN_RULES:
-            text = re.sub(pattern, repl, text)
-        return text
+        """Convert basic markdown to plain text for IRC; code stays as written."""
+
+        def strip(prose: str) -> str:
+            for pattern, repl in _MARKDOWN_RULES:
+                prose = re.sub(pattern, repl, prose)
+            return prose
+
+        return strip_prose_markdown(text, strip)
 
     async def _send_raw(self, line: str) -> None:
         """Send a raw IRC protocol line."""

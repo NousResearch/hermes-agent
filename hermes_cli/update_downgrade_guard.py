@@ -27,6 +27,14 @@ Presence = Literal["absent", "partial", "complete"]
 ROLLBACK_DOCS_URL = "https://hermes-agent.nousresearch.com/docs/getting-started/updating#rolling-back-to-an-older-release"
 
 
+def saved_state_way_back(blocking_features: tuple[str, ...]) -> str:
+    """What to do about a store this build refuses to take over. An unreadable writer stamp blocks no
+    feature, and every build with the check refuses it: only a restore helps."""
+    back = ("Go back to the release that wrote this saved state to finish or cancel that work, or restore"
+            if blocking_features else "Restore")
+    return f"{back} the state from before the update: {ROLLBACK_DOCS_URL}"
+
+
 def _updater_git(git_cmd, root: Path) -> Callable[..., int]:
     import subprocess
 

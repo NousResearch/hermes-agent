@@ -94,7 +94,7 @@ def _no_background_titles(monkeypatch):
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **k: None)
 
 
-def _run_turn_that_compacts_at_start(store, monkeypatch, *, in_place, override=False):
+def _run_turn_that_compacts_at_start(store, monkeypatch, *, override=False):
     """One turn on a seeded session whose engine compacts at turn start -> (agent, seeded session id, live
     text, what the pre_llm_call hook was handed)."""
     from hermes_cli import plugins
@@ -102,13 +102,12 @@ def _run_turn_that_compacts_at_start(store, monkeypatch, *, in_place, override=F
     hook_histories = []
     monkeypatch.setitem(plugins.get_plugin_manager()._hooks, "pre_llm_call",
                         [lambda **kw: hook_histories.append([dict(m) for m in kw["conversation_history"]])])
-    sid = f"20261201_turn_start_{'inplace' if in_place else 'rotate'}_{int(override)}"
+    sid = f"20261201_turn_start_inplace_{int(override)}"
     seed_session(store, sid, "cli", model="test/model")
     seed_messages(store, sid, *({"role": "user" if i % 2 == 0 else "assistant", "content": f"seed msg {i}"}
                                 for i in range(4)))
     history = conversation(store, sid, ConversationRequest(repair_alternation=True))
     agent = _make_agent(store, sid)
-    agent.compression_in_place = in_place
     # The gateway shape: the live message carries an API-only note, the row stores the clean text.
     live = f"[System note: api-only]\n\n{PROMPT}" if override else PROMPT
     kwargs = {"persist_user_message": PROMPT} if override else {}
@@ -117,12 +116,9 @@ def _run_turn_that_compacts_at_start(store, monkeypatch, *, in_place, override=F
     return agent, sid, live, hook_histories
 
 
-@pytest.mark.parametrize("in_place, override", [(True, False), (False, False), (True, True), (False, True)],
-                         ids=["in_place", "rotation", "persist_override", "rotation_persist_override"])
-def test_turn_start_compress_and_pre_llm_call_see_the_uid_the_user_row_is_written_with(
-        store, monkeypatch, in_place, override):
-    agent, sid, live, hook_histories = _run_turn_that_compacts_at_start(
-        store, monkeypatch, in_place=in_place, override=override)
+@pytest.mark.parametrize("override", [False, True], ids=["in_place", "persist_override"])
+def test_turn_start_compress_and_pre_llm_call_see_the_uid_the_user_row_is_written_with(store, monkeypatch, override):
+    agent, sid, live, hook_histories = _run_turn_that_compacts_at_start(store, monkeypatch, override=override)
 
     incoming = agent.context_compressor.compress_input[-1]
     assert incoming["content"] == live
@@ -130,25 +126,11 @@ def test_turn_start_compress_and_pre_llm_call_see_the_uid_the_user_row_is_writte
     uid = incoming["message_uid"]
     # The pre_llm_call hook ran before compaction and saw the same dict.
     assert [m.get("message_uid") for m in hook_histories[0] if m.get("content") == live] == [uid]
-    # In the session the turn committed to (the rotated child, or the same session in place), exactly one
-    # ACTIVE row carries that uid: the turn's user row.
-    assert (agent.session_id == sid) is in_place
+    # Compaction runs in place: the turn commits to the same session, where exactly one ACTIVE row carries
+    # that uid: the turn's user row.
+    assert agent.session_id == sid
     with raw_holder(store)._read_ctx() as conn:
         rows = [dict(r) for r in conn.execute(
             "SELECT role FROM messages WHERE session_id = ? AND active = 1 AND message_uid = ?",
             (agent.session_id, uid))]
     assert rows == [{"role": "user"}]
-
-
-def test_rotation_at_turn_start_stores_the_prompt_under_one_uid(store, monkeypatch):
-    """Rotation writes the incoming prompt twice: into the session it closes and into the child it opens.
-    Both rows are the same logical message, so they carry one uid."""
-    agent, sid, live, _ = _run_turn_that_compacts_at_start(store, monkeypatch, in_place=False)
-
-    assert agent.session_id != sid  # the turn did rotate: there are two sessions to compare
-    with raw_holder(store)._read_ctx() as conn:
-        copies = [dict(r) for r in conn.execute(
-            "SELECT session_id, message_uid FROM messages WHERE role = 'user' AND content = ? ORDER BY id",
-            (live,))]
-    assert {c["session_id"] for c in copies} == {sid, agent.session_id}
-    assert len({c["message_uid"] for c in copies}) == 1, copies

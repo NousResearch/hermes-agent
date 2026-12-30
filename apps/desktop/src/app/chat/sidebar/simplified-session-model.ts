@@ -25,6 +25,47 @@ export function ambiguousSessionIds(
   return ambiguous
 }
 
+/**
+ * Search hits that may join the `shown` listed rows. Transferring an agent copies its chats to
+ * another machine under the same ids, and one id with two owners loses its Pin, Archive and Delete.
+ * So a copy known (by install id) to be on another machine is left out, as in the list itself. The
+ * one kept is the shown one, else the one `listed`, else the first. Unknown machines keep both rows.
+ */
+export function searchHitsWithoutCopies(
+  hits: readonly SessionInfo[],
+  shown: readonly SessionInfo[],
+  listed: readonly SessionInfo[],
+  ambient: string | undefined,
+  installIdOf: (connectionId: string) => string | undefined
+): SessionInfo[] {
+  const installOf = (row: SessionInfo) => installIdOf(row.connection_id?.trim() || ambient || 'local')
+  const copyKey = (row: SessionInfo) => JSON.stringify([installOf(row), row.id])
+  const listedCopies = new Set(listed.map(copyKey))
+  const installs = new Map<string, Set<string>>()
+
+  for (const row of shown) {
+    const install = installOf(row)
+
+    if (install) {
+      installs.set(row.id, (installs.get(row.id) ?? new Set()).add(install))
+    }
+  }
+
+  for (const hit of [...hits.filter(row => listedCopies.has(copyKey(row))), ...hits]) {
+    const install = installOf(hit)
+
+    if (install && !installs.has(hit.id)) {
+      installs.set(hit.id, new Set([install]))
+    }
+  }
+
+  return hits.filter(hit => {
+    const install = installOf(hit)
+
+    return !install || installs.get(hit.id)!.has(install)
+  })
+}
+
 /** Backend pins are authoritative; a legacy bare-id hint cannot choose between owners. */
 export function simplifiedPins(
   rows: readonly SessionInfo[],

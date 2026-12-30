@@ -45,7 +45,6 @@ it('/yolo twice in a side chat turns that chat on, then off, and leaves the fron
       getRoutedStoredSessionId: () => 'stored-side',
       getRuntimeIdForStoredSession: () => 'runtime-side',
       requestGateway,
-      resumeStoredSession: vi.fn(),
       updateSessionState: vi.fn((_sid, updater) => updater(createClientSessionState())),
       submitPromptText: vi.fn(async () => true),
       appendSessionTextMessage,
@@ -53,6 +52,7 @@ it('/yolo twice in a side chat turns that chat on, then off, and leaves the fron
       handleSkinCommand: () => '',
       handoffSession: async () => ({ ok: true }),
       openMemoryGraph: vi.fn(),
+      openPickedSession: vi.fn(),
       refreshSessions: async () => undefined,
       startFreshSessionDraft: vi.fn()
     })

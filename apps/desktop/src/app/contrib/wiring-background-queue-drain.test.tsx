@@ -10,15 +10,17 @@ import {
   getQueuedPrompts
 } from '@/store/composer-queue'
 import { $activeConnectionId } from '@/store/connections'
+import { $pinnedSessionIds } from '@/store/layout'
 import {
   $activeSessionId,
   $connection,
   $gatewayState,
   $selectedStoredSessionId,
+  $sessions,
   setSessions,
   setSessionsLoading
 } from '@/store/session'
-import { clearAllSessionStates } from '@/store/session-states'
+import { $sessionTiles, clearAllSessionStates } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
 import type { SubmitTextOptions } from '../session/hooks/use-prompt-actions/utils'
@@ -39,7 +41,8 @@ const fixture = vi.hoisted(() => ({
   runtimeMap: { current: new Map([['stored-remote', 'rt-remote']]) },
   stateMap: { current: new Map() },
   selectedRef: { current: 'stored-foreground' },
-  activeRef: { current: 'rt-foreground' }
+  activeRef: { current: 'rt-foreground' },
+  keybinds: null as null | Record<string, unknown>
 }))
 
 vi.mock('@/store/gateway', async importActual => ({
@@ -109,7 +112,6 @@ vi.mock('./surfaces', () => ({
   TerminalSurface: () => null
 }))
 vi.mock('../gateway/hooks/use-gateway-boot', () => ({ useGatewayBoot: () => ({}) }))
-vi.mock('../session/hooks/use-context-suggestions', () => ({ useContextSuggestions: () => ({}) }))
 vi.mock('../session/hooks/use-cwd-actions', () => ({ useCwdActions: () => ({}) }))
 vi.mock('../session/hooks/use-hermes-config', () => ({ useHermesConfig: () => ({}) }))
 vi.mock('../session/hooks/use-message-stream', () => ({ useMessageStream: () => ({}) }))
@@ -119,7 +121,11 @@ vi.mock('../session/hooks/use-route-resume', () => ({ useRouteResume: () => ({})
 vi.mock('../session/hooks/use-session-actions', () => ({ useSessionActions: () => ({}) }))
 vi.mock('../session/hooks/use-session-list-actions', () => ({ useSessionListActions: () => ({}) }))
 vi.mock('../chat/hooks/use-composer-actions', () => ({ useComposerActions: () => ({}) }))
-vi.mock('../hooks/use-keybinds', () => ({ useKeybinds: () => ({}) }))
+vi.mock('../hooks/use-keybinds', () => ({
+  useKeybinds: (deps: Record<string, unknown>) => {
+    fixture.keybinds = deps
+  }
+}))
 vi.mock('../hud/handoff', () => ({ useHudHandoff: () => ({}) }))
 vi.mock('../shell/hooks/use-overlay-routing', () => ({ useOverlayRouting: () => ({}) }))
 vi.mock('./hooks/use-background-sync', () => ({ useBackgroundSync: () => ({}) }))
@@ -188,6 +194,7 @@ afterEach(() => {
   $connection.set(null)
   $gatewayState.set('closed')
   fixture.requestGateway = null
+  fixture.keybinds = null
   vi.useRealTimers()
 })
 
@@ -268,7 +275,7 @@ describe('ContribWiring background queue: independent remote owner', () => {
         </MemoryRouter>
       )
       const shell = container.querySelector<HTMLElement>('[data-testid="wired-shell"]')!
-      const cluster = container.querySelector<HTMLElement>('[data-window-controls]')
+      const cluster = window.document.body.querySelector<HTMLElement>('[data-window-controls]')
 
       expect(shell).not.toBeNull()
       expect(cluster).not.toBeNull()
@@ -278,5 +285,53 @@ describe('ContribWiring background queue: independent remote owner', () => {
     } finally {
       window.hermesDesktop = prior
     }
+  })
+
+  it('does not call complete.path eagerly when switching active sessions', async () => {
+    const requested: string[] = []
+    fixture.requestGateway = vi.fn(async (method: string) => {
+      requested.push(method)
+      return {} as never
+    })
+    $gatewayState.set('open')
+    $activeSessionId.set('rt-a')
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <ContribWiring>{null}</ContribWiring>
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    await act(async () => {
+      $activeSessionId.set('rt-b')
+      await Promise.resolve()
+    })
+    expect(requested).not.toContain('complete.path')
+  })
+
+  it('never unpins another connection’s same-id chat when the focused owner has no loaded row', () => {
+    $gatewayState.set('open')
+    $selectedStoredSessionId.set('twin')
+    $sessionTiles.set([
+      { ownerRoute: { connectionId: 'gateway-c', profile: 'default' }, storedSessionId: 'twin' } as never
+    ])
+    setSessions([makeSessionInfo({ connection_id: 'gateway-b', id: 'twin', pinned: true, profile: 'default' })])
+    $pinnedSessionIds.set([])
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <ContribWiring>{null}</ContribWiring>
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    const toggle = fixture.keybinds?.toggleSelectedPin as undefined | (() => void)
+    act(() => toggle?.())
+
+    // C owns this tile but has no loaded row. The id-only fallback must not reach B's pinned copy.
+    expect($sessions.get().find(candidate => candidate.connection_id === 'gateway-b')?.pinned).toBe(true)
+    // The toggle names an id this window does not hold, so it pins locally instead of unpinning B.
+    expect($pinnedSessionIds.get()).toContain('twin')
   })
 })

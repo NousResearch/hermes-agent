@@ -327,7 +327,8 @@ export const ruOverrides = {
       profiles: 'Профили',
       session: 'Сеанс',
       navigation: 'Навигация',
-      view: 'Вид'
+      view: 'Вид',
+      editor: 'Редактор файлов (клавиши не меняются)'
     },
     actions: {
       'keybinds.openPanel': 'Открыть горячие клавиши',
@@ -429,7 +430,16 @@ export const ruOverrides = {
       'composer.slash': 'Палитра slash-команд',
       'composer.help': 'Быстрая справка',
       'composer.history': 'Переключить поповер / историю',
-      'composer.cancel': 'Закрыть поповер · отменить запуск'
+      'composer.cancel': 'Закрыть поповер · отменить запуск',
+      'editor.save': 'Сохранить файл',
+      'editor.comment': 'Закомментировать / раскомментировать строки',
+      'editor.indent': 'Увеличить отступ',
+      'editor.outdent': 'Уменьшить отступ',
+      'editor.moveLine': 'Переместить строку вверх / вниз',
+      'editor.deleteLine': 'Удалить строку',
+      'editor.undo': 'Отменить действие',
+      'editor.redo': 'Повторить действие',
+      'editor.cancel': 'Отменить редактирование'
     }
   },
   findInPage: {
@@ -4156,6 +4166,7 @@ export const ruOverrides = {
       stillThinking: 'Всё ещё думает',
       reviewingToolOutput: 'Обработка вывода инструмента',
       continuingWithModel: model => `Продолжение с ${model}`,
+      finishingUp: 'Завершение',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Продолжится, когда фоновая задача завершится'
@@ -4285,6 +4296,16 @@ export const ruOverrides = {
       copyPath: 'Копировать путь',
       failedCalls: (count: number) => `Вызовов с ошибкой: ${count}`,
       notRecordedCalls: (count: number) => `Ещё вызовов без записи: ${count}`,
+      drafting: {
+        browser: 'Подготовка действия в браузере…',
+        command: 'Составление команды…',
+        delegate: 'Подготовка задачи…',
+        edit: 'Подготовка правки…',
+        lookup: 'Подготовка просмотра файлов…',
+        other: 'Подготовка вызова инструмента…',
+        page: 'Подготовка к открытию страницы…',
+        search: 'Подготовка поиска…'
+      },
       skillActivity: {
         loading: 'Загружается скилл',
         loaded: 'Загружен скилл',

@@ -461,7 +461,8 @@ export const zhOverrides = {
       profiles: '配置',
       session: '会话',
       navigation: '导航',
-      view: '视图'
+      view: '视图',
+      editor: '文件编辑器（固定按键）'
     },
     actions: {
       'keybinds.openPanel': '打开键盘快捷键',
@@ -557,7 +558,16 @@ export const zhOverrides = {
       'composer.slash': '斜杠命令面板',
       'composer.help': '快速帮助',
       'composer.history': '切换弹窗/历史',
-      'composer.cancel': '关闭弹窗·取消运行'
+      'composer.cancel': '关闭弹窗·取消运行',
+      'editor.save': '保存文件',
+      'editor.comment': '注释或取消注释行',
+      'editor.indent': '增加缩进',
+      'editor.outdent': '减少缩进',
+      'editor.moveLine': '上移 / 下移行',
+      'editor.deleteLine': '删除行',
+      'editor.undo': '撤销',
+      'editor.redo': '重做',
+      'editor.cancel': '取消编辑'
     }
   },
 
@@ -4866,6 +4876,7 @@ export const zhOverrides = {
       stillThinking: '仍在思考',
       reviewingToolOutput: '正在分析工具输出',
       continuingWithModel: model => `正在使用 ${model} 继续`,
+      finishingUp: '正在收尾',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '后台任务完成后将自动继续' : `${count} 个后台任务完成后将自动继续`,
       thinking: '思考中',
@@ -5096,6 +5107,16 @@ export const zhOverrides = {
       copyPath: '复制路径',
       failedCalls: (count: number) => `${count} 次工具调用失败`,
       notRecordedCalls: (count: number) => `另有 ${count} 次工具调用未记录`,
+      drafting: {
+        browser: '正在准备浏览器操作…',
+        command: '正在编写命令…',
+        delegate: '正在准备任务…',
+        edit: '正在准备编辑…',
+        lookup: '正在准备查找文件…',
+        other: '正在准备工具调用…',
+        page: '正在准备打开页面…',
+        search: '正在准备搜索…'
+      },
       skillActivity: {
         loading: '正在加载技能',
         loaded: '已加载技能',

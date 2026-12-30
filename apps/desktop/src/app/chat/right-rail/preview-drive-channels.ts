@@ -40,6 +40,21 @@ function guestContentsId(guest: PreviewDriveGuest, getId: () => number, stop: Ab
   }
 }
 
+const active = new Map<PreviewDriveGuest, number>()
+
+/** True while an agent action, page read or plugin script runs in `guest`. */
+export const previewGuestActive = (guest: PreviewDriveGuest) => active.has(guest)
+
+function countActivity(guest: PreviewDriveGuest, change: 1 | -1) {
+  const count = (active.get(guest) ?? 0) + change
+
+  if (count > 0) {
+    active.set(guest, count)
+  } else {
+    active.delete(guest)
+  }
+}
+
 /** A script can await a frame even when its page is hidden. Wake only for that
  * round trip, never for the guest's lifetime or for a detached cosmetic loop. */
 export async function withPreviewGuestActivity<T>(
@@ -92,6 +107,7 @@ export async function withPreviewGuestActivity<T>(
 
   signal?.addEventListener('abort', abort, { once: true })
   releaseSignal?.addEventListener('abort', abort, { once: true })
+  countActivity(guest, 1)
 
   try {
     token = await Promise.race([acquisition, cancelled.promise])
@@ -101,6 +117,7 @@ export async function withPreviewGuestActivity<T>(
 
     return await Promise.race([operation(token), cancelled.promise])
   } finally {
+    countActivity(guest, -1)
     signal?.removeEventListener('abort', abort)
     releaseSignal?.removeEventListener('abort', abort)
 

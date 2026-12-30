@@ -667,7 +667,8 @@ export const frOverrides = {
       profiles: 'Profils',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'Affichage'
+      view: 'Affichage',
+      editor: 'Éditeur de fichiers (touches fixes)'
     },
     actions: {
       'keybinds.openPanel': 'Ouvrir les raccourcis clavier',
@@ -777,7 +778,16 @@ export const frOverrides = {
       'composer.slash': 'Palette de commandes slash',
       'composer.help': 'Aide rapide',
       'composer.history': 'Parcourir le popover / historique',
-      'composer.cancel': "Fermer le popover · annuler l'exécution"
+      'composer.cancel': "Fermer le popover · annuler l'exécution",
+      'editor.save': 'Enregistrer le fichier',
+      'editor.comment': 'Commenter ou décommenter les lignes',
+      'editor.indent': 'Augmenter le retrait',
+      'editor.outdent': 'Diminuer le retrait',
+      'editor.moveLine': 'Déplacer la ligne vers le haut / bas',
+      'editor.deleteLine': 'Supprimer la ligne',
+      'editor.undo': 'Annuler la dernière action',
+      'editor.redo': 'Rétablir',
+      'editor.cancel': 'Annuler la modification'
     }
   },
   findInPage: {
@@ -5475,6 +5485,7 @@ export const frOverrides = {
       stillThinking: 'Toujours en réflexion',
       reviewingToolOutput: 'Analyse de la sortie de l’outil',
       continuingWithModel: model => `Reprise avec ${model}`,
+      finishingUp: 'Finalisation',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Reprendra une fois la tâche en arrière-plan terminée'
@@ -5824,6 +5835,16 @@ export const frOverrides = {
       copyPath: 'Copier le chemin',
       failedCalls: count => `${count} appel${count === 1 ? '' : 's'} d'outil en échec`,
       notRecordedCalls: (count: number) => `${count} autre${count === 1 ? '' : 's'} appel${count === 1 ? '' : 's'} d'outil non enregistré${count === 1 ? '' : 's'}`,
+      drafting: {
+        browser: 'Préparation de l’action du navigateur…',
+        command: 'Rédaction de la commande…',
+        delegate: 'Préparation de la tâche…',
+        edit: 'Préparation de la modification…',
+        lookup: 'Préparation de la consultation des fichiers…',
+        other: 'Préparation de l’appel d’outil…',
+        page: 'Préparation de l’ouverture de la page…',
+        search: 'Préparation de la recherche…'
+      },
       skillActivity: {
         loading: 'Chargement du skill',
         loaded: 'Skill chargé',

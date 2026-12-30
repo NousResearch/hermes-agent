@@ -54,6 +54,7 @@ export const zhHantAssistant = {
       stillThinking: '仍在思考',
       reviewingToolOutput: '正在檢視工具輸出',
       continuingWithModel: model => `正在使用 ${model} 繼續`,
+      finishingUp: '正在收尾',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '背景工作完成後將自動繼續' : `${count} 個背景工作完成後將自動繼續`,
       thinking: '思考中',
@@ -478,6 +479,16 @@ export const zhHantAssistant = {
       copyPath: '複製路徑',
       failedCalls: (count: number) => `${count} 次工具呼叫失敗`,
       notRecordedCalls: (count: number) => `另有 ${count} 次工具呼叫未記錄`,
+      drafting: {
+        browser: '正在準備瀏覽器操作…',
+        command: '正在撰寫命令…',
+        delegate: '正在準備任務…',
+        edit: '正在準備編輯…',
+        lookup: '正在準備查找檔案…',
+        other: '正在準備工具呼叫…',
+        page: '正在準備開啟頁面…',
+        search: '正在準備搜尋…'
+      },
       skillActivity: {
         loading: '正在載入技能',
         loaded: '已載入技能',

@@ -38,6 +38,7 @@ from utils import is_truthy_value
 from session_rules.session_ids import new_session_id
 from terminal_backends.local import hermes_subprocess_env
 from agent.fast_mode import STATIC_TIERS
+from tui_gateway.turn_claim import TurnClaim  # the TUI turn claim (session["_turn_claim"]) and what it owns
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.reasoning_effort import session_effort_wire
 from agent.voice_turn_route import next_turn_view

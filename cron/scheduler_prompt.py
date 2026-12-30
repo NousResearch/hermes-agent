@@ -519,6 +519,21 @@ def _block_and_pause_job(
     return False, doc, alert, reason
 
 
+def _hold_changed_script(job: dict, job_name: str, reason: str) -> tuple[bool, str, str, Optional[str]]:
+    from cron.script_pin import runs_once
+    if runs_once(job):
+        return _block_and_pause_job(job["id"], job_name, reason)
+    logger.warning("Job '%s': %s", job["id"], reason)
+    doc = (
+        f"# Cron Job: {job_name}\n\n"
+        f"**Job ID:** {job['id']}\n"
+        f"**Run Time:** {_hermes_now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+        f"**Status:** skipped (script not approved)\n\n"
+        f"{reason}\n"
+    )
+    return False, doc, f"⚠ Cron job '{job_name}' skipped a run\n\n{reason}", reason
+
+
 # Late-bound origin namespace (see module docstring). Imported LAST so this module is fully
 # populated before ``scheduler`` re-exports from it.
 from cron import scheduler as _sched

@@ -42,13 +42,28 @@ def _run(cron_store, job_id):
 
 
 @pytest.mark.parametrize("kind", _JOBS)
-def test_code_nobody_approved_does_not_run_and_the_job_waits(cron_store, monkeypatch, kind):
+def test_code_nobody_approved_is_skipped_until_the_approved_code_is_back(cron_store, monkeypatch, kind):
     job_id, path = _approved_job(cron_store, monkeypatch, kind)
     path.write_text(_MARKER, encoding="utf-8")
     ok, _doc, alert, error = _run(cron_store, job_id)
     assert not path.with_name("ran").exists()
     assert ok is False and "check.py changed after you approved" in error and error in alert
-    assert cron_store.effective_job_state(cron_store.get_job(job_id)) == "paused"
+    assert cron_store.effective_job_state(cron_store.get_job(job_id)) == "scheduled"
+    path.write_text(_SILENT, encoding="utf-8")
+    assert "changed after you approved" not in str(_run(cron_store, job_id)[3])
+
+
+def test_a_job_skipped_many_times_tells_the_person_once_until_it_recovers(cron_store, monkeypatch):
+    with cron_store.use_cron_store(get_hermes_home()):
+        job_id, path = _approved_job(cron_store, monkeypatch)
+        cron_store.update_job(job_id, {"deliver": "telegram:123"})
+        told = []
+        monkeypatch.setattr(scheduler, "_deliver_result", lambda _job, content, **_kw: told.append(content))
+        for code, notices in [(_MARKER, 1), (_MARKER, 1), (_SILENT, 1), (_MARKER, 2)]:
+            path.write_text(code, encoding="utf-8")
+            scheduler.run_one_job(cron_store.get_job(job_id))
+            assert len(told) == notices, told
+        assert "check.py changed after you approved" in told[0] and f"hermes cron resume {job_id}" in told[0]
 
 
 def test_an_approved_script_keeps_running(cron_store, monkeypatch):
@@ -175,7 +190,7 @@ def test_a_hold_does_not_use_up_the_last_run(cron_store, monkeypatch):
     path.write_text(_MARKER, encoding="utf-8")
     ok, _doc, _alert, error = _run(cron_store, job_id)
     cron_store.mark_job_run(job_id, ok, error)
-    assert cron_store.effective_job_state(cron_store.get_job(job_id)) == "paused"
+    assert cron_store.effective_job_state(cron_store.get_job(job_id)) == "scheduled"
     cron_store.resume_job_by_person(job_id)
     ok, _doc, _alert, error = _run(cron_store, job_id)
     cron_store.mark_job_run(job_id, ok, error)

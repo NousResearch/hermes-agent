@@ -45,6 +45,7 @@ from cron.jobs import (
     trigger_job,
     update_job)
 from cron import jobs as cron_jobs
+from cron.script_pin import changed_since_approval
 from tools import cronjob_consent as consent
 from cron.constants import NOT_RUNNABLE_ERROR
 from cron.extra_fire import release_unstarted_manual_claim
@@ -1145,7 +1146,7 @@ def _action_resume(job: dict[str, Any], a: dict[str, Any]) -> str:
     if not a["approve"]:
         resume = resume_job if a["_owner_plugin"] else resume_job_by_person
         return _job_state_result_or_missing(job["id"], resume(job["id"]))
-    if cron_jobs.effective_job_state(job) != "paused":
+    if cron_jobs.effective_job_state(job) != "paused" and not changed_since_approval(job):
         return _job_state_result_or_missing(job["id"], resume_job(job["id"]))
     preview = consent.preview_resume(job)  # raises before asking when resume would refuse (an expired one-shot)
     try:

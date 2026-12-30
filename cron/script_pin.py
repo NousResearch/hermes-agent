@@ -94,9 +94,13 @@ def hold_reason(job: dict[str, Any]) -> Optional[str]:
         return None
     names = " and ".join(dict.fromkeys(job[key] for key in changed))
     command = f"hermes cron resume {job['id']}"
-    how = (f"approve it and run the job: `{command} --run-now`." if job["schedule"]["kind"] == "once"
-           else f"resume the job to approve it: `{command}`, or ask Hermes to resume it.")
-    return f"{_HELD}{names} changed after you approved this job, so it did not run. Read the new version, then {how}"
+    how = (f"Read the new version, then approve it and run the job: `{command} --run-now`." if runs_once(job)
+           else f"To approve the new version: `{command}`. If the approved version comes back, the job runs again.")
+    return f"{_HELD}{names} changed after you approved it. {how}"
+
+
+def runs_once(job: dict[str, Any]) -> bool:
+    return job["schedule"]["kind"] == "once"
 
 
 def last_run_was_held(job: dict[str, Any]) -> bool:

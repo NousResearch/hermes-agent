@@ -50,7 +50,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     if job_payload_is_empty(job):
         return s._block_and_pause_job(job_id, job_name, EMPTY_PAYLOAD_ERROR), None, None
     if held := hold_reason(job):
-        return s._block_and_pause_job(job_id, job_name, held), None, None
+        return s._hold_changed_script(job, job_name, held), None, None
     script_path = job.get("script")
     to_commit = None
     if prepared is not None and prepared["monitor_ok"]:
@@ -77,7 +77,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     # every early return here (#96290).
     if prerun_script is None and script_path:
         if held := hold_reason(job):
-            return s._block_and_pause_job(job_id, job_name, held), None, None
+            return s._hold_changed_script(job, job_name, held), None, None
         prerun_script = s._run_job_script_with_claim_heartbeat(
             job, script_path, workdir=s._resolve_job_workdir(job, job_id), cancel_event=cancel_event)
     if prerun_script is not None and script_path:

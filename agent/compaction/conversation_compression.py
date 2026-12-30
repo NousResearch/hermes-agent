@@ -962,6 +962,8 @@ def _salvage_or_refuse_grown_transcript(
             agent.context_compressor.record_rejected_compaction()
         _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
         return None, set()
+    # Plugins report no progress verdict. Keep the final like-for-like comparison through commit.
+    attempt.transcript_shrank = _rough_out < _rough_in
     return compressed, tail_tagged_ids
 
 
@@ -1411,6 +1413,7 @@ class _Attempt:
     durable_cooldown_authoritative: Optional[bool] = None
     durable_cooldown_state: Optional[dict[str, Any]] = None
     selected_in_place: bool = False  # this attempt's selected candidate is the engine's own in-place list
+    transcript_shrank: bool = False
 
     def restore_compressor(self, compressor: Any) -> None:
         """Roll the compressor back to this attempt's snapshot (durable cooldown included)."""
@@ -1733,7 +1736,8 @@ def compress_context(
         drop_superseded_notes(agent, compressed)
         commit = _commit_compaction(
             agent, messages, compressed, lease=lease, new_system_prompt=new_system_prompt,
-            tail_tagged_ids=tail_tagged_ids, messages_before_compression=messages_before_compression, made_progress=_compression_made_progress,
+            tail_tagged_ids=tail_tagged_ids, messages_before_compression=messages_before_compression,
+            made_progress=_compression_made_progress if _builtin is not None else attempt.transcript_shrank,
             attempt=attempt, verbatim_tail=verbatim_tail,
             # The reinserted copy keeps the original's _row_id/timestamp (production flush stamps
             # both); carry exactly that one row so the commit rewinds the durable original instead

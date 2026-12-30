@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -118,6 +119,28 @@ def test_an_opted_out_profile_neither_takes_nor_changes_the_shared_nous_login(ro
     auth_nous._clear_shared_nous_state("logout")
 
     assert _shared_file(root)["refresh_token"] == "ref-nous" and "renewal" not in _shared_file(root)
+
+
+@pytest.mark.parametrize("setting", ["", OPT_OUT], ids=["inherits", "opted-out"])
+def test_auth_logout_removes_the_shared_nous_login_only_for_a_profile_that_shares_it(
+        root, work, monkeypatch, capsys, setting):
+    """A profile on its own logins leaves the other profiles' login where it is, and that is a finished logout."""
+    from hermes_cli.config import read_raw_config
+    from hermes_cli.main import main
+
+    auth_nous._write_shared_nous_state(_nous("ref-nous", sid="root-grant"), renewal=False)
+    shared = root.parent / "shared" / "nous_auth.json"
+    before = shared.read_bytes()
+    (work / "config.yaml").write_text(setting + "model:\n  provider: nous\n", encoding="utf-8")
+    _write_store(work, providers={"nous": _nous("ref-own", sid="own-grant", sub="work-account")})
+    monkeypatch.setattr(sys, "argv", ["hermes", "auth", "logout", "nous"])
+
+    main()
+
+    out, err = capsys.readouterr()
+    assert "Logged out of Nous Portal." in out and str(shared) not in out + err
+    assert "nous" not in _store(work)["providers"] and read_raw_config()["model"]["provider"] == "auto"
+    assert (shared.read_bytes() if shared.exists() else None) == (before if setting else None)
 
 
 def test_an_imported_nous_grant_keeps_rotating_with_the_shared_copy(root, work):

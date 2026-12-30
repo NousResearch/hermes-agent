@@ -90,6 +90,10 @@ _HARDLINE_BLOCK = [
     # System-wide kill
     "kill -9 -1",
     "kill -1",
+    "kill -s KILL -1",
+    "kill -n 9 -1",
+    "kill --signal TERM -1",
+    "sudo kill -s 9 -- -1",
     # Shutdown / reboot / halt
     "shutdown -h now",
     "shutdown -r now",
@@ -194,6 +198,8 @@ _HARDLINE_ALLOW = [
     # targeted kill
     "kill -9 12345",
     "kill -HUP 1234",
+    "kill -s HUP 1234",
+    "kill -s KILL -- -1234",
     "pkill python",
     # Ordinary ops
     "git status",

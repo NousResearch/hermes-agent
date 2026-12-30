@@ -40,7 +40,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional, Sequence
+from typing import Any, Callable, Iterator, Optional, Sequence, TypeVar
 from urllib.parse import quote
 
 from persistence.core import io_guard
@@ -363,6 +363,8 @@ class _Refused:
         raise AttributeError(f"{type(obj).__name__!r} object attribute {self._name!r} is read-only")
 
 
+_Conn = TypeVar("_Conn", bound=sqlite3.Connection)
+
 _close = sqlite3.Connection.close                      # the holder closes its writers with SQLite's own method
 _cursor = sqlite3.Connection.cursor
 _execute = sqlite3.Cursor.execute
@@ -383,7 +385,7 @@ class _LentCursor(sqlite3.Cursor):
     connection = _Refused()
 
     def _mark(self, exc: sqlite3.DatabaseError) -> None:
-        conn = _owner.__get__(self)
+        conn: Any = _owner.__get__(self)               # the ``_WriteConnection`` that made this cursor
         _mark_origin(exc, conn._holder.db_path, conn.file)
 
     def fetchone(self) -> Any:
@@ -583,7 +585,7 @@ class StoreHolder:
         self._closed = False
         self._state_lock = threading.Lock()
         self._locks = {key: threading.Lock() for key in FILE_KEYS}
-        self._writers: dict[str, sqlite3.Connection] = {}
+        self._writers: dict[str, _WriteConnection] = {}
         self._busy_ms: dict[str, int] = {}
         self._identity: dict[str, Optional[tuple[int, int]]] = {}
         self.store_id: Optional[str] = None
@@ -612,7 +614,7 @@ class StoreHolder:
 
     # ---------------- open
 
-    def _hooked(self, conn: sqlite3.Connection) -> sqlite3.Connection:
+    def _hooked(self, conn: _Conn) -> _Conn:
         for fn in tuple(_connection_hooks):
             fn(conn)
         return conn
@@ -709,7 +711,7 @@ class StoreHolder:
             self._identity[key] = _identity(self.paths[key])
             self._wal_identity[key] = _identity(Path(str(self.paths[key]) + "-wal"))
 
-    def _open_writer(self, key: str) -> sqlite3.Connection:
+    def _open_writer(self, key: str) -> _WriteConnection:
         """The configured writer connection of ``key``'s file (created when absent; schema not checked yet)."""
         conn = sqlite3.connect(str(self.paths[key]), timeout=CONNECT_TIMEOUT_S, isolation_level=None,
                                check_same_thread=False, factory=_WriteConnection)

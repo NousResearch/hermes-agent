@@ -7,10 +7,11 @@ from __future__ import annotations
 import importlib.util
 import os
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterator, Sequence
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Iterator, Sequence
+from unittest.mock import patch
 
 from persistence import ProfileScope
 
@@ -31,12 +32,25 @@ def _sqlite_v2_backend_ready() -> bool:
     return not v2.stub_modules()
 
 
+def _batch_failure_seam() -> ContextManager[Any]:
+    """The batch append's row insert replaced by the seam that raises an injected failure; nothing to replace while the
+    messages module is a stub."""
+    from persistence.sqlite_v2 import stub_modules
+
+    if "persistence.sqlite_v2.conversation.messages" in stub_modules():
+        return nullcontext()
+    from persistence.sqlite_v2.conversation import _messages_append
+    from tests.contracts._sqlite_v2_seams import insert_parts
+
+    return patch.object(_messages_append, "insert_parts", insert_parts)
+
+
 @contextmanager
 def _open_sqlite_v2_backend(scopes: Sequence[ProfileScope]) -> Iterator[ContractSQLiteV2Backend]:
     """The sqlite-v2 backend over the test scopes, each a profile home under a folder of its own inside the test's
     HERMES_HOME, so every factory call starts from empty stores; that folder is HERMES_HOME while the backend is open;
-    a profile a suite names beyond the two is served on first open under the same folder, and every handle carries the
-    seeding seams of ``tests/contracts/_sqlite_v2_seams.py``."""
+    a profile a suite names beyond the two is served on first open under the same folder, every handle carries the
+    seeding seams of ``tests/contracts/_sqlite_v2_seams.py``, and a batch append meets the failure a suite injects."""
     from hermes_constants import get_hermes_home
     from persistence.sqlite_v2 import _registry
     from tests.contracts._sqlite_v2_seams import ContractSQLiteV2Backend
@@ -54,7 +68,8 @@ def _open_sqlite_v2_backend(scopes: Sequence[ProfileScope]) -> Iterator[Contract
     os.environ["HERMES_HOME"] = str(root)
     backend = ContractSQLiteV2Backend(stores, root=root)
     try:
-        yield backend
+        with _batch_failure_seam():
+            yield backend
     finally:
         backend.close()
         _registry.close_all()

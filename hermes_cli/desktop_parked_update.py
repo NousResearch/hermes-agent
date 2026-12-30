@@ -61,9 +61,23 @@ def park_while_desktop_runs(desktop_dir: Path, staging_dir: Path) -> bool:
     """Park the verified ``staging_dir`` when a Desktop runs from ``release/``; False = swap it now."""
     if sys.platform == "win32" or not _running(desktop_dir):
         return False
-    discard_parked(desktop_dir)
-    os.rename(staging_dir, parked_dir(desktop_dir))
-    (parked_dir(desktop_dir) / _READY).touch()
+    parked = parked_dir(desktop_dir)
+    previous = staging_dir.with_name(staging_dir.name + ".previous")
+    # Publish the marker with the pack so even a full disk leaves the waiting build usable.
+    (staging_dir / _READY).touch()
+    replacing = is_parked(desktop_dir)
+    if replacing:
+        os.rename(parked, previous)
+    else:
+        discard_parked(desktop_dir)
+    try:
+        os.rename(staging_dir, parked)
+    except OSError:
+        if replacing:
+            os.rename(previous, parked)
+        raise
+    if replacing:
+        shutil.rmtree(previous, ignore_errors=True)
     _wait_for_quit(desktop_dir)
     return True
 
@@ -265,5 +279,8 @@ if __name__ == "__main__":
         if is_parked(target):  # nobody sees this process's output: a failed install goes to the log
             from hermes_logging import setup_logging
 
-            setup_logging(mode="gui")
+            try:
+                setup_logging(mode="gui")
+            except OSError as exc:
+                print(f"Could not initialize Desktop update logging: {exc}", file=sys.stderr)
         sys.exit(_install_after_quit(target))

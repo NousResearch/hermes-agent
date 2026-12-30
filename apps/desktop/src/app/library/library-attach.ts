@@ -5,9 +5,11 @@ import { refuseLibraryChipsInQueue } from '@/app/chat/composer/hooks/library-chi
 import { chatReturnTile } from '@/app/chat/sidebar/chat-return'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
+import { BROWSER_UPLOAD_MAX_BYTES } from '@/lib/browser-uploads'
 import { attachmentId } from '@/lib/chat-runtime'
 import { desktopFsGatewayApi } from '@/lib/desktop-fs'
 import { isArtifactFilePath } from '@/lib/media'
+import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   type ComposerAttachment,
   type LibraryRevision,
@@ -33,6 +35,8 @@ import { librarySelectionCopy } from './library-selection-copy'
 /** A file's change metadata from the owning gateway's `/api/fs/stat`. SSH workspaces omit mtime. */
 interface FileStat {
   mtimeMs?: number
+  path?: string
+  size?: number
   stamp: string
 }
 
@@ -176,7 +180,7 @@ async function pinPicks(picks: readonly LibraryPick[], owner: Route): Promise<Co
           id: attachmentId('file', refText),
           kind: 'file' as const,
           label: item.label,
-          libraryRevision: { ...revision, stamp: stat.stamp },
+          libraryRevision: { ...revision, size: stat.size, stamp: stat.stamp },
           refText
         }
       })
@@ -225,9 +229,7 @@ const mainDestination = (): DraftDestination => ({ ...mainDraftTarget(), compose
 function returnDestination(): DraftDestination {
   const tile = chatReturnTile()
 
-  return tile
-    ? { ...draftTarget(tile.storedSessionId), composer: `tile:${tile.storedSessionId}` }
-    : mainDestination()
+  return tile ? { ...draftTarget(tile.storedSessionId), composer: `tile:${tile.storedSessionId}` } : mainDestination()
 }
 
 /** Commit pinned chips to `destination`'s draft if it is still the one they were checked for
@@ -258,7 +260,7 @@ function commitToDraft(
 const attachable = (picks: readonly LibraryPick[]) => picks.filter(({ item }) => canAttachLibraryItem(item))
 
 /** Attach Library files to the unsent draft of the chat the user returns to. No bytes move until the
- *  send stages them (`libraryChipDataUrl`). Refuses files another machine or profile owns, warns
+ *  send stages them (`libraryChipSource`). Refuses files another machine or profile owns, warns
  *  before attaching a later revision, and never sends. */
 export async function attachLibraryPicksToDraft(picks: readonly LibraryPick[]): Promise<boolean> {
   const files = attachable(picks)
@@ -479,13 +481,25 @@ export async function libraryRevisionsCurrent(
   return true
 }
 
-/** The bytes a send stages for a Library chip, read through the chat that lists the file: its path
+/** The gateway returns a canonical host path and mtime for its own files. SSH stat has no mtime:
+ *  its path is on another filesystem and must never be sent as a gateway-local attachment. */
+export function largeLibrarySource(stat: FileStat): string | null {
+  const { mtimeMs, path, size } = stat
+
+  if (!path || typeof mtimeMs !== 'number' || !size || size <= BROWSER_UPLOAD_MAX_BYTES) {
+    return null
+  }
+
+  return path.startsWith('/') || isWindowsAbsolutePath(path) ? path : null
+}
+
+/** The source a send stages for a Library chip, read through the chat that lists the file: its path
  *  can name another file, or nothing, in the workspace of the chat being sent (`sendsTo`). Refuses
  *  when that chat has another owner, or the bytes are not the revision the user picked. */
-export async function libraryChipDataUrl(
+export async function libraryChipSource(
   { detail, label, libraryRevision: revision }: ComposerAttachment,
   sendsTo: string
-): Promise<string> {
+): Promise<{ dataUrl: string } | { path: string; recheck: () => Promise<void> }> {
   const copy = libraryCopy(getRuntimeI18nLocale()).attach
 
   if (!detail || !revision) {
@@ -496,15 +510,35 @@ export async function libraryChipDataUrl(
     throw new Error(copy.otherOwner(revision.owner.profile))
   }
 
+  const checkedStat = async () => {
+    const stat = await statOnOwner(detail, revision)
+
+    if (!revision.stamp || stat.stamp !== revision.stamp) {
+      throw new Error(copy.sendChanged(label))
+    }
+
+    return stat
+  }
+
+  // An oversized host file can stay on its gateway. Resolve it again from the source chat;
+  // never trust a saved path as an upload source or resolve it against the destination folder.
+  if (revision.size && revision.size > BROWSER_UPLOAD_MAX_BYTES) {
+    const path = largeLibrarySource(await checkedStat())
+
+    if (path) {
+      return { path, recheck: async () => void (await checkedStat()) }
+    }
+  }
+
   const { dataUrl } = await desktopFsGatewayApi<{ dataUrl: string }>('read-data-url', detail, {
     owner: revision.owner,
     sessionId: revision.sessionId
   })
+  await checkedStat()
 
-  // Stat after the read: an unchanged stamp means these are the picked revision's bytes.
-  if ((await statOnOwner(detail, revision)).stamp !== revision.stamp) {
-    throw new Error(copy.sendChanged(label))
+  if (!dataUrl) {
+    throw new Error(copy.failed)
   }
 
-  return dataUrl
+  return { dataUrl }
 }

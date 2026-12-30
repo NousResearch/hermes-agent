@@ -106,6 +106,7 @@ export interface ComposerAttachment {
 }
 
 export interface LibraryRevision {
+  size?: number
   owner: { connectionId: string; profile: string }
   sessionId: string
   /** The owner's `/api/fs/stat` change stamp. */

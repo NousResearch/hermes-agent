@@ -20,7 +20,8 @@ vi.mock('@/api/client', async importOriginal => ({
   sessionFileOwnerScope: (id: string) => owners.get(id) ?? null
 }))
 
-const { attachLibraryItemToDraft, libraryChipDataUrl, libraryRevisionsCurrent } = await import('./library-attach')
+const { attachLibraryItemToDraft, largeLibrarySource, libraryChipSource, libraryRevisionsCurrent } =
+  await import('./library-attach')
 
 const YESTERDAY = Date.UTC(2026, 11, 14, 12)
 
@@ -97,7 +98,7 @@ describe('Attach to draft from the Library', () => {
     const { attachments } = takeSessionDraft('draft-chat')
     owners.set('draft-chat', { profile: 'other' })
     expect(await libraryRevisionsCurrent(attachments)).toBe(false)
-    await expect(libraryChipDataUrl(attachments[0]!, 'draft-chat')).rejects.toThrow('default profile')
+    await expect(libraryChipSource(attachments[0]!, 'draft-chat')).rejects.toThrow('default profile')
     expect(stat).toHaveBeenCalledTimes(1)
 
     owners.set('draft-chat', { profile: 'default' })
@@ -120,7 +121,10 @@ describe('Attach to draft from the Library', () => {
     try {
       stat.mockResolvedValue({ mtimeMs: YESTERDAY, stamp: 'same' })
       expect(await attachLibraryItemToDraft(sheet, chat('default'))).toBe(true)
-      expect(takeSessionDraft('split-chat')).toMatchObject({ attachments: [{ label: 'q4.xlsx' }], text: 'compare these' })
+      expect(takeSessionDraft('split-chat')).toMatchObject({
+        attachments: [{ label: 'q4.xlsx' }],
+        text: 'compare these'
+      })
       expect(takeSessionDraft('draft-chat').attachments).toEqual([])
 
       stashSessionDraft('split-chat', '', [])
@@ -135,6 +139,15 @@ describe('Attach to draft from the Library', () => {
       stop()
       $sessionTiles.set([])
     }
+  })
+
+  it('only stages an oversized file by absolute path on the gateway that resolved it', () => {
+    const source = { path: '/r1/notes.csv', size: 20 * 1024 * 1024, stamp: 'v1' }
+
+    expect(largeLibrarySource({ ...source, mtimeMs: YESTERDAY })).toBe(source.path)
+    expect(largeLibrarySource(source)).toBeNull() // SSH workspace, not a gateway path
+    expect(largeLibrarySource({ ...source, mtimeMs: YESTERDAY, path: './notes.csv' })).toBeNull()
+    expect(largeLibrarySource({ ...source, mtimeMs: YESTERDAY, size: 1024 })).toBeNull()
   })
 
   it('stops the send when the file changed after it was attached', async () => {

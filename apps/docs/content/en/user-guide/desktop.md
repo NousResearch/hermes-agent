@@ -62,12 +62,13 @@ stays visible when sessions are hidden. Sessions appear only in Chats; other glo
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
 A file row's **Attach to draft** button adds that file to the chat you are drafting in (the one
-**Chats** takes you back to, split or tab included), next to whatever you already typed; nothing is sent until you send it. The file stays on the machine that
-made it; when you send, that machine reads it from the chat that listed it and gives your chat a copy,
-so it works even when the two chats use different folders. Only a draft on the same machine and
-profile can take it. If the file was changed after the chat that listed it, you are
-asked before the current version is attached, and if it changes again before you send, the send
-stops and asks you to attach it again.
+**Chats** takes you back to, split or tab included), next to whatever you already typed. Nothing is
+sent until you send it. Hermes uses the file from the source chat, even if the receiving chat has a
+file with the same name. Only a draft on the same machine and profile can take it. For files larger
+than 16 MiB on the gateway computer, Hermes attaches the file there rather than downloading it
+through the preview reader. Files in a separate SSH workspace still use the reader's size limit.
+If the file changed since the chat listed it, Hermes asks before attaching the current version.
+If it changes again before you send, Hermes stops and asks you to attach it again.
 
 Tick the box on Library files and images to select several; Shift+click selects a range, and the
 selection is kept while you search, change tabs or open a preview. **Download ZIP** saves them as one

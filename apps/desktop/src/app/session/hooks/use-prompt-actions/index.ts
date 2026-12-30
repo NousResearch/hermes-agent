@@ -4,7 +4,7 @@ import { stripAnsi } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
-import { libraryChipDataUrl } from '@/app/library/library-attach'
+import { libraryChipSource } from '@/app/library/library-attach'
 import { type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -185,9 +185,27 @@ const sendsBytes = (
   ...path: Parameters<typeof attachmentPathNeedsUpload>
 ): boolean => remote || readsFromLibrary(attachment) || attachmentPathNeedsUpload(...path)
 
-/** A Library file is read through the chat that lists it, any other file from this computer. */
-const readFileBytes = (attachment: ComposerAttachment, path: string, sendsTo: string): Promise<null | string> =>
-  readsFromLibrary(attachment) ? libraryChipDataUrl(attachment, sendsTo) : readFileDataUrlForAttach(path)
+interface FileSource {
+  dataUrl: string | null
+  path: string
+  recheck?: () => Promise<void>
+}
+
+async function fileSource(attachment: ComposerAttachment, path: string, sendsTo: string): Promise<FileSource> {
+  if (readsFromLibrary(attachment)) {
+    const source = await libraryChipSource(attachment, sendsTo)
+
+    return 'path' in source ? { ...source, dataUrl: null } : { ...source, path: '' }
+  }
+
+  const dataUrl = await readFileDataUrlForAttach(path)
+
+  if (!dataUrl) {
+    throw new Error(`Could not read ${attachment.label || pathLabel(path)}`)
+  }
+
+  return { dataUrl, path }
+}
 
 /**
  * Stage one file/image attachment into the session workspace and return the
@@ -258,21 +276,20 @@ export async function uploadComposerAttachment(
   // dropped once a thumbnail exists, so it cannot be trusted to hold the
   // full-resolution bytes the model needs.
   let imagePayload: Awaited<ReturnType<typeof readImageForRemoteAttach>> | null = null
-  let fileDataUrl: null | string = null
+  let source: FileSource = { dataUrl: null, path }
 
   if (uploadBytes) {
     try {
       if (attachment.kind === 'image') {
         imagePayload = await readImageForRemoteAttach(path)
+        if (!imagePayload) {
+          throw new Error(`Could not read ${label}`)
+        }
       } else {
-        fileDataUrl = await readFileBytes(attachment, path, storedSessionId ?? opts.sessionId)
+        source = await fileSource(attachment, path, storedSessionId ?? opts.sessionId)
       }
     } catch (err) {
       throw friendlyRemoteAttachError(err, label)
-    }
-
-    if (attachment.kind === 'image' ? !imagePayload : !fileDataUrl) {
-      throw new Error(`Could not read ${label}`)
     }
   }
 
@@ -305,15 +322,16 @@ export async function uploadComposerAttachment(
     }
 
     const attached = await attachFileWithLocalReadFallback({
-      fileDataUrl,
+      fileDataUrl: source.dataUrl,
       label,
       liveSessionId,
-      path,
+      path: source.path,
       requestGateway,
       stagedUpload,
       uploadBytes
     })
-    fileDataUrl = attached.fileDataUrl
+    await source.recheck?.()
+    source.dataUrl = attached.fileDataUrl
     const result = attached.result
 
     if (!result.attached || !result.ref_text) {

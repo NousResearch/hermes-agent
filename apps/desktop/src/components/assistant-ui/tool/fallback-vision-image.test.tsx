@@ -74,7 +74,7 @@ describe('vision_analyze activity image', () => {
     const img = await screen.findByRole('img')
 
     await waitFor(() => expect(img.getAttribute('src')).toBe(DATA_URL))
-    expect(readFileDataUrl).toHaveBeenCalledWith(IMAGE_PATH)
+    expect(readFileDataUrl).toHaveBeenCalledWith(IMAGE_PATH, 'automatic')
     expect(api).not.toHaveBeenCalled()
 
     // "cannot be expanded": the inline preview opens the shared lightbox.
@@ -92,7 +92,10 @@ describe('vision_analyze activity image', () => {
 
     await waitFor(() => expect(img.getAttribute('src')).toBe(DATA_URL))
     expect(api).toHaveBeenCalledWith(
-      expect.objectContaining({ path: `/api/fs/read-data-url?path=${encodeURIComponent(IMAGE_PATH)}`, profile: 'wsl-work' })
+      expect.objectContaining({
+        path: `/api/fs/read-data-url?path=${encodeURIComponent(IMAGE_PATH)}`,
+        profile: 'wsl-work'
+      })
     )
     expect(readFileDataUrl).not.toHaveBeenCalled()
   })

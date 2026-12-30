@@ -10,28 +10,14 @@ afterEach(cleanup)
 const LINEAR = { homepage: 'https://linear.app', name: 'linear', title: 'Linear' }
 
 function renderRow(overrides: Partial<ConnectorRowProps> = {}) {
-  render(
+  return render(
     <ConnectorCard title="Connect your apps">
-      <ConnectorRow connector={LINEAR} mark="idle" markLabel="Not connected" {...overrides} />
+      <ConnectorRow connector={LINEAR} mark="none" markLabel="Not connected" {...overrides} />
     </ConnectorCard>
   )
 }
 
 describe('a row in the card', () => {
-  it('offers exactly one verb and gives no reason', () => {
-    const onClick = vi.fn()
-
-    renderRow({ action: { label: 'Connect', onClick } })
-
-    expect(screen.getByText('Connect your apps')).toBeTruthy()
-    // Scoped to a span: the brand glyph is an <svg> carrying its own <title>.
-    expect(screen.getByText('Linear', { selector: 'span' })).toBeTruthy()
-    expect(screen.getAllByRole('button')).toHaveLength(1)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-    expect(onClick).toHaveBeenCalledOnce()
-  })
-
   it('says how it stands through the mark, so the verb never has to', () => {
     renderRow({
       action: { label: 'Connect', onClick: vi.fn() },
@@ -64,6 +50,15 @@ describe('a row in the card', () => {
     expect(screen.queryAllByRole('button')).toHaveLength(0)
     expect(screen.getByRole('status').textContent).toBe('Connected')
   })
+
+  it('has no resting mark: an unanswered row offers one action, never an empty circle or checkbox', () => {
+    renderRow({ action: { label: 'Connect', onClick: vi.fn() }, mark: 'none' })
+
+    const status = screen.getByRole('status')
+
+    expect(status.querySelector('svg')).toBeNull()
+    expect(status.textContent).toBe('Not connected')
+  })
 })
 
 describe('credentials under a row', () => {
@@ -71,6 +66,7 @@ describe('credentials under a row', () => {
     { default: 'https://api.linear.app', name: 'LINEAR_URL', prompt: 'API URL', required: true, secret: false },
     { default: '', name: 'LINEAR_API_KEY', prompt: 'API key', required: true, secret: true }
   ]
+
   const copy = {
     cancel: 'Cancel',
     connect: 'Connect',
@@ -78,16 +74,22 @@ describe('credentials under a row', () => {
     setup: (server: string) => `Set up ${server}`
   }
 
-  it('stay out of the way until the row asks for them', () => {
-    render(<SetupFormDialog copy={copy} fields={fields} onCancel={vi.fn()} onConnect={vi.fn()} onOpenBrowser={vi.fn()} open={false} pending={false} server="Linear" status="pending" />)
-
-    expect(screen.queryByLabelText('API key')).toBeNull()
-  })
-
   it('renders plain and masked inputs, prefills plain defaults, and reports the complete draft', () => {
     const onConnect = vi.fn()
 
-    render(<SetupFormDialog copy={copy} fields={fields} onCancel={vi.fn()} onConnect={onConnect} onOpenBrowser={vi.fn()} open pending={false} server="Linear" status="pending" />)
+    render(
+      <SetupFormDialog
+        copy={copy}
+        fields={fields}
+        onCancel={vi.fn()}
+        onConnect={onConnect}
+        onOpenBrowser={vi.fn()}
+        open
+        pending={false}
+        server="Linear"
+        status="pending"
+      />
+    )
 
     const plain = screen.getByLabelText('API URL')
     const secret = screen.getByLabelText('API key')

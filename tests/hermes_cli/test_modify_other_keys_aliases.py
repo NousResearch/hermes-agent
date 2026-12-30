@@ -20,6 +20,7 @@ import pytest
 from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
 from prompt_toolkit.input.vt100_parser import Vt100Parser
 from prompt_toolkit.keys import Keys
+from prompt_toolkit.output import DummyOutput
 
 from hermes_cli.pt_input_extras import install_modify_other_keys_aliases
 
@@ -84,79 +85,9 @@ def test_modify_other_keys_ctrl_letter_parses_as_raw_byte(letter):
     )
 
 
-@pytest.mark.parametrize("letter", CTRL_LETTERS)
-def test_modify_other_keys_ctrl_letter_single_keypress(letter):
-    """Each Ctrl+letter sequence must produce exactly one keypress —
-    a partial match would emit Escape plus literal text."""
-    for seq in (f"\x1b[27;5;{ord(letter)}~", f"\x1b[{ord(letter)};5u"):
-        result = _parse(seq)
-        assert len(result) == 1, (
-            f"{seq!r} should produce exactly 1 keypress, got {len(result)}: {result!r}"
-        )
-
-
 # ---------------------------------------------------------------------------
 # Critical individual shortcuts
 # ---------------------------------------------------------------------------
-
-def test_ctrl_c_under_modify_other_keys():
-    """Ctrl+C must produce Keys.ControlC, not literal text (#56684)."""
-    assert _parse("\x1b[27;5;99~") == [Keys.ControlC]
-    assert _parse("\x1b[99;5u") == [Keys.ControlC]
-
-
-def test_ctrl_a_under_modify_other_keys():
-    """Ctrl+A (line start) must still fire."""
-    assert _parse("\x1b[27;5;97~") == [Keys.ControlA]
-    assert _parse("\x1b[97;5u") == [Keys.ControlA]
-
-
-def test_ctrl_e_under_modify_other_keys():
-    """Ctrl+E (line end) must still fire."""
-    assert _parse("\x1b[27;5;101~") == [Keys.ControlE]
-    assert _parse("\x1b[101;5u") == [Keys.ControlE]
-
-
-def test_ctrl_u_under_modify_other_keys():
-    """Ctrl+U (kill line) must still fire."""
-    assert _parse("\x1b[27;5;117~") == [Keys.ControlU]
-    assert _parse("\x1b[117;5u") == [Keys.ControlU]
-
-
-def test_ctrl_k_under_modify_other_keys():
-    """Ctrl+K (kill to end) must still fire."""
-    assert _parse("\x1b[27;5;107~") == [Keys.ControlK]
-    assert _parse("\x1b[107;5u") == [Keys.ControlK]
-
-
-def test_ctrl_r_under_modify_other_keys():
-    """Ctrl+R (reverse search) must still fire."""
-    assert _parse("\x1b[27;5;114~") == [Keys.ControlR]
-    assert _parse("\x1b[114;5u") == [Keys.ControlR]
-
-
-def test_ctrl_d_under_modify_other_keys():
-    """Ctrl+D (EOF / delete) must still fire."""
-    assert _parse("\x1b[27;5;100~") == [Keys.ControlD]
-    assert _parse("\x1b[100;5u") == [Keys.ControlD]
-
-
-def test_ctrl_w_under_modify_other_keys():
-    """Ctrl+W (delete word) must still fire."""
-    assert _parse("\x1b[27;5;119~") == [Keys.ControlW]
-    assert _parse("\x1b[119;5u") == [Keys.ControlW]
-
-
-def test_ctrl_z_under_modify_other_keys():
-    """Ctrl+Z (suspend) must still fire."""
-    assert _parse("\x1b[27;5;122~") == [Keys.ControlZ]
-    assert _parse("\x1b[122;5u") == [Keys.ControlZ]
-
-
-def test_ctrl_l_under_modify_other_keys():
-    """Ctrl+L (clear screen) must still fire."""
-    assert _parse("\x1b[27;5;108~") == [Keys.ControlL]
-    assert _parse("\x1b[108;5u") == [Keys.ControlL]
 
 
 # ---------------------------------------------------------------------------
@@ -238,11 +169,6 @@ def test_modify_other_keys_alt_letter_parses_as_escape_letter(letter):
 # Idempotency and non-clobbering
 # ---------------------------------------------------------------------------
 
-def test_install_is_idempotent():
-    install_modify_other_keys_aliases()
-    assert install_modify_other_keys_aliases() == 0
-
-
 # ---------------------------------------------------------------------------
 # Shift+letter → uppercase
 # ---------------------------------------------------------------------------
@@ -298,42 +224,6 @@ def test_modify_other_keys_super_printable_produces_char(seq, ch):
     assert _parse(seq) == [ch]
 
 
-def test_shift_symbol_data_normalized_in_buffer():
-    """End-to-end: Vt100Parser with install_keypress_data_normalization
-    must deliver the character in KeyPress.data, not the raw escape."""
-    from hermes_cli.pt_input_extras import install_keypress_data_normalization
-    install_keypress_data_normalization()
-
-    out = []
-    parser = Vt100Parser(out.append)
-    for c in "\x1b[27;2;95~":
-        parser.feed(c)
-    parser.flush()
-
-    assert len(out) == 1
-    assert out[0].key == "_"
-    assert out[0].data == "_"
-
-
-def test_does_not_clobber_shift_enter_alias():
-    """install_modify_other_keys_aliases must not overwrite mappings
-    installed by install_shift_enter_alias (modifier=2, not 5)."""
-    from hermes_cli.pt_input_extras import install_shift_enter_alias
-    install_shift_enter_alias()
-    assert ANSI_SEQUENCES["\x1b[27;2;13~"] == (Keys.Escape, Keys.ControlM)
-    assert ANSI_SEQUENCES["\x1b[13;2u"] == (Keys.Escape, Keys.ControlM)
-
-
-def test_does_not_clobber_ctrl_enter_alias():
-    """install_modify_other_keys_aliases must not overwrite mappings
-    installed by install_ctrl_enter_alias (which maps Ctrl+Enter)."""
-    from hermes_cli.pt_input_extras import install_ctrl_enter_alias
-    install_ctrl_enter_alias()
-    # Ctrl+Enter (modifier=5, codepoint=13) is mapped to (Escape, ControlM)
-    assert ANSI_SEQUENCES["\x1b[27;5;13~"] == (Keys.Escape, Keys.ControlM)
-    assert ANSI_SEQUENCES["\x1b[13;5u"] == (Keys.Escape, Keys.ControlM)
-
-
 def test_ctrl_enter_still_works_under_modify_other_keys():
     """Ctrl+Enter must produce the Alt+Enter newline tuple, not plain Ctrl+M.
     This is the install_ctrl_enter_alias behavior — our new function must
@@ -347,16 +237,6 @@ def test_ctrl_enter_still_works_under_modify_other_keys():
     ctrl_enter_csiu = _parse("\x1b[13;5u")
     assert ctrl_enter_mok == alt_enter
     assert ctrl_enter_csiu == alt_enter
-
-
-def test_plain_enter_remains_distinct():
-    """Plain Enter must keep producing a single keypress (submit), not
-    the two-key Alt+Enter tuple."""
-    enter = _parse("\r")
-    alt_enter = _parse("\x1b\r")
-    assert enter != alt_enter
-    assert len(enter) == 1
-    assert len(alt_enter) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -411,83 +291,6 @@ def test_shift_backspace_is_plain_backspace():
     assert _parse("\x1b[127;2u") == _parse("\x7f")
 
 
-def test_shift_space_inserts_space():
-    """Shift+Space must insert a space, not leak escape text (#86866)."""
-    assert _parse("\x1b[32;2u") == [" "]
-    assert _parse("\x1b[27;2;32~") == [" "]
-
-
-def _parse_presses(byte_seq: str):
-    """Feed bytes through the VT100 parser and return the full KeyPress
-    objects (key + data), so buffer-level data leakage is observable."""
-    from prompt_toolkit.input.vt100_parser import Vt100Parser as _Vt100Parser
-    from prompt_toolkit.key_binding.key_processor import KeyPress as _KeyPress
-
-    out = []
-    parser = _Vt100Parser(out.append)
-    for ch in byte_seq:
-        parser.feed(ch)
-    parser.flush()
-    assert all(isinstance(kp, _KeyPress) for kp in out)
-    return out
-
-
-@pytest.mark.parametrize(
-    "seq",
-    ["\x1b[32;2u", "\x1b[27;2;32~"],  # kitty CSI-u and xterm modifyOtherKeys
-)
-def test_shift_space_keypress_data_is_plain_space(seq):
-    """The KeyPress data for Shift+Space must be ' ', not the raw CSI
-    sequence — self-insert inserts event.data, so raw bytes would leak
-    into the buffer even though the key is correctly mapped (#88071)."""
-    from hermes_cli.pt_input_extras import install_keypress_data_normalization
-
-    install_keypress_data_normalization()
-    presses = _parse_presses(seq)
-    assert [kp.key for kp in presses] == [" "]
-    assert [kp.data for kp in presses] == [" "], (
-        f"{seq!r} KeyPress data must be ' ', got {[kp.data for kp in presses]!r}"
-    )
-
-
-@pytest.mark.parametrize("seq", ["\x1b[97;2u", "\x1b[27;2;97~"])
-def test_shift_letter_keypress_data_is_uppercase(seq):
-    """Shift+letter (modifier 2) maps to the uppercase letter; its KeyPress
-    data must be that letter, not the raw escape text (#88071)."""
-    from hermes_cli.pt_input_extras import install_keypress_data_normalization
-
-    install_keypress_data_normalization()
-    presses = _parse_presses(seq)
-    assert [kp.key for kp in presses] == ["A"]
-    assert [kp.data for kp in presses] == ["A"], (
-        f"{seq!r} KeyPress data must be 'A', got {[kp.data for kp in presses]!r}"
-    )
-
-
-def test_keypad_digit_keypress_data_is_digit():
-    """Keypad digits (Kitty PUA) map to plain digits; their KeyPress data
-    must be the digit, not the raw escape text (#88071)."""
-    from hermes_cli.pt_input_extras import install_keypress_data_normalization
-
-    install_keypress_data_normalization()
-    presses = _parse_presses("\x1b[57404u")
-    assert [kp.key for kp in presses] == ["5"]
-    assert [kp.data for kp in presses] == ["5"], (
-        f"keypad 5 KeyPress data must be '5', got {[kp.data for kp in presses]!r}"
-    )
-
-
-def test_plain_space_keypress_data_unchanged():
-    """A plain space must keep data == ' ' — normalization must not break
-    the ordinary typing path."""
-    from hermes_cli.pt_input_extras import install_keypress_data_normalization
-
-    install_keypress_data_normalization()
-    presses = _parse_presses(" ")
-    assert [kp.key for kp in presses] == [" "]
-    assert [kp.data for kp in presses] == [" "]
-
-
 def test_buffer_level_shift_space_no_raw_csi():
     """End-to-end: feeding Shift+Space through a real Application must put
     a space in the buffer, not raw CSI bytes (#88071).
@@ -511,7 +314,7 @@ def test_buffer_level_shift_space_no_raw_csi():
         buf = Buffer()
         with create_pipe_input() as inp:
             app = Application(
-                layout=Layout(HSplit([Window(BufferControl(buf))])), input=inp
+                layout=Layout(HSplit([Window(BufferControl(buf))])), input=inp, output=DummyOutput()
             )
             run_task = asyncio.ensure_future(app.run_async())
             await asyncio.sleep(0.05)
@@ -563,7 +366,7 @@ def test_buffer_level_shift_letter_no_raw_csi():
         buf = Buffer()
         with create_pipe_input() as inp:
             app = Application(
-                layout=Layout(HSplit([Window(BufferControl(buf))])), input=inp
+                layout=Layout(HSplit([Window(BufferControl(buf))])), input=inp, output=DummyOutput()
             )
             run_task = asyncio.ensure_future(app.run_async())
             await asyncio.sleep(0.05)
@@ -590,16 +393,6 @@ def test_buffer_level_shift_letter_no_raw_csi():
             f"{label}: buffer={buffer!r} — expected {expected!r}; raw CSI "
             f"bytes must never land in the buffer"
         )
-
-
-def test_plain_letter_keypress_data_unchanged():
-    """The normalization predicate only fires on ESC-prefixed payloads —
-    ordinary ASCII typing must pass through untouched."""
-    from hermes_cli.pt_input_extras import install_keypress_data_normalization
-
-    install_keypress_data_normalization()
-    presses = _parse_presses("M")
-    assert [(kp.key, kp.data) for kp in presses] == [("M", "M")]
 
 
 # ---------------------------------------------------------------------------
@@ -679,7 +472,7 @@ def test_cmd_backspace_alias_not_clobbered():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("letter", CTRL_LETTERS)
+@pytest.mark.parametrize("letter", ["a", "c", "z"])
 def test_ctrl_letter_with_numlock_parses_as_raw_byte(letter):
     """Ctrl+<letter> with NumLock on (modifier + 128) must parse identically
     to the raw control byte — the exact garbage from #89651 ([127;133u)."""

@@ -1,5 +1,5 @@
 import type { ChatMessage } from '@/lib/chat-messages'
-import { withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
+import { withStringText, withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
 
 // ── Durable transcript-tail cache (#89206 "feels instant" layer) ────────────
 // The in-memory warm cache (sessionStateByRuntimeIdRef) makes same-window
@@ -13,9 +13,10 @@ import { withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
 // (the existing reconcilers already treat painted content as "previous").
 //
 // Scope and bounds:
-//   - TAIL ONLY (last TAIL_MESSAGES), size-capped per entry; oversized
-//     messages evict the entry rather than truncating a message mid-parts.
-//   - LRU across MAX_ENTRIES sessions; corrupt entries self-evict.
+//   - TAIL ONLY (last TAIL_MESSAGES), size-capped per entry. Keep the largest
+//     suffix of whole messages that fits; skip the save if even the newest
+//     message alone cannot fit (never truncate a message mid-parts).
+//   - Oldest saves evicted by total storage footprint and entry count; corrupt entries self-evict.
 //   - Same trust domain as state.db on the same disk — no new exposure.
 //   - Keyed by stored session id (durable identity), never runtime id,
 //     SCOPED by the owning {connectionId, profile} (#94828). Stored ids are
@@ -34,8 +35,12 @@ const PREFIX = 'hermes.transcript-tail.v2:'
 const LEGACY_ROOT = 'hermes.transcript-tail.v1'
 const INDEX_KEY = 'hermes.transcript-tail.v2-index'
 const TAIL_MESSAGES = 40
-const MAX_ENTRY_BYTES = 256 * 1024
+// Preserve the existing serialized-string limit (UTF-16 code units).
+const MAX_ENTRY_LENGTH = 256 * 1024
 const MAX_ENTRIES = 50
+// The entire origin also stores drafts and send journals. Budget this display
+// cache conservatively, in key + value UTF-16 code units including its index.
+const MAX_TOTAL_LENGTH = 1536 * 1024
 
 /** Owning scope of an entry — same shape the REST layer threads through
  *  `getLatestSessionMessages(id, scope)` and the in-memory twin stores in
@@ -114,6 +119,11 @@ function normalizedScope(scope?: TranscriptTailScope): { connectionId: string; p
   }
 }
 
+/** True when two REST transcript scopes normalize to the same backend entry. */
+export function sameTranscriptScope(a: TranscriptTailScope | undefined, b: TranscriptTailScope | undefined): boolean {
+  return JSON.stringify(normalizedScope(a)) === JSON.stringify(normalizedScope(b))
+}
+
 /** Index identity of an entry: the bare stored id (legacy/unscoped callers)
  *  or the JSON [connectionId, profile, storedId] composite. */
 function entrySuffix(storedSessionId: string, scope?: TranscriptTailScope): string {
@@ -141,23 +151,99 @@ function writeIndex(store: Storage, ids: string[]): void {
   }
 }
 
-function touchIndex(store: Storage, suffix: string): void {
-  const ids = readIndex(store).filter(id => id !== suffix)
-  ids.push(suffix)
+/** Include actual stored keys, not just the best-effort index: a failed
+ * index write can leave a tail that still uses storage after a restart. */
+function storedTailKeys(store: Storage): string[] {
+  const keys: string[] = []
 
-  while (ids.length > MAX_ENTRIES) {
-    const evicted = ids.shift()
+  for (let i = 0; i < store.length; i += 1) {
+    const key = store.key(i)
 
-    if (evicted) {
-      try {
-        store.removeItem(PREFIX + evicted)
-      } catch {
-        // best effort
-      }
+    if (key?.startsWith(PREFIX)) {
+      keys.push(key)
     }
   }
 
-  writeIndex(store, ids)
+  return keys
+}
+
+function indexEntryLength(suffix: string): number {
+  return JSON.stringify(suffix).length + 1 // trailing comma, except for the final entry
+}
+
+function persistTail(store: Storage, suffix: string, serialized: string): void {
+  const key = PREFIX + suffix
+  // One extra code unit for the array brackets after charging each entry a comma.
+  const footprint = key.length + serialized.length + indexEntryLength(suffix) + INDEX_KEY.length + 1
+
+  if (footprint > MAX_TOTAL_LENGTH) {
+    return
+  }
+
+  const lengths = new Map<string, number>()
+  let total = footprint
+
+  for (const existing of storedTailKeys(store)) {
+    if (existing !== key) {
+      const id = existing.slice(PREFIX.length)
+      const length = existing.length + (store.getItem(existing)?.length ?? 0) + indexEntryLength(id)
+      lengths.set(id, length)
+      total += length
+    }
+  }
+
+  const indexed = new Set(readIndex(store).filter(id => lengths.has(id)))
+  // Unindexed tails have no reliable recency; evict them before indexed ones.
+  const unindexed = Array.from(lengths.keys()).filter(id => !indexed.has(id))
+  const oldestFirst = [...unindexed, ...indexed]
+  let evictCount = 0
+
+  for (const id of oldestFirst) {
+    if (total <= MAX_TOTAL_LENGTH && lengths.size + 1 - evictCount <= MAX_ENTRIES) {
+      break
+    }
+
+    store.removeItem(PREFIX + id)
+    total -= lengths.get(id) ?? 0
+    evictCount += 1
+  }
+
+  store.setItem(key, serialized)
+  writeIndex(store, [...oldestFirst.slice(evictCount), suffix])
+}
+
+/** Keep fitting tails on the single-serialization path; search only oversized
+ *  tails so retaining more history doesn't multiply normal save work. */
+function serializeLargestTail(messages: ChatMessage[], savedAt: number): string | null {
+  const bounded = messages.slice(-TAIL_MESSAGES)
+
+  try {
+    const full = JSON.stringify({ messages: bounded, savedAt } satisfies CacheEntry)
+
+    if (full.length <= MAX_ENTRY_LENGTH) {
+      return full
+    }
+
+    let low = 1
+    let high = bounded.length - 1
+    let best: string | null = null
+
+    while (low <= high) {
+      const count = Math.floor((low + high) / 2)
+      const serialized = JSON.stringify({ messages: bounded.slice(-count), savedAt } satisfies CacheEntry)
+
+      if (serialized.length <= MAX_ENTRY_LENGTH) {
+        best = serialized
+        low = count + 1
+      } else {
+        high = count - 1
+      }
+    }
+
+    return best
+  } catch {
+    return null // Non-serializable live parts must not break session resume.
+  }
 }
 
 /** Persist the tail of a session's transcript. No-op on empty/oversized.
@@ -175,43 +261,21 @@ export function saveTranscriptTail(
     return
   }
 
-  const entry: CacheEntry = { messages: messages.slice(-TAIL_MESSAGES), savedAt: Date.now() }
+  const serialized = serializeLargestTail(messages, Date.now())
 
-  let serialized: string
-
-  try {
-    serialized = JSON.stringify(entry)
-  } catch {
-    return // non-serializable parts (live handles) — skip, never throw
-  }
-
-  if (serialized.length > MAX_ENTRY_BYTES) {
-    // Retry with a shorter tail before giving up; a session dominated by a
-    // few huge tool results still caches its recent turns.
-    const shorter: CacheEntry = { messages: messages.slice(-8), savedAt: entry.savedAt }
-
-    try {
-      serialized = JSON.stringify(shorter)
-    } catch {
-      return
-    }
-
-    if (serialized.length > MAX_ENTRY_BYTES) {
-      return
-    }
+  if (!serialized) {
+    return
   }
 
   const suffix = entrySuffix(id, scope)
 
   try {
-    store.setItem(PREFIX + suffix, serialized)
-    touchIndex(store, suffix)
+    persistTail(store, suffix, serialized)
   } catch {
     // Quota exceeded — evict everything and retry once (small cache >> stale cache).
     try {
       clearTranscriptTails()
-      store.setItem(PREFIX + suffix, serialized)
-      touchIndex(store, suffix)
+      persistTail(store, suffix, serialized)
     } catch {
       // Storage genuinely unavailable; instant paint just won't happen.
     }
@@ -253,7 +317,13 @@ export function loadTranscriptTail(storedSessionId: string, scope?: TranscriptTa
     // poisoned entry is re-read identically on every launch — the "one pane
     // permanently broken" shape of #87857. Renaming at read keeps already-
     // affected installs from crash-looping forever on upgraded builds.
-    return parsed.messages.map(withUniqueToolCallIdsWithinMessage)
+    // The same read makes every text and reasoning part's `text` a string.
+    return parsed.messages.map(message => {
+      const unique = withUniqueToolCallIdsWithinMessage(message)
+      const parts = withStringText(unique.parts)
+
+      return parts === unique.parts ? unique : { ...unique, parts }
+    })
   } catch {
     try {
       store.removeItem(PREFIX + entrySuffix(id, scope))
@@ -401,15 +471,11 @@ export function clearTranscriptTails(): void {
     return
   }
 
-  for (const id of readIndex(store)) {
-    try {
-      store.removeItem(PREFIX + id)
-    } catch {
-      // best effort
-    }
-  }
-
   try {
+    for (const key of storedTailKeys(store)) {
+      store.removeItem(key)
+    }
+
     store.removeItem(INDEX_KEY)
   } catch {
     // best effort

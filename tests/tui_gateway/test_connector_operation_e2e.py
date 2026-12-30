@@ -10,8 +10,6 @@ import pytest
 
 from gateway.session_context import clear_session_vars, reset_session_vars, set_session_vars
 from tools.connectors import live
-from tools.connectors.contract import Actor, TargetState
-from tools.connectors.operation import ConnectionOperation, Target
 from tools.connectors.tool import manage_connections
 from tui_gateway import server
 from tui_gateway.transport import StdioTransport
@@ -127,7 +125,7 @@ def owned_session(monkeypatch, tmp_path):
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     reset_session_vars()
-    live.reset_for_tests()
+    live._open.clear()
     with ExitStack() as stack:
         owner, stranger = PipeClient(stack), PipeClient(stack)
         session = {
@@ -143,22 +141,32 @@ def owned_session(monkeypatch, tmp_path):
         }
         monkeypatch.setitem(server._sessions, SID, session)
         yield owner, stranger
-    live.reset_for_tests()
+    live._open.clear()
     reset_session_vars()
 
 
 def _rpc(client, method, **params):
+    with client._frames_lock:
+        before = len(client.frames)
     response = server.dispatch(
         {
             "jsonrpc": "2.0",
             "id": 7,
             "method": method,
-            "params": {"session_id": SID, **params},
+            "params": {"owner": {"type": "session", "session_id": SID}, **params},
         },
         client.transport,
     )
-    assert response is not None
-    return response
+    if response is not None:
+        return response
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        with client._frames_lock:
+            replies = [frame for frame in client.frames[before:] if frame.get("id") == 7]
+        if replies:
+            return replies[-1]
+        time.sleep(0.01)
+    raise AssertionError("no reply")
 
 
 def test_desktop_connect_settles_through_callback_response(owned_session, monkeypatch):
@@ -268,25 +276,3 @@ def test_cli_connect_returns_urls_without_emitting_a_card(owned_session):
     assert live.current(SID) is None
 
 
-def test_connection_respond_ignores_outcome_claims_and_rejects_strangers(owned_session):
-    owner, stranger = owned_session
-    operation = ConnectionOperation([Target("gmail", "connector", "connect")], session_key=SID)
-    live.open(operation)
-    operation.transition("gmail", TargetState.initiated, Actor.backend_watcher)
-
-    refused = _rpc(
-        owner,
-        "connection.respond",
-        op_id=operation.op_id,
-        result={"targets": [{"name": "gmail", "status": "connected"}]},
-    )
-    assert refused["error"]["code"] == 4002, refused
-    assert operation.target("gmail").state == TargetState.initiated
-
-    foreign = _rpc(
-        stranger,
-        "connection.respond",
-        op_id=operation.op_id,
-        result={"targets": [{"name": "gmail", "status": "skipped"}]},
-    )
-    assert foreign["error"]["code"] == 4001

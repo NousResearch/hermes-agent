@@ -139,21 +139,20 @@ describe.skipIf(onWindows)('execFileNoThrow with daemon-style children', () => {
     expect(result.code).toBe(124)
   })
 
-  it('does not double-resolve when both timer and exit fire', async () => {
-    const pidFile = join(scriptDir, 'sleeper-race.pid')
+  it('keeps the broken pipe of a helper killed mid-write to itself', async () => {
+    const escaped: unknown[] = []
+    const onUncaught = (err: unknown) => escaped.push(err)
+    process.on('uncaughtException', onUncaught)
 
-    // Race: child happens to exit right around the timeout. The settled
-    // guard ensures only the first resolution wins.
-    const result = await execFileNoThrow(daemonScript, [pidFile], {
-      timeout: 50, // very tight
-      resolveOnExit: true
-    })
+    try {
+      // Larger than a pipe buffer: the write is still pending when the timeout kills the reader.
+      const result = await execFileNoThrow('sleep', ['30'], { input: 'x'.repeat(1_000_000), timeout: 200 })
 
-    trackSleeperPid(pidFile)
-
-    // Either code=0 (exit beat timer) or code=124 (timer beat exit).
-    // Both are valid outcomes; the contract is that the promise settles
-    // exactly once and doesn't throw.
-    expect([0, 124]).toContain(result.code)
+      expect(result.code).toBe(124)
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(escaped).toEqual([])
+    } finally {
+      process.off('uncaughtException', onUncaught)
+    }
   })
 })

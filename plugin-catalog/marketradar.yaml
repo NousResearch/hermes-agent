@@ -1,0 +1,30 @@
+name: marketradar
+title: MarketRadar
+repo: https://github.com/vincentdevs/marketradar
+sha: 4c30ce0a2536894564a3ce51e969fc69915a0393
+version: "0.1.0"
+description: >-
+  Monitor company hiring activity, RSS/Atom feeds and permitted webpage changes through
+  19 local MCP tools. MarketRadar stores source evidence, explains account scores,
+  records review decisions and runs timezone-aware cron schedules with a separate worker.
+  Portable Agent Plugin with a signal-marketing skill, stdio MCP and localhost Streamable HTTP.
+  Disclosure: public-source collection makes HTTPS GET requests to configured hosts;
+  webpage monitoring also checks robots.txt. First use runs uv to install locked dependencies
+  in an isolated runtime and may download Python 3.12. Evidence and caches stay in a
+  profile-specific SQLite database. The optional macOS helper registers a long-running
+  launchd worker and writes its plist outside the plugin data directory. No credentials,
+  telemetry, outbound messages or external CRM writes are used.
+maintainer: vincentdevs
+tier: community
+category: automation
+requires_hermes: ">=0.23.4"
+docs_url: https://github.com/vincentdevs/marketradar#readme
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - Recurring collection requires a separately running worker; Windows worker support is not included.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

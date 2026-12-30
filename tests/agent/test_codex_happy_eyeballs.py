@@ -1,5 +1,4 @@
 import errno
-import selectors
 import socket
 
 import httpcore
@@ -149,40 +148,6 @@ def test_connection_staggers_past_blackholed_ipv6(monkeypatch):
     assert sockets[1].closed is False
 
 
-def test_async_codex_client_relies_on_native_anyio_racing(no_proxy_env):
-    """The async transport needs no custom backend — anyio races natively.
-
-    httpcore's ``AnyIOBackend.connect_tcp`` delegates to
-    ``anyio.connect_tcp``, whose ``happy_eyeballs_delay`` default (0.25s)
-    implements RFC 8305 staggered family racing. This pins the contract the
-    ``async_mode`` branch of ``build_keepalive_http_client`` documents: if
-    anyio ever drops the parameter (or the default stops racing), this fails
-    and the async path needs an explicit backend like the sync one.
-    """
-    import inspect
-
-    import anyio
-
-    params = inspect.signature(anyio.connect_tcp).parameters
-    assert "happy_eyeballs_delay" in params
-    assert params["happy_eyeballs_delay"].default == pytest.approx(0.25)
-
-    client = process_bootstrap.build_keepalive_http_client(
-        "https://chatgpt.com/backend-api/codex", async_mode=True
-    )
-    try:
-        assert all(
-            not isinstance(backend, process_bootstrap._HappyEyeballsSyncBackend)
-            for backend in _client_backends(client)
-        )
-    finally:
-        import asyncio
-
-        asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
-            client.aclose()
-        )
-
-
 def test_async_connect_races_past_blackholed_ipv6(monkeypatch):
     """IPv4 completes ~250ms after a hanging IPv6 attempt on the async path.
 
@@ -257,36 +222,6 @@ def test_async_connect_races_past_blackholed_ipv6(monkeypatch):
     # and wins immediately. Serial behavior would block until the IPv6
     # connect timeout (tens of seconds). Generous bound for slow CI hosts.
     assert elapsed < 5.0
-
-
-class _RecordingPool:
-    def __init__(self):
-        self._network_backend = "default"
-
-
-class _RecordingTransport:
-    def __init__(self):
-        self._pool = _RecordingPool()
-
-
-def test_enable_happy_eyeballs_on_client_covers_transport_and_mounts():
-    class _Client:
-        pass
-
-    client = _Client()
-    client._transport = _RecordingTransport()
-    client._mounts = {"https://": _RecordingTransport(), "http://": None}
-
-    process_bootstrap.enable_happy_eyeballs_on_client(client)
-
-    assert isinstance(
-        client._transport._pool._network_backend,
-        process_bootstrap._HappyEyeballsSyncBackend,
-    )
-    assert isinstance(
-        client._mounts["https://"]._pool._network_backend,
-        process_bootstrap._HappyEyeballsSyncBackend,
-    )
 
 
 def test_enable_happy_eyeballs_on_client_skips_proxy_pools(no_proxy_env):

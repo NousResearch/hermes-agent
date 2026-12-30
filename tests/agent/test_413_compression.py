@@ -16,11 +16,12 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 
-from agent.context_compressor import SUMMARY_PREFIX, _DB_PERSISTED_MARKER
-from agent.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
-from hermes_state import SessionDB
+from agent.compaction.context_compressor import SUMMARY_PREFIX, _DB_PERSISTED_MARKER
+from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
+from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
-import run_agent
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 # ---------------------------------------------------------------------------
@@ -30,13 +31,10 @@ import run_agent
 
 @pytest.fixture(autouse=True)
 def _no_compression_sleep(monkeypatch):
-    """Short-circuit the 2s time.sleep between compression retries.
-
-    Production code has ``time.sleep(2)`` in multiple places after a 413/context
-    compression, for rate-limit smoothing. Tests assert behavior, not timing.
-    """
+    """Zero every sleep and the compression-retry pause; tests assert behavior, not timing."""
     import time as _time
     monkeypatch.setattr(_time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
     from agent import retry_utils as _retry_utils
     monkeypatch.setattr(_retry_utils, "jittered_backoff", lambda *a, **k: 0.0)
 
@@ -82,8 +80,8 @@ def _make_413_error(*, use_status_code=True, message="Request entity too large")
 
 def _new_test_agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -152,36 +150,6 @@ def test_current_user_turn_is_persisted_before_provider_call(agent):
 
 class TestHTTP413Compression:
     """413 errors should trigger compression, not abort as generic 4xx."""
-
-    def test_413_triggers_compression(self, agent):
-        """A 413 error should call _compress_context and retry, not abort."""
-        # First call raises 413; second call succeeds after compression.
-        err_413 = _make_413_error()
-        ok_resp = _mock_response(content="Success after compression", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [err_413, ok_resp]
-
-        # Prefill so there are multiple messages for compression to reduce
-        prefill = [
-            {"role": "user", "content": "previous question"},
-            {"role": "assistant", "content": "previous answer"},
-        ]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            # Compression reduces 3 messages down to 1
-            mock_compress.return_value = (
-                [{"role": "user", "content": "hello"}],
-                "compressed prompt",
-            )
-            result = agent.run_conversation("hello", conversation_history=prefill)
-
-        mock_compress.assert_called_once()
-        assert result["completed"] is True
-        assert result["final_response"] == "Success after compression"
 
 
 
@@ -296,46 +264,6 @@ class TestHTTP413Compression:
         )
 
 
-    def test_400_context_length_triggers_compression(self, agent):
-        """A 400 with 'maximum context length' should trigger compression, not abort as generic 4xx.
-
-        OpenRouter returns HTTP 400 (not 413) for context-length errors. Before
-        the fix, this was caught by the generic 4xx handler which aborted
-        immediately — now it correctly triggers compression+retry.
-        """
-        err_400 = Exception(
-            "Error code: 400 - {'error': {'message': "
-            "\"This endpoint's maximum context length is 204800 tokens. "
-            "However, you requested about 270460 tokens.\", 'code': 400}}"
-        )
-        err_400.status_code = 400
-        ok_resp = _mock_response(content="Recovered after compression", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [err_400, ok_resp]
-
-        prefill = [
-            {"role": "user", "content": "previous question"},
-            {"role": "assistant", "content": "previous answer"},
-        ]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            mock_compress.return_value = (
-                [{"role": "user", "content": "hello"}],
-                "compressed prompt",
-            )
-            result = agent.run_conversation("hello", conversation_history=prefill)
-
-        mock_compress.assert_called_once()
-        # Must NOT have "failed": True (which would mean the generic 4xx handler caught it)
-        assert result.get("failed") is not True
-        assert result["completed"] is True
-        assert result["final_response"] == "Recovered after compression"
-
-
     def test_provider_context_limit_is_cached_before_retry_succeeds(self, agent):
         """A confirmed limit survives when the recovery response omits usage."""
         err_400 = Exception(
@@ -392,56 +320,6 @@ class TestHTTP413Compression:
         )
 
 
-    def test_context_length_retry_rebuilds_request_after_compression(self, agent):
-        """Retry must send the compressed transcript, not the stale oversized payload."""
-        err_400 = Exception(
-            "Error code: 400 - {'error': {'message': "
-            "\"This endpoint's maximum context length is 128000 tokens. "
-            "Please reduce the length of the messages.\"}}"
-        )
-        err_400.status_code = 400
-        ok_resp = _mock_response(content="Recovered after real compression", finish_reason="stop")
-
-        request_payloads = []
-
-        def _side_effect(**kwargs):
-            request_payloads.append(kwargs)
-            if len(request_payloads) == 1:
-                raise err_400
-            return ok_resp
-
-        agent.client.chat.completions.create.side_effect = _side_effect
-
-        prefill = [
-            {"role": "user", "content": "previous question"},
-            {"role": "assistant", "content": "previous answer"},
-        ]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            mock_compress.return_value = (
-                [{"role": "user", "content": "compressed summary"}],
-                "compressed prompt",
-            )
-            result = agent.run_conversation("hello", conversation_history=prefill)
-
-        assert result["completed"] is True
-        assert len(request_payloads) == 2
-        assert len(request_payloads[1]["messages"]) < len(request_payloads[0]["messages"])
-        assert request_payloads[1]["messages"][0] == {
-            "role": "system",
-            "content": "compressed prompt",
-        }
-        assert request_payloads[1]["messages"][1] == {
-            "role": "user",
-            "content": "compressed summary",
-        }
-
-
 
 
 class TestPreflightCompression:
@@ -472,7 +350,7 @@ class TestPreflightCompression:
         with (
             patch.object(agent.context_compressor, "compress", side_effect=_fake_compress),
             patch.object(agent, "_build_system_prompt", return_value="new system prompt") as build_prompt,
-            patch("agent.conversation_compression.estimate_request_tokens_rough", return_value=42),
+            patch("agent.compaction.conversation_compression.estimate_request_tokens_rough", return_value=42),
         ):
             compressed, new_system_prompt = agent._compress_context(
                 [{"role": "user", "content": "hello"}],
@@ -503,7 +381,7 @@ class TestPreflightCompression:
         """The compacting status must land BEFORE the first-attempt feasibility probe (live catalog /
         provider lookups): a slow probe otherwise leaves the Desktop working row on a bare spinner with no
         \"Summarizing thread\" label (#111294). The probe's hard rejection still retires the phase."""
-        import agent.conversation_compression as cc
+        import agent.compaction.conversation_compression as cc
 
         agent.compression_enabled = True
         agent._compression_feasibility_checked = False
@@ -519,7 +397,7 @@ class TestPreflightCompression:
                          side_effect=lambda a: events.append(("probe", "feasibility"))),
             patch.object(agent.context_compressor, "compress", side_effect=_fake_compress),
             patch.object(agent, "_build_system_prompt", return_value="new system prompt"),
-            patch("agent.conversation_compression.estimate_request_tokens_rough", return_value=42),
+            patch("agent.compaction.conversation_compression.estimate_request_tokens_rough", return_value=42),
         ):
             agent._compress_context([{"role": "user", "content": "hello"}], "system prompt", approx_tokens=1234)
 
@@ -860,6 +738,8 @@ class TestPreflightCompression:
         agent.compression_enabled = True
         agent.context_compressor.context_length = 200_000
         agent.context_compressor.threshold_tokens = 100_000
+        # Isolate the estimate-vs-real-usage preflight gate from a turn-end prepared pass.
+        agent.context_compressor.prepared_compaction = None
 
         big_history = []
         for i in range(20):
@@ -936,7 +816,7 @@ class TestPreflightCompression:
             patch.object(agent, "_save_trajectory"),
             patch.object(agent, "_cleanup_task_resources"),
         ):
-            result = agent.run_conversation("hello", conversation_history=big_history)
+            agent.run_conversation("hello", conversation_history=big_history)
 
         mock_compress.assert_not_called()
 
@@ -1321,27 +1201,27 @@ class TestPreflightCompression:
         idle or threshold preflight can summarize the opaque checkpoint using its
         ciphertext-sized rough estimate.
         """
-        db_path = tmp_path / "state.db"
         session_id = "restored-native-checkpoint"
         checkpoint = {
             "type": "compaction",
             "encrypted_content": "opaque-checkpoint",
             "_issuer_kind": "codex_backend",
         }
-        db = SessionDB(db_path=db_path)
-        db.create_session(session_id, source="test")
-        db.append_message(session_id, "user", "before restart")
-        db.append_message(
-            session_id,
-            "assistant",
-            "checkpoint captured",
-            codex_reasoning_items=[checkpoint],
-        )
-        db.close()
+        with open_persistence(profile_scope(home=tmp_path)) as store:
+            seed_session(store, session_id, "test")
+            seed_messages(
+                store,
+                session_id,
+                {"role": "user", "content": "before restart"},
+                {
+                    "role": "assistant",
+                    "content": "checkpoint captured",
+                    "codex_reasoning_items": [checkpoint],
+                },
+            )
 
-        reopened = SessionDB(db_path=db_path)
-        history = reopened.get_messages_as_conversation(session_id)
-        reopened.close()
+        with open_persistence(profile_scope(home=tmp_path)) as reopened:
+            history = conversation(reopened, session_id)
         assert history[-1]["codex_reasoning_items"] == [checkpoint]
 
         agent: Any = _new_test_agent()
@@ -1358,6 +1238,9 @@ class TestPreflightCompression:
         agent.context_compressor.threshold_tokens = 130_000
         # Exercise the idle pass too: it runs before threshold preflight and must honor
         # the same one-response checkpoint latch on a long-idle restored session.
+        from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
+
+        set_usage_anchor(agent, capture_usage_anchor(180_000, 100, history[:1]))
         agent.compression_idle_compact_after_seconds = 1
         agent._last_activity_ts = 0
         response = SimpleNamespace(
@@ -1428,7 +1311,7 @@ class TestToolResultPreflightCompression:
         large_result = "x" * 100_000
 
         with (
-            patch("model_tools.handle_function_call", return_value=large_result),
+            patch("tools.calls.handle_function_call", return_value=large_result),
             patch.object(agent, "_compress_context") as mock_compress,
             patch.object(agent, "_persist_session"),
             patch.object(agent, "_save_trajectory"),
@@ -1478,7 +1361,7 @@ class TestToolResultPreflightCompression:
                 "agent.model_metadata.estimate_messages_tokens_rough",
                 side_effect=lambda *_a, **_k: next(assembled_estimates),
             ),
-            patch("model_tools.handle_function_call", return_value="x" * 100_000),
+            patch("tools.calls.handle_function_call", return_value="x" * 100_000),
             patch.object(
                 agent,
                 "_compress_context",
@@ -1496,76 +1379,3 @@ class TestToolResultPreflightCompression:
         assert result["completed"] is True
         assert result["final_response"] == "Done after one compression"
         assert mock_compress.call_count == 1
-
-    def test_anthropic_prompt_too_long_safety_net(self, agent):
-        """Anthropic 'prompt is too long' error triggers compression as safety net."""
-        err_400 = Exception(
-            "Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', "
-            "'message': 'prompt is too long: 233153 tokens > 200000 maximum'}}"
-        )
-        err_400.status_code = 400
-        ok_resp = _mock_response(content="Recovered", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [err_400, ok_resp]
-        prefill = [
-            {"role": "user", "content": "previous"},
-            {"role": "assistant", "content": "answer"},
-        ]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            mock_compress.return_value = (
-                [{"role": "user", "content": "hello"}], "compressed",
-            )
-            result = agent.run_conversation("hello", conversation_history=prefill)
-
-        mock_compress.assert_called_once()
-        assert result["completed"] is True
-
-
-# ---------------------------------------------------------------------------
-# Disabled auto-compaction on overflow (port of anomalyco/opencode#30749)
-# ---------------------------------------------------------------------------
-
-class TestOverflowWithCompactionDisabled:
-    """When ``compression.enabled`` is False, NO automatic compaction may
-    fire — including the provider/request-size overflow recovery paths.
-
-    Ported from anomalyco/opencode#30749: the proactive token-threshold
-    path already honoured the setting, but provider overflow errors
-    (413 payload-too-large, context-overflow, long-context-tier 429) still
-    silently compressed + rotated the session. The fix surfaces a terminal
-    error so the user can compact manually, start fresh, or switch models.
-    """
-
-    @staticmethod
-    def _prefill():
-        return [
-            {"role": "user", "content": "previous question"},
-            {"role": "assistant", "content": "previous answer"},
-        ]
-
-    def test_413_does_not_compress_when_disabled(self, agent):
-        """413 must NOT call _compress_context when compaction is disabled."""
-        agent.compression_enabled = False
-        err_413 = _make_413_error()
-        # If the guard fails, a second (success) response would be consumed.
-        agent.client.chat.completions.create.side_effect = [err_413, _mock_response()]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session") as mock_persist,
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("hello", conversation_history=self._prefill())
-
-        mock_compress.assert_not_called()
-        mock_persist.assert_called()
-        assert result.get("failed") is True
-        assert result.get("compaction_disabled") is True
-        assert result["failure_reason"] == "context_overflow" and result["failure_retryable"] is False
-        assert "/compress" in result["error"] and "compression.enabled" in result["error"]

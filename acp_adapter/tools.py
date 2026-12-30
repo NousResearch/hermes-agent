@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import json
 import logging
-import uuid
 from typing import Any, Callable, Dict, List, Optional
 
 import acp
 from acp.schema import ToolCallLocation, ToolCallProgress, ToolCallStart, ToolKind
 
-from agent.display import build_tool_preview
+from agent.display import build_tool_preview, diff_file_header_rows
+from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
+from tools.builtin.files.v4a import PatchShape, patch_shape
+from utils.text import strip_ansi
 
 logger = logging.getLogger(__name__)
 
 # Hermes tool name -> ACP ToolKind (anything unlisted is "other").
-TOOL_KIND_MAP: Dict[str, ToolKind] = {
+TOOL_KIND_MAP: dict[str, ToolKind] = {
     name: kind
     for kind, names in {
         "read": ("read_file", "skill_view", "skills_list", "browser_snapshot", "browser_vision",
@@ -45,28 +47,19 @@ _POLISHED_TOOLS = {
     "vision_analyze", "image_generate", "text_to_speech",
     # Schedulers / platform integrations
     "cronjob", "send_message", "clarify", "discord", "discord_admin",
-    "ha_list_entities", "ha_get_state", "ha_list_services", "ha_call_service",
-    "feishu_doc_read", "feishu_drive_list_comments", "feishu_drive_list_comment_replies",
-    "feishu_drive_reply_comment", "feishu_drive_add_comment",
     "kanban_create", "kanban_show", "kanban_comment", "kanban_complete",
     "kanban_block", "kanban_request_review", "kanban_request_changes",
     "kanban_link", "kanban_heartbeat",
-    "yb_query_group_info", "yb_query_group_members", "yb_search_sticker",
-    "yb_send_dm", "yb_send_sticker",
 }
 
 _EMPTYISH = (None, "", [], {})
-Args = Dict[str, Any]
+Args = dict[str, Any]
 _Formatter = Callable[[str, Optional[str], Optional[Args]], Optional[str]]
 
 
 def get_tool_kind(tool_name: str) -> ToolKind:
     """Return the ACP ToolKind for a hermes tool, defaulting to 'other'."""
     return TOOL_KIND_MAP.get(tool_name, "other")
-
-
-def make_tool_call_id() -> str:
-    return f"tc-{uuid.uuid4().hex[:12]}"
 
 
 # --- small shared helpers ---------------------------------------------------
@@ -423,6 +416,8 @@ def _format_delegate_result(tool_name: str, data: Args, args: Args) -> Optional[
         for key, prefix, limit in (("summary", "", 1200), ("error", "Error: ", 800)):
             if value := str(item.get(key) or "").strip():
                 lines.append(prefix + _truncate_text(value, limit=limit))
+        if steer := missed_steer_of(item):  # typed field only; never inside the (exact) summary
+            lines.append(missed_steer_note(steer))
         trace = item.get("tool_trace") if isinstance(item.get("tool_trace"), list) else []
         if names := [str(t.get("tool") or "?") for t in trace if isinstance(t, dict)]:
             lines.append("Tools: " + ", ".join(names[:12]) + (f" (+{len(names)-12})" if len(names) > 12 else ""))
@@ -522,7 +517,7 @@ def _format_media_or_cron_result(tool_name: str, data: Args, args: Args) -> Opti
     return "\n".join([f"✅ {tool_name} completed", *(f"- **{k}:** {data.get(k)}" for k in keys if data.get(k))])
 
 
-def _format_structured_value(key: str, value: Any, *, indent: int = 0, max_depth: int = 3, max_items: int = 8) -> List[str]:
+def _format_structured_value(key: str, value: Any, *, indent: int = 0, max_depth: int = 3, max_items: int = 8) -> list[str]:
     """Render nested JSON-ish values as compact Markdown bullets, not inline blobs."""
     pad = "  " * indent
     bullet = f"{pad}- "
@@ -531,7 +526,7 @@ def _format_structured_value(key: str, value: Any, *, indent: int = 0, max_depth
     def _line(text: str) -> str:
         return f"{bullet}{label} {text}" if label else f"{bullet}{text}"
 
-    def _child(child_key: str, child_value: Any, extra_indent: int) -> List[str]:
+    def _child(child_key: str, child_value: Any, extra_indent: int) -> list[str]:
         return _format_structured_value(child_key, child_value, indent=indent + extra_indent, max_depth=max_depth - 1,
                                         max_items=max_items)
 
@@ -618,7 +613,7 @@ def _format_generic_structured_result(tool_name: str, result: Optional[str], *, 
     return _truncate_text("\n".join(lines), limit=7000)
 
 
-_COMPLETION_FORMATTERS: Dict[str, _Formatter] = {
+_COMPLETION_FORMATTERS: dict[str, _Formatter] = {
     "todo": _format_todo_result,
     "read_file": _format_read_file_result,
     "write_file": _format_edit_result,
@@ -637,10 +632,10 @@ _COMPLETION_FORMATTERS: Dict[str, _Formatter] = {
 }
 
 
-def _parse_unified_diff_content(diff_text: str) -> List[Any]:
+def _parse_unified_diff_content(diff_text: str) -> list[Any]:
     """Convert unified diff text into ACP diff content blocks (one per ``---``/``+++`` pair)."""
-    content: List[Any] = []
-    state: Dict[str, Any] = {"old": None, "new": None, "old_lines": [], "new_lines": []}
+    content: list[Any] = []
+    state: dict[str, Any] = {"old": None, "new": None, "old_lines": [], "new_lines": []}
 
     def _flush() -> None:
         old_path, new_path = state["old"], state["new"]
@@ -654,11 +649,13 @@ def _parse_unified_diff_content(diff_text: str) -> List[Any]:
             ))
         state.update(old=None, new=None, old_lines=[], new_lines=[])
 
-    for line in diff_text.splitlines():
-        if line.startswith("--- "):
+    lines = diff_text.splitlines()
+    headers = diff_file_header_rows(lines)
+    for i, line in enumerate(lines):
+        if i in headers and line.startswith("--- "):
             _flush()
             state["old"] = line[4:].strip()
-        elif line.startswith("+++ "):
+        elif i in headers:
             state["new"] = line[4:].strip()
         elif line.startswith("@@") or (state["old"] is None and state["new"] is None):
             continue
@@ -674,14 +671,14 @@ def _parse_unified_diff_content(diff_text: str) -> List[Any]:
 
 
 def _build_tool_complete_content(
-    tool_name: str, result: Optional[str], *, function_args: Optional[Args] = None, snapshot: Any = None
-) -> List[Any]:
+    tool_name: str, result: Optional[str], *, function_args: Optional[Args] = None
+) -> list[Any]:
     """Build structured ACP completion content, falling back to plain text."""
     if tool_name == "skill_manage":
         try:
             from agent.display import extract_edit_diff
 
-            diff_text = extract_edit_diff(tool_name, result, function_args=function_args, snapshot=snapshot)
+            diff_text = extract_edit_diff(tool_name, result, function_args=function_args)
             if isinstance(diff_text, str) and diff_text.strip():
                 diff_content = _parse_unified_diff_content(diff_text)
                 if diff_content:
@@ -698,7 +695,7 @@ def _build_tool_complete_content(
 # --- ToolCallStart / ToolCallProgress events ---------------------------------
 
 
-def _more(items: list, shown: int, unit: str = "") -> List[str]:
+def _more(items: list, shown: int, unit: str = "") -> list[str]:
     """``["... N more<unit>"]`` trailer when ``items`` overflowed the ``shown`` cap, else ``[]``."""
     return [f"... {len(items) - shown} more{unit}"] if len(items) > shown else []
 
@@ -725,7 +722,7 @@ def _start_skill_manage(args: Args) -> Any:
         target = str(args.get("file_path") or "file")
         return acp.tool_diff_content(path=f"skills/{name}/{target}", new_text=str(args.get("file_content") or ""))
     if action in {"delete", "remove_file"}:
-        return f"Removing {str(args.get('file_path') or file_path)} from skill '{name}'"
+        return f"Removing {args.get('file_path') or file_path!s} from skill '{name}'"
     return f"Running skill_manage action '{action}' on skill '{name}' ({file_path})"
 
 
@@ -752,9 +749,10 @@ def _preview(label: str, value: str, limit: int) -> str:
 # Per-tool start-content builders returning text or one ACP content block. ``None`` means the
 # title/location already identify the target (read_file, web_extract): a synthetic content block
 # would make Zed render an unhelpful Output section before completion.
-_START_CONTENT_BUILDERS: Dict[str, Optional[Callable[[Args], Any]]] = {
+_START_CONTENT_BUILDERS: dict[str, Optional[Callable[[Args], Any]]] = {
     "patch": lambda a: (
-        f"Preparing {a.get('mode', 'replace')} edit for {a.get('path') or 'patch input'}. Approval prompt shows the diff."
+        f"Preparing {'V4A' if patch_shape(a) is PatchShape.V4A else 'replace'} edit for "
+        f"{a.get('path') or 'patch input'}. Approval prompt shows the diff."
     ),
     "write_file": lambda a: _fmt(a.get("path", ""), "Preparing write to {}. Approval prompt shows the diff.",
                                  "Preparing file write. Approval prompt shows the diff."),
@@ -778,7 +776,7 @@ _START_CONTENT_BUILDERS: Dict[str, Optional[Callable[[Args], Any]]] = {
 }
 
 
-def build_tool_start(tool_call_id: str, tool_name: str, arguments: Args, *, edit_diff: Any = None) -> ToolCallStart:
+def build_tool_start(tool_call_id: str, tool_name: str, arguments: Args) -> ToolCallStart:
     """Create a ToolCallStart event for the given hermes tool invocation.
 
     A malformed argument (e.g. a non-string ``command``/``path`` from a model
@@ -787,19 +785,17 @@ def build_tool_start(tool_call_id: str, tool_name: str, arguments: Args, *, edit
     title/content/location builders falls back to a minimal valid start event
     (mirrors ``get_cute_tool_message`` in ``agent/display.py``)."""
     try:
-        return _build_tool_start(tool_call_id, tool_name, arguments, edit_diff=edit_diff)
-    except Exception as exc:  # noqa: BLE001 — a tool-call render must never abort the turn
+        return _build_tool_start(tool_call_id, tool_name, arguments)
+    except Exception as exc:
         logger.debug("ACP tool-start render failed for %r: %s", tool_name, exc)
         safe_name = tool_name if isinstance(tool_name, str) and tool_name else "tool"
         return acp.start_tool_call(tool_call_id, safe_name, kind=get_tool_kind(safe_name), content=None, locations=[])
 
 
-def _build_tool_start(tool_call_id: str, tool_name: str, arguments: Args, *, edit_diff: Any = None) -> ToolCallStart:
+def _build_tool_start(tool_call_id: str, tool_name: str, arguments: Args) -> ToolCallStart:
     """Build the ToolCallStart event (unguarded; see ``build_tool_start``)."""
     raw_input = None
-    if tool_name in ("patch", "write_file") and edit_diff is not None:
-        content = [acp.tool_diff_content(path=edit_diff.path, old_text=edit_diff.old_text, new_text=edit_diff.new_text)]
-    elif tool_name in _START_CONTENT_BUILDERS:
+    if tool_name in _START_CONTENT_BUILDERS:
         built = builder(arguments) if (builder := _START_CONTENT_BUILDERS[tool_name]) is not None else None
         content = None if built is None else [_text(built) if isinstance(built, str) else built]
     elif tool_name in _POLISHED_TOOLS:
@@ -811,26 +807,29 @@ def _build_tool_start(tool_call_id: str, tool_name: str, arguments: Args, *, edi
         raw_input = arguments
     return acp.start_tool_call(
         tool_call_id, build_tool_title(tool_name, arguments), kind=get_tool_kind(tool_name),
-        content=content, locations=extract_locations(arguments), raw_input=raw_input,
+        content=content, locations=extract_locations(arguments, tool_name), raw_input=raw_input,
     )
 
 
 def build_tool_complete(
     tool_call_id: str, tool_name: str, result: Optional[str] = None, function_args: Optional[Args] = None,
-    snapshot: Any = None, is_error: bool = False,
+    is_error: bool = False, inline_diff: Optional[str] = None,
 ) -> ToolCallProgress:
     """Create a ToolCallUpdate (progress) event for a completed tool call.
 
-    ``is_error`` is the executor's own verdict; the result-text heuristic stays as fallback."""
+    ``is_error`` is the executor's own verdict; the result-text heuristic stays as fallback.
+    ``inline_diff`` is ``tool.complete``'s rendered edit diff; it only locates the edit."""
     if tool_name == "web_extract":  # errors only; success stays compact via the title
         error_text = _format_web_extract_result(tool_name, result, function_args)
         content = [_text(error_text)] if error_text else None
     else:
-        content = _build_tool_complete_content(tool_name, result, function_args=function_args, snapshot=snapshot)
+        content = _build_tool_complete_content(tool_name, result, function_args=function_args)
     structured = isinstance(_json_loads_maybe(result), (dict, list))
+    failed = is_error or _tool_result_failed(result, tool_name)
     return acp.update_tool_call(
         tool_call_id, kind=get_tool_kind(tool_name),
-        status="failed" if is_error or _tool_result_failed(result, tool_name) else "completed", content=content,
+        status="failed" if failed else "completed", content=content,
+        locations=None if failed else _edit_locations(tool_name, result, inline_diff),
         raw_output=None if tool_name in _POLISHED_TOOLS or structured else result,
     )
 
@@ -847,8 +846,59 @@ def build_tool_abandoned(tool_call_id: str, tool_name: str) -> ToolCallProgress:
     )
 
 
-def extract_locations(arguments: Args) -> List[ToolCallLocation]:
-    """Extract file-system locations from tool arguments."""
+def extract_locations(arguments: Args, tool_name: str = "") -> list[ToolCallLocation]:
+    """Extract file-system locations from tool arguments (ACP lines are 1-based).
+
+    ``search_files``' ``offset`` skips N results; it is not a line, so a client
+    following the agent must not jump to it."""
     if not (path := arguments.get("path")):
         return []
-    return [ToolCallLocation(path=path, line=arguments.get("offset") or arguments.get("line"))]
+    offset = None if tool_name == "search_files" else arguments.get("offset")
+    return [ToolCallLocation(path=path, line=offset or arguments.get("line"))]
+
+
+def _first_changed_lines(diff_text: str) -> list[tuple[str, int]]:
+    """``(path, 1-based new-file line)`` of each file's first changed line in a unified diff."""
+    found: list[tuple[str, int]] = []
+    path, line, recorded = None, 1, False
+    lines = diff_text.splitlines()
+    headers = diff_file_header_rows(lines)  # an added line can itself read ``+++ x``
+    for i, raw in enumerate(lines):
+        if i in headers:
+            if raw.startswith("+++ "):
+                path = raw[4:].strip()
+                path = path[2:] if path.startswith(("a/", "b/")) else path
+                # Line 1 until a hunk says otherwise: an added file's V4A diff has no ``@@`` row.
+                line, recorded = 1, path == "/dev/null"
+        elif raw.startswith("@@"):
+            try:
+                line = int(raw.split("+", 1)[1].split(",", 1)[0].split(" ", 1)[0])
+            except (IndexError, ValueError):
+                recorded = True  # unparseable header: skip this file rather than guess
+        elif path is None or recorded:
+            continue
+        elif raw.startswith(("+", "-")):
+            found.append((path, max(line, 1)))
+            recorded = True
+        elif raw.startswith(" "):
+            line += 1
+    return found
+
+
+def _edit_locations(tool_name: str, result: Optional[str], inline_diff: Any = None) -> Optional[list[ToolCallLocation]]:
+    """Where a finished ``patch``/``write_file`` landed: absolute path + first changed line,
+    so an ACP client following the agent opens the edit itself, not the top of the file.
+    ``write_file`` returns no diff, so its line comes from the gateway's rendered ``inline_diff``."""
+    if tool_name not in ("patch", "write_file") or not isinstance(data := _json_loads_maybe(result), dict):
+        return None
+    if data.get("error") or data.get("success") is False:
+        return None
+    diff = data.get("diff")
+    if not diff and isinstance(inline_diff, str):
+        diff = "+++ file\n" + strip_ansi(inline_diff)  # the render folds the header pair into one ``a → b`` row
+    changed = _first_changed_lines(diff) if isinstance(diff, str) else []
+    resolved = data.get("resolved_path")
+    # A patch without a changed line in a surviving file deleted it: there is nothing to open.
+    if isinstance(resolved, str) and resolved and (len(changed) == 1 or (tool_name == "write_file" and not changed)):
+        return [ToolCallLocation(path=resolved, line=changed[0][1] if changed else None)]
+    return [ToolCallLocation(path=p, line=n) for p, n in changed] or None

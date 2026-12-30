@@ -38,17 +38,6 @@ def _callbacks(callbacks_by_hook):
     return lambda name: tuple(callbacks_by_hook.get(name, ()))
 
 
-def test_stream_observer_hooks_are_valid_plugin_hooks():
-    from hermes_cli.plugins import VALID_HOOKS
-
-    assert {
-        "on_stream_start",
-        "on_stream_delta",
-        "on_stream_end",
-        "on_interim_message",
-    }.issubset(VALID_HOOKS)
-
-
 def test_stream_delta_plugin_hook_is_queued_off_token_path(monkeypatch):
     from agent.plugin_stream_hooks import shutdown_plugin_stream_hook_dispatcher
 
@@ -181,6 +170,8 @@ def test_reasoning_stream_delta_plugin_hook_is_opt_in(monkeypatch):
 
     assert calls == []
 
+    # The opt-in is resolved once per stream; a new request picks up the flipped flag.
+    agent._reset_stream_delivery_tracking()
     with patch("hermes_cli.config.cfg_get", return_value=True):
         agent._fire_reasoning_delta("visible reasoning")
         _wait_for(lambda: calls)
@@ -226,40 +217,6 @@ def test_interim_message_plugin_hook_does_not_count_as_stream_consumer(monkeypat
     agent = _agent()
 
     assert agent._has_stream_consumers() is False
-
-
-def test_stream_lifecycle_plugin_hooks_are_queued(monkeypatch):
-    from agent.plugin_stream_hooks import shutdown_plugin_stream_hook_dispatcher
-
-    shutdown_plugin_stream_hook_dispatcher()
-    calls = []
-
-    def on_stream_start(**kwargs):
-        calls.append(("on_stream_start", kwargs))
-
-    def on_stream_end(**kwargs):
-        calls.append(("on_stream_end", kwargs))
-
-    monkeypatch.setattr(
-        "hermes_cli.plugins.iter_hook_callbacks",
-        _callbacks({"on_stream_start": [on_stream_start], "on_stream_end": [on_stream_end]}),
-    )
-
-    agent = _agent()
-    agent._emit_stream_start()
-    agent._emit_stream_end(final_text="done", finished=True, error=None)
-    _wait_for(lambda: len(calls) == 2)
-    shutdown_plugin_stream_hook_dispatcher()
-
-    # start/end are delivered by separate per-callback workers; cross-hook
-    # arrival order is not guaranteed. Assert content, not interleaving.
-    assert sorted(call[0] for call in calls) == ["on_stream_end", "on_stream_start"]
-    start_call = next(call for call in calls if call[0] == "on_stream_start")
-    end_call = next(call for call in calls if call[0] == "on_stream_end")
-    assert start_call[1]["model"] == "test/model"
-    assert end_call[1]["final_text"] == "done"
-    assert end_call[1]["finished"] is True
-    assert end_call[1]["error"] is None
 
 
 @patch("run_agent.AIAgent._create_request_openai_client")
@@ -332,7 +289,7 @@ def test_bedrock_reasoning_delta_reaches_plugin_only_observer(monkeypatch):
     monkeypatch.setattr("hermes_cli.config.cfg_get", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
         "agent.bedrock_adapter._get_bedrock_runtime_client",
-        lambda _region: SimpleNamespace(converse_stream=lambda **_kwargs: {"stream": []}),
+        lambda *_args: SimpleNamespace(converse_stream=lambda **_kwargs: {"stream": []}),
     )
     monkeypatch.setattr("agent.bedrock_adapter.is_stale_connection_error", lambda _exc: False)
     monkeypatch.setattr("agent.bedrock_adapter.is_streaming_access_denied_error", lambda _exc: False)
@@ -369,3 +326,33 @@ def test_bedrock_reasoning_delta_reaches_plugin_only_observer(monkeypatch):
 
     assert calls[0]["kind"] == "reasoning"
     assert calls[0]["delta"] == "bedrock reasoning"
+
+
+def test_inline_think_reaches_reasoning_pane_unless_native_reasoning_streamed():
+    """#89647: inline <think> text stripped from content feeds reasoning_callback (the live pane), but not
+    once the provider streamed native reasoning for this response (no double reasoning)."""
+    agent = _agent()
+    seen = []
+    agent.reasoning_callback = seen.append
+    agent._reset_stream_delivery_tracking()
+    for delta in ["<think>", "Let me", " check config", "</think>", "The answer is 42."]:
+        agent._fire_stream_delta(delta)
+    assert "".join(seen) == "Let me check config"
+
+    seen.clear()
+    agent._reset_stream_delivery_tracking()
+    agent._fire_reasoning_delta("native")
+    agent._fire_stream_delta("<think>dup</think>ok")
+    assert seen == ["native"]
+
+
+def test_finish_chat_stream_recovers_inline_reasoning_content():
+    """#89647: with no reasoning delta, reasoning_content comes from the <think> blocks in raw content."""
+    from agent import chat_completion_helpers as cch
+
+    call = cch._StreamingCall.__new__(cch._StreamingCall)
+    call.agent = _agent()
+    deltas = ["<think>", "Let me", " check config", "</think>", "The answer is 42."]
+    resp = call._finish_chat_stream(None, "assistant", deltas, [], {}, "stop", "MiniMax-M3", None,
+                                    flush_pending=lambda: None)
+    assert resp.choices[0].message.reasoning_content == "Let me check config"

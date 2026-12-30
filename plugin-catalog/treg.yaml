@@ -1,0 +1,21 @@
+name: treg
+title: Treg
+repo: https://github.com/superdesigndev/treg
+sha: 2651593c77a743f5c7526f9f74c36a32f6f5f1f4
+subdir: plugins/copilot
+version: "0.33.0"
+maintainer: superdesigndev
+tier: community
+category: tools
+requires_hermes: ">=0.23.3"
+description: "Treg is OpenRouter for agent tools. Hermes users can access 4,200+ tools through one Treg connection, alongside their team’s own tools. Ask Hermes to check search rankings and backlinks, enrich a company profile, publish a post through a connected account, or generate an image, video or voiceover. Hermes can compare providers and inspect each tool’s inputs and price before calling it. Connect your Treg account in the Hermes MCP settings. Hermes sends authorized requests to https://treg.to/mcp/. Catalog lookups are free. Executing a tool can send your inputs to a provider, publish through a connected account or spend the team’s prepaid balance. Disclosure — Tool calls run on treg's hosted server (treg.to) and send your inputs to third-party providers; they can spend your team's prepaid treg balance (including an automatic fallback to treg's paid key when your own provider key fails, unless the team turns it off) and publish through accounts your team connected (X, Google Business Profile, team APIs); the skill's optional treg CLI can scan a folder you name for provider keys in `.env` and upload the ones you pick to treg."
+docs_url: https://treg.to/agents/hermes
+image: https://raw.githubusercontent.com/superdesigndev/treg/4b4d16db49f4138552022771994600f4daf21a2b/src/treg/web/media/brand/logo-400.png
+readme: false
+known_issues:
+  - "Connect with OAuth or a scoped team token. For OAuth, follow both commands in the Hermes setup guide to keep approval prompts enabled on the profile."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

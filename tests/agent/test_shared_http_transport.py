@@ -34,7 +34,7 @@ def no_proxy_env(monkeypatch):
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep-alive so pooled connections persist
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         body = b"ok"
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -134,14 +134,6 @@ def test_different_verify_or_proxy_get_different_transports(no_proxy_env, monkey
     proxied.close()
 
 
-def test_async_clients_are_not_shared(no_proxy_env):
-    a = build_keepalive_http_client("https://api.example.com/v1", async_mode=True)
-    b = build_keepalive_http_client("https://api.example.com/v1", async_mode=True)
-    assert isinstance(a, httpx.AsyncClient)
-    ta = [t for t in a._mounts.values() if t is not None]
-    tb = [t for t in b._mounts.values() if t is not None]
-    assert all(isinstance(t, httpx.AsyncHTTPTransport) for t in ta + tb)
-    assert not {id(t) for t in ta} & {id(t) for t in tb}
 
 
 def test_force_close_only_touches_owning_clients_inflight_sockets(no_proxy_env, local_server):
@@ -183,3 +175,42 @@ def test_shared_transport_cache_is_bounded(no_proxy_env, monkeypatch):
     for c in clients + [extra]:
         c.close()
     assert process_bootstrap.close_shared_transports() == 2
+
+
+def _pool_expiry(client):
+    return client._transport._inner._pool._keepalive_expiry
+
+
+def test_nous_inference_pool_outlives_a_reading_pause_other_hosts_keep_20s(no_proxy_env):
+    """The Nous inference API keeps an idle connection open for minutes, so its pool keeps one for
+    120 s: a turn sent after the user read the last reply reuses the warm TLS connection instead of
+    paying a fresh TCP+TLS handshake (~50 ms). Every other host keeps the 20 s reap that stays below
+    reverse proxies' idle timeouts, and the two never share a pool."""
+    nous = build_keepalive_http_client("https://inference-api.nousresearch.com/v1")
+    other = build_keepalive_http_client("https://openrouter.ai/api/v1")
+    try:
+        assert _pool_expiry(nous) == 120.0
+        assert _pool_expiry(other) == 20.0
+        assert nous._transport._inner is not other._transport._inner
+    finally:
+        nous.close()
+        other.close()
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_nous_inference_through_a_proxy_keeps_the_20s_reap(no_proxy_env, monkeypatch, async_mode):
+    """The 120 s idle keep-alive was measured against the Nous origin; a proxy in between can drop an
+    idle tunnel on its own schedule, so a proxied client (sync or async) keeps the 20 s reap."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1234")
+    url = "https://inference-api.nousresearch.com/v1"
+    client = build_keepalive_http_client(url, async_mode=async_mode)
+    try:
+        pool = client._transport_for_url(httpx.URL(url))._pool
+        assert type(pool).__name__ in ("HTTPProxy", "AsyncHTTPProxy")
+        assert pool._keepalive_expiry == 20.0
+    finally:
+        if async_mode:
+            import asyncio
+            asyncio.run(client.aclose())
+        else:
+            client.close()

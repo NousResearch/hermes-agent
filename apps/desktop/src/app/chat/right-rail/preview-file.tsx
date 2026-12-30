@@ -65,7 +65,7 @@ import {
   openPreview,
   type PreviewTarget
 } from '@/store/preview'
-import { previewDraft, setPreviewDraft } from '@/store/preview-edit'
+import { previewDraft, resumablePreviewEditor, setPreviewDraft } from '@/store/preview-edit'
 import { previewFileMachine } from '@/store/preview-ownership'
 import { $connection, $currentCwd } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -1579,8 +1579,8 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         <div className="min-h-0 flex-1 overflow-hidden">
           <CodeEditor
             filePath={filePath}
-            initialValue={draftRef.current}
             key={editorKey}
+            {...resumablePreviewEditor(tabId, draftRef.current)}
             onCancel={cancelEdit}
             onChange={handleEditorChange}
             onSave={() => void saveEdit({ stayOpen: true })}

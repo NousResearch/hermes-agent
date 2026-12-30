@@ -34,11 +34,16 @@ _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 _ESCAPED_BYTES_RE = re.compile(r"[\x00-\x7f\udc80-\udcff]*")
 
 
-# Linux CLOCK_MONOTONIC excludes suspend; Darwin's includes it, unlike Python's
-# mach_absolute_time-based monotonic(). Windows QueryPerformanceCounter includes
-# suspend already. Select once, so an armed deadline never changes clock domains.
-_CLOCK_ID = (time.CLOCK_MONOTONIC if sys.platform == "darwin"
-             else getattr(time, "CLOCK_BOOTTIME", None))
+# Linux CLOCK_MONOTONIC excludes suspend, so Linux uses CLOCK_BOOTTIME. Darwin's
+# CLOCK_MONOTONIC includes suspend, unlike Python's mach_absolute_time-based monotonic().
+# Windows has no CLOCK_BOOTTIME and falls back to time.monotonic() (QueryPerformanceCounter),
+# which includes suspend there. Select once, so an armed deadline never changes clock domains.
+def _deadline_clock_id(platform: str, time_module) -> Optional[int]:
+    clock_name = "CLOCK_MONOTONIC" if platform == "darwin" else "CLOCK_BOOTTIME"
+    return getattr(time_module, clock_name, None)
+
+
+_CLOCK_ID = _deadline_clock_id(sys.platform, time)
 
 
 def deadline_clock() -> float:

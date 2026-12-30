@@ -34,6 +34,10 @@ logger = logging.getLogger(__name__)
 
 _THREAD_NAME = "hermes-periodic-scheduler"
 _CALLBACK_THREAD_PREFIX = "hermes-periodic-callback"
+# Windows condition waits expire on wake (their timeout includes suspend); Linux waits use
+# CLOCK_MONOTONIC, which stops during suspend. Cap one wait so a sleeping scheduler thread
+# re-checks the suspend-inclusive deadline soon after wake on every platform.
+_HOST_SLEEP_WAIT_SLICE_S = 1.0
 
 
 class ScheduledHandle:
@@ -152,7 +156,7 @@ class PeriodicScheduler:
                         continue
                     delay = due - deadline_clock()
                     if delay > 0:
-                        self._cond.wait(delay)
+                        self._cond.wait(min(delay, _HOST_SLEEP_WAIT_SLICE_S))
                         continue
                     heapq.heappop(self._heap)
                     self._dispatch(handle)

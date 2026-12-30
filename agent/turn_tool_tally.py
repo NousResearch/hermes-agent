@@ -42,6 +42,19 @@ def unsaved_after_run(agent) -> bool:
         return tally is not None and tally["unsaved_after_run"]
 
 
+def may_have_run(agent) -> "bool | None":
+    """Whether any tool call of this agent's current turn may have run, or None when no
+    valid turn tally is bound to ``agent``. Same rule as the exported ``tools_may_have_run``."""
+    with _lock:
+        tally = _tally(agent)
+        if not isinstance(tally, dict):
+            return None
+        try:
+            return _may_have_run(tally)
+        except (KeyError, TypeError):
+            return None
+
+
 def count_not_started(tally) -> None:
     """Book one registry call stopped before its handler on ``tally`` (a turn's tally; None outside a turn)."""
     if tally is not None:

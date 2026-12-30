@@ -119,6 +119,45 @@ def test_schedule_uses_a_suspend_inclusive_deadline_clock(monkeypatch):
         handle.cancel(wait=1.0)
 
 
+def test_wait_is_bounded_so_a_linux_wake_fires_a_due_timer(monkeypatch):
+    """Linux condition waits stop during suspend; the scheduler must wake and re-check soon."""
+    sched = PeriodicScheduler()
+    now = [100.0]
+    waits = []
+    monkeypatch.setattr(periodic_scheduler, "deadline_clock", lambda: now[0])
+
+    class _Condition:
+        def __init__(self):
+            self._cond = threading.Condition()
+
+        def __enter__(self):
+            return self._cond.__enter__()
+
+        def __exit__(self, *args):
+            return self._cond.__exit__(*args)
+
+        def notify(self):
+            self._cond.notify()
+
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            if len(waits) == 1:
+                now[0] += 900.0  # host sleeps past the timer's due time
+            if timeout is None:
+                return self._cond.wait()
+            return self._cond.wait(min(timeout, 0.01))
+
+    sched._cond = _Condition()
+    fired = threading.Event()
+    handle = sched.schedule(fired.set, 60.0)
+    try:
+        assert fired.wait(2.0), "due timer did not run after the simulated wake"
+        assert waits and waits[0] <= periodic_scheduler._HOST_SLEEP_WAIT_SLICE_S
+        assert now[0] == 1000.0
+    finally:
+        handle.cancel(wait=1.0)
+
+
 def test_worker_start_failure_keeps_timer(monkeypatch):
     sched = PeriodicScheduler()
     fired: list = []

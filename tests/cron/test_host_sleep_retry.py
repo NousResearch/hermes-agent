@@ -2,7 +2,8 @@
 
 Contract (cron/unreachable_retry.py): when the host sleeps during an in-flight model wait and
 the turn is interrupted on wake (``session_turn_lease_lost``), the failed recurring agent job
-is re-run on a bounded 1/5/15-minute ladder instead of waiting a full period. Pre-run-script,
+is re-run on a bounded 1/5/15-minute ladder instead of waiting a full period, but only when
+the turn is proven to have run no tool call. Pre-run-script (when its output was preserved),
 monitor, manual and extra-fire jobs keep the existing no-retry guard. Local-only script jobs
 run in no-agent mode and never enter this path.
 """
@@ -45,15 +46,78 @@ def test_host_sleep_interruption_requires_sleep_and_wake_interrupt():
     # The turn-exit reason alone is enough when the finalizer raised only the generic message.
     generic = RuntimeError("Operation interrupted: waiting for model response (927.1s elapsed).")
     assert ur.is_host_sleep_interruption(generic, _WAKE_RESULT, 900.0) is True
-    # A plain user stop or another interruption during a nap is not a host-sleep failure.
-    assert ur.is_host_sleep_interruption(generic, {}, 900.0) is False
+    # A plain user stop or another explicit interruption during a nap is not host sleep.
     assert ur.is_host_sleep_interruption(
         generic, {"turn_exit_reason": "interrupted_during_api_call", "interrupt_message": "Stop"}, 900.0
     ) is False
+    assert ur.is_host_sleep_interruption(generic, {"turn_exit_reason": "interrupted_by_user"}, 900.0) is False
+    assert ur.is_host_sleep_interruption(
+        generic, {"turn_exit_reason": "interrupted_during_api_call(cron_inactivity_watchdog)"}, 900.0
+    ) is False
+    assert ur.is_host_sleep_interruption(
+        generic, {"interrupt_message": "Cron run stopped: cancelled on request (hermes cron cancel)"}, 900.0
+    ) is False
     # Sleep too short (clock noise / display blink): not a suspend.
-    assert ur.is_host_sleep_interruption(exc, _WAKE_RESULT, 10.0) is False
+    assert ur.is_host_sleep_interruption(generic, {}, 10.0) is False
     # A wake interrupt with no sleep measured is not classified here.
     assert ur.is_host_sleep_interruption(exc, _WAKE_RESULT, 0.0) is False
+
+
+@pytest.mark.parametrize("failure", [
+    # Real wake message shapes: timeouts, DNS failures, and connection resets.
+    TimeoutError("The read operation timed out"),
+    RuntimeError("ReadTimeout: timed out"),
+    RuntimeError("Request timed out waiting for the provider to respond"),
+    RuntimeError("[Errno 8] nodename nor servname provided, or not known"),
+    OSError("[Errno -3] Temporary failure in name resolution"),
+    ConnectionResetError("[WinError 10054] An existing connection was forcibly closed by the remote host"),
+    RuntimeError("httpx.RemoteProtocolError: peer closed connection without sending complete message body"),
+    RuntimeError("Hermes can't reach the model provider. You may be offline. Check your internet connection and try again."),
+])
+def test_host_sleep_detects_timeout_dns_and_connection_reset_wake_failures(failure):
+    result = {"failed": True, "error": str(failure)}
+    assert ur.is_host_sleep_interruption(failure, result, 900.0) is True
+    job = {"id": "agent-job"}
+    assert ur.flag_transient_retry_failure(job, failure, None, result, host_slept_s=900.0) == ur.HOST_SLEEP_CAUSE
+    assert job["_host_sleep"] is True and "_model_unreachable" not in job
+    # Without a measured suspend these remain ordinary failures (or model-unreachable).
+    assert ur.is_host_sleep_interruption(failure, result, 10.0) is False
+
+
+def test_host_sleep_detects_saved_generic_model_wait_without_exit_marker():
+    generic = RuntimeError("Operation interrupted: waiting for model response (927.1s elapsed).")
+    saved_result = {"failed": True, "error": str(generic)}
+    job = {"id": "agent-job"}
+    assert ur.is_host_sleep_interruption(generic, saved_result, 900.0) is True
+    assert ur.is_host_sleep_interruption(generic, {}, 900.0) is True
+    assert ur.flag_transient_retry_failure(
+        job, generic, None, saved_result, host_slept_s=900.0
+    ) == ur.HOST_SLEEP_CAUSE
+    assert job["_host_sleep"] is True and "_model_unreachable" not in job
+    # Another generic interrupt text is not the model-wait shape.
+    assert ur.is_host_sleep_interruption(
+        RuntimeError("Operation interrupted: waiting to retry after context compression."), {}, 900.0
+    ) is False
+
+
+def test_host_sleep_detects_wrapped_and_result_only_transport_failures():
+    wrapped = RuntimeError("model request failed")
+    wrapped.__cause__ = ConnectionResetError("Connection reset by peer")
+    assert ur.is_host_sleep_interruption(wrapped, {}, 900.0) is True
+
+    # Exhausted timeout results carry failure_reason=timeout even when the summary wording is generic.
+    timeout_result = {"failed": True, "error": "API failed after 3 retries", "failure_reason": "timeout"}
+    assert ur.is_host_sleep_interruption(RuntimeError("API failed after 3 retries"), timeout_result, 900.0) is True
+
+    dns_result = {"failed": True, "error": "Hermes can't reach the model provider. You may be offline."}
+    assert ur.is_host_sleep_interruption(RuntimeError("model request failed"), dns_result, 900.0) is True
+
+    # DNS/reset text in the result still needs a measured suspend; other failures stay rejected.
+    assert ur.is_host_sleep_interruption(RuntimeError("HTTP 500"), {"error": "HTTP 500"}, 900.0) is False
+    assert ur.is_host_sleep_interruption(RuntimeError("HTTP 401 unauthorized"), {}, 900.0) is False
+    assert ur.is_host_sleep_interruption(
+        RuntimeError("Connection reset by peer"), {}, 10.0
+    ) is False
 
 
 def test_flag_host_sleep_flags_agent_job_and_rejects_script_without_capture():
@@ -63,6 +127,80 @@ def test_flag_host_sleep_flags_agent_job_and_rejects_script_without_capture():
     assert ur.flag_transient_retry_failure(
         {"id": "scripted", "script": "collect.sh"}, RuntimeError(_WAKE_ERROR), None, _WAKE_RESULT, host_slept_s=900.0
     ) is None
+
+
+def test_host_sleep_retry_is_blocked_when_tools_may_have_run():
+    # The model wait came after a tool round: that tool may already have changed state.
+    ran = dict(_WAKE_RESULT, tool_calls_attempted=1, tool_calls_refused=0, tools_may_have_run=True)
+    job = {"id": "agent-job"}
+    assert ur.flag_transient_retry_failure(
+        job, RuntimeError(_WAKE_ERROR), None, ran, host_slept_s=900.0) is None
+    assert "_host_sleep" not in job
+
+    # Same block for a pre-run-script job: no saved script output is set up for a retry.
+    scripted = {"id": "scripted", "script": "collect.sh", "_prerun_script_result": (True, "DIFF")}
+    assert ur.flag_transient_retry_failure(
+        scripted, RuntimeError(_WAKE_ERROR), None, ran, host_slept_s=900.0) is None
+    assert "_host_sleep" not in scripted and "_host_sleep_prerun_script" not in scripted
+
+    # An attempted call with no proof it did not run also fails closed.
+    unknown = dict(_WAKE_RESULT, tool_calls_attempted=1, tool_calls_refused=0)
+    job = {"id": "agent-job"}
+    assert ur.flag_transient_retry_failure(
+        job, RuntimeError(_WAKE_ERROR), None, unknown, host_slept_s=900.0) is None
+    assert "_host_sleep" not in job
+
+    # Every attempted call was refused or stopped before its handler: no side effect.
+    refused = dict(_WAKE_RESULT, tool_calls_attempted=1, tool_calls_refused=1, tools_may_have_run=False)
+    job = {"id": "agent-job"}
+    assert ur.flag_transient_retry_failure(
+        job, RuntimeError(_WAKE_ERROR), None, refused, host_slept_s=900.0) == ur.HOST_SLEEP_CAUSE
+    assert job["_host_sleep"] is True
+
+    # Zero dispatched calls: the export omits the tally keys entirely.
+    job = {"id": "agent-job"}
+    assert ur.flag_transient_retry_failure(
+        job, RuntimeError(_WAKE_ERROR), None, _WAKE_RESULT, host_slept_s=900.0) == ur.HOST_SLEEP_CAUSE
+    assert job["_host_sleep"] is True
+
+
+def test_host_sleep_gate_uses_the_live_agent_tally_before_result_export():
+    from types import SimpleNamespace
+
+    from agent import turn_tool_tally
+
+    # The turn raised before exporting a result, but the live tally shows a tool may have run.
+    agent = SimpleNamespace()
+    turn_tool_tally.reset(agent)
+    turn_tool_tally.count_attempt(agent)
+    job = {"id": "agent-job"}
+    assert ur.flag_transient_retry_failure(
+        job, RuntimeError(_WAKE_ERROR), agent, {}, host_slept_s=900.0) is None
+    assert "_host_sleep" not in job
+
+    # A call stopped before its handler is proof no tool ran: retry stays allowed.
+    agent = SimpleNamespace()
+    turn_tool_tally.reset(agent)
+    turn_tool_tally.count_attempt(agent)
+    turn_tool_tally.count_not_started(agent._turn_tool_tally)
+    job = {"id": "agent-job"}
+    assert ur.flag_transient_retry_failure(
+        job, RuntimeError(_WAKE_ERROR), agent, {}, host_slept_s=900.0) == ur.HOST_SLEEP_CAUSE
+    assert job["_host_sleep"] is True
+
+
+def test_host_sleep_after_tool_side_effect_keeps_the_natural_schedule(tmp_cron_home, monkeypatch):
+    monkeypatch.setattr(sched, "finish_execution", lambda *_a, **_kw: None)
+    job_id = create_job("daily brief", "every 24h")["id"]
+    job = get_job(job_id)
+    result = dict(_WAKE_RESULT, tool_calls_attempted=1, tool_calls_refused=0, tools_may_have_run=True)
+    assert ur.flag_transient_retry_failure(
+        job, RuntimeError(_WAKE_ERROR), None, result, host_slept_s=900.0) is None
+    assert finish_completed_run(
+        sched._RunDelivery(job=job, success=False, error=_WAKE_ERROR), None, "exec-tool-side-effect")
+    stored = get_job(job_id)
+    assert stored.get(ur.STATE_KEY) is None
+    assert datetime.fromisoformat(stored["next_run_at"]) - datetime.now(UTC) > timedelta(hours=1)
 
 
 def test_host_sleep_failure_is_rerun_on_a_short_bounded_ladder(tmp_cron_home, monkeypatch):

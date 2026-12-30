@@ -9,10 +9,14 @@ The classes are deliberately narrow:
 * model-unreachable: a transient network/DNS failure with zero completed API calls;
 * session-storage-busy: the turn failed closed on a locked session store before any
   tool call or tool result in the current turn (#138160);
-* host-sleep: the host slept during an in-flight model wait and the turn was interrupted
-  on wake (typically ``session_turn_lease_lost``), so the job produced no result. Agent
-  jobs get a short 1/5/15-minute re-run ladder after wake; local script jobs should run
-  in no-agent mode instead.
+* host-sleep: the host slept during an in-flight model wait and the turn failed on wake
+  with a lease-loss interrupt or a timeout, DNS error, or connection reset, so the job
+  produced no result. When saved results keep only the generic model-wait interruption
+  text, a measured sleep can still classify it unless an explicit user-stop or other
+  non-wake marker is present. Agent jobs get a short 1/5/15-minute re-run ladder after
+  wake, only when the turn is proven to have executed no tool call; a run where a tool
+  may have run alerts and waits for its own next occurrence. Local script jobs should
+  run in no-agent mode instead.
 
 Either way, re-running is bounded and recurring-only: finite one-shots are pre-claimed by
 ``claim_dispatch`` (at-most-times, #38758) and must not regain a consumed dispatch here.
@@ -54,6 +58,60 @@ _WAKE_INTERRUPT_MARKERS = (
     "session_turn_lease_lost",
     "session turn lease lost",
 )
+# Saved results can omit turn_exit_reason and keep only this generic wait message.
+_GENERIC_MODEL_WAIT_MARKER = "operation interrupted: waiting for model response ("
+
+# A model request in flight when the host suspends often fails on wake with a transport
+# error instead of a lease interrupt: read/connect timeout, DNS resolver failure, or a
+# reset/closed connection from the network still coming back. Match the message shapes
+# from our classifiers and real logs, plus the exception names when the error was
+# stringified by a wrapper (for example ``ReadTimeout: ...``).
+_WAKE_NETWORK_ERROR_TYPES = frozenset({
+    # Timeouts
+    "TimeoutError", "ReadTimeout", "ConnectTimeout", "WriteTimeout", "PoolTimeout",
+    "TimeoutException", "ReadTimeoutError", "ConnectTimeoutError", "ServerTimeoutError",
+    "APITimeoutError", "DeadlineExceeded",
+    # DNS
+    "gaierror", "herror", "ClientConnectorDNSError", "DNSException",
+    # Connection reset/closed
+    "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError", "ReadError",
+    "ConnectError", "ClientConnectorError", "ClientOSError", "RemoteDisconnected",
+    "RemoteProtocolError", "ServerDisconnectedError",
+})
+_WAKE_NETWORK_TEXT_MARKERS = (
+    # Timeouts
+    "timed out", "timeout", "deadline exceeded",
+    # DNS / host resolution
+    "temporary failure in name resolution", "name or service not known", "nodename nor servname",
+    "name resolution", "getaddrinfo", "no such host is known", "failed to resolve",
+    "eai_again", "eai_noname", "eai_fail", "no address associated with hostname",
+    "network is unreachable", "network unreachable",
+    "can't reach the model provider", "can't reach model provider", "you may be offline",
+    # Connection resets / closed streams (POSIX, Windows, HTTP/2)
+    "connection reset", "reset by peer", "connection aborted", "connection was aborted",
+    "forcibly closed", "winerror 10054", "winerror 10053", "broken pipe",
+    "remote end closed", "remote disconnected", "server disconnected",
+    "peer closed connection", "connection closed", "network connection lost",
+    "network connection was lost", "unexpected eof", "incomplete chunked read",
+    "response ended prematurely", "remoteprotocolerror", "socket hang up",
+)
+def _wake_network_exception(exc: BaseException) -> bool:
+    """True when *exc* or its cause chain is a transient transport wake failure."""
+    stack = [exc]
+    seen: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if type(cur).__name__ in _WAKE_NETWORK_ERROR_TYPES:
+            return True
+        text = str(cur).lower()
+        if any(marker in text for marker in _WAKE_NETWORK_TEXT_MARKERS):
+            return True
+        stack.append(cur.__cause__)
+        stack.append(cur.__context__)
+    return False
 
 # A locked session store has already outwaited the store's own write patience by
 # the time the turn fails closed, so its ladder is shorter: two re-runs, then the
@@ -193,8 +251,13 @@ def is_session_storage_busy_failure(result: Any) -> bool:
 def is_host_sleep_interruption(
     exc: BaseException, result: Any, slept_s: float,
 ) -> bool:
-    """True when the host slept during the run and the turn was interrupted while waiting
-    for the model (the lease expired during sleep; the agent aborts on wake)."""
+    """True when the host slept during the run and the model wait failed on wake.
+
+    A wake failure is a lease-loss interrupt, a timeout, a DNS/network resolution error,
+    or a connection reset. The generic model-wait interruption text also qualifies when
+    the result has no explicit non-wake marker. Other failures during the same sleep do
+    not qualify.
+    """
     if (slept_s or 0.0) < HOST_SLEEP_MIN_SECONDS:
         return False
     parts = [str(exc)]
@@ -202,7 +265,45 @@ def is_host_sleep_interruption(
         for key in ("error", "final_response", "turn_exit_reason", "failure_reason", "interrupt_message"):
             parts.append(str(result.get(key) or ""))
     text = " ".join(parts).lower()
-    return any(marker in text for marker in _WAKE_INTERRUPT_MARKERS)
+    if any(marker in text for marker in _WAKE_INTERRUPT_MARKERS):
+        return True
+    if _GENERIC_MODEL_WAIT_MARKER in text:
+        # The result fields that name a stop (user stop, operator cancel, watchdog) block
+        # this generic fallback. A wake marker in them already returned True above.
+        has_explicit_stop = isinstance(result, dict) and any(
+            isinstance(result.get(key), str) and result[key].strip()
+            for key in ("turn_exit_reason", "interrupt_message")
+        )
+        if not has_explicit_stop:
+            return True
+    if any(marker in text for marker in _WAKE_NETWORK_TEXT_MARKERS):
+        return True
+    return _wake_network_exception(exc)
+
+
+def _tools_may_have_run(result: Any, agent: Any = None) -> bool:
+    """True unless this run is proven to have executed no tool.
+
+    The live turn tally is authoritative when present: it survives a turn that raised
+    before exporting its result. Otherwise the exported result fields decide: an explicit
+    ``tools_may_have_run: False``, or an absent ``tool_calls_attempted`` (exported only
+    when non-zero), proves no call was dispatched. Missing or malformed evidence fails
+    closed (True) so a host-sleep re-run never repeats possible side effects."""
+    from agent import turn_tool_tally
+
+    live = turn_tool_tally.may_have_run(agent)
+    if live is not None:
+        return live
+    if not isinstance(result, dict):
+        return True
+    if "tools_may_have_run" in result:
+        return result.get("tools_may_have_run") is not False
+    attempted = result.get("tool_calls_attempted")
+    if attempted is None:
+        return False
+    if isinstance(attempted, bool) or not isinstance(attempted, int):
+        return True
+    return attempted > 0
 
 
 def flag_transient_retry_failure(
@@ -218,6 +319,8 @@ def flag_transient_retry_failure(
       readiness file): the re-run sees ``wakeAgent: false`` and records an empty success.
       A host-sleep interruption is the exception when this run captured the script result:
       the retry reuses that saved result instead of running the script again;
+    * a host-sleep run whose earlier tool calls may have caused side effects (no turn
+      tally proof that every call was refused or stopped before its handler);
     * a ``monitor_script``/``monitor_url`` source stored the changed output's hash before
       the agent ran (``cron/monitor.py``): the re-run sees no change and stays silent;
     * a manual run-now (``extra_fire``) or a run scoped by a one-fire ``manual_run_prompt``:
@@ -227,6 +330,11 @@ def flag_transient_retry_failure(
             or job.get("manual_run_prompt") or extra_fire.is_extra(job)):
         return None
     if is_host_sleep_interruption(exc, result, host_slept_s):
+        if _tools_may_have_run(result, agent):
+            logger.warning(
+                "Job '%s': host sleep interrupted the run after tool calls that may have run — "
+                "skipping automatic re-run", job.get("name", job.get("id", "?")))
+            return None
         if job.get("script"):
             captured = job.get("_prerun_script_result")
             if not (isinstance(captured, (tuple, list)) and len(captured) == 2

@@ -32,11 +32,17 @@ def _windows_unbiased_clock() -> Callable[[], float] | None:
     return clock
 
 
+def _select_awake_seconds(platform: str) -> Callable[[], float]:
+    """Pick the clock that stops while the machine sleeps on *platform*."""
+    if platform == "win32":
+        return _windows_unbiased_clock() or time.monotonic
+    return time.monotonic
+
+
 #: Seconds the machine has spent awake, from an arbitrary start. Windows: the unbiased interrupt
 #: time, which excludes sleep and hibernation. Linux and macOS: ``time.monotonic``, which already
 #: stops during suspend there.
-awake_seconds: Callable[[], float] = (
-    (_windows_unbiased_clock() if sys.platform == "win32" else None) or time.monotonic)
+awake_seconds: Callable[[], float] = _select_awake_seconds(sys.platform)
 
 
 class SleepWatch:

@@ -8,11 +8,17 @@ The classes are deliberately narrow:
 
 * model-unreachable: a transient network/DNS failure with zero completed API calls;
 * session-storage-busy: the turn failed closed on a locked session store before any
-  tool call or tool result in the current turn (#138160).
+  tool call or tool result in the current turn (#138160);
+* host-sleep: the host slept during an in-flight model wait and the turn failed on wake
+  with a lease-loss interrupt or a timeout, DNS error, or connection reset, so the job
+  produced no result. When saved results keep only the generic model-wait interruption
+  text, a measured sleep can still classify it unless an explicit user-stop or other
+  non-wake marker is present. Agent jobs get a short 1/5/15-minute re-run ladder after
+  wake, only when the turn is proven to have executed no tool call; a run where a tool
+  may have run alerts and waits for its own next occurrence. Local script jobs should
+  run in no-agent mode instead.
 
-Either way, re-running cannot double a tool side effect — unlike a generic failure
-retry (see PR #16512), which has to answer for one-shot dispatch accounting and mid-run
-side effects. Recurring jobs only: finite one-shots are pre-claimed by
+Either way, re-running is bounded and recurring-only: finite one-shots are pre-claimed by
 ``claim_dispatch`` (at-most-times, #38758) and must not regain a consumed dispatch here.
 
 Cowork v5.1231.0 (2026-11-10) widened the same idea to provider-side outages: "retry a run
@@ -29,6 +35,7 @@ run that gets past the transient gate — success or not — resets the ladder. 
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 from typing import Any, Dict, Optional
@@ -45,6 +52,73 @@ RETRY_DELAYS_SECONDS: tuple[int, ...] = (300, 900, 1800)
 
 MODEL_UNREACHABLE_CAUSE = "model_unreachable"
 STORAGE_BUSY_CAUSE = "storage_busy"
+HOST_SLEEP_CAUSE = "host_sleep"
+
+# After a wake interruption the machine is already back, so re-run soon: 1, 5, then
+# 15 minutes. The ladder is bounded like the other causes.
+HOST_SLEEP_RETRY_DELAYS_SECONDS: tuple[int, ...] = (60, 300, 900)
+
+# Sleep shorter than this is clock noise / a brief display blink, not a host suspend.
+HOST_SLEEP_MIN_SECONDS = 30.0
+
+_WAKE_INTERRUPT_MARKERS = (
+    "session_turn_lease_lost",
+    "session turn lease lost",
+)
+# Saved results can omit turn_exit_reason and keep only this generic wait message.
+_GENERIC_MODEL_WAIT_MARKER = "operation interrupted: waiting for model response ("
+
+# A model request in flight when the host suspends often fails on wake with a transport
+# error instead of a lease interrupt: read/connect timeout, DNS resolver failure, or a
+# reset/closed connection from the network still coming back. Match the message shapes
+# from our classifiers and real logs, plus the exception names when the error was
+# stringified by a wrapper (for example ``ReadTimeout: ...``).
+_WAKE_NETWORK_ERROR_TYPES = frozenset({
+    # Timeouts
+    "TimeoutError", "ReadTimeout", "ConnectTimeout", "WriteTimeout", "PoolTimeout",
+    "TimeoutException", "ReadTimeoutError", "ConnectTimeoutError", "ServerTimeoutError",
+    "APITimeoutError", "DeadlineExceeded",
+    # DNS
+    "gaierror", "herror", "ClientConnectorDNSError", "DNSException",
+    # Connection reset/closed
+    "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError", "ReadError",
+    "ConnectError", "ClientConnectorError", "ClientOSError", "RemoteDisconnected",
+    "RemoteProtocolError", "ServerDisconnectedError",
+})
+_WAKE_NETWORK_TEXT_MARKERS = (
+    # Timeouts
+    "timed out", "timeout", "deadline exceeded",
+    # DNS / host resolution
+    "temporary failure in name resolution", "name or service not known", "nodename nor servname",
+    "name resolution", "getaddrinfo", "no such host is known", "failed to resolve",
+    "eai_again", "eai_noname", "eai_fail", "no address associated with hostname",
+    "network is unreachable", "network unreachable",
+    "can't reach the model provider", "can't reach model provider", "you may be offline",
+    # Connection resets / closed streams (POSIX, Windows, HTTP/2)
+    "connection reset", "reset by peer", "connection aborted", "connection was aborted",
+    "forcibly closed", "winerror 10054", "winerror 10053", "broken pipe",
+    "remote end closed", "remote disconnected", "server disconnected",
+    "peer closed connection", "connection closed", "network connection lost",
+    "network connection was lost", "unexpected eof", "incomplete chunked read",
+    "response ended prematurely", "remoteprotocolerror", "socket hang up",
+)
+def _wake_network_exception(exc: BaseException) -> bool:
+    """True when *exc* or its cause chain is a transient transport wake failure."""
+    stack = [exc]
+    seen: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if type(cur).__name__ in _WAKE_NETWORK_ERROR_TYPES:
+            return True
+        text = str(cur).lower()
+        if any(marker in text for marker in _WAKE_NETWORK_TEXT_MARKERS):
+            return True
+        stack.append(cur.__cause__)
+        stack.append(cur.__context__)
+    return False
 
 # A locked session store has already outwaited the store's own write patience by
 # the time the turn fails closed, so its ladder is shorter: two re-runs, then the
@@ -54,6 +128,7 @@ STORAGE_BUSY_RETRY_DELAYS_SECONDS: tuple[int, ...] = (60, 300)
 _RETRY_DELAYS_BY_CAUSE: dict[str, tuple[int, ...]] = {
     MODEL_UNREACHABLE_CAUSE: RETRY_DELAYS_SECONDS,
     STORAGE_BUSY_CAUSE: STORAGE_BUSY_RETRY_DELAYS_SECONDS,
+    HOST_SLEEP_CAUSE: HOST_SLEEP_RETRY_DELAYS_SECONDS,
 }
 
 # Persisted on the job while a retry cycle is active: {"attempt": <1-based count of
@@ -61,6 +136,81 @@ _RETRY_DELAYS_BY_CAUSE: dict[str, tuple[int, ...]] = {
 # expression it was planned under>, "cause": <which transient class parked it>}. Cleared
 # by any run that gets past the transient gate.
 STATE_KEY = "unreachable_retry"
+
+# Pre-run script output preserved for a host-sleep re-run, stored beside the job's run
+# archives (not in jobs.json) until the retry cycle ends.
+_RETRY_SCRIPT_FILENAME = "prerun_script_retry.json"
+_SCRIPT_MATCH_FIELDS = ("script", "interpreter", "workdir")
+
+
+def _retry_script_path(job_id: str):
+    from cron.jobs import _job_output_dir
+
+    return _job_output_dir(job_id) / _RETRY_SCRIPT_FILENAME
+
+
+def save_retry_prerun_script(job_id: str, script_result: tuple, *, job: dict,
+                             at: str) -> bool:
+    """Persist a pre-run script result so the host-sleep retry reuses it instead of running
+    the script again. Returns False when it cannot be written (the caller then skips the retry
+    and reports the failure normally rather than lose the output)."""
+    try:
+        ok, output = script_result
+        if not (isinstance(ok, bool) and isinstance(output, str)):
+            return False
+        from cron.jobs import _ensure_cron_dir, _job_output_dir, _secure_dir, _secure_file
+        from utils import atomic_write_text
+
+        output_dir = _job_output_dir(job_id)
+        _ensure_cron_dir(output_dir)
+        _secure_dir(output_dir)
+        path = output_dir / _RETRY_SCRIPT_FILENAME
+        payload = {
+            "ok": ok,
+            "output": output,
+            "at": at,
+            "script": {field: job.get(field) for field in _SCRIPT_MATCH_FIELDS},
+        }
+        atomic_write_text(path, json.dumps(payload, ensure_ascii=False),
+                          tmp_prefix=".retry_script_", mode=0o600)
+        _secure_file(path)
+        return True
+    except Exception:
+        logger.exception("Job '%s': could not save pre-run script output for re-run", job_id)
+        return False
+
+
+def load_retry_prerun_script(job: dict[str, Any]) -> Optional[tuple[bool, str]]:
+    """The saved pre-run script result for this job's host-sleep re-run, or None when this
+    is not the parked retry run or the script configuration changed since the failure."""
+    state = job.get(STATE_KEY) or {}
+    job_id = job.get("id")
+    if (not job_id or state.get("cause") != HOST_SLEEP_CAUSE
+            or not is_retry_run(job)):
+        return None
+    try:
+        data = json.loads(_retry_script_path(job_id).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("at") != state.get("at"):
+        return None
+    script = data.get("script")
+    if (not isinstance(script, dict)
+            or any(script.get(field) != job.get(field) for field in _SCRIPT_MATCH_FIELDS)):
+        return None
+    ok, output = data.get("ok"), data.get("output")
+    if not (isinstance(ok, bool) and isinstance(output, str)):
+        return None
+    return ok, output
+
+
+def clear_retry_prerun_script(job_id: Optional[str]) -> None:
+    if not job_id:
+        return
+    try:
+        _retry_script_path(job_id).unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
 
 
 def retry_enabled(cfg: Optional[dict] = None) -> bool:
@@ -116,8 +266,67 @@ def is_session_storage_busy_failure(result: Any) -> bool:
             and not result.get("tool_calls_attempted"))
 
 
+def is_host_sleep_interruption(
+    exc: BaseException, result: Any, slept_s: float,
+) -> bool:
+    """True when the host slept during the run and the model wait failed on wake.
+
+    A wake failure is a lease-loss interrupt, a timeout, a DNS/network resolution error,
+    or a connection reset. The generic model-wait interruption text also qualifies when
+    the result has no explicit non-wake marker. Other failures during the same sleep do
+    not qualify.
+    """
+    if (slept_s or 0.0) < HOST_SLEEP_MIN_SECONDS:
+        return False
+    parts = [str(exc)]
+    if isinstance(result, dict):
+        for key in ("error", "final_response", "turn_exit_reason", "failure_reason", "interrupt_message"):
+            parts.append(str(result.get(key) or ""))
+    text = " ".join(parts).lower()
+    if any(marker in text for marker in _WAKE_INTERRUPT_MARKERS):
+        return True
+    if _GENERIC_MODEL_WAIT_MARKER in text:
+        # The result fields that name a stop (user stop, operator cancel, watchdog) block
+        # this generic fallback. A wake marker in them already returned True above.
+        has_explicit_stop = isinstance(result, dict) and any(
+            isinstance(result.get(key), str) and result[key].strip()
+            for key in ("turn_exit_reason", "interrupt_message")
+        )
+        if not has_explicit_stop:
+            return True
+    if any(marker in text for marker in _WAKE_NETWORK_TEXT_MARKERS):
+        return True
+    return _wake_network_exception(exc)
+
+
+def _tools_may_have_run(result: Any, agent: Any = None) -> bool:
+    """True unless this run is proven to have executed no tool.
+
+    The live turn tally is authoritative when present: it survives a turn that raised
+    before exporting its result. Otherwise the exported result fields decide: an explicit
+    ``tools_may_have_run: False``, or an absent ``tool_calls_attempted`` (exported only
+    when non-zero), proves no call was dispatched. Missing or malformed evidence fails
+    closed (True) so a host-sleep re-run never repeats possible side effects."""
+    from agent import turn_tool_tally
+
+    live = turn_tool_tally.may_have_run(agent)
+    if live is not None:
+        return live
+    if not isinstance(result, dict):
+        return True
+    if "tools_may_have_run" in result:
+        return result.get("tools_may_have_run") is not False
+    attempted = result.get("tool_calls_attempted")
+    if attempted is None:
+        return False
+    if isinstance(attempted, bool) or not isinstance(attempted, int):
+        return True
+    return attempted > 0
+
+
 def flag_transient_retry_failure(
     job: dict[str, Any], exc: BaseException, agent: Any = None, result: Any = None,
+    host_slept_s: float = 0.0,
 ) -> Optional[str]:
     """Flag a failed run for the bounded ladder; returns its cause or ``None``.
 
@@ -125,14 +334,34 @@ def flag_transient_retry_failure(
     for its own next occurrence:
 
     * a pre-run ``script`` already ran and may have consumed its trigger (a deleted
-      readiness file): the re-run sees ``wakeAgent: false`` and records an empty success;
+      readiness file): the re-run sees ``wakeAgent: false`` and records an empty success.
+      A host-sleep interruption is the exception when this run captured the script result:
+      the retry reuses that saved result instead of running the script again;
+    * a host-sleep run whose earlier tool calls may have caused side effects (no turn
+      tally proof that every call was refused or stopped before its handler);
     * a ``monitor_script``/``monitor_url`` source stored the changed output's hash before
       the agent ran (``cron/monitor.py``): the re-run sees no change and stays silent;
     * a manual run-now (``extra_fire``) or a run scoped by a one-fire ``manual_run_prompt``:
       completion consumes that prompt and keeps the pending slot, so a re-run would move
       the slot and run the base prompt instead."""
-    if (job.get("script") or job.get("monitor_script") or job.get("monitor_url")
+    if (job.get("monitor_script") or job.get("monitor_url")
             or job.get("manual_run_prompt") or extra_fire.is_extra(job)):
+        return None
+    if is_host_sleep_interruption(exc, result, host_slept_s):
+        if _tools_may_have_run(result, agent):
+            logger.warning(
+                "Job '%s': host sleep interrupted the run after tool calls that may have run — "
+                "skipping automatic re-run", job.get("name", job.get("id", "?")))
+            return None
+        if job.get("script"):
+            captured = job.get("_prerun_script_result")
+            if not (isinstance(captured, (tuple, list)) and len(captured) == 2
+                    and isinstance(captured[0], bool) and isinstance(captured[1], str)):
+                return None  # no saved output: rerunning the script could lose its result
+            job["_host_sleep_prerun_script"] = (captured[0], captured[1])
+        job["_host_sleep"] = True
+        return HOST_SLEEP_CAUSE
+    if job.get("script"):
         return None
     if is_model_unreachable_failure(exc, agent):
         job["_model_unreachable"] = True
@@ -148,6 +377,8 @@ def _normalize_cause(cause: Any) -> str:
 
 
 def _retry_cause(job: dict[str, Any]) -> str:
+    if job.get("_host_sleep"):
+        return HOST_SLEEP_CAUSE
     if job.get("_session_storage_busy"):
         return STORAGE_BUSY_CAUSE
     if job.get("_model_unreachable"):
@@ -206,6 +437,7 @@ def will_retry(job: dict[str, Any]) -> bool:
 def clear_state(job: dict[str, Any]) -> None:
     """A run got past the transient gate (any outcome): the ladder resets."""
     job.pop(STATE_KEY, None)
+    clear_retry_prerun_script(job.get("id"))
 
 
 def is_retry_fire(job: dict[str, Any], next_run: str) -> bool:
@@ -238,6 +470,7 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
 
     cause = _normalize_cause(cause)
     delays = _retry_delays(cause)
+    saved_script = job.pop("_host_sleep_prerun_script", None)
     retry_dt = _ladder_instant(job, _parse_aware(job.get("next_run_at")), _hermes_now(), cause)
     attempt = int((job.get(STATE_KEY) or {}).get("attempt") or 0)
     if retry_dt is None:
@@ -248,12 +481,23 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
                 "Job '%s': %s after %d automatic re-runs — waiting for the "
                 "scheduled occurrence at %s",
                 job.get("name", job.get("id", "?")),
-                "session storage still busy" if cause == STORAGE_BUSY_CAUSE else "model unreachable",
+                "host sleep interrupted the run" if cause == HOST_SLEEP_CAUSE
+                else "session storage still busy" if cause == STORAGE_BUSY_CAUSE else "model unreachable",
                 attempt, job.get("next_run_at"))
         clear_state(job)
         return False
     delay = delays[attempt]
     retry_at = retry_dt.isoformat()
+    if cause == HOST_SLEEP_CAUSE and saved_script is not None:
+        if not save_retry_prerun_script(job["id"], saved_script, job=job, at=retry_at):
+            logger.warning(
+                "Job '%s': could not preserve pre-run script output — waiting for the "
+                "scheduled occurrence at %s", job.get("name", job.get("id", "?")),
+                job.get("next_run_at"))
+            clear_state(job)
+            return False
+    else:
+        clear_retry_prerun_script(job.get("id"))
     job[STATE_KEY] = {
         "attempt": attempt + 1, "at": retry_at,
         "expr": job["schedule"].get("expr"), "cause": cause,
@@ -261,7 +505,11 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
     job["next_run_at"] = retry_at
     if job.get("state") != "paused":
         job["state"] = "scheduled"
-    if cause == STORAGE_BUSY_CAUSE:
+    if cause == HOST_SLEEP_CAUSE:
+        logger.info(
+            "Job '%s': interrupted by host sleep — automatic re-run %d/%d in %ds (at %s)",
+            job.get("name", job.get("id", "?")), attempt + 1, len(delays), delay, retry_at)
+    elif cause == STORAGE_BUSY_CAUSE:
         logger.info(
             "Job '%s': session storage busy before any tool ran — automatic re-run %d/%d "
             "in %ds (at %s)",

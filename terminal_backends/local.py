@@ -311,7 +311,7 @@ def _inject_session_context_env(env: dict) -> None:
     Tier 2), so a value never puts back a credential the scrub removed; ``None`` unsets a name."""
     try:
         from gateway.session_context import (
-            _UNSET, _VAR_MAP, _bound_session_value, session_context_engaged)
+            _UNSET, _VAR_MAP, _bound_session_value, desktop_answers_turn, session_context_engaged)
     except Exception:
         return
     _engaged = session_context_engaged()
@@ -321,6 +321,13 @@ def _inject_session_context_env(env: dict) -> None:
             env[var_name] = "" if value is None else str(value)
         elif _engaged:
             env.pop(var_name, None)
+    # Where THIS turn's reply is read (never the session's own fact), so ``hermes config set`` can offer the
+    # switch the app draws. Dropped otherwise: a nested Hermes must not inherit its launcher's answer, and
+    # a subagent's words go to its parent, not to the app.
+    from agent.delegation_context import is_delegated_child_context  # health: allow PLC0415 -- same lazy seam as session_context above
+    env.pop("HERMES_SESSION_REPLY_SURFACE", None)
+    if desktop_answers_turn() and not is_delegated_child_context():
+        env["HERMES_SESSION_REPLY_SURFACE"] = "desktop"
     from hermes_cli.plugins_session_env import resolve_session_env
     if plugin_env := resolve_session_env(env.get("HERMES_SESSION_ID", "")):
         for name, value in _scrub_credentials(plugin_env, inherit_credentials=False).items():

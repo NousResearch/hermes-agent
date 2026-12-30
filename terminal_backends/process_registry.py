@@ -38,6 +38,7 @@ from agent.completion_notices.rendering import (
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
+from terminal_backends.process_owner import conversation_home, started_in_profile
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import (
@@ -124,6 +125,7 @@ class ProcessSession:
                                                 # checks must use this, not task_id
     sandbox_key: str = ""                       # hosted agent whose sandbox it runs in ("" = local activity);
                                                 # only that agent's scope can see it (sandbox_scope)
+    owner_home: str = ""                        # profile that started it, process_owner ("" = not recorded)
     session_key: str = ""                       # Gateway session key (reset protection)
     pid: Optional[int] = None
     process: Optional[subprocess.Popen] = None  # Popen handle (local only)
@@ -239,7 +241,7 @@ _WATCHER_ROUTE_KEYS = ("platform", "chat_id", "user_id", "user_name", "thread_id
 # Session fields persisted verbatim in the crash-recovery checkpoint (plus ``session_id``; ``command`` is redacted, ``owner_task_id`` defaulted).
 _CHECKPOINT_FIELDS = (
     "command", "pid", "pid_scope", "host_start_time", "systemd_unit", "wsl_chain", "cwd",
-    "started_at", "task_id", "owner_task_id", "session_key",
+    "started_at", "task_id", "owner_task_id", "owner_home", "session_key",
     *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
     "parent_session_id", "notify_on_complete", "completion_output_chars", "watch_patterns",
     "heartbeat_seconds", "persist_on_release", "output_log")
@@ -480,7 +482,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             "session_id": session.id,
             "session_key": session.session_key,
             "task_id": session.task_id,
-            "owner_task_id": session.owner_task_id,
+            "owner_task_id": session.owner_task_id, "owner_home": getattr(session, "owner_home", ""),
             **producer_fields(session.sandbox_key),
             "command": session.command,
             **{key: getattr(session, f"watcher_{key}") for key in _WATCHER_ROUTE_KEYS},
@@ -681,9 +683,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return ProcessSession(
             id=f"proc_{uuid.uuid4().hex[:12]}", command=command, task_id=task_id,
             owner_task_id=owner_task_id, session_key=session_key, cwd=cwd, sandbox_key=current_sandbox_key(),
-            parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
-            wsl_chain=_is_wsl_launcher_command(command),
-            started_at=time.time(), **extra)
+            owner_home=conversation_home(), parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
+            wsl_chain=_is_wsl_launcher_command(command), started_at=time.time(), **extra)
 
     @staticmethod
     def _env_temp_dir(env: Any) -> str:
@@ -722,8 +723,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Sanitized child env from the served profile's base, as foreground commands; PYTHONUNBUFFERED."""
         from agent.session_client_env import toolchain_environ
         env = _terminal_env(_sanitize_subprocess_env(toolchain_environ(routed_terminal_base()), env_vars))
-        env["PYTHONUNBUFFERED"] = "1"
-        return env
+        env.pop("HERMES_SESSION_REPLY_SURFACE", None)  # a fact about this turn, which the process outlives
+        return env | {"PYTHONUNBUFFERED": "1"}
 
     def _track_started(self, session: ProcessSession, reader_target, reader_name: str, extra_args=()) -> None:
         """Register before the reader can publish completion, even for an exited child."""
@@ -1170,7 +1171,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             "session_id": session.id,
             "session_key": session.session_key,
             "task_id": session.task_id,
-            "owner_task_id": session.owner_task_id,
+            "owner_task_id": session.owner_task_id, "owner_home": getattr(session, "owner_home", ""),
             **producer_fields(session.sandbox_key),
             "command": session.command,
             **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
@@ -1857,11 +1858,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """O(1) running count for status-bar polling; dict ``len()`` is atomic, no lock."""
         return len(self._running)
 
-    def list_sessions(self, task_id: str | None = None, session_key: str | None = None, *, include_retained: bool = False) -> list:
+    def list_sessions(self, task_id: str | None = None, session_key: str | None = None, *, include_retained: bool = False,
+                      home: str | None = None) -> list:
         """Processes spawned by ``task_id`` or sharing ``session_key``; with both given,
-        another task's entry under the same key carries ``"session_scoped": true``.
-        Explicit tool lists also follow a retained receipt's verified parent across
-        compression. Status bars and gateway liveness scans stay in memory.
+        another task's entry under the same key carries ``"session_scoped": true``. The ids count in the
+        profile ``home`` records (default: the caller's; "" = any). Explicit tool lists also follow a retained
+        receipt's verified parent across compression. Status bars and gateway liveness scans stay in memory.
         """
         retained = load_completed_results() if include_retained else {}
         with self._lock:
@@ -1873,12 +1875,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             ) if refreshed is not None and not self._uncollected_gone(refreshed)
         ]
         if task_id or session_key:
-            all_sessions = [
-                s for s in all_sessions
-                if (task_id and s.owner_task_id == task_id)
-                or (session_key and s.session_key == session_key)
-                or (retained and continued_result(retained.get(s.id), s, task_id, session_key))
-            ]
+            home = conversation_home() if home is None else home
+            all_sessions = [s for s in all_sessions if started_in_profile(s, home) and (
+                (task_id and s.owner_task_id == task_id) or (session_key and s.session_key == session_key)
+                or (retained and continued_result(retained.get(s.id), s, task_id, session_key)))]
         result = []
         for s in all_sessions:
             # List-only refreshes must observe child exit even while descendants
@@ -1995,16 +1995,16 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     # string and still reaches them.
     _LIFECYCLE_KILL_SOURCES = frozenset({"kill_all", "gateway_turn_timeout", "agent_close"})
 
-    def kill_started_since(self, task_id: str, baseline_ids, *, source: str) -> int:
+    def kill_started_since(self, task_id: str, baseline_ids, *, source: str, home: str = "") -> int:
         """Kill ``task_id`` processes created after ``baseline_ids``. Output is
         consumed so an abandoned turn can't enqueue a follow-up reviving work the
         timeout deliberately stopped."""
-        return self.kill_all(task_id, exclude_ids=frozenset(baseline_ids or ()), source=source, consume_output=True)
+        return self.kill_all(task_id, exclude_ids=frozenset(baseline_ids or ()), source=source, consume_output=True, home=home)
 
     def kill_all(
         self, task_id: Optional[str] = None, *, exclude_ids: frozenset = frozenset(),
-        source: str = "kill_all", consume_output: bool = False) -> int:
-        """Kill all running processes, optionally only those ``task_id`` spawned (its ``owner_task_id``).
+        source: str = "kill_all", consume_output: bool = False, home: str = "") -> int:
+        """Kill all running processes, optionally only those ``task_id`` spawned (its ``owner_task_id``) in profile ``home``.
         Returns how many it stopped. A session whose systemd scope did not stop is not counted
         (its descendants may live on), and a later sweep retries it even after it finished.
 
@@ -2021,7 +2021,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         with self._lock:
             targets = [
                 s for s in (*self._running.values(), *self._finished.values())
-                if (task_id is None or s.owner_task_id == task_id) and sandbox_visible(s.sandbox_key)
+                if (task_id is None or (s.owner_task_id == task_id and started_in_profile(s, home))) and sandbox_visible(s.sandbox_key)
                 and s.id not in exclude_ids and (not s.exited or s._scope_stop_pending)
                 and not (lifecycle and s.persist_on_release)
             ]

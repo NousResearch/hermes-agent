@@ -22,7 +22,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.session import SessionSource
+from gateway.platforms.helpers import tag_safe_display_name
+from gateway.session import SessionSource, neutralize_untrusted_inline_text
 from gateway.relay.descriptor import CapabilityDescriptor
 from gateway.relay.redial_backoff import DEFAULT_FIRST_WINDOW_S, DEFAULT_MAX_WINDOW_S, RedialBackoff
 from gateway.relay.transport import InboundHandler, RelayCredentialsMissing
@@ -157,8 +158,12 @@ def _render_relay_context(context: Any) -> Optional[str]:
         if not text:
             continue
         src = item.get("source") or {}
-        author = (src.get("user_name") or src.get("user_id") or "") if isinstance(src, dict) else ""
-        lines.append(f"{author}: {text}" if author else str(text))
+        src = src if isinstance(src, dict) else {}
+        # Other participants set both fields: each message stays on one line that opens with its author, so
+        # none can start a line that reads as a heading, another author or the "[New message]" marker.
+        author = (tag_safe_display_name(src.get("user_name") or "")
+                  or tag_safe_display_name(src.get("user_id") or "") or "unknown")
+        lines.append(f"{author}: {neutralize_untrusted_inline_text(text, max_chars=0)}")
     if not lines:
         return None
     return "[Recent channel messages]\n" + "\n".join(lines)

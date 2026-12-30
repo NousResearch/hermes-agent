@@ -642,11 +642,11 @@ def _is_codex_spark(model: Optional[str], provider: Optional[str] = None) -> boo
 
 
 def _is_openai_default_temperature_only(model: Optional[str]) -> bool:
-    """True for OpenAI reasoning families that 400 (``unsupported_value``) on any non-default
-    ``temperature``: gpt-5.x (incl. dated snapshots, ``-pro``, ``-codex``), o1/o3/o4. The
-    ``gpt-5-chat`` non-reasoning line still accepts it (#51083)."""
+    """True for OpenAI reasoning families that 400 (``unsupported_value``) on any non-default ``temperature``: gpt-5.x,
+    gpt-6.x (dated snapshots, ``-pro``, ``-codex`` too), o1/o3/o4. Non-reasoning ``gpt-5-chat`` still accepts it (#51083)."""
+    from agent.reasoning_effort import is_gpt6_family
     bare = _bare_model(model)
-    return bare.startswith(("gpt-5", "o1", "o3", "o4")) and not bare.startswith("gpt-5-chat")
+    return (bare.startswith(("gpt-5", "o1", "o3", "o4")) and not bare.startswith("gpt-5-chat")) or is_gpt6_family(bare)
 
 
 # Routes (host + model) that rejected ``temperature`` at runtime; the next call omits it up front
@@ -876,14 +876,14 @@ _OR_HEADERS_BASE = {
 }
 
 
-def _apply_user_default_headers(headers: dict | None) -> dict | None:
+def _apply_user_default_headers(headers: dict | None, base_url: Any = None) -> dict | None:
     """Merge user ``model.default_headers`` onto resolved headers (user wins; ``model.extra_headers``
     alias wins over both), case-insensitively so mixed-case overrides replace defaults. SECURITY: never log."""
     try:
+        from gateway.session_policy import on_typed_endpoint
         from hermes_cli.config import cfg_get, load_config
-        _cfg = load_config()
-        user_headers = cfg_get(_cfg, "model", "default_headers")
-        alias_headers = cfg_get(_cfg, "model", "extra_headers")
+        _cfg = {} if on_typed_endpoint(base_url) else load_config()  # they may carry a saved credential
+        user_headers, alias_headers = (cfg_get(_cfg, "model", key) for key in ("default_headers", "extra_headers"))
     except Exception:
         return headers
     if not (isinstance(user_headers, dict) and user_headers) and not (isinstance(alias_headers, dict) and alias_headers):
@@ -2127,7 +2127,7 @@ def _resolve_api_key_provider() -> tuple[Optional[OpenAI], Optional[str]]:
         else:
             headers = _route_client_headers(base_url, provider_id) or _profile_default_headers(provider_id)
         extra = {"default_headers": headers} if headers else {}
-        merged = _apply_user_default_headers(extra.get("default_headers"))
+        merged = _apply_user_default_headers(extra.get("default_headers"), base_url)
         if merged:
             extra["default_headers"] = merged
         client = _create_openai_client(api_key=api_key, base_url=base_url, **extra)
@@ -2169,7 +2169,7 @@ def _endpoint_default_headers(
         headers = {"User-Agent": hermes_user_agent("Hermes-Agent")}
     else:
         headers = _profile_default_headers(provider) or {}
-    return _apply_user_default_headers(headers or None) or None
+    return _apply_user_default_headers(headers or None, base_url) or None
 
 
 def _profile_default_headers(provider: str) -> Optional[dict]:
@@ -2301,9 +2301,9 @@ def _try_nous(vision: bool = False, model: Optional[str] = None) -> tuple[Option
             )
             _mark_provider_unhealthy("nous", ttl=60, reason="no usable Nous inference JWT", level=logging.DEBUG)
             return None, None
-        base_url = str(
-            (nous or {}).get("inference_base_url") or _scoped_key_env("NOUS_INFERENCE_BASE_URL") or _NOUS_DEFAULT_BASE_URL
-        ).rstrip("/")
+        from hermes_cli.nous_auth.stored_url import usable_inference_url
+        base_url = str(usable_inference_url(nous or {}) or _scoped_key_env("NOUS_INFERENCE_BASE_URL")
+                       or _NOUS_DEFAULT_BASE_URL).rstrip("/")
     with contextlib.suppress(Exception):
         from agent.nous_rate_guard import nous_rate_limit_remaining, on_chatgpt_plan
         from hermes_cli.anon_auth import is_anonymous_request
@@ -2818,7 +2818,7 @@ def _try_custom_endpoint() -> tuple[Optional[Any], Optional[str]]:
     _clean_base, _dq = _extract_url_query_params(custom_base)
     _extra = {"default_query": _dq} if _dq else {}
     # User model.default_headers override SDK fingerprint headers (as on the main client) for strict gateways/WAFs.
-    _custom_headers = _apply_user_default_headers(None)
+    _custom_headers = _apply_user_default_headers(None, custom_base)
     if _custom_headers:
         _extra["default_headers"] = _custom_headers
     if custom_mode == "codex_responses":
@@ -3466,8 +3466,8 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
         from agent.agent_runtime_helpers import extract_api_error_context  # heavy: not on the aux import path
         next_entry = pool.mark_exhausted_and_rotate(
             status_code=fallback_status if status_code is None else status_code,
-            # The whole exception text as message: a wait in ``detail`` still sizes the bench (#131360).
-            error_context={**extract_api_error_context(exc), "message": str(exc), "status_code": status_code},
+            error_context={  # the whole exception text as message: a wait in ``detail`` still sizes the bench (#131360)
+                **extract_api_error_context(exc), "message": str(exc), "status_code": status_code, **aux_errors.model_refusal(verdict)},
             failure_reason=pool_failure_reason(verdict.reason, verdict.error_context, verdict.billing_unverified),
             model=verdict.model or None, **({"credential_id": failed_entry_id} if failed_entry_id else {"api_key_hint": failed_api_key or None}),
         )
@@ -4425,9 +4425,9 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     from agent.auxiliary_async_rebuild import async_api_key, configured_default_headers
     async_kwargs = {"api_key": async_api_key(sync_client), "base_url": sync_base_url}
     if base_url_host_matches(sync_base_url, "openrouter.ai"):
-        headers = _apply_user_default_headers(build_or_headers())
+        headers = _apply_user_default_headers(build_or_headers(), sync_base_url)
     elif _is_official_codex_base_url(sync_base_url):
-        headers = _apply_user_default_headers(_codex_cloudflare_headers(sync_client.api_key, base_url=sync_base_url))
+        headers = _apply_user_default_headers(_codex_cloudflare_headers(sync_client.api_key, base_url=sync_base_url), sync_base_url)
     else:
         # Provider for the profile-header fallback is inferred from the hostname.
         try:
@@ -4826,7 +4826,7 @@ def _named_custom_openai_wire_client(custom_base: str, custom_key: Any, extra_he
     runtime lifts it onto every request, so aux must too (#109595). SECURITY: never log the values."""
     _clean_base, _dq = _extract_url_query_params(_to_openai_base_url(custom_base))
     _extra = {"default_query": _dq} if _dq else {}
-    _headers = merge_headers_ci(_apply_user_default_headers(None), extra_headers)
+    _headers = merge_headers_ci(_apply_user_default_headers(None, custom_base), extra_headers)
     if _headers:
         _extra["default_headers"] = _headers
     return _create_openai_client(api_key=custom_key, base_url=_clean_base, **_extra)
@@ -5460,6 +5460,7 @@ def _client_cache_key(
     main_runtime: Optional[dict[str, Any]] = None, is_vision: bool = False,
     task: Optional[str] = None, model: Optional[str] = None,
 ) -> tuple:
+    from gateway.session_policy import typed_launch_url
     runtime = _normalize_main_runtime(main_runtime)
     # `auto` resolves through the main runtime and task-specific policy, so both join the key.
     runtime_key = tuple(_runtime_cache_discriminator(f, runtime.get(f, "")) for f in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
@@ -5467,12 +5468,11 @@ def _client_cache_key(
     pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime)
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
     # share an entry, and the second builder's _store_cached_client would close the first's client.
-    model_key = model or runtime.get("model", "")
     api_key_key = _runtime_cache_discriminator("api_key", api_key or "")
     # Profile home leads the key: callers that omit api_key (pool / Nous auth.json paths) would
     # otherwise share one client across multiplex profiles holding different credentials.
-    return (hermes_home_key(), provider, async_mode, base_url or "", api_key_key, api_mode or "", runtime_key, is_vision, task_key, pool_hint, model_key,
-            _borrowed_main_credential_key(provider, base_url, api_key, runtime))
+    return (hermes_home_key(), provider, async_mode, base_url or "", api_key_key, api_mode or "", runtime_key, is_vision, task_key, pool_hint, model or runtime.get("model", ""),
+            _borrowed_main_credential_key(provider, base_url, api_key, runtime), typed_launch_url())  # saved headers or not
 
 
 def _borrowed_main_credential_key(provider: str, base_url: Optional[str], api_key: Any, runtime: dict[str, Any]) -> tuple:

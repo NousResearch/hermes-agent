@@ -51,7 +51,8 @@ from hermes_cli.config_env_refs import (
     one_override_scope_per_read, process_env_key, typed_ref_unchanged,
 )
 from hermes_cli.config_credential_values import (
-    _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
+    _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials,
+    takes_literal_env_quotes)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, file_mode_manager,
     get_config_backend, path_write_lock as _path_write_lock, probe_config_readable, read_config_doc, refuse_ignored_write,
@@ -200,7 +201,7 @@ _EXTRA_ENV_KEYS = frozenset({
     "TELEGRAM_HOME_CHANNEL", "TELEGRAM_HOME_CHANNEL_NAME",
     "SLACK_HOME_CHANNEL", "SLACK_HOME_CHANNEL_NAME",
     "SIGNAL_ACCOUNT", "SIGNAL_HTTP_URL", "SIGNAL_ALLOWED_USERS", "SIGNAL_GROUP_ALLOWED_USERS",
-    "SIGNAL_HOME_CHANNEL", "SIGNAL_HOME_CHANNEL_NAME", "SMS_HOME_CHANNEL", "SMS_HOME_CHANNEL_NAME",
+    "SIGNAL_HOME_CHANNEL", "SIGNAL_HOME_CHANNEL_NAME",
     "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET",
     "BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD", "BLUEBUBBLES_HOME_CHANNEL", "BLUEBUBBLES_HOME_CHANNEL_NAME",
     "IRC_SERVER", "IRC_PORT", "IRC_NICKNAME", "IRC_CHANNEL", "IRC_USE_TLS", "IRC_SERVER_PASSWORD",
@@ -1839,8 +1840,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
             merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
             apply_user_moa_presets(merged_good, raw_good)
             normalized = _canonicalize_config(merged_good)
-            expanded_good: dict[str, Any] = expand_config_refs(normalized)
-            lkg, _ = _merge_managed_overlay(expanded_good)
+            lkg = expand_config_refs(normalized)
             fallback = "last-known-good-backup"
     _warn_config_parse_failure(
         config_path, exc, fallback=fallback if lkg is not None else "defaults")
@@ -1848,7 +1848,8 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         return None
     # save_config() stores the pre-expansion dict (templates preserved); the load path stores the
     # expanded one. Expand defensively — idempotent when already expanded.
-    lkg_copy = FailedConfigRead(expand_config_refs(copy.deepcopy(lkg)), error=exc)
+    # The saved dict also lacks the managed keys (_strip_managed_keys_for_save), so overlay them here.
+    lkg_copy = FailedConfigRead(_merge_managed_overlay(expand_config_refs(copy.deepcopy(lkg)))[0], error=exc)
     if cache_sig is not None:
         # Cache under the failed file's signature (empty env snapshot: always valid) so repeated
         # loads don't re-parse the fallback; fixing the file changes the signature and reloads
@@ -2208,14 +2209,13 @@ def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool, newlin
 
 
 def _quote_env_value(value: str) -> str:
-    """Quote .env values containing characters with special dotenv meaning. Any whitespace
-    (including internal runs) is quoted so ``set -a; . file`` word-splitting keeps paths intact."""
-    if value == "":
-        return value
+    """Quote .env values carrying characters special to dotenv or to a shell that sources the file
+    (``set -a; . file``): whitespace, quotes, and whatever ``takes_literal_env_quotes`` covers."""
+    if takes_literal_env_quotes(value):
+        return f"'{value}'"
     if not ("#" in value or '"' in value or "'" in value or any(c.isspace() for c in value)):
         return value
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _env_line_defines_key(line: str, key: str, *, is_windows: Optional[bool] = None) -> bool:
@@ -2535,7 +2535,7 @@ _SCHEMA_DEFINED_DICT_KEYS = frozenset({
     # Platform configs — PlatformConfig dataclass + dynamic extras
     "discord", "telegram", "slack", "whatsapp", "signal", "mattermost",
     "matrix", "bluebubbles",
-    "email", "sms",
+    "email",
     # MCP server template / dynamic auth dicts
     "sessions", "checkpoints",
     # Plugin enable/disable lists + per-plugin entries; absent from DEFAULT_CONFIG.

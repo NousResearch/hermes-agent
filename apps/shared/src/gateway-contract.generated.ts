@@ -964,6 +964,7 @@ export interface ModelOptionProvider {
   usage_free_models?: string[] | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
+  selection_warnings?: Record<string, string> | null
   [key: string]: unknown
 }
 /** ``hermes_cli/inventory.py::_apply_capabilities``. */
@@ -2452,6 +2453,8 @@ export interface ProfileCanonicalSession {
   message_count?: number
   live_message_count?: number | null
   earlier_ids?: string[]
+  unread?: boolean
+  last_read_at?: number | null
 }
 /** ``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the active profile, no bundled skills); ``mirror_credentials`` and ``share_auth`` default on (the bot page's defaults) so a headless bot has a provider. */
 export interface ProfilesCreateParams {
@@ -4447,6 +4450,7 @@ export interface CommandCatalogMeta {
   argument_mode?: ArgumentMode | null
   desktop?: string | null
   desktop_subcommands?: string[] | null
+  desktop_bare_only?: boolean | null
   slash_exec?: boolean | null
 }
 export type ArgumentMode = 'options' | 'text' | 'mixed'
@@ -4749,12 +4753,13 @@ export interface SkillsManageParams {
   page_size?: number | null
 }
 export type SkillsAction = 'list' | 'search' | 'install' | 'browse' | 'inspect'
-/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name``; ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
+/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name`` + ``log`` (the scan report and source, as text); ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
 export interface SkillsManageResult {
   skills?: Record<string, string[]> | null
   results?: SkillHubHit[] | null
   installed?: boolean | null
   name?: string | null
+  log?: string | null
   items?: SkillBrowseItem[] | null
   page?: number | null
   total_pages?: number | null
@@ -5977,6 +5982,7 @@ export interface CanonicalPendingPrompt {
   approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null
+  edit_changes?: ((string | null)[])[] | null
   jobs?: ApprovalJob[] | null
   question?: string | null
   multi_select?: boolean | null
@@ -8596,6 +8602,8 @@ export interface BackendGatewayEventMap {
   'tool.progress': ToolProgressPayload
   /** A tool call began (stable id + full args). */
   'tool.start': ToolStartPayload
+  /** The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete. */
+  'turn.finishing': EmptyPayload
   /** Barge-in: the spoken interjection interrupted the turn; no payload. */
   'voice.interrupted': Record<string, never>
   /** Live STT text so far while the user is still speaking. */
@@ -8688,6 +8696,7 @@ export const GATEWAY_EVENT_TYPES = [
   'tool.output_risk',
   'tool.progress',
   'tool.start',
+  'turn.finishing',
   'voice.interrupted',
   'voice.partial',
   'voice.status',

@@ -75,6 +75,11 @@ Deleting an agent from the Desktop app removes its setting, so a new agent creat
 name is asked again; renaming it keeps the setting. Removing a connection, or pointing it at
 another machine, removes the settings of every agent on it.
 
+**Hermes Light** asks in the same way and keeps its own answers, apart from the full Desktop app's. On
+Windows the first command after **Allow** can take a minute while Light unpacks its built-in Git. Pointing a
+connection at another machine clears only the agents you allowed; the ones you turned off stay off. For a
+gateway Light has no saved connection for, nothing is saved and **Allow** covers that chat.
+
 ## What the agent sees
 
 The agent's `terminal`, `read_file`, `write_file`, `patch` and `search_files` tools gain an optional

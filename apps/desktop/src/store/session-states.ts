@@ -27,7 +27,6 @@ import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $layoutTree,
   focusedSessionTabAnchor,
-  isPaneVisible,
   moveTreePane,
   noteActiveTreeGroup,
   revealTreePane
@@ -44,10 +43,13 @@ import type { SessionInfo } from '@/types/hermes'
 import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
 import { bindClosedTabScope, dropClosedTabs, pushClosedTab, renameClosedTabs, reopenLastClosedTab } from './closed-tabs'
 import { migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
+import { migrateComposerReasoningForProfile } from './composer-reasoning-effort'
+import { composerSpeed } from './composer-speed'
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile } from './desktop-metrics'
 import { clearDurableStatusState } from './durable-status-holds'
+import { frontPane } from './fronted-chat'
 import { dialedGatewayModeFor } from './gateway'
 import { primaryConnectionForProfile } from './gateway-shared-route'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
@@ -97,6 +99,7 @@ import {
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
 import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
+import { noteUserSessionOpen } from './session-open-intent'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import {
   isSessionOwnerRoute,
@@ -2156,17 +2159,8 @@ export function focusOpenSession(
 
   if (tile) {
     const paneId = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
-    revealTreePane(paneId) // un-dismiss + adopt + front in its group
-    const tree = $layoutTree.get()
-    const group = tree ? findGroupOfPane(tree, paneId) : null
 
-    if (!group || !isPaneVisible(paneId)) {
-      return null
-    }
-
-    noteActiveTreeGroup(group.id)
-
-    return 'tile'
+    return frontPane(paneId) ? 'tile' : null // un-dismiss + adopt + front in its group
   }
 
   // Already the main session: front the workspace tab and drop tile focus so the readouts +
@@ -2219,37 +2213,29 @@ export function focusWorkspaceOwnerSessionTile(
       try {
         return isStaleTile(tile)
       } catch {
-        // A throwing probe must not break the click path — keep the tile.
         return false
       }
     })
-
     for (const tile of stale) {
       discardSessionTile(tile.storedSessionId)
     }
-
     owned = allOwned.filter(tile => !stale.includes(tile))
   }
-
-  // `onlyStoredIds`: the sessions this call may front (Bot Mode passes the
-  // canonical chat's registry id + lineage tip). Other tabs in the owner's
-  // zone stay open; they are simply not what the caller asked for.
   if (onlyStoredIds) {
     owned = owned.filter(tile => onlyStoredIds.includes(tile.storedSessionId))
   }
-
   if (owned.length === 0) {
     return null
   }
-
-  // Most recent first, so the fallback (no remembered pane) is the newest tab.
   const paneIds = owned.map(tile => `${TILE_PANE_PREFIX}${tile.storedSessionId}`).reverse()
   const paneId = resolveRememberedActivePane(workspaceScopeKey('bots', workspaceOwnerKey), paneIds) ?? paneIds[0]
   const storedSessionId = paneId.slice(TILE_PANE_PREFIX.length)
-
-  return focusOpenSession(storedSessionId, { workspaceMode: 'bots', workspaceOwnerKey }) === 'tile'
-    ? storedSessionId
-    : null
+  if (focusOpenSession(storedSessionId, { workspaceMode: 'bots', workspaceOwnerKey }) !== 'tile') {
+    return null
+  }
+  // Fronting an already-open Bot Chat bypasses openSession; record once fronted so the narrow drawer folds (#178720).
+  noteUserSessionOpen()
+  return storedSessionId
 }
 
 /** Does a sidebar click still need to navigate after `focusOpenSession`? A miss
@@ -2466,15 +2452,11 @@ export function dropTilesForProfile(
     if (routeProfile) {
       // Source-scoped delete: the route's desktop profile name, backend target,
       // and connection must all agree with the tile's owner route.
-      if (ownerProfile !== routeProfile) {
-        return false
-      }
-
-      if (routeTarget && ownerTarget !== routeTarget) {
-        return false
-      }
-
-      return !routeConnection || ownerConnection === routeConnection
+      return (
+        ownerProfile === routeProfile &&
+        (!routeTarget || ownerTarget === routeTarget) &&
+        (!routeConnection || ownerConnection === routeConnection)
+      )
     }
 
     // Ambient delete: only the active connection owns this profile. Legacy
@@ -2585,6 +2567,8 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   // renamed profile opens with an empty project list while the old name keeps them.
   rekeyPortalAgentProjects({ connectionId: null, profile: from }, { connectionId: null, profile: to })
   migrateQueuedLaunchPicksForProfile(from, to)
+  migrateComposerReasoningForProfile(from, to)
+  composerSpeed.migrate(from, to)
   migrateResumeLastSessionForProfile(from, to)
 }
 

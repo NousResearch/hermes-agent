@@ -510,10 +510,8 @@ class TestConcurrentToolExecution:
         def execution_middleware(**kwargs):
             return '{"intercepted":true}'
 
-        manager = SimpleNamespace(_middleware={
-            "tool_request": [],
-            "tool_execution": [execution_middleware],
-        })
+        manager = SimpleNamespace(
+            middleware_callbacks=lambda kind: (execution_middleware,) if kind == "tool_execution" else ())
         monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: manager)
         monkeypatch.setattr(
             "hermes_cli.lifecycle.invoke_hook",
@@ -1201,7 +1199,7 @@ class TestHandleMaxIterations:
         scaffolding. Strict gateways (Fireworks-backed OpenCode Go, Mistral,
         Kimi) reject these with 'Extra inputs are not permitted, field:
         messages[N].tool_name'. The transport's convert_messages() strips
-        them on the main loop; this hand-built summary path must mirror it."""
+        them for the loop and the summary alike (one wire projection)."""
         agent.client.chat.completions.create.return_value = _mock_response(content="Summary")
         agent._cached_system_prompt = "You are helpful."
         messages = [

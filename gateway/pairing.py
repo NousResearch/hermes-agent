@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from gateway.whatsapp_identity import expand_whatsapp_aliases, normalize_whatsapp_identifier
-from hermes_constants import get_hermes_dir, get_hermes_home
+from hermes_constants import get_hermes_dir, get_hermes_home, hermes_home_key, profile_name_for_home
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -140,6 +140,29 @@ def _read_allowlist_env(env_var: str) -> str:
     return (get_scoped_secret(env_var, "") or "").strip()
 
 
+def _refresh_bound_scope() -> None:
+    """Reload a bound scope before an allowlist is changed under the store lock: it was built before the
+    wait for that lock and may predate another request's change. No-op without a scope."""
+    from agent.secret_scope import refresh_installed_secret_scope
+
+    refresh_installed_secret_scope(get_hermes_home())
+
+
+def _read_saved_launch_allowlist(env_var: str) -> str:
+    """The launch profile's list with its ``.env`` ahead of the process env, or "" under a bound scope.
+
+    The process env misses a user that another process (``hermes pairing approve``) or the settings page
+    of a host serving several profiles added to ``.env``."""
+    from agent.secret_scope import current_secret_scope
+    from hermes_cli.profile_env import is_process_home
+    from tui_gateway.launch_profile_policy import launch_secret_scope
+
+    home = get_hermes_home()
+    if current_secret_scope() is not None or not is_process_home(home):
+        return ""
+    return launch_secret_scope(home).get(env_var) or ""
+
+
 def _configured_allowlist(platform: str):
     """``(env_var, ids)`` for a platform whose allowlist is configured, else None.
 
@@ -154,12 +177,21 @@ def _configured_allowlist(platform: str):
 def _write_allowlist_env(env_var: str, ids: list) -> None:
     """Best-effort persist (empty list removes the key); the pairing store grant still authorizes via the union."""
     with contextlib.suppress(Exception):
-        from hermes_cli.config import save_env_value, remove_env_value
+        from agent.secret_scope import current_secret_scope
+        from hermes_cli.config import env_write_refusal, save_env_value, remove_env_value
+        from hermes_cli.profile_env import is_process_home
         save_env_value(env_var, ",".join(ids)) if ids else remove_env_value(env_var)
+        # The write above leaves the process env alone once several profiles are served, and never updates the
+        # frozen launch env. The launch profile's own change has to, or the next one starts from the old list.
+        if (current_secret_scope() is None and is_process_home(get_hermes_home())
+                and env_write_refusal(env_var, "set") is None):
+            from tui_gateway.launch_profile_policy import publish_launch_env_edit
+            publish_launch_env_edit(env_var, ",".join(ids) or None)
 
 
 def _sync_allowlist_add(platform: str, user_id: str) -> None:
     """Add ``user_id`` to the platform allowlist env var IF one is configured."""
+    _refresh_bound_scope()
     configured = _configured_allowlist(platform)
     if configured is None:
         return
@@ -170,18 +202,29 @@ def _sync_allowlist_add(platform: str, user_id: str) -> None:
 
 
 def _iter_live_gateway_adapters():
-    """Yield adapters from the in-process GatewayRunner, if one is running."""
+    """Yield the active profile's own adapters from the in-process GatewayRunner, if one is running.
+    A sibling profile's bot keeps its own allowlist."""
     runner = None
     with contextlib.suppress(Exception):
         from gateway.run import _gateway_runner_ref
         runner = _gateway_runner_ref()
     if runner is None:
         return
-    mappings = [getattr(runner, "adapters", None) or {}, *(getattr(runner, "_profile_adapters", None) or {}).values()]
-    for mapping in mappings:
-        for adapter in (mapping or {}).values():
-            if adapter is not None:
-                yield adapter
+    from hermes_cli.profile_env import is_process_home
+    from hermes_cli.profiles import get_profile_dir
+    # Matched by directory: the runner keys the maps by folder name, and that folder may be a link.
+    home = get_hermes_home()
+    mapping = next((adapters for name, adapters in list((getattr(runner, "_profile_adapters", None) or {}).items())
+                    if hermes_home_key(get_profile_dir(name)) == hermes_home_key(home)), None)
+    if mapping is None:
+        # The primary map is the default profile's, or the launch profile's on a single-profile gateway.
+        name, launched = profile_name_for_home(home), is_process_home(home)
+        primary = getattr(runner, "_primary_profile_name", None) or "default"
+        if (name == "default" or (name is None and launched)) if primary == "default" else launched:
+            mapping = getattr(runner, "adapters", None)
+    for adapter in (mapping or {}).values():
+        if adapter is not None:
+            yield adapter
 
 
 def _adapter_platform_name(adapter) -> str:
@@ -236,15 +279,18 @@ def _sync_allowlist_remove(platform: str, user_id: str) -> None:
     form, so matching uses alias rules -- exact delete would leave the sender authorized.
     An unconfigured allowlist is left alone (config-only snapshots are not touched).
     """
-    configured = _configured_allowlist(platform)
-    if configured is None:
+    env_var = _allowlist_env_for_platform(platform)
+    if not env_var:
         return
-    env_var, ids = configured
-    remaining = _purge_allowlist_entries(ids, platform, user_id)
-    if len(remaining) == len(ids):
-        return  # Not present.
-    _write_allowlist_env(env_var, remaining)
-    _sync_live_adapter_allowlist_remove(platform, user_id)
+    _refresh_bound_scope()
+    # The file's list first: the process env may still hold entries the operator took out of the file.
+    for read in (_read_saved_launch_allowlist, _read_allowlist_env):
+        ids = _split_allowlist(read(env_var))
+        remaining = _purge_allowlist_entries(ids, platform, user_id)
+        if len(remaining) < len(ids):
+            _write_allowlist_env(env_var, remaining)
+            _sync_live_adapter_allowlist_remove(platform, user_id)
+            return
 
 
 def _load_json_file(path: Path) -> dict:

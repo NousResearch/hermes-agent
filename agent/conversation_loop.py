@@ -1,9 +1,7 @@
 """The agent conversation loop — extracted from ``run_agent.AIAgent``.
 
 ``run_conversation(agent, ...)`` drives one user turn (model call, tool dispatch,
-retries, fallbacks, compression, post-turn hooks). Symbols that callers patch on
-``run_agent`` (``handle_function_call``, ``_set_interrupt``, ``OpenAI``) resolve via
-``_ra`` so those patches keep working."""
+retries, fallbacks, compression, post-turn hooks)."""
 
 from __future__ import annotations
 
@@ -32,6 +30,7 @@ from agent.prompt_caching import (
     strip_anthropic_cache_control,
     strip_anthropic_tool_cache_control,
 )
+from agent.quoted_memory_block import relabel_imitated_memory_block
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
@@ -49,7 +48,8 @@ from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, per
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
-from agent.turn_failure_copy import failed_turn_notice, site_copy
+from agent.turn_failure_copy import failed_turn_notice, site_copy, stamp_turn_outcome
+from agent.turn_trace_fact import begin_turn_trace, end_turn_trace
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -59,6 +59,7 @@ from agent.turn_loop_errors import handle_outer_loop_error
 from agent.compaction.turn.preflight_flow import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
 from agent.compaction.stubs import route_change_offload
+from agent.context_engine.host import engine_overrides_hook
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
@@ -341,7 +342,7 @@ def _apply_active_turn_redirect(agent: Any, messages: list[dict[str, Any]], text
     elif visible:
         checkpoint_parts += ["Visible response before the interruption:", visible]
     checkpoint = "\n\n".join(checkpoint_parts)
-    correction = f"[Context from the interrupted assistant response]\n{checkpoint}\n\n{text}"
+    correction = f"[Context from the interrupted assistant response]\n{checkpoint}\n\n{relabel_imitated_memory_block(text)}"
 
     # The live tail is normally user or tool, so an assistant placeholder + correction
     # keeps strict alternation; if the tail is already assistant, the checkpoint is folded
@@ -463,12 +464,6 @@ def _maybe_grow_local_window(agent: Any, compressor: Any,
     except Exception as exc:
         logger.debug("local window growth check failed: %s", exc)
         return None
-
-
-def _ra():
-    """Lazy ``run_agent`` reference so patches on ``run_agent.*`` reach this code path."""
-    import run_agent
-    return run_agent
 
 
 def _nous_entitlement_message(capability: str, *, billing: bool = False) -> str:
@@ -758,7 +753,8 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
 def _restore_pinned_tools(agent, session_row) -> list:
     """Pin ``agent.tools`` to the session's persisted array (tools freeze); returns the names
     this surface built BEFORE the pin merged a previous surface's tools back in."""
-    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names
+    from gateway.session_surface import restore_tools_and_note
     built_for_this_surface = agent_tool_names(agent)
     saved_tools = session_row.get("tool_names") if session_row else None
     try:
@@ -767,7 +763,7 @@ def _restore_pinned_tools(agent, session_row) -> list:
         pin = None  # a pin hash whose row an older build's cleanup swept resolves to itself
     try:
         if pin:
-            restore_agent_tool_prefix(agent, pin)
+            restore_tools_and_note(agent, pin)
         elif session_row is not None and not getattr(agent, "_persist_disabled", False):
             # No usable pin (swept row, a session from before pins): pin what this turn sends,
             # or every later hop re-derives tools[] until the next compaction.
@@ -885,20 +881,19 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # Continuing session — reuse the exact system prompt from the
         # previous turn so the Anthropic cache prefix matches.
         agent._cached_system_prompt = stored_prompt
-        # The reused bytes may describe the surface this conversation STARTED on; correct that
-        # at the tail of the request instead of rebuilding the prompt in front of it (#104414).
-        announced_switch = stage_surface_switch_note(agent, stored_prompt, conversation_history)
         # Same contract for tools[]: pin the array to the order this session already
         # sent (tools freeze) instead of re-probing every check_fn on a fresh AIAgent.
         # The pin holds ON the announcing turn too.  tools[] is serialized AHEAD of the system
         # prompt this branch just preserved, so dropping the previous surface's toolset would
         # change the request at token 0 and re-prefill everything behind it — the exact cost
-        # #104414 is about, paid on the exact turn we are here to make cheap.  The merge still
-        # ADDS what the new surface brought (a tui -> desktop switch pays a break no freeze can
-        # avoid), and what it carries FORWARD is named in the note instead, so a tool that can
-        # only answer ``tool_error("desktop only")`` here does not read as a live capability.
+        # #104414 is about, paid on the exact turn we are here to make cheap.  Nor does the merge
+        # add what the Desktop brings to a terminal chat: its deferred tools answer through
+        # ``tool_call`` at once, the others wait for compaction (``joined_surface_names``).  What the
+        # pin carries FORWARD is named in the note, so a tool that can only answer
+        # ``tool_error("desktop only")`` here does not read as a live capability.
         built_for_this_surface = _restore_pinned_tools(agent, session_row)
-        if announced_switch:
+        # Correct the surface the reused prompt names at the request's tail (#104414), from the restored tools.
+        if stage_surface_switch_note(agent, stored_prompt, conversation_history):
             note_inert_pinned_tools(agent, built_for_this_surface)
         # Prompt-section callbacks are new-session-only; recover their frozen bytes
         # from the persisted prompt so a compression rebuild keeps them. The static
@@ -1231,15 +1226,6 @@ def _provider_overflow_exhausted_result(
     )
 
 
-def _arm_fallback_restart(agent, _retry) -> None:
-    """After a successful fallback activation: arm ``restart_with_rebuilt_messages``. Callers also
-    zero ``retry_count`` / ``compression_attempts`` and ``break`` the retry loop; the restart
-    re-enters ``prepare_iteration``, the single owner that rebinds the system prompt to the new
-    route, and rebuilds the request from it."""
-    _retry.primary_recovery_attempted = False
-    _retry.restart_with_rebuilt_messages = True
-
-
 def _ensure_cached_system_prompt_static(agent, system_message=None) -> None:
     """Rebuild ``_cached_system_prompt_static`` when caching becomes active (#72626): sessions
     restored under a cache-off primary would otherwise fall back to the legacy layout after
@@ -1310,21 +1296,6 @@ def _redecorate_prompt_cache_for_provider(
     return messages, prepared, planned_tools
 
 
-def _engine_overrides_hook(engine: Any, name: str) -> bool:
-    """True when ``engine`` implements ContextEngine hook ``name`` itself.
-
-    Non-implementing engines must pay nothing per turn; ``hasattr`` is not enough because
-    the ABC defines a no-op default. Lazy import avoids a cycle with agent.context_engine."""
-    hook = getattr(engine, name, None)
-    if engine is None or not callable(hook):
-        return False
-    try:
-        from agent.context_engine import ContextEngine as _CE
-        return getattr(hook, "__func__", None) is not getattr(_CE, name)
-    except Exception:
-        return True
-
-
 def _apply_context_engine_selection(
     agent: Any, api_messages: list[dict[str, Any]], conversation_messages: list[dict[str, Any]],
     incoming_message: Optional[dict[str, Any]], *, logger: Any,
@@ -1332,7 +1303,7 @@ def _apply_context_engine_selection(
     """Run the optional per-turn ``ContextEngine.select_context()`` hook, fail-open: any
     exception or invalid return yields ``api_messages`` unchanged; history is never mutated."""
     engine = getattr(agent, "context_compressor", None)
-    if not _engine_overrides_hook(engine, "select_context"):
+    if not engine_overrides_hook(engine, "select_context"):
         return api_messages
 
     session_label = getattr(agent, "session_id", None) or "-"
@@ -1385,7 +1356,7 @@ def _notify_context_engine_turn_complete(
     observe_turn(engine, messages, usage, turn_id=meta.get("turn_id"), task_id=meta.get("task_id"),
                  api_call_count=meta.get("api_call_count", 0), interrupted=meta.get("interrupted", False),
                  failed=meta.get("failed", False), turn_exit_reason=meta.get("turn_exit_reason"))
-    if not _engine_overrides_hook(engine, "on_turn_complete"):
+    if not engine_overrides_hook(engine, "on_turn_complete"):
         return
     try:
         # Structural clones: dict(m) would let a hook write into nested containers of the
@@ -1503,12 +1474,15 @@ class _LoopState:
     api_duration: Any = None
     assistant_message: Any = None
     _iteration_budget_charged: bool = False
+    # The turn's recall-visibility state: the live builder always seeds TurnContext.turn_recall (_CTX_FIELDS).
+    # Last and optional so a keyword builder that predates it keeps working: None judges each request afresh.
+    _turn_recall: Any = None
 
 
 # _LoopState fields seeded from TurnContext (same name minus the leading underscore).
 _CTX_FIELDS = frozenset({
     "user_message", "original_user_message", "conversation_history", "effective_task_id", "turn_id",
-    "_should_review_memory", "_plugin_user_context", "_ext_prefetch_cache", "messages",
+    "_should_review_memory", "_plugin_user_context", "_ext_prefetch_cache", "_turn_recall", "messages",
     "active_system_prompt", "current_turn_user_idx", "_preflight_compression_blocked", "_spoken_reply_note",
 })
 # Keyword names each phase helper takes (minus ``agent``), cached per function object.
@@ -1681,7 +1655,6 @@ def _run_conversation_turn(
             summarize_user_message_for_log=_summarize_user_message_for_log,
             set_session_context=set_session_context,
             set_current_write_origin=set_current_write_origin,
-            ra=_ra,
             title_user_message=title_user_message,
         )
     except PreflightCompressionTimedOut as _preflight_timeout_exc:
@@ -1797,11 +1770,11 @@ def run_conversation(
 ) -> dict[str, Any]:
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
 
-    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted,
-    tool-limit, preflight timeout, codex runtime — passes through here, so the
-    ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
-    addresses, after every history rewrite.
-    """
+    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted, tool-limit,
+    preflight timeout, codex runtime — passes through here, so the ``{turn_id, current_turn_user_idx}``
+    pair is stamped beside the exact ``messages`` it addresses, after every history rewrite, and the
+    one turn-outcome verdict (``classify_turn_outcome``) is stamped once as ``turn_outcome``, and the optional
+    ``turn_trace_callback`` gets its one ``TurnTraceFact``."""
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
@@ -1818,6 +1791,7 @@ def run_conversation(
     agent._hold_silence_reply = hold_silence_reply is True
     begin_turn_steering(agent)
     turn_tool_tally.reset(agent)
+    trace_baseline = begin_turn_trace(agent)  # None (no allocation) without a turn_trace_callback
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
@@ -1857,11 +1831,14 @@ def run_conversation(
     result = export_current_turn_boundary(agent, result, user_message)
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
+    stamp_turn_outcome(result)
     turn_tool_tally.export(agent, result)
     turn_retry_receipt.export(agent, result)
     _close_durable_failed_turn(agent, result)
     from agent.reply_delivery import export_pending_reply
     export_pending_reply(agent, result)
+    # After every export, so the fact sees the final result of every returned turn (early ones included).
+    end_turn_trace(agent, trace_baseline, result)
     return result
 
 

@@ -26,6 +26,7 @@ import {
   setUnlistedSessionOwnerRows
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $userSessionOpenRevision, _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import type { SessionTile } from '@/store/session-states'
 import type * as SessionStatesModule from '@/store/session-states'
@@ -602,6 +603,7 @@ describe('focusWorkspaceOwnerSessionTile', () => {
     forgetActivePane(workspaceScopeKey('bots', 'bot:a'))
     $layoutTree.set(null)
     $sessionTiles.set([])
+    _resetUserSessionOpenForTests()
   })
 
   it('reports null for an owner with no open tile — the caller opens something', () => {
@@ -619,8 +621,22 @@ describe('focusWorkspaceOwnerSessionTile', () => {
     )
     rememberActivePane(workspaceScopeKey('bots', 'bot:a'), tilePane('older-thread'))
 
+    const before = $userSessionOpenRevision.get()
+
     expect(focusWorkspaceOwnerSessionTile('bot:a')).toBe('older-thread')
     expect(findGroupOfPane($layoutTree.get()!, tilePane('older-thread'))?.active).toBe(tilePane('older-thread'))
+    expect($userSessionOpenRevision.get()).toBe(before + 1)
+  })
+
+  it('does not record an explicit open when no owned tile is fronted (miss or stale-only prune)', () => {
+    openSessionTile('thread', 'center', 'workspace', undefined, botA)
+    $layoutTree.set(group(['workspace', tilePane('thread')], { active: 'workspace', id: 'main' }))
+
+    const before = $userSessionOpenRevision.get()
+
+    expect(focusWorkspaceOwnerSessionTile('bot:b')).toBeNull()
+    expect(focusWorkspaceOwnerSessionTile('bot:a', undefined, [])).toBeNull()
+    expect($userSessionOpenRevision.get()).toBe(before)
   })
 
   it('falls back to the most recently opened tab when nothing is remembered', () => {

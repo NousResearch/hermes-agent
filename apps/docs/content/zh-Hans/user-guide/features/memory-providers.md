@@ -1,7 +1,7 @@
 ---
 sidebar_position: 4
 title: "Memory Providers"
-description: "外部记忆提供者插件 — Honcho、OpenViking、Mem0、Hindsight、Holographic、Supermemory、ByteRover、RetainDB"
+description: "外部记忆提供者插件 — Honcho、OpenViking、Mem0、Hindsight、EverOS、Holographic、Supermemory、ByteRover、RetainDB"
 ---
 
 # Memory Providers
@@ -22,7 +22,7 @@ hermes memory off        # 禁用外部提供者
 
 ```yaml
 memory:
-  provider: openviking   # 或 honcho, mem0, hindsight, holographic, supermemory, byterover, retaindb
+  provider: openviking   # 或 honcho, mem0, hindsight, everos, holographic, supermemory, byterover, retaindb
 ```
 
 ## 工作原理
@@ -524,6 +524,51 @@ Base URL 优先级为 `supermemory.json` → `SUPERMEMORY_BASE_URL` → `https:/
 
 ---
 
+### EverOS
+
+:::info[插件目录]
+EverOS 由 [EverMind AI](https://github.com/EverMind-AI/EverOS/tree/main/plugins/hermes) 维护，通过[插件目录](./plugins.md)安装（`hermes plugins install everos`）。
+:::
+
+本地优先、原生 Markdown 存储的长期记忆提供者，由本地 EverOS 服务（`~/.everos/`）驱动。所有记忆以可读可编辑的纯 Markdown 文件保存，配合本地 SQLite 与 LanceDB 索引实现混合检索（向量 + BM25 + 标量过滤），并区分用户画像/情景记忆与智能体案例/技能双轨。每轮自动召回与捕获，不向模型注入额外工具定义。
+
+| | |
+|---|---|
+| **最适合** | 本地优先、透明可审阅的纯 Markdown 记忆，并跨多个编程与自主智能体共享 |
+| **依赖** | `hermes plugins install everos`（Hermes 侧零额外 Python 依赖）+ 本地 `everos` 服务（`pip install everos && everos init`） |
+| **数据存储** | 本地 Markdown 文件 + SQLite / LanceDB 索引（`~/.everos/`） |
+| **费用** | 免费（Apache-2.0 开源；使用你在 `~/.everos/everos.toml` 中配置的 LLM/Embedding 提供商） |
+
+**工具：** 无（每轮自动预取与捕获，零工具 Schema 开销）
+
+**安装：**
+```bash
+# 1. 安装并初始化 EverOS（在 ~/.everos/everos.toml 中配置 LLM/Embedding）
+pip install everos && everos init
+
+# 2. 从插件目录安装 Hermes 提供者
+hermes plugins install everos
+hermes memory setup     # 选择 "everos"
+hermes memory status    # 确认提供者已激活且 EverOS 健康
+```
+
+若本地 EverOS 未启动，插件可在智能体启动时按配置自动拉起服务（仅透传基础系统路径/区域变量与 `EVEROS_*` 配置，不会透传 Hermes 的模型密钥）。你也可以将 EverOS 的 `[llm].base_url` 指向 Hermes 的[订阅代理](./subscription-proxy.md)（`http://127.0.0.1:8645/v1`），直接复用 Hermes 托管订阅而无需额外配置静态 LLM API Key。
+
+**配置：** `$HERMES_HOME/everos.json`（由 `hermes memory setup` 生成）
+
+| 键 | 默认值 | 描述 |
+|-----|---------|-------------|
+| `base_url` | `http://127.0.0.1:8000` | 本地 EverOS HTTP API 地址 |
+| `user_id` | 系统账号名 | 用户记忆轨的开发者身份标识 |
+| `agent_id` | `hermes` | 智能体案例/技能轨的共享标识 |
+| `query_max_units` | `500` | 召回查询加权长度上限（中日韩字符计 2 单位） |
+| `everos_dir` | — | 可选的 EverOS 源码目录，用于自动启动其虚拟环境 |
+| `start_cmd` | `everos server start` | 端点未监听时的自动启动命令 |
+
+完整说明参见 [EverOS Hermes 插件 README](https://github.com/EverMind-AI/EverOS/tree/main/plugins/hermes#readme)。
+
+---
+
 ## 提供者对比
 
 | 提供者 | 存储 | 费用 | 工具数 | 依赖 | 独特特性 |
@@ -534,6 +579,7 @@ Base URL 优先级为 `supermemory.json` → `SUPERMEMORY_BASE_URL` → `https:/
 | **Hindsight** | 云端/本地 | 免费/付费 | 3 | `hindsight-client` | 知识图谱 + reflect 合成 |
 | **Holographic** | 本地 | 免费 | 2 | 无 | HRR 代数 + 信任评分 |
 | **Supermemory** | 云端/自托管 | 免费/付费 | 4 | `supermemory` | 上下文隔离 + 会话图谱导入 + 多容器 |
+| **EverOS** | 本地（Markdown） | 免费 | 0（自动） | `hermes plugins install everos` + 服务器 | 纯 Markdown 透明存储 + 混合检索 + 用户/智能体双轨 |
 | **ByteRover**（Hermes Labs，不提供支持） | 本地/云端 | 免费/付费 | 3 | `hermes plugins install byterover` + `brv` CLI | 预压缩提取 |
 | **RetainDB**（Hermes Labs，不提供支持） | 云端 | 付费 | 10 | `hermes plugins install retaindb` | 增量压缩 |
 
@@ -542,7 +588,7 @@ Base URL 优先级为 `supermemory.json` → `SUPERMEMORY_BASE_URL` → `https:/
 每个提供者的数据按 [智能体](../profiles.md) 隔离：
 
 - **本地存储提供者**（Holographic、ByteRover）使用 `$HERMES_HOME/` 路径，各智能体路径不同
-- **配置文件提供者**（Honcho、Mem0、Hindsight、Supermemory）将配置存储在 `$HERMES_HOME/` 中，每个智能体拥有独立凭证
+- **配置文件提供者**（Honcho、Mem0、Hindsight、Supermemory、EverOS）将配置存储在 `$HERMES_HOME/` 中，每个智能体拥有独立凭证
 - **云端提供者**（RetainDB）自动派生智能体范围的项目名称
 - **环境变量提供者**（OpenViking）通过每个智能体的 `.env` 文件配置
 

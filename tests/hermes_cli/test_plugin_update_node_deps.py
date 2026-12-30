@@ -7,9 +7,11 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
+from pm.workspace import install_node_sidecar as _install_node_sidecar
 from tests.hermes_cli import test_plugin_update_review as _review
 from tests.pm import test_plugin_survival_contract as _survival
 
@@ -491,8 +493,13 @@ def test_an_update_without_npm_keeps_the_installed_node_packages(plugin, npm, mo
     assert link.read_text(encoding="utf-8") == "old"
 
 
-@CLONED_LAYOUTS
-def test_a_linked_node_modules_stays_a_link(plugin, npm, tmp_path):
+@ALL_LAYOUTS
+def test_a_linked_node_modules_stays_a_link_until_a_yes_at_enable(plugin, npm, monkeypatch, tmp_path):
+    import shutil
+
+    import pm
+    from pm import workspace
+
     _with_node(plugin, enabled=False)
     shared = tmp_path / "shared-modules"
     (plugin.target / "node_modules").rename(shared)
@@ -502,6 +509,30 @@ def test_a_linked_node_modules_stays_a_link(plugin, npm, tmp_path):
     _dashboard()
 
     assert (plugin.target / "node_modules").is_symlink() and (plugin.target / "node_modules" / "old").is_file()
+    acquire = pm.ensure
+
+    class Npm:
+        env = {}
+
+        def run(self, argv, *, cwd, **_kwargs):
+            """Empty node_modules in place, as `npm ci` does, then build a new one."""
+            modules = Path(cwd) / "node_modules"
+            for entry in modules.iterdir() if modules.is_dir() else ():
+                shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+            modules.mkdir(exist_ok=True)
+            (modules / "fresh").write_text("new", encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(workspace, "install_node_sidecar", _install_node_sidecar)
+    monkeypatch.setattr(pm, "ensure", lambda name, **kwargs: Npm() if name == "npm" else acquire(name, **kwargs))
+    monkeypatch.setattr(pm, "npm_command", lambda env=None, **_kwargs: ("npm", env))
+
+    assert len(_enable_answering(monkeypatch, "y")) == 1
+
+    assert [(path.name, path.read_text(encoding="utf-8")) for path in shared.iterdir()] == [("old", "old")]
+    assert not (plugin.target / "node_modules").is_symlink()
+    assert [path.name for path in (plugin.target / "node_modules").iterdir()] == ["fresh"]
+    assert PENDING not in _record()
 
 
 @CLONED_LAYOUTS

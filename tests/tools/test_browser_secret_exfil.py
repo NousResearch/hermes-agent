@@ -55,11 +55,19 @@ class TestBrowserSecretExfil:
         assert "Blocked" in exec_blocked["error"]
 
     def test_local_browser_allows_opaque_sensitive_query_param(self):
-        """Local browser/CDP sessions may navigate magic-link style URLs."""
+        """Local browser/CDP sessions may navigate magic-link style URLs.
+
+        A local backend enforces the private-address floor like any other backend, so the host has to
+        resolve to a public address for the navigation to pass. The opaque credential-shaped query
+        param is not what is refused here.
+        """
         from tools.browser_url_policy import evaluate_url_safety
 
         with patch("browser.session_cloud.is_local_backend", return_value=True), \
-             patch("tools.browser_url_policy.check_website_access", return_value=None):
+             patch("tools.browser_url_policy.check_website_access", return_value=None), \
+             patch("socket.getaddrinfo", return_value=[
+                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+             ]):
             result = evaluate_url_safety("https://example.com/callback?token=opaque-oauth-code")
 
         assert result is None

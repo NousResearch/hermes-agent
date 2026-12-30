@@ -1,7 +1,10 @@
 """SSRF checks respect local-backend mode and the allow_private_urls setting.
 
-Local backends (headless Chromium without a cloud provider, local terminal) skip the private-address
-floor — the agent already has full local-network access via the terminal tool.
+Local backends (headless Chromium without a cloud provider, local terminal) enforce the private-address
+floor too — a local backend must not become the bypass for loopback / RFC1918 / VPC / Docker / CGNAT
+targets. The floor lifts only when the owner explicitly opts in with ``browser.allow_private_urls: true``.
+
+Cloud backends (Browserbase, Browser Use) enforce it by default. Users can opt out for cloud mode via — the agent already has full local-network access via the terminal tool.
 
 Cloud backends (Browserbase, Browser Use) enforce it by default. Users can opt out for cloud mode via
 ``browser.allow_private_urls: true``. Cloud metadata endpoints are refused unconditionally.
@@ -48,12 +51,23 @@ class TestPreNavigationSsrf:
 
         assert evaluate_url_safety(self.PRIVATE_URL) is None
 
-    # -- Local mode: SSRF skipped ----------------------------------------------
+    # -- Local mode: the private-address floor still applies --------------------
 
-    def test_local_allows_private_url(self, monkeypatch):
-        """Local backends skip SSRF — private URLs are always allowed."""
+    def test_local_blocks_private_url(self, monkeypatch):
+        """A local backend must not become the bypass for the private-address floor."""
         monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: True)
         monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: False)
+        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: False)
+
+        result = evaluate_url_safety(self.PRIVATE_URL)
+
+        assert result is not None
+        assert "private or internal address" in result["error"]
+
+    def test_local_allows_private_url_when_setting_true(self, monkeypatch):
+        """The owner opt-in (browser.allow_private_urls) lifts the floor for a local backend too."""
+        monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: True)
+        monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: True)
         monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: False)
 
         assert evaluate_url_safety(self.PRIVATE_URL) is None

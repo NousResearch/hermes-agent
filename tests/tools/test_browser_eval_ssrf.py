@@ -96,14 +96,22 @@ def test_raw_cdp_keeps_the_metadata_floor_when_the_private_guard_is_off(monkeypa
     monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: local_backend)
     monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: allow_private)
     guard = browser_cdp_tool._browser_cdp_private_guard
+    # The private-address floor is enforced for every backend; only the owner opt-in
+    # (browser.allow_private_urls) lifts it. A local backend is not a bypass.
     for method in ("Page.navigate", "Target.createTarget", "Network.loadNetworkResource", "Fetch.continueRequest"):
         assert "cloud metadata" in guard(method=method, params={"url": "http://169.254.169.254/latest/meta-data/"})
-        assert guard(method=method, params={"url": "http://192.168.1.5/"}) is None
+        if allow_private:
+            assert guard(method=method, params={"url": "http://192.168.1.5/"}) is None
+        else:
+            assert "private or internal address" in (guard(method=method, params={"url": "http://192.168.1.5/"}) or "")
     for template in ("location.href='{}'", "fetch('{}').then(r => r.text())"):
         metadata = {"expression": template.format("http://169.254.169.254/latest/meta-data/")}
         assert "cloud metadata" in guard(method="Runtime.evaluate", params=metadata)
         lan = {"expression": template.format("http://192.168.1.5/")}
-        assert guard(method="Runtime.evaluate", params=lan) is None
+        if allow_private:
+            assert guard(method="Runtime.evaluate", params=lan) is None
+        else:
+            assert "private or internal address" in (guard(method="Runtime.evaluate", params=lan) or "")
 
 
 @pytest.fixture
@@ -127,7 +135,7 @@ def test_raw_cdp_url_params_are_screened_even_when_the_open_page_is_public(cdp_g
     for method, params in calls:
         assert "cloud metadata" in cdp_guard(method=method, params=params)
     loopback = {"frameId": "F", "url": "http://127.0.0.1:8080/", "options": {}}
-    assert (cdp_guard(method="Network.loadNetworkResource", params=loopback) is None) == local_backend
+    assert cdp_guard(method="Network.loadNetworkResource", params=loopback) is not None
     public = {"frameId": "F", "url": "https://93.184.216.34/", "options": {}}
     assert cdp_guard(method="Network.loadNetworkResource", params=public) is None
     # Typing a URL fetches nothing: text input stays allowed, metadata and LAN addresses alike.
@@ -196,10 +204,10 @@ def test_raw_cdp_reads_the_host_after_userinfo(cdp_guard, local_backend):
     raw = {"frameId": "F", "url": "http://1.1.1.1]@169.254.169.254/latest/", "options": {}}
     assert "cloud metadata" in cdp_guard(method="Network.loadNetworkResource", params=raw)
     loopback = {"functionDeclaration": "() => fetch('http://1.1.1.1)@127.0.0.1:8080/')"}
-    assert (cdp_guard(method="Runtime.callFunctionOn", params=loopback) is None) == local_backend
+    assert cdp_guard(method="Runtime.callFunctionOn", params=loopback) is not None
     # The literal as cut is still read too: an address after an unquoted href does not hide the href.
     href = {"functionDeclaration": "() => el.innerHTML = '<a href=http://127.0.0.1:8080>me@93.184.216.34</a>'"}
-    assert (cdp_guard(method="Runtime.callFunctionOn", params=href) is None) == local_backend
+    assert cdp_guard(method="Runtime.callFunctionOn", params=href) is not None
     # An @ after the authority ended (path, query) leaves the host alone.
     path = {"frameId": "F", "url": "https://93.184.216.34/a)@169.254.169.254/", "options": {}}
     assert cdp_guard(method="Network.loadNetworkResource", params=path) is None

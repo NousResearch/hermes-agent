@@ -6,6 +6,7 @@ import { deBoot } from './de_boot'
 import { deCatalog } from './de_catalog'
 import { deClarify } from './de_clarify'
 import { deCloudSignIn } from './de_cloud_sign_in'
+import { deComposerPrefs } from './de_composer_prefs'
 import { deConnectorAccounts } from './de_connector_accounts'
 import { deConnectorCard } from './de_connector_card'
 import { deCronControl } from './de_cron_control'
@@ -1211,9 +1212,7 @@ export const deOverrides = {
       backdropDesc: 'Das zarte Statuenbild hinter der Konversation.',
       edgeHoverRevealTitle: 'Versteckte Seitenleisten beim Hover am Rand einblenden',
       edgeHoverRevealDesc: 'Beim Zeigen auf einen Fensterrand gleitet eine ausgeblendete Seitenleiste oder Dateien-Leiste ein. Ausgeschaltet bleiben sie zu, bis du die Schaltfläche oder Tastenkombination verwendest.',
-      composerAutopredictTitle: 'Automatische Vorschläge im Eingabefeld',
-      composerAutopredictDesc:
-        'Beim Tippen Ergänzungen aus früheren Prompts und Vorschläge für die nächste Nachricht als blassen Text anzeigen.',
+      ...deComposerPrefs,
       userBubbleTitle: 'Nachrichten-Blase',
       userBubbleDesc:
         'Wie durchsichtig Ihre eigenen Nachrichten sind. Bei 0 deckend; bei 100 bleibt nur die Kontur übrig.',

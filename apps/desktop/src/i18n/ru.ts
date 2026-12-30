@@ -7,6 +7,7 @@ import { ruApproval } from './ru_approval'
 import { ruBoot } from './ru_boot'
 import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
 import { ruClarify } from './ru_clarify'
+import { ruComposerPrefs } from './ru_composer_prefs'
 import { ruConnectors } from './ru_connectors'
 import { ruCronControl } from './ru_cron_control'
 import { ruDesktopHalf } from './ru_desktop_half'
@@ -694,9 +695,7 @@ export const ruOverrides = {
       backdropDesc: 'Блёклый силуэт позади диалога.',
       edgeHoverRevealTitle: 'Показывать скрытые боковые панели при наведении на край',
       edgeHoverRevealDesc: 'Наведение на край окна выдвигает скрытую боковую панель или панель файлов. Если выключено, они остаются закрытыми до нажатия кнопки или сочетания клавиш.',
-      composerAutopredictTitle: 'Автоподсказки в поле ввода',
-      composerAutopredictDesc:
-        'Показывать при вводе призрачные дополнения из прошлых запросов и подсказки для следующего сообщения.',
+      ...ruComposerPrefs,
       userBubbleTitle: 'Пузырь сообщения',
       userBubbleDesc: 'Насколько прозрачны ваши сообщения. 0 — сплошная заливка, 100 — остаётся только контур.',
       textDirectionTitle: 'Направление текста',

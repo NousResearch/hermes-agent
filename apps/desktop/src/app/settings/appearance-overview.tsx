@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
+import { $composerSpellcheck, setComposerSpellcheck } from '@/store/composer-spellcheck'
 import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
@@ -48,6 +49,7 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
   const ownsArtwork = themeName === defaultThemeName
   const chatTextScale = useStore($chatTextScale)
   const composerAutopredict = useStore($composerAutopredict)
+  const composerSpellcheck = useStore($composerSpellcheck)
   const edgeHoverReveal = useStore($edgeHoverReveal)
   const tipsEnabled = useStore($tipsEnabled)
   const toursEnabled = useStore($toursEnabled)
@@ -115,6 +117,13 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
               id={settingElementId(ids.composerAutopredict)}
               label={t.settings.appearance.composerAutopredictTitle}
               onChange={setComposerAutopredict}
+            />
+            <ToggleRow
+              checked={composerSpellcheck}
+              description={t.settings.appearance.composerSpellcheckDesc}
+              id={settingElementId(ids.composerSpellcheck)}
+              label={t.settings.appearance.composerSpellcheckTitle}
+              onChange={setComposerSpellcheck}
             />
             <ListRow
               action={

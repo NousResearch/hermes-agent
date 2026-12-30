@@ -4,10 +4,12 @@ import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { composerTextEntryProps } from '@/app/chat/composer/touch-text-entry'
 import { en } from '@/i18n/en'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
+import { $composerSpellcheck } from '@/store/composer-spellcheck'
 import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $portalSidebarStyle, setPortalSidebarStyle } from '@/store/portal-sidebar-style'
 import { $shellChoice } from '@/store/shell-variant'
@@ -98,6 +100,31 @@ describe('Appearance overview composer autopredict', () => {
 
     expect($composerAutopredict.get()).toBe(true)
     expect(localStorage.getItem('hermes.desktop.composerAutopredict.v1')).toBe('true')
+  })
+})
+
+describe('Appearance overview composer spellcheck', () => {
+  it('renders the Switch off, and turning it on only marks words', () => {
+    const { container } = renderOverview()
+    const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.composerSpellcheck))!
+    const toggle = within(row).getByRole('switch')
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(composerTextEntryProps(false, $composerSpellcheck.get()).spellCheck).toBe(false)
+
+    fireEvent.click(toggle)
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    // macOS substitutes smart quotes and dashes when both gates are open.
+    expect(composerTextEntryProps(false, $composerSpellcheck.get())).toEqual({
+      autoCapitalize: 'off',
+      autoCorrect: 'off',
+      spellCheck: true
+    })
+
+    fireEvent.click(toggle)
+    platform.mockRestore()
   })
 })
 

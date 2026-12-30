@@ -7,7 +7,6 @@ import os
 import stat
 import sys
 import threading
-import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,6 +20,7 @@ import hermes_logging
 # (the #44873 fix) but keeps stdlib RotatingFileHandler on POSIX, so importing
 # the name from the module under test keeps the two in lockstep.
 from hermes_logging import RotatingFileHandler
+from tests.waiting import wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -1083,10 +1083,7 @@ def test_file_handler_close_never_holds_its_lock_while_taking_the_logging_module
 
     with logging._lock:  # as dictConfig's configure() does across _clearExistingHandlers()
         closer.start()
-        deadline = time.monotonic() + 10
-        while not stream.closed and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert stream.closed, "the close never got as far as the file"
+        wait_until(lambda: stream.closed, timeout=10, what="log stream closed")
         acquired = handler.lock.acquire(timeout=5)  # logging.shutdown -> h.acquire()
         if acquired:
             handler.lock.release()

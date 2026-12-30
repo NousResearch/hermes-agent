@@ -1045,10 +1045,10 @@ def _reasoning_details_blocks(msg: dict, claude: bool, own: bool = False) -> lis
     for d in msg.get("reasoning_details") or []:
         if not isinstance(d, dict):
             continue
-        if d.get("type") == "thinking" and isinstance(d.get("thinking"), str) and d["thinking"].strip():
-            if (claude or own) and d.get("signature"):
+        if d.get("type") == "thinking" and isinstance(d.get("thinking"), str):
+            if (claude or own) and d.get("signature"):  # empty text is omitted thinking: the signature still replays
                 blocks.append(_reasoning_text_block(d["thinking"], d["signature"]))
-            elif not claude:
+            elif not claude and d["thinking"].strip():
                 blocks.append(_reasoning_text_block(d["thinking"], None))
         elif d.get("type") == "redacted_thinking" and (
                 block := _redacted_reasoning_block(d.get("data") or d.get("redactedContentBase64"))):

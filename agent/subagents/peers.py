@@ -85,9 +85,17 @@ def wire_batch_peers(children: list[tuple]) -> None:
         child._delegate_peer_budget = budget
         if child.tools is None:
             child.tools = []
-        child.tools.append(message_peer_tool_schema())
-        if isinstance(getattr(child, "valid_tool_names", None), set):
-            child.valid_tool_names.add(MESSAGE_PEER_TOOL_NAME)
+        names = getattr(child, "valid_tool_names", None)
+        restore_peer_tool(child, child.tools, names if isinstance(names, set) else set())
+
+
+def restore_peer_tool(agent: Any, tools_list: list, name_set: set) -> None:
+    """Add ``message_peer`` for a child wired into a batch; no-op for any other agent. The tool is never registered,
+    so a registry-derived rebuild of a child's tools (MCP refresh, compaction) drops it and must call this."""
+    if not isinstance(getattr(agent, "_delegate_peers", None), dict) or MESSAGE_PEER_TOOL_NAME in name_set:
+        return
+    tools_list.append(message_peer_tool_schema())
+    name_set.add(MESSAGE_PEER_TOOL_NAME)
 
 
 def peer_brief_note(child: Any) -> str:
@@ -138,7 +146,9 @@ def message_peer_tool(agent: Any, to: str = "", message: str = "") -> str:
     with _active_subagents_lock:
         for label in targets:
             record = _active_subagents.get(roster[label])
-            recipient = record.get("agent") if record and record.get("accepting_steer") else None
+            # A queued sibling has not started: its note waits on the child and rides its first tool result.
+            reachable = record and (record.get("accepting_steer") or record.get("status") == "queued")
+            recipient = record.get("agent") if reachable else None
             (running if recipient is not None else finished).append((label, recipient))
         remaining = budget.get("remaining", 0)
         if running and len(running) > remaining:

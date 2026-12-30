@@ -1282,8 +1282,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max parallel children per batch AND concurrent background units (async beyond it runs sync). Floor 1.
         "max_concurrent_children": 10,
         "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
-        # Return one message per call unless each task (or group) should wake the orchestrator separately.
-        "independent_completions": False,
+        "independent_completions": False,  # one message per call; true = each task (or group) wakes the orchestrator
         "peer_messages": False,  # true = batch siblings get message_peer to share findings mid-run
         "gateway_mode": "auto",  # gateway: inline (join in the turn) | background | auto = inline where interim msgs are off
         # Orchestrator role controls. Depth floored at 1, no ceiling; each level multiplies cost.

@@ -10,6 +10,7 @@ from agent.plugin_live_notes import attach_to_tool_message
 from agent.prompt_builder import STEER_MARKER_OPEN
 from agent.subagents import config as delegate_tool_config, peers
 from agent.subagents.registry import _active_subagents, _active_subagents_lock
+from agent.tool_snapshot import refresh_agent_mcp_tools
 
 
 def _batch(n):
@@ -80,3 +81,34 @@ def test_note_rides_running_siblings_next_tool_result_without_user_authority(mon
     tail = {"role": "tool", "tool_call_id": "c3", "content": "later"}
     attach_to_tool_message(running, tail)
     assert tail["content"] == "later"  # a refused note never reaches the sibling
+
+
+def test_tool_refresh_keeps_message_peer(monkeypatch):
+    """With an MCP server configured, a child's first turn rebuilds its tools from the registry, where
+    ``message_peer`` never is: a wired child keeps it (schema and dispatch name), any other agent gains none."""
+    monkeypatch.setattr(delegate_tool_config, "_load_config", lambda: {"peer_messages": True})
+    batch = _batch(2)
+    peers.wire_batch_peers(batch)
+    wired, plain = batch[0][2], _batch(1)[0][2]
+    for child in (wired, plain):
+        child.enabled_toolsets, child.disabled_toolsets = ["file"], None
+        for _ in range(2):
+            refresh_agent_mcp_tools(child, quiet_mode=True)
+        names = [t["function"]["name"] for t in child.tools]
+        assert "read_file" in names and names.count(peers.MESSAGE_PEER_TOOL_NAME) == int(child is wired)
+        assert (peers.MESSAGE_PEER_TOOL_NAME in child.valid_tool_names) is (child is wired)
+
+
+def test_a_sibling_waiting_to_start_gets_the_note_on_its_first_tool_result(monkeypatch, live):
+    monkeypatch.setattr(delegate_tool_config, "_load_config", lambda: {"peer_messages": True})
+    batch = _batch(2)
+    peers.wire_batch_peers(batch)
+    sender, waiting = (c for _, _, c in batch)
+    live(sender), live(waiting, accepting=False)
+    with _active_subagents_lock:
+        _active_subagents[waiting._subagent_id]["status"] = "queued"
+    out = json.loads(peers.message_peer_tool(sender, "task-2", "the port is 8443"))
+    assert out["queued_for"] == ["task-2"] and out["already_finished"] == []
+    row = {"role": "tool", "tool_call_id": "c1", "content": "body"}
+    attach_to_tool_message(waiting, row)
+    assert "the port is 8443" in row["content"]

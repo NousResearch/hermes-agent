@@ -579,3 +579,32 @@ async def test_hot_added_profile_cannot_double_claim_a_live_secondary_token(tmp_
         await runner.reconcile_served_profiles()
     fp = GatewayRunner._adapter_credential_fingerprint(_Adapter("shared"))
     assert seen_claims["dupe"].get((Platform.DISCORD, fp)) == "alpha"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_ignores_inode_renumbering_without_a_file_change(tmp_path, monkeypatch):
+    """virtiofs may renumber guest inodes, even though the host did not edit the file."""
+    from utils import files as file_utils
+
+    runner, home = _runner(tmp_path, monkeypatch)
+    profile = _mkprofile(home, "alpha", "DISCORD_BOT_TOKEN=old-token\n")
+    _boot(runner, home)
+
+    with patch("hermes_cli.profiles.get_active_profile_name", return_value="default"):
+        await runner._start_secondary_profile_adapters()
+        adapter = runner._profile_adapters["alpha"][Platform.DISCORD]
+        original_signature = file_utils.file_signature
+
+        def renumbered_signature(st):
+            mtime, size, inode, ctime = original_signature(st)
+            return mtime, size, inode + 1, ctime
+
+        monkeypatch.setattr(file_utils, "file_signature", renumbered_signature)
+        result = await runner.reconcile_served_profiles(reason="watcher")
+        assert result["rescanned"] == []
+        assert runner._profile_adapters["alpha"][Platform.DISCORD] is adapter
+
+        (profile / ".env").write_text("DISCORD_BOT_TOKEN=new-token\n", encoding="utf-8")
+        result = await runner.reconcile_served_profiles(reason="watcher")
+        assert result["rescanned"] == ["alpha"]
+        assert runner._profile_adapters["alpha"][Platform.DISCORD] is not adapter

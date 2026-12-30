@@ -11,6 +11,8 @@ import { DOCS_URL } from '@/lib/docs'
 import type * as ExternalLinkModule from '@/lib/external-link'
 import { openExternalLink } from '@/lib/external-link'
 import { $commandPaletteOpen, $commandPalettePage, $commandPaletteSeed } from '@/store/command-palette'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
@@ -101,6 +103,8 @@ afterEach(() => {
   previewInterfaceMode(null)
   $activeGatewayProfile.set('default')
   $connection.set(null)
+  $connectionsRegistry.set(null)
+  $fleetRoster.set(null)
   $settingsHomeBannerDismissed.set(false)
   $commandPaletteOpen.set(false)
   $commandPalettePage.set(null)
@@ -191,6 +195,40 @@ describe('the full-page Settings home (HADESK-440)', () => {
     expect(params.get('agentProfile')).toBe('research')
     expect(params.get('connection')).toBe('studio-mac')
     expect(agentSettingsPage(params)).toEqual({ kind: 'legacy', section })
+  })
+
+  const agentHeading = () => within(home()).getByRole('heading', { name: /^Settings for / }).textContent
+
+  it('names the machine in the agent heading before that machine has listed its agents', () => {
+    $connectionsRegistry.set({
+      connections: [
+        { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
+        { id: 'srv', kind: 'remote', label: 'Studio', tokenPreview: null, tokenSet: false }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2
+    })
+    $connection.set({ connectionId: 'srv' } as HermesConnection)
+    $activeGatewayProfile.set('research')
+    renderSettings('/settings')
+
+    expect(agentHeading()).toBe('Settings for research · Studio')
+  })
+
+  it('names the active agent, not an alias that the same profile serves', () => {
+    const row = { connectionId: 'local', connectionKind: 'local', connectionLabel: 'This device' }
+    $fleetRoster.set({
+      agents: [
+        { ...row, handle: 'alpha', profile: 'alpha', targetProfile: 'default' },
+        { ...row, handle: 'default', profile: 'default' }
+      ],
+      primaryConnectionId: 'local',
+      sources: []
+    } as unknown as NonNullable<typeof $fleetRoster.value>)
+    renderSettings('/settings')
+
+    expect(agentHeading()).toBe('Settings for Hermes')
   })
 
   it('names Backup & Transfer as Backup on a Hermes Cloud-served Webapp, and opens its tab', () => {

@@ -158,6 +158,7 @@ def run(leg):
         leg.shot(f"{name}-home")
         clicks = reach(leg, "approvals.timeout")
         leg.record(f"{name}_path", " > ".join(clicks))
+        leg.record(f"{name}_page_trail", leg.eval("document.querySelector('.portal-page-breadcrumb')?.innerText ?? null"))
         if "NOT FOUND" in clicks:
             leg.shot(f"{name}-timeout")
             continue

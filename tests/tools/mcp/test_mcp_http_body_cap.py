@@ -11,7 +11,15 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 
-from tools.mcp.errors import _is_session_expired_error, _make_mcp_body_cap_transport
+import time
+
+from tools.mcp.errors import (
+    MCP_LOCAL_OVERFLOW_CODE,
+    _TOOL_CALL_STATUSES,
+    _is_session_expired_error,
+    _make_http_rejection_recorder,
+    _make_mcp_body_cap_transport,
+)
 
 
 class _InnerMockTransport(httpx2.AsyncBaseTransport):
@@ -37,7 +45,7 @@ class _ClosingChunkStream(httpx2.AsyncByteStream):
         self.closed = True
 
 
-def test_non_sse_declared_length_over_cap_returns_413_and_closes() -> None:
+def test_non_sse_declared_length_over_cap_returns_local_error_and_closes() -> None:
     limit = 1024
     inner_stream = _ClosingChunkStream([b"x" * 64])
 
@@ -63,15 +71,16 @@ def test_non_sse_declared_length_over_cap_returns_413_and_closes() -> None:
             )
 
     resp = asyncio.run(_run())
-    assert resp.status_code == 413
+    assert resp.status_code == 200
     assert inner_stream.closed is True
     body = json.loads(resp.content)
+    assert body["error"]["code"] == MCP_LOCAL_OVERFLOW_CODE
     assert "1024" in body["error"]["message"]
     assert "limit" in body["error"]["message"]
     assert "connection closed" not in body["error"]["message"].lower()
 
 
-def test_non_sse_streamed_over_cap_without_content_length_returns_413() -> None:
+def test_non_sse_streamed_over_cap_without_content_length_returns_local_error() -> None:
     limit = 256
     # Chunked responses have no Content-Length header; the cap must still trigger before any byte is yielded.
     inner_stream = _ClosingChunkStream([b"a" * 200, b"b" * 200])
@@ -92,10 +101,55 @@ def test_non_sse_streamed_over_cap_without_content_length_returns_413() -> None:
             return await client.post("http://mcp.test/mcp", content=b"{}")
 
     resp = asyncio.run(_run())
-    assert resp.status_code == 413
+    assert resp.status_code == 200
     assert inner_stream.closed is True
-    msg = json.loads(resp.content)["error"]["message"]
-    assert str(limit) in msg and "limit" in msg
+    err = json.loads(resp.content)["error"]
+    assert err["code"] == MCP_LOCAL_OVERFLOW_CODE
+    assert str(limit) in err["message"] and "limit" in err["message"]
+
+
+@pytest.mark.parametrize("declared", [None, "4096"])
+def test_non_sse_oversized_429_preserves_status_retry_after_and_recorder(declared) -> None:
+    limit = 256
+    headers = {"content-type": "text/plain", "retry-after": "37"}
+    if declared is not None:
+        headers["content-length"] = declared
+    inner_stream = _ClosingChunkStream([b"x" * 200, b"y" * 200])
+    sink: dict = {}
+
+    async def _handler(req):
+        return httpx2.Response(429, headers=headers, stream=inner_stream, request=req)
+
+    async def _run():
+        transport = _make_mcp_body_cap_transport(
+            httpx2, _InnerMockTransport(_handler), limit=limit
+        )
+        statuses: dict = {}
+        token = _TOOL_CALL_STATUSES.set(statuses)
+        try:
+            async with httpx2.AsyncClient(
+                transport=transport,
+                event_hooks={"response": [_make_http_rejection_recorder(sink)]},
+            ) as client:
+                resp = await client.post(
+                    "http://mcp.test/mcp",
+                    json={"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {}},
+                )
+                body = await resp.aread()
+            return resp, body, statuses
+        finally:
+            _TOOL_CALL_STATUSES.reset(token)
+
+    before = time.monotonic()
+    resp, body, statuses = asyncio.run(_run())
+    assert resp.status_code == 429
+    assert resp.headers.get("retry-after") == "37"
+    assert inner_stream.closed is True
+    assert len(body) < limit and b"size limit" in body
+    assert sink.get("status") == 429
+    assert sink.get("retry_at") is not None
+    assert 25 <= sink["retry_at"] - before <= 38
+    assert statuses.get(9) == 429
 
 
 def test_non_sse_under_cap_preserves_body_and_closes_upstream_stream() -> None:
@@ -184,6 +238,32 @@ def test_sse_over_cap_behavior_unchanged() -> None:
 
     with pytest.raises(httpx2.ReadError, match="exceeds 256 bytes"):
         asyncio.run(_run())
+
+
+def test_sse_declared_content_length_over_cap_rejected_at_headers() -> None:
+    # Main's SSE aggregate declared-length pre-check is retained ahead of _CappedStream.
+    limit = 256
+    inner_stream = _ClosingChunkStream([b"data: ok\n\n"])
+
+    async def _handler(req):
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream", "content-length": str(limit * 4)},
+            stream=inner_stream,
+            request=req,
+        )
+
+    async def _run():
+        transport = _make_mcp_body_cap_transport(
+            httpx2, _InnerMockTransport(_handler), limit=limit
+        )
+        async with httpx2.AsyncClient(transport=transport) as client:
+            async with client.stream("POST", "http://mcp.test/mcp", content=b"{}") as resp:
+                await resp.aread()
+
+    with pytest.raises(httpx2.ReadError, match="declares Content-Length 1024 > 256 bytes cap"):
+        asyncio.run(_run())
+    assert inner_stream.closed is True
 
 
 class _InMemoryMcpHttpServer(httpx2.AsyncBaseTransport):

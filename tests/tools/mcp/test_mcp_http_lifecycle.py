@@ -892,11 +892,15 @@ def test_http_redirect_strips_auth_across_origins_and_oversized_body_fails() -> 
                 )
                 return resp.status_code, await resp.aread()
 
-        # Non-SSE oversized bodies now fail the single call with HTTP 413 + JSON-RPC error instead
-        # of raising mid-stream and tearing down the transport session.
+        # Non-SSE oversized 2xx bodies now fail the single call with a local JSON-RPC size error over
+        # HTTP 200 (distinguished from an upstream 4xx refusal) instead of raising mid-stream and
+        # tearing down the transport session.
+        from tools.mcp.errors import MCP_LOCAL_OVERFLOW_CODE
+
         status_code, body = asyncio.run(_send_big())
-        assert status_code == 413
+        assert status_code == 200
         err = json.loads(body)["error"]
+        assert err["code"] == MCP_LOCAL_OVERFLOW_CODE
         assert "256" in err["message"] and "limit" in err["message"].lower()
 
 

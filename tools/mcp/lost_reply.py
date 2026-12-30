@@ -6,7 +6,7 @@ memory and loads ``handlers`` from the new files, so a name added to them would 
 
 from typing import Optional
 
-from tools.mcp.errors import _iter_exception_nodes, _optional_types
+from tools.mcp.errors import MCP_LOCAL_OVERFLOW_CODE, _iter_exception_nodes, _optional_types
 
 LOST_REPLY_MSG = (
     "This write-capable call to MCP server '{s}' was sent, but its reply was lost ({why}). The outcome is UNKNOWN: "
@@ -22,9 +22,13 @@ _CONNECTION_CLOSED, _REQUEST_TIMEOUT, _INTERNAL_ERROR, _PARSE_ERROR = -32000, -3
 def reply_lost(exc: BaseException, status: Optional[int]) -> bool:
     """True when *exc* says no answer to a sent request arrived. *status* is the last HTTP status its
     response carried: a 4xx is a refusal, while a 5xx may come from a proxy after the server ran the call.
-    An error the server wrote itself is an answer."""
+    An error the server wrote itself is an answer — except ``MCP_LOCAL_OVERFLOW_CODE``, which only our
+    transport writes over HTTP 200 when it discards an oversized 2xx reply body after the server produced it."""
     if status is not None and 400 <= status < 500:
         return False
+    for node in _iter_exception_nodes(exc):
+        if getattr(getattr(node, "error", None), "code", None) == MCP_LOCAL_OVERFLOW_CODE:
+            return True
     no_answer = (TimeoutError, InterruptedError, BrokenPipeError,
                  *_optional_types("anyio", "BrokenResourceError", "ClosedResourceError", "EndOfStream"))
     for node in _iter_exception_nodes(exc):

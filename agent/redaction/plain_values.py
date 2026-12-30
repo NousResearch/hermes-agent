@@ -57,7 +57,7 @@ _PASTED_BELOW_RE = re.compile(
 _SSH_USER_RE = re.compile(r"(?<![\w+.\-])((?:git\+)?ssh://)[a-z_][a-z_.\-]{0,20}\d{0,3}@(?=[^\s@/])")
 
 # ``postgres://user:password@localhost``: docs name the password instead of filling it in.
-_URL_PASSWORD_RE = re.compile(r"(://)[\w.\-]{0,40}:([^\s/?#@:]{1,60})@")
+_URL_PASSWORD_RE = re.compile(r"(://)(?:[A-Za-z_][A-Za-z_.\-]{0,20}\d{0,3})?:([^\s/?#@:]{1,60})@")
 
 
 def _is_sentence(text: str) -> bool:
@@ -75,7 +75,8 @@ def _is_plain_value(key: str, value: str) -> bool:
     if value.lower() == key.lower() or _PLACEHOLDER_RE.fullmatch(value):
         return True
     # ODBC also uses single braces to delimit literal passwords.
-    if value.startswith("{") and any(c.isdigit() for c in value):
+    if value.startswith("{") and (any(c.isdigit() for c in value) or not _key_has_secret_keyword(
+            value.strip("{}").rpartition(".")[2])):
         return False
     if value[0] in "${%" and is_reference_value(value):  # ``$DB_PASSWORD``, ``${TOKEN}``
         return True
@@ -96,6 +97,9 @@ def _plain_value_end(text: str, field: "re.Match[str]") -> int | None:
         return None
     inner = value.group("quoted") if value.group("q") else value.group()
     if not inner:  # an empty ``DB_PASSWORD=``, unless its value was pasted on the next line
+        following = text[value.end():value.end() + 1]
+        if following.isspace() and following not in "\r\n":
+            return None
         pasted_below = not value.group("q") and _PASTED_BELOW_RE.match(text, value.end())
         return None if pasted_below else value.end()
     return value.end() if _is_plain_value(field.group("key"), inner) else None

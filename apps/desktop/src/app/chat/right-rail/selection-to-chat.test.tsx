@@ -4,10 +4,21 @@ import { EditorView } from '@codemirror/view'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { onComposerInsertRefsRequest, onComposerInsertRequest } from '@/app/chat/composer/focus'
+import { claimFloatingComposer, registerFloatingComposer } from '@/app/chat/composer/floating-target'
+import {
+  onComposerFocusRequest,
+  onComposerInsertRefsRequest,
+  onComposerInsertRequest
+} from '@/app/chat/composer/focus'
 import { handleComposerFocusChord } from '@/app/chat/composer/focus-chord'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
+import { registry } from '@/contrib/registry'
+import { $previewTabs } from '@/store/preview'
 import { prunePreviewDrafts } from '@/store/preview-edit'
-import { $connection } from '@/store/session'
+import { $connection, $currentCwd, $sessions } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
+import type { SessionInfo } from '@/types/hermes'
 
 import { LocalFilePreview, SourceView } from './preview-file'
 
@@ -41,6 +52,11 @@ afterEach(() => {
   cleanup()
   prunePreviewDrafts(new Set())
   $connection.set(null)
+  $previewTabs.set([])
+  $sessionTiles.set([])
+  $sessions.set([])
+  $layoutTree.set(null)
+  $currentCwd.set('')
   vi.unstubAllGlobals()
 })
 
@@ -117,4 +133,65 @@ it('sends a reference to saved editor text and the text itself while it is unsav
   await pressComposerChord()
   expect(refs).toEqual([])
   expect(inserts).toEqual(['`/w/ref.py:2-4`\n````\n```js\n\tx\ntwo\n````'])
+})
+
+it('sends to the chat that owns the preview, not to the one last typed in', async () => {
+  const target = { kind: 'file' as const, label: 'ref.py', path: '/w/ref.py', previewKind: 'text' as const, source: '/w/ref.py', url: 'file:///w/ref.py' }
+  const chats = ['chat-a', 'chat-b']
+  const got: string[] = []
+
+  vi.stubGlobal('hermesDesktop', {
+    readFileText: async () => ({ binary: false, path: '/w/ref.py', text: CODE, truncated: false })
+  })
+  stops.push(
+    ...chats.map(id =>
+      registry.register({ area: 'panes', data: { placement: 'main' }, id: `session-tile:${id}`, render: () => null })
+    )
+  )
+  $sessions.set([{ cwd: '/w', id: 'chat-a' } as SessionInfo])
+  $currentCwd.set('/elsewhere')
+  $sessionTiles.set(chats.map(storedSessionId => ({ storedSessionId })))
+  $layoutTree.set(split('row', chats.map(id => group([`session-tile:${id}`], { id }))))
+  $previewTabs.set([{ id: 'file:ref', sessionId: 'chat-a', target }])
+  stops.push(
+    ...chats.map(id => registerFloatingComposer(id, { groupId: id, target: `tile:${id}` })),
+    onComposerInsertRefsRequest(detail => void got.push(`${detail.target} ${detail.refs.join()}`)),
+    onComposerInsertRequest(detail => void got.push(`${detail.target} ${detail.text}`)),
+    onComposerFocusRequest(detail => void got.push(`focus ${detail.target}`))
+  )
+
+  const { container } = render(
+    <>
+      {chats.map(id => (
+        <div data-composer-surface-id={id} data-composer-target={`tile:${id}`} key={id} />
+      ))}
+      <LocalFilePreview reloadKey={0} tabId="file:ref" target={target} />
+    </>
+  )
+
+  await screen.findByRole('button', { name: 'Edit' })
+  claimFloatingComposer('chat-b')
+  selectText([2, 1], [5, 2])
+  await pressComposerChord()
+  expect(got.splice(0)).toEqual(['tile:chat-a @line:ref.py:2-5', 'focus tile:chat-a'])
+
+  // A pinned preview belongs to every chat: it goes where the user is.
+  act(() => $previewTabs.set([{ id: 'file:ref', pinned: true, sessionId: 'chat-a', target }]))
+  claimFloatingComposer('chat-b')
+  await pressComposerChord()
+  expect(got.splice(0)).toEqual(['tile:chat-b @line:/w/ref.py:2-5', 'focus tile:chat-b'])
+  act(() => $previewTabs.set([{ id: 'file:ref', sessionId: 'chat-a', target }]))
+
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+  const view = EditorView.findFromDOM(container.querySelector('.cm-content')!)!
+  await waitFor(() => expect(view.hasFocus).toBe(true))
+  act(() => view.dispatch({ selection: { anchor: 0, head: 3 } }))
+  claimFloatingComposer('chat-b')
+  await pressComposerChord()
+  expect(got.splice(0)).toEqual(['tile:chat-a @line:ref.py:1', 'focus tile:chat-a'])
+
+  act(() => view.dispatch({ changes: { from: 0, insert: 'x' }, selection: { anchor: 0, head: 4 } }))
+  claimFloatingComposer('chat-b')
+  await pressComposerChord()
+  expect(got).toEqual(['tile:chat-a `ref.py:1`\n```\nxone\n```', 'focus tile:chat-a'])
 })

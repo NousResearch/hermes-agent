@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { requestComposerFocus, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { registerSelectionSender } from '@/app/chat/composer/selection-chord'
-import { $currentCwd } from '@/store/session'
 
+import { activatePreviewChat } from './preview-chat-target'
 import { previewSelectAllText } from './preview-select-all'
 
 /** 1-based, both ends included. */
@@ -120,9 +120,10 @@ function linesOf({ anchor, focus }: SelectionEnds, rows: readonly string[]): Lin
 /**
  * The lines of a read-only file that ⌘/Ctrl+L sends to the chat: the clicked line numbers or the
  * selected text, whichever is newer. Selecting text clears the clicked numbers, so the highlight
- * never names lines that would not be sent. `rootRef` goes on an element around the rows.
+ * never names lines that would not be sent. `rootRef` goes on an element around the rows; `tabId` is the
+ * preview tab they are in, whose chat gets the lines.
  */
-export function useLineSelection(filePath: string | undefined, text: string) {
+export function useLineSelection(filePath: string | undefined, text: string, tabId: string) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [clicked, setClicked] = useState<LineSelection | null>(null)
   const clickedRef = useRef(clicked)
@@ -170,17 +171,13 @@ export function useLineSelection(filePath: string | undefined, text: string) {
         return null
       }
 
-      const lineEnd = lines.end > lines.start ? lines.end : undefined
-      const ref = droppedFileInlineRef({ line: lines.start, lineEnd, path: filePath }, $currentCwd.get())
+      return () => {
+        const lineEnd = lines.end > lines.start ? lines.end : undefined
+        const ref = droppedFileInlineRef({ line: lines.start, lineEnd, path: filePath }, activatePreviewChat(tabId))
 
-      return ref
-        ? () => {
-            // Insert into and focus the SAME composer — 'active' — so a tile that owns
-            // focus keeps it instead of the ref landing in a tile but main stealing focus.
-            requestComposerInsertRefs([ref])
-            requestComposerFocus('active')
-          }
-        : null
+        requestComposerInsertRefs(ref ? [ref] : [])
+        requestComposerFocus('active')
+      }
     })
 
     document.addEventListener('pointerdown', onPointerDown, { capture: true })
@@ -191,7 +188,7 @@ export function useLineSelection(filePath: string | undefined, text: string) {
       document.removeEventListener('pointerdown', onPointerDown, { capture: true })
       document.removeEventListener('selectionchange', onSelectionChange)
     }
-  }, [filePath, text])
+  }, [filePath, tabId, text])
 
   /** Clicked numbers are newer than any selected text, which goes. */
   const clickLines = (lines: LineSelection | null) => {

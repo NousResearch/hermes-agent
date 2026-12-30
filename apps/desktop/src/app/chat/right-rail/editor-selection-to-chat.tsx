@@ -12,7 +12,8 @@ import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { shouldConvertPasteToAttachment } from '@/app/chat/composer/large-paste'
 import { registerSelectionSender } from '@/app/chat/composer/selection-chord'
 import { contextPath } from '@/lib/chat-runtime'
-import { $currentCwd } from '@/store/session'
+
+import { activatePreviewChat } from './preview-chat-target'
 
 function selectedCode({ doc, selection }: EditorState) {
   const { from, to } = selection.main
@@ -39,7 +40,7 @@ function sendBlock(block: string): void {
 }
 
 /**
- * The box around the file editor. ⌘/Ctrl+L in the focused editor sends its selection to the chat. While
+ * The box around the file editor. ⌘/Ctrl+L in the focused editor sends its selection to the tab's chat. While
  * the file on disk holds the text, that is the same line reference the read view sends. With unsaved
  * changes, or a file that changed on disk (`conflict`), it is the text itself, because the agent would
  * read other text at those lines.
@@ -48,15 +49,17 @@ export function EditorSelectionToChat({
   children,
   conflict,
   dirty,
-  filePath
+  filePath,
+  tabId
 }: {
   children: ReactNode
   conflict: boolean
   dirty: boolean
   filePath: string
+  tabId: string
 }) {
-  const latest = useRef({ filePath, unsaved: dirty || conflict })
-  latest.current = { filePath, unsaved: dirty || conflict }
+  const latest = useRef({ filePath, tabId, unsaved: dirty || conflict })
+  latest.current = { filePath, tabId, unsaved: dirty || conflict }
 
   const rootRef = useCallback((root: HTMLElement | null) => {
     if (!root) {
@@ -71,12 +74,13 @@ export function EditorSelectionToChat({
         return null
       }
 
-      const { filePath: path, unsaved: inline } = latest.current
+      const { filePath: path, tabId: tab, unsaved: inline } = latest.current
       const { end, start, text } = selectedCode(view.state)
-      const cwd = $currentCwd.get()
-      const ref = droppedFileInlineRef({ line: start, lineEnd: end > start ? end : undefined, path }, cwd)
 
       return () => {
+        const cwd = activatePreviewChat(tab)
+        const ref = droppedFileInlineRef({ line: start, lineEnd: end > start ? end : undefined, path }, cwd)
+
         if (inline || !ref) {
           sendBlock(codeBlockForChat(contextPath(path, cwd), start, end, text))
         } else {

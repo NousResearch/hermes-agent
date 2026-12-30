@@ -7,6 +7,9 @@ import pytest
 from agent.compaction.context_compressor import _summarize_tool_result
 from agent.subagents.results import _looks_like_error_output
 from agent.tool_dispatch_helpers import make_tool_result_message
+from agent.tool_guardrails import ToolCallGuardrailController
+from batch_runner import _tool_call_succeeded
+from session_rules.tool_outcomes import is_unfinished_tool_result
 from tools.builtin.files.models import SearchMatch, SearchResult
 from tools.builtin.files.tool import read_file_tool
 from tools.results import (
@@ -77,3 +80,41 @@ def test_a_failed_x_search_counts_as_an_error_in_a_subagent_trace():
 
     assert _looks_like_error_output(make_tool_result_message("x_search", failed, "call_1")["content"])
     assert not _looks_like_error_output(make_tool_result_message("x_search", answered, "call_1")["content"])
+
+
+@pytest.mark.parametrize("framed", [False, True])
+def test_a_batch_run_counts_a_failed_search_as_a_failure(framed):
+    failed = json.dumps({"error": "Path not found: cache/web/missing.md", "total_count": 0})
+
+    assert not _tool_call_succeeded(_row("search_files", failed, framed)["content"])
+    assert not _tool_call_succeeded(_row("search_files", "Error: the saved page could not be searched", framed)["content"])
+    assert _tool_call_succeeded(_row("search_files", _search(3), framed)["content"])
+
+
+@pytest.mark.parametrize("framed", [False, True])
+def test_a_spilled_result_cut_inside_its_json_is_unfinished(framed):
+    """One long line keeps its JSON verbatim in the preview; an envelope the preview holds whole is finished."""
+    def spilled(name: str, body: str) -> dict:
+        row = _row(name, body, framed)
+        enforce_turn_budget([row], config=BudgetConfig(turn_budget=100))
+        assert row["content"].startswith("<persisted-output>")
+        return row
+
+    assert is_unfinished_tool_result(spilled("read_file", json.dumps({"content": "x" * 5000, "total_lines": 1})))
+    assert not is_unfinished_tool_result(spilled("read_file", json.dumps({"content": "x" * 500, "total_lines": 1})))
+    # A failed command's preview keeps its last line, so nothing is missing from it.
+    build = json.dumps({"output": "a line of the log\n" * 500, "exit_code": 2, "error": None})
+    assert not is_unfinished_tool_result(spilled("terminal", build))
+
+
+@pytest.mark.parametrize("framed", [False, True])
+def test_a_repeated_read_still_in_context_is_not_taken_for_dropped(framed):
+    guard = ToolCallGuardrailController()
+    guard.observe_call("read_file", {"path": "page.md"}, READ, tool_call_id="call_1")
+    row = _row("read_file", READ, framed)
+
+    guard.release_dropped_result([row])
+    assert guard._identical_streak_body_dropped is False
+
+    guard.release_dropped_result([{**row, "content": row["content"].replace("row 7 ", "row 8 ")}])
+    assert guard._identical_streak_body_dropped is True

@@ -24,6 +24,7 @@ from tools.results import (
     GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal,
     is_policy_stop, is_rate_limited, is_user_decline, tool_may_have_side_effect)
 from agent.redaction.cut import hidden_head, hidden_strings
+from agent.compaction.stubs import _unwrapped
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
 
@@ -648,11 +649,12 @@ class ToolCallGuardrailController:
         sig, size = self._identical_streak_sig, self._identical_streak_result_len
         if sig is None or size < IDENTICAL_RESULT_STUB_MIN_CHARS or first_id in self._persisted_result_paths:
             return
-        # The guard may append guidance to the original result. Compare the body, not just its size.
+        # The guard may append guidance to the original result. Compare the body, not just its size: the
+        # tool's own text, also when the row keeps it inside the untrusted-data block.
         self._identical_streak_body_dropped = not any(
             m.get("role") == "tool" and m.get("tool_call_id") == first_id
-            and isinstance(m.get("content"), str) and len(m["content"]) >= size
-            and _result_hash(m["content"][:size], sig.tool_name) == self._identical_streak_result_hash
+            and isinstance(m.get("content"), str) and len(body := _unwrapped(m["content"])) >= size
+            and _result_hash(body[:size], sig.tool_name) == self._identical_streak_result_hash
             for m in messages or () if first_id and isinstance(m, dict)
         )
 

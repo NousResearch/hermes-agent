@@ -30,6 +30,7 @@ from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn, TimeRemainingColumn
 
 from agent.compaction.persistence.store import checkpoint_required_from_config
+from agent.compaction.stubs import _unwrapped
 from agent.trajectory import redact_trajectory_value
 from tools.schemas import get_all_tool_names
 from run_agent import AIAgent
@@ -106,7 +107,9 @@ def _merge_reasoning_stats(total: dict[str, int], reasoning_stats: dict[str, Any
 def _tool_call_succeeded(content) -> bool:
     """Judge a tool response: JSON with a non-null ``error`` / ``success: false`` fails;
     non-JSON fails only when empty or starting with ``Error:`` (no substring matching, to
-    avoid false positives). Non-zero exit codes are NOT failures — the model self-corrects."""
+    avoid false positives). Non-zero exit codes are NOT failures — the model self-corrects.
+    An external result is judged inside its untrusted-data block."""
+    content = _unwrapped(content) if isinstance(content, str) else content
     try:
         content_json = json.loads(content) if isinstance(content, str) else content
     except (json.JSONDecodeError, ValueError, TypeError):

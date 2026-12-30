@@ -44,6 +44,7 @@ def complete_source_checkout(
     followups: list[tuple[str, str]] | None = None,
     after_dependencies=None,
     lock_wait: float = 0.0,
+    maintenance_phase: str = "install",
 ) -> bool:
     """Publish commands, build the products, then run post-build maintenance.
 
@@ -53,6 +54,9 @@ def complete_source_checkout(
 
     ``lock_wait`` is how many seconds to wait for a live update holding the shared lock to
     finish before refusing; the default refuses at once.
+
+    ``maintenance_phase`` names the announced maintenance tail (``install`` for an install,
+    ``post-update`` when the same tail finishes an update).
 
     Every step runs even when an earlier one failed; each failure is printed as ``⚠``,
     recorded on the open update receipt and appended to ``followups`` as ``(step, reason)``.
@@ -84,7 +88,7 @@ def complete_source_checkout(
             pre_update_snapshot_id=pre_update_snapshot_id,
             pre_update_version=pre_update_version,
             completion_message=completion_message, announce=announce, followups=followups,
-            after_dependencies=after_dependencies,
+            after_dependencies=after_dependencies, maintenance_phase=maintenance_phase,
         )
     finally:
         lock.release()
@@ -122,6 +126,7 @@ def _complete_locked(
     announce: str | None,
     followups: list[tuple[str, str]] | None = None,
     after_dependencies=None,
+    maintenance_phase: str = "install",
 ) -> bool:
     """The completion body; callers hold the update lock already."""
     from hermes_cli.source_build import build_update_products
@@ -163,6 +168,7 @@ def _complete_locked(
         pre_update_version=pre_update_version,
         completion_message=completion_message,
         followups=owed,
+        maintenance_phase=maintenance_phase,
     )))
     tail_done = not owed
     if tail_done:
@@ -223,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
             complete_source_checkout(
                 root, desktop=args.desktop, assume_yes=True,
                 completion_message=None, announce="\n✓ Code updated!", followups=owed,
+                maintenance_phase="post-update",
             )
             ok = not owed
         else:

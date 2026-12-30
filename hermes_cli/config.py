@@ -51,7 +51,8 @@ from hermes_cli.config_env_refs import (
     one_override_scope_per_read, process_env_key, typed_ref_unchanged,
 )
 from hermes_cli.config_credential_values import (
-    _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
+    _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials,
+    takes_literal_env_quotes)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, file_mode_manager,
     get_config_backend, path_write_lock as _path_write_lock, probe_config_readable, read_config_doc, refuse_ignored_write,
@@ -2208,14 +2209,13 @@ def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool, newlin
 
 
 def _quote_env_value(value: str) -> str:
-    """Quote .env values containing characters with special dotenv meaning. Any whitespace
-    (including internal runs) is quoted so ``set -a; . file`` word-splitting keeps paths intact."""
-    if value == "":
-        return value
+    """Quote .env values carrying characters special to dotenv or to a shell that sources the file
+    (``set -a; . file``): whitespace, quotes, and whatever ``takes_literal_env_quotes`` covers."""
+    if takes_literal_env_quotes(value):
+        return f"'{value}'"
     if not ("#" in value or '"' in value or "'" in value or any(c.isspace() for c in value)):
         return value
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _env_line_defines_key(line: str, key: str, *, is_windows: Optional[bool] = None) -> bool:

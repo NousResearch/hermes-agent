@@ -173,11 +173,11 @@ describe('requestTheme', () => {
       modePref.assign('default', 'dark')
       renderProbe()
 
-      act(() => ctx.setTheme(name))
+      act(() => void ctx.setTheme(name))
       vi.advanceTimersToNextFrame()
       expect(window.document.documentElement.dataset.themeSwitching).toBeDefined()
 
-      act(() => installUserTheme({ ...theme, description: 'v2' }))
+      act(() => void installUserTheme({ ...theme, description: 'v2' }))
       expect(cancel).toHaveBeenCalled()
       expect(window.document.documentElement.dataset.themeSwitching).toBeUndefined()
     } finally {

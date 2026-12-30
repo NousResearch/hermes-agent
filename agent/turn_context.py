@@ -1316,19 +1316,21 @@ def _stamp_turn_user_row(
     if plugin_block_message:
         _withhold_blocked_prompt(agent, messages[idx], original_user_message)
         return
+    from agent.edge_working_memory import edge_turn_injection_block
+    edge_ctx = edge_turn_injection_block(agent)
     if isinstance(messages[idx].get("content"), list):
         _append_multimodal_context(agent, messages[idx], ext_prefetch_cache, plugin_user_context,
-                                   preflight_compressed=preflight_compressed)
+                                   edge_user_context=edge_ctx, preflight_compressed=preflight_compressed)
         _stamp_multimodal_memory_note(agent, messages[idx])
     elif getattr(agent, "api_mode", None) != "codex_app_server":
         _stamp_api_content_sidecar(agent, messages, idx, ext_prefetch_cache, plugin_user_context,
-                                   preflight_compressed=preflight_compressed)
+                                   edge_user_context=edge_ctx, preflight_compressed=preflight_compressed)
     _record_voice_transcript(agent, messages[idx])
 
 
 def _stamp_api_content_sidecar(
     agent: Any, messages: list[Any], current_turn_user_idx: int, ext_prefetch_cache: str,
-    plugin_user_context: str, *, preflight_compressed: bool,
+    plugin_user_context: str, *, preflight_compressed: bool, edge_user_context: str = "",
 ) -> None:
     """api_content sidecar — persist what you send: injected context lives only in the
     API copy, so stamp the exact sent bytes on the live dict for replay."""
@@ -1338,7 +1340,7 @@ def _stamp_api_content_sidecar(
     # Match the row the flush wrote (persist override = clean transcript), not the live bytes.
     durable_content, _api_content = durable_user_row_content(
         agent, _turn_user_msg, live_content,
-        compose_user_api_content(live_content or "", ext_prefetch_cache, plugin_user_context),
+        compose_user_api_content(live_content or "", ext_prefetch_cache, plugin_user_context, edge_user_context),
     )
     if _api_content is None or _api_content == durable_content:
         return
@@ -1409,7 +1411,7 @@ def _stamp_multimodal_memory_note(agent: Any, turn_user_msg: dict[str, Any]) -> 
 
 def _append_multimodal_context(
     agent: Any, turn_user_msg: dict[str, Any], ext_prefetch_cache: str, plugin_user_context: str,
-    *, preflight_compressed: bool,
+    *, preflight_compressed: bool, edge_user_context: str = "",
 ) -> None:
     """Multimodal (list) content takes no string sidecar: the turn's context becomes a durable
     text part on the current turn's live list (the gateway must-deliver-note channel, #71998),
@@ -1421,7 +1423,9 @@ def _append_multimodal_context(
     message, so without this a resumed session replays a view the model never saw. Same
     ``_row_id``-under-lock protocol as the string sidecar backfill; the row keeps its writer's
     shape (compaction inserted the raw parts, a flush the text projection)."""
-    _mm_ctx = memory_context.compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context)
+    _mm_ctx = memory_context.compose_multimodal_context_part(
+        ext_prefetch_cache, plugin_user_context, edge_user_context
+    )
     if _mm_ctx:
         _stamp_typed_ask_once(agent, turn_user_msg)
         memory_context.stamp_recall_origin(turn_user_msg, ext_prefetch_cache)
@@ -1720,6 +1724,8 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
+    from agent.edge_working_memory import edge_prepare_turn, edge_refresh_turn_injection_if_compressed
+    edge_prepare_turn(agent, original_user_message, blocked=bool(plugin_block_message))
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
     try:
         compaction = CompactionOutcome(
@@ -1740,6 +1746,7 @@ def build_turn_context(
     active_system_prompt = compaction.active_system_prompt
     conversation_history = compaction.conversation_history
     current_turn_user_idx = compaction.current_turn_user_idx
+    edge_refresh_turn_injection_if_compressed(agent, compressed=compaction.compressed, blocked=bool(plugin_block_message))
     # Check what will actually reach the model: compaction may have dropped a notice
     # seen during restore, or retained it across a rotation that reset the flush history.
     stage_turn_reply_surface(agent, active_system_prompt, messages)
@@ -1805,6 +1812,8 @@ def project_request_rows(
 
     recall_state = recall_state if recall_state is not None else TurnRecall()
     turn_recall = ext_prefetch_cache if turn_recall is None else turn_recall
+    from agent.edge_working_memory import edge_turn_injection_block
+    edge_ctx = edge_turn_injection_block(agent)
     api_messages, project_tool_calls = [], tool_call_projection(agent)
     _tail_recall: Any = turn_recall  # the recall the current row's own block carries (an extension may widen it)
     for idx, msg in enumerate(canonical_messages):
@@ -1836,7 +1845,9 @@ def project_request_rows(
             else:
                 # Callers that bypass the prologue stamping, or a row whose whole recall was left out at
                 # turn start: compose live.
-                _composed = compose_user_api_content(api_msg.get("content", ""), turn_recall, plugin_user_context)
+                _composed = compose_user_api_content(
+                    api_msg.get("content", ""), turn_recall, plugin_user_context, edge_ctx
+                )
                 if _composed is not None and recall_state.left_out:
                     # Base would have stamped this recall at turn start, so it is sent even when the store
                     # refuses to record it (the next turn, replaying the committed bytes, re-judges).
@@ -1850,7 +1861,9 @@ def project_request_rows(
         elif msg is overlay:
             # No row proves this turn (a context engine rebuilt the rows): nothing durable is overridden, but the
             # turn's ephemeral context still reaches the request (wire copy only), on every iteration.
-            api_msg["content"] = memory_context.with_ephemeral_context(api_msg.get("content"), turn_recall, plugin_user_context)
+            api_msg["content"] = memory_context.with_ephemeral_context(
+                api_msg.get("content"), turn_recall, plugin_user_context, edge_ctx
+            )
         elif (
             isinstance(_api_content, str) and _api_content
             and msg.get("role") in ("user", "assistant")
@@ -1900,7 +1913,9 @@ def build_api_messages(
         plugin_user_context = without_memory_note(plugin_user_context)
     has_current = isinstance(current_turn_user_idx, int) and 0 <= current_turn_user_idx < len(messages)
     current_turn_message = messages[current_turn_user_idx] if has_current else None
-    overlay = None if has_current else request_context_row(agent, messages, plugin_user_context or ext_prefetch_cache)
+    from agent.edge_working_memory import edge_turn_injection_block
+    edge_ctx = edge_turn_injection_block(agent)
+    overlay = None if has_current else request_context_row(agent, messages, plugin_user_context or ext_prefetch_cache or edge_ctx)
 
     # Replay consumers canonicalize the persisted prefix on read; the request copy must
     # carry the same bytes or a resume diverges mid-prefix. Only the rows BEFORE this

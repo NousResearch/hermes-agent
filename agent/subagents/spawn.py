@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 # ones callers reach as ``agent.subagents.spawn.<name>``, are imported here. Config readers are patched in their owner,
 # ``agent.subagents.config``. Mutable flag globals live only in their owning module.
 from agent.child_identity import ChildIdentity
+from agent.edge_working_memory import edge_child_init_kwargs, edge_inherit_child_state
 from agent.prompt_cache_lifecycle.miss import bind_child_root
 from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
 from agent.subagents import config as delegate_tool_config
@@ -397,6 +398,7 @@ def _build_child_agent(
                     session_id=session_id or getattr(child_session_db, "reserved_session_id", None),
                     tool_progress_callback=child_progress_cb,
                     iteration_budget=None,  # fresh budget per subagent
+                    **edge_child_init_kwargs(parent_agent, leaves_profile(profile_home)),
                     # A profile route carries that profile's identity (its SOUL.md under the bound home).
                     **({"load_soul_identity": True} if profile_home is not None else {}),
                     child_identity=identity,
@@ -428,6 +430,7 @@ def _build_child_agent(
     child_session_ref["session_id"] = getattr(child, "session_id", "") or ""
     child._progress_identity_ref = child_session_ref
     child._delegate_context = context  # rides the first user turn, not the system prompt
+    edge_inherit_child_state(child, parent_agent, leaves_profile(profile_home), goal)
     _apply_child_compression_cap(child, delegation_cfg)
     # A late background reply folds its cache miss into the chat it was spawned for, not a later session.
     bind_child_root(child, parent_agent)

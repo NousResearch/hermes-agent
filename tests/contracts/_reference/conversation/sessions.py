@@ -132,6 +132,7 @@ def blank_session_row(session_id: str, *, lineage_kind: Any, model_config: Optio
         "last_activity_provenance": None,
         "turn_started_at": None,
         "project_id": None,
+        "edge_working_memory": None,
     }
     for field in _SPEC_FIELDS:
         row[field] = None
@@ -307,6 +308,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             # The store keeps the pin content-addressed; only a joined read resolves the hash to its text.
             tool_names=pin if resolve_tool_pin or pin is None else hashlib.sha256(pin.encode("utf-8")).hexdigest(),
             project_id=row.get("project_id"),
+            edge_working_memory=row.get("edge_working_memory"),
             **self._owned_columns(scope, row["session_id"]),
         )
 

@@ -5919,6 +5919,8 @@ export interface CanonicalCreateParams {
   service_tier?: string | null
   cwd_explicit?: boolean | null
   run_budget?: number | null
+  edge_mode?: boolean | null
+  local_context_budget?: number | null
   verbose?: boolean
   client_env?: Record<string, string> | null
   client?: CanonicalClientIdentity | null

@@ -251,6 +251,8 @@ class GatewaySessionAgentMixin:
             # A local session's frozen budget (`--run-budget` / its profile's agent.run_budget_seconds);
             # None leaves the agent reading the owner's config, as before.
             run_budget_seconds=policy.run_budget_seconds if policy else None,
+            edge_mode=policy.edge_mode if policy else None,
+            local_context_budget=policy.local_context_budget if policy else None,
         )
         if policy is not None and policy.credential_ref is not None:
             from gateway.session_policy import launch_key

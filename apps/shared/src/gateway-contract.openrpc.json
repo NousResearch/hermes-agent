@@ -10156,6 +10156,30 @@
             "default": null,
             "title": "Run Budget"
           },
+          "edge_mode": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Edge Mode"
+          },
+          "local_context_budget": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Local Context Budget"
+          },
           "verbose": {
             "default": false,
             "title": "Verbose",

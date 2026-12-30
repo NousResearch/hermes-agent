@@ -5,7 +5,7 @@
 # not read "work" as the subcommand. Any other flag is a bare token (`--json`, `--flag=value`).
 _HERMES_TOP_LEVEL_VALUE_FLAGS = (
     r'(?:--profile|-p|--config|--model|-m|--provider|--reasoning|--toolsets|-t'
-    r'|--resume|-r|--skills|-s|--oneshot|-z|--usage-file|--in|--cpu-profile)'
+    r'|--resume|-r|--skills|-s|--oneshot|-z|--usage-file|--in|--cpu-profile|--local-context-budget)'
 )
 
 # `-p`/`--profile` is stripped from ANYWHERE before `--` (`_parser.scan_profile_flag`), so it can sit

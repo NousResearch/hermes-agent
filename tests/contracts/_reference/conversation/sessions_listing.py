@@ -307,7 +307,9 @@ class SessionListingMixin:
         found = (heads or {}).get(root_id or row["session_id"])
         lineage_ids = list(dict.fromkeys([*found, *chain])) if found is not None else chain
         if compact:
-            record = dataclasses.replace(record, system_prompt=None, system_prompt_hash=None, git_metadata_generation=0)
+            record = dataclasses.replace(
+                record, system_prompt=None, system_prompt_hash=None, git_metadata_generation=0, edge_working_memory=None,
+            )
         last_active, last_message = self._activity_and_message_times(scope, surfaced)
         return SessionListEntry(
             session=record,

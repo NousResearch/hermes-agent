@@ -24,7 +24,8 @@ _UNSUPPORTED = (
     "run_budget", "verbose", "compact",
 )
 _POLICY = ("model", "provider", "reasoning", "toolsets", "max_turns", "base_url", "ignore_rules", "api_key",
-           "yolo", "safe_mode", "ignore_user_config", "skills", "checkpoints", "accept_hooks", "pass_session_id")
+           "yolo", "safe_mode", "ignore_user_config", "skills", "checkpoints", "accept_hooks", "pass_session_id",
+           "edge_mode", "local_context_budget")
 # Where each refused option lives now; the refusal names it so the user is not left guessing.
 _RELOCATED = {
     "image": "`hermes --tui` or the Desktop app to attach the image",
@@ -304,7 +305,7 @@ def exit_on_resume_refusal(exc):
 def _launch_flags(args):
     """The creation flags the user passed. Identity, not equality: ``--max-turns 0`` (unlimited)
     is a value, while ``0 == False`` would drop it to the profile default."""
-    return {key: value for key in _POLICY if (value := getattr(args, key, None)) is not None and value is not False}
+    return {key: value for key in _POLICY if (value := getattr(args, key, None)) is not None and (value is not False or key == "edge_mode")}
 
 
 def _requested_policy(args):

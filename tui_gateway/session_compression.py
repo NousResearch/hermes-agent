@@ -218,9 +218,12 @@ def _live_compressor_knobs(agent: Any, compression: dict, thresholds: dict[str, 
     """``ContextCompressor.apply_config`` keywords for a live config edit. A key absent from config (or
     refused by construction's parser) is omitted, so ``apply_config`` restores its construction default; the
     threshold is always passed, since its default is model-derived (``_derived_default_threshold_percent``)."""
+    from agent.edge_working_memory import resolve_edge_threshold_tokens_cap
     knobs: dict[str, Any] = {
         "model_thresholds": thresholds,
-        "threshold_tokens_cap": compression.get("threshold_tokens", _default_threshold_tokens_cap()),
+        "threshold_tokens_cap": resolve_edge_threshold_tokens_cap(
+            agent, compression.get("threshold_tokens", _default_threshold_tokens_cap()),
+        ),
     }
     pct: float | None = None
     if "threshold" in compression:

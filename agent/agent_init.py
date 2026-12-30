@@ -1170,26 +1170,24 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     inject_memory_provider_tools(agent)
 
 
-def _apply_agent_section(agent, _agent_cfg):
+def _apply_agent_section(agent, _agent_cfg, *, edge_mode: bool | None = None, local_context_budget: int | None = None):
     # Skills config: nudge interval for skill creation reminders
     agent._skill_nudge_interval = 10
     with suppress(Exception):
         agent._skill_nudge_interval = int(_agent_cfg.get("skills", {}).get("creation_nudge_interval", 10))
 
     _agent_section = _cfg_dict(_agent_cfg, "agent")
-    agent.budget_warning_ratio = normalize_budget_warning_ratio(
-        _agent_section.get("budget_warning_ratio")
-    )
+    agent.budget_warning_ratio = normalize_budget_warning_ratio(_agent_section.get("budget_warning_ratio"))
     # Both: "auto" (model-list match), true, false, or list of model substrings; independent
     # of each other (gates in agent/system_prompt.py).
     agent._tool_use_enforcement = _agent_section.get("tool_use_enforcement", "auto")
     agent._execution_guidance = _agent_section.get("execution_guidance", "auto")
+    from agent.edge_working_memory import init_edge_agent_state
+    init_edge_agent_state(agent, _agent_section, edge_mode=edge_mode, local_context_budget=local_context_budget)
 
     # Wall-clock run budget from config — only when the constructor arg was not given.
     if agent.run_budget_seconds is None:
-        agent.run_budget_seconds = _normalize_run_budget_seconds(
-            _agent_section.get("run_budget_seconds")
-        )
+        agent.run_budget_seconds = _normalize_run_budget_seconds(_agent_section.get("run_budget_seconds"))
 
     # Empty-response guard: a malformed section falls back to the schema default (on).
     from agent.empty_response_guard import resolve_guard_enabled
@@ -1748,17 +1746,10 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
         if not agent.quiet_mode:
             logger.info("Using context engine: %s", _selected_engine.name)
     else:
-        agent.context_compressor = build_stock_compressor(
-            agent, cs, _custom_providers, _effective_context_length,
-            max_tokens=_compressor_max_tokens, compressor_cls=ContextCompressor,
-        )
-    bind_engine_host(
-        agent,
-        lambda owner: build_stock_compressor(
-            owner, cs, _custom_providers, current_context_length(owner, _effective_context_length),
-            max_tokens=_compressor_max_tokens, compressor_cls=ContextCompressor,
-        ),
-    )
+        from agent.edge_working_memory import apply_edge_threshold_cap_to_compressor as _cap_edge
+        agent.context_compressor = _cap_edge(agent, build_stock_compressor(agent, cs, _custom_providers, _effective_context_length, max_tokens=_compressor_max_tokens, compressor_cls=ContextCompressor))
+    from agent.edge_working_memory import apply_edge_threshold_cap_to_compressor as _cap_edge
+    bind_engine_host(agent, lambda owner: _cap_edge(owner, build_stock_compressor(owner, cs, _custom_providers, current_context_length(owner, _effective_context_length), max_tokens=_compressor_max_tokens, compressor_cls=ContextCompressor)))
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)
     if callable(_bind_session_state):
         from agent.compaction.conversation_compression import context_engine_persistence, context_engine_session_db
@@ -1974,7 +1965,7 @@ def init_agent(
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
     side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
-    tool_result_metadata_callback: Optional[Callable[..., dict]] = None, child_identity: Optional[ChildIdentity] = None,
+    tool_result_metadata_callback: Optional[Callable[..., dict]] = None, child_identity: Optional[ChildIdentity] = None, edge_mode: bool | None = None, local_context_budget: int | None = None,
 ):
     from agent.safe_worker_policy import safe_worker_enabled
 
@@ -2077,7 +2068,7 @@ def init_agent(
 
     _apply_display_config(agent, _agent_cfg, platform)
     _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=memory_manager)
-    _apply_agent_section(agent, _agent_cfg)
+    _apply_agent_section(agent, _agent_cfg, edge_mode=edge_mode, local_context_budget=local_context_budget)
     cs = _parse_compression_config(agent, _agent_cfg)
     _config_context_length, _custom_providers, _effective_context_length, _model_cfg = _resolve_context_length(
         agent, _agent_cfg, base_url

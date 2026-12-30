@@ -21,7 +21,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_last_message_at, _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
-    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
+    _placeholders as _session_ids_placeholders, _source_match_clause, absent_optional_columns, launch_stub_filter_sql,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
@@ -699,6 +699,27 @@ def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Op
     holder._execute_write(lambda conn: _update_system_prompt_on_conn(holder, conn, session_id, system_prompt))
 
 
+def update_edge_working_memory(holder: StoreHolder, session_id: str, working_memory: Optional[str]) -> None:
+    """Persist the edge-mode working-memory scratchpad; ``None`` clears it."""
+    if not session_id:
+        return
+    holder._write_sql(
+        "UPDATE sessions SET edge_working_memory = ? WHERE id = ?",
+        (working_memory, session_id),
+    )
+
+
+def get_edge_working_memory(holder: ReadHolder, session_id: str) -> Optional[str]:
+    """Read the edge-mode working-memory scratchpad; returns ``None`` on a read-only pre-upgrade store."""
+    if not session_id or "edge_working_memory" in absent_optional_columns(holder, "sessions"):
+        return None
+    row = holder._read_one(
+        "SELECT edge_working_memory FROM sessions WHERE id = ?",
+        (session_id,),
+    )
+    return row[0] if row else None
+
+
 def _update_system_prompt_on_conn(
     holder: StoreHolder, conn: sqlite3.Connection, session_id: str, system_prompt: Optional[str],
 ) -> None:
@@ -1075,7 +1096,7 @@ def session_unread(session_row: dict[str, Any]) -> bool:
 
 
 _SESSION_COMPACT_EXCLUDED = frozenset(
-    {"system_prompt", "system_prompt_hash", "git_metadata_generation"}
+    {"system_prompt", "system_prompt_hash", "git_metadata_generation", "edge_working_memory"}
 )
 
 

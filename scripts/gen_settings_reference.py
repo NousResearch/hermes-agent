@@ -38,6 +38,8 @@ FLAGS: dict[str, str] = {
     "--run-budget": "agent.run_budget_seconds",
     "--toolsets": "platform_toolsets",
     "--checkpoints": "checkpoints.enabled",
+    "--edge-mode": "agent.edge_mode",
+    "--local-context-budget": "agent.local_context_budget",
     "--accept-hooks": "hooks_auto_accept",
     "--yolo": "approvals.mode",
     "--tui": "display.interface",

@@ -17,6 +17,7 @@ CREATE_FIELDS = frozenset({'request_id', 'source', 'cwd', 'model', 'toolsets',
                            'yolo', 'safe_mode', 'ignore_user_config',
                            'skills', 'checkpoints', 'accept_hooks', 'pass_session_id', 'follow_profile_config',
                            'service_tier', 'cwd_explicit', 'run_budget', 'verbose', 'row_cwd', 'project_id',
+                           'edge_mode', 'local_context_budget',
                            'client_env', 'client'})
 # Sections a ``follow_profile_config`` session re-reads from the owning profile's CURRENT config each
 # turn (main's Bot Chat row), credentials included: a frozen key never crosses a profile route change.
@@ -401,6 +402,18 @@ class LocalSessionPolicy:
         return _normalize_run_budget_seconds(self.config().get('agent', {}).get('run_budget_seconds'))
 
     @property
+    def edge_mode(self) -> bool | None:
+        """Explicit `--edge-mode` launch override; None lets the agent read config.yaml."""
+        raw = json.loads(self.request_json).get('edge_mode')
+        return raw if type(raw) is bool else None
+
+    @property
+    def local_context_budget(self) -> int | None:
+        """Explicit `--local-context-budget` launch override; None lets the agent read config.yaml."""
+        raw = json.loads(self.request_json).get('local_context_budget')
+        return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+    @property
     def reasoning_config(self):
         from hermes_constants import resolve_reasoning_config
         return resolve_reasoning_config(self.config(), self.model or '')
@@ -727,10 +740,11 @@ def _apply_launch_overrides(params, config):
                     _refuse('base_url', 'must be an http(s) URL without credentials, query or fragment')
             config.setdefault('model', {})[key] = value
     bad_flag = next((flag for flag in ('ignore_rules', 'yolo', 'checkpoints', 'accept_hooks', 'pass_session_id',
-                                      'follow_profile_config', 'cwd_explicit', 'verbose')
+                                      'follow_profile_config', 'cwd_explicit', 'verbose', 'edge_mode')
                      if flag in params and type(params[flag]) is not bool), None)
     if bad_flag:
         _refuse(bad_flag, 'must be a boolean')
+    _apply_edge_launch_overrides(params, config)
     if 'service_tier' in params:
         # An explicit speed pick (Desktop Fast / Ultrafast / Normal): normal pins normal over a
         # profile tier; an unknown word is refused, never read as normal.
@@ -772,6 +786,17 @@ def _apply_launch_overrides(params, config):
         if refusal is not None:  # the launch's resolved route, not just the vocabulary
             raise _reasoning_refusal(refusal, model, config)
         pin_reasoning_effort(config, params['reasoning'])
+
+
+def _apply_edge_launch_overrides(params, config):
+    """Validate and fold explicit `--edge-mode` / `--local-context-budget` into frozen policy config."""
+    if 'edge_mode' in params:
+        config.setdefault('agent', {})['edge_mode'] = params['edge_mode']
+    if 'local_context_budget' in params:
+        value = params['local_context_budget']
+        if isinstance(value, bool) or not isinstance(value, int) or value < 256:
+            _refuse('local_context_budget', 'must be an integer >= 256')
+        config.setdefault('agent', {})['local_context_budget'] = value
 
 
 def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, bypass=False):

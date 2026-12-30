@@ -444,6 +444,9 @@ def finish_text_response(
             final_msg["content"] = final_response
     publish_held_final_row(agent, final_msg, final_response, _joined)
 
+    from agent.edge_working_memory import edge_absorb_final_response
+    edge_absorb_final_response(agent, final_response, promoted=_promoted)
+
     append_message(messages, final_msg)
     # Make the answer durable before leaving the loop (_DB_PERSISTED_MARKER keeps
     # _persist_session idempotent). Failure must NOT abort the turn: finalize retries.

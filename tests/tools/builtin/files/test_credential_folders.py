@@ -328,3 +328,12 @@ def test_secret_in_plain_setting(home, key):
 @pytest.mark.parametrize("value", ["x_env=SOME_NAME", "x.min_secret_chars=43"])
 def test_setting_shaped_password(home, value):
     assert _output(_store(home, ".hermes/config.yaml", f"password: {value}")) == f"password: {MASK}"
+
+
+@pytest.mark.parametrize("method", ["read_file", "search_files"])
+def test_kube_preferences(home, method):
+    """Any top-level ~/.kube file may be a kubeconfig, so its password fields are masked."""
+    text = "password_prompt: interactive\ntoken_cache: keyring\nauth_mode: browser"
+    masked = text.replace("interactive", MASK)
+    assert _output(_store(home, ".kube/preferences.yaml", text), method) == masked
+    assert _output(_store(home, "project/.kube/preferences.yaml", text), method) == text

@@ -1,0 +1,47 @@
+name: live-cards
+repo: https://github.com/PatrickJDoyle/hermes-live-cards
+sha: 1b3d6af1016d90cbefbe2b0fb9ae1195787f7698
+subdir: plugin
+title: Hermes Live Cards
+description: 'Live, tappable cards inside Hermes chats in the iOS and Desktop apps, and in Telegram as a Mini App, built on the ::preview hook: cards keep updating after the agent''s turn ends, and taps act without a model turn. Job progress with Stop and steer, editable email drafts whose Send is the approval, a needs-you inbox, a vault card that keeps passwords out of the chat (written into Hermes'' own vault), routines with Run now and Pause, a Today card, phone calls you approve and watch (Twilio + ElevenLabs, hidden until set up, with a demo mode that dials nothing), and opt-in browser takeover so a person can solve a CAPTCHA or 2FA in the agent''s browser from the chat. A card store switches the bundled cards on and off (it never downloads code), and every card shows a Set up face when something is missing. The pinned folder holds the plugin, its skill (live-cards:live-cards) and its companion card service. Disclosure: the catalog installs and enables the plugin only. The companion service is a separate opt-in step the user runs from the installed folder (companion/setup.sh, same pin): a systemd service (hermes-cardhub) on 127.0.0.1 running as the Hermes home''s owner, code and its own config.json (admin key and card secret, 0600) in <HERMES_HOME>/cardhub, reached by cards over the user''s tailnet (tailscale serve) or an HTTPS address the user provides (--public-url); per-card keys, admin routes local-only. It checks the plugin with hermes plugins list --json and never installs, enables or writes into the plugin, and never reads Hermes'' .env. Secrets are declared in plugin.yaml (config_schema secrets: Hermes'' API_SERVER_KEY, TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USERS, and optional LIVE_CARDS_* tokens for Calls, Deploys and the Today calendar), read with agent.secret_scope.get_secret and handed to the service over loopback, kept in memory; the Telegram bot token never leaves Hermes (the plugin sends Bot API messages itself; the service gets only the Mini App signature key). The vault card only writes into Hermes'' vault via agent.vault_store (not yet a public plugin API); nothing reads a secret back out. Outbound calls only from cards the user switches on and sets up: Open-Meteo (coordinates only), the user''s calendar feed, Twilio and ElevenLabs, Coolify or GitHub, shop pages the user adds, Telegram Bot API; a card opened in Telegram loads telegram.org''s WebApp script. Reads Hermes'' state.db read-only (to fold old cards), cron state, generated files and browser.cdp_url from config.yaml. Shell commands from the service: hermes send (phone push), hermes cron run, hermes update and ssh, only on a user''s tap or for hosts the user adds and confirms. Loads extra card apps only from folders the owner lists in the service config (app_dirs). Registers a pre_tool_call hook (browser fence during takeover and a read-only lock for email triage, on by default, both by exact tool names), an optional approval transport (never enabled for the user) and posts cards with conversation.cards when granted. No telemetry, no self-updates.'
+maintainer: PatrickJDoyle
+tier: community
+category: desktop
+requires_hermes: ">=0.23.5"
+version: "1.3.1"
+docs_url: https://github.com/PatrickJDoyle/hermes-live-cards/tree/1b3d6af1016d90cbefbe2b0fb9ae1195787f7698/plugin#readme
+screenshots:
+- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/1b3d6af1016d90cbefbe2b0fb9ae1195787f7698/docs/img/cards.jpg
+- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/1b3d6af1016d90cbefbe2b0fb9ae1195787f7698/docs/img/job.jpg
+- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/1b3d6af1016d90cbefbe2b0fb9ae1195787f7698/docs/img/calls.jpg
+- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/1b3d6af1016d90cbefbe2b0fb9ae1195787f7698/docs/img/vault.jpg
+- https://raw.githubusercontent.com/PatrickJDoyle/hermes-live-cards/1b3d6af1016d90cbefbe2b0fb9ae1195787f7698/docs/img/settings.jpg
+platforms:
+- linux
+known_issues:
+- 'The cards need the companion card service, a separate step after install: bash <HERMES_HOME>/plugins/live-cards/companion/setup.sh (from the installed, pinned folder; re-run it after hermes plugins update). Without it the tools report that the service is not set up.'
+- Granting conversation.cards needs Hermes' own y/N prompt in a terminal (hermes plugins enable live-cards); until then cards are shown with a ::preview line instead of being posted.
+- Cards sent outside a turn (a job finishing, a scheduled card) arrive as a phone push that opens the card, because there is no public way for a plugin to address a chat outside a turn.
+- Under a multiplexing gateway the plugin can read its secrets only inside a turn, so after a service restart a card that needs a token shows Set up until the next tool call.
+- 'The vault card saves through agent.vault_store.VaultStore (Hermes'' own vault code, not yet on the public plugin API list): it may need an update if that class changes.'
+- 'The Calls card''s Twilio + ElevenLabs adapter is covered by stub tests but this version has not yet placed a real phone call end to end; demo mode (calls.provider: demo) shows the full card without dialling.'
+- Telegram cards open only from a private chat with the bot (Telegram limits web_app buttons to private chats), and the phone must reach the service over https (Tailscale on the phone, or --public-url). 'Ask Hermes' buttons in Telegram stay off unless the user grants allow_gateway_injection.
+capabilities:
+  provides_tools:
+  - show_card
+  - card_job
+  - card_wait
+  - card_run
+  - card_draft
+  - card_vault
+  - card_call
+  - card_setup
+  - card_do
+  - card_takeover
+  - card_telegram
+  provides_hooks:
+  - pre_tool_call
+  - on_session_prompt
+  - on_session_prompt_settled
+  provides_middleware: []
+  requires_env: []

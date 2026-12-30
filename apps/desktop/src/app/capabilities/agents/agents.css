@@ -371,6 +371,15 @@ button.market-plugin-name {
 .market-notes:empty {
   display: none;
 }
+/* What a further copy brings, in its name dialog. The buttons below stay in view. */
+.market-new-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  max-height: 40dvh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
 .market-required {
   display: grid;
   gap: 0.375rem;

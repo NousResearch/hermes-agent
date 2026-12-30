@@ -71,6 +71,13 @@ class _AuxCeilingHolder(Protocol):
     _aux_context_ceiling: Optional[int]
 
 
+@runtime_checkable
+class _AuxWindowHolder(Protocol):
+    """An engine recording a separate summariser's resolved window (None: inherits main; 0: defaulted)."""
+
+    _aux_context_window: Optional[int]
+
+
 def _drop_stale_ceiling(agent: Any) -> None:
     """A warm agent met a compression route other than the one it probed: the ceiling it installed and
     any failure cooldown belong to the old summariser, so the trigger returns to the main window and the
@@ -80,6 +87,8 @@ def _drop_stale_ceiling(agent: Any) -> None:
     compressor = agent.context_compressor
     if isinstance(compressor, CooldownEngine):
         compressor._clear_compression_failure_cooldown()
+    if isinstance(compressor, _AuxWindowHolder):
+        compressor._aux_context_window = None
     # ``_lower_threshold_to_aux_context`` installs the ceiling on any engine, so any engine holding one drops it.
     if isinstance(compressor, _AuxCeilingHolder) and compressor._aux_context_ceiling is not None:
         compressor._aux_context_ceiling = None
@@ -344,6 +353,8 @@ def check_compression_model_feasibility(agent: Any) -> None:
                 if "(" in fb_label and fb_label.endswith(")"):
                     _aux_cfg_provider = fb_label.rsplit("(", 1)[1][:-1]
         if client is None or not aux_model:
+            if isinstance(agent.context_compressor, _AuxWindowHolder):
+                agent.context_compressor._aux_context_window = None
             if _aux_cfg_provider and _aux_cfg_provider != "auto":
                 msg = (
                     f"⚠ Configured auxiliary compression provider '{_aux_cfg_provider}' is unavailable, "
@@ -369,15 +380,22 @@ def check_compression_model_feasibility(agent: Any) -> None:
             _aux_cfg_provider if _aux_cfg_provider and _aux_cfg_provider != "auto" else agent.provider
         )
         _aux_cfg_ctx = _configured_compression_context_length(agent)
-        if _aux_cfg_ctx is None and _aux_inherits_main_route(agent, aux_model, aux_base_url):
+        inherits_main = _aux_cfg_ctx is None and _aux_inherits_main_route(agent, aux_model, aux_base_url)
+        aux_defaulted = False
+        if inherits_main:
             # Same model on the same route: reuse the main model's already-resolved window (which honours
             # model.context_length / provider pins). Re-resolving from scratch lost the pin and auto-lowered
             # the session threshold to a catch-all catalog value (#89500, #45519).
             aux_context = plan.context_window
         else:
+            from agent.context_default_record import last_defaulted_context_length, was_context_defaulted
             aux_context = get_model_context_length(
                 aux_model, base_url=aux_base_url, api_key=aux_api_key, config_context_length=_aux_cfg_ctx,
                 provider=_aux_provider, custom_providers=_configured_custom_providers(agent),
+            )
+            aux_defaulted = (
+                last_defaulted_context_length() == aux_context
+                or was_context_defaulted(aux_context, aux_model, aux_base_url)
             )
         # Aux model must meet MINIMUM_CONTEXT_LENGTH like the main model, else it cannot summarise a full window.
         if aux_context and aux_context < MINIMUM_CONTEXT_LENGTH:
@@ -391,6 +409,10 @@ def check_compression_model_feasibility(agent: Any) -> None:
                 f"auxiliary.compression.context_length to override the "
                 f"detected value if it is wrong."
             )
+        # Sizes the summary request. Main window is read live (inherits_main -> None); a defaulted separate aux
+        # window stores 0 so summarizer caps stay on the safe baseline instead of scaling on a guess.
+        if isinstance(agent.context_compressor, _AuxWindowHolder):
+            agent.context_compressor._aux_context_window = None if inherits_main else (0 if aux_defaulted else aux_context)
         if aux_window_below_trigger(agent, aux_context, plan=plan):
             _lower_threshold_to_aux_context(
                 agent, aux_model=aux_model, aux_context=aux_context, aux_provider=_aux_cfg_provider,
@@ -418,4 +440,53 @@ def replay_compression_warning(agent: Any) -> None:
         from gateway.warning_notifications import DiagnosticText
         with contextlib.suppress(Exception):
             agent.status_callback("lifecycle", DiagnosticText(msg))
+
+
+def resolve_aux_context_window_for_runtime(
+    main_runtime: dict[str, Any], *, custom_providers: Optional[list] = None,
+) -> Optional[int]:
+    """Best-effort ``_aux_context_window`` for one-off compressors (gateway ``/compress``) that skip
+    ``check_compression_model_feasibility``. Returns ``None`` when main summarizes or on error, ``0`` when a
+    separate aux model's window was defaulted, else the confirmed separate aux window."""
+    try:
+        from agent.auxiliary_client import _resolve_task_provider_model, get_text_auxiliary_client
+        from agent.auxiliary_task_config import _get_auxiliary_task_config
+        from agent.context_default_record import last_defaulted_context_length, was_context_defaulted
+        from agent.model_metadata import get_model_context_length
+        from hermes_cli.route_identity import normalize_route_base_url
+
+        try:
+            aux_cfg_provider, _, _, _, _ = _resolve_task_provider_model("compression")
+        except Exception:
+            logger.debug("Could not resolve auxiliary compression provider; falling back to auto", exc_info=True)
+            aux_cfg_provider = ""
+        client, aux_model = get_text_auxiliary_client("compression", main_runtime=main_runtime)
+        if client is None or not aux_model:
+            return None
+        aux_base_url = str(client.base_url)
+        raw_cfg_ctx = _get_auxiliary_task_config("compression").get("context_length")
+        try:
+            aux_cfg_ctx = int(raw_cfg_ctx) if raw_cfg_ctx is not None else None
+        except (TypeError, ValueError):
+            aux_cfg_ctx = None
+        same_model = str(aux_model or "").strip().lower() == str(main_runtime.get("model") or "").strip().lower()
+        main_base = normalize_route_base_url(str(main_runtime.get("base_url") or ""))
+        same_base = not main_base or normalize_route_base_url(aux_base_url) == main_base
+        if aux_cfg_ctx is None and same_model and same_base:
+            return None
+        raw_key = client.api_key
+        aux_api_key = "" if (callable(raw_key) and not isinstance(raw_key, str)) else str(raw_key or "")
+        aux_provider = aux_cfg_provider if aux_cfg_provider and aux_cfg_provider != "auto" else str(main_runtime.get("provider") or "")
+        aux_context = get_model_context_length(
+            aux_model, base_url=aux_base_url, api_key=aux_api_key, config_context_length=aux_cfg_ctx,
+            provider=aux_provider, custom_providers=custom_providers,
+        )
+        aux_defaulted = (
+            last_defaulted_context_length() == aux_context
+            or was_context_defaulted(aux_context, aux_model, aux_base_url)
+        )
+        return 0 if aux_defaulted else aux_context
+    except Exception:
+        logger.debug("One-off aux context window resolution failed (non-fatal)", exc_info=True)
+        return None
 

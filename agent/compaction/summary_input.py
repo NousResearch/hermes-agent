@@ -29,6 +29,19 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 from agent.compaction.stubs import _elision_marker, elide_middle
+from agent.compaction.summary_budget import (
+    CONTENT_HEAD_DEFAULT,
+    CONTENT_MAX_DEFAULT,
+    CONTENT_TAIL_DEFAULT,
+    TOOL_ARGS_HEAD_DEFAULT,
+    TOOL_ARGS_MAX_DEFAULT,
+    SummaryMessageCaps,
+    compute_message_caps,
+    estimate_summary_messages_tokens,
+    scaled_summary_input_cap,
+    summary_input_token_limit,
+)
+from agent.context_default_record import was_context_defaulted
 from agent.model_metadata import estimate_messages_tokens_rough
 from persistence.workers.vocabulary import FALLBACK_PROBE_AT_MODEL_CONFIG_KEY
 
@@ -43,6 +56,13 @@ SampledSlice = tuple[int, Sequence[str]]
 _FEASIBILITY_SKIP_MIDDLE_FRACTION = 0.10
 
 _RECORD_SEPARATOR = "\n\n"
+# Fitting a request to the summary model's window: rebuild rounds, the share of the room a rebuild
+# aims for (the sampler keeps other records, of another density), and the floor a rebuild never goes below.
+_FIT_ROUNDS = 4
+FIT_MARGIN = 0.95
+_SUMMARY_INPUT_FLOOR_CHARS = 8_000
+# After the provider refused a request as too long: the most the transcript limit keeps for the one retry.
+OVERFLOW_RETRY_RATIO = 0.5
 # One wording for every elided run of records, in the flattened transcript and in typed input,
 # so logs and tests read one format. ``first``/``last`` are 1-based and inclusive.
 _RECORDS_ELIDED = "...[records {first:,}-{last:,}: {elided:,} chars elided{hint}]..."
@@ -184,9 +204,106 @@ class SummaryInputSamplingMixin:
 
     if TYPE_CHECKING:
         _SUMMARY_INPUT_MAX_CHARS: int
+        _CONTENT_MAX: int
+        _CONTENT_HEAD: int
+        _CONTENT_TAIL: int
+        _TOOL_ARGS_MAX: int
+        _TOOL_ARGS_HEAD: int
+        _previous_summary: Optional[str]
+        base_url: str
+        context_length: int
+        model: str
+        summary_model: str
+
+        def _known_context_length(self) -> int: ...
+
+    # A separate summary model's confirmed window, as the feasibility probe resolved it.
+    # None: the main model summarizes (read live) or unprobed; 0: separate aux window was defaulted/unknown.
+    _aux_context_window: Optional[int] = None
+    _summary_model_fallen_back: bool = False
+    _context_default: Any = None
+    # Per-message defaults (inherited by ContextCompressor; subclasses/tests may override).
+    _CONTENT_MAX: int = CONTENT_MAX_DEFAULT
+    _CONTENT_HEAD: int = CONTENT_HEAD_DEFAULT
+    _CONTENT_TAIL: int = CONTENT_TAIL_DEFAULT
+    _TOOL_ARGS_MAX: int = TOOL_ARGS_MAX_DEFAULT
+    _TOOL_ARGS_HEAD: int = TOOL_ARGS_HEAD_DEFAULT
 
     # Lean-mode sampling slice count: 8 keeps slices ~20K chars at the 160K cap.
     _SAMPLED_INPUT_SLICES: int = 8
+
+    @staticmethod
+    def _peek_pinned_summary_route() -> Optional[dict[str, Any]]:
+        """Non-consuming peek at an active stall-fallback pinned route; ContextCompressor overrides."""
+        return None
+
+    def _is_main_context_defaulted(self, ctx: int) -> bool:
+        """True when ``ctx`` came from a static fallback default rather than a confirmed window."""
+        default_rec = self._context_default
+        if isinstance(default_rec, tuple) and len(default_rec) == 3 and default_rec == (self.model, self.base_url, ctx):
+            return True
+        return was_context_defaulted(ctx, self.model, self.base_url)
+
+    def _summary_window_tokens(self) -> Optional[int]:
+        """Confirmed window of the model about to summarize; None when unknown or defaulted."""
+        pinned = self._peek_pinned_summary_route()
+        if isinstance(pinned, dict) and pinned.get("model") and pinned.get("model") != self.model:
+            return None
+        if not self._summary_model_fallen_back:
+            if self._aux_context_window is not None:
+                return self._aux_context_window or None
+            if self.summary_model and self.summary_model != self.model:
+                return None
+        ctx = self._known_context_length()
+        if not ctx or self._is_main_context_defaulted(ctx):
+            return None
+        return ctx
+
+    def _default_summary_input_cap(self) -> int:
+        """Window-scaled starting character cap (preserves explicit ``_SUMMARY_INPUT_MAX_CHARS`` overrides)."""
+        return scaled_summary_input_cap(self._summary_window_tokens(), self._SUMMARY_INPUT_MAX_CHARS)
+
+    def _effective_message_caps(self, max_chars: Optional[int] = None) -> SummaryMessageCaps:
+        """Window-scaled per-message body/tool-arg caps (preserves explicit class/instance overrides)."""
+        return compute_message_caps(
+            self._summary_window_tokens(),
+            max_chars=max_chars,
+            content_max=self._CONTENT_MAX,
+            content_head=self._CONTENT_HEAD,
+            content_tail=self._CONTENT_TAIL,
+            tool_args_max=self._TOOL_ARGS_MAX,
+            tool_args_head=self._TOOL_ARGS_HEAD,
+        )
+
+    def _fit_summary_request(
+        self, build: Callable[[Optional[int]], list[dict[str, Any]]], reserve: int, max_chars: Optional[int],
+    ) -> tuple[list[dict[str, Any]], int]:
+        """``build(cap)``, rebuilt smaller while its conservative token estimate exceeds the summary model's
+        budget. Returns the messages and the character cap they were built with."""
+        window = self._summary_window_tokens()
+        cap = self._default_summary_input_cap() if max_chars is None else max_chars
+        messages = build(cap)
+        if not window:
+            return messages, cap
+        limit = summary_input_token_limit(window, reserve)
+        for _ in range(_FIT_ROUNDS):
+            tokens = estimate_summary_messages_tokens(messages)
+            if tokens <= limit:
+                break
+            next_cap = self._smaller_input_cap(messages, cap, FIT_MARGIN * limit / tokens)
+            if next_cap >= cap:
+                break
+            cap = next_cap
+            messages = build(cap)
+        return messages, cap
+
+    def _smaller_input_cap(self, messages: Sequence[dict[str, Any]], cap: int, ratio: float) -> int:
+        """``ratio`` of what was sent (at most ``cap``), so a smaller cap cuts the turns or the previous summary."""
+        sent = sum(
+            len(m.get("content") or "") + sum(len(c["function"]["arguments"]) for c in m.get("tool_calls") or ())
+            for m in messages
+        )
+        return max(int(min(cap, sent) * ratio), min(cap, _SUMMARY_INPUT_FLOOR_CHARS))
 
     @classmethod
     def _bound_summary_input(cls, content: str, max_chars: Optional[int] = None) -> str:

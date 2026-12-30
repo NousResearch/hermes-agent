@@ -330,6 +330,10 @@ class ContextCompressor(
     def _take_pinned_summary_call_kwargs() -> dict[str, Any]:
         return _pinned_summary_call_kwargs()
 
+    @staticmethod
+    def _peek_pinned_summary_route() -> Optional[dict[str, Any]]:
+        return _SUMMARY_ROUTE_PIN.get()
+
     def on_session_reset(self) -> None:
         """Reset all per-session state for /new or /reset."""
         super().on_session_reset()
@@ -507,7 +511,7 @@ class ContextCompressor(
         self._last_summary_overload_degraded = False
         # Turns unrecoverably dropped by a static fallback, so callers can warn.
         self._last_summary_dropped_count = 0
-        self._last_summary_fallback_used = self._last_feasibility_skip = False
+        self._last_summary_fallback_used = self._last_feasibility_skip = self._summary_model_fallen_back = False
         self._last_compression_savings_pct = 100.0
         self._ineffective_compression_count = 0
         # Wall-clock probe deadline; 0.0 = unarmed (durable copy re-read via _load_anti_thrash_recovery_deadline).
@@ -936,7 +940,7 @@ class ContextCompressor(
             # The aux ceiling was probed against the previous main runtime (an "auto" aux route follows the
             # main model); the caller re-runs the feasibility probe. A same-runtime recompute (overflow-reported
             # window, grown local window, tier cap) keeps it: the summariser did not change (#114707).
-            self._aux_context_ceiling = None
+            self._aux_context_ceiling = self._aux_context_window = None
         self._base_threshold_percent, self.threshold_percent, self.threshold_tokens = self._derive_trigger(
             model, context_length, provider, self.max_tokens)
         self._apply_threshold_tokens_cap()
@@ -1521,29 +1525,25 @@ class ContextCompressor(
         budget = int(content_tokens * _SUMMARY_RATIO)
         return max(_MIN_SUMMARY_TOKENS, min(budget, self.max_summary_tokens))
 
-    # Summarizer-input limits: the budget is the summary model's window, not the main model's.
-    _CONTENT_MAX = 6000       # total chars per message body
-    _CONTENT_HEAD = 4000      # chars kept from the start
-    _CONTENT_TAIL = 1500      # chars kept from the end
-    _TOOL_ARGS_MAX = 1500     # tool call argument chars
-    _TOOL_ARGS_HEAD = 1200    # kept from the start of tool args
-    # Aggregate cap applied after per-message limits; class alias so subclasses/tests can override.
+    # Summarizer-input limits: per-message defaults live on SummaryInputSamplingMixin; aggregate class alias here.
     _SUMMARY_INPUT_MAX_CHARS = _SUMMARY_INPUT_MAX_CHARS
 
-    def _render_tool_args_for_summary(self, arguments: str) -> str:
-        """Redacted, capped tool-call arguments for the summarizer."""
-        # Redact the FULL args before cutting: delimited secrets (PEM BEGIN…END) only match whole, so a
-        # pre-redaction cut would leave a key body straddling the cut unredacted in the persisted summary.
+    def _render_tool_args_for_summary(self, arguments: str, *, _caps: Any = None) -> str:
+        """Redacted, capped tool-call arguments for the summarizer (redact full args before cutting)."""
         args = _redact_compaction_text(arguments or "")
-        return args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
+        caps = _caps or self._effective_message_caps()
+        return args[:caps.tool_args_head] + "..." if len(args) > caps.tool_args_max else args
 
     def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
         return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)
 
-    def _serialize_records_for_summary(self, turns: list[dict[str, Any]]) -> list[str]:
+    def _serialize_records_for_summary(self, turns: list[dict[str, Any]], *, _caps: Any = None) -> list[str]:
         """Serialize turns into labeled, redacted records with ``#N`` tool-call/result pairing."""
         # Lazy import: agent_runtime_helpers pulls heavy transitive imports.
         from agent.agent_runtime_helpers import strip_think_blocks
+        caps = _caps or self._effective_message_caps()
+        render_call = (self._render_tool_call_for_summary if _caps is None else
+                       lambda tc, idx=None: render_tool_call_for_summary(tc, lambda a: self._render_tool_args_for_summary(a, _caps=caps), idx))
         parts, call_index, call_count = [], {}, 0
         for msg in turns:
             role = msg.get("role", "unknown")
@@ -1555,22 +1555,20 @@ class ContextCompressor(
             # Strip inline <think>-style blocks: scratch work wastes summarizer context and risks being kept as fact.
             if role == "assistant" and content:
                 content = strip_think_blocks(None, content)
-            if len(content) > self._CONTENT_MAX:
-                content = elide_middle(content, self._CONTENT_HEAD, self._CONTENT_TAIL)
+            if len(content) > caps.content_max:
+                content = elide_middle(content, caps.content_head, caps.content_tail)
             if role == "tool":
                 parts.append(format_tool_result_for_summary(msg, call_index, content))
                 continue
             if role == "assistant" and msg.get("tool_calls", []):
-                block, call_count = render_tool_calls_for_summary(
-                    msg["tool_calls"], self._render_tool_call_for_summary, call_index, call_count,
-                )
+                block, call_count = render_tool_calls_for_summary(msg["tool_calls"], render_call, call_index, call_count)
                 content += block
             parts.append(f"[{role.upper()}]: {content}")
         return label_records_before_summary(turns, parts)
 
-    def _serialize_for_summary(self, turns: list[dict[str, Any]]) -> str:
+    def _serialize_for_summary(self, turns: list[dict[str, Any]], *, _caps: Any = None) -> str:
         """Serialize turns into labeled, redacted text for the summarizer."""
-        return "\n\n".join(self._serialize_records_for_summary(turns))
+        return "\n\n".join(self._serialize_records_for_summary(turns, _caps=_caps))
 
     def _begin_compress_attempt(self, current_tokens: Optional[int], force: bool) -> dict[str, Any]:
         """Reset per-call result state (callers read it after compress()) and open telemetry."""

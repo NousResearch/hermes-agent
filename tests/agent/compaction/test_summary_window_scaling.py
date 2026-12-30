@@ -1,0 +1,513 @@
+"""Behaviour contracts for window-scaled summarizer input caps (#141150)."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from agent.auxiliary_error_policy import stream_negotiation_reraises
+from agent.compaction._feasibility import (
+    _drop_stale_ceiling,
+    check_compression_model_feasibility,
+    resolve_aux_context_window_for_runtime,
+)
+from agent.compaction.attempt import _restore_compressor_attempt_state, _snapshot_compressor_attempt_state
+from agent.compaction.context_compressor import ContextCompressor, pin_summary_route
+from agent.compaction.modes.prepared import _worker_copy
+from agent.compaction.summary_budget import (
+    SUMMARY_INPUT_MAX_CHARS_DEFAULT,
+    SUMMARY_INPUT_MAX_TOKENS,
+    estimate_summary_input_tokens,
+    estimate_summary_messages_tokens,
+    summary_input_token_limit,
+)
+from agent.context_default_record import mark_context_defaulted, records_context_defaults
+from agent.error_classifier import ClassifiedError, FailoverReason
+
+
+def _fake_llm_response(text: str = "## Historical Task Snapshot\nDone.\n## Goal\nContinue.") -> MagicMock:
+    resp = MagicMock()
+    resp.choices = [MagicMock()]
+    resp.choices[0].message = MagicMock()
+    resp.choices[0].message.content = text
+    resp.choices[0].finish_reason = "stop"
+    return resp
+
+
+def _make_agent(comp: ContextCompressor) -> SimpleNamespace:
+    return SimpleNamespace(
+        compression_enabled=True,
+        context_compressor=comp,
+        model=comp.model,
+        provider=comp.provider,
+        base_url=comp.base_url,
+        api_mode=comp.api_mode or "chat_completions",
+        api_key=comp.api_key or "test-key",
+        max_tokens=None,
+        _aux_compression_context_length_config=None,
+        _custom_providers=None,
+        _last_feasibility_notice=None,
+        _compression_warning=None,
+        _compression_feasibility_checked=False,
+        _emit_warning=lambda _msg: None,
+        _current_main_runtime=lambda: {
+            "model": comp.model,
+            "provider": comp.provider,
+            "base_url": comp.base_url,
+            "api_key": comp.api_key or "test-key",
+            "api_mode": comp.api_mode or "chat_completions",
+        },
+        compression_in_place=True,
+        compression_checkpoint_required=False,
+        max_compression_attempts=3,
+        compression_idle_compact_after_seconds=0,
+        codex_responses_native_compaction="auto",
+        codex_responses_compact_threshold=None,
+        codex_app_server_auto_compaction="native",
+        compression_lock_refresh_interval=None,
+        compression_activity_heartbeat_interval=60.0,
+        config_context_length=comp.context_length,
+        persist_disabled=True,
+        memory_enabled=False,
+        user_profile_enabled=False,
+        delegate_depth=0,
+    )
+
+
+def _capture_summary_messages(comp: ContextCompressor, turns: list[dict], *, tail_mode: str | None = None):
+    if tail_mode is not None:
+        comp.tail_mode = tail_mode
+    telemetry = comp._begin_compression_telemetry(current_tokens=600_000)
+    captured: list[dict] = []
+
+    def _fake_call(**kwargs):
+        captured.append(kwargs)
+        return _fake_llm_response()
+
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_fake_call):
+        summary = comp._generate_summary(turns)
+    assert summary is not None and len(captured) == 1
+    return captured[0]["messages"], telemetry
+
+
+def _blob(messages: list[dict]) -> str:
+    return "\n".join(
+        (m.get("content") or "") + " " + " ".join(
+            (tc.get("function") or {}).get("arguments", "") for tc in (m.get("tool_calls") or ())
+        )
+        for m in messages
+    )
+
+
+def _large_turns_with_markers() -> tuple[list[dict], str, str]:
+    mid_marker = "PLANTED_MIDDLE_DECISION_7741"
+    arg_marker = "PLANTED_ARG_TAIL_9923"
+    long_body = ("alpha context paragraph " * 250) + mid_marker + (" omega context paragraph" * 250)  # ~12K chars
+    long_arg = json.dumps({"path": "agent/compaction/summary.py", "content": ("line of code\n" * 200) + arg_marker})
+    turns: list[dict] = [
+        {"role": "user", "content": "Investigate and fix the deployment pipeline."},
+        {
+            "role": "assistant",
+            "content": "Checking deployment script.",
+            "tool_calls": [
+                {"id": "call_arg", "type": "function", "function": {"name": "write_file", "arguments": long_arg}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_arg", "name": "write_file", "content": long_body},
+    ]
+    for i in range(45):
+        turns.append({"role": "user", "content": f"Step {i}: review findings and continue."})
+        turns.append({
+            "role": "assistant",
+            "content": f"Step {i} analysis: " + ("detailed technical reasoning about module state " * 115),
+        })
+    return turns, mid_marker, arg_marker
+
+
+def test_1m_main_and_aux_keeps_whole_260k_transcript_and_long_messages():
+    """On a confirmed 1M summary route, a ~267K transcript with 12K body + 3K args passes whole."""
+    comp = ContextCompressor(
+        model="local-1m", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    agent = _make_agent(comp)
+    fake_client = SimpleNamespace(base_url="http://localhost:8000/v1", api_key="test-key")
+    with (
+        patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("custom", "local-1m", None, None, None)),
+        patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(fake_client, "local-1m")),
+    ):
+        check_compression_model_feasibility(agent)
+
+    assert comp._aux_context_window is None  # inherits main -> read live
+    assert comp._summary_window_tokens() == 1_000_000
+
+    turns, mid_marker, arg_marker = _large_turns_with_markers()
+    messages, telemetry = _capture_summary_messages(comp, turns)
+    sent = _blob(messages)
+    assert telemetry["summary_input_omitted_chars"] == 0
+    assert telemetry["summary_input_elided_record_count"] == 0
+    assert mid_marker in sent
+    assert arg_marker in sent
+
+
+def test_aux_128k_with_main_1m_stays_bounded_to_128k():
+    """A 128K aux summarizer on a 1M main model must NEVER scale to 1M."""
+    comp = ContextCompressor(
+        model="main-1m", base_url="http://main.local/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    agent = _make_agent(comp)
+    aux_client = SimpleNamespace(base_url="http://aux.local/v1", api_key="aux-key")
+    with (
+        patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("custom", "aux-128k", None, None, None)),
+        patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(aux_client, "aux-128k")),
+        patch("agent.model_metadata.get_model_context_length", return_value=128_000),
+    ):
+        check_compression_model_feasibility(agent)
+
+    assert comp._aux_context_window == 128_000
+    assert comp._summary_window_tokens() == 128_000
+    assert comp._default_summary_input_cap() == SUMMARY_INPUT_MAX_CHARS_DEFAULT
+
+    turns, mid_marker, arg_marker = _large_turns_with_markers()
+    messages, telemetry = _capture_summary_messages(comp, turns)
+    assert telemetry["summary_input_omitted_chars"] > 0
+    assert mid_marker not in _blob(messages)
+    assert arg_marker not in _blob(messages)
+    assert estimate_summary_messages_tokens(messages) <= summary_input_token_limit(128_000, comp._compute_summary_budget(turns))
+
+
+def test_aux_1m_with_main_128k_scales_for_aux_and_drops_on_main_fallback():
+    """A 1M aux summarizer on a 128K main model scales to 1M, then drops to 128K if aux fails to main."""
+    comp = ContextCompressor(
+        model="main-128k", base_url="http://main.local/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=128_000,
+    )
+    comp._aux_context_window = 1_000_000
+    assert comp._summary_window_tokens() == 1_000_000
+    assert comp._default_summary_input_cap() == 640_000
+
+    # Simulate aux failure falling back to main (128K).
+    comp._summary_model_fallen_back = True
+    assert comp._summary_window_tokens() == 128_000
+    assert comp._default_summary_input_cap() == SUMMARY_INPUT_MAX_CHARS_DEFAULT
+
+
+def test_cancel_after_main_fallback_restores_aux_window_automatically():
+    """Because the summary window is derived at read time, restoring attempt state restores aux 128K."""
+    comp = ContextCompressor(
+        model="main-1m", base_url="http://main.local/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    comp._aux_context_window = 128_000
+    snapshot = _snapshot_compressor_attempt_state(comp)
+    assert comp._summary_window_tokens() == 128_000
+
+    comp._fallback_to_main_for_compression(RuntimeError("aux boom"), "failed", failed_model="aux-128k")
+    assert comp._summary_window_tokens() == 1_000_000
+
+    _restore_compressor_attempt_state(comp, snapshot)
+    assert comp._summary_model_fallen_back is False
+    assert comp._summary_window_tokens() == 128_000
+
+
+def test_main_window_corrected_after_probe_updates_live():
+    """When main summarizes (_aux_context_window=None), a later overflow window correction takes effect immediately."""
+    comp = ContextCompressor(
+        model="local-1m", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    assert comp._summary_window_tokens() == 1_000_000
+    assert comp._default_summary_input_cap() == 640_000
+
+    # Same-route overflow lowers context_length to 128K.
+    comp.update_model("local-1m", 128_000, base_url="http://localhost:8000/v1", provider="custom")
+    assert comp._summary_window_tokens() == 128_000
+    assert comp._default_summary_input_cap() == SUMMARY_INPUT_MAX_CHARS_DEFAULT
+
+    # Switching runtime clears any probed separate aux window.
+    comp._aux_context_window = 500_000
+    comp.update_model("other-model", 200_000, base_url="http://other.local/v1", provider="custom")
+    assert comp._aux_context_window is None
+
+
+def test_drop_stale_ceiling_clears_aux_window():
+    comp = ContextCompressor(
+        model="main-1m", base_url="http://main.local/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    comp._aux_context_window = 128_000
+    agent = _make_agent(comp)
+    _drop_stale_ceiling(agent)
+    assert comp._aux_context_window is None
+
+
+def test_defaulted_256k_window_does_not_scale_above_baseline():
+    """An unknown model that fell back to the static 256K default must stay at the 160K baseline."""
+    @records_context_defaults
+    def _fake_default_resolve(model, base_url="", **_kwargs):
+        mark_context_defaulted()
+        return 256_000
+
+    # Case 1: main model defaulted to 256K.
+    with patch("agent.compaction.context_compressor.get_model_context_length", side_effect=_fake_default_resolve):
+        comp = ContextCompressor(model="mystery-unlisted-model-xyz", quiet_mode=True, tail_mode="lean")
+        assert comp.context_length == 256_000
+    assert comp._summary_window_tokens() is None
+    assert comp._default_summary_input_cap() == SUMMARY_INPUT_MAX_CHARS_DEFAULT
+    assert comp._effective_message_caps().content_max == 6000
+
+    # Case 2: confirmed 1M main, separate unknown aux defaulted to 256K.
+    comp2 = ContextCompressor(
+        model="main-1m", base_url="http://main.local/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    agent2 = _make_agent(comp2)
+    aux_client = SimpleNamespace(base_url="http://aux.local/v1", api_key="k")
+    with (
+        patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("custom", "mystery-aux", None, None, None)),
+        patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(aux_client, "mystery-aux")),
+        patch("agent.model_metadata.get_model_context_length", side_effect=_fake_default_resolve),
+    ):
+        check_compression_model_feasibility(agent2)
+    assert comp2._aux_context_window == 0
+    assert comp2._summary_window_tokens() is None
+    assert comp2._default_summary_input_cap() == SUMMARY_INPUT_MAX_CHARS_DEFAULT
+
+
+@pytest.mark.parametrize(
+    "kind,unit",
+    [
+        ("digits", "0123456789" * 500),
+        ("hex", "deadbeef0123456789abcdef" * 210),
+        ("json", '{"id":123456,"hash":"a1b2c3d4e5f6","items":[1,2,3],"ok":true},' * 80),
+        ("chinese", "这是一个用于测试长对话摘要压缩窗口限制的中文消息内容" * 200),
+    ],
+)
+def test_dense_200k_char_transcripts_fit_128k_model(kind: str, unit: str):
+    """200K chars of digits, hex, JSON, or Chinese must fit comfortably inside a 128K summary model."""
+    comp = ContextCompressor(
+        model="small-128k", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=128_000,
+    )
+    turns = [{"role": "user", "content": f"batch {i}: {unit[:5000]}"} for i in range(42)]
+    messages, _telemetry = _capture_summary_messages(comp, turns)
+    budget = comp._compute_summary_budget(turns)
+    limit = summary_input_token_limit(128_000, budget)
+    est = estimate_summary_messages_tokens(messages)
+    assert est <= limit, f"{kind}: {est} > {limit}"
+    # Hard proof for digits/hex/CJK where 1 char can equal 1 real token: raw dense chars must also stay < 116K.
+    if kind in ("digits", "hex", "chinese"):
+        total_chars = sum(len(m.get("content") or "") for m in messages)
+        assert total_chars < 116_000, f"{kind}: {total_chars}"
+
+
+@pytest.mark.parametrize(
+    "error_text",
+    [
+        "Error code: 400 - maximum context length is 128000 tokens, however you requested 180000 tokens",
+        "Error code: 400 - prompt is too long",
+    ],
+)
+def test_fallback_chain_128k_overflow_retries_once_smaller_and_succeeds(error_text: str):
+    """If call_llm routes a large 1M summary request to a 128K fallback that refuses it, retry once smaller."""
+    comp = ContextCompressor(
+        model="local-1m", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    turns = [
+        {"role": "user", "content": f"turn {i}: " + ("detailed architecture discussion " * 300)}
+        for i in range(60)  # ~570K chars, fits 1M (~640K cap) on first attempt
+    ]
+    calls: list[list[dict]] = []
+
+    def _mock_call_llm(**kwargs):
+        calls.append(kwargs["messages"])
+        if len(calls) == 1:
+            raise RuntimeError(error_text)
+        return _fake_llm_response()
+
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_mock_call_llm):
+        summary = comp._generate_summary(turns)
+
+    assert summary is not None
+    assert len(calls) == 2
+    first_est = estimate_summary_messages_tokens(calls[0])
+    second_est = estimate_summary_messages_tokens(calls[1])
+    assert second_est < first_est * 0.65
+    assert second_est < 120_000
+
+
+def test_stream_negotiation_reraises_context_overflow_and_payload_too_large():
+    for reason in (FailoverReason.context_overflow, FailoverReason.payload_too_large):
+        verdict = ClassifiedError(provider="openai", reason=reason, status_code=400, retryable=False)
+        assert stream_negotiation_reraises(verdict) is True
+
+
+def test_1m_window_respects_absolute_input_ceiling():
+    """Even on a 1M window, a 1.5M-char transcript is bounded to <= 640K chars and <= 200K conservative tokens."""
+    comp = ContextCompressor(
+        model="local-1m", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    turns = [{"role": "user", "content": f"chunk {i}: " + ("word " * 3000)} for i in range(100)]
+    messages, telemetry = _capture_summary_messages(comp, turns)
+    assert telemetry["summary_input_omitted_chars"] > 0
+    assert estimate_summary_messages_tokens(messages) <= SUMMARY_INPUT_MAX_TOKENS
+    transcript_chars = sum(len(m.get("content") or "") for m in messages[1:-1])
+    assert transcript_chars <= 640_000 + 2_000
+
+
+def test_explicit_cap_overrides_are_respected_on_1m_window():
+    """Subclasses or tests overriding _SUMMARY_INPUT_MAX_CHARS or _CONTENT_MAX keep their explicit limits."""
+    class CustomCompressor(ContextCompressor):
+        _SUMMARY_INPUT_MAX_CHARS = 25_000
+        _CONTENT_MAX = 1_000
+        _CONTENT_HEAD = 600
+        _CONTENT_TAIL = 200
+
+    comp = CustomCompressor(
+        model="local-1m", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    assert comp._default_summary_input_cap() == 25_000
+    assert comp._effective_message_caps().content_max == 1_000
+    turns = [{"role": "user", "content": f"msg {i}: " + ("x" * 2_000)} for i in range(50)]
+    messages, telemetry = _capture_summary_messages(comp, turns)
+    assert telemetry["summary_input_sampled_chars"] <= 25_000
+    assert all(len(m.get("content") or "") <= 26_000 for m in messages[1:-1])
+
+
+def test_iterative_huge_previous_summary_scales_on_1m_and_stays_bounded():
+    """On 1M, a 120K previous summary is kept whole (not cut at 80K), while a 2M one is bounded."""
+    comp = ContextCompressor(
+        model="local-1m", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    comp._previous_summary = "PREV_START " + ("summary sentence. " * 6_500) + " PREV_END"  # ~117K chars
+    turns = [{"role": "user", "content": "next step"}]
+    messages, _ = _capture_summary_messages(comp, turns)
+    tail_prompt = messages[-1]["content"]
+    assert "PREV_START" in tail_prompt and "PREV_END" in tail_prompt
+    assert "summary input truncated" not in tail_prompt
+
+    # Pathological 2M-char previous summary is bounded well within the 200K token ceiling.
+    comp._previous_summary = "HUGE_HEAD " + ("p" * 2_000_000) + " HUGE_TAIL"
+    messages2, _ = _capture_summary_messages(comp, turns)
+    assert "HUGE_HEAD" in messages2[-1]["content"] and "HUGE_TAIL" in messages2[-1]["content"]
+    assert "summary input truncated" in messages2[-1]["content"]
+    assert estimate_summary_messages_tokens(messages2) <= SUMMARY_INPUT_MAX_TOKENS
+
+
+@pytest.mark.parametrize("window", [64_000, 100_000, 128_000, 200_000])
+def test_english_under_160k_on_small_windows_is_identical_to_baseline(window: int):
+    """English transcripts under 160K on <= 200K windows must produce byte-identical requests to the 160K baseline."""
+    turns = [
+        {"role": "user", "content": f"Question {i}: " + ("Please explain the architecture in detail. " * 25)}
+        for i in range(40)  # ~42K chars English
+    ]
+    scaled = ContextCompressor(
+        model="english-model", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=window,
+    )
+    baseline = ContextCompressor(
+        model="english-model", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=window,
+    )
+    baseline._aux_context_window = 0  # force exact baseline (window unknown -> 160K path)
+
+    msg_scaled, _ = _capture_summary_messages(scaled, turns)
+    msg_base, _ = _capture_summary_messages(baseline, turns)
+    assert msg_scaled == msg_base
+
+
+def test_foreign_pinned_summary_route_uses_baseline_without_consuming_pin():
+    """A stall-fallback route pin for another model must stay on 160K baseline and keep the pin intact."""
+    comp = ContextCompressor(
+        model="local-1m", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    with pin_summary_route({"model": "fallback-other", "provider": "openrouter"}):
+        assert comp._summary_window_tokens() is None
+        assert comp._default_summary_input_cap() == SUMMARY_INPUT_MAX_CHARS_DEFAULT
+        # Pin was only peeked, not consumed.
+        assert comp._peek_pinned_summary_route() == {"model": "fallback-other", "provider": "openrouter"}
+
+
+def test_prepared_worker_copy_carries_aux_context_window():
+    comp = ContextCompressor(
+        model="main-1m", base_url="http://main.local/v1", provider="custom",
+        quiet_mode=True, tail_mode="lean", config_context_length=1_000_000,
+    )
+    comp._aux_context_window = 128_000
+    worker = _worker_copy(comp)
+    assert worker._aux_context_window == 128_000
+    assert worker._summary_window_tokens() == 128_000
+
+
+def test_resolve_aux_context_window_for_runtime_handles_main_separate_and_defaulted():
+    main_rt = {"model": "main-1m", "provider": "custom", "base_url": "http://main.local/v1", "api_key": "k"}
+
+    # Same route -> None (inherits main).
+    same_client = SimpleNamespace(base_url="http://main.local/v1", api_key="k")
+    with (
+        patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("custom", "main-1m", None, None, None)),
+        patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(same_client, "main-1m")),
+    ):
+        assert resolve_aux_context_window_for_runtime(main_rt) is None
+
+    # Separate confirmed aux -> positive window.
+    aux_client = SimpleNamespace(base_url="http://aux.local/v1", api_key="k")
+    with (
+        patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("custom", "aux-128k", None, None, None)),
+        patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(aux_client, "aux-128k")),
+        patch("agent.model_metadata.get_model_context_length", return_value=128_000),
+    ):
+        assert resolve_aux_context_window_for_runtime(main_rt) == 128_000
+
+    # Separate defaulted aux -> 0.
+    @records_context_defaults
+    def _default_256k(model, base_url="", **_kwargs):
+        mark_context_defaulted()
+        return 256_000
+
+    with (
+        patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("custom", "mystery-aux", None, None, None)),
+        patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(aux_client, "mystery-aux")),
+        patch("agent.model_metadata.get_model_context_length", side_effect=_default_256k),
+    ):
+        assert resolve_aux_context_window_for_runtime(main_rt) == 0
+
+
+def test_legacy_tail_mode_scales_on_1m_and_bounds_dense_digits_on_128k():
+    comp_1m = ContextCompressor(
+        model="local-1m", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="legacy", config_context_length=1_000_000,
+    )
+    turns, mid_marker, arg_marker = _large_turns_with_markers()
+    messages_1m, _ = _capture_summary_messages(comp_1m, turns, tail_mode="legacy")
+    sent_1m = _blob(messages_1m)
+    assert mid_marker in sent_1m and arg_marker in sent_1m
+    assert "summary input truncated" not in sent_1m
+
+    comp_128k = ContextCompressor(
+        model="small-128k", base_url="http://localhost:8000/v1", provider="custom",
+        quiet_mode=True, tail_mode="legacy", config_context_length=128_000,
+    )
+    digit_turns = [{"role": "user", "content": f"batch {i}: " + ("0123456789" * 500)} for i in range(42)]
+    messages_128k, _ = _capture_summary_messages(comp_128k, digit_turns, tail_mode="legacy")
+    assert estimate_summary_messages_tokens(messages_128k) <= summary_input_token_limit(
+        128_000, comp_128k._compute_summary_budget(digit_turns),
+    )
+
+
+def test_conservative_estimator_bounds_dense_inputs_without_backtracking():
+    """Verify conservative density estimates and linear-time behaviour on long alpha runs."""
+    assert estimate_summary_input_tokens("a" * 160_000) < 60_000  # ~0.33 tok/char for prose
+    assert estimate_summary_input_tokens("0" * 160_000) == 160_000
+    assert estimate_summary_input_tokens("deadbeef" * 20_000) == 160_000
+    assert estimate_summary_input_tokens("中" * 100_000) == 100_000
+    assert estimate_summary_input_tokens('{"a":123,"b":"xyz"}' * 1_000) > 10_000

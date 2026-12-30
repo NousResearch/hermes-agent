@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, webContents } from 'electron'
 
 import { notePreviewNavClaim } from './browser-nav-gestures'
+import { readPreviewGuestFrame } from './preview-guest-frames'
 import { notePreviewGuestHidden } from './preview-guest-offscreen'
 import {
   beginPreviewGuestActivity,
@@ -53,4 +54,8 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
 
     return executePreviewGuestScript(event.sender, token as number, code)
   })
+
+  ipcMain.handle('hermes:preview-guest-frame:read', (event, webContentsId: unknown, steps: unknown, code: unknown) =>
+    readPreviewGuestFrame(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, steps, code)
+  )
 }

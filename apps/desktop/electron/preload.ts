@@ -566,6 +566,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   beginPreviewGuestActivity: webContentsId => ipcRenderer.invoke('hermes:preview-guest-activity:begin', webContentsId),
   endPreviewGuestActivity: token => ipcRenderer.invoke('hermes:preview-guest-activity:end', token),
   executePreviewGuestScript: (token, code) => ipcRenderer.invoke('hermes:preview-guest-activity:script', token, code),
+  readPreviewGuestFrame: (webContentsId, steps, code) =>
+    ipcRenderer.invoke('hermes:preview-guest-frame:read', webContentsId, steps, code),
   syncPreviewSignins: request => ipcRenderer.invoke('hermes:preview-signins:sync', request),
   migratePreviewSigninsForProfile: (request: { oldProfile: string; newProfile: string }) =>
     ipcRenderer.invoke('hermes:preview-signins:profile-renamed', request),

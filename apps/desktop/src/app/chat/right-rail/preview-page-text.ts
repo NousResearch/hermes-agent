@@ -1,48 +1,61 @@
 /**
- * The guest expression behind a page read. `innerText` of the top document stops
- * at every frame boundary (and is empty for a `<frameset>`), so same-origin
- * frames are walked too, each as a labelled section. A frame the guest may not
- * enter is named rather than dropped. Frames inside a shadow root, or nested
- * more than five levels deep, are not visited.
- *
- * A source string, not a stringified function: it runs inside the webview, where
- * no bundler helper exists.
+ * What a page read answers with: the page's own text, then a labelled section
+ * for every frame on it. This renderer can only run scripts in the guest's top
+ * frame, which reaches frames of the same site; the frames of other sites are
+ * read through the main process, with the same script and so the same masking.
  */
-export const PREVIEW_PAGE_TEXT_SCRIPT = `(() => {
-  const sections = []
-  const walk = (doc, depth) => {
-    for (const frame of doc.querySelectorAll('iframe, frame')) {
-      if (frame.checkVisibility && !frame.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true })) {
-        continue
-      }
 
-      let child = null
+import { type FrameStep, type PageTextPart, pageTextSource } from '@/lib/preview-act/page-text'
 
-      try {
-        child = frame.contentDocument
-      } catch {
-        child = null
-      }
+import { type PreviewDriveGuest, runPreviewGuestScript } from './preview-drive-channels'
 
-      if (!child) {
-        sections.push('[Frame not readable from this page: ' + (frame.src || 'no URL').slice(0, 300) + ']')
-        continue
-      }
+/** How deep frames of other sites may nest inside one another. */
+const MAX_SITES_DEEP = 4
 
-      const text = child.body ? child.body.innerText || '' : ''
+/** Read a list the page handed over: a page can replace what the script uses. */
+function partsOf(raw: unknown): PageTextPart[] {
+  return Array.isArray(raw)
+    ? raw.filter(part => typeof part === 'string' || (part && Array.isArray(part.steps) && part.steps.length <= 32))
+    : []
+}
 
-      if (text.trim()) {
-        sections.push('[Frame: ' + child.URL + ']\\n' + text)
-      }
-
-      if (depth < 5) {
-        walk(child, depth + 1)
-      }
+async function sectionsOf(
+  guest: PreviewDriveGuest,
+  parts: PageTextPart[],
+  above: FrameStep[],
+  depth: number,
+  signal: AbortSignal
+): Promise<string[]> {
+  const sections = parts.map(async part => {
+    if (typeof part === 'string') {
+      return [part]
     }
-  }
 
-  const top = document.body ? document.body.innerText || '' : ''
-  walk(document, 1)
+    // No hops: a frame the browser does not number, so main cannot find it.
+    const steps = part.steps.length ? [...above, ...part.steps] : null
+    const readFrame = window.hermesDesktop?.readPreviewGuestFrame
 
-  return [top, ...sections].filter(part => part.trim()).join('\\n\\n')
-})()`
+    const found =
+      steps && depth < MAX_SITES_DEEP && !signal.aborted && readFrame && guest.getWebContentsId
+        ? await readFrame(guest.getWebContentsId(), steps, pageTextSource()).catch(() => null)
+        : null
+
+    const site = found?.site || String(part.site || '') || 'an isolated page'
+
+    if (!found) {
+      return [`[Frame from another site, ${site}: could not be read]`]
+    }
+
+    const inner = await sectionsOf(guest, partsOf(found.parts), steps!, depth + 1, signal)
+
+    return [`[Frame from another site, ${site}. Its controls cannot be used from here.]`, ...inner]
+  })
+
+  return (await Promise.all(sections)).flat()
+}
+
+export async function readPreviewPageText(guest: PreviewDriveGuest, signal: AbortSignal): Promise<string> {
+  const parts = partsOf(await runPreviewGuestScript(guest, pageTextSource(), signal))
+
+  return (await sectionsOf(guest, parts, [], 0, signal)).join('\n\n')
+}

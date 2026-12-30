@@ -27,14 +27,15 @@ export interface NamingKit {
   anchorOf(el: Element): string
   clamp(text: string, max: number): string
   cssEscape(value: string): string
-  /** `querySelectorAll` that also descends into open shadow roots. */
-  deepQuery: SecretKit['deepQuery']
   /** The accessible name, by the usual ladder, truncated. */
   labelOf(el: Element): string
   /** An `#id` or `[data-testid]`, or empty when the page offers neither. */
   selectorFor(el: Element): string
   /** Lowercase, hyphenated, and short enough to read at a glance. */
   slug(name: string): string
+  /** Which toggle state a control is in, from ARIA; with `loose`, also from the
+   *  class a click-only control wears while chosen. Empty when it says none. */
+  stateOf(el: Element, loose?: boolean): string
   /** The strongest identity signal the page offers, if it offers one. */
   stableOf(el: Element): string
   /** The handle stem for a role: `btn`, `inp`, `lnk` … */
@@ -74,7 +75,10 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
     // `getElementById`, so ask the document then.
     const root = el.getRootNode() as Document | Element | ShadowRoot
     const labelled = labelledBy ? ('getElementById' in root ? root : doc).getElementById(labelledBy) : null
-    const source = labelled || (secret ? null : el)
+    // In a component or a frame, a field goes by its own `<label>`. The page's
+    // own fields keep the names they always had, and with them their refs.
+    const field = root !== doc && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) ? (el as HTMLInputElement).labels : null
+    const source = labelled || (field && field[0]) || (secret ? null : el)
     const read = source ? secrets.textOf(source) : { text: '', whole: true }
     const text = read.text.trim().replace(/\s+/g, ' ')
 
@@ -101,11 +105,27 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
 
   /** The strongest identity signal the page offers, if it offers one. Nothing a
    *  re-render does to the surrounding markup disturbs these. An id inside a
-   *  shadow tree is not one: every instance of a component repeats it. */
+   *  shadow tree is not one: every instance of a component repeats it. Inside
+   *  a frame it only says anything together with which frame that is. */
   const stableOf = (el: Element): string => {
     const id = Node.prototype.getRootNode.call(el).nodeType === 11 ? '' : el.id
+    const own = id || el.getAttribute('data-testid') || el.getAttribute('name') || el.getAttribute('aria-label') || ''
 
-    return id || el.getAttribute('data-testid') || el.getAttribute('name') || el.getAttribute('aria-label') || ''
+    return own && frameOf(el) + own
+  }
+
+  /** Which frame an element is in, as a prefix; empty in the top document. */
+  const frameOf = (el: Element): string => {
+    const view = el.ownerDocument === doc ? null : el.ownerDocument.defaultView
+    const frame = view ? view.frameElement : null
+
+    if (!frame) {
+      return ''
+    }
+
+    const nth = Array.from(frame.ownerDocument.querySelectorAll('iframe, frame')).indexOf(frame)
+
+    return frameOf(frame) + 'frame#' + (frame.id || frame.getAttribute('name') || nth) + '/'
   }
 
   /** Handle stems by role, so a handle says what it is before it says which
@@ -183,12 +203,12 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
     )
 
     if (!near) {
-      return 'root'
+      return frameOf(el) + 'root'
     }
 
     const named = near.getAttribute('aria-label') || ''
 
-    return near.tagName.toLowerCase() + (named ? '#' + slug(named) : '')
+    return frameOf(el) + near.tagName.toLowerCase() + (named ? '#' + slug(named) : '')
   }
 
   /** The element's own selector, when the page gives it one worth having.
@@ -252,5 +272,25 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
     return ''
   }
 
-  return { anchorOf, clamp, cssEscape, deepQuery: secrets.deepQuery, labelOf, selectorFor, slug, stableOf, stemOf, valueOf }
+  const stateOf = (el: Element, loose?: boolean): string => {
+    const checked = el.getAttribute('aria-checked')
+
+    if (checked) {
+      return checked === 'true' ? 'checked' : checked === 'mixed' ? 'partly checked' : 'unchecked'
+    }
+
+    const pressed = el.getAttribute('aria-pressed')
+
+    if (pressed) {
+      return pressed === 'true' ? 'pressed' : pressed === 'mixed' ? 'partly pressed' : 'not pressed'
+    }
+
+    const chosen =
+      el.getAttribute('aria-selected') === 'true' ||
+      (loose && ['active', 'selected', 'checked', 'is-active', 'is-selected'].some(name => el.classList.contains(name)))
+
+    return chosen ? 'selected' : ''
+  }
+
+  return { anchorOf, clamp, cssEscape, labelOf, selectorFor, slug, stableOf, stateOf, stemOf, valueOf }
 }

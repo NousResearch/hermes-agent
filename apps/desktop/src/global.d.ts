@@ -576,6 +576,12 @@ declare global {
       beginPreviewGuestActivity?: (webContentsId: number) => Promise<number>
       endPreviewGuestActivity?: (token: number) => Promise<void>
       executePreviewGuestScript?: (token: number, code: string) => Promise<unknown>
+      /** Run the page reader in one embedded frame of this window's preview guest. */
+      readPreviewGuestFrame?: (
+        webContentsId: number,
+        steps: { at: number; of: number }[],
+        code: string
+      ) => Promise<null | { parts: unknown; site: string }>
       openExternal: (url: string) => Promise<void>
       onExternalOpenFailed?: (callback: (payload: ExternalOpenFailedPayload) => void) => () => void
       /** The free tier's browser challenge (electron/challenge-window.ts): load

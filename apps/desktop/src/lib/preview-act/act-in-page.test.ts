@@ -911,16 +911,17 @@ describe('click', () => {
     expect(hidden).not.toHaveBeenCalled()
   })
 
-  it('still takes the first DOM match of a selector when every match is hidden', () => {
+  it('names a selector whose every match is hidden instead of acting on one', () => {
     const holder = page('<button class="pick" id="hidden" style="display: none">Hidden</button>')
     const hidden = vi.fn()
 
     document.getElementById('hidden')!.addEventListener('click', hidden)
 
-    // Not refused here: the caller's own on-screen check is what reports a
-    // hidden target, with the position that says how it is hidden.
-    expect(actInPage(document, holder, { kind: 'click', selector: '.pick' }).success).toBe(true)
-    expect(hidden).toHaveBeenCalledOnce()
+    const result = actInPage(document, holder, { kind: 'click', selector: '.pick' })
+
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('Only hidden elements match .pick')
+    expect(hidden).not.toHaveBeenCalled()
   })
 
   it('refuses a disabled control instead of silently doing nothing', () => {
@@ -1337,4 +1338,137 @@ describe('open shadow roots', () => {
 
     expect(actInPage(document, holder, { kind: 'click', selector: '#x' }).success).toBe(true)
   })
+})
+
+/** Put a same-origin frame in `parent`, its document laid out at `at`. */
+function frameIn(parent: Element, html: string, at: { left?: number; top?: number } = {}) {
+  const frame = parent.appendChild(parent.ownerDocument.createElement('iframe'))
+  const inner = frame.contentDocument!
+  const realm = frame.contentWindow as unknown as { Element: typeof Element }
+
+  const box = { height: 40, left: at.left || 0, top: at.top || 0, width: 40 }
+
+  realm.Element.prototype.getBoundingClientRect = () =>
+    ({ ...box, bottom: box.top + 40, right: box.left + 40, x: box.left, y: box.top }) as DOMRect
+  realm.Element.prototype.scrollIntoView = vi.fn()
+  inner.body.innerHTML = html
+
+  return { frame, inner }
+}
+
+describe('same-origin frames', () => {
+  it('never reports what a protected field inside a frame holds', () => {
+    const holder = page('<div data-secret id="guarded"></div><div id="open"></div>')
+
+    frameIn(
+      document.getElementById('open')!,
+      '<label for="pw">hunter2</label><input id="pw" type="password" aria-label="hunter2" value="hunter2">' +
+        '<input name="api_key" placeholder="Key" value="sk-1">'
+    )
+    frameIn(document.getElementById('guarded')!, '<input placeholder="Plain" value="inherited">')
+
+    const out = JSON.stringify(inventory(holder))
+
+    expect(out).toContain('"value":"filled"')
+    expect(out).toContain('Plain')
+    expect(out).not.toMatch(/hunter2|sk-1|inherited/)
+  })
+
+  it('lists and acts on controls in nested frames, by ref and by selector', () => {
+    const holder = page('<button>Outside</button><div id="slot"></div>')
+    const outer = frameIn(document.getElementById('slot')!, '<label for="n">Full name</label><input id="n"><div></div>')
+    const { inner } = frameIn(outer.inner.querySelector('div')!, '<button id="go">Send it</button>')
+    const clicked = vi.fn()
+
+    inner.getElementById('go')!.addEventListener('click', clicked)
+
+    const seen = inventory(holder).elements!
+
+    expect(seen.map(entry => entry.label)).toEqual(['Outside', 'Full name', 'Full name', 'Send it'])
+    expect(actInPage(document, holder, { kind: 'click', ref: seen[3].ref }).success).toBe(true)
+    expect(actInPage(document, holder, { kind: 'type', selector: '#n', text: 'Ada' }).success).toBe(true)
+    expect(clicked).toHaveBeenCalledOnce()
+    expect((outer.inner.getElementById('n') as HTMLInputElement).value).toBe('Ada')
+  })
+
+  it('aims at the top page, adding every frame around the target', () => {
+    const holder = page('<div id="slot" ></div>')
+    const outer = frameIn(document.getElementById('slot')!, '<div></div>', { left: 100, top: 200 })
+    const { frame } = frameIn(outer.inner.querySelector('div')!, '<button id="go">Go</button>', { left: 10, top: 20 })
+
+    Object.defineProperty(outer.frame, 'clientLeft', { value: 5 })
+    frame.style.paddingTop = '7px'
+
+    // Button 10,20 in the inner frame, that frame 100,200 (+7 padding) in the
+    // outer one, which sits at 0,0 (+5 border); plus half of its 40px box.
+    expect(actInPage(document, holder, { kind: 'locate', selector: '#go' }).point).toEqual({ x: 135, y: 247 })
+  })
+
+  it('retires a ref once its frame shows another document', () => {
+    const holder = page('<div id="slot"></div>')
+    const { frame } = frameIn(document.getElementById('slot')!, '<button>Pay</button>')
+    const { ref } = inventory(holder).elements![0]
+
+    frame.remove()
+
+    expect(actInPage(document, holder, { kind: 'click', ref }).error).toContain('has been removed')
+  })
+
+  it('names the site of a frame it cannot enter, without its path', () => {
+    const holder = page('<iframe src="https://pay.example/form?token=abc"></iframe>')
+
+    Object.defineProperty(document.querySelector('iframe')!, 'contentDocument', { value: null })
+
+    const { note } = inventory(holder)
+
+    expect(note).toContain('embedded from https://pay.example.')
+    expect(note).not.toContain('token')
+  })
+})
+
+describe('click-only controls', () => {
+  const hand = 'style="cursor: pointer"'
+
+  it('lists the outermost hand-cursor element once, and nothing that only wraps a listed control', () => {
+    const holder = page(
+      `<div ${hand}><span ${hand}>Yes</span></div><label class="active" ${hand}>No</label><div ${hand}></div>` +
+        `<div ${hand}><button>Save</button></div><label ${hand}><input type="checkbox"> Remember</label>` +
+        `<button><span ${hand}>Inner</span></button><div ${hand} hidden>Gone</div>`
+    )
+
+    const seen = inventory(holder).elements!
+
+    expect(seen.map(entry => [entry.role, entry.label, entry.value])).toEqual([
+      ['button', 'Save', undefined],
+      ['input:checkbox', '', 'unchecked'],
+      ['button', 'Inner', undefined],
+      ['div', 'Yes', undefined],
+      ['label', 'No', 'selected']
+    ])
+  })
+
+  it('says nothing about a page that puts the hand on everything', () => {
+    const holder = page('<p>One</p><p>Two</p>')
+
+    document.body.style.cursor = 'pointer'
+
+    try {
+      expect(inventory(holder).elements).toEqual([])
+    } finally {
+      document.body.style.cursor = ''
+    }
+  })
+})
+
+it('reports toggle state and aria-disabled', () => {
+  const holder = page(
+    '<button aria-pressed="true">Bold</button><button aria-pressed="false">Italic</button>' +
+      '<div role="tab" aria-selected="true">One</div><div role="menuitemcheckbox" tabindex="0" aria-checked="true">Wrap</div>' +
+      '<button aria-disabled="true">Send</button>'
+  )
+
+  const seen = inventory(holder).elements!
+
+  expect(seen.map(entry => entry.value)).toEqual(['pressed', 'not pressed', 'selected', 'checked', undefined])
+  expect(seen[4].disabled).toBe(true)
 })

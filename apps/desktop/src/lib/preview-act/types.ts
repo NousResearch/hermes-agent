@@ -28,7 +28,7 @@ export interface PreviewElement {
   /** The element's `#id` or `[data-testid]`, when it has one. Absent otherwise
    *  — address the element by its `ref`. */
   selector?: string
-  /** Current value of a form control, truncated. */
+  /** Current value of a form control, truncated, or a toggle's state. */
   value?: string
 }
 
@@ -156,6 +156,9 @@ export interface PreviewActHolder {
    *  the inventory's size. */
   field?: Element[]
   nodes?: Element[]
+  /** An element's box in the top viewport, for the overlay: one inside a frame
+   *  measures itself against the frame. */
+  place?: (el: Element) => { height: number; left: number; top: number; width: number }
   /** URL the snapshot was taken on; a navigation retires every handle. */
   url?: string
 }

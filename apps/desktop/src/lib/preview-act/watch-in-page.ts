@@ -57,6 +57,8 @@ export interface WatchHolder {
   field?: Element[]
   /** The addressable subset, in document order. */
   nodes?: Element[]
+  /** An element's box in this document's viewport, wherever its frame sits. */
+  place?: (el: Element) => WatchSpot
 }
 
 /**
@@ -284,7 +286,7 @@ export function watchInPage(doc: Document, holder: WatchHolder, stage: WatchStag
   // ── GEOMETRY ──────────────────────────────────────────────────────────────
 
   const spot = (el: Element): WatchSpot => {
-    const box = el.getBoundingClientRect()
+    const box = holder.place ? holder.place(el) : el.getBoundingClientRect()
 
     return { height: box.height, left: box.left, top: box.top, width: box.width }
   }

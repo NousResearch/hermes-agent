@@ -16,11 +16,19 @@
  * by a consumer would be renamed by the minifier in packaged builds only.
  */
 
+/** One document or open shadow tree, with the trees nested in it: the shadow
+ *  roots and same-origin frame documents its elements hold, in page order. */
+export interface PageTree {
+  inner: { host: Element; tree: PageTree }[]
+  root: Document | ShadowRoot
+}
+
 export interface SecretKit {
-  /** The element above `node`, stepping from an open shadow tree to its host. */
+  /** The element above `node`, stepping from an open shadow tree to its host
+   *  and from a same-origin frame's document to the frame. */
   above(node: Node): Element | null
-  /** Every element matching `selector` under `root`, open shadow trees
-   *  included, each tree listed at its host's place. */
+  /** Every element matching `selector` under `root`, open shadow trees and
+   *  same-origin frames included, each tree listed at its host's place. */
   deepQuery(root: Document | ShadowRoot, selector: string): Element[]
   /** Does `text` contain what secret control `node` currently holds? A page
    *  can mirror what was typed into the control's own attributes. */
@@ -29,9 +37,16 @@ export interface SecretKit {
   isSecretControl(node: Element): boolean
   /** Does a name, id, or autocomplete token read like a credential? */
   looksSecret(value: string): boolean
+  /** Walk the page once for the trees `search` then queries natively. */
+  plant(root: Document | ShadowRoot): PageTree
   /** Does `text` contain any of `held`, the contents `ties` gave for an
    *  element? With `cut`, also when `text` ends partway through one of them. */
   repeats(held: string[], text: string, cut?: boolean): boolean
+  /** `deepQuery` over trees already found. */
+  search(tree: PageTree, selector: string): Element[]
+  /** The origin a frame was pointed at, never its path or query, which can
+   *  carry a sign-in token. Empty for a frame with no address of its own. */
+  siteOf(frame: Element): string
   /** `node`'s text, with the text of every secret control inside it left out,
    *  and none at all when `node` sits inside one. Bounded: `whole` is false
    *  when the walk stopped before the end of a very large subtree. */
@@ -102,23 +117,28 @@ export function secretKit(): SecretKit {
     return has.call(seen, node)
   }
 
+  /** What holds a whole tree: a shadow root's host, a document's frame. */
+  const holderOf = (root: Node): Element | null => {
+    if (root.nodeType === 11) {
+      return (root as ShadowRoot).host || null
+    }
+
+    const view = root.nodeType === 9 ? (root as Document).defaultView : null
+
+    return view ? view.frameElement : null
+  }
+
   // A component is marked on its host, not on the control it builds inside the
-  // host's shadow tree.
+  // host's shadow tree; an embedded form, on its frame or around it.
   const hostMarked = (node: Element): boolean => {
-    let root = node.getRootNode() as ShadowRoot
-
-    while (root.nodeType === 11 && root.host) {
-      const host = root.host
-
+    for (let host = holderOf(node.getRootNode()); host; host = holderOf(host.getRootNode())) {
       if (
-        host.hasAttribute('data-secret') ||
+        host.closest('[data-secret]') ||
         (host.getAttribute('type') || '').toLowerCase() === 'password' ||
         looksSecret(host.getAttribute('autocomplete') || '')
       ) {
         return true
       }
-
-      root = host.getRootNode() as ShadowRoot
     }
 
     return false
@@ -149,31 +169,69 @@ export function secretKit(): SecretKit {
       return node.parentElement
     }
 
-    const root = node.parentNode as null | ShadowRoot
-
-    return root && root.nodeType === 11 ? root.host : null
+    return node.parentNode ? holderOf(node.parentNode) : null
   }
 
-  const deepQuery = (root: Document | ShadowRoot, selector: string): Element[] => {
-    const found: Element[] = []
+  /** The document a frame shows, or null for anything but a readable frame. */
+  const shownIn = (el: Element): Document | null => {
+    if (el.localName !== 'iframe' && el.localName !== 'frame') {
+      return null
+    }
+
+    const inner = (el as HTMLIFrameElement).contentDocument
+
+    return inner && inner.nodeType === 9 ? inner : null
+  }
+
+  const plant = (root: Document | ShadowRoot): PageTree => {
+    const inner: PageTree['inner'] = []
 
     root.querySelectorAll('*').forEach(el => {
-      if (Element.prototype.matches.call(el, selector)) {
-        found.push(el)
-      }
-
       // A form answers `shadowRoot` with its control of that name, hence the
       // node type check.
-      const inner = el.shadowRoot
+      const below = el.shadowRoot && el.shadowRoot.nodeType === 11 ? el.shadowRoot : shownIn(el)
 
-      if (inner && inner.nodeType === 11) {
-        for (const nested of deepQuery(inner, selector)) {
-          found.push(nested)
-        }
+      if (below) {
+        inner.push({ host: el, tree: plant(below) })
       }
     })
 
+    return { inner, root }
+  }
+
+  const search = (tree: PageTree, selector: string): Element[] => {
+    const own = tree.root.querySelectorAll(selector)
+    const found: Element[] = []
+    let at = 0
+
+    for (const { host, tree: below } of tree.inner) {
+      // 4 is DOCUMENT_POSITION_FOLLOWING: everything up to the host goes first.
+      while (at < own.length && !(host.compareDocumentPosition(own[at]) & 4)) {
+        found.push(own[at++])
+      }
+
+      for (const nested of search(below, selector)) {
+        found.push(nested)
+      }
+    }
+
+    while (at < own.length) {
+      found.push(own[at++])
+    }
+
     return found
+  }
+
+  const deepQuery = (root: Document | ShadowRoot, selector: string): Element[] => search(plant(root), selector)
+
+  const siteOf = (frame: Element): string => {
+    try {
+      const { origin } = new URL(frame.getAttribute('src') || '', frame.ownerDocument.baseURI)
+
+      return frame.getAttribute('src') && !frame.hasAttribute('srcdoc') && origin !== 'null' ? origin : ''
+    } catch {
+      return ''
+    }
   }
 
   // The walk stops after a fixed number of nodes, so a huge subtree costs
@@ -255,7 +313,7 @@ export function secretKit(): SecretKit {
   // name often holds a short ordinary value that unrelated text repeats.
   //
   // The index is built once per pass, on first use, from the fields outward,
-  // and costs three tree walks on a page with no such field. Ids are looked
+  // and costs one tree walk and three fast queries on a page with no such field. Ids are looked
   // up with `getElementById`, never through a selector built from them, so no
   // id can make the lookup throw. Walks up the tree stop after `reach` steps.
   const ties = (doc: Document): SecretTies => {
@@ -338,11 +396,15 @@ export function secretKit(): SecretKit {
         }
       }
 
+      const tree = plant(doc)
+
+      // One simple selector at a time: the browser answers each from a fast
+      // path that a combined selector list does not get.
       for (const kind of ['input', '[data-secret]', '[autocomplete]']) {
-        deepQuery(doc, kind).forEach(take)
+        search(tree, kind).forEach(take)
       }
 
-      for (const node of guarded.size ? deepQuery(doc, 'output[for]') : none) {
+      for (const node of guarded.size ? search(tree, 'output[for]') : none) {
         for (const id of (node.getAttribute('for') || '').split(spaces)) {
           const field = (node.getRootNode() as Document).getElementById(id)
 
@@ -377,5 +439,17 @@ export function secretKit(): SecretKit {
     }
   }
 
-  return { above, deepQuery, echoes, isSecretControl, looksSecret, repeats, textOf, ties }
+  return {
+    above,
+    deepQuery,
+    echoes,
+    isSecretControl,
+    looksSecret,
+    plant,
+    repeats,
+    search,
+    siteOf,
+    textOf,
+    ties
+  }
 }

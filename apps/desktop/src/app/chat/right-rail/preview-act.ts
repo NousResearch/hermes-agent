@@ -192,9 +192,12 @@ ${preamble()}
   // click that never reached the page is indistinguishable from one the page
   // ignored, and the agent would report success either way.
   w.__hermesHit = null;
-  document.addEventListener('pointerdown', function (e) {
-    w.__hermesHit = { tag: e.target ? e.target.tagName : '?', trusted: e.isTrusted === true };
-  }, { capture: true, once: true });
+  // A press inside a frame is only seen by that frame's own document.
+  [document].concat(holder.aimed.ownerDocument === document ? [] : holder.aimed.ownerDocument).forEach(function (seenBy) {
+    seenBy.addEventListener('pointerdown', function (e) {
+      w.__hermesHit = { tag: e.target ? e.target.tagName : '?', trusted: e.isTrusted === true };
+    }, { capture: true, once: true });
+  });
   // Measure again once the scroll has stopped: real input is aimed at a fixed
   // viewport coordinate, so it has to be where the target ENDS UP.
   return restAfterScroll().then(function () {
@@ -205,19 +208,11 @@ ${preamble()}
     // that is still outside the viewport after we scrolled to it is hidden, not
     // placed, and aiming at it would drive the cursor off into a corner and
     // click whatever happens to be under that coordinate.
-    // The wording carries a diagnosis on purpose. The agent driving this page
-    // may be doing so from a chat that is not on screen, and a bare "still
-    // off-screen" invited it to blame the pane — "it is parked, it cannot be
-    // driven" — and stop, when the pane had answered and only the target was
-    // hidden. Say which of the two is true.
+    // Says which of the two is at fault: a bare "still off-screen" was read as
+    // the pane being parked, and the agent gave up on a page that had answered.
     if (at && (at.x < 0 || at.y < 0 || at.x > window.innerWidth || at.y > window.innerHeight)) {
       return JSON.stringify({
-        error:
-          'That target is hidden: after scrolling to it, it still sits outside the page view ' +
-          '(x ' + at.x + ', y ' + at.y + ' in a ' + window.innerWidth + ' by ' + window.innerHeight + ' view), so it was not clicked. ' +
-          'The page itself is live and answering — the target is the problem (a collapsed panel, a closed toggle, ' +
-          'a hidden duplicate of a control that is on screen, or a stale ref), not the browser pane. ' +
-          'Call elements again and act by one of those refs.',
+        error: 'That target is hidden: after scrolling to it, it is still outside the page view. The page itself is live and answering, so the target is the problem, not the browser pane. Call elements again and act by one of those refs.',
         success: false
       });
     }
@@ -227,10 +222,14 @@ ${preamble()}
 }
 
 /** The element that really holds focus, as source for the page scripts:
- *  `document.activeElement` stops at the host of a shadow root. */
+ *  `document.activeElement` stops at the host of a shadow root and at a frame. */
 const FOCUSED_ELEMENT = `(function () {
   var at = document.activeElement;
-  while (at && at.shadowRoot && at.shadowRoot.activeElement) { at = at.shadowRoot.activeElement; }
+  for (var inner = at; inner; ) {
+    at = inner;
+    var tree = at.shadowRoot || (/^I?FRAME$/.test(at.tagName) && at.contentDocument);
+    inner = tree ? tree.activeElement : null;
+  }
   return at;
 })()`
 

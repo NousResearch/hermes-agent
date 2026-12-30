@@ -25,7 +25,10 @@
  */
 
 import { secretKit } from '../preview-secret'
+import type { SecretKit } from '../preview-secret'
 
+import { clickOnlyKit } from './click-only'
+import type { ClickOnlyKit } from './click-only'
 import { dropdownKit } from './dropdown'
 import type { DropdownKit } from './dropdown'
 import { identityKit } from './identity'
@@ -56,9 +59,11 @@ export type {
 
 /** Everything the core needs that it cannot define for itself. */
 export interface ActKit {
+  clickOnly: ClickOnlyKit
   dropdown: DropdownKit
   identity: IdentityKit
   naming: NamingKit
+  secrets: SecretKit
   visibility: VisibilityKit
 }
 
@@ -67,12 +72,15 @@ export interface ActKit {
 export function buildActKit(doc: Document): ActKit {
   const secrets = secretKit()
   const naming = namingKit(doc, secrets)
+  const visibility = visibilityKit(doc, doc.defaultView)
 
   return {
+    clickOnly: clickOnlyKit(naming, secrets, visibility),
     dropdown: dropdownKit(doc, secrets),
     identity: identityKit(naming),
     naming,
-    visibility: visibilityKit(doc, doc.defaultView)
+    secrets,
+    visibility
   }
 }
 
@@ -89,9 +97,12 @@ export function actInPageCore(
   action: PreviewActAction,
   kit: ActKit
 ): PreviewActResult {
-  const { anchorOf, deepQuery, labelOf, selectorFor, stableOf, valueOf } = kit.naming
+  const { anchorOf, labelOf, selectorFor, stableOf, stateOf, valueOf } = kit.naming
   const { affinity, coin, shifted } = kit.identity
-  const { onScreen, visible } = kit.visibility
+  const { plant, search, siteOf } = kit.secrets
+  const { drawn, live, onScreen, place, visible } = kit.visibility
+
+  holder.place = place
 
   // Declared inside, not at module scope: this body is stringified and eval'd
   // in the guest page, where a module-level constant is simply not defined.
@@ -123,22 +134,19 @@ export function actInPageCore(
     const field: Element[] = []
     const elements: PreviewElement[] = []
 
-    const candidates = deepQuery(
-      doc,
+    const known =
       'a[href], button, input:not([type="hidden"]), select, textarea, summary, label[for], ' +
         '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="tab"], ' +
         '[role="menuitem"], [role="switch"], [role="option"], [role="combobox"], [role="searchbox"], ' +
         '[role="textbox"], [contenteditable=""], [contenteditable="true"], [onclick], ' +
         '[tabindex]:not([tabindex="-1"])'
-    )
 
-    for (const el of candidates) {
-      if (elements.length >= max && field.length >= maxMarks) {
-        break
-      }
+    const tree = plant(doc)
+    const candidates = search(tree, known)
 
+    const take = (el: Element, clickOnly: boolean) => {
       if (!visible(el)) {
-        continue
+        return
       }
 
       // Drawable from here on. The two lists diverge deliberately: the field is
@@ -149,7 +157,7 @@ export function actInPageCore(
       }
 
       if (elements.length >= max) {
-        continue
+        return
       }
 
       const tag = el.tagName.toLowerCase()
@@ -166,7 +174,7 @@ export function actInPageCore(
       // there would be nothing to name it after and nothing to re-find it by,
       // so dropping it here keeps every handle we DO mint anchorable.
       if (!label && !value) {
-        continue
+        return
       }
 
       const entry: PreviewElement = {
@@ -183,17 +191,33 @@ export function actInPageCore(
         entry.selector = selector
       }
 
-      if ((el as HTMLInputElement).disabled) {
+      if ((el as HTMLInputElement).disabled || el.getAttribute('aria-disabled') === 'true') {
         entry.disabled = true
       }
 
-      if (value) {
-        entry.value = value
+      const state = value || stateOf(el, clickOnly)
+
+      if (state) {
+        entry.value = state
       }
 
       kit.dropdown.list(el, entry)
       nodes.push(el)
       elements.push(entry)
+    }
+
+    for (const el of candidates) {
+      if (elements.length >= max && field.length >= maxMarks) {
+        break
+      }
+
+      take(el, false)
+    }
+
+    // After the ordinary controls, and only for the room they left: a page that
+    // puts a hand cursor on everything must not push out what is surely one.
+    for (const el of elements.length < max ? kit.clickOnly.find(tree, known) : []) {
+      take(el, true)
     }
 
     holder.nodes = nodes
@@ -280,7 +304,7 @@ export function actInPageCore(
     // the node away and built a new one) or is genuinely new. The pool is only
     // the handles whose element is GONE, which is both the correct candidate
     // set and a small one.
-    const pool = book.filter(bound => !claimed[bound.ref] && !bound.el.isConnected)
+    const pool = book.filter(bound => !claimed[bound.ref] && !live(bound.el))
 
     for (const i of waiting) {
       const entry = seen.elements[i]
@@ -357,7 +381,7 @@ export function actInPageCore(
         continue
       }
 
-      if (bound.el.isConnected && visible(bound.el)) {
+      if (live(bound.el) && visible(bound.el)) {
         kept.push(bound)
 
         continue
@@ -399,6 +423,24 @@ export function actInPageCore(
     return { delta, success: true }
   }
 
+  /** Say which embedded pages of other sites are on show. The browser keeps
+   *  their controls from this one, so without this they are simply missing. */
+  const foreign = (): string => {
+    const sites: string[] = []
+
+    for (const frame of search(plant(doc), 'iframe, frame')) {
+      const site = siteOf(frame) || 'an isolated page'
+
+      if (!(frame as HTMLIFrameElement).contentDocument && sites.indexOf(site) === -1 && visible(frame, true)) {
+        sites.push(site)
+      }
+    }
+
+    return sites.length
+      ? 'Part of this page is embedded from ' + sites.join(', ') + '. Its controls are not listed and cannot be used.'
+      : ''
+  }
+
   /** Resolve the action's target: a handle from the book, else a selector. */
   const resolve = (): { el?: Element; error?: string } => {
     const ref = (action.ref || '').trim()
@@ -417,7 +459,7 @@ export function actInPageCore(
         return { error: 'Unknown element ' + ref + '. Call elements to get current refs.' }
       }
 
-      if (!bound.el.isConnected) {
+      if (!live(bound.el)) {
         return { error: ref + ' has been removed from the page since the last snapshot. Call elements again.' }
       }
 
@@ -433,25 +475,22 @@ export function actInPageCore(
     let matches: Element[]
 
     try {
-      matches = deepQuery(doc, selector)
+      matches = search(plant(doc), selector)
     } catch {
       return { error: 'Not a valid CSS selector: ' + selector }
     }
 
     if (!matches.length) {
-      return { error: 'No element matches ' + selector + '.' }
+      return { error: ['No element matches ' + selector + '.', foreign()].filter(Boolean).join(' ') }
     }
 
-    // A bare selector used to take the FIRST DOM match, where the inventory
-    // only ever admits what is painted and reachable. On a page with hidden
-    // duplicates — a collapsed sidebar, a closed toggle, an unopened menu —
-    // that first match is routinely one no scroll can aim at, and the agent
-    // heard "off-screen" for a control that sat three nodes later, on screen.
-    // Take the first match the inventory itself would have kept, and fall
-    // back to the first DOM match only when none qualifies. Bounded, because
-    // `visible` forces layout: a selector as wide as `div` must not turn one
-    // click into a hit-test of the whole document.
-    return { el: matches.slice(0, maxSelectorMatches).find(visible) || matches[0] }
+    // The first match a person could see, not the first in the markup: pages
+    // keep hidden copies of a control (a collapsed sidebar, an unopened menu).
+    // Bounded, because `visible` forces layout. Failing that, one that is at
+    // least drawn: a see-through file input or checkbox still takes the click.
+    const el = matches.slice(0, maxSelectorMatches).find(match => visible(match, true)) || matches.find(drawn)
+
+    return el ? { el } : { error: 'Only hidden elements match ' + selector + ', so nothing was done.' }
   }
 
   const describe = (el: Element) => {
@@ -512,7 +551,10 @@ export function actInPageCore(
 
     return answer({
       ...looked,
-      note: empty ? 'No interactive elements found — the page may still be loading.' : undefined
+      note:
+        [empty ? 'No interactive elements found — the page may still be loading.' : '', foreign()]
+          .filter(Boolean)
+          .join(' ') || undefined
     })
   }
 
@@ -561,12 +603,12 @@ export function actInPageCore(
       el.focus()
     }
 
-    const spot = pointAt(el)
+    const spot = place(el)
     const tag = el.tagName
 
     return answer({
       acted: 'looking at ' + describe(el),
-      point: { x: spot.clientX, y: spot.clientY },
+      point: { x: Math.round(spot.left + spot.width / 2), y: Math.round(spot.top + spot.height / 2) },
       success: true,
       tag,
       // Real typing starts with a select-all to clear the field. On anything
@@ -643,7 +685,7 @@ export function actInPageCore(
       // real editing pipeline the frameworks subscribe to (#98048).
       // ExecCommand is still supported in Chromium webviews (Electron ≥ 33).
       try {
-        document.execCommand('insertText', false, text)
+        el.ownerDocument.execCommand('insertText', false, text)
       } catch {
         // Fallback: direct textContent write + explicit InputEvent for
         // environments where execCommand fails (about:blank, some sandboxed
@@ -738,11 +780,14 @@ export function actEngineSource(): string {
   return `(function (doc, holder, action) {
   var secrets = (${secretKit.toString()})();
   var naming = (${namingKit.toString()})(doc, secrets);
+  var visibility = (${visibilityKit.toString()})(doc, doc.defaultView);
   var kit = {
+    clickOnly: (${clickOnlyKit.toString()})(naming, secrets, visibility),
     dropdown: (${dropdownKit.toString()})(doc, secrets),
     naming: naming,
     identity: (${identityKit.toString()})(naming),
-    visibility: (${visibilityKit.toString()})(doc, doc.defaultView)
+    secrets: secrets,
+    visibility: visibility
   };
   return (${actInPageCore.toString()})(doc, holder, action, kit);
 })`

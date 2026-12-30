@@ -99,6 +99,12 @@ class ChatStreamWatchdog:
             if not self._done:
                 self._rearm(self.window)
 
+    def extend_first_token(self) -> None:
+        """Keep an explicit pre-token window alive while llama-server reports advancing prompt reading."""
+        with self._lock:
+            if not self._done and not self.saw_progress and self.first_token_window is not None:
+                self._rearm(self.first_token_window)
+
     def _fire(self, generation: int) -> None:
         # Decision and shutdown happen under the lock the fenced release takes, so a retired
         # attempt (or a timer superseded by ``_rearm`` after it already woke) never acts.
@@ -140,17 +146,21 @@ def chat_stream_windows(client: Any, kwargs: dict, task: Optional[str]) -> tuple
     the first token: the main loop's cloud stale patience for the routed provider (its explicit
     ``providers.<id>.stale_timeout_seconds``, else context-scaled with the reasoning-model floor), so
     a model thinking silently on a large prompt is not cut; local servers keep their silent prefill
-    on the request timeout (None). Both are capped at the request timeout."""
+    on the request timeout (None) unless ``auxiliary.<task>.no_progress_timeout`` is explicitly set
+    (#179043). Both are capped at the request timeout."""
     from agent.auxiliary_client import (
         _AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS, _RELAY_AUX_CALL_CONTEXT, _get_task_no_progress_timeout)
     from agent.chat_completion_helpers import _cloud_stale_timeout_for
     from agent.process_transport import waits_like_local
-    window = _get_task_no_progress_timeout(task or "") or _AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS
+    explicit_no_progress = _get_task_no_progress_timeout(task or "")
+    window = explicit_no_progress or _AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS
     first = None
     provider = (_RELAY_AUX_CALL_CONTEXT.get() or {}).get("stream_provider") or ""
     if not waits_like_local(getattr(client, "base_url", ""), provider):
         route = SimpleNamespace(provider=provider, model=kwargs.get("model"))
         first = max(window, _cloud_stale_timeout_for(route, kwargs))
+    elif explicit_no_progress is not None:
+        first = explicit_no_progress
     timeout = kwargs.get("timeout")
     if isinstance(timeout, (int, float)) and timeout > 0:
         window = min(window, float(timeout))
@@ -167,10 +177,15 @@ def consume_chat_stream(chunks: Any, acc: Any, no_progress: Optional[tuple[float
             acc.feed(chunk)
         return
     watchdog = ChatStreamWatchdog(chunks, no_progress[0], first_token_window=no_progress[1])
+    reading = getattr(acc, "_prompt_reading", None)
+    last_processed = getattr(reading, "_processed", -1)
     try:
         for chunk in chunks:
             if acc.feed(chunk):
                 watchdog.progress()
+            elif reading is not None and getattr(reading, "_processed", -1) > last_processed:
+                last_processed = reading._processed
+                watchdog.extend_first_token()
     except Exception:
         if not watchdog.fired:
             raise

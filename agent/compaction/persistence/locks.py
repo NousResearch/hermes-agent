@@ -152,13 +152,28 @@ def resolve_context_compression_timeouts(compression_cfg: Optional[dict] = None)
         ceiling = max(ceiling, idle)
         # #114594: the aux summary attempt legitimately needs up to its own budget (floor 300s), while the
         # host idle watchdog defaults to 120s. Clamp the idle window up to at least the effective aux
-        # compression timeout so prep/chunking work with no streamed tokens yet is not cut off. Only raises:
-        # an explicit cfg value above the aux budget is kept, and idle never exceeds the ceiling.
-        from agent.auxiliary_client import _effective_aux_timeout
+        # compression timeout so prep/chunking work with no streamed tokens yet is not cut off. When the
+        # user explicitly separates ``auxiliary.compression.no_progress_timeout`` from ``timeout``, honor
+        # that narrower stall budget for ``idle`` while keeping ``ceiling`` at the full timeout (#179043).
+        from agent.auxiliary_client import (
+            _COMPRESSION_TIMEOUT_FLOOR_SECONDS,
+            _effective_aux_timeout,
+            _get_task_no_progress_timeout,
+        )
         _aux_budget = float(_effective_aux_timeout("compression", None))
         if _aux_budget > 0:
             ceiling = max(ceiling, _aux_budget)
-            idle = max(idle, min(_aux_budget, ceiling))
+            _aux_no_progress = _get_task_no_progress_timeout("compression")
+            _idle_floor = min(_aux_no_progress, _aux_budget) if _aux_no_progress is not None else _aux_budget
+            idle = max(idle, min(_idle_floor, ceiling))
+            # Preserve pre-commit headroom for a configured compression fallback_chain when idle reaches
+            # the ceiling (e.g. auxiliary.compression.timeout >= 600s without no_progress_timeout, #179043).
+            fallback_route = _facade().resolve_compression_fallback_route()
+            if fallback_route is not None:
+                fallback_budget = float(
+                    fallback_route.get("timeout") or min(idle, float(_COMPRESSION_TIMEOUT_FLOOR_SECONDS))
+                )
+                ceiling = max(ceiling, idle + fallback_budget)
     return idle, ceiling
 
 

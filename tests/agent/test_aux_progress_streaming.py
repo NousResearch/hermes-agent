@@ -883,3 +883,99 @@ class TestAsyncStreamAggregation:
         assert isinstance(raised.value.failure.error, _AuthError)
         assert dispatches == [1]
         assert fence.progress_observed is False
+
+
+class TestLocalNoProgressWatchdog:
+    """#179043: explicit auxiliary.<task>.no_progress_timeout bounds pre-first-token stalls on local
+    servers while leaving unset local endpoints on their request timeout and keeping active
+    llama-server prompt reading alive."""
+
+    def test_chat_stream_windows_local_honors_explicit_no_progress_timeout(self, monkeypatch):
+        from agent.auxiliary_stream_watchdog import chat_stream_windows
+
+        local_client = SimpleNamespace(base_url="http://192.168.0.99:8888/v1")
+        monkeypatch.setattr("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 60.0)
+
+        # Unset: preserve existing local behavior (no pre-token timer; request timeout governs).
+        monkeypatch.setattr("agent.auxiliary_client._get_task_no_progress_timeout", lambda _task: None)
+        assert chat_stream_windows(local_client, {"model": "local", "timeout": 1800.0}, "compression") == (60.0, None)
+
+        # Explicitly set: bounds both pre-first-token and inter-chunk silence on local/RFC1918 servers.
+        monkeypatch.setattr("agent.auxiliary_client._get_task_no_progress_timeout", lambda _task: 300.0)
+        assert chat_stream_windows(local_client, {"model": "local", "timeout": 1800.0}, "compression") == (300.0, 300.0)
+
+        # Still capped at the request timeout.
+        assert chat_stream_windows(local_client, {"model": "local", "timeout": 180.0}, "compression") == (180.0, 180.0)
+
+    def test_local_prompt_progress_extends_explicit_first_token_window(self, monkeypatch):
+        from agent import auxiliary_stream_watchdog as wd
+        from agent.auxiliary_client import _ChatStreamAccumulator
+
+        now = [1000.0]
+        monkeypatch.setattr(wd, "awake_seconds", lambda: now[0])
+        scheduled: list = []
+
+        class _FakeTimer:
+            def __init__(self, delay, fn, args=()):
+                self.delay, self.fn, self.args = delay, fn, args
+                self.daemon = False
+                self.cancelled = False
+
+            def start(self):
+                scheduled.append((now[0] + self.delay, self.fn, self.args, self))
+
+            def cancel(self):
+                self.cancelled = True
+
+        monkeypatch.setattr(wd.threading, "Timer", _FakeTimer)
+
+        def fire_due():
+            progressed = True
+            while progressed:
+                progressed = False
+                for entry in list(scheduled):
+                    due, fn, args, timer = entry
+                    if not timer.cancelled and now[0] >= due:
+                        scheduled.remove(entry)
+                        fn(*args)
+                        progressed = True
+
+        def progress_chunk(processed: int):
+            return SimpleNamespace(
+                id="p",
+                model_extra={"prompt_progress": {"total": 100_000, "cache": 0, "processed": processed}},
+                choices=[SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason=None)],
+                usage=None,
+            )
+
+        # Advancing prompt_progress every 200s for 600s outlives a 300s explicit first-token window.
+        def advancing_chunks():
+            for processed in (0, 30_000, 60_000):
+                now[0] += 200.0
+                fire_due()
+                yield progress_chunk(processed)
+            now[0] += 200.0
+            fire_due()
+            yield _chunk(content="summary", finish_reason="stop")
+
+        acc = _ChatStreamAccumulator(model="local", clock=lambda: now[0])
+        wd.consume_chat_stream(advancing_chunks(), acc, (300.0, 300.0))
+        assert acc.finish().choices[0].message.content == "summary"
+
+        # Stuck prompt_progress (same processed count) does NOT extend the window and times out.
+        scheduled.clear()
+
+        def stuck_chunks():
+            now[0] += 200.0
+            fire_due()
+            yield progress_chunk(10_000)
+            now[0] += 200.0
+            fire_due()
+            yield progress_chunk(10_000)
+            now[0] += 200.0
+            fire_due()
+            yield progress_chunk(10_000)
+
+        acc_stuck = _ChatStreamAccumulator(model="local", clock=lambda: now[0])
+        with pytest.raises(TimeoutError, match="no-progress timeout"):
+            wd.consume_chat_stream(stuck_chunks(), acc_stuck, (300.0, 300.0))

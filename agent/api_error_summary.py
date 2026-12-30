@@ -7,10 +7,12 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 import functools
 import json
 import re
+from collections.abc import Callable
 from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
 from agent.redaction.cut import hidden_head
+from agent.redaction.sent_key import hide_sent_keys
 from agent.retry_utils import _status_of, unwrap_error_list
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
@@ -147,7 +149,7 @@ def _http_prefix(error: Exception) -> str:
 
 
 class _BindsAgentProvider:
-    """Static-style method that also receives ``provider=<agent.provider>`` when called on an agent.
+    """Static-style method that also receives the agent's ``provider`` and ``api_key`` when called on an agent.
 
     Class access (``ApiErrorSummaryMixin._summarize_api_error(err)``) returns the plain function, and
     callers keep the one-argument call shape, so one-argument stubs set on an instance still work.
@@ -159,7 +161,8 @@ class _BindsAgentProvider:
     def __get__(self, obj, objtype=None):
         if obj is None:
             return self._func
-        return functools.partial(self._func, provider=getattr(obj, "provider", None))
+        return functools.partial(self._func, provider=getattr(obj, "provider", None),
+                                 api_key=getattr(obj, "api_key", None))
 
 
 class ApiErrorSummaryMixin:
@@ -241,8 +244,8 @@ class ApiErrorSummaryMixin:
         return str(value)
 
     @staticmethod
-    def _openrouter_upstream_text(error: dict[str, Any]) -> str:
-        """``message: provider: reason``, masked, for an OpenRouter error object; "" for any other. Its message says
+    def _openrouter_upstream_text(error: dict[str, Any], hide: Callable[[str], str]) -> str:
+        """``message: provider: reason``, masked by *hide*, for an OpenRouter error object, "" for any other: its message says
         only "Provider returned error"; ``metadata`` has the upstream's name and its own body (JSON or text)."""
         message = ApiErrorSummaryMixin._coerce_api_error_detail(error.get("message"))
         metadata = error.get("metadata")
@@ -254,13 +257,13 @@ class ApiErrorSummaryMixin:
         except (ValueError, TypeError, RecursionError):
             pass
         reason = ApiErrorSummaryMixin._coerce_api_error_detail(raw.get("error") or raw if isinstance(raw, dict) else raw)
-        name = hidden_head(name.strip(), 60, redact_sensitive_text) if isinstance(name, str) else ""
+        name = hidden_head(name.strip(), 60, hide) if isinstance(name, str) else ""
         # On its own lines while it is masked: some rules need the start of a line ("password=...").
         text = ":\n".join(part for part in (message, name, reason) if part)
-        return " ".join(hidden_head(text, 300, redact_sensitive_text).split())
+        return " ".join(hidden_head(text, 300, hide).split())
 
     @_BindsAgentProvider
-    def _summarize_api_error(error: Exception, provider: Optional[str] = None) -> str:
+    def _summarize_api_error(error: Exception, provider: Optional[str] = None, api_key: Any = None) -> str:
         """Extract a human-readable one-liner from an API error.
 
         Cloudflare HTML pages → ``<title>``; connect failures (even SDK-wrapped) → what failed and where;
@@ -269,6 +272,7 @@ class ApiErrorSummaryMixin:
         if isinstance(error, ReportedCauseError):
             return error.display_text
         raw = str(error)
+        hide = hide_sent_keys(redact_sensitive_text, error, api_key)
 
         connect_failure = _connect_failure_summary(error)
         if connect_failure:
@@ -280,7 +284,7 @@ class ApiErrorSummaryMixin:
             return timeout_summary
 
         if is_provider_stream_parse_error(error):
-            return f"Malformed provider streaming response: {hidden_head(raw, 300, redact_sensitive_text)}"
+            return f"Malformed provider streaming response: {hidden_head(raw, 300, hide)}"
 
         prefix = _http_prefix(error)
         # Cloudflare / proxy HTML pages: grab the <title> (and Ray ID) for a clean summary
@@ -291,21 +295,21 @@ class ApiErrorSummaryMixin:
             parts.append(title or "HTML error page (title not found)")
             if ray:
                 parts.append(f"Ray {ray.group(1).strip()}")
-            return " — ".join(parts)
+            return hide(" — ".join(parts))
 
         # GeminiAPIError already composes a clean one-liner with guidance; don't re-extract the raw body.
         if type(error).__name__ == "GeminiAPIError":
-            return hidden_head(raw, 1000, redact_sensitive_text)
+            return hidden_head(raw, 1000, hide)
 
         # JSON body errors from OpenAI/Anthropic SDKs
         body = unwrap_error_list(getattr(error, "body", None))
         if isinstance(body, dict):
             err = body["error"] if isinstance(body.get("error"), dict) else body
-            if upstream := ApiErrorSummaryMixin._openrouter_upstream_text(err):
+            if upstream := ApiErrorSummaryMixin._openrouter_upstream_text(err, hide):
                 return f"{prefix}{upstream}"
             msg = err.get("message")
             if msg:
-                msg = hidden_head(ApiErrorSummaryMixin._coerce_api_error_detail(msg), 300, redact_sensitive_text)
+                msg = hidden_head(ApiErrorSummaryMixin._coerce_api_error_detail(msg), 300, hide)
                 return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg}")
 
         # SDK may leave body empty while httpx has the payload. Redact: the body is attacker-influenced
@@ -327,15 +331,15 @@ class ApiErrorSummaryMixin:
                 if isinstance(payload, dict):
                     err = payload.get("error")
                     if isinstance(err, dict) and err.get("message"):
-                        if upstream := ApiErrorSummaryMixin._openrouter_upstream_text(err):
+                        if upstream := ApiErrorSummaryMixin._openrouter_upstream_text(err, hide):
                             return f"{prefix}{upstream}"
-                        return hidden_head(f"{prefix}{err['message']}", len(prefix) + 300, redact_sensitive_text)
+                        return hidden_head(f"{prefix}{err['message']}", len(prefix) + 300, hide)
                     if payload.get("message"):
-                        return hidden_head(f"{prefix}{payload['message']}", len(prefix) + 300, redact_sensitive_text)
-                return hidden_head(f"{prefix}{snippet}", len(prefix) + 300, redact_sensitive_text)
+                        return hidden_head(f"{prefix}{payload['message']}", len(prefix) + 300, hide)
+                return hidden_head(f"{prefix}{snippet}", len(prefix) + 300, hide)
 
         # Fallback: truncate the raw string but give more room than 200 chars
-        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{hidden_head(raw, 500, redact_sensitive_text)}")
+        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{hidden_head(raw, 500, hide)}")
 
     def _mask_api_key_for_logs(self, key: Any) -> Optional[str]:
         # Callable bearer providers (Entra ID, key_cmd, Vertex/MiniMax OAuth) are never invoked in

@@ -8,7 +8,6 @@
  * must never overwrite the newer read.
  */
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
-
 import {
   type IndexedChat,
   MAX_CONSECUTIVE_INCREMENTAL_READS,

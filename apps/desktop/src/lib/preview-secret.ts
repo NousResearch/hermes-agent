@@ -119,6 +119,20 @@ export function secretKit(): SecretKit {
     }
   }
 
+  /** False when the preload says yes. The frames around `node` are asked first:
+   *  that has the preload of the page listen in the blank ones. */
+  const ask = (node: Element): boolean => {
+    const frame = holderOf(node.ownerDocument)
+
+    if (frame) {
+      ask(frame)
+    }
+
+    const question = new CustomEvent('hermes-was-password', { cancelable: true, composed: true })
+
+    return EventTarget.prototype.dispatchEvent.call(node, question)
+  }
+
   const wasPasswordBox = (node: Element): boolean => {
     const tag = node.tagName.toLowerCase()
     const type = (node.getAttribute('type') || '').toLowerCase()
@@ -138,9 +152,7 @@ export function secretKit(): SecretKit {
     // knows: it cancels this event (electron/preview-guest-passwords.ts).
     if (tag === 'input' || tag === 'textarea') {
       try {
-        const question = new CustomEvent('hermes-was-password', { cancelable: true, composed: true })
-
-        if (!EventTarget.prototype.dispatchEvent.call(node, question)) {
+        if (!ask(node)) {
           add.call(seen, node)
 
           return true
@@ -501,7 +513,7 @@ export function secretKit(): SecretKit {
 
       // One simple selector at a time: the browser answers each from a fast
       // path that a combined selector list does not get.
-      for (const kind of ['input', '[data-secret]', '[autocomplete]']) {
+      for (const kind of ['input', 'textarea', '[data-secret]', '[autocomplete]']) {
         search(tree, kind).forEach(take)
       }
 

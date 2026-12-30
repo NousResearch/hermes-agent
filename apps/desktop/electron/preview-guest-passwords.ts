@@ -112,13 +112,37 @@ export function installGuestPasswords(top: Window): void {
   const observe = (tree: Tree) =>
     observer.observe(tree, { attributeFilter: ['type'], attributeOldValue: true, childList: watching, subtree: true })
 
+  /** `tree` and all there is in it: components, whose changes and loads are not
+   *  heard from outside, and the frames that answer. Electron runs no preload in
+   *  a blank frame that the page fills itself, so the page around it listens
+   *  there, as for Ctrl+F (preview-guest-find.ts). */
   const attend = (tree: Tree) => {
     if (!known.has(tree)) {
       known.add(tree)
       trees.push(new WeakRef(tree))
       observe(tree)
     }
+
+    // Each time, since `document.open()` drops them. Adding twice is a no-op.
+    tree.addEventListener('load', onLoad, true)
+    const view = tree.nodeType === 9 && (tree as Document).defaultView
+
+    if (view) {
+      listen(view)
+    }
+
+    attendIn(tree.querySelectorAll('*'))
   }
+
+  const attendIn = (elements: Iterable<Element>) => {
+    for (const element of elements) {
+      // A form answers with its control of that name.
+      const inner = [element.shadowRoot, (element as HTMLIFrameElement).contentDocument]
+      inner.forEach(tree => (tree?.nodeType === 11 || tree?.nodeType === 9) && attend(tree))
+    }
+  }
+
+  const attendAll = () => attend(top.document)
 
   const watch = () => {
     if (watching !== (present.length > 0 || left.size > 0)) {
@@ -133,21 +157,6 @@ export function installGuestPasswords(top: Window): void {
     }
   }
 
-  /** The components in `tree`: a change inside one is not heard from outside. */
-  const attendInside = (tree: Tree) => {
-    attend(tree)
-    attendComponents(tree.querySelectorAll('*'))
-  }
-
-  const attendComponents = (elements: Iterable<Element>) => {
-    for (const { shadowRoot } of elements) {
-      // A form answers with its control of that name.
-      if (shadowRoot?.nodeType === 11) {
-        attendInside(shadowRoot)
-      }
-    }
-  }
-
   const seeOff = () => {
     const gone = present.map(ref => ref.deref()).filter(box => box && !box.isConnected) as Field[]
 
@@ -156,6 +165,7 @@ export function installGuestPasswords(top: Window): void {
       left.add(box)
       setTimeout(() => {
         // Once more, for a value that the page set later than the field.
+        attendAll()
         findSuccessors()
         left.delete(box)
         watch()
@@ -188,16 +198,13 @@ export function installGuestPasswords(top: Window): void {
 
     seeOff()
 
-    if (left.size) {
-      for (const node of records.flatMap(({ addedNodes }) => [...addedNodes])) {
-        if (node.nodeType === 1) {
-          attendComponents([node as Element, ...(node as Element).querySelectorAll('*')])
-        }
+    for (const node of records.flatMap(({ addedNodes }) => [...addedNodes])) {
+      if (node.nodeType === 1) {
+        attendIn([node as Element, ...(node as Element).querySelectorAll('*')])
       }
-
-      findSuccessors()
     }
 
+    findSuccessors()
     watch()
   }
 
@@ -226,18 +233,25 @@ export function installGuestPasswords(top: Window): void {
   }
 
   const onUse = (event: Event) => {
-    const path = event.composedPath() as Node[]
-    const { key } = event as KeyboardEvent
-    path.forEach(node => node.nodeType === 11 && attend(node as ShadowRoot))
+    const field = event.composedPath()[0] as Field
+    const { key, repeat } = event as KeyboardEvent
 
     if (event.type === 'beforeinput') {
       findSuccessors()
-      isKnown(path[0] as Field)
-    } else if (event.type === 'pointerdown') {
-      attendInside((path[0].ownerDocument ?? path[0]) as Document)
-      look()
-    } else if (key?.length !== 1 || !isPasswordBox(path[0])) {
-      // Not at each letter of a password: every beginning of it would be kept.
+      isKnown(field)
+
+      return
+    }
+
+    // Typing does not reveal a box, and must not wait for a walk of a large page.
+    const typing = key && key !== 'Enter' && (repeat || isPasswordBox(field) || isTextField(field) || field.isContentEditable)
+
+    if (!typing && event.type !== 'focusout') {
+      attendAll()
+    }
+
+    // Not at each letter of a password: every beginning of it would be kept.
+    if (key?.length !== 1 || !isPasswordBox(field)) {
       look()
     }
   }
@@ -249,6 +263,7 @@ export function installGuestPasswords(top: Window): void {
     if (!fresh) {
       fresh = true
       queueMicrotask(() => (fresh = false))
+      attendAll()
       look()
     }
 
@@ -257,35 +272,28 @@ export function installGuestPasswords(top: Window): void {
     }
   }
 
-  // Electron runs no preload in a blank frame that the page fills itself, so the
-  // page around it listens there, as for Ctrl+F (preview-guest-find.ts).
-  const listenIn = (frame: unknown) => {
-    const inner = (frame as HTMLIFrameElement | null)?.contentDocument?.defaultView
+  /** Of the page or of a frame in it. Images load too. */
+  const onLoad = ({ target }: Event) => {
+    const loaded = (target as Node).nodeType === 9 ? target : (target as HTMLIFrameElement).contentDocument
 
-    if (inner) {
-      listen(inner)
+    if ((loaded as Document | undefined)?.nodeType === 9) {
+      attend(loaded as Document)
+      look()
     }
   }
 
-  // The window hears of its own load only, the document of everything in it.
-  const onLoad = ({ currentTarget, target }: Event) =>
-    target === (currentTarget as Window).document ? attendInside(target as Document) : listenIn(target)
-
-  const onBlur = (event: FocusEvent) => listenIn((event.target as Window).document?.activeElement)
-
-  // Adding the same function twice is a no-op, so this can run at any time.
   const listen = (view: Window) => {
-    attend(view.document)
     view.addEventListener(PASSWORD_QUESTION, onQuestion, true)
 
     for (const type of ['beforeinput', 'focusin', 'focusout', 'keydown', 'pointerdown']) {
       view.addEventListener(type, onUse, true)
     }
 
-    view.addEventListener('blur', onBlur)
+    // The focus went into a frame, perhaps one that nobody listens in yet.
+    view.addEventListener('blur', attendAll)
+    view.addEventListener('DOMContentLoaded', onLoad)
     view.addEventListener('load', onLoad)
-    view.document.addEventListener('load', onLoad, true)
   }
 
-  listen(top)
+  attendAll()
 }

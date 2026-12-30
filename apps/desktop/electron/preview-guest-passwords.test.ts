@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { installGuestPasswords } from './preview-guest-passwords'
 
@@ -220,4 +220,71 @@ test.each([
   vi.advanceTimersByTime(5000)
 
   expect([...document.querySelectorAll('input')].map(known)).not.toContain(true)
+})
+
+/** A blank frame. jsdom gives one in a component no document, so there it shows
+ *  that of another frame, which itself seems to have none. */
+const blank = (parent: Element | ShadowRoot): HTMLIFrameElement => {
+  const frame = parent.appendChild(document.createElement('iframe'))
+
+  if (!frame.contentDocument) {
+    const real = document.body.appendChild(document.createElement('iframe'))
+    Object.defineProperty(frame, 'contentDocument', { value: real.contentDocument })
+    Object.defineProperty(real, 'contentDocument', { value: null })
+  }
+
+  return frame
+}
+
+/** Components (s) and blank frames (f), one in the other. Returns where to draw. */
+const nest = (steps: string) =>
+  [...steps].reduce<Element | ShadowRoot>(
+    (parent, step) =>
+      step === 'f'
+        ? blank(parent).contentDocument!.body
+        : parent.appendChild(document.createElement('x-part')).attachShadow({ mode: 'open' }),
+    document.body
+  )
+
+const heard: [how: string, by: () => void][] = [
+  ['the page loaded', () => document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }))],
+  ['the focus went into a frame', () => window.dispatchEvent(new Event('blur'))],
+  ['a field elsewhere got the focus', () => document.body.dispatchEvent(new Event('focusin', { bubbles: true }))],
+  ['a key was pressed on a button', () => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }))],
+  ['another field was asked about', () => known(document.body.appendChild(document.createElement('input')))]
+]
+
+describe.each(['s', 'f', 'sf', 'fs', 'sfsf'])('a box in %s (s: component, f: blank frame)', steps => {
+  test.each(heard)('is known from when %s', async (_how, by) => {
+    const box = add('<input type=password>', nest(steps))
+    by()
+    box.type = 'text'
+    await settled()
+
+    expect(known(box)).toBe(true)
+  })
+
+  test('is known once a frame around it has loaded, also when that was opened anew', async () => {
+    const frame = blank(nest(steps))
+    const doc = frame.contentDocument!
+    press(document.body)
+    doc.open()
+    doc.write('<body><iframe></iframe></body>')
+    doc.close()
+    frame.dispatchEvent(new Event('load'))
+    const box = add('<input type=password>', doc.querySelector('iframe')!.contentDocument!.body)
+    box.type = 'text'
+    await settled()
+
+    expect(known(box)).toBe(true)
+  })
+})
+
+test('knows the field that takes over in a page that nobody touched since it loaded', async () => {
+  draw(document.body, '<p><input type=password id=e1></p>', 'Try')
+  document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }))
+  const shown = draw(document.body, '<div><input id=e1></div>', 'Try')
+  await settled()
+
+  expect(known(shown)).toBe(true)
 })

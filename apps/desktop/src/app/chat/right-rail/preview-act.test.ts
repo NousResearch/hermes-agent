@@ -1243,6 +1243,79 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     }
   })
 
+  it.each([
+    ['press', 'stop'],
+    ['press', 'navigation'],
+    ['type', 'stop'],
+    ['type', 'navigation']
+  ])('sends no input for %s after a %s during the wait for the focus', async (kind, what) => {
+    const controller = new AbortController()
+    const elements = [{ kind: 'link', label: 'New', ref: '@e9' }]
+    const send = vi.fn()
+    const tabId = openBrowserTab()
+    cleanups.push(
+      registerPreviewInput(tabId, { focus: () => true, send }),
+      registerPreviewScriptRunner(tabId, async code => {
+        if (code.includes('hermes-focus-arrival')) {
+          if (what === 'stop') {
+            controller.abort('interrupted')
+          } else {
+            invalidatePreviewScriptRunner(tabId)
+            markPreviewDocumentReady(tabId)
+          }
+        }
+
+        return JSON.stringify({ acted: 'x', elements, focused: true, point: { x: 1, y: 1 }, success: true, tag: 'INPUT' })
+      })
+    )
+    markPreviewDocumentReady(tabId)
+
+    const result = await actOnActivePreview({ key: 'Enter', kind, ref: '@e1', text: 'hi' }, controller.signal)
+
+    expect(send.mock.calls.map(([event]) => event.type).filter(type => type !== 'mouseMove')).toEqual([])
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(what === 'stop' ? /interrupted/ : /page changed/)
+    expect(result.elements).toEqual(what === 'stop' ? undefined : elements)
+  })
+
+  it.each(['the page', 'a frame'])('leaves the focus where a widget in %s passed it on to', async where => {
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 40, 40))
+    document.body.innerHTML = '<iframe></iframe>'
+    const doc = where === 'the page' ? document : document.querySelector('iframe')!.contentDocument!
+    ;(doc.defaultView as unknown as { Element: typeof Element }).Element.prototype.getBoundingClientRect =
+      Element.prototype.getBoundingClientRect
+    doc.body.innerHTML = '<div id="combo" role="combobox" tabindex="0"><input id="edit"></div>'
+    const [combo, edit] = ['combo', 'edit'].map(id => doc.getElementById(id)!)
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    let at: Element | null = null
+    const tabId = openBrowserTab()
+    cleanups.push(registerPreviewScriptRunner(tabId, async code => await new Function('return ' + code)()))
+    cleanups.push(
+      registerPreviewInput(tabId, {
+        // The page hears of the focus only now, and passes it on after a redraw.
+        focus: () => {
+          setTimeout(() => edit.focus(), 10)
+
+          return true
+        },
+        send: event => {
+          at = event.type === 'keyDown' ? doc.activeElement : at
+        }
+      })
+    )
+
+    try {
+      combo.focus()
+      await actOnActivePreview({ key: 'Enter', kind: 'press', selector: '#combo' })
+      expect(at).toBe(edit)
+    } finally {
+      hasFocus.mockRestore()
+      rect.mockRestore()
+      document.body.replaceChildren()
+      delete (window as unknown as { __hermesActHolder?: unknown }).__hermesActHolder
+    }
+  })
+
   it('reports a hidden target as the problem, and the page as live, when it stays off-screen', async () => {
     document.body.innerHTML = '<button id="far">Far</button>'
     const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({

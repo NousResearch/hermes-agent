@@ -411,7 +411,7 @@ describe('PortalAgentProjects (HADESK-230)', () => {
         'ham',
         'default',
         'projects.project_sessions',
-        { profile: 'default', project_id: 'p_mercury' },
+        { limit: 25, profile: 'default', project_id: 'p_mercury' },
         15_000
       )
     })
@@ -603,7 +603,7 @@ describe('PortalAgentProjects (HADESK-230)', () => {
         'ham',
         'default',
         'projects.project_sessions',
-        { profile: 'default', project_id: 'p_cutover' },
+        { limit: 25, profile: 'default', project_id: 'p_cutover' },
         15_000
       )
     })
@@ -632,7 +632,7 @@ describe('PortalAgentProjects (HADESK-230)', () => {
       'ham',
       'default',
       'projects.project_sessions',
-      { profile: 'default', project_id: project.id },
+      { limit: 25, profile: 'default', project_id: project.id },
       15_000
     )
     failed.unmount()
@@ -690,7 +690,7 @@ describe('PortalAgentProjects (HADESK-230)', () => {
         'ham',
         'default',
         'projects.project_sessions',
-        { profile: 'default', project_id: 'p_cutover' },
+        { limit: 25, profile: 'default', project_id: 'p_cutover' },
         15_000
       )
     })

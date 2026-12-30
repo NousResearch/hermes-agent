@@ -152,3 +152,31 @@ test('a zero timeout is no deadline on the canonical socket: the request is sent
     client.close()
   }
 })
+
+test.each(['timeout', 'abort'])('a project read never sends after %s while waiting for capabilities', async end => {
+  vi.useFakeTimers()
+  const client = new HermesGateway()
+  const controller = new AbortController()
+  const send = vi.spyOn(JsonRpcGatewayClient.prototype, 'request')
+  const pending = Promise.withResolvers<void>()
+  vi.spyOn(client, 'waitForCapabilities').mockReturnValue(pending.promise)
+
+  try {
+    const request = client.request('projects.tree', { per_project_limit: 25 }, 100, controller.signal)
+    const rejected = expect(request).rejects.toThrow(end === 'abort' ? 'cancelled' : 'timed out')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.waitForCapabilities).toHaveBeenCalledOnce()
+    if (end === 'abort') {
+      controller.abort(new Error('cancelled'))
+    } else {
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    await rejected
+    pending.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    client.close()
+    vi.useRealTimers()
+  }
+})

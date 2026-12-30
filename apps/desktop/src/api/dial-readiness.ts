@@ -2,7 +2,7 @@
 // ready at once; a public dial is ready at the first `gateway.ready` its own socket delivers. The
 // gate owns each dial's settle, its timeout, the `open` it holds back from state subscribers, and
 // a request's cancellable wait; HermesGateway connects it to its transport events.
-import { type ConnectionState, GatewayTransportError } from '@hermes/shared'
+import { type ConnectionState, GatewayTransportError, requestTimedOutText } from '@hermes/shared'
 
 import { TimeoutError } from '@/lib/with-timeout'
 
@@ -142,7 +142,13 @@ export class DialReadiness {
   /** A request made before readiness waits for it inside its own deadline and abort signal. A
    *  failed dial answers as the transport would: not connected, which the request layer's
    *  reconnect and the connectors' retry key on. */
-  async wait(deadline: number, signal: AbortSignal | undefined, timedOut: () => Error): Promise<void> {
+  async wait(
+    deadline: number,
+    signal: AbortSignal | undefined,
+    method: string,
+    timeoutMs: number,
+    afterReady?: () => Promise<void>
+  ): Promise<void> {
     remainingRequestBudget(deadline, signal)
     const stops: Array<() => void> = []
 
@@ -154,14 +160,26 @@ export class DialReadiness {
       }
 
       if (deadline !== Number.POSITIVE_INFINITY) {
-        const timer = setTimeout(() => reject(timedOut()), Math.max(0, deadline - Date.now()))
+        // Match the channel's timeout text, which callers such as plugins.manage recognize.
+        const timer = setTimeout(
+          () => {
+            reject(new GatewayTransportError('no_reply', requestTimedOutText(Math.round(timeoutMs / 1000), method)))
+          },
+          Math.max(0, deadline - Date.now())
+        )
         stops.push(() => clearTimeout(timer))
       }
     })
 
     const ready = this.dial.promise.catch(() => { throw new Error(GATEWAY_NOT_CONNECTED_MESSAGE) })
 
-    try { await Promise.race([ready, exits]) } finally { for (const stop of stops) { stop() } }
+    try {
+      await Promise.race([afterReady ? ready.then(afterReady) : ready, exits])
+    } finally {
+      for (const stop of stops) {
+        stop()
+      }
+    }
   }
 
   private settle(dial: Dial, error?: Error): void {

@@ -10,7 +10,6 @@ import {
   isRelayGatewayCloseCode,
   jsonRpcErrorReason,
   JsonRpcGatewayClient,
-  requestTimedOutText,
   type ServerRequest,
   type ServerRequestHandler,
   type UserDeviceDescriptor
@@ -36,9 +35,11 @@ import {
 import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
 import {
   ATTACH_REQUIRED,
+  isFirstProjectPage,
   legacyParams,
   mayNameDialedProfile,
   PARENT_ATTACH_REQUIRED,
+  projectPageParams,
   refusesParams
 } from './method-wire-rules'
 import {
@@ -814,6 +815,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
   ): Promise<T> {
     const generation = this.connectionGeneration
     const deadline = requestDeadline(timeoutMs)
+    // The first project read may open its own socket. Use its capability answer within the request budget.
+    if (isFirstProjectPage(method, params)) {
+      await this.readiness.wait(deadline, signal, method, timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, () =>
+        this.waitForCapabilities()
+      )
+      this.requireConnectionGeneration(generation)
+      params = projectPageParams(method, params, this.projectSessionsPaging)
+    }
+
     // A person's Stop is fenced to the run it was clicked on when a generation is cached for its route:
     // read here, before a readiness wait or re-attach can advance the cache, so a resend only reaches that run.
     const userStop = method === 'session.interrupt' && USER_STOP in params
@@ -862,13 +872,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   ): Promise<T> {
     // Once readiness has settled (always, on a native dial) a request sends at once, as on main.
     if (!this.readiness.ready) {
-      // The channel's own timeout text, which callers match (`plugins.manage`'s timedOut).
-      const seconds = Math.round((timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS) / 1000)
-      await this.readiness.wait(
-        deadline,
-        signal,
-        () => new GatewayTransportError('no_reply', requestTimedOutText(seconds, method))
-      )
+      await this.readiness.wait(deadline, signal, method, timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS)
       this.requireConnectionGeneration(generation)
     }
 

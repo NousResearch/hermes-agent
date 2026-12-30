@@ -11,9 +11,11 @@ import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'
 
+import type { ProviderSettingsOwner } from './settings/provider-settings-route'
+
 interface ModelVisibilityOverlayProps {
   gateway?: HermesGateway
-  onOpenProviders: () => void
+  onOpenProviders: (owner: ProviderSettingsOwner) => void
   ownerConnectionId?: string
   profile: string
 }
@@ -35,13 +37,6 @@ export function ModelVisibilityOverlay({
   // "Add provider" must configure the gateway and profile of the chat the user
   // is in, not whatever the Settings scope currently points at.
   const openProviderSetup = () => {
-    // Auxiliary windows mount no onboarding overlay; they keep the Settings route.
-    if (isAuxiliaryWindow()) {
-      onOpenProviders()
-
-      return
-    }
-
     const owner = resolveModelPickerOwner({
       ambientConnectionId: ownerConnectionId,
       ambientProfile: profile,
@@ -51,6 +46,13 @@ export function ModelVisibilityOverlay({
     })
 
     const target = modelSetupOwner(owner.connectionId, owner.profile, owner.route?.profile)
+
+    // Auxiliary windows mount no onboarding overlay; they open that agent's provider settings.
+    if (isAuxiliaryWindow()) {
+      onOpenProviders(target)
+
+      return
+    }
 
     startManualOnboarding(undefined, owner.connectionId === undefined ? target.profile : target)
   }

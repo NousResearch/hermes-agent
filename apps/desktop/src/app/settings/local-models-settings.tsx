@@ -8,6 +8,7 @@ import {
   localModelsHardwareOptions,
   localModelsKey,
   type LocalModelsOwner,
+  showLocalModelsOwner,
   useLocalModelsOwner,
   useLocalModelsStatus,
   useLocalRuntimeJobs
@@ -23,7 +24,7 @@ import { LocalModelsOwnerProvider, useScopedLocalModelsOwner } from './local-mod
 import { LocalModelsQuickstart } from './local-models-quickstart'
 import { LocalModelsRuntimeSection } from './local-models-runtime-section'
 import { SettingsContent, SettingsSkeleton } from './primitives'
-import { ActiveProfileNote } from './profile-scope'
+import { SettingsTargetNote, useSettingsOwner } from './profile-scope'
 import { SettingsOverview } from './settings-card'
 
 interface LocalModelsSettingsProps {
@@ -32,7 +33,8 @@ interface LocalModelsSettingsProps {
 }
 
 export function LocalModelsSettings({ header }: LocalModelsSettingsProps = {}): ReactElement {
-  const owner: LocalModelsOwner = useLocalModelsOwner()
+  const pinned = useSettingsOwner()
+  const owner: LocalModelsOwner = useLocalModelsOwner(pinned?.profile, pinned?.connectionId)
 
   return (
     <LocalModelsOwnerProvider key={JSON.stringify(localModelsKey(owner))} value={owner}>
@@ -45,6 +47,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   const redesign = usePortalShell()
   const owner: LocalModelsOwner = useScopedLocalModelsOwner()
   const installStarting: boolean = useIsMutating({ mutationKey: localModelsKey(owner, 'install') }) > 0
+  useEffect(() => showLocalModelsOwner(owner), [owner])
   const { data: status } = useLocalModelsStatus(owner, true, true)
   const { data: hardware } = useQuery(localModelsHardwareOptions(owner))
   const { data: catalog } = useQuery(localModelsCatalogOptions(owner))
@@ -97,6 +100,8 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   // a staged model may need only Install runtime, never a new recommendation.
   const qJob = runningQuickstart ?? null
 
+  const note = <SettingsTargetNote className={redesign ? undefined : 'mb-5'} connectionId={owner.connectionId} profile={owner.profile} />
+
   const needsSetup = status.models.length === 0
   // The setup hero is reserved for an automatic recommendation. A
   // spilled model remains visible below, but setup must not silently choose it.
@@ -120,6 +125,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
         heroModel={heroModel}
         job={qJob}
         lastError={lastError}
+        note={note}
         onConfigure={() => setConfigure(true)}
       />
     )
@@ -137,7 +143,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   return (
     <SettingsContent>
       {header}
-      <ActiveProfileNote className={redesign ? undefined : 'mb-5'} />
+      {note}
       {redesign ? <SettingsOverview>{sections}</SettingsOverview> : sections}
     </SettingsContent>
   )

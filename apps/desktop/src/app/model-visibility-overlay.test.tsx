@@ -59,7 +59,7 @@ describe('ModelVisibilityOverlay Add provider', () => {
   it('opens Settings in a window that has no onboarding overlay', () => {
     isAuxiliaryWindow.mockReturnValue(true)
 
-    expect(addProvider()).toHaveBeenCalledOnce()
+    expect(addProvider()).toHaveBeenCalledWith({ connectionId: 'connection-a', profile: 'profile-a' })
     expect(startManualOnboarding).not.toHaveBeenCalled()
   })
 })

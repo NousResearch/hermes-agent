@@ -1,7 +1,7 @@
 import './global-overviews.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ComponentProps, type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -78,6 +78,7 @@ import {
   usePluginSettingsRoute
 } from './plugin-settings'
 import { SettingsBreadcrumbContext } from './primitives'
+import { type SettingsOwner, SettingsOwnerContext } from './profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './providers-settings'
 import { redesignSettingsLabels, settingsNavigationPresentation } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
@@ -331,6 +332,30 @@ function ClassicCommandCenterTabRedirect({ simplified, view }: { simplified: boo
   return null
 }
 
+const LINKED_OWNER_PARAMS = ['agentProfile', 'connection', 'panel']
+
+/** Classic has no agent page: a link into one agent's providers (provider-settings-route.ts) pins them here. */
+function LinkedProvidersSettings({
+  onMainModelChanged,
+  search,
+  ...props
+}: ComponentProps<typeof ProvidersSettings> & { search: string }) {
+  const params = new URLSearchParams(search)
+  const profile = params.get('agentProfile')
+  const connectionId = params.get('connection') || undefined
+
+  const owner = useMemo<SettingsOwner | undefined>(
+    () => (profile ? { connectionId, profile } : undefined),
+    [connectionId, profile]
+  )
+
+  return (
+    <SettingsOwnerContext.Provider value={owner}>
+      <ProvidersSettings {...props} onMainModelChanged={owner ? undefined : onMainModelChanged} />
+    </SettingsOwnerContext.Provider>
+  )
+}
+
 function useSettingsNavigation(simplified: boolean, search: string) {
   const navigate = useNavigate()
   const page = simplified ? globalSettingsPage(search) : null
@@ -412,7 +437,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
     (view: SettingsViewId, page?: string) => {
       const next = new URLSearchParams(search)
 
-      for (const key of [...PAGE_SCOPED_PARAMS, 'pview', 'kview', 'bview']) {
+      for (const key of [...PAGE_SCOPED_PARAMS, ...LINKED_OWNER_PARAMS, 'pview', 'kview', 'bview']) {
         next.delete(key)
       }
 
@@ -788,12 +813,12 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
       subpage={subpage}
     />
   ) : activeView === 'providers' ? (
-    <ProvidersSettings
-      key={scopeProfile}
+    <LinkedProvidersSettings
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
       onViewChange={setProviderView}
+      search={search}
       showViewSwitcher={simplified}
       view={providerView}
     />

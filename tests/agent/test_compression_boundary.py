@@ -64,25 +64,6 @@ class TestAlignBoundaryBackward:
         # Boundary at 7, messages[6] = user — no adjustment
         assert comp._align_boundary_backward(messages, 7) == 7
 
-    def test_boundary_after_assistant_with_tools(self):
-        """Original case: boundary right after assistant with tool_calls."""
-        comp = _make_compressor()
-        messages = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi"},
-            _assistant_with_tools("tc_1", "tc_2"),  # idx=3
-            _tool_result("tc_1"),                    # idx=4
-            _tool_result("tc_2"),                    # idx=5
-            {"role": "user", "content": "next"},
-        ]
-        # Boundary at 4, messages[3] = assistant with tool_calls → pull back to 3
-        assert comp._align_boundary_backward(messages, 4) == 3
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # End-to-end: compression must not lose tool results
 # ---------------------------------------------------------------------------

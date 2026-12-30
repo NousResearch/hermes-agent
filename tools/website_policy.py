@@ -29,6 +29,8 @@ _cache_lock = threading.Lock()
 _cached_policy: Optional[dict[str, Any]] = None
 _cached_policy_path: Optional[str] = None
 _cached_policy_time: float = 0.0
+# Per config path (one process serves many profiles) and never expired: used only when a reload fails.
+_last_good_policies: dict[str, dict[str, Any]] = {}
 
 
 def _fresh_cached_policy(resolved_path: str, now: float) -> Optional[dict[str, Any]]:
@@ -139,7 +141,15 @@ def load_website_blocklist(config_path: Optional[Path] = None) -> dict[str, Any]
     if config_path == default_path:  # explicit paths are tests — never cache them
         with _cache_lock:
             _cached_policy, _cached_policy_path, _cached_policy_time = result, resolved_path, now
+            _last_good_policies[resolved_path] = result
     return result
+
+
+def _policy_after_load_error(config_path: Optional[Path], problem: str, exc: Exception) -> dict[str, Any]:
+    """The rules this process last read from this config; an off policy when it never read any."""
+    last_good = _last_good_policies.get(str(config_path or get_hermes_home() / "config.yaml"))
+    logger.warning("%s (%s): %s", problem, "keeping the rules read last" if last_good else "failing open", exc)
+    return last_good or _DEFAULT_WEBSITE_BLOCKLIST
 
 
 def _match_host_against_rule(host: str, pattern: str) -> bool:
@@ -164,8 +174,9 @@ def _extract_host_from_urlish(url: str) -> str:
 def check_website_access(url: str, config_path: Optional[Path] = None) -> Optional[dict[str, str]]:
     """``None`` if the URL is allowed by the blocklist policy, else block metadata (host/rule/source/message).
 
-    Fails open on policy errors (warn + ``None``) so a config typo can't break all web tools — except with
-    an explicit ``config_path`` (tests), where errors propagate.
+    On a policy error the rules this process read last stay in force (with a warning). Without any it fails
+    open (warn + ``None``) so a config typo can't break all web tools — except with an explicit
+    ``config_path`` (tests), where errors propagate.
     """
     # Fast path: only a fresh disabled policy for THIS profile may skip loading/host parsing.
     if config_path is None:
@@ -181,11 +192,9 @@ def check_website_access(url: str, config_path: Optional[Path] = None) -> Option
     except WebsitePolicyError as exc:
         if config_path is not None:
             raise
-        logger.warning("Website policy config error (failing open): %s", exc)
-        return None
+        policy = _policy_after_load_error(config_path, "Website policy config error", exc)
     except Exception as exc:
-        logger.warning("Unexpected error loading website policy (failing open): %s", exc)
-        return None
+        policy = _policy_after_load_error(config_path, "Unexpected error loading website policy", exc)
     if not policy.get("enabled"):
         return None
     for rule in policy.get("rules", []):

@@ -45,10 +45,12 @@ def _reset_website_policy_cache():
     website_policy._cached_policy = None
     website_policy._cached_policy_path = None
     website_policy._cached_policy_time = 0.0
+    website_policy._last_good_policies.clear()
     yield
     website_policy._cached_policy = None
     website_policy._cached_policy_path = None
     website_policy._cached_policy_time = 0.0
+    website_policy._last_good_policies.clear()
 
 
 @pytest.mark.parametrize("profile_config", [False, True])
@@ -99,3 +101,54 @@ def test_disabled_fast_path_respects_cache_ttl(tmp_path):
 
     assert result is not None
     assert result["rule"] == "blocked.test"
+
+
+def _expire_cache() -> None:
+    website_policy._cached_policy_time -= website_policy._CACHE_TTL_SECONDS + 1
+
+
+_BROKEN_CONFIGS = [
+    pytest.param(b"security:\n  website_blocklist:\n    enabled: true\n    domains: blocked.test\n", id="section"),
+    pytest.param(b"security: [unclosed\n", id="yaml"),
+    pytest.param(b"security: \xff\xfe\n", id="encoding"),
+]
+
+
+@pytest.mark.parametrize("broken", _BROKEN_CONFIGS)
+def test_unreadable_section_keeps_the_rules_read_last(tmp_path, broken):
+    home = tmp_path / "profile"
+    _write_policy(home, enabled=True, domains=["blocked.test"])
+
+    with _profile(home):
+        assert website_policy.check_website_access("https://blocked.test") is not None
+
+        (home / "config.yaml").write_bytes(broken)
+        _expire_cache()
+        assert website_policy.check_website_access("https://blocked.test") is not None
+        assert website_policy.check_website_access("https://other.test") is None
+
+        _write_policy(home, enabled=True, domains=["other.test"])
+        assert website_policy.check_website_access("https://blocked.test") is None
+        assert website_policy.check_website_access("https://other.test") is not None
+
+
+@pytest.mark.parametrize("broken", _BROKEN_CONFIGS)
+def test_unreadable_section_never_borrows_another_profiles_rules(tmp_path, broken):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    _write_policy(first, enabled=True, domains=["blocked.test"])
+    second.mkdir()
+    (second / "config.yaml").write_bytes(broken)
+
+    with _profile(first):
+        assert website_policy.check_website_access("https://blocked.test") is not None
+    with _profile(second):
+        assert website_policy.check_website_access("https://blocked.test") is None
+
+    # The other profile's check in between must not cost the first one its rules.
+    _write_policy(second, enabled=False)
+    with _profile(second):
+        assert website_policy.check_website_access("https://blocked.test") is None
+    (first / "config.yaml").write_bytes(broken)
+    with _profile(first):
+        assert website_policy.check_website_access("https://blocked.test") is not None

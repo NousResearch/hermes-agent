@@ -4,7 +4,7 @@ import asyncio
 import threading
 import time
 
-from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+from tools.mcp.auth.flows import DashboardOAuthFlow
 from tui_gateway import mcp_oauth_sessions as sessions
 
 
@@ -34,7 +34,7 @@ def test_expired_session_gc_does_not_block_the_sessions_lock(monkeypatch, tmp_pa
             pass
 
     stale = DashboardOAuthFlow(
-        flow_id="stale-sid", server_name="stale", profile=None, hermes_home=home,
+        flow_id="stale-sid", server_name="stale", hermes_home=home,
         redirect_uri="", reconnect_live=False)
     sessions._sessions["stale-sid"] = {
         "session_id": "stale-sid", "server_name": "stale", "hermes_home": home,
@@ -47,7 +47,7 @@ def test_expired_session_gc_does_not_block_the_sessions_lock(monkeypatch, tmp_pa
     def starter():
         try:
             sessions.start_flow(home, "fresh", {"url": "https://mcp.example"})
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             errors.append(exc)
 
     starter_thread = threading.Thread(target=starter, daemon=True)
@@ -104,7 +104,7 @@ def test_e2e_gc_shutdown_does_not_stall_concurrent_poll_rpc(tmp_path, monkeypatc
             pass
 
     stale = DashboardOAuthFlow(
-        flow_id="stale-sid", server_name="stale", profile=None, hermes_home=str(home),
+        flow_id="stale-sid", server_name="stale", hermes_home=str(home),
         redirect_uri="", reconnect_live=False)
     sessions._sessions["stale-sid"] = {
         "session_id": "stale-sid", "server_name": "stale", "hermes_home": str(home),

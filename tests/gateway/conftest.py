@@ -754,3 +754,14 @@ def hosted_owner(tmp_path, monkeypatch):
     thread.join()
     loop.close()
     close_stores_under(store.persistence.scope.profile_dir)
+
+
+@pytest.fixture
+def reply_clock(monkeypatch):
+    """Only advance the reply-latency metric's clock. Real ledger writes can take seconds on a busy runner."""
+    from itertools import count
+    from types import SimpleNamespace
+
+    from hermes_cli.observability import shared_metrics_gateway as smg
+
+    monkeypatch.setattr(smg, "time", SimpleNamespace(monotonic=count(100, 0.1).__next__))

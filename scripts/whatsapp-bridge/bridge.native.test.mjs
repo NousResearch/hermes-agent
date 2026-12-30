@@ -136,7 +136,25 @@ import {
   });
   assert.equal(event.hasQuotedMessage, true);
   assert.equal(event.body, 'approved');
+  assert.equal(event.isForwarded, false);
   console.log('  ✓ inbound quoted metadata includes quoted text');
+}
+
+{
+  const event = await extractBridgeEvent({
+    msg: {
+      key: { id: 'forward-1', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+      pushName: 'Tester',
+      messageTimestamp: 123,
+      message: { extendedTextMessage: { text: 'fyi', contextInfo: { isForwarded: true, forwardingScore: 1 } } },
+    },
+    chatId: '15551234567@s.whatsapp.net',
+    senderId: '15551234567@s.whatsapp.net',
+    senderNumber: '15551234567',
+    downloadMedia: async () => Buffer.from(''),
+  });
+  assert.equal(event.isForwarded, true);
+  console.log('  ✓ a forwarded message is marked as one');
 }
 
 // -- reply to uncaptioned quoted media resolves the cached original file --

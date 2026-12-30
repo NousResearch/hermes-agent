@@ -13,9 +13,11 @@ import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/
 import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
 import type { ErrorCardCopy } from '@/i18n/types'
+import { parseErrorSurface } from '@/lib/error-surface'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $displayTimestamps } from '@/store/display-timestamps'
+import { $desktopOnboarding } from '@/store/onboarding'
 import { $activeSessionId } from '@/store/session'
 import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
 import { $settingsScopeOverride, $settingsScopeProfile } from '@/store/settings-scope'
@@ -202,8 +204,20 @@ function LocationProbe() {
   return <span data-testid="location">{`${location.pathname}${location.search}`}</span>
 }
 
+/** A background result delivered into the chat: `background` metadata as `toChatMessages` stamps it. */
+function noticeMessage(): ThreadMessage {
+  return {
+    id: 'notice-1',
+    role: 'system',
+    content: [{ type: 'text', text: 'Background process matched' }],
+    createdAt,
+    metadata: { custom: { asyncResult: 'READY', asyncResultKind: 'log' } }
+  } as unknown as ThreadMessage
+}
+
 function Harness({
   assistant = assistantMessage(),
+  before = [userMessage()],
   connectionId,
   onBranchInNewChat,
   onCancel,
@@ -214,6 +228,8 @@ function Harness({
   isDisabled = false
 }: {
   assistant?: ThreadMessage
+  /** The rows above the reply. */
+  before?: ThreadMessage[]
   /** Owner connection of this chat; absent = the window's primary backend. */
   connectionId?: string
   onBranchInNewChat?: (messageId: string) => void
@@ -225,7 +241,7 @@ function Harness({
   isDisabled?: boolean
 }) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
-    messages: [userMessage(), assistant],
+    messages: [...before, assistant],
     isRunning,
     isDisabled,
     onNew: async () => {},
@@ -329,6 +345,40 @@ describe('AssistantMessage branch button visibility (bug #2 fix)', () => {
     fireEvent.click(refresh)
     expect(onReload).not.toHaveBeenCalled()
   })
+
+  it('offers no re-run on a reply to a delivered result, and keeps it on the reply to the next prompt', async () => {
+    $touchPointer.set(true)
+    const onReload = vi.fn(async () => {})
+    const next = { ...userMessage(), id: 'user-2' } as ThreadMessage
+    const delivered = [userMessage(), { ...assistantMessage(), id: 'assistant-0' } as ThreadMessage, noticeMessage()]
+
+    const view = render(<Harness before={delivered} onReload={onReload} />)
+
+    expect((await screen.findByRole('button', { name: 'Refresh' })).hasAttribute('disabled')).toBe(true)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More actions' }), { button: 0, pointerType: 'touch' })
+    expect((await screen.findByRole('menuitem', { name: 'Refresh' })).getAttribute('aria-disabled')).toBe('true')
+    view.unmount()
+
+    render(<Harness before={[...delivered, next]} onReload={onReload} />)
+    const enabled = (await screen.findAllByRole('button', { name: 'Refresh' })).at(-1)!
+    expect(enabled.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(enabled)
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1))
+  })
+
+  it('offers no Retry on the error card of a turn a delivered result started', async () => {
+    const failed = failedMessage({ code: 'stream_drop', layer: 'streaming', retryable: true })
+    const prompted = render(<Harness assistant={failed} />)
+
+    expect(await screen.findByRole('button', { name: en.assistant.thread.errorRetry })).toBeTruthy()
+    prompted.unmount()
+
+    render(<Harness assistant={failed} before={[userMessage(), noticeMessage()]} />)
+
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorRetry })).toBeNull()
+  })
+
   it('hides the Branch in new chat button when no handler is provided (session-tile / branched chat)', async () => {
     render(<Harness />)
 
@@ -908,7 +958,43 @@ describe('switch provider on a live session (#95066)', () => {
   })
 })
 
+describe('a message sent before any provider was set up', () => {
+  it("opens provider setup for this chat's agent instead of blaming an API key", async () => {
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), firstRunSkipped: true, manual: false })
+    render(
+      <MemoryRouter>
+        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile: 'bot-b' }}>
+          <Harness
+            assistant={failedMessage({
+              ...parseErrorSurface({ code: 'auth_permanent', layer: 'auth', provider_missing: true, retryable: false })
+            })}
+          />
+        </ComposerScopeProvider>
+      </MemoryRouter>
+    )
+
+    ;(await screen.findByRole('button', { name: en.assistant.thread.errorProviderMissing.action })).click()
+
+    expect(screen.queryByRole('button', { name: 'Update API key' })).toBeNull()
+    expect($desktopOnboarding.get()).toMatchObject({
+      manual: true,
+      targetScope: { connectionId: 'gw-b', profile: 'bot-b' }
+    })
+  })
+})
+
 describe('expired OAuth grant recovery', () => {
+  it('signs in for the default agent when the chat is its own and the machine is unknown', async () => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: undefined, profile: 'default' }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'default')
+  })
+
   it('explains the expiry and re-runs that provider sign-in in one click', async () => {
     render(<Harness assistant={oauthExpiredMessage()} />)
 

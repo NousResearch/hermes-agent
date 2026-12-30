@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const frRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      "Cette boîte de réception affiche les résultats que les routines de cet agent envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
+      "Cette boîte de réception affiche les résultats que les routines envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
@@ -416,11 +416,11 @@ export const frRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         prompt: {
-          body: 'Autorisez l’agent à naviguer avec un instantané de votre profil de navigateur par défaut afin que les sites s’ouvrent avec vos sessions déjà connectées, pour l’agent et dans le navigateur intégré.'
+          body: 'Autorisez l’agent à naviguer avec un instantané de votre profil de navigateur afin que les sites s’ouvrent avec vos sessions déjà connectées, pour l’agent et dans le navigateur intégré.'
         },
         description:
-          'Copie les identifiants de connexion et les cookies de votre navigateur par défaut dans un instantané géré que l’agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n’est jamais ouvert directement. S’applique aux nouvelles discussions.',
-        enabledMessage: 'Les nouvelles discussions utiliseront un instantané de votre profil de navigateur par défaut.',
+          'Copie les identifiants de connexion et les cookies de votre navigateur dans un instantané géré que l’agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n’est jamais ouvert directement. S’applique aux nouvelles discussions.',
+        enabledMessage: 'Les nouvelles discussions utiliseront un instantané de votre profil de navigateur.',
         disabledMessage:
           'L’instantané du profil sera supprimé et le navigateur intégré en sera déconnecté ; les nouvelles discussions utiliseront un navigateur vierge.'
       },
@@ -718,6 +718,8 @@ export const frRedesign: RedesignOverlay = {
       showAllCount: count => `Afficher les ${count} discussions`
     },
     row: {
+      pinFailed: 'Impossible d’épingler la discussion',
+      unpinFailed: 'Impossible de désépingler la discussion',
       ownedByProfile: profile => `Agent : ${profile}`,
       copyIdFailed: 'Impossible de copier l’ID de discussion',
       sessionActions: 'Actions de discussion',
@@ -945,6 +947,21 @@ export const frRedesign: RedesignOverlay = {
         'Serveur enregistré, mais le rechargement des outils MCP a échoué — ils seront chargés dans la prochaine discussion'
     },
     tool: {
+      cronRow: {
+        running: 'Configuration d’une routine en cours',
+        leftOutUnnamed: 'Routine écartée',
+        done: {
+          create: name => `« ${name} » configurée`,
+          update: name => `« ${name} » mise à jour`
+        },
+        unnamed: {
+          create: 'Routine configurée',
+          update: 'Routine mise à jour',
+          remove: 'Routine supprimée',
+          pause: 'Routine en pause',
+          resume: 'Routine reprise'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',

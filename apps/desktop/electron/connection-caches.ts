@@ -24,6 +24,61 @@ export const sshInventoryAttemptedAt = new Map<string, number>()
  */
 export const connectionInstallIds = new Map<string, { id?: string; ts: number }>()
 
+/** The newest ssh read per connection. Forgotten with the other caches when the id names another machine. */
+const sshReads = new Map<string, symbol>()
+
+/** Start an ssh read, before the machine is dialled. The answer tells whether its result still counts: the
+ *  connection was neither pointed elsewhere nor read again since. */
+export function startSshRead(connectionId: string): () => boolean {
+  const token = Symbol(connectionId)
+  sshReads.set(connectionId, token)
+
+  return () => sshReads.get(connectionId) === token
+}
+
+/**
+ * Read an ssh machine's agents over an open session, and `announce` when they are new or different: a roster
+ * asked for while this read ran was answered with the placeholder agent, and nothing else would ask again.
+ */
+export async function readSshInventory(
+  connectionId: string,
+  read: {
+    isCurrent: () => boolean
+    profiles: () => Promise<string[]>
+    installId: () => Promise<string | undefined>
+    announce: () => void
+  }
+): Promise<void> {
+  const profiles = await read.profiles()
+
+  if (!read.isCurrent()) {
+    return
+  }
+
+  const known = sshRosterCache.get(connectionId)
+
+  // An empty answer is not an inventory: the next probe retries.
+  if (profiles.length > 0) {
+    sshRosterCache.set(connectionId, profiles)
+  }
+
+  try {
+    // Backend identity, on the session we already have open: without it an ssh connection has no
+    // install id at all, so two addresses for one machine never collapse into one roster row
+    // (#88828 wired this for remote/local only, through /api/status).
+    const id = await read.installId()
+
+    if (read.isCurrent()) {
+      connectionInstallIds.set(connectionId, { id, ts: Date.now() })
+    }
+  } finally {
+    // Last, so the roster asked for next has both.
+    if (read.isCurrent() && profiles.length > 0 && known?.join('\n') !== profiles.join('\n')) {
+      read.announce()
+    }
+  }
+}
+
 /** Last logged roster failure per connection, so repeat polls do not spam the log. */
 export const rosterSourceErrors = new Map<string, string>()
 
@@ -31,7 +86,8 @@ const CONNECTION_SCOPED_CACHES: Map<string, unknown>[] = [
   sshRosterCache,
   sshInventoryAttemptedAt,
   connectionInstallIds,
-  rosterSourceErrors
+  rosterSourceErrors,
+  sshReads
 ]
 
 /**

@@ -2,15 +2,15 @@
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import fields
-from inspect import isawaitable
+from inspect import Parameter, isawaitable
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from hermes_cli.approval_transport import ApprovalDecision, ApprovalPresentFn, ApprovalRequest
     from hermes_cli.plugin_sdk.activation import Registrar
-    from hermes_sdk import Plugin
+    from hermes_sdk import Plugin, Services
     from hermes_sdk.surface import ApprovalDecision as SdkDecision
-    from hermes_sdk.surface import Presenter, PromptSession, Resolver
+    from hermes_sdk.surface import Presenter, Resolver
 
 
 def _approval_handler(
@@ -88,11 +88,32 @@ def prompt_projection(
     return render
 
 
-def _renderer(
-    render: Callable[["PromptSession"], str],
-) -> Callable[[Mapping[str, str]], str]:
-    from hermes_sdk.surface import PromptSession
+def _renderer(render: Callable[..., str], services: "Services") -> Callable[[Mapping[str, str]], str]:
+    """Pass services only where the renderer asks: a parameter after the first named ``services``, or a
+    second positional that is required or typed so.
 
+    Any other optional parameter belongs to the plugin and keeps its default.
+    """
+    from hermes_sdk.surface import PromptSession
+    from hermes_sdk.tools import _is_services_annotation, declaration
+
+    try:
+        fields = list(declaration(render).parameters.values())
+    except (TypeError, ValueError):  # a builtin such as ``str`` publishes no signature
+        fields = []
+    positional = [f for f in fields if f.kind in (f.POSITIONAL_ONLY, f.POSITIONAL_OR_KEYWORD)]
+    if any(f.name == "services" and f.kind in (f.POSITIONAL_OR_KEYWORD, f.KEYWORD_ONLY) and f not in positional[:1]
+           for f in fields):
+        return lambda data: render(PromptSession(**data), services=services)
+    for index, field in enumerate(positional[1:], start=1):
+        if field.kind == field.POSITIONAL_ONLY and field.name == "services":
+            defaults = tuple(f.default for f in positional[1:index])
+            if Parameter.empty not in defaults:
+                return lambda data: render(PromptSession(**data), *defaults, services)
+    if len(positional) > 1 and (
+        positional[1].default is Parameter.empty or _is_services_annotation(positional[1].annotation)
+    ):
+        return lambda data: render(PromptSession(**data), services)
     return lambda data: render(PromptSession(**data))
 
 
@@ -107,7 +128,7 @@ def _env_resolver(resolve: "Resolver") -> "Resolver":
     return values
 
 
-def bind_surfaces(ctx: "Registrar", declaration: "Plugin") -> None:
+def bind_surfaces(ctx: "Registrar", declaration: "Plugin", services: "Services") -> None:
     from hermes_sdk.surface import (
         ApprovalTransport,
         RedactionPatterns,
@@ -122,7 +143,7 @@ def bind_surfaces(ctx: "Registrar", declaration: "Plugin") -> None:
             content = (
                 item.content
                 if isinstance(item.content, str)
-                else _renderer(item.content)
+                else _renderer(item.content, services)
             )
             ctx.register_prompt_renderer(
                 item.id, content, max_chars=item.max_chars

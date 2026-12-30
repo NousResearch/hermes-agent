@@ -40,6 +40,7 @@ def _agent(supersede_after_checks: int):
         _interrupt_requested=False, show_commentary=True,
         _claim_stream_writer=lambda: 1, _stream_writer_is_current=is_current,
         _fire_stream_delta=live["deltas"].append, _fire_reasoning_delta=live["reasoning"].append,
+        _fire_reasoning_started=lambda: None,
         _fire_streamed_codex_commentary=live["commentary"].append,
         interim_assistant_callback=lambda *a, **k: None,
         _touch_activity=lambda _message: None, _client_log_context=lambda: "test-context",

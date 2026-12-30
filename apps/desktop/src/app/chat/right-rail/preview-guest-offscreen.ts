@@ -30,7 +30,7 @@ export interface OffscreenGuest {
 
 /** The guest's webContents id, or null before attach / after removal (Electron
  *  throws rather than returning nothing). */
-function guestId(webview: null | OffscreenGuest): null | number {
+export function guestId(webview: null | OffscreenGuest): null | number {
   try {
     return webview?.getWebContentsId?.() ?? null
   } catch {

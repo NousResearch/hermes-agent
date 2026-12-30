@@ -1734,4 +1734,33 @@ describe('a reply that settles after admission reaches the sender on its own (#1
     expect(state.replies).toEqual([{ id: first.id, reply: 'back' }])
     stopBotRelay()
   })
+
+  it('skips host.profileRoutes on drain and cleared sole-connection ticks when fewer than two connections exist', async () => {
+    vi.useFakeTimers()
+    const connections = [{ id: 'local', label: 'This machine' }]
+    hostMock.connections = vi.fn(async () => [...connections])
+    const profileRoutes = vi.fn(async () => connections.map(entry => route(entry.id)))
+    hostMock.profileRoutes = profileRoutes
+    hostMock.requestProfile = vi.fn(async () => ({ ok: true }))
+    hostMock.onEvent = vi.fn(() => () => undefined)
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await vi.advanceTimersByTimeAsync(0)
+    // One initial read clears the sole connection's stale relay roster.
+    expect(profileRoutes).toHaveBeenCalledTimes(1)
+
+    // Five idle minutes with a single connection: zero additional profileRoutes polls.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(profileRoutes).toHaveBeenCalledTimes(1)
+
+    // Once a second connection joins, the next tick enumerates routes again.
+    connections.push({ id: 'vps', label: 'VPS' })
+    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
+    expect(profileRoutes.mock.calls.length).toBeGreaterThanOrEqual(2)
+
+    stopBotRelay()
+    delete hostMock.connections
+  })
 })

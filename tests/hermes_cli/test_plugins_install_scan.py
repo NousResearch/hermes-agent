@@ -492,7 +492,7 @@ class TestInstallIntegration:
         monkeypatch.setattr(pc, "_is_tty", lambda: False)
         monkeypatch.setattr(pc, "_require_installed_plugin", lambda *a: root)
         monkeypatch.setattr(pc, "_user_installed_plugin_dir", lambda name: root)
-        monkeypatch.setattr(catalog, "catalog_install_record", lambda *a: None)
+        monkeypatch.setattr(catalog, "catalog_install_record", lambda *a, **k: None)
         monkeypatch.setattr(catalog, "raise_if_removed", lambda *a: None)
         monkeypatch.setattr(install, "_announce_source", lambda x, *a, **kw: (None, x))
 

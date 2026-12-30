@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import threading
+from collections.abc import Callable
 from approval import context as _ctx, gateway_wait as _gw, preapproved
 from approval.human_wait import activity_heartbeat, human_wait_window
 from tools.context import is_interrupted
@@ -20,7 +21,8 @@ logger = logging.getLogger("approval.gate")
 def prompt_dangerous_approval(command: str, description: str, timeout_seconds: int | None = None,
                               allow_permanent: bool = True, approval_callback=None,
                               *, allow_session: bool = True, smart_denied: bool = False,
-                              title: str | None = None, why: str | None = None) -> str:
+                              title: str | None = None, why: str | None = None, kind: str = "command",
+                              jobs: list | None = None, pattern_key: str = "") -> str:
     """Prompt the user to approve a dangerous command (CLI only).
 
     allow_permanent=False hides [a]lways. allow_session=False hides
@@ -32,6 +34,10 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
     ("Save to memory?", "<server> is asking"); the default header stays the dangerous-command one.
     why: one line naming the policy that asked and what saved choices already cover
     (``approval.provenance.prompt_reason``); passed only to callbacks that accept it.
+    kind: which card this is (``schedule`` = a new scheduled job); reaches callbacks that accept it.
+    pattern_key: with ``kind``, tells a job suggestion, which the person may dismiss by typing a message.
+    jobs: a batched schedule card's ``{index, name, summary}`` rows; a callback that accepts them may
+    return a choice carrying ``include`` (the 1-based jobs kept).
     approval_callback: CLI prompt_toolkit callback ``(command, description, *,
     allow_permanent=True, allow_session=True, smart_denied=False) -> str``; legacy
     signatures keep working while both keywords hold their defaults.
@@ -47,12 +53,15 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
     if timeout_seconds is None:
         timeout_seconds = _ctx._get_approval_timeout()
     from approval.human_input_hooks import human_input_request
+    from approval.schedule_card import is_optional_card  # health: allow PLC0415 -- it imports the gate, which imports this
     # Everything below is a human prompt (callback panel or input() fallback, both bounded by the approval deadline):
     # record it as human-wait time so the concurrent batch deadline excludes it.
     # See #79719.
     with human_input_request("approval", prompt=command) as human, human_wait_window():
         human.outcome = choice = _ask_human(command, description, timeout_seconds, allow_permanent,
-                                            approval_callback, allow_session, smart_denied, title=title, why=why)
+                                            approval_callback, allow_session, smart_denied, title=title, why=why,
+                                            kind=kind, jobs=jobs,
+                                            optional=is_optional_card({"kind": kind, "pattern_key": pattern_key}))
         return choice
 
 
@@ -73,6 +82,9 @@ _CLI_CHOICE_ALIASES = {
     "s": "session", "session": "session",
     "a": "always", "always": "always",
 }
+
+# Plain-input header per approval kind (``approval.<value>_header``); anything else is a command.
+_HEADER_KEYS = {"schedule": "schedule", "schedule_edit": "schedule_edit", "spend": "spend"}
 
 _CLI_CHOICE_I18N = {
     "once": "approval.allowed_once",
@@ -111,7 +123,8 @@ def callback_accepts(callback, keyword: str) -> bool:
 
 def _ask_human(command: str, description: str, timeout_seconds: int, allow_permanent: bool,
                approval_callback, allow_session: bool, smart_denied: bool, title: str | None = None,
-               why: str | None = None) -> str:
+               why: str | None = None, kind: str = "command", jobs: list | None = None,
+               optional: bool = False) -> str:
     # Redact before any user-visible rendering; the original `command` still executes after approval. Same redactor as
     # memory/log sanitization so tokens mask consistently across surfaces.
     from agent.redact import redact_approval_display
@@ -128,7 +141,12 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
                                **({"smart_denied": True} if smart_denied else {}),
                                **({"title": title} if title and callback_accepts(approval_callback, "title") else {}),
                                **({"why": redact_approval_display(why)}
-                                  if why and callback_accepts(approval_callback, "why") else {})}
+                                  if why and callback_accepts(approval_callback, "why") else {}),
+                               **({"kind": kind} if kind != "command" and callback_accepts(approval_callback, "kind")
+                                  else {}),
+                               **({"jobs": jobs} if jobs and callback_accepts(approval_callback, "jobs") else {}),
+                               **({"optional": True} if optional and callback_accepts(approval_callback, "optional")
+                                  else {})}
             return approval_callback(display_command, display_description, **callback_kwargs)
         except Exception as e:
             logger.error("Approval callback failed: %s", e, exc_info=True)
@@ -160,10 +178,12 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
         # (prompt key, menu key) by menu shape: once/deny, full, or no [a]lways.
         shape = "smart_deny" if once_only else "long" if allow_permanent else "short"
         prompt_key, menu_key = f"approval.prompt_{shape}", f"approval.choose_{shape}"
-        header = title or t('approval.dangerous_header', description=display_description)
+        header = title or t(f'approval.{_HEADER_KEYS.get(kind, "dangerous")}_header',
+                            description=display_description)
         why_line = f"\n      {redact_approval_display(why)}" if why else ""
-        print(f"\n  {header}"
-              f"\n      {display_command}{why_line}\n\n{t(menu_key)}\n")
+        # These cards' command is a synthetic ``<cronjob_manage> ...`` string; the header carries the job or price.
+        body = "" if kind in _HEADER_KEYS else f"\n      {display_command}"
+        print(f"\n  {header}{body}{why_line}\n\n{t(menu_key)}\n")
         sys.stdout.flush()
         choice = _read_choice(t(prompt_key), timeout_seconds)
         if choice is None:
@@ -302,7 +322,8 @@ def _remembered_consent(session_key: str, choice, remember_key: str | None, unre
 def request_elicitation_consent(message: str, description: str, *,
                                 timeout_seconds: int | None = None,
                                 surface: str = "mcp-elicitation", title: str = "Confirm this action?",
-                                remember_key: str | None = None) -> str:
+                                remember_key: str | None = None,
+                                ended: Callable[[], bool] | None = None) -> str:
     """Route an MCP elicitation request to the surface owning the active session:
     gateway sessions through ``_await_gateway_decision``, CLI/TUI through
     ``prompt_dangerous_approval``. Always fails closed: a missing notify_cb in a
@@ -312,7 +333,11 @@ def request_elicitation_consent(message: str, description: str, *,
 
     Without *remember_key* the consent covers one call, so every surface offers only
     once/deny. With it, the session and always choices are offered and recorded under
-    that approval key; the caller checks ``approval.gate.is_approved`` before asking."""
+    that approval key; the caller checks ``approval.gate.is_approved`` before asking.
+
+    *ended* marks a form written by a server, asked for as long as its call lasts: it is always its own
+    gateway prompt, never answered through another request's, expires once *ended* turns true, and is
+    rendered as prose. Other callers' text can hold a command, which a card shows verbatim or not at all."""
     from approval import gate as _a
     try:
         session_key = _ctx.get_current_session_key()
@@ -347,7 +372,9 @@ def request_elicitation_consent(message: str, description: str, *,
                 session_key, notify_cb, {"command": message, "description": description,
                                          "pattern_key": "mcp_elicitation",
                                          "pattern_keys": ["mcp_elicitation"],
-                                         "allow_session": scoped, "allow_permanent": scoped}, surface=surface)
+                                         "allow_session": scoped, "allow_permanent": scoped,
+                                         **({"prose": True} if ended is not None else {})}, surface=surface,
+                coalesce=ended is None, ended=ended)
         except Exception as exc:
             logger.error("Elicitation gateway dispatch failed: %s", exc, exc_info=True)
             return "decline"

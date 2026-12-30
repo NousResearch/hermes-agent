@@ -29,7 +29,7 @@ workflow wins. Fix this file in the same PR.
 pull_request / push main
  ├─ ci.yaml  (CI)  ── detect ──┬─ tests.yml ─────────────── (e2e jobs: release/dispatch only)
  │                             ├─ tests-os.yml ──────────── windows-install-update-e2e.yml
- │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml
+ │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml, plugin-catalog-ci.yml
  │                             ├─ remote-backends.yml, bootstrap-installer.yml, docs-site-checks.yml
  │                             ├─ e2e-desktop-core.yml (full: release/dispatch; deflake: PRs touching core specs)
  │                             ├─ e2e-desktop-update.yml (release/dispatch only)
@@ -39,7 +39,7 @@ pull_request / push main
  │                                                   (+ the CI timing report steps)
  ├─ docker.yml   (own run; build/test, push :main on main)
  ├─ nix.yml      (own run; nix flake check)
- └─ path-filtered: pm-bundle, termux-verify, plugin-catalog-ci, sandbox-image, windows-bundle-sdk,
+ └─ path-filtered: pm-bundle, termux-verify, sandbox-image, windows-bundle-sdk,
                     codeql-canaries
 
 workflow_run CI started  → ci-review-comment.yml (live PR comment)
@@ -47,7 +47,8 @@ PR labeled run-e2e       → label-rerun.yml (reruns CI, Docker, Nix)
 PR comment /preview      → docker-preview.yml (a member's request: build and publish a preview image)
 
 schedule daily 06:41 UTC → canary-release.yml → (release.py dispatches) stable-release.yml
-                                                 └─ track-canary-red job → one `install-e2e-red` tracker issue
+                                                 ├─ track-canary-red job → one `install-e2e-red` tracker issue
+                                                 └─ notify-canary-discord job → one status line in Discord
 
 release.py release       → stable-release.yml ─┬─ ci.yaml (release: true, strict gate)
  (pushes rc.N-vX.Y.Z,                          ├─ docker.yml (release-phase test → publish)
@@ -133,6 +134,7 @@ did not select it. In release mode a skipped required job **fails** the gate
   `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
   stays green and does not go red. `purge-cdn` (CDN77, `CDN77_API_TOKEN` /
   `CDN77_CDN_ID`) warns and exits 0 when unprovisioned, and cannot redden a run.
+  `notify-canary-discord` (`DISCORD_WEBHOOK_URL`) does the same.
 - `ci-review-comment.yml` skips PRs from forks (it needs a write token).
 
 ### Events created by `GITHUB_TOKEN` do not start workflows
@@ -183,6 +185,10 @@ while protection was off may hold a PR-written snapshot: give the disk a new key
 the `image-vN` segment) rather than trusting it, unless protection was on from its
 first use.
 
+A cached apt layer keeps the Debian packages of the day it was built. `docker.yml` passes
+the ISO week as the `APT_REFRESH` build argument, so the first build of a week installs
+the current packages in the runtime image and later builds that week can reuse its layers.
+
 ---
 
 ## Regular CI: `ci.yaml`
@@ -232,6 +238,7 @@ Then a gate step in `ci.yaml` rewrites the result:
 | `frontend` | `ui-tui/`, `web/`, `apps/` (except `apps/docs/`), `tests-js/`, root pnpm manifests (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`), the WhatsApp bridge, JS under `scripts/build/` |
 | `rust` | `.rs`, Cargo files, bootstrap-installer crate paths |
 | `catalog` | `plugin-catalog/*.yaml`, `contributors/emails/` (a diff with only these runs catalog tests **instead of** the Python suite) |
+| `plugin_catalog` | any file under `plugin-catalog/` |
 | `site` | the Fumadocs docs app (`apps/docs/`), the legacy `website/` model-catalog copy, `skills/`, `optional-skills/` |
 | `bootstrap` | `install.sh` and its pin fragments and stamp |
 | `desktop_updater` | `scripts/desktop-update/` and its Windows hand-off tests |
@@ -256,9 +263,9 @@ of every suite that reads it.
 |---|---|---|---|
 | Detect affected areas | inline | always | never |
 | Python tests | `tests.yml` | `python` or `e2e` or `e2e_upgrade` | none of those lanes |
-| ↳ `Run tests (1/6 … 6/6)` | | always inside `tests.yml` | |
-| ↳ `e2e` | | `e2e` lane (release or dispatch) | every PR and every push to `main` |
-| ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch) | every PR and every push |
+| ↳ `Run tests (1/6 … 6/6)` | | always inside `tests.yml` (deselects quarantined `python` entries; slice 1 runs any quarantined tests non-blocking and uploads JUnit flake reports) | |
+| ↳ `e2e` | | `e2e` lane (release or dispatch; deselects quarantined `python` entries and runs any quarantined E2E tests non-blocking) | every PR and every push to `main` |
+| ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch; deselects quarantined `python` entries) | every PR and every push |
 | OS-specific tests | `tests-os.yml` | `python` or `desktop_updater` or `windows_arm64` or `e2e` or `e2e_upgrade` | none of those |
 | ↳ macOS, Windows x64 | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
 | ↳ Windows arm64 | | `windows_arm64` lane (path-gated on PRs; always on for push, dispatch, and release) | PRs outside ARM64 paths |
@@ -271,16 +278,19 @@ of every suite that reads it.
 | JS & TS checks | `js-tests.yml` | `frontend` | no frontend change |
 | Rust tests | `rust-tests.yml` | `rust` | no Rust change |
 | Catalog tests | `catalog-tests.yml` | `catalog` | no catalog data change |
+| Plugin Catalog CI | `plugin-catalog-ci.yml` | `plugin_catalog` | no file under `plugin-catalog/` changed |
+| ↳ `structural` (schema of the whole directory) | | always inside `plugin-catalog-ci.yml` | |
+| ↳ `pinned-source-validate` (the pinned SHA is reachable and the plugin passes `hermes plugins validate`) | | PR; its steps skip when no entry file changed. See [When a plugin's repository is down](#when-a-plugins-repository-is-down) | push, dispatch, release |
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
 | Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
 | Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) or `desktop_core_deflake` (PR touching 1–6 core specs) | PRs with no eligible specs, more than 6 specs or 300+ changed files; pushes to `main` |
-| ↳ `Desktop core E2E (Linux, 1/10 … 10/10)` | | `e2e_desktop_core` (release or dispatch; one shard for a direct dispatch with selected specs) | PRs and pushes |
+| ↳ `Desktop core E2E (Linux, 1/10 … 10/10)` | | `e2e_desktop_core` (release or dispatch; one shard for a direct dispatch with selected specs; excludes quarantined `desktop-core-e2e` entries from blocking shards, runs them non-blocking on shard 1, and uploads Playwright JSON flake reports) | PRs and pushes |
 | ↳ `Desktop core E2E deflake (Linux)` | | `desktop_core_deflake` (PRs adding, modifying or renaming 1–6 `apps/desktop/e2e/core/*.spec.ts` files; `--repeat-each=5 --retries=0`) | PRs with no eligible specs, more than 6 specs or 300+ changed files; pushes, dispatches and releases |
 | Desktop update E2E | `e2e-desktop-update.yml` | `e2e_desktop_update` (release or dispatch) | PRs and pushes |
 | Desktop perf (advisory) | `desktop-perf.yml` | `e2e_desktop_perf` (release or dispatch). Never required: not in `all-checks-pass`, and its job is `continue-on-error`, so a regression shows red without failing the release's `ci` result. Compares the commit under test with the previous canary/stable tag on the same VM; table in the step summary, JSON + Markdown in the `desktop-perf-<sha>` artifact | PRs and pushes |
 | Docs Site | `docs-site-checks.yml` | `site` | no site change |
 | Repository guards | `repo-guards.yml` (one job) | **always** | never |
-| ↳ No committed infographics / profile archives / case collisions / large blobs / lazy_deps imports / stale icons (steps) | | always | never |
+| ↳ No committed infographics / profile archives / case collisions / large blobs / lazy_deps imports / stale icons / test quarantine manifest & SLA (steps) | | always | never |
 | ↳ Deny unrelated histories (step) | | `pull_request` only | push, dispatch, release |
 | ↳ Check contributors (step) | | `python` or `catalog` | neither |
 | ↳ Check uv.lock (step) | | `uv_lock` | neither lockfile nor pyproject changed |
@@ -310,8 +320,8 @@ ones. OSV runs on a weekly schedule.
 - **Regular mode (PR / push / dispatch without `release`):** any non-success
   that is not an allowed skip fails the gate. Skips are allowed, except for
   the lane-bound consumers `tests`, `tests-os`, `e2e-desktop-core`,
-  `e2e-desktop-update`, `remote-backends` and `catalog-tests`: when `detect`
-  selected their lane, they must succeed.
+  `e2e-desktop-update`, `remote-backends`, `catalog-tests` and
+  `plugin-catalog-ci`: when `detect` selected their lane, they must succeed.
 - **Cancelled duplicate (PR runs, `--allow-superseded`):** GitHub can deliver
   one push as two `pull_request` runs (seen when the push also dismisses a
   stale review). The per-PR concurrency group cancels the older copy, and
@@ -333,6 +343,15 @@ ones. OSV runs on a weekly schedule.
 Branch protection requires only this check. The `(v2)` suffix is deliberate.
 When a new job joins the required set, bump the version here and in the
 `protect-main` ruleset together, so old greens on open PRs stop counting.
+
+### When a plugin's repository is down
+
+`pinned-source-validate` clones each changed entry from its author's repository,
+so an outage there turns the required check red. It tries a clone up to three
+times, ten seconds apart; a clone that reaches its ten-minute limit is not tried
+again. If it still fails with `clone failed for <repo>`, wait for the repository
+to come back and use **Re-run failed jobs** on the CI run. If it does not come
+back, take that entry out of the PR. Deleting an entry clones nothing.
 
 ### Release mode (`inputs.release == true`)
 
@@ -362,6 +381,50 @@ To get the Docker and Nix slow lanes on a PR without a dispatch, add the
 `run-e2e` label (see [`label-rerun.yml`](#pr-helpers)). The label does **not**
 turn on the E2E suites. Only a release or a dispatch runs them.
 
+### Test-level flake quarantine and SLA
+
+Known-flaky tests are tracked at the individual test level in
+`scripts/ci/quarantined_tests.json` (CODEOWNERS-reviewed, max TTL **14 days**)
+rather than waiving whole shards:
+
+- **Blocking vs non-blocking split:** `e2e-desktop-core.yml` excludes
+  quarantined `desktop-core-e2e` tests from the blocking shards via
+  `--grep-invert` (`scripts/ci/test_quarantine.py`) and runs them in a
+  `continue-on-error` observation pass on shard 1 so sibling tests stay
+  blocking. Use the full `describe › title` path after `file.spec.ts::` for
+  nested tests, not a title suffix. An explicit `specs` rerun or the PR `deflake`
+  job includes quarantined cases, without starting the observation pass. A blocking
+  `--last-failed` retry writes a separate JSON report so both attempts count.
+  `tests.yml` (unit slices, Linux `e2e`, and `e2e-upgrade`) and
+  `tests-os.yml` (`os-tests`, `os-tests-win-arm64`, `e2e-windows`) deselect
+  quarantined `python` tests from blocking runs via
+  `HERMES_TEST_QUARANTINE_MODE=exclude`, run matching quarantined tests in a
+  same-host `continue-on-error` pass via `--quarantine-mode only` (zero
+  overhead when no matching entries exist), and upload `flake-report-python-*`
+  JUnit XML telemetry artifacts. Each unit and Linux E2E slice uploads its
+  own report; only slice 1 runs the unsliced observation pass for its suite.
+  The pass runs only when the blocking step
+  (`id: blocking-tests`) ran, so a failed setup step skips it too.
+- **Schema & SLA guard:** `repo-guards.yml` runs
+  `scripts/ci/check_quarantine_manifest.py` on every PR/push/release to enforce
+  the schema, confirm every referenced test file exists, and fail expired
+  entries from `expires_at` on. From that UTC day the guard is red until the entry is
+  renewed or removed; the runner keeps excluding the test meanwhile.
+  An entry names one test: a whole file or class is refused.
+  Validate locally with `just check-quarantine`.
+- **Scope:** quarantine covers `e2e-desktop-core.yml`, `tests.yml` and `tests-os.yml`. `remote-backends.yml`, `bootstrap-installer.yml`,
+  `catalog-tests.yml`, `docker.yml` and the Windows live and install/update
+  workflows still run a quarantined test as blocking.
+- **Flake telemetry watchdog:** `flake-watchdog.yml` runs daily at 08:15 UTC
+  (and on manual dispatch, `dry_run=true` by default) via
+  `python3 -m scripts.ci.flake_watchdog` (`scripts/ci/flake_watchdog/`) to
+  aggregate paginated `flake-report-*` Playwright JSON and pytest JUnit XML
+  artifacts across recent `main`, canary, and release runs, flag newly flaky
+  tests (> 2% flake rate), expired SLAs, and healthy quarantined tests ready to
+  unquarantine, and maintain a single bot-owned rolling `[flake-watchdog]`
+  GitHub issue (verified by author and hidden body marker; auto-close is paused
+  when report collection yields no usable data or fails, or a report is missing).
+
 ---
 
 ## Standalone PR / main checks
@@ -376,7 +439,6 @@ branch protection.
 | `pm-bundle.yml`, **PM Bundle** | `pull_request` on `pm/**` (not `*.md`), `scripts/bundles/**`, the Windows build deps, `uv.lock`, `pyproject.toml`, itself; `workflow_dispatch`; `workflow_call` (stable) | Stages and smoke-tests `hermes pm bundle` on linux-x64, linux-arm64, darwin-arm64, win32-x64, win32-arm64. There is no Intel macOS leg. | `gh workflow run pm-bundle.yml [-f ref=<sha>]` |
 | `desktop-deps-warm.yml`, **Desktop dependency cache warm** | every 6 h `schedule`; `push: main` on the dependency locks, the Windows build deps, `scripts/bundles/desktop_toolchain.py`, the desktop cache transport, itself; `workflow_dispatch` | Upstream `main` only. Prepares win32-arm64 dependencies for the `desktop` producer (release runner label) and `payload-test` (pm-bundle's) and saves the exact keys those legs restore, so a release never compiles native sdists (obstore, cryptography) or re-uploads the snapshot. | `gh workflow run desktop-deps-warm.yml` |
 | `termux-verify.yml`, **Termux verification** | `push: main` / `pull_request` on `scripts/termux/**`, `pm/**` (not `*.md`), `tests/scripts/test_termux*`, itself; `workflow_dispatch`; `workflow_call` (stable) | `contracts` and `tui` always run. `r2-provisioned` is skipped on PRs. `native-runtime` (arm64) runs only when R2 secrets exist or `release: true`. A release run fails loudly without R2. | `gh workflow run termux-verify.yml` |
-| `plugin-catalog-ci.yml`, **Plugin Catalog CI** | `pull_request` on `plugin-catalog/**` | `structural` (schema) and `pinned-source-validate` (the pinned SHA is reachable and the plugin passes `hermes plugins validate`; inner steps skip when no entry file changed). | none |
 | `sandbox-image.yml`, **Sandbox desktop image** | `pull_request` on its Dockerfile and smoke script; `workflow_run` of a successful Stable Release; weekly `schedule`; `workflow_dispatch` (`publish`) | `build`+smoke on the upstream repo only. `publish`/`merge` (push `nousresearch/hermes-sandbox:desktop`, plus `:v<version>-desktop` after a stable release) on those three, a dispatch only with `publish=true`; publishing builds skip the layer cache to pick up base and apt fixes. The weekly run rolls `:desktop` from main's Dockerfile, so a Dockerfile change reaches users within a week. Never on `main` pushes. | `gh workflow run sandbox-image.yml -f publish=true` |
 | `windows-bundle-sdk.yml`, **Windows bundle SDK** | `pull_request` on the Windows bundle and signing scripts plus their tests; `workflow_dispatch` | Runs the real Windows SDK downloader on cold Windows runners. | `gh workflow run windows-bundle-sdk.yml --ref <branch>` |
 | `codeql-canaries.yml`, **CodeQL canaries** | `pull_request` on `.github/codeql/**`, `codeql.yml`, itself, `scripts/ci/check_codeql_canaries.py` and `scripts/ci/codeql_alert_drift.py`; weekly `schedule`; `workflow_dispatch` | Calls `codeql.yml` with `canaries: true`: one full scan with the detection canaries in `.github/codeql/canaries` included, fails if any case gives the wrong result, uploads nothing. Also compares the alert counts with main's last scan (advisory). | `gh workflow run codeql-canaries.yml` |
@@ -388,7 +450,7 @@ branch protection.
 | Workflow | Trigger | What it does / skip conditions |
 |---|---|---|
 | `ci-review-comment.yml`, **CI review comment** | `workflow_run` of `CI`, `types: [in_progress]` | Polls the CI run and the sibling Docker run for up to ~50 min. Keeps one live review comment on the PR up to date. Always runs scripts from the default branch. **Skips** non-PR runs and PRs from forks. A first-time contributor's run starts it only after a maintainer approves it, because `in_progress` fires then. One poller per head repo+branch; a newer CI run cancels the old poller. |
-| `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto those tiers or newly sets `default: true` without an approval from teknium1 or unsupportedpastels, success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
+| `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto, off or between those tiers, deletes one that had such a tier, renames its file or changes its `name`, `repo` or `subdir`, sets or changes `default`, changes `platforms`, `requires_hermes` or `category` on an entry with `default` on, takes a plugin off `removed.yaml`, touches a catalog YAML file whose path is not all lower case, or leaves an entry carrying `reviewed_scan_findings` changed beyond its display-only keys, without an approval from teknium1 or unsupportedpastels; also when an entry, `removed.yaml` or the full file list cannot be read. Success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
 | `plugin-catalog-review-relay.yml`, **Plugin catalog review relay** | `pull_request` (opened, synchronize, reopened, edited); `pull_request_review` (submitted, edited, dismissed) | No logic, no permissions: its completion wakes the trusted-tier gate so every push and review re-evaluates the status. Its run title `Relay PR <n>` tells the gate which PR to read, since `workflow_run` carries no PR for a fork. |
 | `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
 | `docker-preview.yml`, **Docker preview image** | `issue_comment` (`created`) | An `all-of-nous` member's exact `/preview <full head SHA>` builds that PR head and publishes it to Docker Hub (`nousresearch/hermes-agent`, `-pr<N>-` tags), with a "started" comment edited at the end. See [Preview images](#preview-images-preview). |
@@ -467,9 +529,9 @@ Security notes:
 - The App key in `trusted-automation` (`APP_PRIVATE_KEY`) carries every permission the App has,
   whatever the token request asks for. `auth` runs no PR code and passes the key only to the
   pinned `actions/create-github-app-token`. Adding Members: Read-only to the App also gives that
-  read to every other workflow's token from that App (`catalog-core-imports.yml`,
-  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `skills-index.yml`,
-  `skills-index-freshness.yml`); the org owner should know this before accepting it.
+  read to every workflow whose token from that App has no `permission-*` limit (`catalog-core-imports.yml`,
+  `catalog-dead-repos.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `sign-pm-inputs.yml`); the org
+  owner should know this before accepting it.
 - Each `auth` and `publish` run records a deployment in `trusted-automation` and
   `container-publish` next to the release deployments; nothing reads them.
 - Required reviewers added later to `container-publish` or `trusted-automation` would hold every
@@ -485,8 +547,8 @@ Security notes:
    repository's GitHub App (the one whose client id is `APP_CLIENT_ID` in `trusted-automation`,
    key `APP_PRIVATE_KEY`) and accepts the updated permissions for the NousResearch installation.
    This is the step that switches `/preview` on: until then every request fails closed in `auth`
-   and nothing is built. Adding the permission also gives every other workflow's token from that
-   App members read.
+   and nothing is built. Adding the permission also gives members read to every other
+   workflow's token from that App that has no `permission-*` limit.
 
 2. **Fork previews**: a member's `/preview <sha>` on a fork PR publishes that fork's commit under
    the official name, `nousresearch/hermes-agent:v<base>-pr<N>-<sha7>`, and anyone can pull it.
@@ -579,9 +641,9 @@ merge:
 | `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `oxlint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
 | `archive-inputs.yml`, **Archive pinned PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `scripts/termux/runtime_libs.json`, its script, itself; `workflow_dispatch`; `workflow_call(sha)` | Verifies every pinned HTTP input and archives it to R2 (env `release-signing`). The archive step is skipped with a notice when R2 secrets are missing. |
 | `sign-pm-inputs.yml`, **Sign pinned Windows PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `pm/signed-artifacts.json`, `apps/desktop/scripts/sign-pm-directory.mjs`, its script, itself; `workflow_dispatch(force)`; `workflow_call(sha)` | Signs on-demand Windows `llama.cpp` ZIPs on Windows with Azure Trusted Signing (env `release-signing`), uploads verified immutable copies to R2 `signed/sha256/`, and opens/replaces a `bot/signed-pm-artifacts` PR via `trusted-automation` after a public HEAD check. Skips with a notice when R2 or Azure signing credentials are missing. |
-| `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. `publish-catalog-feeds` (`release-signing`) runs on `push` and dispatch on `main` (not `release`), so the scheduled skills-index refresh reaches the mirror too; only the newest such run uploads. It mirrors `model-catalog.json`, `plugin-catalog.json`, `skills-index.json`, `plugins.json` and `plugin-stars.json` to R2 `api/`, then purges CDN77 with the release workflows' `cdn77 purge --since <run creation>`. Shared `pages` group, queued. |
+| `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, `hermes_cli/data/revoked-skills.json`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. `publish-catalog-feeds` (`release-signing`) runs on `push` and dispatch on `main` (not `release`), so the scheduled skills-index refresh reaches the mirror too; only the newest such run uploads. It mirrors `model-catalog.json`, `plugin-catalog.json`, `skills-index.json`, `plugins.json`, `plugin-stars.json` and `revoked-skills.json` to R2 `api/`, then purges CDN77 with the release workflows' `cdn77 purge --since <run creation>`. Shared `pages` group, queued. |
 | `deploy-docs-vercel.yml`, **Deploy Docs (Vercel)** | `push: main` on `apps/docs/**`, itself; `workflow_dispatch` | Upstream `main` only (a branch dispatch is skipped before it can take the concurrency slot). Uploads `apps/docs` (no Git history, so no page dates) as the `hermes-docs` production deployment (`hermesagent.com/docs`) and lets Vercel build it, since Vercel's own builds receive the microfrontends routing and a CI token cannot read it. Signs in through the Vercel OIDC policy `hermes-agent-docs-main` (this repo's `main`, `hermes-docs` only). Fails when production does not serve the new deployment (usually an Instant Rollback) or the installation page does not answer 200. Job-level `docs-vercel-production` group; a newer pending run replaces an older one, since each deploys the tip of `main`. |
-| `skills-index.yml`, **Build Skills Index** | `schedule` 06:00 and 18:00 UTC; `push: main` on its script or itself; `workflow_dispatch` | `build-index` runs on the upstream repo only. `trigger-deploy` dispatches `deploy-site.yml` with the new index, and only on schedule or dispatch (not on the path push). |
+| `skills-index.yml`, **Build Skills Index** | `schedule` 06:00 and 18:00 UTC; `push: main` on its script, `scripts/ci/skills-index-policy.json` or itself; `workflow_dispatch` | `build-index` runs on the upstream repo only. `trigger-deploy` dispatches `deploy-site.yml` with the new index, and only on schedule or dispatch (not on the path push). |
 
 ---
 
@@ -629,8 +691,9 @@ are never proposed automatically; update `plugin-catalog/hermes-language-packs.y
 | Workflow | Schedule (UTC) | Other triggers | What it does |
 |---|---|---|---|
 | `canary-release.yml` | daily 06:41 | dispatch | See [Canary](#canary-releases) |
+| `flake-watchdog.yml` | daily 08:15 | dispatch (`dry_run`, `days`, `threshold`) | Aggregates `flake-report-*` Playwright JSON and pytest JUnit XML artifacts across recent `main`, canary, and release runs; updates one rolling `[flake-watchdog]` issue for newly flaky tests (> 2%), expired quarantine SLAs, and healthy quarantined tests ready to graduate. |
 | `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
-| `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `hermes-assets.nousresearch.com/api/skills-index.json` (the copy clients read first) is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
+| `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `hermes-assets.nousresearch.com/api/skills-index.json` (the copy clients read first) is more than 26 h stale, missing, contains a retired source, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
 | `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site** and **Deploy Docs (Vercel)**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
 | `codeql.yml` | Mondays 07:45 | dispatch; called by `codeql-canaries.yml` | CodeQL scan of Python, JS/TS, Actions and Rust. Results go to the Security tab. Then compares alert counts with the previous scan; a failed scheduled run opens an issue. Setup: `.github/codeql/README.md`. |
 | `codeql-canaries.yml` | Mondays 09:45 | PR (paths: the CodeQL setup), dispatch | Runs the `codeql.yml` scan with the detection canaries included, fails if a canary gives the wrong result, and uploads nothing. |
@@ -647,7 +710,7 @@ There are three release paths, and none of them starts from a tag push:
 |---|---|---|---|
 | Entry | `canary-release.yml` (daily cron or dispatch) → dispatches `stable-release.yml` | `python scripts/release.py release …` → dispatches `stable-release.yml` | `python scripts/release.py --build-commit REV [--channel NAME] --publish` → dispatches `desktop-bundled-release.yml` |
 | Identity | `canary.<UTC>-v<stable>` claim tag, separate `hermes-canary` app | `rc.<N>-vX.Y.Z` attempt ref, then a `vX.Y.Z` receipt at publish | commit: `hermes-<sha7>` app; channel: `Hermes NAME` or stable branding |
-| Tests | full Stable Release lanes except signed-package `upgrade` (plus diagnostic Linux); scheduled runs report red suites without blocking publication, tracked by `stable-release.yml` (`track-canary-red`) | full CI (strict) + Docker + Nix + PM bundle + install/update E2E + signed upgrade acceptance, per the claim's lanes | native smokes |
+| Tests | full Stable Release lanes except signed-package `upgrade` (plus diagnostic Linux and Hermes Light); scheduled runs report red suites without blocking publication, tracked by `stable-release.yml` (`track-canary-red`) | full CI (strict) + Docker + Nix + PM bundle + install/update E2E + signed upgrade acceptance, per the claim's lanes | native smokes |
 | Publishes | canary feeds, canary Docker aliases (`:canary`, `:canary-desktop`), canary GitHub prerelease | Docker versioned tag → `stable`/`latest`, R2 stable feeds, App Installer, Store, APT, GitHub release | commit/channel pages under R2; never a feed or Store |
 
 Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
@@ -673,6 +736,10 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
   `stable-release.yml`** (a separate run titled `Canary release <tag>`).
   `prune` deletes canaries older than 14 days (GitHub, plus R2 when secrets
   are present, keeping the live canary head and APT pool).
+- **Status:** when the build finishes, `stable-release.yml`'s `notify-canary-discord` job posts
+  one ✅ or ❌ line linking the run to the Discord channel behind the `DISCORD_WEBHOOK_URL` secret
+  (environment `trusted-automation`). A cancelled run posts nothing, and
+  neither does a re-run or retry of a canary already reported: one message per canary.
 - **Manual:** `gh workflow run canary-release.yml` (on `main`).
 
 ### Canary E2E
@@ -764,7 +831,9 @@ linux-x64/arm64 groups build AppImages on tag builds only, as **diagnostic**
 jobs: they stage to the tag archive and gate nothing
 (`scripts.releases.job_groups.DIAGNOSTIC_JOBS`). On canaries, `stable-release.yml`'s
 `publish-linux-updater` writes the Linux canary feeds only when both arches staged and passed
-the diagnostic smoke and `publish-canary` succeeded; its failure blocks nothing.
+the diagnostic smoke and `publish-canary` succeeded; its failure blocks nothing. `desktop-release-light.yml`
+builds and smokes Hermes Light (the remote-only Desktop) for macOS, Windows and Linux on canaries,
+signed as full Desktop is on each platform and equally non-gating; `publish-light` then moves each platform's Light feed on its own.
 
 | Mode | How it starts | Key inputs | Publishes |
 |---|---|---|---|
@@ -867,6 +936,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `docs-site-checks.yml` | Docs Site Checks | R | ci |
 | `e2e-desktop-core.yml` | E2E Desktop core | R | ci |
 | `e2e-desktop-update.yml` | E2E Desktop update | R | ci |
+| `flake-watchdog.yml` | CI Flake Watchdog | cron daily 08:15, dispatch | none |
 | `install-e2e-macos-run.yml` | install-e2e macos leg | R | install-e2e, stable |
 | `install-e2e-red.yml` | Canary E2E red tracker | dispatch | none |
 | `install-e2e-run.yml` | Install & Update E2E (reusable) | R | install-e2e, macos leg |
@@ -879,7 +949,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `live-providers.yml` | Live provider canaries | tags `v*`, dispatch | none |
 | `nix.yml` | Nix flake check | PR, main, call | stable |
 | `osv-scanner.yml` | OSV-Scanner | cron Mon 09:00, dispatch | none |
-| `plugin-catalog-ci.yml` | Plugin Catalog CI | PR (paths) | none |
+| `plugin-catalog-ci.yml` | Plugin Catalog CI | R | ci |
 | `plugin-catalog-review-relay.yml` | Plugin catalog review relay | PR, PR review | none |
 | `plugin-catalog-trusted-tier.yml` | Plugin catalog trusted tier | workflow_run(review relay) | none |
 | `pm-bundle.yml` | PM Bundle | PR (paths), dispatch, call | stable |

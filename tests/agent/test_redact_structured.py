@@ -213,3 +213,11 @@ def test_credential_in_mapping_key_does_not_erase_safe_siblings():
     assert list(out["counts"].values()) == ["one call"]
     assert token not in json.dumps(out)
     assert _settled(out)
+
+
+def test_keys_that_mask_alike_keep_every_entry():
+    first, second = ("sk-proj-" + letter * 30 + "wxyz" for letter in "AB")
+    [name] = redact_structured({first: 1})
+    out = redact_structured({"map": {first: "one", second: {"password": "hunter2horse"}, name: "kept"}, "safe": "keep"})
+    assert out == {"map": {f"{name} (2)": "one", f"{name} (3)": {"password": "***"}, name: "kept"}, "safe": "keep"}
+    assert _settled(out)

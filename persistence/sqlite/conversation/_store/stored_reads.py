@@ -26,7 +26,7 @@ from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_INDEX_M
 from persistence.sqlite.conversation._store.uid_projection import slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.sessions import _workspace_key_clause, get_session
 from persistence.sqlite.conversation._store.sql_common import (
-    _in_one_read, _placeholders, _sql_preview_raw, _sql_session_last_active,
+    _in_one_read, _placeholders, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
 )
 
 # The rows that can hold a compaction handoff (``ContextCompressor.classify_summary_content``'s prefixes,
@@ -331,7 +331,8 @@ def _last_reply(candidates) -> Optional[str]:
 def picker_session_facts(holder: StoreHolder, root_ids: Iterable[str], unlisted_ids: Iterable[str],
                          segment_ids: Iterable[str]) -> tuple[dict, dict, dict]:
     """``(roots, unlisted, last replies)`` in one store checkout. *roots*: ``{id: {id, cwd, git_repo_root}}``.
-    *unlisted*: ``{id: {id, git_branch, pinned, _preview_raw, last_active}}``. *last replies*: ``{segment: the
+    *unlisted*: ``{id: {id, git_branch, pinned, last_read_at, _preview_raw, _last_message_at,
+    last_active}}``. *last replies*: ``{segment: the
     last reply text or None}`` from each segment's newest assistant rows with text (at most 8)."""
     unlisted_ids = list(unlisted_ids)
     with holder._read_ctx() as conn:
@@ -339,8 +340,8 @@ def picker_session_facts(holder: StoreHolder, root_ids: Iterable[str], unlisted_
             "SELECT id, cwd, git_repo_root FROM sessions WHERE id IN (SELECT value FROM json_each(?))",
             (_ids(root_ids),)).fetchall()}
         unlisted = {row["id"]: dict(row) for row in conn.execute(
-            f"SELECT s.id, s.git_branch, s.pinned, {_sql_preview_raw('s.id')}, {_sql_session_last_active('s')} "
-            "AS last_active FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))",
+            f"SELECT s.id, s.git_branch, s.pinned, s.last_read_at, {_sql_preview_raw('s.id')}, "
+            f"{_sql_last_message_at()} AS _last_message_at, {_sql_session_last_active('s')} AS last_active FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))",
             (_ids(unlisted_ids),)).fetchall()} if unlisted_ids else {}
         sql = _LAST_REPLIES_SQL.format(visible=DISPLAY_VISIBLE_SQL)
         replies = {segment: [(_decode_content(content), bool(summary), tool_calls)

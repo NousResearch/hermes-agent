@@ -1,0 +1,24 @@
+name: antirefusal-provider
+title: Anti-Refusal
+repo: "https://github.com/AntiRefusalAPI/antirefusal-provider"
+sha: "7c9f543a33e6db0552260805d4e3201dc0bf85a6"
+description: "Select Anti-Refusal text models in Hermes. The plugin registers a local model list and estimates costs before per-request rounding. Disclosure — Hermes sends your prompts, chat history, tool definitions and tool results, with your ANTI_REFUSAL_API_KEY, to https://api.antirefusal.com/v1. Anti-Refusal applies any valid trial credit to API charges before using your prepaid balance. See https://antirefusal.com/en/trial-terms for model eligibility and per-request limits before your first top-up. A partner handles every request for original models and may keep conversations. Some uncensored models may also use partners at busy times. Anti-Refusal cannot verify deletion. Uncensored models are tuned to refuse less, so keep Hermes's approvals on when using tools. The plugin itself makes no network calls, reads no user files and stores nothing."
+maintainer: AntiRefusalAPI
+tier: community
+category: models
+requires_hermes: ">=1.0.8"
+docs_url: https://antirefusal.com/en/docs#agent-settings
+version: "1.2.0"
+readme: true
+platforms: []
+known_issues:
+  - "Text only. Model version pinning is unconfirmed. See the README for processing and retention by model."
+  - "For kimi-k3.1-pro-uncensored, input plus max output cannot exceed 655,360 tokens combined, and a byte limit may reject smaller requests."
+  - "Only models with verified function calling are marked as tool-capable. For glm-5.4-uncensored, we verified a standard text response through an isolated gateway only. Streaming and function calling are unverified. Disable tools for this model."
+  - "Earlier simulated replies in Hermes covered the DeepSeek models. The free trial, live inference and billing through this plugin remain untested."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ANTI_REFUSAL_API_KEY

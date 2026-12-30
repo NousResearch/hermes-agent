@@ -385,8 +385,9 @@ export function PortalSubagentPopoverHost() {
   const count = summary.activeCount
   const taskStatusText = { done: r.taskStatusDone, failed: t.common.failed, working: r.taskStatusRunning }
 
-  const heading =
-    dotState === 'working'
+  const heading = summary.tasks.some(task => task.status === 'queued')
+    ? t.statusStack.subagents(count)
+    : dotState === 'working'
       ? mode === 'simple'
         ? r.popoverWorkingSimple(count)
         : r.popoverWorkingAdvanced(count)
@@ -426,7 +427,15 @@ export function PortalSubagentPopoverHost() {
 
             return (
               <li className="portal-subagent-popover-row" data-done={!active || undefined} key={task.id}>
-                <PortalStatusGlyph state={glyphState} />
+                {task.status === 'queued' ? (
+                  <span
+                    aria-hidden="true"
+                    className="size-2 shrink-0 rounded-full bg-current opacity-40"
+                    data-glyph="dot"
+                  />
+                ) : (
+                  <PortalStatusGlyph state={glyphState} />
+                )}
                 <OverflowTip label={mode === 'advanced' ? `${task.id} · ${task.goal}` : task.goal} placement="row">
                   <span className="portal-subagent-popover-task">
                     {mode === 'advanced' && (
@@ -440,7 +449,9 @@ export function PortalSubagentPopoverHost() {
                     <span className="portal-subagent-popover-goal">{task.goal}</span>
                   </span>
                 </OverflowTip>
-                <span className="portal-subagent-popover-state">{taskStatusText[glyphState]}</span>
+                <span className="portal-subagent-popover-state">
+                  {task.status === 'queued' ? t.agents.queued : taskStatusText[glyphState]}
+                </span>
               </li>
             )
           })}

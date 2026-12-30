@@ -299,8 +299,10 @@ degrade accuracy — tune per-agent `sensitivity` if needed.
 ### Option B — openWakeWord (free, trained model)
 
 For a different phrase, obtain or train a compatible openWakeWord TFLite model.
-Set its absolute path in the configuration. Hermes does not resolve built-in
-names such as `hey_jarvis` or download their models for you.
+Set its absolute path in the configuration. The names openWakeWord ships also
+work without a file: `okay_nabu`, `hey_jarvis`, `hey_mycroft`, `alexa` and
+`hey_rhasspy`. If the file is missing or damaged, the wake word stays off and
+Hermes tells you which path it could not load.
 
 ```yaml
 wake_word:

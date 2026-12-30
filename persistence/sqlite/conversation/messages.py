@@ -27,6 +27,7 @@ from session_rules.turns import (
 from .._backend import SQLiteStore, register_repository
 from .._holder import StoreHolder
 from ._store.api_content import set_latest_user_api_content, set_message_api_content
+from ._store.compaction_display import mark_live_replies
 from ._store.compression import (
     clear_compression_failure_cooldown, get_compression_failure_cooldown_row, record_compression_failure_cooldown,
     restore_compression_failure_cooldown_row,
@@ -48,6 +49,7 @@ from ._store.reply_delivery import pending_reply_holds, settle_reply_visibility
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER, TOOL_WRITE_RETRY
+from ._store.uid_projection import recall_visible_sql
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
@@ -376,7 +378,8 @@ class SQLiteMessageRepository:
             ).rowcount == 1
 
         with _refusals(holder, session_id):
-            return holder._execute_write(_do)
+            # A refusal here ends the turn, as for the transcript rows: wait as long as they do.
+            return holder._execute_write(_do, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
     def tool_attempt_counts(self, session_id: SessionId, message_uid: str) -> dict[str, int]:
         holder = self._store.holder()
@@ -447,7 +450,8 @@ class SQLiteMessageRepository:
                 watermark: Optional[Watermark] = None, carried_tail_count: int = 0,
                 lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None,
                 carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,
-                held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+                held_for_cas: Optional[Sequence[HeldMessage]] = None,
+                system_prompt: Optional[str] = None) -> CompactionResult:
         holder = self._store.holder()
         dicts = [_message_dict(m) for m in replacement]
         with _refusals(holder, session_id):
@@ -458,7 +462,8 @@ class SQLiteMessageRepository:
                 carried_messages=[_held_dict(m) for m in carried] or None,
                 covered_ids=None if coverage is None else [int(i) for i in coverage.covered_ids],
                 unresolved_held=None if coverage is None else [_held_dict(m) for m in coverage.unresolved],
-                held_for_cas=None if held_for_cas is None else [_held_dict(m) for m in held_for_cas])
+                held_for_cas=None if held_for_cas is None else [_held_dict(m) for m in held_for_cas],
+                system_prompt=system_prompt)
         return CompactionResult(active_count=active, rows=tuple(_stamp(m, {}) for m in dicts))
 
     def rewrite_pruned_rows(self, session_id: SessionId, changes: Sequence[PrunedRowChange], *,
@@ -596,7 +601,10 @@ class SQLiteMessageRepository:
                 include_ancestors=request.include_lineage,
                 tool_preview_chars=request.tool_preview_chars,
                 extra_whole_tool_names=request.extra_whole_tool_names,
+                omit_tool_outputs=request.omit_tool_outputs,
             )
+            if request.view is TranscriptView.DISPLAY:
+                mark_live_replies(holder, rows)
         return TranscriptPage(
             rows=tuple(_transcript_row(row) for row in rows),
             has_more=has_more,
@@ -659,18 +667,29 @@ class SQLiteMessageRepository:
         with _refusals(holder, session_id):
             return assert_resume_safe(holder, session_id, max_messages, tip_only=tip_only)
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
+    def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id), holder._read_ctx() as conn:
+            of_session = f"SELECT id FROM messages m WHERE session_id = ? AND {recall_visible_sql(conn)}"
+            row = conn.execute(f"{of_session} AND id > ? ORDER BY id LIMIT 1", (session_id, anchor)).fetchone() or conn.execute(
+                f"{of_session} ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+            return MessageId(row[0]) if row else None
+
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            around = get_messages_around(holder, session_id, anchor, window=window)
+            around = get_messages_around(holder, session_id, anchor, window=window, exclude_rewound=exclude_rewound)
         return AnchoredWindow(window=tuple(_message_record(r) for r in around["window"]),
                               before=around["messages_before"], after=around["messages_after"])
 
     def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3,
-                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            view = get_anchored_view(holder, session_id, anchor, window=window, bookend=bookend, keep_roles=keep_roles)
+            view = get_anchored_view(holder, session_id, anchor, window=window, bookend=bookend, keep_roles=keep_roles,
+                                     exclude_rewound=exclude_rewound)
         return AnchoredView(
             window=tuple(_message_record(r) for r in view["window"]), before=view["messages_before"],
             after=view["messages_after"], bookend_start=tuple(_message_record(r) for r in view["bookend_start"]),
@@ -699,6 +718,11 @@ class SQLiteMessageRepository:
             limit=page["limit"], after_row_id=page["after_row_id"], returned=page["returned"], total=page["total"],
             has_more=page["has_more"], next_cursor=page["next_cursor"])
 
+    def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *, limit: int) -> tuple[MessageRecord, ...]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return tuple(_message_record(row) for row in timeline.get_later_prompts(holder, session_id, message_id, limit=limit))
+
     def read_prompt_page(
         self,
         session_id: SessionId,
@@ -713,8 +737,9 @@ class SQLiteMessageRepository:
             result = timeline.get_session_messages_around(
                 holder, session_id, row_id, limit=limit,
                 tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
-        if result is None:
-            return None
+            if result is None:
+                return None
+            mark_live_replies(holder, result["messages"])
         page = result["pagination"]
         return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
                           limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],
@@ -880,8 +905,8 @@ class SQLiteMessageRepository:
                 while rows := cur.fetchmany(2000):
                     yield from ((content, api_content) for content, api_content in rows)
 
-    def read_snapshot(self) -> ContextManager[ReadCheck]:
-        return self._store.holder().transcript_read_snapshot()
+    def read_snapshot(self, *, pinned_only: bool = False) -> ContextManager[ReadCheck]:
+        return self._store.holder().transcript_read_snapshot(pinned_only=pinned_only)
 
     def display_index_complete(self, session_id: SessionId) -> bool:
         holder = self._store.holder()

@@ -1,17 +1,13 @@
 import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { DirectiveContent, isMediaAttachmentRef } from '@/components/assistant-ui/directive-content'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
 import { useClampLineDirection } from '@/components/assistant-ui/thread/clamp-line-direction'
-import {
-  messageAttachmentRefs,
-  messageContentText,
-  PROCESS_NOTIFICATION_RE
-} from '@/components/assistant-ui/thread/content'
+import { messageAttachmentRefs, messageContentText } from '@/components/assistant-ui/thread/content'
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { ReactionBadge, ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
 import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
@@ -20,7 +16,7 @@ import { threadUserOrdinal } from '@/components/assistant-ui/thread/thread-messa
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
 import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
-import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
+import { renderUserMessageText, UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
 import {
   replyGate, replyTargetAttrs, startReplyToMessage, USER_ACTION_ICON_BUTTON_CLASS,
   UserReplyActionButton, UserReplyHeader
@@ -273,6 +269,22 @@ const ProcessNotificationNote: FC<{ text: string }> = ({ text }) => {
   const detail = newline === -1 ? '' : body.slice(newline + 1).trim()
 
   return <BackgroundResult process report={detail} text={headline} />
+}
+
+// Media in the prompt (photos, players) lives BELOW the sticky bubble, in the
+// same row as the attachment refs. Inside the bubble it sits in the edit
+// button, so clicking a thumbnail opened the editor instead of the image.
+function UserMessageAttachments({ media, refs }: { media: readonly ReactNode[]; refs: readonly string[] }) {
+  if (!refs.length && !media.length) {
+    return null
+  }
+
+  return (
+    <div className="mb-2 flex flex-wrap gap-1" data-slot="aui_user-message-attachments">
+      {refs.length > 0 && <DirectiveContent text={refs.join(' ')} />}
+      {media}
+    </div>
+  )
 }
 
 function isChipOnlyTurn(hasBody: boolean, attachmentRefs: readonly string[]): boolean {
@@ -594,10 +606,15 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
 }
 
 /** Machine-authored user-role notices retain their stored role and raw edit source. */
-function userDeliveryNotice(messageText: string, readOnly: boolean, attachmentRefs: readonly string[]) {
-  // Injected background-process notification, not a human prompt — render the
-  // compact system-style notice (after all hooks above have run).
-  if (PROCESS_NOTIFICATION_RE.test(messageText.trim())) {
+function userDeliveryNotice(
+  messageText: string,
+  readOnly: boolean,
+  attachmentRefs: readonly string[],
+  legacyProcessNotice: boolean
+) {
+  // A background-process notice stored before producers declared their presentation (hydration
+  // flags only such a row): rendered as it always was, after all hooks above have run.
+  if (legacyProcessNotice) {
     return (
       <MessagePrimitive.Root
         className="flex w-full min-w-0 flex-col items-stretch"
@@ -691,7 +708,13 @@ export const UserMessage: FC<{
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)
 
-  const notice = userDeliveryNotice(messageText, readOnly, attachmentRefs)
+  const { body, media } = useMemo(
+    () => renderUserMessageText({ className: 'wrap-anywhere', separateMedia: true, text: messageText }),
+    [messageText]
+  )
+
+  const legacyProcessNotice = useAuiState(s => s.message.metadata?.custom?.legacyProcessNotice === true)
+  const notice = userDeliveryNotice(messageText, readOnly, attachmentRefs, legacyProcessNotice)
 
   if (notice) {
     return notice
@@ -726,7 +749,7 @@ export const UserMessage: FC<{
           clicking to edit can't grow the bubble by a sub-pixel and reflow the
           turn 1px. */}
       <div className="min-h-[1.25rem]" ref={clampInnerRef}>
-        <UserMessageText className="wrap-anywhere" text={messageText} />
+        {body}
       </div>
     </div>
   ) : (
@@ -749,11 +772,7 @@ export const UserMessage: FC<{
           // it. No negative margin: -mt-* pulls the row up into the sticky box,
           // where the sticky-prompt clip hides its top even at rest. Image refs
           // render as thumbnails, file refs as chips; no border.
-          attachmentRefs.length > 0 && !chipOnlyTurn ? (
-            <div className="mb-2 flex flex-wrap gap-1" data-slot="aui_user-message-attachments">
-              <DirectiveContent text={attachmentRefs.join(' ')} />
-            </div>
-          ) : null
+          chipOnlyTurn ? null : <UserMessageAttachments media={media} refs={attachmentRefs} />
         }
         messageId={messageId}
         replyEnabled={canReply}

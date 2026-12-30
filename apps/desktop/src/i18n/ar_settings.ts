@@ -18,6 +18,7 @@ export const arSettings = {
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
+      updateSkippedRunningWork: 'لم يُحدَّث بعد: لا يزال هناك عمل قيد التشغيل هنا',
       updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته',
       updateUpToDate: 'محدّث',
       updateAvailableShort: 'يتوفر تحديث',
@@ -663,6 +664,8 @@ export const arSettings = {
       'checkpoints.enabled': 'ينشئ لقطات رجوع قبل تعديلات الملفات.',
       'memory.memoryEnabled': 'يحفظ ذكريات دائمة يمكن أن تساعد الجلسات القادمة.',
       'memory.userProfileEnabled': 'يحافظ على ملف مختصر لتفضيلات المستخدم.',
+      'memory.memoryCharLimit': 'ما يدوّنه Hermes عن عمله وبيئتك. يُحسب بالأحرف.',
+      'memory.userCharLimit': 'ما يعرفه Hermes عنك. يُحسب بالأحرف.',
       'context.engine': 'استراتيجية إدارة المحادثات الطويلة قرب حد السياق.',
       'compression.enabled': 'يلخص السياق الأقدم عندما تكبر المحادثات.',
       'compression.codexGpt55Autoraise': 'يرفع عتبة الضغط إلى 85٪ لنماذج ChatGPT Codex OAuth المدعومة.',
@@ -822,6 +825,8 @@ export const arSettings = {
       webappHostTitle: 'مضيف Hermes',
       webappHostDesc:
         'يعمل Webapp دائمًا على مضيف Hermes الذي يقدّمه. الاتصالات المحفوظة أدناه هي قائمة هذا الجهاز، مشتركة مع تطبيق Hermes Desktop؛ ويتم الوصول إلى البوابات الأخرى عبر هذا المضيف.',
+      useTokenInstead: 'استخدام رمز الجلسة بدلًا من ذلك',
+      signInInstead: 'تسجيل الدخول بدلًا من ذلك',
       webappOauthPaste: {
         title: 'إكمال تسجيل الدخول',
         description:
@@ -929,6 +934,9 @@ export const arSettings = {
         modeLanDetail: url => `تفتح الأجهزة على شبكة Wi-Fi العنوان ${url}. استخدمه على شبكة تثق بها فقط.`,
         lanUnencrypted: 'الاتصال غير مشفّر: يمكن لآخرين على هذه الشبكة قراءة ما ترسله وتستقبله.',
         noLan: 'لا يملك هذا الحاسوب عنوان شبكة يمكن للأجهزة الأخرى الوصول إليه.',
+        lanMovedTitle: 'تغيّر العنوان',
+        lanMoved: origin =>
+          `ما زال تسجيل الدخول مسجّلًا للعنوان ${origin} الذي لم يعد لهذا الحاسوب، لذلك لا تستطيع الأجهزة الأخرى تسجيل الدخول. اختر «إيقاف» ثم «تشغيل» لتسجيل العنوان الجديد.`,
         modePublic: 'عنواني الخاص',
         modePublicDetail: port =>
           `عنوان HTTPS تديره بالفعل، مثل Tailscale Serve أو نفق، يحوّل إلى http://127.0.0.1:${port}.`,
@@ -982,6 +990,9 @@ export const arSettings = {
     },
     mcp: {
       loading: 'جار تحميل خوادم MCP...',
+      signInKept: server => `تسجيل دخولك السابق إلى ${server} لا يزال مستخدمًا.`,
+      keepSignIn: 'إبقاء',
+      signedOut: server => `تم تسجيل الخروج من ${server}.`,
       invalidJson: 'JSON الخاص بـ MCP غير صالح',
       saveFailed: 'فشل الحفظ',
       removeFailed: 'فشلت الإزالة',
@@ -1124,6 +1135,7 @@ export const arSettings = {
     },
     providers: {
       connectAccount: 'ربط حساب',
+      signInCheckFailed: 'تعذّر التحقق من تسجيل الدخول هذا',
       haveApiKey: 'لديك مفتاح API بدلاً من ذلك؟',
       intro: 'سجل الدخول باشتراكك دون نسخ مفتاح API. يشغّل Hermes تسجيل الدخول من المتصفح لك داخل التطبيق.',
       connected: 'متصل',
@@ -1218,11 +1230,32 @@ export const arSettings = {
         unavailableNoProfile:
           'غير متاح بعد: لم يُفتح المتصفح الافتراضي على الجهاز الذي يشغّل Hermes من قبل، لذا لا يوجد ملف تعريف لنسخه. افتحه مرة واحدة لإنشاء ملف تعريف، ثم عُد إلى هنا.',
         reimportSignins: 'إعادة استيراد تسجيلات الدخول',
+        importingSignins: 'جارٍ استيراد تسجيلات الدخول…',
         signinsImportedTitle: 'تسجيلات الدخول في المتصفح المدمج',
         signinsImported: count =>
           `تم تسجيل الدخول إلى المتصفح المدمج باستخدام ${count} من ملفات تعريف الارتباط من ملف متصفحك.`,
         signinsRemote: 'تعمل هذه الواجهة الخلفية على جهاز آخر، لذا لا يُستورد ملف متصفحها إلى المتصفح المدمج.',
-        signinsFailed: 'تعذر استيراد تسجيلات الدخول إلى المتصفح المدمج'
+        signinsFailed: 'تعذر استيراد تسجيلات الدخول إلى المتصفح المدمج',
+        picker: {
+          browserLabel: 'المتصفح',
+          browserDescription: 'المتصفح المثبّت الذي يستخدم الوكيل عمليات تسجيل الدخول منه.',
+          profileLabel: 'ملف تعريف المتصفح',
+          profileDescription: 'ملف التعريف داخل ذلك المتصفح. تحدد ملفات تعريف الارتباط فيه الحسابات التي يستخدمها الوكيل.',
+          systemDefault: 'افتراضي النظام',
+          systemDefaultNamed: (browser: string) => `افتراضي النظام (${browser})`,
+          lastUsed: 'آخر استخدام',
+          lastUsedNamed: (profile: string) => `آخر استخدام (${profile})`,
+          notInstalled: 'غير مثبّت',
+          noProfile: 'لم يُفتح قط',
+          noAccess: 'لا يمكن الوصول',
+          noAccessHelp: (browser: string) =>
+            `لا يستطيع Hermes قراءة ملفات ${browser}. أصلح أذوناتها أو اختر متصفحًا آخر.`,
+          failedLoad: 'تعذّر عرض المتصفحات على هذا الجهاز',
+          browsingAs: (target: string) => `يتصفح باسم ${target}`
+        },
+        prompt: {
+          bulletTarget: (target: string) => `يستخدم ${target}. يمكنك تغييره من الإعدادات في أي وقت.`
+        }
       },
       loadingConfig: 'جار تحميل الإعدادات',
       savedTitle: 'تم حفظ بيانات الاعتماد',

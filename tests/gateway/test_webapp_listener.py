@@ -294,7 +294,7 @@ def test_where_one_use_links_cannot_be_checked_the_launcher_gets_one_to_open_by_
     assert (result["private"], result["expires_in_seconds"]) == (True, 60)
     assert "s" * 43 not in result["url"] and "hermes-session" not in result["url"]
     [ticket] = parse_qs(fragment)["ticket"]
-    _expires, _token, peer_checked = web.app.state.webapp_window_tickets[ticket]
+    _expires, _token, peer_checked, _login_uid = web.app.state.webapp_window_tickets[ticket]
     assert peer_checked is False
 
 

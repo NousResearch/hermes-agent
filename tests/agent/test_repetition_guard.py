@@ -86,3 +86,32 @@ class TestRepetitionGuard:
         assert is_repetition_dominated("") is False
         assert is_repetition_dominated(None) is False
         assert is_repetition_dominated(12345) is False
+
+
+def test_imports_without_httpx_in_fresh_interpreter():
+    """Bootstrap installs lack httpx; importing the guard must not require it."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = (
+        "import sys; sys.modules['httpx'] = None\n"
+        "from agent.repetition_guard import DegenerateToolArgumentsError, ToolArgsWhitespaceWatch\n"
+        "assert issubclass(DegenerateToolArgumentsError, ConnectionError)\n"
+        "w = ToolArgsWhitespaceWatch()\n"
+        "try:\n"
+        "    w.feed(' ' * 5000)\n"
+        "except DegenerateToolArgumentsError:\n"
+        "    print('ok')\n"
+    )
+    repo_root = Path(__file__).resolve().parents[2]
+    result = subprocess.run([sys.executable, "-c", code], cwd=repo_root, capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_degenerate_tool_args_error_is_httpx_transport_error_when_available():
+    httpx = pytest.importorskip("httpx")
+    from agent.repetition_guard import DegenerateToolArgumentsError
+
+    assert issubclass(DegenerateToolArgumentsError, httpx.RemoteProtocolError)

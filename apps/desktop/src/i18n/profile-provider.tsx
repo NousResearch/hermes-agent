@@ -7,7 +7,7 @@ import { $connection, $gatewayState } from '@/store/session'
 
 import { syncBackendLocalePacks } from './backend-packs'
 import { I18nProvider } from './context'
-import { unregisterAppLocaleSource } from './registry'
+import { resetLazyCatalogs, unregisterAppLocaleSource } from './registry'
 import { $requestedLocale } from './runtime'
 
 /** Keep gateway/store imports outside the shared i18n context's import graph. */
@@ -49,6 +49,15 @@ function useBackendLocalePacks(scopeKey: string): void {
   const gatewayState = useStore($gatewayState)
   const requested = useStore($requestedLocale)
   const open = gatewayState === 'open'
+
+  // The Webapp's language chunks come from this server: one that failed while it was away is asked
+  // for again when it answers.
+  useEffect(() => {
+    if (open) {
+      resetLazyCatalogs()
+    }
+  }, [open])
+
   // The scope the registry's backend layer came from.
   const layerScope = useRef<null | string>(null)
 

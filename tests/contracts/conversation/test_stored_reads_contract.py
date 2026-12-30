@@ -72,6 +72,15 @@ def test_a_snapshot_sees_a_write_that_leaves_the_transcript_alone(backend, scope
             assert consistent() is False
 
 
+def test_a_pinned_only_snapshot_claims_one_generation_only_when_pinned(backend, scope_a):
+    store, _ = _store(backend, scope_a, "q1", "a1")
+    with store.messages.read_snapshot(pinned_only=True) as consistent:
+        assert store.messages.display_count(S) == 2
+        assert consistent() is consistent.pinned
+        with store.messages.read_snapshot() as nested:
+            assert nested.pinned is consistent.pinned
+
+
 def test_a_snapshot_without_a_write_is_consistent(backend, scope_a):
     store, _ = _store(backend, scope_a, "q1", "a1")
     with store.messages.read_snapshot() as consistent:

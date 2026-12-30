@@ -72,6 +72,13 @@ def _plugin_exec_prefix(env: BaseEnvironment, *, user: Optional[str], interactiv
     return [str(part) for part in prefix]
 
 
+def _client_env(env: BaseEnvironment) -> Optional[dict[str, str]]:
+    """The local client's environment, from an environment whose ``client_env()`` keeps its session's
+    (``ShellBackend``); None inherits this process's."""
+    hook = getattr(env, "client_env", None)
+    return hook() if callable(hook) else None
+
+
 def sandbox_temp_dir(env: BaseEnvironment) -> str:
     """``env.get_temp_dir()``, or ``/tmp`` for a plugin environment that doesn't subclass ``BaseEnvironment``."""
     get_temp_dir = getattr(env, "get_temp_dir", None)
@@ -110,14 +117,20 @@ def remote_command(env: BaseEnvironment, argv: Sequence[str], *, child_env: Opti
 
 
 def open_stream(env: BaseEnvironment, argv: Sequence[str], *, child_env: Optional[dict] = None,
-                user: Optional[str] = None, stderr=subprocess.DEVNULL) -> subprocess.Popen:
+                user: Optional[str] = None, stderr=subprocess.DEVNULL,
+                prefix: Optional[Sequence[str]] = None) -> subprocess.Popen:
     """Spawn ``argv`` inside ``env`` with stdin and stdout as pipes (bytes). Raises ``RuntimeError`` for a
-    backend that cannot host a stream."""
-    command = remote_command(env, argv, child_env=child_env, user=user, interactive=True)
+    backend that cannot host a stream. ``prefix``: an interactive :func:`exec_prefix` the caller already
+    resolved, so the backend is not asked again."""
+    if prefix is not None:
+        command = remote_argv(prefix, argv, env=child_env, shell_joined=shell_joined(env))
+    else:
+        command = remote_command(env, argv, child_env=child_env, user=user, interactive=True)
     if command is None:
         raise RuntimeError(f"{type(env).__name__} cannot host a long-lived stdio stream")
     return subprocess.Popen(  # windows-footgun: ok — the prefix is a Linux sandbox's client (docker/ssh/apptainer)
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, close_fds=True)
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, close_fds=True,
+        env=_client_env(env))
 
 
 def run_in(env: BaseEnvironment, argv: Sequence[str], *, child_env: Optional[dict] = None, user: Optional[str] = None,
@@ -127,7 +140,7 @@ def run_in(env: BaseEnvironment, argv: Sequence[str], *, child_env: Optional[dic
     if command is None:
         raise RuntimeError(f"{type(env).__name__} cannot exec argv")
     return subprocess.run(  # windows-footgun: ok — Linux sandbox client
-        command, input=stdin, capture_output=True, timeout=timeout, check=False)
+        command, input=stdin, capture_output=True, timeout=timeout, check=False, env=_client_env(env))
 
 
 # ── TCP port forwarding through the exec stream ──────────────────────────────────────────────────────

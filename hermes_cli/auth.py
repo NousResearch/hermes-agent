@@ -253,7 +253,8 @@ BUILTIN_PROVIDER_IDS = frozenset(dict.keys(PROVIDER_REGISTRY))
 # a plugin never observes a partially initialized auth module (CONTRACT: during discovery a plugin may
 # rely only on ``ProviderConfig`` and ``PROVIDER_REGISTRY`` from here — nothing defined below).
 from hermes_cli.config import (
-    atomic_config_replace, config_exists, get_hermes_home, get_config_path, read_raw_config, require_readable_config_before_write, require_writable_config)
+    atomic_config_replace, config_exists, get_hermes_home, get_config_path, read_raw_config, require_writable_config,
+    user_config_edit)
 
 # Plugin profiles (plugins/model-providers/<name>/) are mirrored into PROVIDER_REGISTRY with the
 # auth_type they declare; the mirror lives in the sibling so it can be re-run after discovery.
@@ -405,14 +406,14 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
     # selection (peek) but try the rest too so one malformed entry doesn't block a valid one.
     pool_source = f"credential_pool:{provider_id}"
     try:
-        from agent.credential_pool import load_pool
+        from agent.credential_pool import STATUS_DEAD, load_pool
         pool = load_pool(provider_id)
         if pool and pool.has_credentials():
             entry = pool.peek()
             candidates = [entry] if entry is not None else []
             try:
                 for extra in pool.entries():
-                    if extra is not None and all(extra is not c for c in candidates):
+                    if extra is not None and getattr(extra, "last_status", None) != STATUS_DEAD and all(extra is not c for c in candidates):
                         candidates.append(extra)
             except Exception:
                 pass
@@ -1486,13 +1487,9 @@ def _openrouter_auto_detected(scoped_key_env: Callable[[str], str]) -> bool:
     if has_usable_secret(legacy_key) and looks_like_openrouter_key(legacy_key):
         return True
     try:
-        # Auto-detect an OpenRouter credential added via `hermes auth add openrouter` (manual pool entry, no
-        # env var). Without this, a key that only lives in the credential pool is invisible to
-        # auto-detection — the user sees `hermes auth list` showing the credential while requests go out
-        # with no Authorization header ("HTTP 401: Missing Authentication header"). The env-var check above
-        # only covers OPENROUTER_API_KEY and an sk-or- key in OPENAI_API_KEY. See issue #42130.
-        from agent.credential_pool import load_pool as _load_pool
-        return bool(_load_pool("openrouter").has_credentials())
+        # Auto-detect an OpenRouter credential in the pool (#42130); skip DEAD-only pools (#134398).
+        from agent.credential_pool import STATUS_DEAD, load_pool as _load_pool
+        return any(getattr(e, "last_status", None) != STATUS_DEAD for e in _load_pool("openrouter").entries())
     except Exception as e:
         logger.debug("Could not check OpenRouter credential pool: %s", e)
         return False
@@ -2245,33 +2242,32 @@ def _update_config_for_provider(
         auth_store["active_provider"] = provider_id
         _save_auth_store(auth_store)
 
-    config = read_raw_config()
-    current_model = config.get("model")
-    if isinstance(current_model, dict):
-        model_cfg = dict(current_model)
-    else:
-        model_cfg = {"default": current_model.strip()} if _nonempty_str(current_model) else {}
-    model_cfg["provider"] = provider_id
-    if inference_base_url and inference_base_url.strip():
-        model_cfg["base_url"] = inference_base_url.rstrip("/")
-    else:
-        model_cfg.pop("base_url", None)  # clear stale base_url when switching providers
+    # Another process may be saving a different setting: lock from this read to the write.
+    with user_config_edit(config_path) as config:
+        current_model = config.get("model")
+        model_cfg = (dict(current_model) if isinstance(current_model, dict)
+                     else {"default": current_model.strip()} if _nonempty_str(current_model) else {})
+        model_cfg["provider"] = provider_id
+        if inference_base_url and inference_base_url.strip():
+            model_cfg["base_url"] = inference_base_url.rstrip("/")
+        else:
+            model_cfg.pop("base_url", None)  # clear stale base_url when switching providers
 
-    # Built-in providers resolve credentials from env/auth state, not inline model.api_key left
-    # over from a previous custom provider.
-    from hermes_cli.config import clear_model_endpoint_credentials
-    clear_model_endpoint_credentials(model_cfg)
+        # Built-in providers resolve credentials from env/auth state, not inline model.api_key left
+        # over from a previous custom provider.
+        from hermes_cli.config import clear_model_endpoint_credentials
+        clear_model_endpoint_credentials(model_cfg)
 
-    # An OpenRouter-formatted default like "anthropic/claude-opus-4.6" fails on direct-API
-    # providers.
-    if default_model:
-        cur_default = model_cfg.get("default", "")
-        if not cur_default or "/" in cur_default:
-            model_cfg["default"] = default_model
-    elif clear_default:
-        model_cfg.pop("default", None)
-    config["model"] = model_cfg
-    atomic_config_replace(config_path, config)
+        # An OpenRouter-formatted default like "anthropic/claude-opus-4.6" fails on direct-API
+        # providers.
+        if default_model:
+            cur_default = model_cfg.get("default", "")
+            if not cur_default or "/" in cur_default:
+                model_cfg["default"] = default_model
+        elif clear_default:
+            model_cfg.pop("default", None)
+        config["model"] = model_cfg
+        atomic_config_replace(config_path, config)
     return config_path
 
 
@@ -2306,16 +2302,15 @@ def _reset_config_provider() -> Path:
     config_path = get_config_path()
     if not config_exists(config_path):
         return config_path
-    require_readable_config_before_write(config_path)
-    config = read_raw_config()
-    if not config:
-        return config_path
-    model = config.get("model")
-    if isinstance(model, dict):
-        model["provider"] = "auto"
-        if "base_url" in model:
-            model["base_url"] = OPENROUTER_BASE_URL
-    atomic_config_replace(config_path, config)
+    with user_config_edit(config_path) as config:
+        if not config:
+            return config_path
+        model = config.get("model")
+        if isinstance(model, dict):
+            model["provider"] = "auto"
+            if "base_url" in model:
+                model["base_url"] = OPENROUTER_BASE_URL
+        atomic_config_replace(config_path, config)
     return config_path
 
 
@@ -2363,9 +2358,9 @@ def logout_command(args) -> None:
         return
     if target == "nous":
         # A profile logout must not be re-adopted from the cross-profile store on the next boot.
-        from hermes_cli.auth_nous import _clear_shared_nous_state
-        _clear_shared_nous_state("logout")
-    if should_reset_config:
+        from hermes_cli.nous_logout import clear_shared_login
+        clear_shared_login(_reset_config_provider if should_reset_config else None)
+    elif should_reset_config:
         _reset_config_provider()
     print(f"Logged out of {provider_name}.")
     if not should_reset_config:

@@ -3,6 +3,7 @@ import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
 import type { ConfigFullResponse, ConfigMtimeResponse } from '@hermes/shared/gateway-types'
 import { useEffect, useRef } from 'react'
 
+import { DEFAULT_PASTE_COLLAPSE_CHARS, DEFAULT_PASTE_COLLAPSE_LINES } from '../config/limits.js'
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { syncTuiLocale } from '../i18n/loader.js'
@@ -243,7 +244,7 @@ const _voiceRecordKeyFromConfig = (cfg: ConfigFullResponse | null): ParsedVoiceR
 
 const _pasteCollapseLinesFromConfig = (cfg: ConfigFullResponse | null): number => {
   if (!cfg?.config) {
-    return 5
+    return DEFAULT_PASTE_COLLAPSE_LINES
   }
 
   const raw = cfg.config.paste_collapse_threshold
@@ -260,12 +261,12 @@ const _pasteCollapseLinesFromConfig = (cfg: ConfigFullResponse | null): number =
     }
   }
 
-  return 5
+  return DEFAULT_PASTE_COLLAPSE_LINES
 }
 
 const _pasteCollapseCharsFromConfig = (cfg: ConfigFullResponse | null): number => {
   if (!cfg?.config) {
-    return 2000
+    return DEFAULT_PASTE_COLLAPSE_CHARS
   }
 
   const raw = cfg.config.paste_collapse_char_threshold
@@ -282,7 +283,7 @@ const _pasteCollapseCharsFromConfig = (cfg: ConfigFullResponse | null): number =
     }
   }
 
-  return 2000
+  return DEFAULT_PASTE_COLLAPSE_CHARS
 }
 
 /** Fetch ``config.get full`` and fan the result through ``applyDisplay``.

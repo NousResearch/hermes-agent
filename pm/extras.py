@@ -362,7 +362,7 @@ def declined_extras(project_root: Path | None = None) -> frozenset[str]:
 
         raise InstallError("venv", f"cannot read {path}: {exc}", "fix or delete the file, then retry") from exc
     names = data.get("declined") if isinstance(data, dict) else None
-    return frozenset(_canonical(name) for name in names or () if isinstance(name, str))
+    return frozenset(current_name(_canonical(name)) for name in names or () if isinstance(name, str))
 
 
 def record_declined_extras(*, add=(), remove=(), reasons: dict[str, str] | None = None,
@@ -377,7 +377,8 @@ def record_declined_extras(*, add=(), remove=(), reasons: dict[str, str] | None 
     from pm.filesystem import durable_write_bytes
 
     current = declined_extras(project_root)
-    updated = (current | {_canonical(name) for name in add}) - {_canonical(name) for name in remove}
+    updated = ((current | {current_name(_canonical(name)) for name in add})
+               - {current_name(_canonical(name)) for name in remove})
     known = declined_reasons(project_root)
     noted = {name: text for name, text in {**known, **{_canonical(name): " ".join(text.split())[:300]
                                                           for name, text in (reasons or {}).items()}}.items()

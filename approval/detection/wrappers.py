@@ -8,6 +8,7 @@ projections put a verb that IS run back on that anchor:
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
   ``env -S`` / ``--split-string``, the ``-c`` / ``--command`` argument of ``su`` / ``runuser`` / ``script``, ``watch``,
+  the shell alias a ``git -c alias.x=!...`` calls, the command a ``tmux`` window starts with,
   plus wrapper-peeled spellings of ``sh -c`` payloads, and the argv a ``find -exec`` / ``-execdir`` /
   ``-ok`` / ``-okdir`` action runs. Computed strings (``sh -c "$(...)"``, ``echo cmd | sh``) are out
   of reach for a static scan.
@@ -22,6 +23,7 @@ import re
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
+from approval.detection.git_options import GIT_GLOBAL_OPTIONS_WITH_VALUE
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.shell_tokens import _shell_segment_tokens
 
@@ -495,14 +497,62 @@ def _su_payloads(command: str, script: bool = False):
         yield payload
 
 
+def _git_alias_payloads(command: str):
+    """The shell alias one bounded git *command* defines with `-c` and calls (`git -c alias.x='!CMD' x ARGS`): git
+    runs CMD through the shell with ARGS appended. An alias it does not call runs nothing."""
+    words, index, aliases = _command_words(command), 1, {}
+    while index < len(words) and (option := words[index][0]).startswith("-"):
+        index += 2 if option in GIT_GLOBAL_OPTIONS_WITH_VALUE else 1
+        if option == "-c" and index <= len(words):
+            key, _, value = words[index - 1][0].partition("=")
+            aliases[key.lower().removesuffix(".command")] = value  # alias.NAME or alias.NAME.command
+    body = aliases.get("alias." + words[index][0].lower(), "") if index < len(words) else ""
+    if body.startswith("!"):
+        yield f"{body[1:]} {_argv_source(command, words[index + 1:])}".rstrip()
+
+
+# tmux commands that run a program, with their short options that own a value (tmux(1)).
+_TMUX_RUNNERS = {
+    "new-session": "ceFfnstxy", "new-window": "ceFnt", "split-window": "ceFlpt", "respawn-pane": "cet",
+    "respawn-window": "cet", "run-shell": "cdt",
+}
+_TMUX_ALIASES = {"new": "new-session", "neww": "new-window", "splitw": "split-window", "respawnp": "respawn-pane",
+                 "respawnw": "respawn-window", "run": "run-shell"}
+
+
+def _tmux_payloads(command: str):
+    """What the commands of one bounded tmux *command* run (`tmux new -d CMD \\; splitw CMD`): one word is a shell
+    string, several are an argv."""
+    words, index = _command_words(command), 1
+
+    def skip_options(index: int, valued: str) -> int:
+        while index < len(words) and re.match(r"-.", option := words[index][0]):
+            index += 1
+            owner = next((at for at, char in enumerate(option) if char in valued), None)
+            index += owner == len(option) - 1  # the option's value is the next word, not the rest of this one
+        return index
+
+    index = skip_options(index, "cfLST")
+    while index < len(words):
+        end = next((at for at in range(index, len(words)) if words[at][0] == ";"), len(words))
+        name = words[index][0]
+        valued = _TMUX_RUNNERS.get(_TMUX_ALIASES.get(name, name))
+        first = end if valued is None else skip_options(index + 1, valued)
+        if first < end:
+            yield words[first][0] if first + 1 == end else _argv_source(command, words[first:end])
+        index = end + 1
+
+
 # Carrier name -> reader of one bounded command, yielding what that command runs.
 _CARRIER_READERS = {
     "env": _env_payloads,
     "find": _find_action_payloads,
     "gfind": _find_action_payloads,
+    "git": _git_alias_payloads,
     "runuser": _su_payloads,
     "script": functools.partial(_su_payloads, script=True),
     "su": _su_payloads,
+    "tmux": _tmux_payloads,
     "watch": _watch_payloads,
 }
 

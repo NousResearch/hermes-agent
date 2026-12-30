@@ -1,0 +1,53 @@
+"""A shell alias a git command defines and calls, and the command a tmux window starts with, reach the hardline
+floor (#131563). Command strings are only passed to the detectors, never run.
+"""
+
+import pytest
+
+from approval.detection.patterns import detect_hardline_command
+
+
+@pytest.mark.parametrize("command", [
+    "git -c 'alias.x=!shutdown now' x",
+    "git -c alias.x='!shutdown now' x",
+    "git -C /r -c alias.X='!reboot' x --flag",
+    "git -c alias.x.command='!reboot' x",
+    "git -c user.name=a -c alias.x='!cd /; reboot' x",
+    "git -c alias.x='!nice' x reboot",
+    "git --no-pager -c alias.x='!sh -c reboot' x",
+    "sudo git -c alias.x='!reboot' x",
+    "cd /r && git -c \"alias.x=!reboot\" x",
+    "tmux new -d -s x 'shutdown now'",
+    "tmux new-session -d shutdown now",
+    "tmux -L sock -f /dev/null new -ds x -n w reboot",
+    "tmux new -d 'ls' \\; splitw -h 'nice reboot'",
+    "tmux new -d -nwork reboot",
+    "tmux neww -t s: 'cd /; reboot'",
+    "tmux run-shell -b -d 5 reboot",
+    "tmux respawn-pane -k -t 0 -- reboot",
+])
+def test_command_run_by_the_carrier_hits_the_floor(command):
+    assert detect_hardline_command(command)[0], command
+
+
+@pytest.mark.parametrize("command", [
+    "git -c 'alias.x=!shutdown now' status",  # git runs `status`; the alias is only defined
+    "git -c alias.x='!reboot' -c alias.x='!ls' x",
+    "git -c alias.x='!echo' x 'a; reboot'",
+    "git -c alias.x='log --grep reboot' x",
+    "git -c alias.x=xreboot x",  # an alias without `!` is a git command
+    "git commit -m \"git -c alias.x='!reboot' x\"",
+    "git -c",
+    "git -c alias.x=!y",
+    "tmux new -s reboot",
+    "tmux new -d -s reboot 'npm start'",
+    "tmux new -d -nreboot htop",
+    "tmux kill-session -t reboot",
+    "tmux send-keys -t s reboot Enter",
+    "tmux new -d 'grep reboot log'",
+    "tmux run-shell -d reboot 'echo a'",
+    "tmux",
+    "tmux new",
+])
+def test_names_arguments_and_uncalled_aliases_stay_off_the_floor(command):
+    assert detect_hardline_command(command) == (False, None), command

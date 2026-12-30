@@ -132,7 +132,10 @@ def _copy_targets(command: ShellCommand) -> list[str]:
         return operands
     if name not in ("cp", "mv", "install"):
         return []
-    return operands[-1:]
+    options = args[:args.index("--")] if "--" in args else args
+    # `-t DIR` / `--target-directory=DIR` (or any prefix) names a folder, so every operand is only read.
+    into_folder = any(flag == "-t" or flag.startswith("--t") for flag in _flags(options, "gmoSt"))
+    return [] if into_folder else operands[-1:]
 
 
 def disk_copy_findings(command: str) -> Iterator[str]:

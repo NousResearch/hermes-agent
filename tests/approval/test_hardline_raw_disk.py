@@ -62,6 +62,10 @@ def test_erasing_a_disk_is_refused(command):
     "ssh host 'cd app; cat > d.sh && bash d.sh' <<'EOF'\nwipefs -a /dev/sda\ncat x > /dev/disk0\nEOF",
     "cat <<'EOF' | ssh host 'cd app && bash -s'\nwipefs -a /dev/sda\nEOF",
     "ssh host <<'EOF'\nwipefs -a /dev/sda\nEOF",
+    "cp -t backups /dev/nvme0n1",
+    "cp -vtbackups /dev/nvme0n1",
+    "install -m 600 --target-directory out /dev/nvme0n1",
+    "mv --target=out /dev/disk4",
     "tar c src | dd of=/dev/rmt/0",
     "cat msg > /dev/virtio-ports/org.example.port",
 ])
@@ -83,6 +87,7 @@ def test_reads_rehearsals_images_and_text_still_run(command):
     "cat x >| /tmp/../dev/dm-0",
     "bash -c 'cat x > /dev/disk/by-id/ata-Samsung'",
     "cp x.img /dev/nvme0n1",
+    "cp -S .t x.img /dev/nvme0n1",
     "cp -- -t /dev/nvme0n1",
     "tee /dev/disk4 < x.img",
 ])

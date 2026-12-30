@@ -802,11 +802,39 @@ it('never calls an item missing when the check failed', () => {
   expect(result.current.isUnset(row)).toBe(false)
 })
 
-it('offers to edit a finished key without showing it', async () => {
+it('replaces a finished key in place, without showing the old one', async () => {
+  vi.spyOn(hermes, 'getEnvVars').mockResolvedValue({
+    ART_KEY: {
+      advanced: false,
+      category: 'custom',
+      description: '',
+      is_password: true,
+      is_set: true,
+      redacted_value: 'old-…-tail',
+      tools: [],
+      url: null
+    }
+  })
+  const set = vi.spyOn(hermes, 'setEnvVar').mockResolvedValue({ ok: true })
   const row: AppPackDependency = { kind: 'env', name: 'ART_KEY', status: 'ready', required: true }
-  render(<AppPack {...props} dependencies={[row]} />)
+  const { container } = render(<AppPack {...props} dependencies={[row]} />)
   click('Edit: ART_KEY')
-  await waitFor(() => expect(actions.configure).toHaveBeenCalledWith(owner, row))
+  const field = (await screen.findByPlaceholderText('ART_KEY')) as HTMLInputElement
+  expect([field.type, field.value]).toEqual(['password', ''])
+  expect(container.textContent).not.toContain('old-')
+  click('Cancel')
+  expect(screen.queryByPlaceholderText('ART_KEY')).toBeNull()
+  expect(set).not.toHaveBeenCalled()
+  click('Edit: ART_KEY')
+  fireEvent.change(await screen.findByPlaceholderText('ART_KEY'), { target: { value: 'new-secret' } })
+  click('Save')
+  await waitFor(() =>
+    expect(set).toHaveBeenCalledWith('ART_KEY', 'new-secret', { connectionId: 'studio', profile: 'game-2' })
+  )
+  await waitFor(() => expect(button('Edit: ART_KEY')).toBeTruthy())
+  expect(actions.refresh).toHaveBeenCalledExactlyOnceWith(owner)
+  expect(actions.configure).not.toHaveBeenCalled()
+  expect(container.textContent).not.toContain('new-secret')
 })
 
 it('lists everything an update can say, with the changed files last', () => {

@@ -12,13 +12,16 @@ interface CredentialProps {
   owner: AppPackOwner
   names: readonly string[]
   busy: boolean
+  /** Ask for a new value even though one is set. The old one is never shown. */
+  replace?: boolean
   onDone: () => void
   onSaved?: () => Promise<void> | void
 }
 
 // Use the same masked fields and credential store as Settings. Never pass the draft to Market,
-// a plugin or a chat. Leave already-set keys alone, even when another window just set one.
-function Fields({ names, busy, onDone, onSaved }: Omit<CredentialProps, 'owner'>) {
+// a plugin or a chat. Leave already-set keys alone, even when another window just set one,
+// unless the user asked to replace them.
+function Fields({ names, busy, replace, onDone, onSaved }: Omit<CredentialProps, 'owner'>) {
   const { t } = useI18n()
   const { vars, rowProps } = useEnvCredentials(undefined, { onCredentialsChanged: onSaved })
   return (
@@ -30,7 +33,7 @@ function Fields({ names, busy, onDone, onSaved }: Omit<CredentialProps, 'owner'>
           return (
             <div key={name}>
               <code>{name}</code>
-              {info?.is_set ? (
+              {info?.is_set && !replace ? (
                 <span> · {t.common.done}</span>
               ) : (
                 <KeyField
@@ -55,7 +58,7 @@ function Fields({ names, busy, onDone, onSaved }: Omit<CredentialProps, 'owner'>
           )
         })}
       <Button onClick={onDone} size="sm" variant="outline">
-        {t.common.done}
+        {replace ? t.common.cancel : t.common.done}
       </Button>
     </fieldset>
   )

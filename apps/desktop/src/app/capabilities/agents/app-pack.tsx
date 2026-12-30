@@ -153,7 +153,7 @@ function serverMissingEnv(item: AppPackDependency, unsetEnv: ReadonlySet<string>
 type RowPanel =
   | { kind: 'review'; key: string; review: AppPackReview }
   | { kind: 'consent'; key: string }
-  | { kind: 'credentials'; id: string; names: readonly string[] }
+  | { kind: 'credentials'; id: string; names: readonly string[]; replace?: boolean }
 
 const credentialKeysFor = (item: AppPackDependency) =>
   validEnvNames(item.missingEnv?.length ? item.missingEnv : item.kind === 'env' ? [item.name] : [])
@@ -270,7 +270,7 @@ function panelActive(
   return dependencies.some(
     item =>
       credentialKey(item) === panel.id &&
-      item.status !== 'ready' &&
+      (panel.replace || item.status !== 'ready') &&
       (item.kind !== 'mcp' || serverMissingEnv(item, unsetEnv).length > 0)
   )
 }
@@ -603,6 +603,21 @@ export function useAppPack({
         />
       )
     }
+    if (currentPanel?.kind === 'credentials' && currentPanel.replace) {
+      return (
+        <AppPackCredentials
+          busy={disabled}
+          names={currentPanel.names}
+          onDone={() => setPanel(undefined)}
+          onSaved={async () => {
+            setPanel(undefined)
+            await refresh(target)
+          }}
+          owner={target}
+          replace
+        />
+      )
+    }
     if (currentPanel?.kind === 'credentials') {
       return (
         <AppPackCredentials
@@ -728,13 +743,23 @@ export function useAppPack({
     )
   }
 
+  /** A key is replaced here. A plugin has settings of its own. */
+  function edit(target: AppPackOwner, item: AppPackDependency) {
+    if (item.kind === 'env') {
+      setPanel({ kind: 'credentials', id: credentialKey(item), names: [item.name], replace: true })
+      return
+    }
+    void run(keyOf(item), () => actions.configure(target, item))
+  }
+
   /** One item's setup on this copy. */
   function card(item: AppPackDependency) {
     const key = keyOf(item)
     // It can fill a screen, so it comes last and closed.
     const long = item.kind === 'plugin' && (item.description?.length ?? 0) > 160
     const editable = valid && !failed && item.status === 'ready' && (item.kind === 'env' || item.kind === 'plugin')
-    const actionable = valid && !failed && item.status !== 'ready' && controls(valid, item)
+    const replacing = panel?.kind === 'credentials' && panel.replace && panel.id === credentialKey(item)
+    const actionable = valid && !failed && (item.status !== 'ready' || replacing) && controls(valid, item)
     return (
       <SetupCard
         end={renderStateChip(item)}
@@ -755,12 +780,12 @@ export function useAppPack({
         ) : (
           actionable
         )}
-        {editable && (
+        {editable && !replacing && (
           <div className="app-pack-actions">
             <Button
               aria-label={`${t.skills.edit}: ${itemTitle(item)}`}
               disabled={disabled}
-              onClick={() => void run(key, () => actions.configure(valid, item))}
+              onClick={() => edit(valid, item)}
               variant="secondary"
             >
               {t.skills.edit}

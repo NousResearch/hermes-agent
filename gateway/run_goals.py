@@ -773,6 +773,31 @@ class GatewayGoalsMixin:
             event._heartbeat_session_id = sid  # heartbeat's quiet delivery (no typing, chrome or notices)
         return event
 
+    async def _authorize_loop_tick(
+        self, source: Any, sid: str, claim: Optional[str], mgr: Any,
+    ) -> bool:
+        """A stop, replacement or pause can invalidate a tick while sender authorization waits."""
+        from agent.estop import check_paused
+        from hermes_cli.loops import LoopManager
+
+        runner = cast("GatewayRunner", self)
+        if not await runner._authorize_source_prepared(
+            source, lambda: runner._revived_sender_authorized(source, "loop", sid),
+        ):
+            mgr.abandon_tick()
+            return False
+
+        def _recheck() -> bool:
+            fresh = LoopManager(session_id=sid)
+            if claim and not fresh.owns_tick(claim):
+                return False
+            if check_paused("loop", logger):
+                (fresh if claim else mgr).abandon_tick(keep_due=True)
+                return False
+            return True
+
+        return bool(await runner._run_in_executor_with_context(_recheck))
+
     @staticmethod
     def _fire_scanned_loop(mgr: Any, route: dict) -> Optional[str]:
         """``mgr.fire_tick()`` for the loop the scan read with *route*. None too when it was replaced since, maybe
@@ -879,8 +904,7 @@ class GatewayGoalsMixin:
                 if busy:
                     mgr.abandon_tick()  # no committed input to queue behind yet: wait for idle (heartbeat's rule)
                     return
-                if not await self._authorize_source_prepared(source, lambda: self._revived_sender_authorized(source, "loop", sid)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                    mgr.abandon_tick()  # nothing ran; re-checked when the next interval is due
+                if not await self._authorize_loop_tick(source, sid, claim, mgr):
                     return
                 # A slash tick is completed below while its command's turn is only spawned: its claim is
                 # released by then, so the turn carries the empty one (the guard passes it, and its own

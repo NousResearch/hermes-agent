@@ -21,6 +21,7 @@ import type { PreviewOwner } from '@/store/preview-ownership'
 
 import { activePreviewTabFor } from './preview-active-tab'
 import { nudgeOverlay } from './preview-nudge'
+import { type PlacedView, placeView, type PreviewView } from './preview-view'
 
 export interface PreviewReadOptions {
   /** Characters to return from `start` (capped at PREVIEW_READ_MAX_CHARS). */
@@ -36,7 +37,7 @@ export interface PreviewReadTabSummary {
   url: string
 }
 
-export interface PreviewReadResult {
+export interface PreviewReadResult extends PlacedView {
   /** Set when more than one preview is mounted — the tab this read used. */
   active_tab_id?: string
   end: number
@@ -60,6 +61,8 @@ interface PreviewPage {
   text: string
   title: string
   url: string
+  /** What the user has on screen and selected; absent when the page did not say. */
+  view?: null | PreviewView
 }
 
 type PageReader = () => Promise<PreviewPage>
@@ -154,6 +157,8 @@ export async function readActivePreview(
       return windowText(
         {
           ...meta,
+          // Once per look: paging on through the text is not asking again.
+          ...(opts.start ? {} : placeView(page.text, page.view)),
           kind: target.kind,
           note: withMultiNote(undefined, multi),
           path: target.path,

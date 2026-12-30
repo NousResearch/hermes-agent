@@ -89,6 +89,7 @@ import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
+import { readPreviewView } from './preview-view'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
 
 type PreviewWebview = HTMLElement &
@@ -971,6 +972,7 @@ export function PreviewPane({
 
       return {
         text: typeof text === 'string' ? text : '',
+        view: await readPreviewView(webview, lifetime.signal),
         ...guestPage(webview)
       }
     })

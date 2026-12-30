@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registerPreviewNav } from '@/app/chat/right-rail/preview-nav'
+import * as popout from '@/app/chat/right-rail/preview-popout-bridge'
 import { registerPreviewPageReader } from '@/app/chat/right-rail/preview-reader'
 import { registerPreviewScriptRunner } from '@/app/chat/right-rail/preview-script-runner'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { runTour } from '@/lib/tour'
-import { $rightRailActiveTabId, selectRightRailTab } from '@/store/layout'
+import { selectRightRailTab } from '@/store/layout'
 import { $previewTabs, closeRightRail, openPreview, setPreviewTabPinned } from '@/store/preview'
 import { clearAllPrompts, sessionApprovalRequests } from '@/store/prompts'
 import { hasOpenServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
@@ -247,57 +251,28 @@ describe('approval request routing', () => {
 })
 
 describe('preview action request routing', () => {
-  it.each([
-    { params: { full: true }, expected: true },
-    { params: { full: false }, expected: false },
-    { params: {}, expected: false },
-    { params: { full: 'true' }, expected: false },
-    { params: { full: 'false' }, expected: false },
-    { params: { full: 1 }, expected: false },
-    { params: { full: null }, expected: false }
-  ])('forwards full as $expected for $params without coercing non-booleans', async ({ params, expected }) => {
-    document.body.innerHTML = '<button>Save</button>'
-    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 40, 40))
-    openPreview({ kind: 'url', label: 'Browser', source: 'https://example.com', url: 'https://example.com' })
-
-    // Execute the real preview engine's injected script against an isolated DOM,
-    // not a live webview. A second look must be full only for literal true.
-    const unregister = registerPreviewScriptRunner($rightRailActiveTabId.get()!, async code =>
-      new Function('return ' + code)()
+  it('hands the page every argument the gateway can send for an action', async () => {
+    // What the wire carries for the tool, minus the fields that route the request.
+    const contract = JSON.parse(
+      readFileSync(resolve(process.cwd(), '../shared/src/gateway-contract.openrpc.json'), 'utf8')
     )
+    const routing = ['session_id', 'room_id', 'profile', 'vault', 'action']
+    const names = Object.keys(contract.components.schemas.PreviewActRequestParams.properties)
+    const args = names.filter(name => !routing.includes(name))
+    const act = vi.spyOn(popout, 'requestPopoutPreviewAct').mockResolvedValue({ success: true })
+    const sent = Object.fromEntries(args.map(name => [name, ['allow_shortcut', 'full'].includes(name) || `<${name}>`]))
 
     try {
-      const first = deliver('preview.act', { action: 'elements', session_id: 'session-a' }, 'session-a')
-      await vi.waitFor(() => expect(first.respond).toHaveBeenCalledTimes(1))
-      const inventory = JSON.parse(first.respond.mock.calls[0][0].value)
-      expect(inventory).toMatchObject({ success: true, elements: [expect.objectContaining({ label: 'Save' })] })
+      const { respond } = deliver('preview.act', { ...sent, action: 'elements', session_id: 'session-a' }, 'session-a')
+      await vi.waitFor(() => expect(respond).toHaveBeenCalled())
 
-      const { handled, respond, fail } = deliver(
-        'preview.act',
-        { action: 'elements', max: 50, ...params, session_id: 'session-a' },
-        'session-a'
-      )
+      const got = act.mock.calls[0][0] as Record<string, unknown>
+      const camel = (name: string) => name.replace(/_(\w)/g, (_, letter: string) => letter.toUpperCase())
 
-      await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1))
-
-      expect(handled).toBe(true)
-      expect(fail).not.toHaveBeenCalled()
-      const result = JSON.parse(respond.mock.calls[0][0].value)
-      expect(result.success).toBe(true)
-
-      if (expected) {
-        expect(result.elements).toEqual(inventory.elements)
-        expect(result.delta).toBeUndefined()
-      } else {
-        expect(result.elements).toBeUndefined()
-        expect(result.delta).toBeDefined()
-      }
+      expect(args.length).toBeGreaterThan(8)
+      expect(Object.fromEntries(args.map(name => [name, got[camel(name)]]))).toEqual(sent)
     } finally {
-      unregister()
-      closeRightRail()
-      rect.mockRestore()
-      document.body.replaceChildren()
-      delete (window as unknown as { __hermesActHolder?: unknown }).__hermesActHolder
+      act.mockRestore()
     }
   })
 
@@ -783,7 +758,11 @@ describe('preview requests act for the session that asked (#73890)', () => {
       expect(back).not.toHaveBeenCalled()
 
       // Told to open a page, it gets one of its own instead of navigating the pinned one away.
-      openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b', 'rt-b')
+      openPreview(
+        { kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' },
+        'stored-b',
+        'rt-b'
+      )
       expect($previewTabs.get().map(tab => [tab.sessionId, tab.target.url])).toEqual([
         ['stored-a', 'https://a.example'],
         ['stored-b', 'https://b.example']

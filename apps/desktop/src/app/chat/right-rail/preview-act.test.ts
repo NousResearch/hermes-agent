@@ -18,7 +18,13 @@ import { $selectedStoredSessionId } from '@/store/session'
 import { actOnActivePreview } from './preview-act'
 import { registerPreviewInput } from './preview-input'
 import { registerPreviewNav } from './preview-nav'
-import { type PreviewScriptRunner, registerPreviewScriptRunner } from './preview-script-runner'
+import {
+  invalidatePreviewScriptRunner,
+  markPreviewDocumentReady,
+  type PreviewScriptRunner,
+  registerPreviewScriptRunner,
+  watchPreviewDocumentLifecycle
+} from './preview-script-runner'
 
 function urlTarget(url: string): PreviewTarget {
   return { kind: 'url', label: 'Browser', source: url, url }
@@ -170,7 +176,11 @@ describe('actOnActivePreview (drive_preview tool)', () => {
    *  located editable actually became document.activeElement. */
   type SentKey = { keyCode?: string; type: string }
 
-  const withTypedPane = (focus: { focused: boolean; tag?: string }, onSend?: (event: SentKey) => void) => {
+  const withTypedPane = (
+    focus: { focused: boolean; tag?: string },
+    onSend?: (event: SentKey) => void,
+    located = 'TEXTAREA'
+  ) => {
     const tabId = openBrowserTab()
     const send = vi.fn((event: SentKey) => onSend?.(event))
 
@@ -185,7 +195,7 @@ describe('actOnActivePreview (drive_preview tool)', () => {
               acted: 'looking at textbox "Comment"',
               point: { x: 40, y: 20 },
               success: true,
-              tag: 'TEXTAREA',
+              tag: located,
               typable: true
             })
           : JSON.stringify({ elements: [], hit: { tag: 'TEXTAREA', trusted: true }, success: true })
@@ -358,25 +368,33 @@ describe('actOnActivePreview (drive_preview tool)', () => {
 
   it.each([
     ['LF', 'alpha\n\nbeta'],
-    ['CRLF', 'alpha\r\n\r\nbeta']
-  ])('preserves %s blank lines in a textarea without pressing Enter', async (_, text) => {
+    ['CRLF', 'alpha\r\n\r\nbeta'],
+    ['CR', 'alpha\r\rbeta']
+  ])('types %s line breaks into a textarea with no key press a chat box could send on', async (_, text) => {
     const send = withTypedPane({ focused: true, tag: 'TEXTAREA' })
 
-    const result = await actOnActivePreview({ kind: 'type', selector: '#test', submit: false, text })
-
-    expect(result.success).toBe(true)
+    expect(await actOnActivePreview({ kind: 'type', selector: '#test', text })).toMatchObject({ success: true })
     expect(charKeys(send).join('')).toBe('alpha\r\rbeta')
-    expect(keyDowns(send)).not.toContain('Enter')
+    expect(keyDowns(send).filter(key => key.length > 1 || key < ' ')).toEqual([])
   })
 
-  it('does not turn an LF into a return in a single-line input', async () => {
-    const send = withTypingPane({ initial: 0, selectWorks: true, clearable: true })
+  it('breaks the line in a rich editor with Shift+Enter, never a bare Enter', async () => {
+    const send = withTypedPane({ focused: true, tag: 'DIV' }, undefined, 'DIV')
 
-    const result = await actOnActivePreview({ kind: 'type', ref: '@e1', submit: false, text: '1\n2' })
+    await actOnActivePreview({ kind: 'type', selector: '#test', text: 'one\r\ntwo' })
 
-    expect(result.success).toBe(true)
-    expect(charKeys(send)).not.toContain('\r')
-    expect(keyDowns(send)).not.toContain('Enter')
+    const enters = send.mock.calls.map(([event]) => event).filter(event => event.keyCode === 'Enter')
+
+    expect(enters.map(event => event.type)).toEqual(['keyDown', 'char', 'keyUp'])
+    expect(enters.every(event => (event as { modifiers?: string[] }).modifiers?.join() === 'shift')).toBe(true)
+  })
+
+  it('sends a line break to a single-line input as it always did', async () => {
+    const send = withTypedPane({ focused: true, tag: 'INPUT' }, undefined, 'INPUT')
+
+    await actOnActivePreview({ kind: 'type', selector: '#test', text: '1\n2' })
+
+    expect(charKeys(send)).toEqual(['1', '\n', '2'])
   })
 
   it('verifies the select emptied the field before typing (select works)', async () => {
@@ -755,6 +773,108 @@ describe('actOnActivePreview (drive_preview tool)', () => {
       }
     } finally {
       frames.forEach(frame => frame.remove())
+    }
+  })
+
+  it('waits for the page a click opened and names its address', async () => {
+    const tabId = openBrowserTab()
+    let page = 'https://example.com/list'
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, code => {
+        if (code.includes('"kind":"locate"')) {
+          return Promise.resolve(JSON.stringify({ acted: 'a "Go"', point: { x: 9, y: 9 }, success: true, url: page }))
+        }
+
+        // The page being left never answers; the one that opened knows nothing of the click.
+        return page.endsWith('/item')
+          ? Promise.resolve(JSON.stringify({ elements: [], hit: null, success: true, url: page }))
+          : new Promise(() => {})
+      }),
+      registerPreviewInput(tabId, {
+        focus: vi.fn(),
+        send: event => {
+          if (event.type === 'mouseUp') {
+            invalidatePreviewScriptRunner(tabId, 'https://example.com/item')
+            setTimeout(() => {
+              page = 'https://example.com/item'
+              markPreviewDocumentReady(tabId)
+            }, 400)
+          }
+        }
+      })
+    )
+
+    const result = await actOnActivePreview({ kind: 'click', ref: '@e1' })
+
+    expect(result).toMatchObject({ success: true, url: 'https://example.com/item' })
+    expect(result.note).toContain('navigated to https://example.com/item')
+  })
+
+  it('takes a click that started a download for a click on a page that stayed', async () => {
+    const tabId = openBrowserTab()
+    const guest = new EventTarget()
+    const url = 'https://example.com/list'
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code =>
+        code.includes('"kind":"locate"')
+          ? JSON.stringify({ acted: 'a "Report"', point: { x: 9, y: 9 }, success: true, url })
+          : JSON.stringify({ delta: {}, hit: { tag: 'A', trusted: true }, navigated: false, success: true, url })
+      ),
+      watchPreviewDocumentLifecycle(guest, tabId),
+      registerPreviewInput(tabId, {
+        focus: vi.fn(),
+        send: event => {
+          if (event.type === 'mouseUp') {
+            guest.dispatchEvent(
+              Object.assign(new Event('did-start-navigation'), { isMainFrame: true, url: `${url}.pdf` })
+            )
+            guest.dispatchEvent(new Event('did-stop-loading'))
+          }
+        }
+      })
+    )
+
+    const result = await actOnActivePreview({ kind: 'click', ref: '@e1' })
+
+    expect(result).toMatchObject({ delta: {}, success: true })
+    expect(result.note).toBeUndefined()
+  })
+
+  it.each([
+    ['click', false],
+    ['type', false],
+    ['press', true]
+  ])('names what covers the target of a %s, and only a key press goes on', async (kind, success) => {
+    const tabId = openBrowserTab()
+    const send = vi.fn()
+
+    const blocked = 'is covered by div "Cookie notice"'
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code =>
+        code.includes('"kind":"locate"')
+          ? JSON.stringify({
+              acted: 'looking at button "Pay"',
+              blocked,
+              point: { x: 9, y: 9 },
+              success: true,
+              tag: 'BUTTON'
+            })
+          : JSON.stringify({ elements: [], hit: { tag: 'DIV', trusted: true }, success: true })
+      ),
+      registerPreviewInput(tabId, { focus: vi.fn(), send })
+    )
+
+    const result = await actOnActivePreview({ key: 'Enter', kind, ref: '@e1', text: 'x' })
+
+    expect(result.success).toBe(success)
+    expect(sentTypes(send).includes('mouseDown')).toBe(false)
+
+    if (!success) {
+      expect(result.error).toContain(`button "Pay" ${blocked}, so nothing was`)
+      expect(send).not.toHaveBeenCalled()
     }
   })
 

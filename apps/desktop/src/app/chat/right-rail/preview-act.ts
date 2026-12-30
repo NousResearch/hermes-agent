@@ -45,7 +45,7 @@ import {
 } from './preview-drive'
 import { activePreviewInput, type PreviewInputHandle } from './preview-input'
 import { activePreviewNav, type PreviewNavHandle } from './preview-nav'
-import { activePreviewScriptRunner, type PreviewScriptRunner } from './preview-script-runner'
+import { activePreviewScriptRunner, previewDocumentOf, type PreviewScriptRunner } from './preview-script-runner'
 
 /** Verbs the pane owns; a guest page cannot drive its own history. */
 const NAV_ACTIONS: readonly (keyof PreviewNavHandle)[] = ['back', 'forward', 'reload']
@@ -81,6 +81,16 @@ const waitMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
  *  45s bridge deadline for what was actually a successful click. */
 const ACT_TIMEOUT_MS = 8_000
 
+/** How long to wait for a page that an action opened, before answering without
+ *  it. */
+const OPENING_MS = 5_000
+
+/** How often a waiting action looks at which document its page is on. */
+const DOCUMENT_POLL_MS = 25
+
+/** Which document the page being driven is on. */
+type DocumentNow = () => ReturnType<typeof previewDocumentOf>
+
 /** Verbs that get the look-then-act treatment: locate the target, walk the
  *  pointer there, then send real input. Actions with no single target (scroll,
  *  elements) are absent and skip it. */
@@ -90,6 +100,13 @@ const DRIVEN: readonly string[] = ['click', 'hover', 'press', 'type']
  *  witness can speak to. `press` and `hover` never click, so demanding a witness
  *  from them would report every one of them as a failure. */
 const CLICKS: readonly string[] = ['click', 'type']
+
+/** What did not happen, for a target the pointer cannot reach. */
+const UNDONE = new Map([
+  ['click', 'clicked'],
+  ['hover', 'hovered'],
+  ['type', 'typed']
+])
 
 const NOTHING_OPEN = 'No live page is open in the in-app browser — open one with open_preview first.'
 
@@ -411,7 +428,8 @@ async function replaceExisting(
   run: PreviewScriptRunner,
   input: PreviewInputHandle,
   text: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  field?: 'rich' | 'text'
 ): Promise<{ error?: string; typed: number }> {
   // (a) Settle after the focus click: let the controlled input's re-render
   //     finish mounting/rebuilding its node before we try to select that node.
@@ -445,7 +463,7 @@ async function replaceExisting(
     await clearCharsBack(input, state.len)
   }
 
-  return { typed: await typeText(input, text, signal) }
+  return { typed: await typeText(input, text, signal, field) }
 }
 
 /** Set a focused field's value directly through its own DOM setter — no
@@ -484,9 +502,10 @@ async function setFocusedField(
   run: PreviewScriptRunner,
   input: PreviewInputHandle,
   text: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  field?: 'rich' | 'text'
 ): Promise<{ error?: string; typed: number }> {
-  const cleared = await replaceExisting(run, input, text, signal)
+  const cleared = await replaceExisting(run, input, text, signal, field)
 
   // Real keystrokes cleared it and typed fine — no fallback needed.
   if (!cleared.error) {
@@ -510,13 +529,14 @@ async function setFocusedField(
  *  difference. */
 type Trip = { error: string; kind: 'failed' } | { kind: 'answered'; result: PreviewActResult } | { kind: 'silent' }
 
-async function runJson(run: PreviewScriptRunner, code: string): Promise<Trip> {
+async function runJson(run: PreviewScriptRunner, code: string, stop?: AbortSignal): Promise<Trip> {
   // Pages such as Trendyol replace Promise with ZoneAwarePromise. Electron
   // awaits native promises only, otherwise IPC clones the thenable's state.
   // An async function adopts it into a native promise without changing the page.
   const controller = new AbortController()
   const deadline = Promise.withResolvers<undefined>()
   const timer = setTimeout(() => deadline.resolve(undefined), ACT_TIMEOUT_MS)
+  stop?.addEventListener('abort', () => deadline.resolve(undefined), { once: true })
   let raw: unknown
 
   try {
@@ -546,6 +566,63 @@ async function runJson(run: PreviewScriptRunner, code: string): Promise<Trip> {
   return { kind: 'answered', result: JSON.parse(raw) as PreviewActResult }
 }
 
+interface ReadBack {
+  /** The address the action asked for, when it has not opened in time. */
+  opening?: string
+  /** The page started to load something; `trip` read what was there after. */
+  moved: boolean
+  trip: Trip
+}
+
+/** Run `code`, which reads the page after an action. When the action sent the
+ *  page elsewhere, wait for the new page and read that one: the old document
+ *  either dies without answering or answers for a page that is on its way out.
+ *  `from` is the document the action was sent to. */
+async function readBack(
+  run: PreviewScriptRunner,
+  documentNow: DocumentNow,
+  from: number | undefined,
+  code: string
+): Promise<ReadBack> {
+  const until = Date.now() + OPENING_MS
+  let at = from
+  let moved = false
+
+  for (;;) {
+    if (documentNow()?.generation === at) {
+      const left = new AbortController()
+      const watch = setInterval(() => documentNow()?.generation !== at && left.abort(), DOCUMENT_POLL_MS)
+      const trip = await runJson(run, moved ? buildFinishScript(0) : code, left.signal)
+      clearInterval(watch)
+
+      if (documentNow()?.generation === at) {
+        return { moved, trip }
+      }
+    }
+
+    moved = true
+
+    while (documentNow()?.ready === false && Date.now() < until) {
+      await waitMs(DOCUMENT_POLL_MS)
+    }
+
+    const now = documentNow()
+
+    if (!now?.ready || Date.now() >= until) {
+      return { moved, opening: now?.loading, trip: { kind: 'silent' } }
+    }
+
+    at = now.generation
+  }
+}
+
+/** What to say when nothing could be read back. */
+function unreadNote(after: ReadBack): string {
+  return after.opening
+    ? `It asked for ${after.opening}, which has not opened yet. Do not repeat it; call elements to see where you are.`
+    : NAVIGATED
+}
+
 /** A single character is text. Named keys (Enter, Escape, ArrowDown) are not. */
 function isPrintableKey(key: string): boolean {
   return key.length === 1
@@ -559,10 +636,10 @@ function isPageRoot(tag: string | undefined): boolean {
   return !normalized || normalized === 'BODY' || normalized === 'HTML'
 }
 
-/** Chromium inserts a textarea line break for a CR char event and ignores LF.
- *  Limit the conversion to textareas since a CR can submit a single-line input's form. */
-function textForTyping(tag: string | undefined, text: string): string {
-  return tag === 'TEXTAREA' ? text.replace(/\r?\n/g, '\r') : text
+/** The kind of field that holds more than one line, or undefined for one that
+ *  does not: there a line break could submit the form. */
+function lineField(tag: string | undefined): 'rich' | 'text' | undefined {
+  return tag === 'TEXTAREA' ? 'text' : tag && tag !== 'INPUT' ? 'rich' : undefined
 }
 
 /** The loop stopped because the tool timed out or the turn was interrupted.
@@ -606,12 +683,84 @@ async function focusedElsewhere(run: PreviewScriptRunner): Promise<null | string
   return focused === true ? null : String(tag || 'the page')
 }
 
+/** Click into the located field and replace what it holds. Answers only when the
+ *  text did not go in. */
+async function typeInto(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  action: PreviewActAction,
+  found: PreviewActResult,
+  takeFocus: () => void,
+  signal?: AbortSignal
+): Promise<null | PreviewActResult> {
+  const field = lineField(found.tag)
+  const text = field ? (action.text ?? '').replace(/\r\n?/g, '\n') : (action.text ?? '')
+
+  if (found.typable === false) {
+    return {
+      error: `${String(found.acted || 'That').replace(/^looking at /, '')} is not a text field, so typing into it would only select the text under the pointer. Click it if it opens one, then type into that.`,
+      success: false
+    }
+  }
+
+  if (signal?.aborted) {
+    return stoppedType(signal, 0, text.length)
+  }
+
+  takeFocus()
+  await clickAt(input)
+
+  if (signal?.aborted) {
+    return stoppedType(signal, 0, text.length)
+  }
+
+  // The click is what is supposed to move DOM focus. webContents focus is
+  // not that — refuse unless the located editable is now activeElement,
+  // before select-all or any character.
+  const elsewhere = await focusedElsewhere(run)
+
+  if (elsewhere) {
+    return {
+      error: `target is not focused (${elsewhere}); nothing typed`,
+      success: false
+    }
+  }
+
+  if (signal?.aborted) {
+    return stoppedType(signal, 0, text.length)
+  }
+
+  // Select-and-replace the field's existing value. This is the one spot that
+  // survives a controlled React input re-rendering on focus/click: settle
+  // first, verify the select actually cleared the field, and if the page
+  // threw the selection away we empty it with End+Backspace instead of
+  // typing over — never append to stale content. If real keystrokes cannot
+  // clear a masked field at all (money/date/number masks keep refilling it),
+  // fall back to setting the value directly through the DOM.
+  const outcome = await setFocusedField(run, input, text, signal, field)
+
+  if (outcome.error) {
+    return { error: outcome.error, success: false }
+  }
+
+  if (signal?.aborted) {
+    return stoppedType(signal, outcome.typed, text.length)
+  }
+
+  if (action.submit) {
+    await pressKey(input, 'Enter')
+  }
+
+  return null
+}
+
 /** Look at the target, walk the pointer over, and act on it for real. */
 async function driveAction(
   run: PreviewScriptRunner,
   input: PreviewInputHandle,
   action: PreviewActAction,
   takeFocus: () => void,
+  documentNow: DocumentNow,
   signal?: AbortSignal
 ): Promise<PreviewActResult> {
   // A key press must not be preceded by a click — that would activate the
@@ -639,72 +788,31 @@ async function driveAction(
     return { error: 'Could not work out where that element is on screen.', success: false }
   }
 
+  const target = String(found.acted || '').replace(/^looking at /, '')
+  const picksOption = action.kind === 'type' && found.tag === 'SELECT'
+
+  // Neither a key press nor choosing an option goes through the pointer.
+  if (found.blocked && action.kind !== 'press' && !picksOption) {
+    return { error: `${target} ${found.blocked}, so nothing was ${UNDONE.get(action.kind)}.`, success: false }
+  }
+
+  const from = documentNow()?.generation
+
   await glideTo(input, found.point)
 
   // Keys and clicks cannot reach a native dropdown's menu, so the engine picks
   // the option itself.
-  if (action.kind === 'type' && found.tag === 'SELECT') {
-    return runScripted(run, action, SETTLE_MS)
+  if (picksOption) {
+    return runScripted(run, action, SETTLE_MS, documentNow)
   }
 
   if (action.kind === 'click') {
     await clickAt(input)
   } else if (action.kind === 'type') {
-    const text = textForTyping(found.tag, action.text ?? '')
+    const refused = await typeInto(run, input, action, found, takeFocus, signal)
 
-    if (found.typable === false) {
-      return {
-        error: `${String(found.acted || 'That').replace(/^looking at /, '')} is not a text field, so typing into it would only select the text under the pointer. Click it if it opens one, then type into that.`,
-        success: false
-      }
-    }
-
-    if (signal?.aborted) {
-      return stoppedType(signal, 0, text.length)
-    }
-
-    takeFocus()
-    await clickAt(input)
-
-    if (signal?.aborted) {
-      return stoppedType(signal, 0, text.length)
-    }
-
-    // The click is what is supposed to move DOM focus. webContents focus is
-    // not that — refuse unless the located editable is now activeElement,
-    // before select-all or any character.
-    const elsewhere = await focusedElsewhere(run)
-
-    if (elsewhere) {
-      return {
-        error: `target is not focused (${elsewhere}); nothing typed`,
-        success: false
-      }
-    }
-
-    if (signal?.aborted) {
-      return stoppedType(signal, 0, text.length)
-    }
-
-    // Select-and-replace the field's existing value. This is the one spot that
-    // survives a controlled React input re-rendering on focus/click: settle
-    // first, verify the select actually cleared the field, and if the page
-    // threw the selection away we empty it with End+Backspace instead of
-    // typing over — never append to stale content. If real keystrokes cannot
-    // clear a masked field at all (money/date/number masks keep refilling it),
-    // fall back to setting the value directly through the DOM.
-    const outcome = await setFocusedField(run, input, text, signal)
-
-    if (outcome.error) {
-      return { error: outcome.error, success: false }
-    }
-
-    if (signal?.aborted) {
-      return stoppedType(signal, outcome.typed, text.length)
-    }
-
-    if (action.submit) {
-      await pressKey(input, 'Enter')
+    if (refused) {
+      return refused
     }
   } else if (action.kind === 'press') {
     const key = action.key || 'Enter'
@@ -722,23 +830,27 @@ async function driveAction(
   // hover is the glide and nothing else — the pointer is already sitting on the
   // target, which is the whole request.
 
-  const target = String(found.acted || '').replace(/^looking at /, '')
-  const after = await runJson(run, buildFinishScript(SETTLE_MS))
+  const after = await readBack(run, documentNow, from, buildFinishScript(SETTLE_MS))
   const acted = describeDone(action, target)
 
   // The action itself already happened as real input, so a page that will not
   // answer the read-back is a page that navigated — never a failed click.
-  if (after.kind !== 'answered') {
-    return { acted, note: NAVIGATED, success: true }
+  if (after.trip.kind !== 'answered') {
+    return { acted, note: unreadNote(after), success: true }
   }
 
-  const { hit, navigated, ...result } = after.result as PreviewActResult & {
+  const { hit, navigated, ...result } = after.trip.result as PreviewActResult & {
     hit?: { tag: string; trusted: boolean } | null
     navigated?: boolean
   }
 
-  // A new document cannot retain the old document's pointerdown witness.
-  if (!hit && !navigated && CLICKS.indexOf(action.kind) !== -1) {
+  // A download starts like a navigation and leaves the page, and the witness, in
+  // place. A page brought back from history has an old witness and a new address.
+  const moved = navigated === true || (after.moved && found.url !== result.url)
+
+  // The witness the locate trip armed. No record means the input never reached
+  // the document, unless that document is gone and the witness with it.
+  if (!hit && !moved && CLICKS.indexOf(action.kind) !== -1) {
     return {
       ...result,
       error: 'The pointer input never reached the page, so nothing was ' + acted.split(' ')[0] + '.',
@@ -749,11 +861,19 @@ async function driveAction(
   return {
     ...result,
     acted,
-    note: navigated
-      ? 'The page navigated after the input. The inventory is from the new page.'
-      : (hitNote(hit) ?? menuNote(action, found)),
+    note: wentNote(moved, found.url, result.url) ?? hitNote(hit) ?? menuNote(action, found),
     success: true
   }
+}
+
+/** Name the page an action led to. Many sites change the address and the content
+ *  without loading a new document, so the address alone counts too. */
+function wentNote(moved: boolean, from?: string, to?: string): string | undefined {
+  if (moved) {
+    return `The page navigated to ${to}. The inventory is from there.`
+  }
+
+  return from && to && from !== to ? `The page address is now ${to}.` : undefined
 }
 
 /** Say where the menu went, since the re-read after the click shows no change. */
@@ -861,6 +981,7 @@ export async function actOnActivePreview(
   }
 
   const tabId = activePreviewTabFor(owner)?.id
+  const documentNow = () => (tabId ? previewDocumentOf(tabId) : null)
   const mayAct = tabId ? previewAccess(owner, tabId) : () => true
 
   // Asked before every script and input event: the page was looked up once, and
@@ -898,7 +1019,7 @@ export async function actOnActivePreview(
     }
   }
 
-  const perform = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, signal)
+  const perform = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, documentNow, signal)
 
   // The first script's deadline has not started while wake acquisition waits.
   // Bound that wait too, without imposing a deadline on long typing actions.
@@ -928,6 +1049,7 @@ async function actWithChannels(
   run: PreviewScriptRunner,
   input: PreviewInputHandle | null,
   takeFocus: () => void,
+  documentNow: DocumentNow,
   signal?: AbortSignal
 ): Promise<PreviewActResult> {
   // Annotation, not interaction: nothing is clicked, nothing settles, and the
@@ -945,7 +1067,7 @@ async function actWithChannels(
   }
 
   if (input && DRIVEN.indexOf(typed.kind) !== -1) {
-    return driveAction(run, input, typed, takeFocus, signal)
+    return driveAction(run, input, typed, takeFocus, documentNow, signal)
   }
 
   // A plain page scroll is a wheel gesture. Jumping to an end is not — no hand
@@ -956,24 +1078,35 @@ async function actWithChannels(
     return driveScroll(run, input, typed)
   }
 
-  return runScripted(run, typed, typed.kind === 'elements' ? 0 : SETTLE_MS)
+  return runScripted(run, typed, typed.kind === 'elements' ? 0 : SETTLE_MS, documentNow)
 }
 
 /** Let the engine act by itself, with no real input, and re-read the page. */
 async function runScripted(
   run: PreviewScriptRunner,
   typed: PreviewActAction,
-  settle: number
+  settle: number,
+  documentNow: DocumentNow
 ): Promise<PreviewActResult> {
-  const scripted = await runJson(run, buildScriptedScript(typed, settle))
+  const after = await readBack(run, documentNow, documentNow()?.generation, buildScriptedScript(typed, settle))
 
-  if (scripted.kind === 'failed') {
-    return { error: scripted.error, success: false }
+  if (after.trip.kind === 'failed') {
+    return { error: after.trip.error, success: false }
   }
 
   // The action almost certainly landed — a page that stops answering right
   // after a click is one that navigated. Say so instead of failing it.
-  return scripted.kind === 'silent' ? { acted: typed.kind, note: NAVIGATED, success: true } : scripted.result
+  if (after.trip.kind === 'silent') {
+    return { acted: typed.kind, note: unreadNote(after), success: true }
+  }
+
+  if (!after.moved) {
+    return after.trip.result
+  }
+
+  const { elements, title, url } = after.trip.result
+
+  return { acted: typed.kind, elements, note: wentNote(true, undefined, url), success: true, title, url }
 }
 
 // Self-accept so an edit here, or to the in-page sources this module

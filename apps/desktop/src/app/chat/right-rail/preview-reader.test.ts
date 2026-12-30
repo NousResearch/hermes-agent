@@ -87,6 +87,19 @@ describe('readActivePreview (read_preview tool)', () => {
     })
   })
 
+  it('says what the user has on screen on the first read of a page, not on every further one', async () => {
+    openPreview(urlTarget('https://example.com'))
+    register($rightRailActiveTabId.get()!, async () => ({
+      text: 'one two three',
+      title: 't',
+      url: '',
+      view: { before: 3, selected: 'wo', shown: 'two' }
+    }))
+
+    expect(await readActivePreview()).toMatchObject({ selected_text: 'wo', visible_end: 7, visible_start: 4 })
+    expect(await readActivePreview({ start: 4 })).not.toHaveProperty('visible_start')
+  })
+
   it('caps a single read at PREVIEW_READ_MAX_CHARS even when asked for more', async () => {
     openPreview(urlTarget('https://example.com'))
     register($rightRailActiveTabId.get()!, async () => ({

@@ -118,7 +118,9 @@ def _strip_edge_self_mentions(text: str, handles: Sequence[str]) -> str:
     set — are now PRESERVED, mirroring the Feishu adapter's mention handling. Strips are
     boundary-checked and collapse their own whitespace, so ``**@bot**`` no longer redacts
     to a literal ``****`` and an inline ``x @bot y`` never leaves a double space (those
-    occurrences now simply stay). See #125380.
+    occurrences now simply stay). A self-mention at an edge is also left in place when it
+    is the head/tail of a multi-recipient address list (``@bot @peer ...``), so every
+    profile sees the same recipient set. See #125380.
     """
     if not text:
         return text
@@ -135,7 +137,12 @@ def _strip_edge_self_mentions(text: str, handles: Sequence[str]) -> str:
             # A longer handle may share this prefix; only strip at a true mention boundary.
             if after and after[0] not in _MENTION_BOUNDARY_CHARS:
                 continue
-            remaining = after.lstrip()
+            stripped_after = after.lstrip()
+            # Head of an address list (e.g. ``@bot @peer roll call``): this mention names
+            # a co-recipient, so preserve it rather than strip.
+            if stripped_after.startswith("@"):
+                return text
+            remaining = stripped_after
             break
         else:
             break
@@ -152,7 +159,12 @@ def _strip_edge_self_mentions(text: str, handles: Sequence[str]) -> str:
             # longer token such as ``support@hermes-bot``.
             if before and before[-1] not in _MENTION_BOUNDARY_CHARS:
                 continue
-            remaining = before.rstrip() + tail
+            stripped_before = before.rstrip()
+            # Tail of an address list (e.g. ``roll call @peer @bot``): the handle
+            # belongs to the co-recipient set, so preserve the whole tail.
+            if stripped_before.split()[-1:] and stripped_before.split()[-1].startswith("@"):
+                return remaining
+            remaining = stripped_before + tail
             break
         else:
             return remaining

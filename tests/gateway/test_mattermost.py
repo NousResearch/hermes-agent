@@ -109,10 +109,11 @@ class TestMattermostEdgeSelfMentionStrip:
     """Edge-only self-mention stripping in _apply_channel_gating (#125380): the
     co-recipient set must survive and no `****` / doubled-space residue may appear."""
 
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def _clean_mm_env(self, monkeypatch):
         for var in ("MATTERMOST_ALLOWED_CHANNELS", "MATTERMOST_REQUIRE_MENTION",
                     "MATTERMOST_FREE_RESPONSE_CHANNELS"):
-            os.environ.pop(var, None)
+            monkeypatch.delenv(var, raising=False)
         self.adapter = _make_adapter()
         self.adapter._bot_username = "hermes-bot"
         self.adapter._bot_user_id = "botuid"
@@ -141,6 +142,13 @@ class TestMattermostEdgeSelfMentionStrip:
     def test_trailing_self_mention_strips_clean(self):
         assert self._gate("run the check @hermes-bot") == "run the check"
         assert self._gate("run the check @hermes-bot.") == "run the check."
+
+    def test_leading_address_list_with_receiving_bot_at_edge_is_preserved(self):
+        assert self._gate("@hermes-bot @pmbot team roll call") == "@hermes-bot @pmbot team roll call"
+
+    def test_trailing_address_list_with_receiving_bot_at_edge_is_preserved(self):
+        assert self._gate("team roll call @pmbot @hermes-bot") == "team roll call @pmbot @hermes-bot"
+        assert self._gate("team roll call @pmbot @hermes-bot.") == "team roll call @pmbot @hermes-bot."
 
     def test_case_insensitive_edge_strip(self):
         assert self._gate("@Hermes-Bot run it") == "run it"

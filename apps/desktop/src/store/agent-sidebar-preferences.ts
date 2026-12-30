@@ -1,4 +1,4 @@
-import type { WritableAtom } from 'nanostores'
+import { atom, type WritableAtom } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
@@ -158,6 +158,10 @@ export function savedAgentDepths(): Record<string, number> {
   )
 }
 
+/** How many of its own chats an agent's Load more has opened, by `agentSidebarKey`. `$sessionsLimit`
+ *  is one page shared by every agent, so it cannot say this. */
+export const $agentChatDepths = atom<Record<string, number>>(savedAgentDepths())
+
 /** Move one agent's entry of a keyed preference to `to`, or drop it when `to` is absent. */
 function rekeyAgentEntry<T>($record: WritableAtom<Record<string, T>>, from: string, to?: string): void {
   const record = $record.get()
@@ -175,6 +179,7 @@ function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentChatExpansion, from, to)
+  rekeyAgentEntry($agentChatDepths, from, to)
   rekeyDismissedRoutineRuns(from, to)
 
   if (to === undefined) {

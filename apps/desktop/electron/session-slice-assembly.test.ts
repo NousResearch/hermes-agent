@@ -29,10 +29,11 @@ test('sidebar assembly preserves spliced truncation metadata and derives it when
       errors: failed
     },
     { sessions: [{ id: 'c1', profile: 'default' }], storage: { work: 'corrupt' } },
-    { sessions: [], total: 3 }
+    { sessions: [], total: 3, profile_totals: { default: 3 } }
   )
 
   assert.deepEqual(explicit.recents.profiles_truncated, { default: true })
+  assert.deepEqual(explicit.messaging.profile_totals, { default: 3 })
   assert.deepEqual(explicit.recents.profiles_usage, { default: { sessions: 400, tokens: 12 } })
   assert.deepEqual(explicit.recents.profiles_failed, {
     work: { failed: true, retry: true, error: 'database is locked' }

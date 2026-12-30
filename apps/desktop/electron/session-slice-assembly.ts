@@ -147,6 +147,7 @@ export function assembleSidebarSessionSlices(recents: unknown, cron: unknown, me
     cron: slice(cron),
     messaging: {
       ...slice(messaging),
+      profile_totals: recordOf(fieldOf(messaging, 'profile_totals')),
       total: Number(fieldOf(messaging, 'total')) || rowsOf(messaging).length
     },
     ...(Object.keys(storage).length ? { storage } : {}),

@@ -135,10 +135,8 @@ interface AgentRead {
 /** One agent's newest `depth` chats, local and messaging alike, plus the older pins the backend
  *  always adds. */
 async function readAgent({ connectionId, depth, profile }: AgentRead) {
-  const excludeSources = [
-    ...AUTOMATION_SESSION_SOURCE_IDS,
-    ...($sidebarEffectiveHideMessaging.get() ? allMessagingSessionSourceIds() : [])
-  ]
+  const localOnly = $sidebarEffectiveHideMessaging.get()
+  const excludeSources = [...AUTOMATION_SESSION_SOURCE_IDS, ...(localOnly ? allMessagingSessionSourceIds() : [])]
 
   const rows = new Map<string, SessionInfo>()
   let read = 0
@@ -166,7 +164,7 @@ async function readAgent({ connectionId, depth, profile }: AgentRead) {
     total = page.total
   } while (read < Math.min(depth, total))
 
-  return { more: read < total && rows.size < total, rows: [...rows.values()], total }
+  return { localOnly, more: read < total && rows.size < total, rows: [...rows.values()], total }
 }
 
 type ScanErrors = NonNullable<SidebarSessionSlice['errors']>
@@ -250,9 +248,12 @@ export async function withAgentPages(
     const { connectionId = owner, pageKey: at, profile } = pending[index]
 
     if (read.status === 'fulfilled') {
-      const { more, rows, total } = read.value
+      const { localOnly, more, rows, total } = read.value
       older.push(...rows)
-      pages[at] = { loaded: rows.length, messaging: more, recents: more, total }
+      // A read without the hidden messaging chats says nothing about them: the shared answer's word stays.
+      pages[at] = localOnly
+        ? { total, ...pages[at], loaded: rows.length, recents: more }
+        : { loaded: rows.length, messaging: more, recents: more, total }
     } else {
       // Reported like a failed scan of that profile, which keeps the rows it already had.
       const error = read.reason instanceof Error ? read.reason.message : String(read.reason)

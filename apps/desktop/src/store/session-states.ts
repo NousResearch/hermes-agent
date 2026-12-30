@@ -99,7 +99,7 @@ import {
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
 import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
-import { noteUserSessionOpen } from './session-open-intent'
+import { noteUserSessionOpen, whileTabCloses } from './session-open-intent'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import {
   isSessionOwnerRoute,
@@ -2348,7 +2348,7 @@ export function closeSessionTile(storedSessionId: string) {
     })
   }
 
-  saveTiles($sessionTiles.get().filter(t => t.storedSessionId !== storedSessionId))
+  whileTabCloses(() => saveTiles($sessionTiles.get().filter(t => t.storedSessionId !== storedSessionId)))
   evictClosedTile(tile)
 }
 

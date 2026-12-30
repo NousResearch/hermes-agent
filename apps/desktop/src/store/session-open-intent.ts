@@ -28,6 +28,22 @@ export function noteUserSessionOpen(): void {
   $userSessionOpenRevision.set(userSessionOpenRevision)
 }
 
+let tabClosing = false
+
+/** Run a tab's close. Focus that moves during it went to the chat left behind the tab: nobody chose
+ *  that chat, so the sidebar does not scroll to it. */
+export function whileTabCloses(close: () => void): void {
+  tabClosing = true
+
+  try {
+    close()
+  } finally {
+    tabClosing = false
+  }
+}
+
+export const isTabClosing = (): boolean => tabClosing
+
 export function _resetUserSessionOpenForTests(): void {
   userSessionOpenRevision = LAUNCH_USER_SESSION_OPEN
   $userSessionOpenRevision.set(userSessionOpenRevision)

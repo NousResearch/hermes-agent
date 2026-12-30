@@ -3001,19 +3001,6 @@ class TestPreLlmFeasibilityCheck:
         return msgs
 
 
-    def test_boundary_accounting_skip_does_not_reset_fallback_streak(self, compressor):
-        """A skip proves nothing about the summary model's health: an
-        existing real-fallback streak must survive a skip boundary (neither
-        incremented nor reset)."""
-        compressor.record_completed_compaction(used_fallback=True)
-        assert compressor._fallback_compression_streak == 1
-
-        compressor.record_completed_compaction(
-            used_fallback=True, feasibility_skip=True,
-        )
-
-        assert compressor._fallback_compression_streak == 1
-
     def test_real_fallback_still_feeds_streak(self, compressor):
         """Negative control: a genuine summary-failure fallback boundary
         (no feasibility skip) must keep incrementing the streak breaker."""

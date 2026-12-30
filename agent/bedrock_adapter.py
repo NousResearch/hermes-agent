@@ -1489,8 +1489,8 @@ def _claude_converse_reasoning(model: str, reasoning_config: dict, max_tokens: O
         if "claude-3" not in model.lower():  # 3.7 has no interleaved thinking
             fields["anthropic_beta"] = ["interleaved-thinking-2025-05-14"]
         inference["temperature"] = thinking.get("temperature", 1)
-        if max_tokens is not None:
-            inference["maxTokens"] = thinking.get("max_tokens", max_tokens)
+    if max_tokens is not None and "max_tokens" in thinking:
+        inference["maxTokens"] = thinking["max_tokens"]
     return fields, inference
 
 

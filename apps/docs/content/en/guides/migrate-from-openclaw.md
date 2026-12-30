@@ -39,6 +39,12 @@ The migration always shows a full preview of what will be imported before making
 Reads from `~/.openclaw/` by default. Legacy `~/.clawdbot/` or `~/.moltbot/` directories are detected automatically. Same for legacy config filenames (`clawdbot.json`, `moltbot.json`).
 
 ## Options
+### Multi-agent imports: one Hermes profile per bot
+
+The `agent-importers` OpenClaw loader targets ONE Hermes home and has no per-agent selector, so a multi-agent OpenClaw setup needs **one Hermes profile per bot you want to keep separate** — importing them all into one profile merges their personas, workspaces and routines.
+
+Resolve the real workspace paths first (`openclaw agents list --json`; project just `id` and `workspace` with `jq` — inline avatars can be huge). To preview a single specialist, stage its workspace as `workspace/` inside a temporary source root and run `hermes -p <name> import-agent openclaw --source <staged-root> --preset user-data --dry-run`; set `--workspace-target` to a separate Hermes working directory when importing `AGENTS.md`, and review the shared skills the plan includes. Omit `--migrate-secrets` when both gateways stay live, to avoid bot-token conflicts. Chats and active routines are not carried over as live Hermes state.
+
 
 | Option | Description |
 |--------|-------------|

@@ -62,6 +62,10 @@ Common gateway problems:
 - **Gateway crash loop**: Reset the failed state: `systemctl --user reset-failed hermes-gateway`
 
 ### Platform-specific issues
+### Duplicate-credential scan reports "duplicate platform claims: NONE" but claims exist
+
+The scan needs a real `GatewayConfig`, not a `Path`: pass a `Path` and every profile raises `AttributeError: 'PosixPath' object has no attribute 'platforms'`, the loop swallows it, and the empty result prints a FALSE "duplicate platform claims: NONE". Build the config with `_profile_gateway_config(home)` inside `_multiplex_read_mode()`, exactly as `duplicate_credential_findings()` does.
+
 - **Discord bot silent**: Must enable **Message Content Intent** in Bot → Privileged Gateway Intents.
 - **Slack bot only works in DMs**: Must subscribe to `message.channels` event. Without it, the bot ignores public channels.
 - **Windows-specific issues** (`Alt+Enter` newline, WinError 10106, UTF-8 BOM config, line endings): see `references/windows-quirks.md`.

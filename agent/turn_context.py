@@ -52,6 +52,7 @@ from agent.model_metadata import (
 )
 from agent.compaction.context_accounting import anchored_context_tokens, bind_image_token_cost, restore_usage_anchor
 from tools.connectors.data_use import record_data_use
+from tools.context import set_interrupt as _set_interrupt
 from agent.turn_author import parse_turn_author
 from agent.turn_identity_projection import request_context_row
 from agent.turn_surface_tools import bind_turn_tools, request_tools
@@ -1190,13 +1191,13 @@ def _merge_gateway_notes(
     )
 
 
-def _bind_interrupt_scope(agent: Any, ra) -> None:
+def _bind_interrupt_scope(agent: Any) -> None:
     """Record the execution thread so interrupt()/clear_interrupt() scope the tool-level
     signal to THIS agent's thread; clear stale state, preserving a pending interrupt."""
     agent._execution_thread_id = threading.current_thread().ident
-    ra()._set_interrupt(False, agent._execution_thread_id)
+    _set_interrupt(False, agent._execution_thread_id)
     if agent._interrupt_requested:
-        ra()._set_interrupt(
+        _set_interrupt(
             True, agent._execution_thread_id, reason=getattr(agent, "_tool_interrupt_reason", None)
         )
     else:
@@ -1551,7 +1552,7 @@ def build_turn_context(
     persist_user_message_uid: Optional[str]=None, turn_author: Optional[dict[str, Any]]=None,
     restore_or_build_system_prompt,
     install_safe_stdio, sanitize_surrogates, summarize_user_message_for_log, set_session_context,
-    set_current_write_origin, ra,
+    set_current_write_origin,
     title_user_message: Optional[str]=None,
 ) -> TurnContext:
     """Run the once-per-turn setup and return the loop's input context.
@@ -1752,7 +1753,7 @@ def build_turn_context(
         agent, messages, current_turn_user_idx, plugin_user_context, spoken_reply_note, turn_start_session_id
     )
 
-    _bind_interrupt_scope(agent, ra)
+    _bind_interrupt_scope(agent)
     # A vetoed prompt never leaves the host: no external-memory prefetch, no titling call.
     ext_prefetch_cache = "" if plugin_block_message else _memory_turn_start_and_prefetch(
         agent, original_user_message, turn_author, previous_user_message)

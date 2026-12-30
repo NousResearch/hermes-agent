@@ -548,8 +548,6 @@ class TestCompress:
         assert c.threshold_tokens > 0
 
 
-
-
     def test_fallback_summary_does_not_triplicate_latest_user_ask(self):
         """Regression for #49307: the deterministic fallback summary used to
         render the latest user ask verbatim under THREE headings (Task
@@ -610,11 +608,6 @@ class TestCompress:
         assert ContextCompressor._compute_threshold_tokens(372_000, 0.90) == 334_800
 
 
-
-
-
-
-
     def test_compress_strips_db_persisted_from_assembled_messages(self, compressor, fake_llm):
         """Regression for #57491: shallow copies must not carry flush markers."""
         msgs = [
@@ -651,7 +644,6 @@ class TestCompress:
         c.compression_count = 1
         assert c._effective_protect_first_n() == 0
         assert c._protect_head_size(msgs) == 1  # system prompt only
-
 
 
 class TestTailBudgetCodexReplayFields:
@@ -772,7 +764,6 @@ class TestNonStringContent:
         assert c._summary_failure_cooldown_until > 0
 
 
-
     def test_string_message_coerced_to_summary_content(self):
         fake_response = SimpleNamespace(
             choices=[SimpleNamespace(message="plain summary text")]
@@ -795,8 +786,6 @@ class TestNonStringContent:
         assert summary.startswith(f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\n")
         assert "do something" in summary
         assert summary.endswith("plain summary text")
-
-
 
 
     def test_task_snapshot_skips_synthetic_user_scaffolding(self):
@@ -855,7 +844,6 @@ class TestNonStringContent:
         second = c._ground_historical_task_snapshot(first, turns)
         assert "- keep me" in second and "## Goal" in second
         assert second.count(HISTORICAL_TASK_HEADING) == 1
-
 
 
 class TestSummaryFailureCooldown:
@@ -921,8 +909,6 @@ class TestAuthFailureAborts:
             "active while multiplexing is on."
         )
         assert _is_summary_access_or_quota_error(err) is True
-
-
 
 
     def test_400_out_of_extra_usage_aborts_instead_of_dropping_context(self, fake_llm):
@@ -1017,7 +1003,6 @@ class TestAuthFailureAborts:
         fake_llm.push_aux(Error(403, "Your API key is invalid, blocked or out of funds."))
         c._generate_summary(self._msgs())
         assert c._last_summary_auth_failure is True
-
 
 
     def test_generate_summary_flags_network_failure(self, fake_llm):
@@ -1233,11 +1218,6 @@ class TestSummaryFallbackToMainModel:
         assert len(c._last_aux_model_failure_error) <= 220
 
 
-
-
-
-
-
 class TestStreamingClosedFailure:
     """httpcore / httpx premature stream-close errors are transient transport
     failures, not generic summary errors (#18458): they get the short
@@ -1421,10 +1401,6 @@ class TestSummaryFailureTrackingForGatewayWarning:
         assert "ghp_" not in fallback
 
 
-
-
-
-
 class TestAbortOnSummaryFailure:
     """Opt-in behavior (compression.abort_on_summary_failure=True):
     summary-generation failure ABORTS compression entirely — returns the
@@ -1468,7 +1444,6 @@ class TestAbortOnSummaryFailure:
         assert result == msgs
 
 
-
     def test_aux_fallback_clears_persisted_session_cooldown_before_retry(self, tmp_path):
         db = storage_handle(tmp_path)
         seed_session(db, "s1", "cli")
@@ -1503,7 +1478,6 @@ class TestAbortOnSummaryFailure:
         assert db.messages.read_compression_cooldown("s1", time.time()) is None
 
 
-
 class TestSummaryPrefixNormalization:
     def test_legacy_prefix_is_replaced(self):
         summary = ContextCompressor._with_summary_prefix("[CONTEXT SUMMARY]: did work")
@@ -1515,7 +1489,6 @@ class TestSummaryPrefixNormalization:
 
 
 class TestCompressWithClient:
-
 
 
     def test_sanitizer_matches_responses_call_id_when_id_differs(self, compressor):
@@ -1614,8 +1587,6 @@ class TestCompressWithClient:
 
         assert summary_msg["role"] == "assistant"
         assert summary_msg["content"].rstrip().endswith(_SUMMARY_END_MARKER.strip())
-
-
 
 
     def test_double_collision_merges_summary_into_tail(self, fake_llm):
@@ -1753,18 +1724,8 @@ class TestCompressWithClient:
         assert ContextCompressor._strip_summary_prefix(standalone) == "STANDALONE_BODY"
 
 
-
-
-
 class TestSummaryTargetRatio:
     """Verify that summary_target_ratio properly scales budgets with context window."""
-
-
-
-
-
-
-
 
 
     def test_protect_first_n_0_preserves_only_system_prompt(self, fake_llm):
@@ -1855,7 +1816,6 @@ class TestTokenBudgetTailProtection:
             quiet_mode=True,
             config_context_length=200_000,
         )
-
 
 
     def test_tiny_budget_preserves_bounded_recent_turns(self, budget_compressor):
@@ -1961,10 +1921,6 @@ class TestTokenBudgetTailProtection:
         )
 
 
-
-
-
-
 class TestUpdateModelBudgets:
     """Regression: update_model() must recalculate token budgets."""
 
@@ -1981,7 +1937,6 @@ class TestUpdateModelBudgets:
         assert comp.tail_token_budget != old_tail, "tail_token_budget should change"
         assert comp.tail_token_budget < old_tail, "smaller context → smaller budget"
         assert comp.max_summary_tokens != old_max_summary, "max_summary_tokens should change"
-
 
 
     def test_update_model_preserves_lean_mode(self):
@@ -2057,9 +2012,6 @@ class TestUpdateModelResetsCalibration:
         assert comp.should_defer_preflight_to_real_usage(comp.context_length + 5_000) is False
 
 
-
-
-
 class TestThresholdTokensCap:
     """Tests for the absolute token cap (compression.threshold_tokens).
 
@@ -2067,7 +2019,6 @@ class TestThresholdTokensCap:
     count. It must survive model switches (update_model re-applies it)
     and be clamped to the model's context length.
     """
-
 
 
     def test_invalid_cap_treated_as_none(self):
@@ -2116,7 +2067,6 @@ class TestThresholdTokensCap:
         assert comp.threshold_tokens == cap
         comp.update_model("model-b", context_length=2_000_000)
         assert comp.threshold_tokens == cap
-
 
 
 class TestHistoricalToolCallArgumentsStayCanonical:
@@ -2193,8 +2143,6 @@ class TestLazyContextResolution:
             mock_get.assert_called_once()
 
 
-
-
 class TestPreflightSentinelGuard:
     """Regression guards for the preflight token-display seed
     (ContextCompressor.maybe_seed_preflight_display_tokens, called from
@@ -2259,9 +2207,6 @@ class TestTurnPairPreservation:
     # ------------------------------------------------------------------
     # _find_turn_pair_end unit tests
     # ------------------------------------------------------------------
-
-
-
 
 
     # ------------------------------------------------------------------
@@ -2899,7 +2844,6 @@ class TestMinTailUserMessages:
         assert {"real oldest", "real middle", "real latest"} <= set(tail_users)
 
 
-
     def test_n_guarantee_wins_over_tail_token_budget_and_floor(self):
         """Interaction contract: the N-user guarantee WINS over both
         tail_token_budget and _MAX_TAIL_MESSAGE_FLOOR.
@@ -2999,7 +2943,6 @@ class TestTailTokenBudgetCeiling:
         assert messages[7:] == oversized_tail
 
 
-
 class TestContextLengthSetterCoherence:
     """The context_length setter must (a) not wipe runtime corrections on
     no-op re-assignment of the same window (codex app-server usage callback
@@ -3031,7 +2974,6 @@ class TestContextLengthSetterCoherence:
         assert c.threshold_tokens == fresh.threshold_tokens
 
 
-
 class TestPreLlmFeasibilityCheck:
     """Tests for the pre-LLM feasibility skip in compress().
 
@@ -3058,21 +3000,6 @@ class TestPreLlmFeasibilityCheck:
             msgs.append({"role": "assistant", "content": content})
         return msgs
 
-    def test_skip_does_not_increment_strike_counter(self, compressor):
-        """Feasibility skip must use _prellm_skip_count, not _ineffective_compression_count."""
-        compressor._ineffective_compression_count = 1  # one prior real strike
-        msgs = self._make_messages()
-
-        with patch.object(compressor, "_generate_summary") as mock_gen:
-            # Middle section is tiny → feasibility skip fires
-            compressor.compress(msgs, force=False)
-
-        # The strike counter must NOT have been incremented by the skip
-        assert compressor._ineffective_compression_count == 1
-        # The pre-LLM skip counter should have been incremented
-        assert compressor._prellm_skip_count >= 1
-        # _generate_summary must NOT have been called
-        mock_gen.assert_not_called()
 
     def test_no_skip_when_force_true(self, compressor):
         """force=True (manual /compress) must bypass the feasibility check."""

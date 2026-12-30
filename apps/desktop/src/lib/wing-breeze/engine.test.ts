@@ -6,7 +6,8 @@ const SIZE = { width: 320, height: 180 }
 
 /** A hard-edged "wing" block with a soft edge, drawn straight into an RGBA buffer (no decoder). */
 function sourceImage(): RGBAImage {
-  const width = 64, height = 32
+  const width = 64,
+    height = 32
   const data = new Uint8ClampedArray(width * height * 4)
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -23,7 +24,7 @@ const settings: DeepPartial<WingBreezeSettings> = {
   ...SIZE,
   background: null,
   ink: '#0000f2',
-  wing: { widthPct: 42, dotSize: 1, offsetXPct: 3, offsetYPct: 4 },
+  wing: { widthPct: 42, dotSize: 1, offsetXPct: 3, offsetYPct: 4 }
 }
 
 describe('wing-breeze engine', () => {
@@ -49,7 +50,7 @@ describe('wing-breeze engine', () => {
 
     // The top-left corner is outside the wing box: nothing is drawn there, so it stays fully clear.
     expect(frame[0]).toBe(0)
-    expect(frame.some(pixel => (pixel >>> 24) !== 0)).toBe(true)
+    expect(frame.some(pixel => pixel >>> 24 !== 0)).toBe(true)
   })
 })
 

@@ -37,8 +37,8 @@
 }
 
 .portal-project-tab-name {
-  flex: none;
-  max-width: 60%;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -47,7 +47,7 @@
 
 /* The path gives way first: the project's name is what identifies it. */
 .portal-project-tab-path {
-  flex: 0 1 auto;
+  flex: 0 9999 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

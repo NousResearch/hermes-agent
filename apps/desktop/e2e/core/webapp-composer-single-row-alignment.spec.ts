@@ -188,3 +188,68 @@ test('failed image prompt: a long text never pushes its buttons out of the chat 
     await page.close()
   }
 })
+
+test('project tab: the label is cut only once the folder path has given up its room', async () => {
+  test.setTimeout(180_000)
+
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 }, reducedMotion: 'reduce' })
+
+  const read = () =>
+    page.locator('.portal-project-tab-trigger').evaluate(tab => {
+      const name = tab.querySelector<HTMLElement>('.portal-project-tab-name')!
+      const path = tab.querySelector<HTMLElement>('.portal-project-tab-path')
+
+      return {
+        cut: name.scrollWidth > name.clientWidth,
+        iconWidth: tab.querySelector<HTMLElement>('.codicon')!.getBoundingClientRect().width,
+        overhang: tab.getBoundingClientRect().right - tab.parentElement!.getBoundingClientRect().right,
+        pathWidth: path?.getBoundingClientRect().width ?? 0
+      }
+    })
+
+  const openIn = (cwd: string) =>
+    page.evaluate(async folder => {
+      const { setCurrentCwd, setNewChatWorkspaceTarget } = await import(/* @vite-ignore */ `${'/src/store'}/session.ts`)
+
+      setNewChatWorkspaceTarget(folder || null)
+      setCurrentCwd(folder)
+    }, cwd)
+
+  try {
+    await page.goto(url)
+
+    const name = page.locator('.portal-project-tab-name')
+
+    await expect(name).toHaveText('Choose a project', { timeout: 120_000 })
+    await page.evaluate(() => document.fonts.ready)
+
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 840 })
+
+      for (const scale of [0.9, 1, 1.1, 1.25, 1.5, 1.75]) {
+        await page.evaluate(value => {
+          document.documentElement.style.setProperty('zoom', String(value))
+          document.documentElement.style.setProperty('--browser-ui-scale', String(value))
+        }, scale)
+
+        const label = `width ${width}, UI scale ${scale}`
+
+        await openIn('')
+        await expect(name).toHaveText('Choose a project')
+        const empty = await read()
+
+        expect(empty.cut, `${label}: Choose a project`).toBe(false)
+
+        await openIn('/work/a-really-long-folder-name-for-the-storefront-rewrite-project')
+        await expect(name).toHaveText(/^a-really-long/)
+        const long = await read()
+
+        expect(long.cut && long.pathWidth > 1, `${label}: the path gives way before the name`).toBe(false)
+        expect(long.iconWidth, `${label}: the folder icon keeps its size`).toBeCloseTo(empty.iconWidth, 0)
+        expect(long.overhang, `${label}: the tab stays on the composer`).toBeLessThanOrEqual(0)
+      }
+    }
+  } finally {
+    await page.close()
+  }
+})

@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Mapping
 
+from tui_gateway.user_messages import safe_error_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -43,7 +45,7 @@ def test_mcp_server_rpc(name: str, cfg: dict, *, refresh: bool = False) -> dict[
         logger.debug("mcp.servers.test probe failed for '%s'", name, exc_info=True)
         return {
             "ok": False,
-            "error": str(exc),
+            "error": safe_error_text(exc),
             "tools": [],
             "oauth_needed": needs_oauth_token,
             "oauth_tokens_present": mc._oauth_tokens_present(name) if needs_oauth_token else None,

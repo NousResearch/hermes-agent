@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent.redact import redact_for_egress
 from persistence import StoreContention
 
 # Provider-layer failure codes → (title, hint). Codes are ``agent.error_classifier.FailoverReason``
@@ -67,6 +68,12 @@ _TURN_ERROR_DEFAULT = ("The request failed", "Send /retry, or switch with /model
 _DETAIL_LIMIT = 400
 
 
+def safe_error_text(error: Any) -> str:
+    """An error's text as a client, stderr or the crash log may show it. Provider and connection errors quote
+    request URLs, headers and keys back, so secrets are hidden even with ``security.redact_secrets`` off."""
+    return redact_for_egress(error, urls=True, keep_phone_numbers=True)
+
+
 def _identity(surface: dict | None) -> str:
     provider = str((surface or {}).get("provider") or "").strip()
     return f" ({provider})" if provider else ""
@@ -93,7 +100,7 @@ def turn_error_hint(surface: dict | None, recoverable: bool = True) -> str:
 def turn_error_text(error: Any, surface: dict | None = None, *, recoverable: bool = True) -> str:
     """The assistant-slot text for a turn that produced no reply: title, what it means for the
     user, the raw provider detail on its own dimmed-able line, and the next step."""
-    detail = " ".join(str(error or "").split())
+    detail = " ".join(safe_error_text(error).split())
     if len(detail) > _DETAIL_LIMIT:
         detail = detail[:_DETAIL_LIMIT - 1] + "…"
     lines = [f"{turn_error_title(surface)}. Your message was not answered."]
@@ -156,8 +163,9 @@ AGENT_MISSING_FOR_TURN = (
 
 
 def resume_failed_message(exc: Any) -> str:
+    detail = safe_error_text(exc)
     if isinstance(exc, StoreContention):
-        return (f"Could not reopen that session because its storage is busy. Details: {exc}. "
+        return (f"Could not reopen that session because its storage is busy. Details: {detail}. "
                 "Wait a moment, then retry reopening the same session.")
-    return (f"Could not reopen that session (its transcript could not be read). Details: {exc}. "
+    return (f"Could not reopen that session (its transcript could not be read). Details: {detail}. "
             "Start a new session (/new), or pick another from /sessions.")

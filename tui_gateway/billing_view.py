@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from tui_gateway.user_messages import safe_error_text
+
 from .method_ctx import bind_module
 
 
@@ -37,7 +39,7 @@ def _serialize_billing_error(exc) -> dict:
         fallback = "rate_limited" if isinstance(exc, BillingTransient) else "error"
         kind = str(error) if error else fallback
     return {
-        "ok": False, "error": kind, "message": str(exc),
+        "ok": False, "error": kind, "message": safe_error_text(exc),
         "portal_url": getattr(exc, "portal_url", None),
         "retry_after": getattr(exc, "retry_after", None),
         "payload": getattr(exc, "payload", {}) or {},

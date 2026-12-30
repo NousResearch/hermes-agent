@@ -1,0 +1,164 @@
+"""Error text the TUI gateway sends or logs carries no credential.
+
+Provider and connection errors quote the request back (URL query, header, key). The clients show that
+text as it is, so it is masked before it leaves, whatever ``security.redact_secrets`` says.
+"""
+
+import sys
+import threading
+
+import pytest
+
+from agent import redact
+from tui_gateway import billing_view, mcp_rpc_helpers, server
+from tui_gateway.user_messages import resume_failed_message
+
+BODY = "Q7wE9rT2" * 5
+FORMS = {
+    "vendor key": f"401 for key sk-proj-{BODY}",
+    "assignment": f"provider failed: access_token={BODY}",
+    "url query": f"401 for url 'https://api.test/v1/models?key={BODY}'",
+    "url userinfo": f"cannot reach https://user:{BODY}@api.test/v1",
+    "bearer": f"rejected header Authorization: Bearer {BODY}",
+}
+LEAK = FORMS["vendor key"]
+
+
+class _Client:
+    def __init__(self):
+        self.frames = []
+
+    def write(self, frame):
+        self.frames.append(frame)
+        return True
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(redact, "_REDACT_ENABLED", False)  # the user's opt-out does not cover the wire
+    return _Client()
+
+
+@pytest.fixture
+def session(client, monkeypatch):
+    record = {"session_key": "key", "agent": None, "agent_ready": threading.Event(), "transport": client,
+              "history_lock": threading.Lock(), "history": [], "cols": 80}
+    monkeypatch.setitem(server._sessions, "sid", record)
+    monkeypatch.setattr(server, "_get_usage", lambda _agent: {})
+    return record
+
+
+@pytest.mark.parametrize("text", FORMS.values(), ids=FORMS.keys())
+def test_rpc_error_hides_the_credential(client, monkeypatch, text):
+    def fail(*_a, **_k):
+        raise RuntimeError(text)
+
+    monkeypatch.setattr(server.subprocess, "run", fail)
+    reply = server.handle_request({"id": "1", "method": "cli.exec", "params": {"argv": ["version"]}})
+
+    assert reply["error"]["code"] == 5017
+    assert BODY not in reply["error"]["message"]
+    assert reply["error"]["message"].startswith(text.split()[0])  # the reason is still readable
+
+
+def test_rpc_error_is_withheld_when_masking_fails(client, monkeypatch):
+    def broken(*_a, **_k):
+        raise RuntimeError("no patterns")
+
+    monkeypatch.setattr(redact, "redact_sensitive_text", broken)
+    assert server._err("1", 5000, LEAK)["error"]["message"] == redact.REDACTION_UNAVAILABLE
+
+
+def test_ordinary_error_text_is_unchanged(client):
+    text = "session busy: call +14155550123, then run /undo 2 (see https://docs.test/a?page=2)"
+    assert server._err("1", 4009, text)["error"]["message"] == text
+
+
+def test_failed_agent_build_hides_the_credential(client, session, monkeypatch):
+    def fail(*_a, **_k):
+        raise RuntimeError(LEAK)
+
+    monkeypatch.setattr(server, "_make_agent", fail)
+    monkeypatch.setattr(server, "_deferred_build_agent_kwargs", lambda *a, **k: {})
+    monkeypatch.setattr(server, "_await_resume_history", lambda *a, **k: True)
+    monkeypatch.setattr(server, "_set_session_context", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_clear_session_context", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_session_cwd", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_bind_build_profile_scopes", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_finish_agent_build", lambda *a, **k: None)
+    server._start_agent_build("sid", session)
+    session["_agent_build_thread"].join(timeout=30)
+
+    errors = [f["params"]["payload"] for f in client.frames if f["params"]["type"] == "error"]
+    assert errors and BODY not in str(errors)
+    assert "could not start the assistant" in errors[0]["message"]
+
+
+def test_raised_turn_error_hides_the_credential_everywhere(client, session, monkeypatch, tmp_path, capsys):
+    crash_log = tmp_path / "crash.log"
+    receipts = []
+    monkeypatch.setattr(server, "_CRASH_LOG", str(crash_log))
+    turn = server._TurnRun(agent=None, one_turn_restore=None, terminal_callback=receipts.append, receipt_committed=False)
+    try:
+        raise RuntimeError(LEAK)
+    except RuntimeError as exc:
+        server._recover_turn_exception("sid", session, turn, exc)
+
+    frame = client.frames[-1]["params"]
+    assert (frame["type"], frame["payload"]["status"]) == ("message.complete", "error")
+    shown = {"frame": str(client.frames), "resume": str(session["inflight_turn"]), "receipt": str(receipts),
+             "stderr": capsys.readouterr().err, "crash log": crash_log.read_text(encoding="utf-8")}
+    assert all("401 for key" in text for text in shown.values()), shown
+    assert [where for where, text in shown.items() if BODY in text] == []
+
+
+@pytest.mark.parametrize("final_response, error", [
+    ("", LEAK), (LEAK, LEAK), ("", "401 for key " + "x " * 188 + f"sk-proj-{BODY}"),  # cut inside the key when shown
+], ids=["no reply", "error as reply", "long error"])
+def test_returned_turn_error_hides_the_credential(client, session, final_response, error):
+    receipts = []
+    turn = server._TurnRun(agent=None, one_turn_restore=None, terminal_callback=receipts.append, receipt_committed=False)
+    turn.result = {"final_response": final_response, "error": error, "failed": True}
+
+    payload, _raw, status = server._complete_turn_payload(session, turn, None, 80)
+
+    assert status == "error" and "401 for key" in payload["text"] and "401 for key" in payload["error"]
+    assert BODY[:3] not in payload["text"]
+    assert BODY not in str((payload, receipts, session["inflight_turn"]))
+
+
+def test_compute_host_turn_error_hides_the_credential(client, session):
+    server._on_compute_host_turn_done("1", "sid", session, {"type": "turn.error", "message": LEAK})
+
+    sent = [f["params"]["payload"] for f in client.frames if f["params"]["type"] == "message.complete"]
+    assert sent and "401 for key" in sent[0]["text"] and BODY not in str(client.frames)
+
+
+def test_results_that_carry_an_error_hide_the_credential(client, monkeypatch):
+    from hermes_cli import mcp_config
+
+    def fail(*_a, **_k):
+        raise RuntimeError(LEAK)
+
+    monkeypatch.setattr(mcp_config, "probe_or_live_mcp_server", fail)
+    results = {
+        "billing call": server._billing_call("1", fail)["result"]["message"],
+        "billing error": billing_view._serialize_billing_error(RuntimeError(LEAK))["message"],
+        "mcp test": mcp_rpc_helpers.test_mcp_server_rpc("srv", {})["error"],
+        "resume": resume_failed_message(RuntimeError(LEAK)),
+    }
+    assert all("401 for key" in text for text in results.values()), results
+    assert [name for name, text in results.items() if BODY in text] == []
+
+
+def test_thread_crash_hides_the_credential(client, monkeypatch, tmp_path, capsys):
+    crash_log = tmp_path / "crash.log"
+    monkeypatch.setattr(server, "_CRASH_LOG", str(crash_log))
+    try:
+        raise RuntimeError(LEAK)
+    except RuntimeError:
+        server._record_crash("thread exception", *sys.exc_info(), thread_name="t")
+
+    logged, summary = crash_log.read_text(encoding="utf-8"), capsys.readouterr().err
+    assert "Traceback" in logged and "[gateway-crash] thread t raised RuntimeError: 401 for key" in summary
+    assert BODY not in logged + summary

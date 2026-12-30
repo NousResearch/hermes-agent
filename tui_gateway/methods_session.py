@@ -199,7 +199,7 @@ def _billing_call(rid, fn, extra: dict | None = None) -> dict:
     except BillingError as exc:
         return _ok(rid, {**_serialize_billing_error(exc), **(extra or {})})
     except Exception as exc:
-        return _ok(rid, {"ok": False, "error": "error", "message": str(exc), **(extra or {})})
+        return _ok(rid, {"ok": False, "error": "error", "message": safe_error_text(exc), **(extra or {})})  # ty: ignore[unresolved-reference]  # rebound from server.py
 
 
 def _billing_invalid(rid, message: str, error: str = "invalid_request") -> dict:

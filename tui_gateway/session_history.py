@@ -9,6 +9,7 @@ from typing import Any
 
 from .method_ctx import bind_module
 from agent.prompt_builder import STEER_DISPLAY_KIND
+from tui_gateway.user_messages import safe_error_text
 
 # Discord routing note (gateway/run_inbound.py::discord_triggering_note) persisted as user
 # ``content`` by gateways before the authored-text fix; presentation-only heal for those rows.
@@ -538,7 +539,7 @@ def _fail_inflight_turn(session: dict, error: Any, error_surface: Optional[dict]
     """Mark the in-flight turn terminal-error but keep it replayable: a failure's terminal frame can be lost on
     WS disconnect and the turn may never have been committed, so the snapshot lets ``session.resume`` replay
     prompt, partial text and error. Lives until the next turn starts or the session closes. Caller holds history_lock."""
-    message = str(error) if not isinstance(error, BaseException) else (str(error) or type(error).__name__)
+    message = safe_error_text(error if not isinstance(error, BaseException) else (str(error) or type(error).__name__))
     now = time.time()
     turn = session.get("inflight_turn")
     if not isinstance(turn, dict):

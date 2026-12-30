@@ -114,8 +114,9 @@ def _as_argument(word: str) -> str:
 
 
 def _is_code_carrier(word: str) -> bool:
-    name = _deobfuscate_shell_word_for_detection(word)
-    return not re.search(r"\s", name) and name.rsplit("/", 1)[-1].lower() in _CODE_CARRIERS
+    if re.search(r"\s", re.sub(r"\\.", "", word)):
+        return False  # a message that ends in a path, not a program
+    return _deobfuscate_shell_word_for_detection(word).rsplit("/", 1)[-1].lower() in _CODE_CARRIERS
 
 
 def _code_spans(body: str) -> list[tuple[int, int]]:
@@ -162,7 +163,8 @@ def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
             resume = match.end()
             alternate = _ALTERNATE_RE.match(match[4] or "")
             # `"${1:+word}"` is text of the body, `"${@+"$@"}"` the call's words.
-            is_text = alternate and not _PARAMETER_RE.fullmatch(alternate[2].strip('"'))
+            word = alternate and _PARAMETER_RE.fullmatch(alternate[2].strip('"'))
+            is_text = alternate and not (word and not re.match(":?[-=+]", word[4] or ""))
             if quote and not is_text and parts[-1] == '"' and body.startswith('"', resume):
                 parts.pop()
                 resume += 1
@@ -187,10 +189,11 @@ def _pipeline_starts(command: str, starts: list[int]) -> list[int]:
     return begins
 
 
-def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None):
-    """Yield ``(line, source, moment)`` per call of a helper in *source*, which runs at *moment* (None: the
-    command itself, where each call has its own). The yielded source is the line with its arguments as written:
-    a helper it calls may read them as code."""
+def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None, as_written: bool):
+    """Yield ``(line, as_code, moment)`` per call of a helper in *source*, which runs at *moment* (None: the
+    command itself, where each call has its own). *as_code* is the helper's text with the arguments as written:
+    a helper it calls may read them as code. A source that is such text (*as_written*) adds only what the calls
+    in it run, never the text around them, where a message would read as commands."""
     starts = sorted(_iter_shell_command_starts(source))
     begins = _pipeline_starts(source, starts)
     for start, end, word in _iter_shell_command_word_spans(source):
@@ -198,17 +201,19 @@ def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None
         if name not in helpers.found:
             continue
         call = _shell_command_segment(source, start)
-        pipeline = source[begins[bisect.bisect_right(starts, start) - 1]:start]
+        pipeline = "" if as_written else source[begins[bisect.bisect_right(starts, start) - 1]:start]
         code_words = _arguments(call, end - start)
         words = code_words if any(map(_is_code_carrier, code_words)) else [_as_argument(word) for word in code_words]
         at = moment or helpers.moment(start)
-        for _, text, is_function in helpers.called(name, at):
-            inner = text = text if is_function else text + call[end - start:]
+        for _, body, is_function in helpers.called(name, at):
+            as_code = text = body if is_function else body + call[end - start:]
             if is_function and words:
-                inner, text = (_with_arguments(text, chosen, code_words) for chosen in (code_words, words))
+                as_code, text = (_with_arguments(body, chosen, code_words) for chosen in (code_words, words))
             elif is_function and "|" not in pipeline:
                 continue  # nothing to fill in: the body is read where it stands
-            yield pipeline + text, pipeline + inner, at
+            elif as_written and not is_function and not _code_spans(text):
+                text = " ".join([body, *words])
+            yield pipeline + text, as_code, at
 
 
 def inline_shell_helpers(command: str) -> str:
@@ -218,20 +223,23 @@ def inline_shell_helpers(command: str) -> str:
         return ""
     helpers = _Helpers(command)
     lines: dict[str, None] = {}
-    seen: set[tuple[str, tuple[int, bool]]] = set()
-    room, sources = _MAX_WRITTEN_CHARS, {None: [command]}
+    seen: set[tuple[str, str, tuple[int, bool]]] = set()
+    room = _MAX_WRITTEN_CHARS
+    sources: dict[tuple[tuple[int, bool] | None, bool], list[str]] = {(None, False): [command]}
     for _ in range(_MAX_NESTED_HELPERS if helpers.found else 0):
-        written: dict[tuple[int, bool] | None, list[str]] = {}
-        for moment, texts in sources.items():
-            for line, inner, at in _written_out("\n".join(texts), helpers, moment):
-                if (inner, at) in seen:
+        written: dict[tuple[tuple[int, bool] | None, bool], list[str]] = {}
+        for (moment, as_written), texts in sources.items():
+            for line, as_code, at in _written_out("\n".join(texts), helpers, moment, as_written):
+                if (line, as_code, at) in seen:
                     continue
                 room -= 1 if line in lines else len(line)
                 if room < 0:
                     return "\n".join(lines)
-                seen.add((inner, at))
+                seen.add((line, as_code, at))
                 lines[line] = None
-                written.setdefault(at, []).append(inner)
+                written.setdefault((at, False), []).append(line)
+                if not line.endswith(as_code):
+                    written.setdefault((at, True), []).append(as_code)
         sources = written
     return "\n".join(lines)
 

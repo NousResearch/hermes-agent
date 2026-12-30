@@ -60,7 +60,7 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     const result = await actOnActivePreview({ kind: 'elements' })
 
     expect(result.success).toBe(false)
-    expect(result.error).toContain('open_preview')
+    expect(result.error).toContain('desktop_preview')
   })
 
   it('awaits page-owned thenables for inventories and settled actions before crossing Electron IPC', async () => {
@@ -997,7 +997,7 @@ describe('actOnActivePreview (drive_preview tool)', () => {
   })
 
   it('reports history verbs with no pane to drive', async () => {
-    expect((await actOnActivePreview({ kind: 'reload' })).error).toContain('open_preview')
+    expect((await actOnActivePreview({ kind: 'reload' })).error).toContain('desktop_preview')
   })
 
   const withPressedPane = (tag: string) => {

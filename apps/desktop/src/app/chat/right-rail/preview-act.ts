@@ -108,7 +108,7 @@ const UNDONE = new Map([
   ['type', 'typed']
 ])
 
-const NOTHING_OPEN = 'No live page is open in the in-app browser — open one with open_preview first.'
+const NOTHING_OPEN = 'No page is open in the in-app browser. Open one with desktop_preview (action=open) first.'
 
 const NAVIGATED =
   'The page stopped answering right after — it is probably navigating. Call elements to see where you landed.'

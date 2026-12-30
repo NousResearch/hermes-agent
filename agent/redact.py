@@ -1662,7 +1662,7 @@ _HOME_PREFIXES = ("$HOME/", "${HOME}/")
 def _is_secret_file_arg(arg: str) -> bool:
     """``.env``-style, shell rc or credential-store basename (``.netrc``, ``.pgpass``, ...)
     anywhere; ``credentials`` / ``config`` only under ``.aws`` (the bare names are too generic), and
-    ``config.yaml`` only under a ``.hermes`` directory, ``$HERMES_HOME``, or the resolved
+    ``config.yaml`` and the login files only under a ``.hermes`` directory, ``$HERMES_HOME``, or the resolved
     Hermes home (never arbitrary YAML). The resolved-home arm is what covers native Windows,
     where the home directory is ``%LOCALAPPDATA%\\hermes`` and carries no ``.hermes`` segment."""
     path = arg.strip("\"'").replace("\\", "/")
@@ -1687,7 +1687,8 @@ def _is_secret_file_arg(arg: str) -> bool:
         return True
     # ``config.yaml`` plus the ``config.yaml.good.<stamp>`` / ``.corrupt.<stamp>`` copies Hermes
     # writes under ``backups/config/`` — same contents, same secrets.
-    if parts[-1] != "config.yaml" and not parts[-1].startswith(("config.yaml.good.", "config.yaml.corrupt.")):
+    if parts[-1] not in ("config.yaml", "auth.json", "auth.json.corrupt", ".anthropic_oauth.json") \
+            and not parts[-1].startswith(("config.yaml.good.", "config.yaml.corrupt.")):
         return False
     return hermes_home or ".hermes" in parts[:-1] or _is_under_hermes_home(path)
 

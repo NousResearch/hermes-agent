@@ -1,12 +1,16 @@
 """An update leaves a running Desktop alone and installs the rebuilt app once it has quit."""
+import argparse
+import errno
 import json
 import os
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-from hermes_cli import desktop_parked_update, main_desktop
+from hermes_cli import desktop_parked_update, main_desktop, source_build
 from tests.hermes_cli.test_source_build import copy_freshness_scripts, stamp_product, use_host_node_as_pm_node
 from tests.waiting import wait_until
 
@@ -41,11 +45,21 @@ def _installed(desktop_dir):
     return json.loads(stamp.read_text(encoding="utf-8-sig"))["commit"]
 
 
+def _open_app(desktop_dir):
+    app = subprocess.Popen([str(desktop_dir / "release" / "linux-unpacked" / "hermes"), "120"])
+    wait_until(lambda: os.readlink(f"/proc/{app.pid}/exe").endswith("/hermes"), timeout=10)
+    return app
+
+
+def _quit(app):
+    app.terminate()
+    app.wait()
+
+
 @pytest.fixture
 def parked_under_running_desktop(desktop_dir):
-    app = subprocess.Popen([str(desktop_dir / "release" / "linux-unpacked" / "hermes"), "120"])
+    app = _open_app(desktop_dir)
     try:
-        wait_until(lambda: os.readlink(f"/proc/{app.pid}/exe").endswith("/hermes"), timeout=10)
         staging = main_desktop._desktop_staging_dir(desktop_dir)
         _pack(desktop_dir.parents[1], staging, "NEW")
         main_desktop._promote_staged_desktop_app(desktop_dir, staging)
@@ -74,3 +88,73 @@ def test_parked_build_is_not_installed_when_the_checkout_moved_on(desktop_dir, p
     parked_under_running_desktop.wait()
     assert desktop_parked_update._install_after_quit(desktop_dir) == 1
     assert _installed(desktop_dir) == "OLD"
+
+
+@pytest.fixture
+def builder(desktop_dir, monkeypatch):
+    """The real build and command paths over a stand-in for the pnpm steps; ``fail`` breaks packaging."""
+    root = desktop_dir.parents[1]
+    (desktop_dir / "package.json").write_text("{}", encoding="utf-8")
+    state = argparse.Namespace(tag="NEWER", fail=False)
+
+    def run(_root, cmd, *_args, **_kwargs):
+        if "builder" not in cmd:
+            return
+        if state.fail:
+            raise subprocess.CalledProcessError(1, cmd)
+        _pack(root, Path(cmd[-1].partition("=")[2]), state.tag)
+
+    monkeypatch.setattr("hermes_cli.main.PROJECT_ROOT", root)
+    monkeypatch.setattr(source_build, "run_in_custody", run)
+    monkeypatch.setattr(source_build, "prepare_source_dependencies", lambda *a, **k: None)
+    monkeypatch.setattr(source_build, "source_build_env", lambda *a, **k: dict(os.environ))
+    monkeypatch.setattr(main_desktop, "_desktop_launch_env", lambda _args: (dict(os.environ), []))
+    monkeypatch.setattr(main_desktop, "_register_linux_desktop_entry", lambda **_k: None)
+    return state
+
+
+def _force_build():
+    main_desktop.cmd_gui(argparse.Namespace(force_build=True, build_only=True))
+
+
+def test_failed_forced_rebuild_keeps_the_waiting_build(desktop_dir, builder, parked_under_running_desktop):
+    builder.fail = True
+    with pytest.raises(SystemExit) as failed:
+        _force_build()
+    assert failed.value.code == 1
+    assert parked_under_running_desktop.poll() is None
+
+    _quit(parked_under_running_desktop)
+    assert desktop_parked_update._install_after_quit(desktop_dir) == 0
+    assert _installed(desktop_dir) == "NEW"
+
+
+def test_failed_install_is_reported_and_the_build_kept_for_the_next_try(
+        desktop_dir, parked_under_running_desktop, monkeypatch, capsys):
+    _quit(parked_under_running_desktop)
+    parked = desktop_parked_update.parked_dir(desktop_dir)
+    rename = os.rename
+
+    def refuse_parked(src, dst):
+        if Path(src).parent == parked:
+            raise OSError(errno.EIO, "simulated")
+        rename(src, dst)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(os, "rename", refuse_parked)
+        assert desktop_parked_update._install_after_quit(desktop_dir) == 1
+    assert _installed(desktop_dir) == "OLD"
+    assert "It is kept" in capsys.readouterr().out
+
+    desktop_parked_update.install_before_launch(desktop_dir, builds_nothing=True)
+    assert _installed(desktop_dir) == "NEW"
+
+
+def test_waiter_stops_after_one_failed_install(desktop_dir, parked_under_running_desktop, tmp_path, monkeypatch):
+    _quit(parked_under_running_desktop)
+    tries = tmp_path / "tries"
+    code = f"import sys; open({str(tries)!r}, 'a').write('x'); sys.exit(1)"
+    monkeypatch.setattr("hermes_cli._launchers.runtime_command", lambda *a, **k: [sys.executable, "-c", code])
+    assert desktop_parked_update._wait(desktop_dir) == 1
+    assert tries.read_text(encoding="utf-8") == "x"
+    assert desktop_parked_update.is_parked(desktop_dir)

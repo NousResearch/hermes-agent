@@ -108,6 +108,7 @@ from tools.schemas import get_toolset_for_tool
 from tools.context import set_interrupt as _set_interrupt
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
 
+from agent.context_engine.host import shutdown_memory_and_context
 from agent.memory_provider import is_trivial_prompt
 from agent.client_lifecycle import ClientLifecycleMixin
 from agent.stream_delivery import StreamDeliveryMixin
@@ -943,16 +944,7 @@ class AIAgent(
     def shutdown_memory_provider(self, messages: list | None = None) -> None:
         """Shut down the memory provider and context engine at session end (idempotent: gateway cleanup and
         ``close()`` may both call it)."""
-        if getattr(self, "_memory_provider_shutdown", False):
-            return
-        self._memory_provider_shutdown = True
-        if self._memory_manager and self._memory_manager.claim_teardown(session_end=True):
-            try:
-                self._memory_manager.on_session_end(messages or [])
-            except Exception as e:
-                logger.warning("Memory provider on_session_end failed during shutdown: %s", e, exc_info=True)
-            _quietly(lambda: self._memory_manager.shutdown_all())
-        _notify_context_engine_session_end(self, messages)
+        shutdown_memory_and_context(self, messages, _notify_context_engine_session_end, _quietly)
 
     def commit_memory_session(self, messages: list | None = None) -> None:
         """End the session for memory and the context engine at a real boundary (/new, session switch,
@@ -1123,6 +1115,7 @@ class AIAgent(
                      else session_db.end_session(session_id, "agent_close"))
         if getattr(self, "_owns_session_db", False) and session_db is not None:
             self._owns_session_db = False
+            self._session_db = None
             # A registry-lent store's close() releases one reference, so the registry closes on the last caller.
             # See #90837.
             persistence, self.persistence = getattr(self, "persistence", None), None

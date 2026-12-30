@@ -194,6 +194,14 @@ Real session boundary (CLI exit, /reset, gateway expiry) — never per-turn.
 ContextEngine.on_session_end(session_id: str, messages: list[dict[str, Any]]) -> None
 ```
 
+### ContextEngine.shutdown [#context-engine-shutdown]
+
+Called when an agent holding this instance is torn down.
+
+```python
+ContextEngine.shutdown() -> None
+```
+
 ### ContextEngine.compaction_session [#context-engine-compaction-session]
 
 Host-owned `CompactionSession` for this engine: its window follows `context_length` and `threshold_tokens` (`agent.compaction.turn.runtime_bridge.engine_policy`); the host reads it for provider-stated window clamping and resets it at session boundaries. Engines need not touch it.

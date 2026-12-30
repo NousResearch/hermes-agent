@@ -1,10 +1,11 @@
 """The host half of the context engine contract: the agent an engine serves and the compaction attempts it hears."""
 
 import logging
+import threading
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, TypeGuard, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, TypeVar
 
 from .contract import (
     CompactionEnded,
@@ -27,6 +28,42 @@ if TYPE_CHECKING:
 PENDING_CONTEXT_ENGINE_NOTIFICATION = "_pending_context_engine_compression_notification"
 
 logger = logging.getLogger(__name__)
+
+_CONTEXT_ENGINE_SHUTDOWN_FALLBACK_LOCK = threading.Lock()
+
+
+def shutdown_memory_and_context(
+    agent: Any, messages: list | None, notify_session_end: Callable, quietly: Callable,
+) -> None:
+    """Preserve provider teardown ownership and always release the agent's engine."""
+    if getattr(agent, "_memory_provider_shutdown", False):
+        return
+    agent._memory_provider_shutdown = True
+    try:
+        if agent._memory_manager and agent._memory_manager.claim_teardown(session_end=True):
+            try:
+                agent._memory_manager.on_session_end(messages or [])
+            except Exception as e:
+                logger.warning("Memory provider on_session_end failed during shutdown: %s", e, exc_info=True)
+            quietly(lambda: agent._memory_manager.shutdown_all())
+        notify_session_end(agent, messages)
+    finally:
+        shutdown_context_engine(agent)
+
+
+def shutdown_context_engine(agent: Any) -> None:
+    """Select teardown once under the lock; invoke outside it for re-entrant plugins."""
+    engine = None
+    lock = getattr(agent, "_context_engine_shutdown_lock", _CONTEXT_ENGINE_SHUTDOWN_FALLBACK_LOCK)
+    with lock:
+        if not getattr(agent, "_context_engine_shutdown", False):
+            agent._context_engine_shutdown = True
+            engine = getattr(agent, "context_compressor", None)
+    if engine is not None:
+        try:
+            engine.shutdown()
+        except Exception:
+            logger.debug("Context engine shutdown failed", exc_info=True)
 
 
 class EngineOwner(Protocol):

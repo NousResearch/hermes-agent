@@ -186,12 +186,14 @@ def _engine_compress(engine, head, tail, messages, request, memory_context):
 
 
 def _end_engine(owner, session_id, messages):
-    """End a one-off engine's session, then close the SessionDB it was bound with."""
+    """End a one-off engine's session, release what it opened, then close the SessionDB it was bound with."""
+    from agent.context_engine import shutdown_context_engine
     from agent.compaction.conversation_compression import close_context_engine_session_db
     try:
         owner.context_compressor.on_session_end(session_id, messages)
     except Exception:  # health: allow BLE001 -- releasing a one-off engine must not fail /compress
         logger.warning('context engine on_session_end failed', exc_info=True)
+    shutdown_context_engine(owner)
     close_context_engine_session_db(owner)
 
 

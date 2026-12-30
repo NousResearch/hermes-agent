@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.builtin.files.models import PatchResult
 
+from tools.builtin.files import native
 from tools.builtin.files.models import PatchResult, _ending_of_line_at
 
 
@@ -242,6 +243,12 @@ def _entry_refusal(op: PatchOperation, file_ops: Any) -> Optional[str]:
     return None
 
 
+def _read_only(path: str, file_ops: Any) -> bool:
+    """Whether this machine's writer will refuse ``path`` because the user made the file read-only."""
+    enabled = getattr(file_ops, "_native_read_enabled", None)
+    return bool(enabled and enabled()) and native.is_read_only(file_ops._native_path(file_ops._expand_path(path)))
+
+
 def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> list[str]:
     """Dry-run every operation -> error strings (empty = safe). UPDATE hunks are simulated in
     order so later hunks see post-earlier-hunk content, exactly as apply will."""
@@ -252,6 +259,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     # keyed by _overlay_key so path aliases share one entry.
     pending_content: dict = {}
     removed_paths: set = set()
+    moved_from: dict = {}  # a moved file keeps its mode, so its writability is asked at the path it has on disk
 
     def _read_checked(path: str) -> tuple[Optional[str], Optional[str], bool]:
         """(content, error, too_large): too_large means the file exists on disk but is past
@@ -286,9 +294,14 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
 
     def _validate_update(op: PatchOperation) -> None:
         nonlocal real_change_count
+        key = _overlay_key(op.file_path, file_ops)
+        on_disk = moved_from.get(key) or (None if key in pending_content else op.file_path)
         simulated, read_err = _read(op.file_path)
         if read_err or simulated is None:
             errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
+            return
+        if on_disk and _read_only(on_disk, file_ops):
+            errors.append(f"{op.file_path}: Permission denied (the file is read-only)")
             return
         for hunk_index, hunk in enumerate(op.hunks, start=1):
             search_lines, replace_lines = _split_hunk(hunk)
@@ -355,7 +368,10 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
             elif dst_taken:
                 errors.append(f"{op.new_path}: {dst_taken}")
             elif not src_err:  # only a cleanly-validated move updates the overlay
-                pending_content[_overlay_key(op.new_path, file_ops)] = src_content if src_content is not None else ""
+                src_key, new_key = _overlay_key(op.file_path, file_ops), _overlay_key(op.new_path, file_ops)
+                if src_key in moved_from or src_key not in pending_content:
+                    moved_from[new_key] = moved_from.pop(src_key, op.file_path)
+                pending_content[new_key] = src_content if src_content is not None else ""
                 _remove(op.file_path)
         elif op.operation == OperationType.ADD:
             # An Add must create a NEW file. If the target already exists, write_file

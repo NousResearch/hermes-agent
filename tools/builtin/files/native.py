@@ -8,6 +8,7 @@ turns both off).  Semantics mirror the shell scripts they replace; anything they
 (a FIFO, a device, an unexpected error) returns None and the caller takes the shell path.
 """
 import contextlib
+import errno
 import hashlib
 import os
 import secrets
@@ -69,6 +70,11 @@ def read_capped(path: str, limit: int) -> Optional[bytes]:
     return data if len(data) == st.st_size else None
 
 
+def is_read_only(path: str) -> bool:
+    """An existing file this user may not write; ``atomic_write`` refuses it."""
+    return os.path.exists(path) and not os.access(path, os.W_OK)
+
+
 def atomic_write(path: str, data: bytes) -> Optional[str]:
     """Replace ``path`` with ``data`` atomically; None on success, else an error message.
 
@@ -79,7 +85,10 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
 
     The temp holds its final mode before the first byte lands: an existing target's temp is created
     0o600 and ``fchmod``-ed to the target's mode, so a private file's new contents are never readable
-    through a wider temp (the shell script's ``mktemp`` 0600 temp gave the same guarantee)."""
+    through a wider temp (the shell script's ``mktemp`` 0600 temp gave the same guarantee).
+
+    A rename needs only the directory's permission, so a file the user made read-only is refused first,
+    as a plain ``open(path, "w")`` would."""
     target = os.path.realpath(path) if os.path.islink(path) else path
     if os.path.isdir(target):
         return f"{target} {DIRECTORY_TARGET_ERROR}"
@@ -90,6 +99,8 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
             mode: Optional[int] = stat.S_IMODE(os.stat(target).st_mode)
         except FileNotFoundError:
             mode = None
+        if is_read_only(target):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), target)
         tmp = os.path.join(parent, f".hermes-tmp.{secrets.token_hex(6)}")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
                      0o666 if mode is None else 0o600)

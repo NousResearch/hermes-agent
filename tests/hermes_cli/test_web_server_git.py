@@ -345,7 +345,7 @@ def test_revert_flattened_rename(client, repo, target):
     assert _staged_names(repo) == []
 
 
-@pytest.mark.skipif(os.name == "nt", reason="directory symlink privileges")
+@pytest.mark.platforms("posix")
 def test_revert_preserves_symlink_at_rename_parent(client, repo):
     parent = repo / "run"
     parent.mkdir()

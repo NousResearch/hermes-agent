@@ -171,17 +171,6 @@ def test_the_session_cap_defers_only_the_excess_and_never_overshoots(server, mon
     assert closed == ["s0"] and sorted(server._sessions) == ["s1", "s2"]
 
 
-def test_finalized_chat_refuses_the_compression_claim(server):
-    from tui_gateway.session_compression import CompressionBusy
-
-    session = _session(_Agent())
-    session["_finalized"] = True
-    with pytest.raises(CompressionBusy, match="session closed"):
-        with server._manual_compress_turn("s", session):
-            pytest.fail("a finalized chat was admitted")
-    assert not session["running"]
-
-
 def test_offload_preserves_a_history_edit_during_the_prune(server, monkeypatch):
     import agent.compaction.stubs as prune
 

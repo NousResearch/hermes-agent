@@ -37,8 +37,13 @@ provider is activated by *name* (`memory.provider`), so shadowing would
 silently redirect the agent's memory rather than merely override a tool.
 :::
 
-Discovery only *enumerates* — it never imports a provider. Nothing runs until
-`memory.provider` names it.
+Discovery only *enumerates* — it never imports a provider. Nothing runs until the
+provider is turned on: `memory.provider` or `plugins.enabled` names it, and
+`plugins.disabled` does not. Until then `hermes memory status`, the setup picker, the
+dashboard and Desktop list it from its manifest `description` and do not run its
+`external_dependencies` checks, so give it a clear one-line description. Naming one
+provider (picking it, `hermes memory setup <name>`, opening its settings) loads and
+checks that one.
 
 Entry-point discovery does not install packages. Do not inject a provider into
 Hermes's selected environment with pip. On PM-managed installations, ship a

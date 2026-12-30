@@ -615,7 +615,7 @@ export function PreviewPane({
 
     if (guest) {
       const { url } = guestPage(webviewRef.current, draft.pageUrl)
-      await syncAnnotatePins(guest, stack.pins, url, url !== draft.pageUrl).catch(() => undefined)
+      await syncAnnotatePins(guest, stack.pins, url).catch(() => undefined)
       await hideAnnotateDraft(guest).catch(() => undefined)
     }
   }, [annotateGuest, draftNote])

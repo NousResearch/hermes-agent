@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { annotateInPage, type AnnotateInPage, annotateInPageSource } from './in-page'
+import { annotateInPage, type AnnotateInPage, annotateInPageSource, type AnnotatePinChrome } from './in-page'
 
 afterEach(() => {
   document.body.replaceChildren()
@@ -604,6 +604,163 @@ describe('annotate on every kind of page', () => {
     // Its own element is still the one the comment is about.
     api.showPins([{ kind: 'element', number: 2, rect: { ...rect, y: 100 } }])
     expect(mark(2)).toBe('100px')
+    api.showPins([])
+    api.teardown()
+  })
+
+  const pick = (event: Awaited<ReturnType<AnnotateInPage['wait']>>, number: number): AnnotatePinChrome => {
+    if (event.type === 'pick-element') {
+      const { inside, selector, text } = event.identity
+
+      return { inside, kind: 'element', number, rect: event.rect, selector, text }
+    }
+
+    if (event.type !== 'pick-area') {
+      throw new Error(event.type)
+    }
+
+    return { kind: 'area', number, page: event.page, rect: event.rect }
+  }
+
+  const again = (api: AnnotateInPage, pins: AnnotatePinChrome[]) => {
+    api.teardown()
+    const next = start()
+    next.showPins(pins)
+
+    return next
+  }
+
+  it.each([
+    ['two areas on the background', [[10, 20], [60, 50]], [[310, 210], [350, 240]], ['20px', '210px']],
+    ['an area, then a button', [[10, 20], [60, 50]], [[300, 200], [300, 200]], ['20px', '200px']],
+    ['a button, then an area', [[300, 200], [300, 200]], [[10, 20], [60, 50]], ['200px', '20px']]
+  ])('keeps each mark in its place when the next is saved: %s', async (_name, first, second, places) => {
+    window.document.body.innerHTML = '<button>Buy</button>'
+    const button = window.document.querySelector('button')!
+    boxed(button, 300, 200)
+    window.document.elementFromPoint = (x, y) => (x === 300 && y === 200 ? button : window.document.body)
+    let api = start()
+    const pins = [pick(await press(api, first[0], first[1]), 1)]
+    api.showPins(pins)
+    pins.push(pick(await press(api, second[0], second[1]), 2))
+    api.showPins(pins)
+    expect([mark(1), mark(2)]).toEqual(places)
+
+    api = again(api, pins)
+    expect([mark(1), mark(2)]).toEqual(places)
+    api.showPins([])
+    api.teardown()
+  })
+
+  it('does not take the next sibling for an element that is gone, marked itself or not', async () => {
+    window.document.body.innerHTML = '<p>One</p><p>Two</p><p>Two</p>'
+    const rows = Array.from(window.document.querySelectorAll('p'))
+    rows.forEach((row, i) => boxed(row, 0, i * 100))
+    let api = start()
+    const pins: AnnotatePinChrome[] = []
+
+    for (const i of [0, 1]) {
+      over(window.document, rows[i])
+      pins.push(pick(await press(api), i + 1))
+      api.showPins(pins)
+    }
+
+    rows[0].remove()
+    api.relocate()
+    expect([mark(1), mark(2)]).toEqual(['hidden', '100px'])
+
+    // The third says the same as the second, and is not its new copy either.
+    rows[1].remove()
+    api.relocate()
+    expect([mark(1), mark(2)]).toEqual(['hidden', 'hidden'])
+    api = again(api, pins)
+    expect([mark(1), mark(2)]).toEqual(['hidden', 'hidden'])
+    api.showPins([])
+    api.teardown()
+  })
+
+  it.each([false, true])(
+    'keeps an area, and follows the new copy of what it is on (comment mode stopped: %s)',
+    async stopped => {
+      window.document.body.innerHTML = '<div><button>Buy</button></div>'
+      const button = window.document.querySelector('button')!
+      const at = boxed(button, 0, 100)
+      over(window.document, button)
+      let api = start()
+      const pins = [pick(await press(api, [10, 105], [60, 115]), 1)]
+      api.showPins(pins)
+
+      if (stopped) {
+        api.teardown()
+      }
+
+      button.remove()
+
+      if (!stopped) {
+        api.relocate()
+        expect(mark(1)).toBe('105px')
+      }
+
+      const copy = button.cloneNode(true) as Element
+      at.y = 0
+      boxed(copy, 0, 300)
+      window.document.querySelector('div')!.append(copy)
+      api = again(api, pins)
+      expect(mark(1)).toBe('305px')
+      api.showPins([])
+      api.teardown()
+    }
+  )
+
+  it.each([false, true])('follows an area in a scrolled box after another page and back (drawn anew: %s)', async anew => {
+    window.document.body.innerHTML = '<div style="overflow:auto"><p>Text</p></div>'
+    boxed(window.document.querySelector('div')!, 0, 0, 300, 400)
+    let text = window.document.querySelector('p')!
+    let at = boxed(text, 0, 100, 200, 60)
+    over(window.document, text)
+    const api = start()
+    const pin = pick(await press(api, [10, 110], [60, 140]), 1)
+    // Saved with the page already elsewhere.
+    api.showPins([{ ...pin, away: true }])
+    expect(window.document.querySelector('hermes-annotate')!.shadowRoot!.querySelector('[data-annotate-pin]')).toBeNull()
+
+    if (anew) {
+      const copy = text.cloneNode(true) as HTMLParagraphElement
+      at = boxed(copy, 0, 100, 200, 60)
+      text.replaceWith(copy)
+      text = copy
+    }
+
+    api.showPins([pin])
+    at.y = 40
+    api.relocate()
+    expect(mark(1)).toBe('50px')
+    api.showPins([])
+    api.teardown()
+  })
+
+  it('looks for the elements of several missing marks in one walk, and not on every frame', async () => {
+    window.document.body.innerHTML = '<b>1</b><b>2</b><b>3</b>'
+    const rows = Array.from(window.document.querySelectorAll('b'))
+    const api = start()
+    const pins: AnnotatePinChrome[] = []
+
+    for (const row of rows) {
+      boxed(row, 0, 50)
+      over(window.document, row)
+      pins.push(pick(await press(api), pins.length + 1))
+      api.showPins(pins)
+    }
+
+    rows.forEach(row => row.remove())
+    const walks = vi.spyOn(window.document, 'querySelectorAll')
+
+    for (let frame = 0; frame < 15; frame++) {
+      api.relocate()
+    }
+
+    expect(walks.mock.calls.filter(([selector]) => selector === '*')).toHaveLength(1)
+    walks.mockRestore()
     api.showPins([])
     api.teardown()
   })

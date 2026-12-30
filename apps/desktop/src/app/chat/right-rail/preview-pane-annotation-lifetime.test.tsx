@@ -142,9 +142,26 @@ describe('annotation document lifetime', () => {
     }
 
     await go('https://example.com/two')
-    expect(marks.at(-1)).toContain('showPins([]')
+    expect(marks.at(-1)).toContain('"away":true')
     await go('https://example.com/one')
     expect(marks.at(-1)).toContain('"number":1')
+    expect(marks.at(-1)).not.toContain('"away"')
+  })
+
+  it('hands the page the draft for its mark also when the address changed since the pick', async () => {
+    const { captured, marks, pick, rendered, webview } = await setup()
+    let url = 'https://example.com/page#one'
+    Object.assign(webview, { getURL: () => url })
+    await act(async () => pick.resolve(area))
+    await act(async () => captured.resolve('data:image/png;base64,AA=='))
+    const form = await rendered.findByRole('form', { name: 'Comment 1' })
+    url = 'https://example.com/page#two'
+    await act(async () => void webview.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { url })))
+    expect(marks.at(-1)).toContain('[], true)')
+    await act(async () => void fireEvent.submit(form))
+
+    expect(marks.at(-1)).toContain('"number":1')
+    expect(marks.at(-1)).toContain('], false)')
   })
 
   it.each(['document-commit', 'conversation-change'])(

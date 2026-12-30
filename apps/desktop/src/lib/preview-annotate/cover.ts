@@ -164,6 +164,33 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
     return hidden
   }
 
+  /** Text that a style sheet writes around `el`, and draws outside its box:
+   *  nothing says where that is. An icon and its small margin stay inside. */
+  const strays = (el: Element, host: CSSStyleDeclaration, pseudo: string): boolean => {
+    const style = (el.ownerDocument.defaultView || win!).getComputedStyle(el, pseudo)
+    const { content, display, position, visibility } = style
+    const px = (name: string): number => parseFloat(style.getPropertyValue(name)) || 0
+    const set = (name: string): boolean => !/^(none|auto|)$/.test(style.getPropertyValue(name))
+
+    if (!content || /^(none|normal|"\s*")$/.test(content) || display === 'none' || visibility === 'hidden') {
+      return false
+    }
+
+    return (
+      /^(absolute|fixed|sticky)$/.test(position) ||
+      host.display === 'contents' ||
+      (visibility === 'visible' && host.visibility !== 'visible') ||
+      ['transform', 'translate', 'rotate', 'scale', 'offset-path'].some(set) ||
+      (position === 'relative' && ['top', 'right', 'bottom', 'left'].some(side => Math.abs(px(side)) > 2)) ||
+      ['top', 'right', 'bottom', 'left'].some(side => px(`margin-${side}`) < -2 || px(`margin-${side}`) > 16) ||
+      Math.abs(px('vertical-align')) > 4 ||
+      (host.display === 'inline' && (set('float') || px('font-size') > 1.5 * (parseFloat(host.fontSize) || Infinity))) ||
+      // It has run out of a box that does not grow.
+      el.scrollWidth > el.clientWidth + 1 ||
+      el.scrollHeight > el.clientHeight + 1
+    )
+  }
+
   /** What `node` is drawn with, the page in a frame of this site included. */
   const drawnIn = (node: Node): ArrayLike<Node> => {
     const page = isFrame(node as Element) ? (node as HTMLIFrameElement).contentDocument : null
@@ -221,16 +248,34 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
     }
 
     const tree = secrets.plant(doc)
-    const els: Element[] = []
+    const secret = new Set<Element>()
+    const take = (el: Element) => secrets.isSecretControl(el) && secret.add(el)
 
     // One simple selector at a time, which the browser answers fastest.
     for (const kind of ['input', 'textarea', 'select', 'output', '[data-secret]', '[autocomplete]']) {
-      secrets.search(tree, kind).forEach(el => secrets.isSecretControl(el) && els.push(el))
+      secrets.search(tree, kind).forEach(take)
     }
 
-    if (!els.length) {
+    // A wrapper that calls itself a password box makes one of all in it that
+    // has a value: a button or a component of the page's own just as well.
+    const takeAll = (from: Node) => {
+      const nodes = drawnIn(from)
+
+      for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].nodeType === 1) {
+          take(nodes[i] as Element)
+          takeAll(nodes[i])
+        }
+      }
+    }
+
+    secrets.search(tree, '[type="password" i]').forEach(el => el.localName === 'input' || takeAll(el))
+
+    if (!secret.size) {
       return boxes
     }
+
+    const els = Array.from(secret)
 
     const tied = secrets.ties(doc)
     gatherTied(doc.documentElement, tied, els, false)
@@ -293,13 +338,8 @@ export function coverKit(doc: Document, win: null | Window, secrets: SecretKit, 
         add(el, secrets.above(el), style.position, Element.prototype.getClientRects.call(el), spread)
       }
 
-      for (const pseudo of ['::before', '::after']) {
-        const { content, position } = (el.ownerDocument.defaultView || win).getComputedStyle(el, pseudo)
-
-        // Text the style sheet puts elsewhere: nothing says where that is.
-        if (/^(absolute|fixed)$/.test(position) && content && !/^(none|normal|"")$/.test(content)) {
-          throw new Error('cannot tell where to cover')
-        }
+      if (style.display !== 'none' && ['::before', '::after'].some(pseudo => strays(el, style, pseudo))) {
+        throw new Error('cannot tell where to cover')
       }
 
       const nodes = drawnIn(el)

@@ -14,7 +14,7 @@
 import { visibilityKit } from '../preview-act/visibility'
 import type { VisibilityKit } from '../preview-act/visibility'
 import { secretKit } from '../preview-secret'
-import type { SecretKit } from '../preview-secret'
+import type { PageTree, SecretKit } from '../preview-secret'
 
 import { coverKit } from './cover'
 import type { CoverKit } from './cover'
@@ -56,10 +56,19 @@ export interface AnnotatePinChrome {
   /** The frames and components `selector` is in, as the pick named them. */
   inside?: string
   selector?: string
+  /** What the element said, to tell it from one that took over its place. */
+  text?: string
+  /** Left on another page: not shown, but still followed when that is back. */
+  away?: boolean
 }
+
+/** How to find an element again. */
+type Trail = Pick<AnnotatePinChrome, 'inside' | 'selector' | 'text'>
 
 /** What a mark on the page follows. */
 interface Track {
+  /** What a dragged area is on, for when the page draws that anew. */
+  anchor?: Trail
   el: Element | null
   /** Where in `el` a dragged area starts. Absent: the mark is `el`'s own box. */
   off?: { x: number; y: number }
@@ -67,12 +76,26 @@ interface Track {
 }
 
 interface LivePin extends Track {
+  away?: boolean
+  /** It was scrolled out of sight when last seen. */
+  cut?: boolean
+  /** When its element was last looked for in vain. */
+  looked?: number
   number: number
+  /** The last pass that found its element in the page (`Births.pass`). */
+  seen?: number
   /** As the host named it, to know the same pin again in a later session. */
   rect: AnnotatePageRect
-  inside?: string
-  selector?: string
+  trail: Trail
   wrap: HTMLElement
+}
+
+/** Which nodes came into the page during which pass over the marks. */
+interface Births {
+  at: WeakMap<Node, number>
+  note: (records: MutationRecord[]) => void
+  pass: number
+  watch: MutationObserver
 }
 
 export interface AnnotateInPage {
@@ -168,7 +191,7 @@ function annotateInPageCore(
   let liveDraft: Track | null = null
   // Marks outlive the session that made them, so that starting again finds the
   // very elements and not whatever their selectors match by then.
-  const shelf = win as unknown as { __hermesAnnotatePins?: LivePin[] } | null
+  const shelf = win as unknown as { __hermesAnnotateBirths?: Births; __hermesAnnotatePins?: LivePin[] } | null
   let livePins: LivePin[] = (shelf && shelf.__hermesAnnotatePins) || []
   let raf = 0
   let lastDraftKey = ''
@@ -256,21 +279,36 @@ function annotateInPageCore(
       : at
   }
 
-  /** The one element `selector` means on this page, frames and components
-   *  included, or null when it means none or several. */
-  const only = (selector: string): Element | null => {
-    try {
-      const found = secrets.deepQuery(doc, selector)
+  /** One walk of the page serves every lookup made in the same go. */
+  let tree: null | PageTree = null
+  let going = 0
 
-      return found.length === 1 ? found[0] : null
-    } catch {
-      return null
+  const inOneGo = <T,>(work: () => T): T => {
+    going++
+
+    try {
+      return work()
+    } finally {
+      tree = --going ? tree : null
     }
   }
 
+  /** The one element `selector` means on this page, frames and components
+   *  included, or null when it means none or several. */
+  const only = (selector: string): Element | null =>
+    inOneGo(() => {
+      try {
+        const found = secrets.search((tree ??= secrets.plant(doc)), selector)
+
+        return found.length === 1 ? found[0] : null
+      } catch {
+        return null
+      }
+    })
+
   /** The element a pin was left on, looked for in its own frame or component:
    *  its twins have the same markup. */
-  const pinned = ({ inside, selector }: { inside?: string; selector?: string }): Element | null => {
+  const pinned = ({ inside, selector }: Trail): Element | null => {
     if (!selector || !inside) {
       return selector ? only(selector) : null
     }
@@ -511,14 +549,14 @@ function annotateInPageCore(
     const html = clone ? budgetHtml(clone.outerHTML || '') : `<${tag}>[redacted]</${tag}>`
     const text = (clone ? clone.textContent || '' : '[redacted]').replace(/\s+/g, ' ').trim()
 
-    return {
+    return inOneGo(() => ({
       css: readCss(el),
       html,
       inside: insideOf(el),
       selector: cssPath(el),
       tag,
       text: text.length > 80 ? `${text.slice(0, 79)}…` : text
-    }
+    }))
   }
 
   /** The page's element at a point, also inside components and same-site
@@ -574,24 +612,117 @@ function annotateInPageCore(
     })
   }
 
+  /** Follow what comes into the page for as long as it has marks, also while
+   *  comment mode is off. */
+  const births = (): Births | undefined => {
+    const Observer = win && (win as unknown as { MutationObserver?: typeof MutationObserver }).MutationObserver
+
+    if (shelf && Observer && !shelf.__hermesAnnotateBirths) {
+      const at = new WeakMap<Node, number>()
+
+      const note = (records: MutationRecord[]) => {
+        for (const { addedNodes } of records) {
+          for (let i = 0; i < addedNodes.length; i++) {
+            at.set(addedNodes[i], born.pass)
+          }
+        }
+      }
+
+      const born: Births = { at, note, pass: 1, watch: new Observer(note) }
+      shelf.__hermesAnnotateBirths = born
+    }
+
+    return shelf?.__hermesAnnotateBirths
+  }
+
+  const follow = (el: Element) => {
+    for (let at: Element | null = el; at; at = holderOf(at)) {
+      births()?.watch.observe(at.getRootNode(), { childList: true, subtree: true })
+    }
+  }
+
+  /** Did `el` come into the page after the mark's own element was last there?
+   *  One that was there beside it is another, whatever its selector says now. */
+  const isNew = (el: Element, pin: LivePin): boolean => {
+    if (!pin.el || el.ownerDocument !== pin.el.ownerDocument) {
+      return true
+    }
+
+    for (let at: Node | null = el; at; at = at.parentNode || (at as ShadowRoot).host || null) {
+      if ((births()?.at.get(at) ?? 0) > (pin.seen ?? 0)) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  const opening = (el: Element): string => {
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim()
+
+    return text.length > 80 ? `${text.slice(0, 79)}…` : text
+  }
+
+  const says = (el: Element, text: string | undefined): boolean => {
+    const now = (el.textContent || '').replace(/\s+/g, ' ').trim()
+
+    return !text || text.includes('[redacted]') || (text.endsWith('…') ? now.startsWith(text.slice(0, -1)) : now === text)
+  }
+
+  /** The new copy of a mark's element, once the page has put one up. */
+  const successor = (pin: LivePin): Element | null => {
+    const el = pinned(pin.trail)
+    const taken = livePins.some(other => other !== pin && other.el === el && !other.off)
+
+    return el && !(taken && !pin.off) && isNew(el, pin) && says(el, pin.trail.text) ? el : null
+  }
+
   const settle = (pin: LivePin) => {
-    // A framework can swap the element for a new copy. Its mark moves over, and
-    // stays away while there is none rather than pointing at something else.
-    // The same for a page that puts it up only after its address changed.
-    if (!pin.el || !visibility.live(pin.el)) {
-      pin.el = pinned(pin) || pin.el
+    const now = Date.now()
+    let here = !!pin.el && visibility.live(pin.el)
+
+    // A framework can swap the element for a new copy, and a page can put it up
+    // only after its address changed. Looked for now and then, not every frame.
+    if (!here && pin.trail.selector && Math.abs(now - (pin.looked ?? 0)) >= 250) {
+      const el = successor(pin)
+      pin.looked = el ? undefined : now
+      pin.el = el || pin.el
+      here = !!el
+
+      if (el) {
+        follow(el)
+      }
     }
 
     const rect = viewOf(pin)
-    const gone = !!pin.el && (!visibility.live(pin.el) || cutOff(pin.el, rect))
+
+    if (here) {
+      pin.cut = cutOff(pin.el!, rect)
+      pin.seen = births()?.pass
+    }
+
+    // An area has a place of its own to fall back to. An element's mark stays
+    // away while there is none, rather than pointing at something else.
+    const away = here || pin.off ? pin.cut : !!(pin.el || pin.trail.selector)
 
     pin.page = toPage(rect)
     place(pin.wrap, rect)
-    style(pin.wrap, { display: gone ? 'none' : 'block' })
+    style(pin.wrap, { display: away ? 'none' : 'block' })
+  }
+
+  const settleAll = () => {
+    const born = livePins.length ? births() : undefined
+
+    born?.note(born.watch.takeRecords())
+    inOneGo(() => livePins.forEach(pin => pin.away || settle(pin)))
+
+    if (born) {
+      born.pass++
+    }
   }
 
   const relocate = () => {
-    livePins.forEach(settle)
+    settleAll()
 
     if (liveDraft && draftBox && draftBox.style.getPropertyValue('display') !== 'none') {
       const rect = viewOf(liveDraft)
@@ -802,7 +933,12 @@ function annotateInPageCore(
       const el = underPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
       const at = el && box(el)
 
-      liveDraft = { el, off: at ? { x: rect.x - at.x, y: rect.y - at.y } : undefined, page: toPage(rect) }
+      liveDraft = {
+        anchor: el ? inOneGo(() => ({ inside: insideOf(el), selector: cssPath(el), text: opening(el) })) : undefined,
+        el,
+        off: at ? { x: rect.x - at.x, y: rect.y - at.y } : undefined,
+        page: toPage(rect)
+      }
       lastDraftKey = ''
       emit({ page: liveDraft.page, rect, type: 'pick-area' })
 
@@ -921,31 +1057,45 @@ function annotateInPageCore(
       const old = previous.find(
         item => item.number === pin.number && item.rect.x === pin.rect.x && item.rect.y === pin.rect.y
       )
-      const known: null | Track = !keepDraft && liveDraft && !(old?.el && visibility.live(old.el)) ? liveDraft : (old ?? null)
-      const el = (known && known.el) || pinned(pin)
+      // Only the comment just saved, the last one, is what the draft was on.
+      const known: null | Track = (!keepDraft && pin === pins[pins.length - 1] && liveDraft) || old || null
       const wrap = doc.createElement('div')
 
       const live: LivePin = {
-        el,
-        inside: pin.inside,
+        ...known,
+        away: pin.away,
+        el: known?.el ?? null,
+        looked: undefined,
         number: pin.number,
-        off: known?.off,
         page: known?.page || pin.page || toPage(pin.rect),
         rect: pin.rect,
-        selector: pin.selector,
+        trail: known?.anchor ?? { inside: pin.inside, selector: pin.selector, text: pin.text },
         wrap
       }
 
       wrap.setAttribute('data-annotate-pin', String(pin.number))
       paintOutline(wrap, true)
       wrap.appendChild(makeMarker(pin.number))
-      pinsLayer.appendChild(wrap)
-      settle(live)
       livePins.push(live)
+
+      if (!live.away) {
+        pinsLayer.appendChild(wrap)
+      }
+
+      if (live.el) {
+        follow(live.el)
+      }
     }
+
+    settleAll()
 
     if (shelf) {
       shelf.__hermesAnnotatePins = livePins
+
+      if (!livePins.length) {
+        shelf.__hermesAnnotateBirths?.watch.disconnect()
+        shelf.__hermesAnnotateBirths = undefined
+      }
     }
 
     if (!keepDraft) {

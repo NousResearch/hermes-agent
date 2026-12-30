@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type AnnotateInPage, annotateInPageSource } from './in-page'
 
@@ -119,6 +119,67 @@ describe('what a picture of the page covers', () => {
 
     expect(await api.beginCapture()).toBe(true)
     expect(lids()).toEqual([[0, 0, 402, 102]])
+    api.endCapture()
+  })
+
+  it('covers controls of any kind in a wrapper that calls itself a password box', async () => {
+    const api = page('<div type="password"><button value="x">x</button></div><my-key type="password"></my-key>')
+    const [wrapper, component] = Array.from(document.body.children)
+    const shadow = component.attachShadow({ mode: 'open' })
+    shadow.innerHTML = '<p><button value="x">x</button></p>'
+    boxed(wrapper.firstElementChild!, [10, 10, 100, 20])
+    boxed(shadow.querySelector('button')!, [10, 60, 100, 20])
+
+    expect(await api.beginCapture()).toBe(true)
+    expect(lids()).toEqual([
+      [8, 8, 104, 24],
+      [8, 58, 104, 24]
+    ])
+    api.endCapture()
+  })
+
+  it.each([
+    ['an icon with a small margin', { content: '"*"', marginRight: '4px' }, true],
+    ['one that is not drawn', { display: 'none', position: 'absolute' }, true],
+    ['absolute', { position: 'absolute' }, false],
+    ['relative and moved', { position: 'relative', top: '100px' }, false],
+    ['transformed', { transform: 'matrix(1, 0, 0, 1, 0, 100)' }, false],
+    ['translated', { translate: '0px 100px' }, false],
+    ['on a path', { 'offset-path': 'path("M 0 0 L 9 9")' }, false],
+    ['far off by its margin', { marginTop: '100px' }, false],
+    ['pulled out by its margin', { marginLeft: '-60px' }, false],
+    ['seen while its element is not', { visibility: 'visible' }, false]
+  ])('text that a style sheet puts beside a secret: %s', async (name, written, taken) => {
+    const api = page('<b data-secret>x</b>')
+    const secret = document.querySelector('b')!
+    boxed(secret, [10, 10, 100, 20])
+    secret.style.visibility = name.startsWith('seen') ? 'hidden' : 'visible'
+    const real = window.getComputedStyle.bind(window)
+
+    const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      if (!pseudo) {
+        return real(el)
+      }
+
+      const { style } = document.createElement('i')
+      const values: Record<string, string> = { content: '"secret"', visibility: 'inherit', ...written }
+
+      return new Proxy(style, {
+        get: (_target, key) =>
+          key === 'getPropertyValue'
+            ? (property: string) =>
+                values[property] ?? values[property.replace(/-(.)/g, (_all, letter: string) => letter.toUpperCase())] ?? ''
+            : (values[String(key)] ?? '')
+      })
+    })
+
+    if (taken) {
+      expect(await api.beginCapture()).toBe(true)
+    } else {
+      await expect(api.beginCapture()).rejects.toThrow('cannot tell where to cover')
+    }
+
+    spy.mockRestore()
     api.endCapture()
   })
 

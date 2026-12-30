@@ -29,6 +29,30 @@ it('still knows after a reload which chat a new chat became, whatever chat is re
   expect(after.draftedSession(after.freshDraftScope())).toBeUndefined()
 })
 
+it('keeps what was typed in the next new chat through a second reload', async () => {
+  const before = await reload()
+  before.recordDraftedSession(before.rotateFreshDraftKey(), 'chat-a')
+
+  const first = await reload()
+  const next = first.freshDraftScope()
+  first.stashSessionDraft(null, 'not sent yet', [])
+
+  const second = await reload()
+  expect(second.freshDraftScope()).toBe(next)
+  expect(second.takeSessionDraft(null).text).toBe('not sent yet')
+})
+
+it('keeps the unsent words of this window when another one starts a new chat', async () => {
+  const mine = await reload()
+  const key = mine.freshDraftScope()
+  mine.stashSessionDraft(null, 'words of this window', [])
+  window.localStorage.setItem('hermes.desktop.freshDraftKey', '__new__:of-another-window')
+
+  const after = await reload()
+  expect(after.freshDraftScope()).toBe(key)
+  expect(after.takeSessionDraft(null).text).toBe('words of this window')
+})
+
 it('keeps the key of a new chat that was not sent, and with it what was typed there', async () => {
   const fresh = (await reload()).rotateFreshDraftKey()
 

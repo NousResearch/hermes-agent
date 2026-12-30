@@ -59,8 +59,8 @@ describe('preview annotate host', () => {
       'http://site.test/one'
     )
 
-    expect(executeJavaScript.mock.calls[0][0]).toContain('"number":1')
-    expect(executeJavaScript.mock.calls[0][0]).not.toContain('"number":2')
+    expect(executeJavaScript.mock.calls[0][0]).toContain('[{"kind":"area","number":1,')
+    expect(executeJavaScript.mock.calls[0][0]).toContain('{"away":true,"kind":"area","number":2,')
   })
 
   it('pads the element crop before capture', async () => {

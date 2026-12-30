@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 import { adoptNewSessionDraft, announceNewSessionDraftKey, freshDraftScope, rotateFreshDraftKey } from '@/store/composer'
 import { recordDraftedSession } from '@/store/drafted-sessions'
+import { $sessions } from '@/store/session'
 
 import {
   capturePreviewAnnotateDestination,
@@ -106,8 +107,11 @@ describe('composerForDestination', () => {
     return element
   }
 
-  const pinned = (owner?: string) =>
-    capturePreviewAnnotateDestination(null, owner) as PreviewAnnotateComposerDestination
+  const pinned = (conversationId?: string) =>
+    capturePreviewAnnotateDestination(
+      null,
+      conversationId ? { conversationId } : 'active'
+    ) as PreviewAnnotateComposerDestination
 
   it('follows a chat through a remount, and never the pane when it moves to another chat', () => {
     const pane = chat('main', 'chat-a')
@@ -166,10 +170,57 @@ describe('composerForDestination', () => {
     expect(composerForDestination(destination)).toBe('main')
   })
 
+  it("pins the tab's own chat while it is covered, whatever is on screen beside it", () => {
+    chat('main', 'chat-a')
+    groupSurface('Sales', 'id:sales', 'group:sales')
+    const destination = pinned('chat-b')
+
+    expect(destination).toMatchObject({ conversationId: 'chat-b', kind: 'composer' })
+    expect(composerForDestination(destination)).toBeNull()
+
+    chat('tile:chat-b', 'chat-b')
+    expect(composerForDestination(destination)).toBe('tile:chat-b')
+  })
+
+  it('pins the room a tab was opened in, and none that merely stands beside its chat', () => {
+    groupSurface('Sales', 'id:sales', 'group:sales')
+    const design = groupSurface('Design', 'id:design', 'group:design')
+    const owner = { conversationId: 'chat-b', room: 'id:design' }
+    expect(capturePreviewAnnotateDestination(null, owner)).toMatchObject({ composerKey: 'id:design', kind: 'group' })
+
+    // Its room was closed, and it stays in the chat it is filed under.
+    design.remove()
+    chat('main', 'chat-b')
+    expect(capturePreviewAnnotateDestination(null, owner)).toMatchObject({ conversationId: 'chat-b', kind: 'composer' })
+    expect(capturePreviewAnnotateDestination(null, null)).toBeNull()
+    expect(capturePreviewAnnotateDestination(null, { room: 'id:design' })).toBeNull()
+  })
+
+  it('takes two ids of one compressed chat for the same chat, and no other', () => {
+    const pane = chat('main', 'tip-2')
+    const destination = pinned()
+    $sessions.set([
+      { _lineage_root_id: 'root-1', id: 'tip-2' },
+      { _lineage_root_id: 'root-9', id: 'tip-9' }
+    ] as never)
+
+    pane.dataset.composerConversation = 'root-1'
+    expect(composerForDestination(destination)).toBe('main')
+
+    // The same chat twice on screen: nothing says which.
+    const twin = chat('tile:tip-2', 'tip-2')
+    expect(composerForDestination(destination)).toBeNull()
+    twin.remove()
+
+    pane.dataset.composerConversation = 'root-9'
+    expect(composerForDestination(destination)).toBeNull()
+    $sessions.set([])
+  })
+
   it('pins the chat the Browser tab belongs to when two are side by side', () => {
     chat('main', 'chat-a')
     chat('tile:chat-b', 'chat-b')
 
-    expect(pinned('tile:chat-b')).toMatchObject({ conversationId: 'chat-b', target: 'tile:chat-b' })
+    expect(composerForDestination(pinned('chat-b'))).toBe('tile:chat-b')
   })
 })

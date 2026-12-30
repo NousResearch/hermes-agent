@@ -216,7 +216,10 @@ def test_the_save_that_first_stamps_a_config_carries_the_opt_in_over(tmp_path, m
     ({"browser": {"allow_private_urls": True}}, True),  # on before the update: set again, it changes nothing
     ({"security": {"allow_private_urls": True}}, True),
 ], ids=["no-file", "unversioned", "older-version", "already-on", "security-on"])
-def test_config_set_of_the_browser_key_is_not_taken_for_an_old_opt_in(tmp_path, monkeypatch, before, carried):
+@pytest.mark.parametrize("key, value", [
+    ("browser.allow_private_urls", "true"), ("browser", '{"allow_private_urls": true}')], ids=["key", "section"])
+def test_config_set_of_the_browser_key_is_not_taken_for_an_old_opt_in(tmp_path, monkeypatch, before, carried,
+                                                                      key, value):
     """``hermes config set`` keeps the file's stamp, so the step still runs on it at the next start."""
     from hermes_cli.config import set_config_value
     from hermes_cli.post_update import step_migrate_config
@@ -229,7 +232,8 @@ def test_config_set_of_the_browser_key_is_not_taken_for_an_old_opt_in(tmp_path, 
     else:
         _write(home, before)
 
-    set_config_value("browser.allow_private_urls", "true")
+    replaces_section = key == "browser" and "browser" in (before or {})
+    set_config_value(key, value, force=replaces_section)  # refused without --force
     assert step_migrate_config()["ok"] is True
 
     assert _read(home)["browser"]["allow_private_urls"] is True

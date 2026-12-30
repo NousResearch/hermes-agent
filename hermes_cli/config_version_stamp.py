@@ -185,20 +185,20 @@ def edit_for_config_set(path, key: str, value: str, force: bool):
                     f"Cannot set {key} until config migration reaches version 60. "
                     "Resolve any migration warnings and run `hermes config migrate` first."
                 )
-        if key == "browser.allow_private_urls":
-            _keep_private_urls_choice_browser_only(doc, value)
+        if key in ("browser", "browser.allow_private_urls"):
+            _keep_private_urls_choice_browser_only(doc, key, value)
         yield doc
 
 
-def _keep_private_urls_choice_browser_only(doc: dict, value: str) -> None:
+def _keep_private_urls_choice_browser_only(doc: dict, key: str, value: str) -> None:
     """``config set`` leaves the stamp alone, so the v67 step still runs on an older or unstamped file and would take
     this choice for one made when the key opened every tool. Write the answer it looks for; an opt-in already there,
     or a security value, stays as it is."""
     from hermes_cli.config import _coerce_config_set_value
     from hermes_cli.config_migrations import owes_private_urls_key
 
-    chosen = {"browser": {"allow_private_urls": _coerce_config_set_value("browser.allow_private_urls", value)},
-              "security": doc.get("security")}
+    parsed = _coerce_config_set_value(key, value)
+    chosen = {"browser": parsed if key == "browser" else {"allow_private_urls": parsed}, "security": doc.get("security")}
     if (_coerce_config_version(doc.get("_config_version")) < 67 and owes_private_urls_key(chosen)
             and not owes_private_urls_key(doc)):
         doc["security"] = {**(doc.get("security") or {}), "allow_private_urls": False}

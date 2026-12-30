@@ -15,11 +15,95 @@ import {
   type SlashChipKind,
   slashIconElement
 } from '@/components/assistant-ui/directive-text'
-import { referenceKind, referenceRe } from '@/components/assistant-ui/reference-kinds'
+import { referenceKind, referenceRe, unwrapReferenceValue } from '@/components/assistant-ui/reference-kinds'
+import { overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
 
 import { slashCommandMatches, type SlashCommandScanOptions } from './slash-refs'
 
 export const RICH_INPUT_SLOT = 'composer-rich-input'
+
+/** Chromium's litter: editing beside a `contenteditable=false` chip splits the
+ *  line and leaves zero-length text nodes behind. They render as nothing and
+ *  serialize as nothing, so no reader of the editor should count them. */
+function isEmptyTextNode(node: ChildNode | null): boolean {
+  return node?.nodeType === Node.TEXT_NODE && !node.textContent
+}
+
+/** The node before `node`, stepping over that litter. */
+function meaningfulPreviousSibling(node: ChildNode | null): ChildNode | null {
+  let prev = node?.previousSibling ?? null
+
+  while (isEmptyTextNode(prev)) {
+    prev = prev?.previousSibling ?? null
+  }
+
+  return prev
+}
+
+/** The node after `node`, stepping over that litter. */
+function meaningfulNextSibling(node: ChildNode | null): ChildNode | null {
+  let next = node?.nextSibling ?? null
+
+  while (isEmptyTextNode(next)) {
+    next = next?.nextSibling ?? null
+  }
+
+  return next
+}
+
+/** The live collapsed selection container, if it belongs to this editor.
+ *
+ *  `getSelection` / `getRangeAt` flush style and layout. Tab switches normalize
+ *  the composer while the transcript is already dirty, and an unconditional
+ *  read here was hundreds of milliseconds. Call only when a removal would
+ *  delete the caret's own container — never for a placeholder break. */
+function composerCollapsedSelectionContainer(editor: HTMLElement): Node | null {
+  const selection = window.getSelection()
+
+  if (!selection || selection.rangeCount === 0) {
+    return null
+  }
+
+  const range = selection.getRangeAt(0)
+
+  if (!range.collapsed || (selection.rangeCount > 1 && !selection.isCollapsed)) {
+    return null
+  }
+
+  return editor.contains(range.startContainer) ? range.startContainer : null
+}
+
+/** Keep the `data-empty` marker the placeholder paints on in step with the
+ *  editor root's contents.
+ *
+ *  `:empty` can't be the whole test: a cleared editor keeps a scaffolding <br>
+ *  so the contenteditable doesn't collapse, and that break makes `:empty`
+ *  false. Nor can CSS infer it on its own — a text node is invisible to
+ *  selectors, so `one<br>` and a lone `<br>` are the same shape, and
+ *  `:has(> br:only-child)` would paint the placeholder over the user's text.
+ *  The code that empties the editor is what knows, so it marks it.
+ *
+ *  Zero-length text nodes don't count as contents. Chromium leaves them behind
+ *  whenever an edit lands next to a `contenteditable=false` chip, and counting
+ *  them left an editor the user had emptied looking occupied. */
+export function markEditorEmptiness(editor: HTMLElement) {
+  if (Array.from(editor.childNodes).every(isEmptyTextNode)) {
+    editor.dataset.empty = ''
+  } else {
+    delete editor.dataset.empty
+  }
+}
+
+/** Drop the marker as IME composition starts, before any preedit text lands.
+ *
+ *  Input events during composition are deliberately skipped (they carry
+ *  uncommitted preedit text), so nothing else clears the marker until
+ *  `compositionend` — and the hint would otherwise sit behind the hiragana the
+ *  user is composing. `normalizeComposerEditorDom` restores it if composition
+ *  ends with nothing committed. */
+export function beginComposerComposition(editor: HTMLElement) {
+  delete editor.dataset.empty
+}
 
 /** @see referenceRe — the shared pattern every surface recognises a reference
  *  with. Module-level `/g` regexes carry `lastIndex`, so call sites reset it. */
@@ -32,11 +116,7 @@ export function escapeHtml(value: string) {
 }
 
 export function unquoteRef(raw: string) {
-  const head = raw[0]
-  const tail = raw[raw.length - 1]
-  const quoted = (head === '`' && tail === '`') || (head === '"' && tail === '"') || (head === "'" && tail === "'")
-
-  return quoted ? raw.slice(1, -1) : raw.replace(/[,.;!?]+$/, '')
+  return unwrapReferenceValue(raw)
 }
 
 /** Always-quote variant of formatRefValue — chips need a fence even for safe values. */
@@ -62,7 +142,7 @@ export function refChipHtml(kind: string, rawValue: string, displayLabel?: strin
 
   const label = displayLabel || refChipLabel(kind, id)
 
-  return `<span contenteditable="false" title="${escapeHtml(id)}" data-ref-text="${escapeHtml(text)}" data-ref-id="${escapeHtml(id)}" data-ref-kind="${escapeHtml(kind)}" ${refAttrsHtml(kind)}>${directiveIconSvg(kind)}${escapeHtml(label)}</span>`
+  return `<span contenteditable="false" dir="auto" title="${escapeHtml(id)}" data-ref-text="${escapeHtml(text)}" data-ref-id="${escapeHtml(id)}" data-ref-kind="${escapeHtml(kind)}" ${refAttrsHtml(kind)}>${directiveIconSvg(kind)}${escapeHtml(label)}</span>`
 }
 
 export function refChipElement(kind: string, rawValue: string, displayLabel?: string) {
@@ -71,6 +151,7 @@ export function refChipElement(kind: string, rawValue: string, displayLabel?: st
   const chip = document.createElement('span')
 
   chip.contentEditable = 'false'
+  chip.dir = 'auto'
   chip.title = id
   chip.dataset.refText = text
   chip.dataset.refId = id
@@ -89,6 +170,7 @@ export function slashChipElement(command: string, kind: SlashChipKind, label?: s
   const chip = document.createElement('span')
 
   chip.contentEditable = 'false'
+  chip.dir = 'auto'
   chip.dataset.refText = command
   chip.dataset.slashKind = kind
   chip.className = 'ref'
@@ -165,6 +247,10 @@ export function renderComposerContents(target: HTMLElement, text: string, option
   // typed (`/wor`) and must stay editable. Callers repainting inert text (a
   // restored draft, a sent message opened for edit) pass `trailingCommitted`.
   appendComposerContents(target, text, options)
+
+  // The other writer that reshapes the editor root: painting a restored draft
+  // in clears the marker, clearing back to '' sets it.
+  markEditorEmptiness(target)
 }
 
 /** Caret range when the selection lives inside `editor`; else null. */
@@ -179,6 +265,29 @@ function composerSelectionRange(editor: HTMLElement) {
   return { range, selection }
 }
 
+/** Move a selection that starts inside a chip so it starts right behind it. A
+ *  plain click on the chip becomes a caret there.
+ *
+ *  A chip is a `contenteditable=false` island whose label is an ordinary text
+ *  node, so a click on it parks the caret in that label while the editor keeps
+ *  focus, and Chromium then drops every key typed. */
+export function moveSelectionOutOfChip(editor: HTMLElement) {
+  const hit = composerSelectionRange(editor)
+  const start = hit?.range.startContainer
+  const chip = (start instanceof Element ? start : start?.parentElement)?.closest('[data-ref-text]')
+
+  if (!hit || !chip) {
+    return
+  }
+
+  const range = hit.range.cloneRange()
+
+  // Collapses the range when its end is inside this chip too.
+  range.setStartAfter(chip)
+  hit.selection.removeAllRanges()
+  hit.selection.addRange(range)
+}
+
 /** Serialized text from the editor's start up to (`container`, `offset`).
  *
  *  Chips are ATOMIC here: each contributes an object-replacement placeholder
@@ -186,24 +295,71 @@ function composerSelectionRange(editor: HTMLElement) {
  *  makes a chip edge read as a token boundary, which is what both trigger
  *  detection and directive recognition need. */
 export function serializeTextBefore(editor: HTMLElement, container: Node, offset: number): string {
+  // Read the prefix in place. Cloning the range and rewriting chips/BRs in the
+  // clone was ~O(prefix) allocation plus a live-DOM write per keystroke; on a
+  // long accumulated draft it dominated the completion-trigger path. The
+  // traversal below produces the same string for every caret Chromium places:
+  // a chip contributes one U+FFFC regardless of where the caret sits inside it,
+  // a <br> contributes one newline, and text contributes its UTF-16 prefix. A
+  // (chip|br element, offset 0) boundary, which no caret path produces, now
+  // yields the prefix before that element instead of including it.
   const probe = document.createRange()
 
   probe.selectNodeContents(editor)
   probe.setEnd(container, offset)
 
-  const scratch = document.createElement('div')
+  let text = ''
 
-  scratch.append(probe.cloneContents())
+  const walk = (node: Node) => {
+    // The caret at this node's start includes none of it (a chip/BR element
+    // container would otherwise be emitted by the branches below).
+    if (node === container && offset === 0) {
+      return
+    }
 
-  for (const chip of scratch.querySelectorAll('[data-ref-text]')) {
-    chip.replaceWith('\uFFFC')
+    if (node.nodeType === Node.TEXT_NODE) {
+      text += node === container ? (node as Text).data.slice(0, offset) : ((node as Text).data ?? '')
+
+      return
+    }
+
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return
+    }
+
+    const element = node as Element
+
+    if (element.hasAttribute('data-ref-text')) {
+      text += '\uFFFC'
+
+      return
+    }
+
+    if (element.tagName === 'BR') {
+      text += '\n'
+
+      return
+    }
+
+    const children = element.childNodes
+    const limit = element === container ? offset : children.length
+
+    for (let index = 0; index < limit; index += 1) {
+      const child = children[index]
+
+      // A sibling that starts at/after the range end contributes nothing. The
+      // range boundary is already set, so this is a pure comparison — no clone.
+      if (element !== container && probe.comparePoint(child, 0) > 0) {
+        break
+      }
+
+      walk(child)
+    }
   }
 
-  for (const br of scratch.querySelectorAll('br')) {
-    br.replaceWith('\n')
-  }
+  walk(editor)
 
-  return scratch.textContent ?? ''
+  return text
 }
 
 /** True when the insertion point starts a token — the editor's start, or after
@@ -232,6 +388,8 @@ function atTokenBoundary(editor: HTMLElement, range: Range | null): boolean {
  *  insert. That's how a paste into an open `@url:` scope replaces the scope
  *  instead of stacking on it (`@url:@url:\`https://…\``). */
 export function insertComposerContentsAtCaret(editor: HTMLElement, text: string, consumeBefore = 0) {
+  moveSelectionOutOfChip(editor)
+
   const scoped = consumeBefore > 0 ? rangeBeforeCaret(editor, consumeBefore) : null
 
   if (scoped) {
@@ -281,6 +439,8 @@ export function insertComposerContentsAtCaret(editor: HTMLElement, text: string,
     selection?.removeAllRanges()
     selection?.addRange(caret)
   }
+
+  revealCaret(editor)
 }
 
 /** Range covering exactly `length` serialized characters immediately before a
@@ -381,8 +541,17 @@ export function replaceBeforeCaret(editor: HTMLElement, length: number, fragment
 /** Backspace at a collapsed caret immediately after a chip: delete the chip AND
  *  the single trailing space we auto-insert after it, atomically — so removing a
  *  directive never strands an orphaned space (the contenteditable-driven cleanup
- *  was unreliable). Returns whether it ran. */
-export function deleteChipBeforeCaret(editor: HTMLElement): boolean {
+ *  was unreliable). Returns whether it ran.
+ *
+ *  "Immediately after" has to be read through Chromium's litter. Committing a
+ *  completion empties the typed token's text node rather than removing it, and
+ *  `Range.insertNode` splits around the caret, so the chip routinely sits
+ *  between zero-length text nodes. Reading those as content made the caret look
+ *  like it was after plain text; the delete declined and Chromium's own
+ *  backspace bounced between the leftovers instead of removing the chip.
+ *
+ *  `beforeEdit` runs once the delete is certain, while the old state is intact. */
+export function deleteChipBeforeCaret(editor: HTMLElement, beforeEdit?: () => void): boolean {
   const hit = composerSelectionRange(editor)
 
   if (!hit || !hit.range.collapsed) {
@@ -393,16 +562,22 @@ export function deleteChipBeforeCaret(editor: HTMLElement): boolean {
   let chip: ChildNode | null = null
 
   if (startContainer === editor) {
-    chip = startOffset > 0 ? editor.childNodes[startOffset - 1] : null
+    chip = startOffset > 0 ? (editor.childNodes[startOffset - 1] ?? null) : null
+
+    if (isEmptyTextNode(chip)) {
+      chip = meaningfulPreviousSibling(chip)
+    }
   } else if (startContainer.nodeType === Node.TEXT_NODE && startOffset === 0) {
-    chip = startContainer.previousSibling
+    chip = meaningfulPreviousSibling(startContainer as ChildNode)
   }
 
   if (chip?.nodeType !== Node.ELEMENT_NODE || !(chip as HTMLElement).dataset.refText) {
     return false
   }
 
-  const after = chip.nextSibling
+  beforeEdit?.()
+
+  const after = meaningfulNextSibling(chip)
   chip.remove()
 
   // Drop the auto-inserted trailing space; keep any real following text.
@@ -433,14 +608,16 @@ export function deleteChipBeforeCaret(editor: HTMLElement): boolean {
 }
 
 /** Remove a non-collapsed selection in-editor. Skips collapsed carets so word/
- *  line delete (Opt/Cmd+Backspace) stays native. Returns whether anything ran. */
-export function deleteSelectionInEditor(editor: HTMLElement) {
+ *  line delete (Opt/Cmd+Backspace) stays native. Returns whether anything ran.
+ *  `beforeEdit` runs first, only when something will be deleted. */
+export function deleteSelectionInEditor(editor: HTMLElement, beforeEdit?: () => void) {
   const hit = composerSelectionRange(editor)
 
   if (!hit || hit.range.collapsed) {
     return false
   }
 
+  beforeEdit?.()
   hit.range.deleteContents()
   hit.range.collapse(true)
   hit.selection.removeAllRanges()
@@ -501,14 +678,177 @@ export function composerPlainText(node: Node): string {
   return block && text && el.dataset.slot !== RICH_INPUT_SLOT ? `${text}\n` : text
 }
 
+/** Where each composer's caret was when it lost focus, for the switch back to it. */
+export const rememberedCarets = new WeakMap<HTMLElement, Range>()
+
 export function placeCaretEnd(element: HTMLElement) {
-  const range = document.createRange()
+  // A repaint can land on an editor React has already unmounted (the chat
+  // bar toggles with the thread's loading gate). Selecting into a detached
+  // node throws `addRange(): The given range isn't in document` from inside
+  // the commit phase, and React re-renders in a loop on it (#117285).
+  if (!element.isConnected) {
+    return
+  }
+
   const selection = window.getSelection()
+
+  // Behind an open overlay, `addRange` would pull focus out of it. Moving the
+  // range already selected does not. With no caret in the editor there is
+  // nothing to move: focusEditorWithCaret places it when focus comes back.
+  if (overlayHoldsFocusFrom(element)) {
+    const current = selection?.rangeCount ? selection.getRangeAt(0) : null
+
+    if (current && element.contains(current.commonAncestorContainer)) {
+      current.selectNodeContents(element)
+      current.collapse(false)
+    }
+
+    // Remembered from the text this repaint replaced.
+    rememberedCarets.delete(element)
+
+    return
+  }
+
+  const range = document.createRange()
 
   range.selectNodeContents(element)
   range.collapse(false)
   selection?.removeAllRanges()
   selection?.addRange(range)
+  revealCaret(element)
+}
+
+/** The editor `scrollTop` that brings a caret spanning `caret.top..bottom`
+ *  (client px) inside the visible band `viewport`, or null when it's already
+ *  visible. Moves the nearest edge only, like `block: 'nearest'`. */
+export function caretRevealScrollTop(
+  caret: { bottom: number; top: number },
+  viewport: { bottom: number; top: number },
+  scrollTop: number
+): number | null {
+  if (caret.top < viewport.top) {
+    return scrollTop - (viewport.top - caret.top)
+  }
+
+  if (caret.bottom > viewport.bottom) {
+    return scrollTop + (caret.bottom - viewport.bottom)
+  }
+
+  return null
+}
+
+function caretClientRect(range: Range): { bottom: number; top: number } | null {
+  const end = range.cloneRange()
+  end.collapse(false)
+
+  const rects = typeof end.getClientRects === 'function' ? end.getClientRects() : null
+
+  if (rects?.length) {
+    return rects[rects.length - 1]
+  }
+
+  // Chromium gives a caret between elements (after a chip or <br>, or at the
+  // editor's end, which is where inserts leave it) no box. Measure a probe
+  // there instead. A text-node caret always has a box, so the probe never
+  // splits text.
+  if (end.startContainer.nodeType === Node.TEXT_NODE) {
+    return null
+  }
+
+  const probe = document.createElement('span')
+  probe.textContent = '\u200b'
+  end.insertNode(probe)
+
+  const rect = probe.getBoundingClientRect()
+
+  probe.remove()
+
+  return rect
+}
+
+const pendingReveals = new WeakSet<HTMLElement>()
+
+/** Scroll the editor so its caret is visible, on the next frame (one per
+ *  frame across a burst of inserts). Chromium only does this itself for native
+ *  edit commands; programmatic inserts (paste, voice transcripts, repaints)
+ *  leave the caret wherever the old scroll position puts it (#79806). Local to
+ *  the editor: `scrollIntoView` would also move the transcript. */
+export function revealCaret(editor: HTMLElement) {
+  if (pendingReveals.has(editor)) {
+    return
+  }
+
+  pendingReveals.add(editor)
+  window.requestAnimationFrame(() => {
+    pendingReveals.delete(editor)
+
+    const selection = window.getSelection()
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+
+    if (!editor.isConnected || !range || !editor.contains(range.endContainer)) {
+      return
+    }
+
+    const caret = caretClientRect(range)
+
+    if (!caret) {
+      return
+    }
+
+    const top = editor.getBoundingClientRect().top + editor.clientTop
+    const next = caretRevealScrollTop(caret, { bottom: top + editor.clientHeight, top }, editor.scrollTop)
+
+    if (next !== null) {
+      editor.scrollTop = next
+    }
+  })
+}
+
+/** Length of `composerPlainText` over the part of `editor` before the boundary
+ *  (`container`, `offset`), read in place: cloning that part copied every text
+ *  node and chip icon before the caret each time an undo point was banked. The
+ *  editor root never adds a block's trailing newline, and an element the
+ *  boundary sits in counts as far as the boundary (a chip or <br>, whole). */
+function plainTextLengthBefore(editor: HTMLElement, container: Node, offset: number): number {
+  let reached = false
+
+  const childrenLength = (element: Node): number => {
+    const limit = element === container ? offset : Infinity
+    let length = 0
+    let index = 0
+
+    for (let child = element.firstChild; child && index < limit && !reached; child = child.nextSibling) {
+      length += nodeLength(child)
+      index += 1
+    }
+
+    reached ||= element === container
+
+    // Nothing but the placeholder <br> before the boundary reads as empty.
+    return element === editor && index === 1 && element.firstChild?.nodeName === 'BR' ? 0 : length
+  }
+
+  const nodeLength = (node: Node): number => {
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      reached ||= node === container
+
+      return node.nodeType !== Node.TEXT_NODE ? 0 : node === container ? offset : (node as Text).length
+    }
+
+    const el = node as HTMLElement
+
+    if (el.dataset.refText || el.tagName === 'BR') {
+      reached ||= el.contains(container)
+
+      return el.dataset.refText ? el.dataset.refText.length : 1
+    }
+
+    const length = childrenLength(el)
+
+    return length > 0 && (el.tagName === 'DIV' || el.tagName === 'P') ? length + 1 : length
+  }
+
+  return childrenLength(editor)
 }
 
 /** The caret's offset in `composerPlainText` coordinates, so it can be restored
@@ -522,18 +862,7 @@ export function caretOffsetInEditor(editor: HTMLElement): number {
     return composerPlainText(editor).length
   }
 
-  const before = range.cloneRange()
-  before.selectNodeContents(editor)
-  before.setEnd(range.startContainer, range.startOffset)
-
-  // The scratch container must carry the editor's slot marker: composerPlainText
-  // appends a trailing "\n" to any other block element, which would inflate
-  // every offset by one and land the restored caret a character late.
-  const container = document.createElement('div')
-  container.dataset.slot = RICH_INPUT_SLOT
-  container.append(before.cloneContents())
-
-  return composerPlainText(container).length
+  return plainTextLengthBefore(editor, range.startContainer, range.startOffset)
 }
 
 /** Place the caret `offset` characters into the editor, in the same
@@ -599,9 +928,9 @@ export function placeCaretAtOffset(editor: HTMLElement, offset: number) {
     return null
   }
 
-  const range = walk(editor)
+  const range = editor.isConnected ? walk(editor) : null
 
-  if (range) {
+  if (range?.startContainer.isConnected) {
     selection.removeAllRanges()
     selection.addRange(range)
 
@@ -609,6 +938,25 @@ export function placeCaretAtOffset(editor: HTMLElement, offset: number) {
   }
 
   placeCaretEnd(editor)
+}
+
+/** Drop `node`. When `selected` is the focused caret's container and this node
+ *  holds it, put the caret back at the same plain-text offset.
+ *
+ *  Does not read the live selection. Tab-switch cleanup removes a placeholder
+ *  `<br>` while serializing the draft, and `getSelection` / `getRangeAt` there
+ *  flush layout. A break is not the caret container — the caret is an offset
+ *  on its parent — so those removals pass null. A focused phantom block the
+ *  caret sits in passes the container already resolved by the caller. */
+function removeComposerJunk(editor: HTMLElement, node: ChildNode, selected: Node | null) {
+  const offset =
+    document.activeElement === editor && selected && node.contains(selected) ? caretOffsetInEditor(editor) : null
+
+  node.remove()
+
+  if (offset !== null) {
+    placeCaretAtOffset(editor, Math.min(offset, composerPlainText(editor).length))
+  }
 }
 
 /** Nothing but a break / whitespace (recursively) — i.e. no real text or chip. */
@@ -634,14 +982,87 @@ function isBlankNode(node: ChildNode | null): boolean {
   return false
 }
 
+function unwrapLoneBlockWrapper(editor: HTMLElement) {
+  if (editor.childNodes.length !== 1 || editor.firstChild?.nodeType !== Node.ELEMENT_NODE) {
+    return
+  }
+
+  const wrapper = editor.firstChild as HTMLElement
+
+  if ((wrapper.tagName !== 'DIV' && wrapper.tagName !== 'P') || wrapper.dataset.slot === RICH_INPUT_SLOT) {
+    return
+  }
+
+  // Moving the text nodes out resets Chromium's selection to the editor's
+  // start. Keep DOM endpoints (and direction), not serialized text offsets:
+  // chips are atomic and the wrapper's trailing newline is being removed.
+  // The caret can also sit at the editor's own element position — that is
+  // what placeCaretEnd and paste's setStartAfter leave behind — and such a
+  // selection must be restored too, or it collapses to offset 0 and the
+  // next paste lands at the very start of the draft (#139578).
+  const selection = editor.ownerDocument.getSelection()
+  const anchorNode = selection?.anchorNode
+  const focusNode = selection?.focusNode
+  const anchorOffset = selection?.anchorOffset ?? 0
+  const focusOffset = selection?.focusOffset ?? 0
+
+  const ownsSelection =
+    anchorNode &&
+    focusNode &&
+    (anchorNode === editor || wrapper.contains(anchorNode)) &&
+    (focusNode === editor || wrapper.contains(focusNode))
+
+  editor.replaceChildren(...Array.from(wrapper.childNodes))
+
+  if (ownsSelection && anchorNode && focusNode && editor.isConnected) {
+    // An element-positioned endpoint past the wrapper (the editor held
+    // exactly one child, so any offset > 0 meant "after it") maps to the
+    // editor's new end; an offset of 0 keeps meaning "before the text".
+    const endpoint = (node: Node, offset: number): [Node, number] => {
+      if (node === wrapper) {
+        return [editor, offset]
+      }
+
+      return node === editor && offset > 0 ? [editor, editor.childNodes.length] : [node, offset]
+    }
+
+    selection?.setBaseAndExtent(...endpoint(anchorNode, anchorOffset), ...endpoint(focusNode, focusOffset))
+  }
+}
+
 /** Drop contenteditable junk that serializes as `\n` and falsely expands the
  *  composer. Editing around a contenteditable=false chip makes Chromium wrap the
  *  remainder in stray block <div>s / trailing <br>s — none of which our own
  *  rendering emits (we use text nodes + <br> + chips). Real <br> line breaks
  *  (Shift+Enter, which sit after actual text) are preserved. */
 export function normalizeComposerEditorDom(editor: HTMLElement) {
+  // Resolved only if some removal below can delete the caret's container.
+  // Tab switches call this to serialize a draft; they are not removing a chip,
+  // and reading the selection here flushes layout for the whole transcript.
+  let selectedContainer: Node | null | undefined
+
+  const collapsedSelection = (): Node | null => {
+    if (selectedContainer === undefined) {
+      selectedContainer = composerCollapsedSelectionContainer(editor)
+    }
+
+    return selectedContainer
+  }
+
+  // Chromium's zero-length text nodes first: every check below reads siblings,
+  // and litter between them makes a chip look like it has text either side.
+  // Only the caret's own empty node must stay, so the selection is read only
+  // when one of these nodes actually exists.
+  for (const child of Array.from(editor.childNodes)) {
+    if (isEmptyTextNode(child) && child !== collapsedSelection()) {
+      child.remove()
+    }
+  }
+
   // A trailing block wrapper holding only a break/whitespace is the phantom
-  // "new line" Chromium adds after a chip on backspace — drop it.
+  // "new line" Chromium adds after a chip on backspace — drop it. Focused, the
+  // caret may sit inside that block, so the selection is read then. A hidden
+  // keep-alive composer is not the active element and drops it without a read.
   const tailBlock = editor.lastChild as HTMLElement | null
 
   if (
@@ -649,17 +1070,11 @@ export function normalizeComposerEditorDom(editor: HTMLElement) {
     (tailBlock.tagName === 'DIV' || tailBlock.tagName === 'P') &&
     isBlankNode(tailBlock)
   ) {
-    editor.removeChild(tailBlock)
+    removeComposerJunk(editor, tailBlock, document.activeElement === editor ? collapsedSelection() : null)
   }
 
   // Unwrap a lone block wrapper back to inline content.
-  if (editor.childNodes.length === 1 && editor.firstChild?.nodeType === Node.ELEMENT_NODE) {
-    const wrapper = editor.firstChild as HTMLElement
-
-    if ((wrapper.tagName === 'DIV' || wrapper.tagName === 'P') && wrapper.dataset.slot !== RICH_INPUT_SLOT) {
-      editor.replaceChildren(...Array.from(wrapper.childNodes))
-    }
-  }
+  unwrapLoneBlockWrapper(editor)
 
   // A trailing <br> right after a chip / only whitespace is a phantom line.
   const last = editor.lastChild
@@ -672,7 +1087,14 @@ export function normalizeComposerEditorDom(editor: HTMLElement) {
     }
 
     if (!prev || (prev as HTMLElement).dataset?.refText) {
-      editor.removeChild(last)
+      // The break is not a chip. A collapsed caret beside it is an offset on
+      // the parent and survives removal, so the placeholder break tab switches
+      // drop — and the phantom break after a chip — must not read the selection.
+      // A container already resolved for the empty-text sweep is reused when
+      // the caret really does sit on this break.
+      const selected = selectedContainer && last.contains(selectedContainer) ? selectedContainer : null
+
+      removeComposerJunk(editor, last, selected)
     }
   }
 
@@ -681,6 +1103,9 @@ export function normalizeComposerEditorDom(editor: HTMLElement) {
   // composer to appear as a tiny dot/pixel. Ensure there's always at least
   // one <br> so the element maintains intrinsic height. The CSS min-height
   // is a belt; the <br> is suspenders — together they prevent the shrink.
+  // That break is also why emptiness has to be marked, not inferred.
+  markEditorEmptiness(editor)
+
   if (editor.childNodes.length === 0) {
     editor.appendChild(document.createElement('br'))
   }

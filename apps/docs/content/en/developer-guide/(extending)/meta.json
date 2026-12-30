@@ -1,0 +1,11 @@
+{
+  "title": "Extending",
+  "pages": [
+    "../adding-tools",
+    "../adding-providers",
+    "../adding-platform-adapters",
+    "../plugins",
+    "../creating-skills",
+    "../extending-the-cli"
+  ]
+}

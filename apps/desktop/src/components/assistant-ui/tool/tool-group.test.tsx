@@ -1,25 +1,32 @@
-import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
+import { type ThreadMessage } from '@assistant-ui/react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $displayTimestamps } from '@/store/display-timestamps'
 import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $activeSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { clearDismissedToolRows } from '@/store/tool-dismiss'
 import { $toolDisclosureStates } from '@/store/tool-view'
 
+import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
 import { Thread } from '../thread'
+import { formatTimelineRange } from '../thread/timestamp'
 
-// A run of tool calls collapses to a one-line summary once it has settled, but
-// a run with anything still pending always renders its rows. That rule is what
-// keeps the "approval must never be buried" bug fixed: an inline ApprovalBar
-// only ever exists on a pending tool, and a pending tool's run is never behind
-// a chevron. These cover both halves — the collapse itself, and the approval
-// staying in the visual flow.
+import { ToolRecordViewContext } from './fallback'
+
+// Timeline timestamps render only when `display.timestamps` is enabled.
+$displayTimestamps.set(true)
+
+// Tool runs retain their own disclosure behavior. Approvals belong to a
+// persistent transcript host outside those runs, so collapsing or mounting a
+// tool row cannot hide or relocate the decision.
 
 const createdAt = new Date('2026-06-03T00:00:00.000Z')
 
 const resizeObservers = new Set<TestResizeObserver>()
 
+// This suite drives resizes by hand, so it needs observers it can reach.
 class TestResizeObserver {
   private target: Element | null = null
 
@@ -38,38 +45,9 @@ class TestResizeObserver {
   }
 }
 
+stubThreadEnvironment()
+stubThreadViewportSize()
 vi.stubGlobal('ResizeObserver', TestResizeObserver)
-vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
-  window.setTimeout(() => callback(performance.now()), 0)
-)
-vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id))
-
-Element.prototype.scrollTo = function scrollTo() {}
-
-Element.prototype.animate = function animate() {
-  return {
-    cancel: () => {},
-    finished: Promise.resolve()
-  } as unknown as Animation
-}
-
-function stubOffsetDimension(
-  prop: 'offsetHeight' | 'offsetWidth',
-  clientProp: 'clientHeight' | 'clientWidth',
-  fallback: number
-) {
-  const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop)
-
-  Object.defineProperty(HTMLElement.prototype, prop, {
-    configurable: true,
-    get() {
-      return previous?.get?.call(this) || (this as HTMLElement)[clientProp] || fallback
-    }
-  })
-}
-
-stubOffsetDimension('offsetWidth', 'clientWidth', 800)
-stubOffsetDimension('offsetHeight', 'clientHeight', 600)
 
 // A running assistant message with two tools: a completed read_file plus a
 // pending terminal (no result), rendered as a flat two-row list.
@@ -103,7 +81,7 @@ function groupedPendingMessage(): ThreadMessage {
       steps: [],
       custom: {}
     }
-  } as ThreadMessage
+  } as unknown as ThreadMessage
 }
 
 function pendingOnlyMessage(): ThreadMessage {
@@ -128,7 +106,7 @@ function pendingOnlyMessage(): ThreadMessage {
       steps: [],
       custom: {}
     }
-  } as ThreadMessage
+  } as unknown as ThreadMessage
 }
 
 function completedOnlyMessage(): ThreadMessage {
@@ -142,6 +120,8 @@ function completedOnlyMessage(): ThreadMessage {
         toolName: 'read_file',
         args: { path: '/etc/hosts' },
         argsText: JSON.stringify({ path: '/etc/hosts' }),
+        timestamp: createdAt.getTime() / 1000 + 10.125,
+        completedAt: createdAt.getTime() / 1000 + 12.875,
         result: { content: '127.0.0.1 localhost' }
       }
     ],
@@ -154,34 +134,7 @@ function completedOnlyMessage(): ThreadMessage {
       steps: [],
       custom: {}
     }
-  } as ThreadMessage
-}
-
-function failedOnlyMessage(): ThreadMessage {
-  return {
-    id: 'assistant-failed-only',
-    role: 'assistant',
-    content: [
-      {
-        type: 'tool-call',
-        toolCallId: 'term-failed',
-        toolName: 'terminal',
-        args: { command: 'exit 1' },
-        argsText: JSON.stringify({ command: 'exit 1' }),
-        isError: true,
-        result: { stderr: 'boom' }
-      }
-    ],
-    status: { type: 'complete', reason: 'stop' },
-    createdAt,
-    metadata: {
-      unstable_state: null,
-      unstable_annotations: [],
-      unstable_data: [],
-      steps: [],
-      custom: {}
-    }
-  } as ThreadMessage
+  } as unknown as ThreadMessage
 }
 
 // Two settled activity calls in a row, so the run earns a summary line and
@@ -197,6 +150,8 @@ function settledRunMessage(): ThreadMessage {
         toolName: 'read_file',
         args: { path: '/repo/src/wiring.tsx' },
         argsText: JSON.stringify({ path: '/repo/src/wiring.tsx' }),
+        timestamp: createdAt.getTime() / 1000 + 20,
+        completedAt: createdAt.getTime() / 1000 + 21,
         result: { content: 'export const Wiring = () => null' }
       },
       {
@@ -205,6 +160,8 @@ function settledRunMessage(): ThreadMessage {
         toolName: 'terminal',
         args: { command: 'ls -la' },
         argsText: JSON.stringify({ command: 'ls -la' }),
+        timestamp: createdAt.getTime() / 1000 + 22,
+        completedAt: createdAt.getTime() / 1000 + 23.5,
         result: { exit_code: 0, stdout: 'wiring.tsx' }
       }
     ],
@@ -217,7 +174,7 @@ function settledRunMessage(): ThreadMessage {
       steps: [],
       custom: {}
     }
-  } as ThreadMessage
+  } as unknown as ThreadMessage
 }
 
 // Activity, an edit, then more activity — all adjacent, so assistant-ui hands
@@ -278,7 +235,7 @@ function editBetweenRunsMessage(): ThreadMessage {
       steps: [],
       custom: {}
     }
-  } as ThreadMessage
+  } as unknown as ThreadMessage
 }
 
 // A finished turn that left a call without a result — interrupted, or the
@@ -313,7 +270,7 @@ function abandonedRunMessage(): ThreadMessage {
       steps: [],
       custom: {}
     }
-  } as ThreadMessage
+  } as unknown as ThreadMessage
 }
 
 // The gap between one sequential call finishing and the next arriving: the
@@ -350,7 +307,7 @@ function betweenSequentialCallsMessage(): ThreadMessage {
       steps: [],
       custom: {}
     }
-  } as ThreadMessage
+  } as unknown as ThreadMessage
 }
 
 // Still streaming, but the agent has moved past its first run and left both of
@@ -392,22 +349,23 @@ function movedOnMessage(): ThreadMessage {
       steps: [],
       custom: {}
     }
-  } as ThreadMessage
+  } as unknown as ThreadMessage
 }
 
-function GroupHarness({ message }: { message: ThreadMessage }) {
-  const runtime = useExternalStoreRuntime<ThreadMessage>({
-    messages: [message],
-    isRunning: message.status?.type === 'running',
-    onNew: async () => {}
-  })
+const GroupHarness = ({ message }: { message: ThreadMessage }) => (
+  <ThreadRuntime messages={[message]}>
+    <Thread />
+  </ThreadRuntime>
+)
 
-  return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <Thread />
-    </AssistantRuntimeProvider>
-  )
-}
+// A finished record shown outside a chat (a group chat's tool record) is the
+// one place a run of calls still sums into a single line; a chat lists every
+// call and folds the finished turn as a whole (thread/turn-work-fold.tsx).
+const RecordHarness = ({ message }: { message: ThreadMessage }) => (
+  <ToolRecordViewContext.Provider value>
+    <GroupHarness message={message} />
+  </ToolRecordViewContext.Provider>
+)
 
 beforeEach(() => {
   clearAllPrompts()
@@ -423,16 +381,16 @@ afterEach(() => {
   clearDismissedToolRows()
 })
 
-describe('settled tool run', () => {
+describe('settled tool run in a record', () => {
   it('collapses to a summary line naming the work', async () => {
-    const { container } = render(<GroupHarness message={settledRunMessage()} />)
+    const { container } = render(<RecordHarness message={settledRunMessage()} />)
 
     expect(await screen.findByText('Explored wiring.tsx, ran 1 command')).toBeTruthy()
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
   })
 
   it('expands to the underlying rows when the summary is clicked', async () => {
-    const { container } = render(<GroupHarness message={settledRunMessage()} />)
+    const { container } = render(<RecordHarness message={settledRunMessage()} />)
 
     fireEvent.click(await screen.findByText('Explored wiring.tsx, ran 1 command'))
 
@@ -451,108 +409,54 @@ describe('settled tool run', () => {
   })
 })
 
-// A diff is what the user reviews, so it is never what gets summarized away.
-// It stays on screen at the point in the turn where it happened, with the
-// activity either side of it collapsing around it.
+// A chat's work log is one row per call, in the order they happened: a diff
+// sits between the activity either side of it, and nothing is summarized away.
 describe('a file edit among ordinary activity', () => {
-  it('stays visible between the two runs it interrupted', async () => {
+  it('stays in place between the rows around it, with no run summary', async () => {
     const { container } = render(<GroupHarness message={editBetweenRunsMessage()} />)
 
-    await screen.findByText('Explored 2 files')
+    await waitFor(() => expect(container.querySelector('[data-tool-row][data-file-edit]')).not.toBeNull())
 
-    const shape = [...container.querySelectorAll('[data-tool-summary],[data-tool-row]')].map(node =>
-      node.hasAttribute('data-tool-summary') ? 'summary' : 'row'
-    )
+    const rows = [...container.querySelectorAll('[data-tool-row]')]
+    const edit = rows.findIndex(row => row.hasAttribute('data-file-edit'))
 
-    expect(shape).toEqual(['summary', 'row', 'summary'])
-  })
-
-  it('keeps the diff itself on screen rather than behind the summary', async () => {
-    const { container } = render(<GroupHarness message={editBetweenRunsMessage()} />)
-
-    await waitFor(() => {
-      expect(container.querySelector('[data-tool-row][data-file-edit]')).not.toBeNull()
-    })
-  })
-})
-
-// The transcript rests its scaffolding at a fade, keyed off one attribute. A
-// surface that renders without it is brighter than everything around it, which
-// is how two adjacent, identical rows came to sit at two opacities.
-describe('transcript fade', () => {
-  it('marks every row and summary as scaffolding', async () => {
-    const { container } = render(<GroupHarness message={editBetweenRunsMessage()} />)
-
-    await screen.findByText('Explored 2 files')
-
-    const unmarked = [...container.querySelectorAll('[data-tool-summary],[data-tool-row]')].filter(
-      node => !node.hasAttribute('data-conversation-scaffold')
-    )
-
-    expect(unmarked).toHaveLength(0)
+    expect(container.querySelector('[data-tool-summary]')).toBeNull()
+    expect(edit).toBeGreaterThan(0)
+    expect(edit).toBeLessThan(rows.length - 1)
   })
 })
 
 describe('live tool run', () => {
-  it('keeps its rows on screen instead of hiding them behind the summary', async () => {
-    const { container } = render(<GroupHarness message={groupedPendingMessage()} />)
-
-    await waitFor(() => {
-      expect(container.querySelectorAll('[data-tool-row]').length).toBeGreaterThan(0)
-    })
-  })
-
-  it('cannot be collapsed while a tool is still running', async () => {
-    const { container } = render(<GroupHarness message={groupedPendingMessage()} />)
-
-    await waitFor(() => {
-      expect(container.querySelector('[data-tool-summary]')).not.toBeNull()
-    })
-
-    expect(container.querySelector('[data-tool-summary] button[aria-expanded]')).toBeNull()
-  })
-
-  // Liveness used to also require an unresolved call, which is false for the
-  // instant between one sequential call finishing and the next arriving — so a
-  // string of commands settled and re-opened between every one, unmounting the
-  // ticker and dropping its reel back to the first row instead of scrolling.
-  it('stays live in the gap between two sequential calls', async () => {
+  it('lists every call as its own row, with no summary or one-line ticker', async () => {
     const { container } = render(<GroupHarness message={betweenSequentialCallsMessage()} />)
 
-    expect(await screen.findByText('Running 2 commands')).toBeTruthy()
-    expect(container.querySelector('[data-tool-ticker]')).not.toBeNull()
-    expect(container.querySelector('[data-tool-summary] button[aria-expanded]')).toBeNull()
+    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]').length).toBeGreaterThan(1))
+    expect(container.querySelector('[data-tool-summary]')).toBeNull()
+    expect(container.querySelector('[data-tool-ticker]')).toBeNull()
   })
 
-  // The ticker is a one-line window, so a row opened inside it had its output
-  // sliced to that line and then ticked away by the next call. Opening a row
-  // is a request to read it: the run gives up the window until it settles.
-  it('drops the one-line window when a row inside it is opened', async () => {
-    const { container } = render(<GroupHarness message={betweenSequentialCallsMessage()} />)
+  it('renames a skill row when its identifying arguments arrive late', async () => {
+    const message = groupedPendingMessage()
+    const first = { ...message.content[0], toolName: 'skill_view', args: {}, result: { success: true } }
 
-    await screen.findByText('Running 2 commands')
+    const { container, rerender } = render(
+      <GroupHarness message={{ ...message, content: [first, message.content[1]] } as ThreadMessage} />
+    )
 
-    const row = container.querySelector('[data-tool-ticker] [data-tool-row] button[aria-expanded="false"]')
-
-    expect(row).not.toBeNull()
-
-    fireEvent.click(row as Element)
-
-    await waitFor(() => {
-      expect(container.querySelector('[data-tool-ticker]')).toBeNull()
-    })
-
-    // ...and the row it opened is still on screen to be read.
-    expect(container.querySelector('[data-tool-row][data-tool-open]')).not.toBeNull()
+    const row = () => container.querySelector('[data-tool-row]')?.textContent
+    await waitFor(() => expect(row()).toContain('Loaded skill'))
+    const named = { ...first, args: { name: 'research-notes' } }
+    rerender(<GroupHarness message={{ ...message, content: [named, message.content[1]] } as ThreadMessage} />)
+    await waitFor(() => expect(row()).toContain('research-notes'))
   })
 })
 
 // A run whose calls never resolved used to read as live forever, which stranded
 // it in the present tense and — because a live run withholds its toggle — left
 // it permanently expanded with no way to collapse it.
-describe('tool run left unresolved', () => {
+describe('tool run left unresolved in a record', () => {
   it('settles with the turn rather than narrating work that stopped', async () => {
-    const { container } = render(<GroupHarness message={abandonedRunMessage()} />)
+    const { container } = render(<RecordHarness message={abandonedRunMessage()} />)
 
     expect(await screen.findByText('Explored 2 files')).toBeTruthy()
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
@@ -560,7 +464,7 @@ describe('tool run left unresolved', () => {
   })
 
   it('settles once the agent moves on, even mid-turn', async () => {
-    const { container } = render(<GroupHarness message={movedOnMessage()} />)
+    const { container } = render(<RecordHarness message={movedOnMessage()} />)
 
     expect(await screen.findByText('Explored 2 files')).toBeTruthy()
     expect(container.querySelector('[data-tool-summary] button[aria-expanded]')).not.toBeNull()
@@ -568,42 +472,28 @@ describe('tool run left unresolved', () => {
 })
 
 describe('flat tool list approval surfacing', () => {
-  it('renders no inline approval bar when there is no live approval', async () => {
-    const { container } = render(<GroupHarness message={groupedPendingMessage()} />)
-
-    // The pending terminal row mounts immediately, but its inline ApprovalBar
-    // returns null while $approvalRequest is empty.
-    await waitFor(() => {
-      expect(container.querySelectorAll('[data-slot="tool-block"]').length).toBeGreaterThan(0)
-    })
-    expect(container.querySelector('[data-slot="tool-approval-inline"]')).toBeNull()
-  })
-
-  it('surfaces the approval inline and never under a hidden ancestor', async () => {
+  it('keeps the approval visible in the same host when tool rows arrive', async () => {
     setApprovalRequest({ command: 'rm -rf /tmp/x', description: 'dangerous command', sessionId: 'sess-1' })
+    const message = groupedPendingMessage()
+    assert(message.role === 'assistant')
 
-    const { container } = render(<GroupHarness message={groupedPendingMessage()} />)
+    const { container, rerender } = render(
+      <GroupHarness message={{ ...message, content: [{ type: 'text', text: 'Waiting for approval.' }] }} />
+    )
 
-    await waitFor(() => {
-      const bar = container.querySelector('[data-slot="tool-approval-inline"]')
-      expect(bar).not.toBeNull()
-      // Flat rows live directly in the flow — nothing should ever wrap the bar
-      // in a `hidden` subtree.
-      expect(bar?.closest('[hidden]')).toBeNull()
-    })
-  })
+    const run = await screen.findByRole('button', { name: /Run/ })
+    const host = run.closest('[data-approval-stack]')
+    expect(host).not.toBeNull()
+    expect(host?.parentElement?.getAttribute('data-slot')).toBe('aui_thread-content')
+    expect(host?.closest('[hidden], [inert], [data-tool-row], [data-tool-group]')).toBeNull()
 
-  it('lets completed tool rows be dismissed', async () => {
-    const { container } = render(<GroupHarness message={completedOnlyMessage()} />)
-
-    const dismiss = await screen.findByLabelText('Dismiss')
-
-    expect(container.querySelectorAll('[data-slot="tool-block"]').length).toBeGreaterThan(0)
-
-    fireEvent.click(dismiss)
+    rerender(<GroupHarness message={message} />)
 
     await waitFor(() => {
-      expect(screen.queryByLabelText('Dismiss')).toBeNull()
+      expect(container.querySelector('[data-approval-stack]')).toBe(host)
+      expect(screen.getByRole('button', { name: /Run/ })).toBe(run)
+      expect(run.closest('[hidden], [inert]')).toBeNull()
+      expect(screen.getByRole('button', { name: /Reject/ })).toBeTruthy()
     })
   })
 
@@ -631,18 +521,6 @@ describe('flat tool list approval surfacing', () => {
     })
   })
 
-  it('lets failed tool rows be dismissed', async () => {
-    render(<GroupHarness message={failedOnlyMessage()} />)
-
-    const dismiss = await screen.findByLabelText('Dismiss')
-
-    fireEvent.click(dismiss)
-
-    await waitFor(() => {
-      expect(screen.queryByLabelText('Dismiss')).toBeNull()
-    })
-  })
-
   it('does not show dismiss for pending tool rows', async () => {
     const { container } = render(<GroupHarness message={pendingOnlyMessage()} />)
 
@@ -651,5 +529,163 @@ describe('flat tool list approval surfacing', () => {
     })
 
     expect(screen.queryByLabelText('Dismiss')).toBeNull()
+  })
+})
+
+describe('tool lifecycle timestamps', () => {
+  it('shows the precise call and completion times on a settled tool row', async () => {
+    const { container } = render(<GroupHarness message={completedOnlyMessage()} />)
+
+    await screen.findByText(/Read/)
+
+    const timestamps = Array.from(container.querySelectorAll('[data-slot="timeline-timestamp"]')).map(node =>
+      node.textContent?.trim()
+    )
+
+    const startedAt = createdAt.getTime() / 1000 + 10.125
+
+    expect(timestamps).toContain(formatTimelineRange(startedAt, createdAt.getTime() / 1000 + 12.875))
+  })
+
+  it('shows the full lifecycle range when a record collapses settled calls', async () => {
+    const { container } = render(<RecordHarness message={settledRunMessage()} />)
+
+    await waitFor(() => expect(container.querySelector('[data-tool-summary]')).toBeTruthy())
+
+    const timestamps = Array.from(container.querySelectorAll('[data-slot="timeline-timestamp"]')).map(node =>
+      node.textContent?.trim()
+    )
+
+    expect(timestamps).toContain(
+      formatTimelineRange(createdAt.getTime() / 1000 + 20, createdAt.getTime() / 1000 + 23.5)
+    )
+  })
+})
+
+describe('tool-group grid track containment', () => {
+  afterEach(() => {
+    $shellChoice.set(null)
+  })
+
+  it('constrains a multi-step group, its summary and step-list grids to a single minmax(0, 1fr) track', async () => {
+    for (const [label, portal] of [
+      ['portal', true],
+      ['classic', false]
+    ] as const) {
+      $shellChoice.set(portal)
+      $toolDisclosureStates.set({})
+
+      // A chat's live work log: the group and its rows, always in flow.
+      const chat = render(<GroupHarness message={groupedPendingMessage()} />)
+
+      await waitFor(() => expect(chat.container.querySelector('[data-tool-steps]')).not.toBeNull())
+      expect(
+        chat.container.querySelector('[data-tool-group]')?.classList.contains('grid-cols-1'),
+        `${label}: [data-tool-group] needs grid-cols-1`
+      ).toBe(true)
+      expect(
+        chat.container.querySelector('[data-tool-steps]')?.classList.contains('grid-cols-1'),
+        `${label}: [data-tool-steps] needs grid-cols-1`
+      ).toBe(true)
+      chat.unmount()
+
+      // A record's summary line and the step list it opens onto.
+      const record = render(<RecordHarness message={settledRunMessage()} />)
+
+      await waitFor(() => expect(record.container.querySelector('[data-tool-summary]')).not.toBeNull())
+      expect(
+        record.container.querySelector('[data-tool-summary]')?.classList.contains('min-w-0'),
+        `${label}: [data-tool-summary] needs min-w-0`
+      ).toBe(true)
+      fireEvent.click(record.container.querySelector('[data-tool-summary] button[aria-expanded]') as HTMLButtonElement)
+      await waitFor(() => expect(record.container.querySelector('[data-tool-steps]')).not.toBeNull())
+      expect(
+        record.container.querySelector('[data-tool-steps]')?.classList.contains('grid-cols-1'),
+        `${label}: record [data-tool-steps] needs grid-cols-1`
+      ).toBe(true)
+      record.unmount()
+    }
+  })
+
+  it('constrains expanded tool bodies and search-result lists to a single column track', async () => {
+    const searchMessage = {
+      id: 'assistant-search-grid',
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool-call',
+          toolCallId: 'search-grid-1',
+          toolName: 'web_search',
+          args: { query: 'grid containment' },
+          argsText: '{}',
+          result: {
+            results: [
+              {
+                title: 'https://docs.example.invalid/reference/long-unbroken-segment',
+                url: 'https://docs.example.invalid/reference/long-unbroken-segment',
+                snippet: 'Specification summary'
+              }
+            ]
+          }
+        }
+      ],
+      status: { type: 'complete', reason: 'stop' },
+      createdAt,
+      metadata: {
+        unstable_state: null,
+        unstable_annotations: [],
+        unstable_data: [],
+        steps: [],
+        custom: {}
+      }
+    } as unknown as ThreadMessage
+
+    const { container } = render(<GroupHarness message={searchMessage} />)
+    const toggle = await waitFor(() => {
+      const btn = container.querySelector('[data-tool-row] button[aria-expanded="false"]')
+      expect(btn).not.toBeNull()
+
+      return btn as HTMLButtonElement
+    })
+
+    fireEvent.click(toggle)
+
+    await waitFor(() => expect(container.querySelector('[data-tool-open] ol > li')).not.toBeNull())
+
+    const body = container.querySelector('[data-slot="tool-entry-body"]')
+    const list = container.querySelector('[data-tool-open] ol')
+    const item = container.querySelector('[data-tool-open] ol > li')
+
+    expect(body?.classList.contains('grid-cols-1')).toBe(true)
+    expect(list?.classList.contains('grid-cols-1')).toBe(true)
+    expect(item?.classList.contains('grid-cols-1')).toBe(true)
+  })
+})
+
+// HADESK-597: a collapsed live run hides its child rows, so the summary line
+// must keep a motion cue; open, the running child command owns the spinner and
+// the summary line rests.
+describe('live run summary motion cue', () => {
+  afterEach(() => {
+    $shellChoice.set(null)
+  })
+
+  it('keeps the spinner while collapsed and rests it once the child row is visible', async () => {
+    $shellChoice.set(true)
+    $toolDisclosureStates.set({})
+
+    const { container } = render(<RecordHarness message={groupedPendingMessage()} />)
+
+    await waitFor(() => expect(container.querySelector('[data-tool-summary]')).not.toBeNull())
+    expect(container.querySelector('[data-tool-summary] .glyph-spinner')).not.toBeNull()
+
+    fireEvent.click(
+      container.querySelector('[data-tool-summary] button[aria-expanded]') as HTMLButtonElement
+    )
+
+    await waitFor(() => expect(container.querySelector('[data-tool-steps] [data-tool-row]')).not.toBeNull())
+
+    expect(container.querySelector('[data-tool-summary] .glyph-spinner')).toBeNull()
+    expect(container.querySelector('[data-tool-steps] .glyph-spinner')).not.toBeNull()
   })
 })

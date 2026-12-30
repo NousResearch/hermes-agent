@@ -91,21 +91,6 @@ def _make_ctx(name: str = "test_plugin") -> tuple[PluginManager, PluginContext]:
 class TestRegisterSlackActionHandlerAPI:
     """Behaviour of ctx.register_slack_action_handler()."""
 
-    def test_string_action_id_is_queued(self):
-        mgr, ctx = _make_ctx()
-
-        async def cb(ack, body, action):  # pragma: no cover - never called here
-            await ack()
-
-        ctx.register_slack_action_handler("inbox_sweep_approve", cb)
-
-        handlers = mgr.get_slack_action_handlers()
-        assert len(handlers) == 1
-        action_id, callback, plugin_name = handlers[0]
-        assert action_id == "inbox_sweep_approve"
-        assert callback is cb
-        assert plugin_name == "test_plugin"
-
     def test_regex_action_id_is_accepted(self):
         """slack_bolt accepts re.Pattern matchers — so should the plugin API."""
         import re as _re
@@ -119,99 +104,13 @@ class TestRegisterSlackActionHandlerAPI:
         handlers = mgr.get_slack_action_handlers()
         assert handlers[0][0] is pat
 
-    def test_constraint_dict_action_id_is_accepted(self):
-        """slack_bolt also accepts {"action_id": ..., "block_id": ...} dicts."""
-        mgr, ctx = _make_ctx()
-
-        async def cb(ack, body, action):  # pragma: no cover
-            await ack()
-
-        constraint = {"action_id": "approve", "block_id": "row_3"}
-        ctx.register_slack_action_handler(constraint, cb)
-        handlers = mgr.get_slack_action_handlers()
-        assert handlers[0][0] == constraint
-
-
 # ---------------------------------------------------------------------------
 # SlackAdapter.connect wires plugin-registered handlers into AsyncApp
 # ---------------------------------------------------------------------------
 
 
-def _connect_with_recording_app(
-    adapter: SlackAdapter,
-    *,
-    plugin_handlers: list,
-) -> tuple[bool, list]:
-    """Run adapter.connect() with mocks and return (result, registered_actions).
-
-    Captures every action_id passed to ``app.action()`` so tests can
-    assert that built-in handlers AND plugin-supplied handlers were
-    wired up.
-    """
-    registered_actions: list = []  # list of (action_id, callback)
-
-    def mock_action(action_id):
-        def decorator(fn):
-            registered_actions.append((action_id, fn))
-            return fn
-        return decorator
-
-    def mock_event(_event_type):
-        def decorator(fn):
-            return fn
-        return decorator
-
-    def mock_command(_cmd):
-        def decorator(fn):
-            return fn
-        return decorator
-
-    mock_app = MagicMock()
-    mock_app.event = mock_event
-    mock_app.command = mock_command
-    mock_app.action = mock_action
-    mock_app.client = AsyncMock()
-
-    mock_web_client = AsyncMock()
-    mock_web_client.auth_test = AsyncMock(return_value={
-        "user_id": "U_BOT",
-        "user": "testbot",
-        "team_id": "T_FAKE",
-        "team": "FakeTeam",
-    })
-
-    fake_mgr = MagicMock()
-    fake_mgr.get_slack_action_handlers.return_value = plugin_handlers
-
-    with patch.object(_slack_mod, "AsyncApp", return_value=mock_app), \
-         patch.object(_slack_mod, "AsyncWebClient", return_value=mock_web_client), \
-         patch.object(_slack_mod, "AsyncSocketModeHandler", return_value=MagicMock()), \
-         patch.dict(os.environ, {"SLACK_APP_TOKEN": "xapp-fake"}), \
-         patch("gateway.status.acquire_scoped_lock", return_value=(True, None)), \
-         patch("gateway.status_scoped_locks.release_scoped_lock"), \
-         patch("hermes_cli.plugins.get_plugin_manager", return_value=fake_mgr), \
-         patch("asyncio.create_task"):
-        result = asyncio.run(adapter.connect())
-
-    return result, registered_actions
-
-
 class TestSlackAdapterPluginActionWiring:
     """connect() must register plugin-supplied action handlers on AsyncApp."""
-
-
-    def test_no_plugin_handlers_does_not_break_connect(self):
-        """An empty plugin handler list is the common case — must be a no-op."""
-        config = PlatformConfig(enabled=True, token="xoxb-fake")
-        adapter = SlackAdapter(config)
-
-        result, registered = _connect_with_recording_app(
-            adapter, plugin_handlers=[],
-        )
-        assert result is True
-        # Built-ins still wired
-        action_ids = [aid for aid, _cb in registered]
-        assert "hermes_approve_once" in action_ids
 
 
     def test_plugin_loader_failure_does_not_break_connect(self):

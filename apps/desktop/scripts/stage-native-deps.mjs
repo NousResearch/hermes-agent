@@ -29,6 +29,7 @@ import { spawnSync } from 'node:child_process'
 import { isMain } from './utils.mjs'
 import { recordNativeInputs } from './prepared-native-deps.mjs'
 import { buildCommandScreenshotMonitor } from './build-command-screenshot-monitor.mjs'
+import { buildDeviceExecHost, deviceExecHostPath } from './build-device-exec-host.mjs'
 import { buildHudModifierMonitor, hudModifierBinaryRelativePath } from './build-hud-modifier-monitor.mjs'
 import { parseArgs } from 'node:util'
 import { productOutput, withProduct, workspaceTool } from '../../../scripts/build/frontend-common.mjs'
@@ -793,18 +794,21 @@ export function nativeTreeComplete(out, platform, arch) {
   const required = ['get-windows/lib/windows.js']
   if (platform === 'darwin') required.push('get-windows/main')
   if (platform === 'win32' && arch !== 'arm64') required.push('get-windows/lib/binding')
+  if (native && platform === 'win32') required.push(deviceExecHostPath(arch))
   if (native && ['darwin', 'linux', 'win32'].includes(platform)) {
     required.push(hudModifierBinaryRelativePath(platform, arch))
   }
   return required.every(relative => existsSync(join(out, relative))) && nodePtyComplete(join(out, 'node-pty'), platform)
 }
 
-// node-pty loads pty.node from the first of these that has one (lib/utils.js loadNativeModule), and
-// on macOS spawns through the spawn-helper beside it (lib/unixTerminal.js): a layout with the
-// binding but not the helper loads fine and fails on the first terminal.
+// node-pty loads its binding (conpty.node on Windows, pty.node elsewhere) from the first of these
+// that has one (lib/utils.js loadNativeModule), and on macOS spawns through the spawn-helper beside
+// it (lib/unixTerminal.js): a layout with the binding but not the helper loads fine and fails on the
+// first terminal.
 function nodePtyComplete(pty, platform) {
+  const binding = platform === 'win32' ? 'conpty.node' : 'pty.node'
   const layout = ['build/Release', 'build/Debug', ...readdirSafe(join(pty, 'prebuilds')).map(name => `prebuilds/${name}`)]
-    .find(dir => existsSync(join(pty, dir, 'pty.node')))
+    .find(dir => existsSync(join(pty, dir, binding)))
   return !!layout && (platform !== 'darwin' || existsSync(join(pty, layout, 'spawn-helper')))
 }
 
@@ -825,6 +829,7 @@ export async function prepareDesktopNativeDependencies({ source, out, platform =
     stageGetWindows({ source, out: product, platform, arch })
     buildCommandScreenshotMonitor({ source, distDir: product, platform })
     buildHudModifierMonitor({ source, distDir: product, platform, arch })
+    if (platform === 'win32') buildDeviceExecHost({ source, distDir: product, arch })
   }, { source })
   // Components fail soft only where the host may lack them (a win32 get-windows or its binding,
   // the X11 toolchain). Judge the staged tree, not each builder's return shape: a tree missing a

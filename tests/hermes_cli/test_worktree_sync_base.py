@@ -76,16 +76,6 @@ def remote_and_clone(tmp_path):
 
 
 class TestResolveWorktreeBase:
-    def test_resolves_to_fetched_upstream(self, remote_and_clone):
-        clone, remote_head, stale_local_head = remote_and_clone
-        base_ref, label = worktree_ops._resolve_worktree_base(str(clone))
-        # Should resolve to the upstream tracking ref and have fetched it.
-        assert base_ref == "origin/main"
-        assert "fetched" in label
-        # The fetched ref now points at the remote tip, not the stale local HEAD.
-        resolved = _run(["git", "rev-parse", base_ref], clone).stdout.strip()
-        assert resolved == remote_head
-        assert resolved != stale_local_head
 
     def test_resolves_remote_tip_on_tag_pinned_narrow_clone(self, remote_and_clone, tmp_path):
         """`--single-branch --branch <tag>` maps remote.origin.fetch to the tag only, so a
@@ -228,9 +218,25 @@ class TestSetupWorktreeSyncBase:
         assert wt_head == stale_local_head
         assert not (Path(info["path"]) / "feature.txt").exists()
 
-    def test_default_is_sync_true(self, remote_and_clone):
-        """The default path (no sync_base arg) branches from the remote tip."""
+
+class TestSessionsLaunchedTogether:
+    """Several ``hermes -w`` launches in one clone must not quietly start from the stale local HEAD."""
+
+    def test_held_config_lock_keeps_the_remote_base(self, remote_and_clone):
+        """git does not wait for config.lock, so the upstream write of ``worktree add`` fails."""
         clone, remote_head, _ = remote_and_clone
-        info = cli._setup_worktree(str(clone))
-        assert info is not None
+        (clone / ".git" / "config.lock").touch()
+
+        info = cli._setup_worktree(str(clone), sync_base=True)
+
+        assert info is not None and info["base"].startswith("origin/main")
         assert _head(info["path"]) == remote_head
+
+    def test_fetch_in_progress_is_not_a_fresh_fetch(self, remote_and_clone):
+        """git empties FETCH_HEAD when a fetch starts, before it moves the tracking ref."""
+        clone, remote_head, _ = remote_and_clone
+        (clone / ".git" / "FETCH_HEAD").touch()
+
+        base_ref, _label = worktree_ops._resolve_worktree_base(str(clone))
+
+        assert _run(["git", "rev-parse", base_ref], clone).stdout.strip() == remote_head

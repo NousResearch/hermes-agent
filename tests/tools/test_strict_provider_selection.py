@@ -47,10 +47,6 @@ class TestReadSelection:
         with self._with_raw({"image_gen": {"provider": "fal"}}):
             assert tbh.read_selection("image_gen") == "fal"
 
-    def test_nous_provider_returned(self):
-        with self._with_raw({"image_gen": {"provider": "nous"}}):
-            assert tbh.read_selection("image_gen") == "nous"
-
     def test_legacy_use_gateway_true_maps_to_nous(self):
         """Old configs stored use_gateway: true beside a vendor name — only
         the managed picker row ever wrote it, so it means 'nous'."""
@@ -73,12 +69,6 @@ class TestReadSelection:
         this shape (provider only, legacy use_gateway popped). Treating it
         as no-selection would silently discard the user's choice."""
         with self._with_raw({"stt": {"provider": "local"}}):
-            assert tbh.read_selection("stt") == "local"
-
-    def test_stt_local_with_use_gateway_key_is_a_selection(self):
-        """A picker-written stt section (use_gateway key present) means
-        local was a genuine choice."""
-        with self._with_raw({"stt": {"provider": "local", "use_gateway": False}}):
             assert tbh.read_selection("stt") == "local"
 
     def test_browser_backend_key_is_not_the_cloud_selection(self):

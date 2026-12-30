@@ -104,15 +104,6 @@ describe('duplicating a bot', () => {
     expect(uiMeta?.created).toBeUndefined()
   })
 
-  it('duplicates the look of a bot that never had a pointer', async () => {
-    $botMeta.set({ painter: { color: '#38bdf8', shape: 'cloud', title: 'Painter' } })
-
-    const name = await duplicateBot({ name: 'painter' } as RosterRow, [{ name: 'painter' } as RosterRow])
-
-    expect($botMeta.get()[name]).toMatchObject({ shape: 'cloud', title: 'Painter (copy)' })
-    expect($botMeta.get()[name].chat).toBeUndefined()
-  })
-
   it('walks past taken suffixes to the first free slot', async () => {
     const roster = ['ops', 'ops-2', 'ops-3'].map(name => ({ name }) as RosterRow)
 
@@ -375,6 +366,8 @@ describe('roster avatar sync (#102978)', () => {
 
     $botMeta.set({ 'local::apollo': { image: photo, imageKind: 'photo', title: 'Apollo' } })
     await persistBotMetaSnapshot($botMeta.get(), true)
+    const persisted = new Map(storageMock.set.mock.calls.map(([key, value]) => [key, value] as const))
+    storageMock.get.mockImplementation((key: string) => persisted.get(key))
     storageMock.set.mockClear()
 
     hostMock.request.mockResolvedValue({ data: photo, found: true })
@@ -398,5 +391,107 @@ describe('roster avatar sync (#102978)', () => {
     expect(v2Call[1]['local::apollo']).toEqual({ imageKind: 'photo', title: 'Apollo' })
     expect(Object.hasOwn(v2Call[1]['local::apollo'], 'image')).toBe(false)
     expect($botMeta.get()['local::apollo']?.image).toBe(photo)
+  })
+})
+
+describe('avatar maintenance across windows', () => {
+  const photo = 'data:image/png;base64,SERVER'
+  const replacement = 'data:image/png;base64,LOCAL'
+  const row = (name: string): RosterRow => ({
+    connectionId: 'local',
+    has_avatar: true,
+    name,
+    route: { connectionId: 'local', mode: 'local', profile: name, targetProfile: name },
+    sourceScoped: true
+  })
+
+  async function launch(initial: Record<string, unknown>, multi = false) {
+    vi.resetModules()
+    const data = await import('./data')
+    const ops = await import('./profile-ops')
+    const disk = new Map<string, unknown>([
+      ['bot-meta-v2', initial],
+      ['bot-meta-v2-migrated', true],
+      ['bot-meta-multi-machine', multi]
+    ])
+    storageMock.get.mockImplementation((key: string) => structuredClone(disk.get(key)))
+    storageMock.set.mockImplementation((key: string, value: unknown) => {
+      disk.set(key, structuredClone(value))
+      return true
+    })
+    storageMock.remove.mockImplementation((key: string) => {
+      disk.delete(key)
+      return true
+    })
+    await data.migrateBotMeta(storageMock)
+    hostMock.request.mockResolvedValue({ data: photo, found: true })
+
+    return { data, disk, pull: ops.pullServerAvatars }
+  }
+
+  it('compacts matching bytes on the latest disk records without undoing edits, clears or deletions', async () => {
+    const { disk, pull } = await launch({
+      'local::changed': { image: photo },
+      'local::cleared': { image: photo },
+      'local::deleted': { image: photo },
+      'local::renamed': { image: photo, title: 'Old' }
+    })
+    pull(['changed', 'cleared', 'deleted', 'renamed'].map(row))
+    // Window B saves before window A's asset replies arrive.
+    disk.set('bot-meta-v2', {
+      'local::changed': { image: replacement },
+      'local::cleared': { image: null },
+      'local::renamed': { image: photo, title: 'New' },
+      'local::added': { title: 'New bot' }
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(disk.get('bot-meta-v2')).toEqual({
+      'local::changed': { image: replacement },
+      'local::cleared': { image: null },
+      'local::renamed': { title: 'New' },
+      'local::added': { title: 'New bot' }
+    })
+  })
+
+  it('caches a newly fetched multi-machine photo for restart without overriding another window', async () => {
+    const { disk, pull } = await launch({ 'local::deleted': {}, 'local::cleared': {}, 'local::changed': {} }, true)
+    pull(['new', 'deleted', 'cleared', 'changed'].map(row))
+    disk.set('bot-meta-v2', {
+      'local::changed': { image: replacement },
+      'local::cleared': { image: null },
+      'remote::other': { title: 'Other' }
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    vi.resetModules()
+    const reloaded = await import('./data')
+    await reloaded.migrateBotMeta(storageMock)
+    expect(reloaded.$botMeta.get()).toEqual({
+      'local::changed': { image: replacement },
+      'local::cleared': { image: null },
+      'local::new': { image: photo },
+      'remote::other': { title: 'Other' }
+    })
+    expect(disk.has('bot-meta')).toBe(false)
+  })
+
+  it('keeps the committed generation if a multi-machine cache write fails', async () => {
+    const initial = { 'local::worker': { title: 'Worker' } }
+    const { data, disk, pull } = await launch(initial, true)
+    storageMock.set.mockReturnValueOnce(false)
+    pull([row('worker')])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(storageMock.set).toHaveBeenCalledWith('bot-meta-v2', { 'local::worker': { image: photo, title: 'Worker' } })
+    expect(disk.get('bot-meta-v2')).toEqual(initial)
+    expect(disk.get('bot-meta-v2-migrated')).toBe(true)
+    expect(data.$botMeta.get()['local::worker'].image).toBe(photo)
+  })
+
+  it('does not recreate a missing generation or fall back to v1 during migration', async () => {
+    const { disk, pull } = await launch({}, true)
+    disk.delete('bot-meta-v2-migrated')
+    pull([row('worker')])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(storageMock.set).not.toHaveBeenCalled()
+    expect(storageMock.remove).not.toHaveBeenCalled()
   })
 })

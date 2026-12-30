@@ -6,7 +6,7 @@
  * only sound on a topology where every v1 name provably means the LOCAL bot, so
  * migration refuses anything else and leaves v1 in place rather than guessing.
  *
- * The commit is three storage operations that cannot be made atomic (clear the
+ * The first commit is three storage operations that cannot be made atomic (clear the
  * marker, write the snapshot, set the marker), so the marker — not the snapshot
  * — is what makes v2 authoritative. That is what makes a crash mid-write
  * survivable: a markerless v2 is ignored and v1 still loads. A failed commit
@@ -214,7 +214,22 @@ describe('the marker, not the snapshot, is what makes v2 authoritative', () => {
 })
 
 describe('a failed commit falls back to the last committed generation', () => {
-  it('restores the previous snapshot when the marker write fails', async () => {
+  it('keeps an already committed v2 readable when quota rejects the next snapshot', async () => {
+    const committed = { 'local::default': { image: 'data:image/png;base64,ONLY_COPY', title: 'Saved' } }
+    const storage = recordingStorage(
+      { 'bot-meta-v2': committed, 'bot-meta-v2-migrated': true },
+      { returnFalseSet: ['bot-meta-v2'] }
+    )
+    const { commitBotMetaV2 } = await loadData()
+
+    await expect(commitBotMetaV2(storage, { 'local::default': { title: 'Edit' } })).rejects.toThrow()
+
+    const reloaded = await loadData()
+    await expect(reloaded.migrateBotMeta(storage)).resolves.toBe(true)
+    expect(reloaded.$botMeta.get()).toEqual(committed)
+  })
+
+  it('keeps the committed marker in place throughout a v2 update', async () => {
     const committed = { 'remote-a::default': { title: 'B' } }
 
     const storage = recordingStorage(
@@ -224,14 +239,13 @@ describe('a failed commit falls back to the last committed generation', () => {
 
     const { commitBotMetaV2 } = await loadData()
 
-    await expect(commitBotMetaV2(storage, { 'remote-a::default': { title: 'D' } })).rejects.toThrow('disk full')
+    const next = { 'remote-a::default': { title: 'D' } }
+    await commitBotMetaV2(storage, next)
+    expect(storage.operations).toEqual([['set', 'bot-meta-v2', next]])
 
-    // Reload: the successor never became authoritative, so the generation the
-    // marker last vouched for is what comes back.
     const reloaded = await loadData()
-
     await expect(reloaded.migrateBotMeta(storage)).resolves.toBe(true)
-    expect(reloaded.$botMeta.get()).toEqual(committed)
+    expect(reloaded.$botMeta.get()).toEqual(next)
   })
 
   it('clears both keys when the failed commit had no committed generation behind it', async () => {
@@ -398,6 +412,28 @@ describe('avatar data URLs and retired v1 copies are reclaimed safely (#159315)'
     await expect(migrateBotMeta(storage)).resolves.toBe(false)
     expect(await storage.get('bot-meta')).toEqual({ default: { color: '#38bdf8', title: 'Marker Fail' } })
     expect(await storage.get('bot-meta-v2')).toBeNull()
+  })
+
+  it('does not rely on a previous local-only roster while the fleet is unavailable', async () => {
+    const snapshot = { 'local::worker': { image: png } }
+    const storage = recordingStorage({ 'bot-meta-v2': snapshot, 'bot-meta-v2-migrated': true })
+    const data = await loadData()
+    await data.migrateBotMeta(storage)
+    data.observeAgentTopology({ sources: [{ connectionId: 'local', kind: 'local' }] })
+    data.observeRosterTopology([{ name: 'worker' }], null, true)
+    data.noteServerAvatarConfirmed('local::worker', png)
+    await data.commitBotMetaV2(storage, snapshot)
+    expect(await storage.get('bot-meta-v2')).toEqual(snapshot)
+  })
+
+  it('retries a failed sticky marker write when the remote machine disappears', async () => {
+    const storage = recordingStorage({})
+    const data = await loadData()
+    vi.spyOn(storage, 'set').mockResolvedValueOnce(false)
+    data.observeRosterTopology([{ name: 'worker', remoteSource: true }], null, true, storage)
+    await Promise.resolve()
+    data.observeAgentTopology({ sources: [{ connectionId: 'local', kind: 'local' }] }, [], storage)
+    expect(await storage.get('bot-meta-multi-machine')).toBe(true)
   })
 
   it('drops confirmed photos only on proven single-machine installs, never when a second machine was seen or missing', async () => {

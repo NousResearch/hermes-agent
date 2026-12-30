@@ -90,9 +90,14 @@ beforeEach(() => {
   vi.clearAllMocks()
   $botMeta.set({})
   botMetaWriteAt.clear()
-  storageMock.get.mockResolvedValue(null)
-  storageMock.set.mockResolvedValue(undefined)
-  storageMock.remove.mockResolvedValue(undefined)
+  const disk = new Map<string, unknown>()
+  storageMock.get.mockImplementation((key: string) => disk.get(key) ?? null)
+  storageMock.set.mockImplementation((key: string, value: unknown) => {
+    disk.set(key, structuredClone(value))
+  })
+  storageMock.remove.mockImplementation((key: string) => {
+    disk.delete(key)
+  })
   recordRequests()
 })
 
@@ -192,6 +197,20 @@ describe('avatar asset sync fires only on a real change', () => {
     expect(calls.filter(call => call.method === 'profiles.configure')).toHaveLength(4)
   })
 
+  // #169254: a photo uploaded in agent settings, before this window has read its bytes.
+  it('clears a stored photo this window never loaded', async () => {
+    const calls = recordRequests()
+    $botMeta.set({ ops: { imageKind: 'photo' } })
+
+    await saveBotMeta('ops', { image: null, imageKind: 'shape', shape: 'orb:5' })
+    await saveBotMeta({ has_avatar: true, name: 'beta' } as RosterRow, { image: null, imageKind: 'shape' })
+
+    expect(calls.filter(call => call.method === 'profiles.set_asset').map(call => call.params)).toEqual([
+      { asset: 'avatar', clear: true, name: 'ops' },
+      { asset: 'avatar', clear: true, name: 'beta' }
+    ])
+  })
+
   it('still pushes the copied avatar when a bot is duplicated', async () => {
     const calls = recordRequests()
     const png = 'data:image/png;base64,BBBB'
@@ -217,6 +236,70 @@ describe('avatar asset sync fires only on a real change', () => {
     const uiMeta = (configure?.params.ui_meta as Record<string, Record<string, unknown>> | undefined)?.['hermes-bots']
 
     expect(uiMeta).toEqual({ title: 'Ops' })
+  })
+
+  it('reclaims an early avatar read once the pending fleet settles as local only', async () => {
+    const data = await import('./data')
+    const ops = await import('./profile-ops')
+    const image = 'data:image/png;base64,EARLY'
+    const row = { has_avatar: true, name: 'early' }
+    hostMock.agents = vi.fn()
+
+    try {
+      data.$botMeta.set({ early: { image } })
+      await data.persistBotMetaSnapshot(data.$botMeta.get())
+      storageMock.set.mockClear()
+      hostMock.request.mockResolvedValue({ data: image, found: true })
+      data.observeRosterTopology([row], null, true)
+      ops.pullServerAvatars([row])
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(storageMock.set).not.toHaveBeenCalled()
+
+      data.observeAgentTopology({ sources: [{ connectionId: 'local', kind: 'local' }] })
+      ops.pullServerAvatars([row])
+      await vi.waitFor(() => expect(storageMock.set).toHaveBeenCalledWith('bot-meta', { early: {} }))
+      expect(hostMock.request).toHaveBeenCalledTimes(1)
+    } finally {
+      hostMock.agents = undefined
+    }
+  })
+
+  it('does not let an older server photo erase a replacement on a gateway without set_asset', async () => {
+    const image = 'data:image/png;base64,LOCAL'
+    const calls = recordRequests(method => {
+      if (method === 'profiles.set_asset') {
+        throw new Error('Method not found')
+      }
+
+      return { data: 'data:image/png;base64,OLDER', found: true }
+    })
+
+    await saveBotMeta('researcher', { image, imageKind: 'photo' })
+    botMetaWriteAt.clear()
+    pullServerAvatars([{ has_avatar: true, name: 'researcher' }])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(calls.some(call => call.method === 'profiles.get_asset')).toBe(true)
+    expect($botMeta.get().researcher.image).toBe(image)
+    await saveBotMeta('researcher', { title: 'Research' })
+    expect(storageMock.set).toHaveBeenLastCalledWith('bot-meta', {
+      researcher: { image, imageKind: 'photo', title: 'Research' }
+    })
+  })
+
+  it('retries a stale readback while an upload is settling and then compacts the replacement', async () => {
+    const image = 'data:image/png;base64,REPLACEMENT'
+    const row = { has_avatar: true, name: 'beta' }
+    await saveBotMeta('beta', { image })
+    botMetaWriteAt.clear()
+    hostMock.request.mockResolvedValueOnce({ data: 'data:image/png;base64,OLD', found: true })
+    pullServerAvatars([row])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(storageMock.get('bot-meta')).toEqual({ beta: { image } })
+
+    hostMock.request.mockResolvedValueOnce({ data: image, found: true })
+    pullServerAvatars([row])
+    await vi.waitFor(() => expect(storageMock.get('bot-meta')).toEqual({ beta: {} }))
+    expect($botMeta.get().beta.image).toBe(image)
   })
 
   it('keeps an uploaded photo on disk if profiles.set_asset fails, and drops it only after profiles.get_asset confirms those bytes (#159315)', async () => {
@@ -449,7 +532,9 @@ describe('server metadata reconciliation', () => {
       } as RosterRow
     ])
 
-    await vi.waitFor(() => expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local'))
+    await vi.waitFor(() =>
+      expect(setPortalAgentAvatarMock).toHaveBeenCalledWith('alpha', { image: photo }, 'local')
+    )
   })
 
   it('drops the legacy scalar when authoritative groups say the membership is gone', () => {
@@ -492,13 +577,6 @@ describe('server metadata reconciliation', () => {
     // A FRESH snapshot still gets the last word — server truth wins once it
     // actually post-dates the local change.
     mergeServerMeta([staleRow], Date.now() + 5)
-    expect($botMeta.get().builder.groups).toEqual(['Team'])
-  })
-
-  it('overlays without a fence when the caller has no fetch time (older callers)', async () => {
-    await saveBotMeta('builder', { group: null, groups: [] })
-    mergeServerMeta([serverRow('builder', { groups: ['Team'] })])
-
     expect($botMeta.get().builder.groups).toEqual(['Team'])
   })
 

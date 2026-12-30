@@ -45,6 +45,9 @@ export interface CanonicalSession {
   id?: string
   /** Compression-lineage tip — the live session a durable id currently maps to. */
   resolved_id?: string
+  /** Every other id the chat was stored under: before a reset, or before an older version's compaction
+   *  moved it to a new session. A tab opened back then still names it by one. Absent on older gateways. */
+  earlier_ids?: string[]
   last_active?: number
   message_count?: number
   live_message_count?: ProfileSessionPreview['live_message_count']
@@ -299,8 +302,16 @@ interface GroupPromptBase {
 interface GroupApprovalPrompt extends GroupPromptBase {
   choices: string[]
   command?: string
+  /** A batched schedule card's jobs (1-based `index`): the room shows each and an allow keeps them all. */
+  jobs?: GroupApprovalJob[]
   kind: 'approval'
   question: string
+}
+
+export interface GroupApprovalJob {
+  index: number
+  name?: string
+  summary?: string
 }
 
 interface GroupClarifyPrompt extends GroupPromptBase {

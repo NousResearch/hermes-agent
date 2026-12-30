@@ -33,8 +33,9 @@ export let botMetaV2Active = false
 let botMetaV2Commit = Promise.resolve()
 const migratedLocalRoutes = new Map<string, ProfileRoute>()
 
-/** Exact inline avatar bytes returned by `profiles.get_asset` in this session. */
-const serverConfirmedAvatars = new Map<string, string>()
+/** Exact bytes read from the server this session; null means a local edit
+ *  still awaiting readback, not an old cache entry from a previous launch. */
+const serverConfirmedAvatars = new Map<string, null | string>()
 /** Inline avatar bytes currently known to sit on disk (boot hydration / writes). */
 const persistedInlineAvatars = new Map<string, string>()
 /** Session-scoped set of bots whose server avatar has been validated once. */
@@ -153,7 +154,7 @@ function snapshotConnectionIds(snapshot: BotMetaSnapshot): Set<string> {
   return ids
 }
 
-function markMultiMachineSeen(storage?: BotMetaStorage, persist = false): void {
+async function markMultiMachineSeen(storage?: BotMetaStorage, persist = false): Promise<void> {
   multiMachineSeen = true
   singleMachineProven = false
 
@@ -162,9 +163,12 @@ function markMultiMachineSeen(storage?: BotMetaStorage, persist = false): void {
   }
 
   multiMachinePersisted = true
-  Promise.resolve(storage.set(BOT_META_MULTI_MACHINE_KEY, true)).catch(() => {
+
+  try {
+    multiMachinePersisted = (await storage.set(BOT_META_MULTI_MACHINE_KEY, true)) !== false
+  } catch {
     multiMachinePersisted = false
-  })
+  }
 }
 
 function observeConnectionId(id: null | string | undefined, storage?: BotMetaStorage, persist = false): void {
@@ -175,7 +179,7 @@ function observeConnectionId(id: null | string | undefined, storage?: BotMetaSto
   }
 
   if (singleConnectionId && singleConnectionId !== clean) {
-    markMultiMachineSeen(storage, persist)
+    void markMultiMachineSeen(storage, persist)
 
     return
   }
@@ -187,7 +191,7 @@ function noteSnapshotConnections(snapshot: BotMetaSnapshot, storage?: BotMetaSto
   const ids = snapshotConnectionIds(snapshot)
 
   if (ids.size > 1) {
-    markMultiMachineSeen(storage, persist)
+    void markMultiMachineSeen(storage, persist)
 
     return
   }
@@ -261,13 +265,14 @@ export function observeAgentTopology(
   const ids = collectUnionConnectionIds(union, routes)
   const sources = Array.isArray(union?.sources) ? union.sources : []
   const hasRemote =
+    routes.some(route => route?.mode && route.mode !== 'local') ||
     sources.some(source => source?.kind && source.kind !== 'local') ||
     (Array.isArray(union?.agents) ? union.agents : []).some(
       agent => agent?.connectionKind && agent.connectionKind !== 'local'
     )
 
-  if (ids.size > 1 || sources.length > 1 || hasRemote) {
-    markMultiMachineSeen(storage, persistMarker)
+  if (multiMachineSeen || ids.size > 1 || sources.length > 1 || hasRemote) {
+    void markMultiMachineSeen(storage, persistMarker)
 
     return false
   }
@@ -282,13 +287,9 @@ export function observeAgentTopology(
     return false
   }
 
-  const soleLocal = isSoleLocalTopology(union)
+  singleMachineProven = isSoleLocalTopology(union)
 
-  if (soleLocal) {
-    singleMachineProven = true
-  }
-
-  return soleLocal
+  return singleMachineProven
 }
 
 function collectSourceTopology(sources: GatewaySource[]): { hasRemote: boolean; ids: Set<string> } {
@@ -341,8 +342,8 @@ export function observeRosterTopology(
   const { hasRemote: remoteSource, ids } = collectSourceTopology(sourceList)
   const remoteRow = collectRowTopology(rows, ids)
 
-  if (ids.size > 1 || sourceList.length > 1 || remoteSource || remoteRow) {
-    markMultiMachineSeen(storage, true)
+  if (multiMachineSeen || ids.size > 1 || sourceList.length > 1 || remoteSource || remoteRow) {
+    void markMultiMachineSeen(storage, true)
 
     return
   }
@@ -351,17 +352,33 @@ export function observeRosterTopology(
     observeConnectionId(id, storage, true)
   }
 
-  if (!fleetPending && !multiMachineSeen && sourceList.length === 1 && sourceList[0]?.kind === 'local') {
-    singleMachineProven = true
+  if (fleetPending) {
+    singleMachineProven = false
   }
 }
 
-/** Record that `profiles.get_asset` returned these exact avatar bytes for `key`
- *  in this session. */
-export function noteServerAvatarConfirmed(key: string, dataUrl: string): void {
+export function noteLocalAvatarEdit(key: string, image: BotMeta['image']): void {
+  if (image) {
+    serverConfirmedAvatars.set(key, null)
+  } else {
+    serverConfirmedAvatars.delete(key)
+  }
+
+  avatarValidated.delete(key)
+}
+
+/** A read may refresh a stale cache, but not overwrite an unconfirmed edit
+ *  when an upload failed or the gateway still has the previous asset. */
+export function noteServerAvatarConfirmed(key: string, dataUrl: string): boolean {
+  if (serverConfirmedAvatars.get(key) === null && $botMeta.get()[key]?.image !== dataUrl) {
+    return false
+  }
+
   if (key && isInlineDataUrl(dataUrl)) {
     serverConfirmedAvatars.set(key, dataUrl)
   }
+
+  return true
 }
 
 /** Clear server-side avatar confirmation (e.g. local edit before upload,
@@ -372,13 +389,90 @@ export function clearServerAvatarConfirmed(key: string): void {
   }
 }
 
-/** True when `key` currently holds those exact inline bytes on disk. */
-export function hasPersistedInlineAvatar(key: string, dataUrl: string): boolean {
-  return Boolean(key && isInlineDataUrl(dataUrl) && persistedInlineAvatars.get(key) === dataUrl)
+interface AvatarRead {
+  image: string
+  key: string
+  previous: StoredBotMeta | undefined
+}
+
+function isCurrentServerAvatar(key: string, image: string): boolean {
+  return serverConfirmedAvatars.get(key) === image && $botMeta.get()[key]?.image === image
+}
+
+/** An inactive machine's photos cannot be fetched on the next launch. Fill
+ *  an empty slot only, never a replacement, explicit clear or deleted row. */
+function cacheFetchedAvatar(latest: BotMetaSnapshot, read: AvatarRead): BotMetaSnapshot | null {
+  const { key, image, previous } = read
+  const entry = latest[key]
+
+  if (previous?.image !== undefined || (previous && !entry) || entry?.image !== undefined) {
+    return null
+  }
+
+  if (entry?.imageKind === 'shape' || !isCurrentServerAvatar(key, image)) {
+    return null
+  }
+
+  return { ...latest, [key]: { ...entry, image } }
+}
+
+function compactConfirmedAvatars(latest: BotMetaSnapshot): BotMetaSnapshot | null {
+  let next: BotMetaSnapshot | null = null
+
+  for (const [key, image] of persistedInlineAvatars) {
+    if (latest[key]?.image !== image || !isCurrentServerAvatar(key, image)) {
+      continue
+    }
+
+    const { image: _image, ...rest } = latest[key]
+    next ??= { ...latest }
+    next[key] = rest
+  }
+
+  return next
+}
+
+/** Automatic maintenance is a patch against the latest committed disk copy,
+ *  not a save of this window's cache. Read inside the write queue so earlier
+ *  saves and other windows' edits survive. A later fleet publication can
+ *  reclaim bytes confirmed before discovery settled without another RPC. */
+export function syncConfirmedAvatars(read?: AvatarRead): void {
+  const storage = getPluginCtx()?.storage
+
+  if (!storage?.get || (!read && (!persistedInlineAvatars.size || !canDropConfirmedAvatars($botMeta.get())))) {
+    return
+  }
+
+  botMetaV2Commit = botMetaV2Commit
+    .then(async () => {
+      const stored = await readMigrationStorage(storage)
+
+      // A missing generation or a half-written migration is not an empty cache.
+      if (!stored || stored.v2Committed !== Boolean(stored.v2) || (botMetaV2Active && !stored.v2Committed)) {
+        return
+      }
+
+      const latest = stored.v2 ?? stored.v1 ?? {}
+      const drop = !stored.multiFlag && canDropConfirmedAvatars(latest)
+      const next = drop ? compactConfirmedAvatars(latest) : read && cacheFetchedAvatar(latest, read)
+
+      if (!next) {
+        return
+      }
+
+      if (stored.v2Committed || (!drop && read?.key.includes('::'))) {
+        await writeBotMetaV2(storage, next, stored.v2Committed)
+      } else {
+        await writeStorageChecked(storage, BOT_META_V1_KEY, next)
+      }
+
+      recordPersistedInlineAvatars(next)
+    })
+    .catch(() => undefined)
 }
 
 /** True when confirmed server avatars may safely be omitted from localStorage. */
-export function canDropConfirmedAvatars(snapshot: BotMetaSnapshot = $botMeta.get()): boolean {
+function canDropConfirmedAvatars(snapshot: BotMetaSnapshot): boolean {
   noteSnapshotConnections(snapshot)
 
   if (multiMachineSeen) {
@@ -389,14 +483,14 @@ export function canDropConfirmedAvatars(snapshot: BotMetaSnapshot = $botMeta.get
     return false
   }
 
-  return snapshotConnectionIds(snapshot).size <= 1
+  return true
 }
 
 /** Omit inline base64 avatar data URLs from persisted bot metadata ONLY for
  *  entries whose exact bytes `profiles.get_asset` returned in this session,
  *  and ONLY on a proven single-machine install (#159315). Unconfirmed uploads,
  *  offline-only photos, and multi-machine disk copies are kept intact. */
-export function sanitizePersistedBotMeta(snapshot: BotMetaSnapshot): BotMetaSnapshot {
+function sanitizePersistedBotMeta(snapshot: BotMetaSnapshot): BotMetaSnapshot {
   const allowDrop = canDropConfirmedAvatars(snapshot)
   const next: BotMetaSnapshot = {}
 
@@ -405,9 +499,18 @@ export function sanitizePersistedBotMeta(snapshot: BotMetaSnapshot): BotMetaSnap
       continue
     }
 
-    if (allowDrop && isInlineDataUrl(entry.image) && serverConfirmedAvatars.get(key) === entry.image) {
-      const { image: _image, ...rest } = entry
-      next[key] = rest
+    if (isInlineDataUrl(entry.image) && serverConfirmedAvatars.get(key) === entry.image) {
+      const local = persistedInlineAvatars.get(key)
+      // The server can still have the old photo after a failed replacement.
+      // Refresh the view, but don't let an unrelated write erase the fallback.
+      if (local && local !== entry.image) {
+        next[key] = { ...entry, image: local }
+      } else if (allowDrop) {
+        const { image: _image, ...rest } = entry
+        next[key] = rest
+      } else {
+        next[key] = entry
+      }
     } else {
       next[key] = entry
     }
@@ -434,7 +537,7 @@ async function removeStorageChecked(storage: BotMetaStorage, key: string): Promi
 
 async function hasVerifiedCommittedV2(storage: BotMetaStorage): Promise<boolean> {
   if (typeof storage.get !== 'function') {
-    return true
+    return false
   }
 
   const [storedV2, storedMarker] = await Promise.all([
@@ -445,23 +548,26 @@ async function hasVerifiedCommittedV2(storage: BotMetaStorage): Promise<boolean>
   return storedMarker === true && isPlainRecord(storedV2)
 }
 
-async function rollbackBotMetaV2(
-  storage: BotMetaStorage,
-  hasCommittedPrevious: boolean,
-  previousSnapshot: unknown
-): Promise<void> {
-  if (hasCommittedPrevious) {
-    try {
-      await writeStorageChecked(storage, BOT_META_V2_KEY, previousSnapshot)
-      await writeStorageChecked(storage, BOT_META_MIGRATION_KEY, true)
+async function writeBotMetaV2(storage: BotMetaStorage, snapshot: BotMetaSnapshot, committed: boolean) {
+  // Once v1 is gone, clearing a committed marker would make the only good
+  // copy unreadable on quit or quota failure. localStorage replaces one key
+  // atomically, so only first-time migrations need the marker protocol.
+  if (committed) {
+    await writeStorageChecked(storage, BOT_META_V2_KEY, snapshot)
 
-      return
-    } catch {
-      /* fall through to clearing partial state */
-    }
+    return
   }
 
-  await Promise.allSettled([BOT_META_MIGRATION_KEY, BOT_META_V2_KEY].map(key => storage.remove(key)))
+  await removeStorageChecked(storage, BOT_META_MIGRATION_KEY)
+
+  try {
+    await writeStorageChecked(storage, BOT_META_V2_KEY, snapshot)
+    await writeStorageChecked(storage, BOT_META_MIGRATION_KEY, true)
+  } catch (error) {
+    await Promise.allSettled([BOT_META_MIGRATION_KEY, BOT_META_V2_KEY].map(key => storage.remove(key)))
+
+    throw error
+  }
 }
 
 export function commitBotMetaV2(storage: BotMetaStorage | undefined, snapshot: BotMetaSnapshot) {
@@ -472,23 +578,8 @@ export function commitBotMetaV2(storage: BotMetaStorage | undefined, snapshot: B
       throw new Error('bot metadata v2 storage is unavailable')
     }
 
-    const [previousSnapshot, previousMarker] =
-      typeof storage.get === 'function'
-        ? await Promise.all([storage.get(BOT_META_V2_KEY), storage.get(BOT_META_MIGRATION_KEY)])
-        : [null, null]
-
-    const hasCommittedPrevious = previousMarker === true && isPlainRecord(previousSnapshot)
-
-    try {
-      await removeStorageChecked(storage, BOT_META_MIGRATION_KEY)
-      await writeStorageChecked(storage, BOT_META_V2_KEY, persistedSnapshot)
-      await writeStorageChecked(storage, BOT_META_MIGRATION_KEY, true)
-      recordPersistedInlineAvatars(persistedSnapshot)
-    } catch (error) {
-      await rollbackBotMetaV2(storage, hasCommittedPrevious, previousSnapshot)
-
-      throw error
-    }
+    await writeBotMetaV2(storage, persistedSnapshot, await hasVerifiedCommittedV2(storage))
+    recordPersistedInlineAvatars(persistedSnapshot)
   })
 
   botMetaV2Commit = commit.catch(() => undefined)
@@ -498,17 +589,18 @@ export function commitBotMetaV2(storage: BotMetaStorage | undefined, snapshot: B
 
 export function persistBotMetaSnapshot(value: Record<string, BotMeta>, scoped = false): Promise<void> {
   try {
-    const sanitized = sanitizePersistedBotMeta(value)
     const storage = getPluginCtx()?.storage
-    const useV2 = scoped || botMetaV2Active || Object.keys(sanitized).some(key => key.includes('::'))
+    const useV2 = scoped || botMetaV2Active || Object.keys(value).some(key => key.includes('::'))
 
     if (useV2) {
-      return commitBotMetaV2(storage, sanitized).catch(() => undefined)
+      return commitBotMetaV2(storage, value).catch(() => undefined)
     }
 
     if (typeof storage?.set !== 'function') {
       return Promise.resolve()
     }
+
+    const sanitized = sanitizePersistedBotMeta(value)
 
     return Promise.resolve<unknown>(storage.set(BOT_META_V1_KEY, sanitized))
       .then(result => {

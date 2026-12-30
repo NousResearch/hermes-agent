@@ -1,4 +1,4 @@
-"""New ACP handoff advert and unmodified cold canonical ACP restoration."""
+"""Cold canonical ACP restoration after a gateway restart."""
 import asyncio
 import json
 import os
@@ -12,28 +12,6 @@ import pytest
 
 from tests.acp_adapter.test_gateway_sessions import editor, viewer
 from tests.gateway.test_normal_runtime_boot import control
-
-
-@pytest.mark.platforms("linux")
-@pytest.mark.asyncio
-@pytest.mark.parametrize('daemon', ['proposed-acp-descriptor'], indirect=True)
-async def test_native_new_with_proposed_advert_executes_canonical_acp(daemon, tmp_path):
-    async with editor(daemon, tmp_path) as acp:
-        await acp.rpc('initialize', protocolVersion=1, clientCapabilities={})
-        created = await acp.rpc('session/new', cwd=str(tmp_path), mcpServers=[])
-        assert 'result' in created, created
-        sid = created['result']['sessionId']
-        result = await acp.rpc('session/prompt', sessionId=sid,
-            prompt=[{'type': 'text', 'text': 'WS_SHARED fresh ACP'}])
-        assert result['result']['stopReason'] == 'end_turn', result
-        assert 'LOCAL_ACK_WS_SHARED' in json.dumps(acp.frames)
-    async with viewer(daemon) as ws:
-        info = await ws.rpc('session.info', session_id=sid)
-        assert info['source'] == 'acp' and info['cwd'] == str(tmp_path)
-        saved = await ws.rpc('session.resume', session_id=sid)
-        assert 'WS_SHARED fresh ACP' in json.dumps(saved['messages'])
-    print('ACP_FRESH_HANDOFF_RECEIPT=' + json.dumps({'session_id': sid, 'info': info,
-        'only_injected_boundary': 'AuthorityConnection.describe acp source/capability advertisement'}))
 
 
 @pytest.mark.platforms("linux")

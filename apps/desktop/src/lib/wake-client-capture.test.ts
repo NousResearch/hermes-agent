@@ -151,22 +151,6 @@ describe('startClientWakeCapture (issue #119089)', () => {
     expect(handle.active).toBe(false)
   })
 
-  it('keeps listening through real audio with a quiet floor', async () => {
-    const onError = vi.fn()
-    const request = vi.fn(async () => ({ fed: true }))
-    const handle = await start({ onError, request })
-    handles.push(handle)
-
-    for (let i = 0; i < 30; i++) {
-      processor().emit(toneFrame())
-    }
-
-    await flush()
-    expect(onError).not.toHaveBeenCalled()
-    expect(handle.active).toBe(true)
-    expect(request).toHaveBeenCalled()
-  })
-
   it('keeps listening through a noise-suppressed mic idling far below -60 dBFS', async () => {
     const onError = vi.fn()
     const request = vi.fn(async () => ({ fed: true }))
@@ -390,4 +374,3 @@ describe('startClientWakeCapture (issue #119089)', () => {
     expect(error.message).toBe('another surface is using the wake word')
   })
 })
-

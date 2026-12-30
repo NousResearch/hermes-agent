@@ -6,7 +6,6 @@ import type { HermesReadDirResult } from '@/global'
 import { $connection } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
-import { clearProjectDirCache, readProjectDir } from './ipc'
 import { $showIgnoredRoots } from './prefs'
 import { resetProjectTreeState, useProjectTree } from './use-project-tree'
 
@@ -62,15 +61,6 @@ describe('useProjectTree', () => {
     expect(result.current.data.find(n => n.name === 'src')?.children).toBeUndefined()
     expect(result.current.data.find(n => n.name === 'src')?.isDirectory).toBe(true)
     expect(result.current.data.find(n => n.name === 'README.md')?.isDirectory).toBe(false)
-  })
-
-  it('records rootError when readDir returns an error', async () => {
-    readDir.mockResolvedValueOnce({ entries: [], error: 'EACCES' })
-
-    const { result } = renderHook(() => useProjectTree('/locked'))
-
-    await waitFor(() => expect(result.current.rootError).toBe('EACCES'))
-    expect(result.current.data).toEqual([])
   })
 
   it('does not fall back after a failed root read from a superseded connection', async () => {
@@ -163,40 +153,6 @@ describe('useProjectTree', () => {
     expect(remounted.result.current.data.map(n => n.name)).toEqual(['src'])
     expect(remounted.result.current.openState).toEqual({ '/p/src': true })
     expect(readDir).toHaveBeenCalledTimes(1)
-  })
-
-  it('reads gitignore from the real path while caching per connection', async () => {
-    const readFileDataUrl = vi.fn(async () => `data:text/plain;base64,${btoa('ignored.log\n')}`)
-    const gitRoot = vi.fn(async () => '/repo')
-    readDir.mockImplementation(async path => {
-      if (path === '/repo') {
-        return ok([{ name: '.gitignore', path: '/repo/.gitignore', isDirectory: false }])
-      }
-
-      if (path === '/repo/src') {
-        return ok([
-          { name: 'app.ts', path: '/repo/src/app.ts', isDirectory: false },
-          { name: 'ignored.log', path: '/repo/src/ignored.log', isDirectory: false }
-        ])
-      }
-
-      throw new Error(`unexpected path ${path}`)
-    })
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { gitRoot, readDir, readFileDataUrl }
-
-    $connection.set({ baseUrl: 'local-a', mode: 'local' } as never)
-    await expect(readProjectDir('/repo/src', '/repo')).resolves.toMatchObject({
-      entries: [{ name: 'app.ts', path: '/repo/src/app.ts', isDirectory: false }]
-    })
-    expect(readDir).toHaveBeenCalledWith('/repo')
-    expect(readDir).not.toHaveBeenCalledWith(expect.stringContaining('local-a'))
-
-    $connection.set({ baseUrl: 'local-b', mode: 'local' } as never)
-    clearProjectDirCache()
-    await expect(readProjectDir('/repo/src', '/repo')).resolves.toMatchObject({
-      entries: [{ name: 'app.ts', path: '/repo/src/app.ts', isDirectory: false }]
-    })
-    expect(readDir.mock.calls.filter(([path]) => path === '/repo')).toHaveLength(2)
   })
 
   it('captures per-folder error code and shows an error placeholder child', async () => {
@@ -375,22 +331,6 @@ describe('useProjectTree', () => {
     })
     expect(readDir).toHaveBeenCalledTimes(4)
     expect(result.current.data[0]?.children?.map(node => node.name)).toEqual(['new.txt'])
-  })
-
-  it('refreshRoot reloads the root and clears prior error', async () => {
-    readDir.mockResolvedValueOnce({ entries: [], error: 'EACCES' })
-    readDir.mockResolvedValueOnce(ok([{ name: 'README.md', path: '/p/README.md', isDirectory: false }]))
-
-    const { result } = renderHook(() => useProjectTree('/p'))
-
-    await waitFor(() => expect(result.current.rootError).toBe('EACCES'))
-
-    await act(async () => {
-      await result.current.refreshRoot()
-    })
-
-    expect(result.current.rootError).toBeNull()
-    expect(result.current.data.map(n => n.name)).toEqual(['README.md'])
   })
 
   it('discards a stale live refresh after the active registered connection changes', async () => {

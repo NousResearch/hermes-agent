@@ -11,22 +11,23 @@
 import { forgetBotChatUnread, forgetSessionUnread, host, queryClient } from '@hermes/plugin-sdk'
 
 import { isBackfilledFacePng } from './avatar-image'
+import {
+  avatarValidated,
+  clearServerAvatarConfirmed,
+  noteServerAvatarConfirmed,
+  syncConfirmedAvatars
+} from './bot-meta-storage'
 import { $focusedBotOwner, $openBotChat, $selectedBot, clearSelectedRosterBot, focusedRosterOwner } from './bot-state'
 import { ensureBotProfile } from './canonical-chat'
 import {
   $botMeta,
-  avatarValidated,
   botMetaKey,
   type BotMetaSnapshot,
   botMetaWriteAt,
   botRosterKey,
   botSelectionKey,
-  canDropConfirmedAvatars,
-  clearServerAvatarConfirmed,
-  hasPersistedInlineAvatar,
   isDefaultBot,
   mirrorOrbAppearanceToPortal,
-  noteServerAvatarConfirmed,
   persistBotMetaSnapshot,
   ROSTER_KEY,
   saveBotMeta
@@ -172,18 +173,19 @@ interface ProfilesGetAssetResult {
 /** Fetch server-side avatars for roster rows flagged has_avatar when the
  *  local cache doesn't already have an image for them. Fire-and-forget. */
 export function pullServerAvatars(roster: RosterRow[]) {
+  syncConfirmedAvatars()
   pushLocalAvatars(roster)
 
   for (const bot of roster) {
     const key = botMetaKey(bot)
 
-    if (!bot.has_avatar || avatarFetchInflight.has(key) || avatarFaceOnly.has(key)) {
+    if (!bot.has_avatar || avatarFetchInflight.has(key)) {
       continue
     }
 
     // A cached data URL is only skipped once this session has confirmed it
     // still matches the asset — see `avatarValidated`.
-    if ($botMeta.get()[key]?.image && avatarValidated.has(key)) {
+    if (avatarValidated.has(key) && ($botMeta.get()[key]?.image || avatarFaceOnly.has(key))) {
       continue
     }
 
@@ -205,10 +207,6 @@ export function pullServerAvatars(roster: RosterRow[]) {
           return
         }
 
-        // A definitive answer — including "no asset" — is what closes this
-        // row for the session; a transport failure must stay retryable.
-        avatarValidated.add(key)
-
         if (res?.found && res.data) {
           const current = $botMeta.get()
           const mine = current[key] || {}
@@ -219,13 +217,19 @@ export function pullServerAvatars(roster: RosterRow[]) {
           // same raster on every roster tick.
           if (isBackfilledFacePng(res.data) && mine.imageKind !== 'photo' && !mine.pet) {
             avatarFaceOnly.add(key)
+            avatarValidated.add(key)
             clearServerAvatarConfirmed(key)
 
             return
           }
 
-          noteServerAvatarConfirmed(key, res.data)
+          // A read of the old asset while a replacement is uploading is
+          // not definitive. Let the next roster pass try again.
+          if (!noteServerAvatarConfirmed(key, res.data)) {
+            return
+          }
 
+          avatarValidated.add(key)
           if (res.data !== mine.image) {
             $botMeta.set({
               ...current,
@@ -236,15 +240,10 @@ export function pullServerAvatars(roster: RosterRow[]) {
             })
           }
 
-          // Only reclaim an inline copy that was sitting on disk once the
-          // server has returned those exact bytes AND the install is proven
-          // single-machine (#159315). Fresh server pulls never write to disk.
-          if (hasPersistedInlineAvatar(key, res.data) && canDropConfirmedAvatars($botMeta.get())) {
-            void persistBotMetaSnapshot($botMeta.get(), Boolean(bot.sourceScoped))
-          }
-
+          syncConfirmedAvatars({ key, image: res.data, previous: current[key] })
           mirrorOrbAppearanceToPortal(bot.name, { image: res.data }, mirrorConnectionId(bot))
         } else {
+          avatarValidated.add(key)
           clearServerAvatarConfirmed(key)
         }
       })
@@ -301,7 +300,11 @@ function reconcileRowImage(
   }
 }
 
-function reconcileServerRow(bot: RosterRow, next: BotMetaSnapshot, fetchedAt: number): null | ReconciledServerRow {
+function reconcileServerRow(
+  bot: RosterRow,
+  next: BotMetaSnapshot,
+  fetchedAt: number
+): null | ReconciledServerRow {
   // A row retained from an earlier paint (its source did not answer this
   // fetch) is as old as that paint: it cannot correct anything.
   if (bot.retained || bot.sourceReachable === false) {

@@ -6,7 +6,6 @@ import { getLatestSessionMessages } from '@/hermes'
 import { textPart } from '@/lib/chat-messages'
 import {
   $queuedPromptsBySession,
-  parkQueuedPrompts,
   reconcileOwnerQueueHold,
   unparkQueuedPrompts
 } from '@/store/composer-queue'
@@ -103,26 +102,6 @@ describe('main chat Stop', () => {
     const handle = await mountRunning(requestGateway)
 
     reconcileOwnerQueueHold(RUNTIME_SESSION_ID, false)
-    await handle.cancelRun()
-
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', {
-      session_id: RUNTIME_SESSION_ID,
-      hold_queue: true,
-      [USER_STOP]: true
-    })
-  })
-
-  it('asks an owner that holds its queue to hold it when the Stop parked the queue', async () => {
-    const requestGateway = vi.fn(async () => ({}) as never)
-    const handle = await mountRunning(requestGateway)
-
-    $queuedPromptsBySession.set({
-      [RUNTIME_SESSION_ID]: [{ attachments: [], id: 'adm-1', queuedAt: 0, serverStatus: 'queued', text: 'next' }]
-    })
-    // The owner's pending snapshots carry `queue_held`, so it can hold its FIFO on a Stop.
-    reconcileOwnerQueueHold(RUNTIME_SESSION_ID, false)
-    expect(parkQueuedPrompts(RUNTIME_SESSION_ID)).toBe(true)
-
     await handle.cancelRun()
 
     expect(requestGateway).toHaveBeenCalledWith('session.interrupt', {

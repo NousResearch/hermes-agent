@@ -1,8 +1,8 @@
 name: hlm
 repo: https://github.com/Idriz-hax/harbor-ledger-memory
-sha: 726e85170a6be52c2180ba9b58be82d2e741759b
+sha: 6fa4648ebabd8f45e1d141881d025b31f7b088a7
 subdir: integrations/hermes/hlm
-version: "1.0.0"
+version: "2.7.0"
 title: Harbor Ledger Memory
 description: >-
   Harbor Ledger Memory — self-hosted shared memory server. Query approved notes,

@@ -111,6 +111,24 @@ def test_giant_line_containment_and_dash_named_file_preview(tmp_path):
     assert len(r.matches[0].content) < 1200
 
 
+@pytest.mark.parametrize("native", ["1", "0"])
+def test_end_anchored_patterns_match_crlf_files_like_lf_files(tmp_path, monkeypatch, native):
+    """``$`` must match at a CRLF line end on both rg lanes; a pattern naming the CR keeps working."""
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    (tmp_path / "win.txt").write_bytes(b"alpha one\r\nbeta two\r\n")
+    (tmp_path / "unix.txt").write_bytes(b"alpha one\nbeta two\n")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    if not ops.shell.has_command("rg"):
+        pytest.skip("the grep fallback has no CRLF mode")
+    for pattern in ("one$", "^beta two$"):
+        r = ops.search(pattern, path=str(tmp_path), target="content")
+        assert r.error is None
+        assert sorted(Path(m.path).name for m in r.matches) == ["unix.txt", "win.txt"], pattern
+    for pattern in ("two\\r$", "two\\x{0D}$", "two\\u000D$", "two[\\r]$"):
+        r = ops.search(pattern, path=str(tmp_path), target="content")
+        assert r.error is None and [Path(m.path).name for m in r.matches] == ["win.txt"], pattern
+
+
 def test_dead_session_cwd_still_searches_absolute_path(tmp_path):
     """Replays d5df86b4a01: native rg must not fail with [Errno 2] after session cwd is deleted."""
     gone = tmp_path / "gone_cwd"
@@ -418,6 +436,45 @@ def test_hidden_probe_names_local_ignored_files_and_prunes_dependency_trees(tmp_
     warning = r.get("warning", "")
     assert r["total_count"] == 0 and "hidden or gitignored" in warning
     assert "settings.cfg" in warning and "dependency.js" not in warning
+
+
+def test_zero_match_hint_leaves_out_files_read_file_refuses(tmp_path, monkeypatch):
+    # read_file refuses .env, so a hint that names it or counts its matches would tell the
+    # model whether a guessed value is in a file it may not read.
+    _bind_local(monkeypatch, tmp_path)
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    d, other = tmp_path / "proj", tmp_path / "other"
+    (d / ".conf").mkdir(parents=True)
+    other.mkdir()
+    (d / ".env").write_text("OPENAI_API_KEY=tok-TEST\nSHARED=a\nSHARED=b\n", encoding="utf-8")
+    (d / ".conf" / "app.cfg").write_text("SHARED = 1\n", encoding="utf-8")
+
+    blocked_only = _j(search_tool("tok-TE", path=str(d), task_id="t-zm-blocked-only"))
+    assert blocked_only["total_count"] == 0 and "warning" not in blocked_only
+    # One root, then the merged warning of two roots.
+    for path in (str(d), f"{d}, {other}"):
+        warning = _j(search_tool("SHARED", path=path, task_id="t-zm-blocked-mixed"))["warning"]
+        assert "1 match(es) in 1 hidden or gitignored file(s)" in warning and "app.cfg" in warning
+        assert ".env" not in warning
+
+
+def test_zero_match_hint_judges_a_file_given_as_one_of_several_roots(tmp_path, monkeypatch):
+    # rg prints a bare count for a single file, so the hint has to take the name from the root.
+    _bind_local(monkeypatch, tmp_path)
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    env, one, two = tmp_path / ".env", tmp_path / "one.txt", tmp_path / "two.txt"
+    env.write_text("KEY=tok-TEST\n", encoding="utf-8")
+    one.write_text("nothing\n", encoding="utf-8")
+    two.write_text("Tok-Test\n", encoding="utf-8")
+
+    blocked_only = _j(search_tool("TOK-te", path=f"{env}, {one}", task_id="t-zm-file-root"))
+    assert "match(es)" not in blocked_only["warning"], blocked_only
+    # The readable file keeps its hint although the refused one had the same count.
+    mixed = _j(search_tool("TOK-te", path=f"{env}, {two}", task_id="t-zm-file-roots"))["warning"]
+    assert mixed.count("1 case-insensitive match(es) in 1 file(s)") == 1 and "two.txt" in mixed
+    assert ".env" not in mixed
 
 
 def test_missing_relative_path_hint_lists_dash_named_parent(tmp_path):

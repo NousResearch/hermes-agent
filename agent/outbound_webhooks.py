@@ -3,7 +3,9 @@ pre/post_tool_call, timeout clamped to [1, 60], name) -> notify-only callbacks o
 manager, so every ``invoke_hook()`` site can POST lifecycle events (mirror of
 ``gateway/platforms/webhook.py``).  Fire-and-forget through a bounded queue + one daemon worker,
 so a target can never block a tool call or influence agent flow.  HMAC-SHA256 signed
-(``X-Hermes-Signature-256: sha256=<hex>`` over the raw body) when a secret is configured;
+(``X-Hermes-Signature-256: sha256=<hex>`` over the raw body, plus the generic V2 pair
+``X-Webhook-Timestamp`` / ``X-Webhook-Signature-V2`` that Hermes's own inbound webhook routes verify)
+when a secret is configured;
 ``HERMES_SAFE_MODE=1`` skips registration; registration is idempotent.
 """
 
@@ -254,14 +256,29 @@ def _serialize_payload(event: str, kwargs: dict[str, Any], delivery_id: str) -> 
 
 
 def _build_delivery(event: str, target: WebhookTarget, body: bytes, delivery_id: str) -> dict[str, Any]:
+    # X-Request-ID repeats the delivery id for receivers that dedupe retries on a request id: an
+    # unsigned loopback route here, an older Hermes, a third party.
     headers = {
         "Content-Type": "application/json", "User-Agent": "Hermes-Agent-Outbound-Webhook",
-        "X-Hermes-Event": event, "X-Hermes-Delivery": delivery_id,
+        "X-Hermes-Event": event, "X-Hermes-Delivery": delivery_id, "X-Request-ID": delivery_id,
     }
     if target.secret:
         digest = hmac.new(target.secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
         headers["X-Hermes-Signature-256"] = f"sha256={digest}"
-    return {"url": target.url, "label": target.label, "event": event, "body": body, "headers": headers, "timeout": target.timeout}
+    return {"url": target.url, "label": target.label, "event": event, "body": body, "headers": headers,
+            "timeout": target.timeout, "secret": target.secret}
+
+
+def _signed_headers(delivery: dict[str, Any]) -> dict[str, str]:
+    """Headers for one delivery, taken when sending starts.  Generic V2 (HMAC of "<timestamp>.<body>")
+    is the timestamp-bound scheme a Hermes inbound route accepts (body-only MACs are rejected as
+    replayable, #154153), so Hermes -> Hermes works (#127471).  Not signed at enqueue: a backed-up queue
+    would send a timestamp already outside the receiver's replay window.  Not re-signed per retry: the
+    receiver identifies a delivery by that timestamp and body, so a fresh one would run it twice."""
+    if not delivery.get("secret"):
+        return delivery["headers"]
+    from hermes_cli.webhook import generic_v2_signature_headers
+    return {**delivery["headers"], **generic_v2_signature_headers(delivery["secret"], delivery["body"])}
 
 
 def _enqueue(delivery: dict[str, Any]) -> None:
@@ -294,6 +311,7 @@ def _worker_loop() -> None:
             logger.warning("outbound webhook delivery crashed (target=%s)", label, exc_info=True)
         finally:
             _delivery_queue.task_done()
+        del delivery  # a worker waiting for the next delivery must not pin the last payload
 
 
 class _NoRedirectHandler(urlrequest.HTTPRedirectHandler):
@@ -311,8 +329,9 @@ def _deliver(delivery: dict[str, Any]) -> None:
     """POST with bounded retries: retry on connection errors and 5xx; 4xx and 3xx are final."""
     event, label = delivery["event"], delivery["label"]
     last_error = ""
+    headers = _signed_headers(delivery)
     for attempt in range(1, MAX_DELIVERY_ATTEMPTS + 1):
-        req = urlrequest.Request(delivery["url"], data=delivery["body"], headers=delivery["headers"], method="POST")
+        req = urlrequest.Request(delivery["url"], data=delivery["body"], headers=headers, method="POST")
         try:
             with _opener.open(req, timeout=delivery["timeout"]) as resp:
                 status = getattr(resp, "status", 200)

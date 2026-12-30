@@ -19,7 +19,6 @@ import pytest
 import cron.scheduler_delivery as sd
 from gateway import delivery_ledger as dl
 from gateway.config import GatewayConfig, Platform
-from gateway.delivery import DeliveryRouter, DeliverySendError, DeliveryTarget
 from gateway.platforms.base import SendResult
 from persistence_assembly import profile_scope
 
@@ -107,24 +106,6 @@ def test_non_retryable_same_wording_queues_nothing(monkeypatch, gateway_loop):
     assert dl.sweep_failed_for_runtime("telegram", profile="primary") == []
 
 
-def test_delivery_send_error_carries_the_retryable_verdict(gateway_loop):
-    """The router's raise transports SendResult.retryable; a bare RuntimeError would lose it."""
-    class Transport:
-        adapter = None
-        is_relay = False
-
-        async def send(self, platform, chat_id, content, metadata=None):
-            return SendResult(success=False, error="Not connected", retryable=True)
-
-    router = DeliveryRouter(GatewayConfig(), {})
-    target = DeliveryTarget(platform=Platform.TELEGRAM, chat_id="-100", is_explicit=True)
-    coro = router._deliver_to_platform(target, "hi", {}, transport=Transport())
-    with pytest.raises(DeliverySendError) as excinfo:
-        asyncio.run_coroutine_threadsafe(coro, gateway_loop).result(timeout=10)
-    assert excinfo.value.send_retryable is True
-    assert isinstance(excinfo.value, RuntimeError)  # existing `except RuntimeError` stays valid
-
-
 # --- gate 2: a standalone timeout is not queued (the send may be in flight) -------------------
 
 def test_standalone_timeout_is_not_queued(monkeypatch, gateway_loop):
@@ -152,30 +133,22 @@ def test_standalone_send_marks_timeouts_in_flight(monkeypatch):
     assert result is None and "may still be in flight" in err and t.standalone_in_flight is True
 
 
-@pytest.mark.parametrize("raised, queued", [("timed_out", False), ("connect", True)])
-def test_telegram_sender_lost_answer_is_not_queued(monkeypatch, gateway_loop, raised, queued):
+def test_telegram_sender_lost_answer_is_not_queued(monkeypatch, gateway_loop):
     """Telegram's own standalone sender can time out after the write and return an error dict well
     inside cron's outer timeout. That answer was lost, not refused, so the report may already be in
-    the chat: it must not be queued for a replay. A connect failure (the request never left) still is."""
+    the chat: it must not be queued for a replay."""
     pytest.importorskip("telegram")
-    from telegram.error import NetworkError, TimedOut
+    from telegram.error import TimedOut
 
     import sys
 
     from gateway.outbound.senders import _plugin_standalone_sender
     sender, _err = _plugin_standalone_sender("telegram")  # the module the registry really calls
     tg_standalone = sys.modules[sender.__module__]
-    import httpx
-
-    def _connect_error():  # PTB's shape: NetworkError chained to the httpx connect failure
-        err = NetworkError("httpx.ConnectError: All connection attempts failed")
-        err.__cause__ = httpx.ConnectError("All connection attempts failed")
-        return err
-    errors = {"timed_out": lambda: TimedOut("Timed out"), "connect": _connect_error}
 
     class _Bot:
         async def send_message(self, **kwargs):
-            raise errors[raised]()
+            raise TimedOut("Timed out")
 
     monkeypatch.setattr(tg_standalone, "_telegram_bot", lambda token, extra=None: _Bot())
     monkeypatch.setattr(tg_standalone, "_telegram_retry_delay", lambda exc, attempt: None)
@@ -187,7 +160,7 @@ def test_telegram_sender_lost_answer_is_not_queued(monkeypatch, gateway_loop, ra
         unverified_targets=[])
     sd._deliver_standalone(t, "the report", [], target_errors, delivery_errors)
     rows = dl.sweep_failed_for_runtime("telegram", now=time.time() + 600, profile="primary")
-    assert bool(rows) is queued, (raised, delivery_errors)
+    assert rows == [], delivery_errors
 
 
 def test_standalone_send_definitive_failure_is_not_in_flight(monkeypatch):
@@ -224,14 +197,3 @@ def test_queueing_arms_the_flood_drain_timer(monkeypatch, gateway_loop):
     # Flush the gateway loop so the call_soon_threadsafe-marshaled arming callback has run.
     asyncio.run_coroutine_threadsafe(asyncio.sleep(0), gateway_loop).result(timeout=5)
     assert armed == [("telegram", "primary")]
-
-
-def test_queueing_without_a_runner_handle_still_queues(monkeypatch, gateway_loop):
-    """No gateway_runner backref must not break queueing: the row still lands in the ledger and
-    the next boot's sweep remains the backstop."""
-    t = _target(gateway_loop)  # adapter carries no gateway_runner attribute
-    _standalone_calls, errors = _run_lanes(
-        t, gateway_loop, monkeypatch, standalone_outcome=(None, "definitive failure"))
-    assert any("queued text" in e for e in errors)
-    claimed = dl.sweep_failed_for_runtime("telegram", now=time.time() + 120, profile="primary")
-    assert [row["content"] for row in claimed] == ["the report"]

@@ -11,7 +11,10 @@ import { $busyInputConfig, busyInputOwnerKey, normalizeBusyInputMode } from '@/s
 import { setDisplayTimestampsFromConfig } from '@/store/display-timestamps'
 import { $activeGatewayProfile } from '@/store/profile'
 import { localShowReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
-import { $connection } from '@/store/session'
+import {
+  $connection,
+  $defaultServiceTier
+} from '@/store/session'
 import {
   getComposerSelectionGeneration,
   getCurrentModelSource,
@@ -24,7 +27,7 @@ import {
   setIntroPersonality
 } from '@/store/session'
 import { setShowToolActivityFromConfig } from '@/store/tool-activity'
-import { refreshVoiceLiveStatus } from '@/store/voice-live'
+import { refreshVoiceLiveStatuses } from '@/store/voice-live'
 import {
   applyAutoSpeakFromConfig,
   applyBargeInEnabledFromConfig,
@@ -121,6 +124,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         }
 
         setDefaultReasoningEffort(reasoning)
+        $defaultServiceTier.set(tier)
 
         const shouldSeedComposer =
           !activeSessionIdRef.current &&
@@ -178,7 +182,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         applyVoiceEndpointFromConfig(config)
         noteLiveGrantConfig(JSON.stringify(config.voice ?? {}))
         // Resolved server-side (mode + whether a key resolves); non-critical.
-        void refreshVoiceLiveStatus().catch(() => undefined)
+        void refreshVoiceLiveStatuses().catch(() => undefined)
       } catch {
         // Config is nice-to-have; chat still works without it.
       }

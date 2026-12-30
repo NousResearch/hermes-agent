@@ -23,6 +23,7 @@ import {
   endBackendTransition,
   resetBackendTransitionsForTests
 } from '@/store/backend-transition'
+import { completeDesktopBoot } from '@/store/boot'
 import { announceNewSessionDraftKey, mainComposerScope } from '@/store/composer'
 import {
   $queuedPromptsBySession,
@@ -170,6 +171,7 @@ beforeEach(() => {
   window.localStorage.removeItem('hermes.desktop.composerQueue.v1')
   resetFrozenQueuedTransportsForTests()
   setSessionsLoading(false)
+  completeDesktopBoot()
   setGatewayState('open')
   // This computer's backend owns its chats' queues (the gateway FIFO): nothing may be put there
   // while the profile leaves that backend.
@@ -201,7 +203,7 @@ describe('Enter while the chat is unavailable', () => {
     setGatewayState('closed')
     const connection = {
       blocksFullPane: false, connectionLost: true, connectionName: 'Studio', connectionUnusable: true,
-      notice: 'Studio unavailable', resumeExhausted: false, retry: vi.fn()
+      banner: 'Studio unavailable', notice: 'Studio unavailable', resumeExhausted: false, retry: vi.fn()
     }
     const { editor, onSubmit, clickSend, send } = mount({ ...chat, connection, disabled: true })
     await type(editor, 'not a queue request')

@@ -4,6 +4,7 @@ A leaf module: adapters, helpers and the runner import it, so it must not import
 gateway.platforms.*.
 """
 
+import asyncio
 import re
 import time
 import unicodedata
@@ -46,6 +47,25 @@ def clean_attachment_filename(name: object) -> str:
     return base
 
 
+_NAME_MAX_BYTES = 255  # per-component limit on APFS, ext4 and NTFS (UTF-16 units there)
+
+
+def fit_name_component(prefix: str, name: str) -> str:
+    """``prefix + name`` as one path component within ``_NAME_MAX_BYTES`` UTF-8 bytes.
+
+    Inbound display names are unbounded (percent-encoded CJK triples their size), and an
+    oversized component raises ENAMETOOLONG on write, dropping the attachment. The stem is cut
+    on a codepoint boundary; an extension of up to 32 bytes is kept for MIME/preview checks.
+    Path syntax becomes ``_``: a separator leaves the folder, and a colon opens a hidden stream on NTFS."""
+    name = re.sub(r"[\ud800-\udfff/\\:\x00]", "_", name)  # a malformed header's lone surrogate cannot be encoded
+    stem, dot, ext = name.rpartition(".")
+    if not stem or len(ext.encode()) > 32:
+        stem, dot, ext = name, "", ""
+    budget = _NAME_MAX_BYTES - len(f"{prefix}{dot}{ext}".encode())
+    stem = stem.encode()[:budget].decode("utf-8", errors="ignore").rstrip()
+    return f"{prefix}{stem or 'document'}{dot}{ext}"
+
+
 # The producers ``MessageEvent.turn_origin`` can name: each one only Hermes itself runs.
 # "process_notification": a background process's completion, watch match or liveness tick.
 # "delegation_result": an async delegation's result re-entering its parent session.
@@ -64,6 +84,32 @@ class MessageType(Enum):
     DOCUMENT = "document"
     STICKER = "sticker"
     COMMAND = "command"  # /command style
+
+
+def closing_turn(exc: BaseException | None, owner: asyncio.Task | None) -> bool:
+    """GC is closing the coroutine: a GeneratorExit, or an error a cleanup raised while one propagated
+    (a ContextVar reset run from the closing thread's context raises ValueError)."""
+    if isinstance(exc, GeneratorExit):
+        return True
+    # An inner generator can fail during its own close while the turn is still running.
+    try:
+        if owner is not None and asyncio.current_task() is owner:
+            return False
+    except RuntimeError:  # finalizer thread has no running loop
+        pass
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, GeneratorExit):
+            return True
+        seen.add(id(exc))
+        exc = exc.__context__
+    return False
+
+
+def abandon_processing(adapter: Any, event: Any) -> None:
+    """Drop a turn marker from a finalizer. Never resolve plugins or run async hooks here."""
+    if event is not None and (cleanup := getattr(type(adapter), "on_processing_abandoned", None)):
+        cleanup(adapter, event)
 
 
 class ProcessingOutcome(Enum):
@@ -161,6 +207,10 @@ class MessageEvent:
     # The voice model spoke the reply (its own summary): adapters neither read it aloud again
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
+    # What the adapter has to tell the agent about this message that the user did not type (an attachment
+    # it could not download). Added when the turn's text is built, so it is never a prompt's answer,
+    # steer text or a command argument, and an adapter picks ``message_type`` without it.
+    attachment_note: Optional[str] = None
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -168,9 +218,14 @@ class MessageEvent:
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
     _admitted_before_drain: bool = field(default=False, init=False, repr=False, compare=False)
+    # A wake nobody is known to have asked for, in a shared chat: it runs as the last speaker (``snapshot_automation``).
+    _borrowed_sender: bool = field(default=False, init=False, repr=False, compare=False)
+    # ``(authority, ref, row)`` of the claim this event executes (gateway/session_claim_return.py).
+    _drain_claim: Optional[tuple] = field(default=None, init=False, repr=False, compare=False)
     # A drained admission's admitting raw message, for its adapter's per-row reply scope
     # (``session_ingress._adapter_turn``); process-local, None for any row without one.
     _admission_raw: Any = field(default=None, init=False, repr=False, compare=False)
+    _admission_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # Distinguish restored native input from viewer and synthetic turns without a raw message.
     _restored_native_input: bool = field(default=False, init=False, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.
@@ -206,6 +261,9 @@ class MessageEvent:
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
     # Adapter tick owner for completion if setup ends before session resolution.
     _loop_session_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # A tick of a /loop saved without a route: the operator set it in the CLI, so its skill command needs no
+    # permission from the chat's lists. An init field, so a copy keeps it.
+    _operator_loop: bool = field(default=False, kw_only=True, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
@@ -342,6 +400,7 @@ class MessageEvent:
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
+        self._absorb_attachment_note(other)
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
             self.message_id = str(latest_message_id)
 
@@ -355,6 +414,10 @@ class MessageEvent:
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""
         self._absorb_voice_consult(other)
+        self._absorb_attachment_note(other)
+
+    def _absorb_attachment_note(self, other: "MessageEvent") -> None:
+        self.attachment_note = "\n\n".join(filter(None, (self.attachment_note, other.attachment_note))) or None
 
     def _absorb_voice_consult(self, other: "MessageEvent") -> None:
         """A realtime voice consult and a typed message share one turn: it keeps BOTH contracts.
@@ -399,6 +462,11 @@ class MessageEvent:
         """
         return _ATTACHMENT_REF_RE.sub("", (self.text or "").lstrip()).lstrip()
 
+    def replace_command(self, prompt: str) -> None:
+        """Send *prompt* in place of the typed command, keeping the attachment refs ahead of it."""
+        text = (self.text or "").lstrip()
+        self.text = text[:len(text) - len(self._command_text())] + prompt
+
     def is_command(self) -> bool:
         """Check if this is a command message (e.g., /new, /reset)."""
         return self.allow_gateway_control and self._command_text().startswith("/")
@@ -419,6 +487,12 @@ class MessageEvent:
         args = parts[1] if len(parts) > 1 else ""
         # iOS auto-corrects -- to — (em dash) and - to – (en dash)
         return args.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
+
+
+class TextReply(str):
+    """Handler reply sent as the text it is: the send path attaches no file or image it names. For a
+    reply quoting text whose writer may not have files of this machine sent. A ``str``, like
+    ``EphemeralReply``, so everything that treats handler results as text still does."""
 
 
 def shared_sender_suffix(event: MessageEvent) -> str:

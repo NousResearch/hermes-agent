@@ -19,7 +19,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent import background_review, memory_provider, plugin_session_fork
-from agent.inline_tool_executors import pre_registry_route, resolve_invoke_tool_executor
+from agent.inline_tool_executors import pre_registry_route, resolve_tool_executor
 from agent.memory_manager import MemoryManager
 from agent.side_question_lease import issue_side_question_token
 from tests.agent import test_plugin_session_fork as _base
@@ -82,6 +82,7 @@ def probe(monkeypatch):
 def _wire(agent, seen):
     """Give ``agent`` a live memory provider serving MEMORY and a context engine serving CONTEXT."""
     agent._memory_manager = _SpyMemory(seen)
+    agent._memory_provider_tool_names = {MEMORY}
     agent._context_engine_tool_names = {CONTEXT}
     agent.context_compressor = SimpleNamespace(
         handle_tool_call=lambda name, args, **kw: seen.append(("context", name)) or json.dumps({"route": "context"}))
@@ -164,15 +165,15 @@ def test_a_prebuilt_job_cannot_reach_a_route_served_before_the_registry(forks, p
         assert f"{name} was denied" in denied[f"{path}-{i}"], denied
 
 
-@pytest.mark.parametrize(("path", "context_route"), [("sequential", "context"), ("concurrent", "plugin")])
-def test_unfenced_the_same_calls_reach_the_route_the_predicate_names(probe, path, context_route):
+@pytest.mark.parametrize("path", ["sequential", "concurrent"])
+def test_unfenced_the_same_calls_reach_the_route_the_predicate_names(probe, path):
     """Control for the test above: outside a fork the same dispatcher sends the connector name to the
-    connector and the memory name to the memory provider on both paths, and the context-engine name
-    to the context engine on the sequential path (the concurrent path hands it to the registry)."""
+    connector, the memory name to the memory provider and the context-engine name to the context
+    engine, on both paths (one route table; the paths differ only in scheduling)."""
     fork = _dispatcher(probe.seen)
     getattr(fork, f"_execute_tool_calls_{path}")(_calls(path), [], "task-1")
     assert sorted(probe.seen) == sorted([("plugin", "cw_offer"), ("connector", CONNECTOR), ("memory", MEMORY),
-                                         (context_route, CONTEXT)])
+                                         ("context", CONTEXT)])
 
 
 # ── the predicate is the dispatcher's own routing ────────────────────────────────────────
@@ -189,7 +190,7 @@ def test_the_route_predicate_names_where_the_dispatcher_sends_each_name(probe):
 
     # Unfenced, the connector name reaches the connector and the memory name the memory provider.
     handle_function_call(CONNECTOR, {})
-    memory_executor = resolve_invoke_tool_executor(agent, MEMORY)
+    _route, memory_executor = resolve_tool_executor(agent, MEMORY)
     memory_executor(agent, {}, SimpleNamespace())
     assert probe.seen == [("connector", CONNECTOR), ("memory", MEMORY)]
 

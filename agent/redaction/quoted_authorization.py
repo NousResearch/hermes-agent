@@ -60,20 +60,29 @@ def _string_end(text: str, start: int, depth: int, quote: str) -> int:
 
 
 def _object_start(text: str, floor: int, pos: int, depth: int, quote: str) -> int:
-    """Just past the ``{`` of the object that holds the string opening at *pos*, or *floor*."""
-    nested, inside = 0, False
-    for m in reversed(list(_TOKEN_RE.finditer(text, floor, pos))):
-        if m.group(2):
-            if m.group(2) == quote:
-                kind = _quote_kind(len(m.group(1)), depth)
-                if kind == "outer":
+    """Just past the ``{`` of the object that holds the string opening at *pos*. Without one after *floor*,
+    the first place from there on that is outside a string. Read backwards in growing steps, so the cost
+    follows the distance to the brace."""
+    nested, inside, outside = 0, False, floor
+    high, size = pos, 64
+    while high > floor:
+        low = max(floor, high - size)
+        while low > floor and text[low - 1] == "\\":  # a backslash run belongs to the quote behind it
+            low -= 1
+        for m in reversed(list(_TOKEN_RE.finditer(text, low, high))):
+            if m.group(2):
+                if m.group(2) == quote:
+                    kind = _quote_kind(len(m.group(1)), depth)
+                    if kind == "outer":
+                        return m.end()
+                    if kind == "delimiter":
+                        inside, outside = not inside, m.end()
+            elif not inside:
+                if m.group() == "{" and not nested:
                     return m.end()
-                inside ^= kind == "delimiter"
-        elif not inside:
-            if m.group() == "{" and not nested:
-                return m.end()
-            nested += 1 if m.group() == "}" else -1
-    return floor
+                nested += 1 if m.group() == "}" else -1
+        high, size = low, size * 2
+    return outside if inside else floor
 
 
 def _object_strings(text: str, start: int, depth: int, quote: str) -> "tuple[list[tuple[int, int]], int]":
@@ -163,7 +172,9 @@ def redact_quoted_authorization(text: str, mask, is_reference, is_opaque) -> str
     spans: list[tuple[int, int]] = []
     walked: set[tuple[int, int]] = set()  # the strings of the object read last, and its fields
     fields: dict[str, tuple[int, int]] = {}
-    floor, budget = 0, 8 * len(text)  # objects nested in one another are each walked; bounded for crafted input
+    # Objects nested in one another are each walked, and a brace can be far back: both bounded for crafted input.
+    budget = reach = 8 * len(text)
+    floor = 0  # the name before this one, which can sit in a comment string: only the limit once *reach* is spent
     for name in _NAME_RE.finditer(text):
         before = name.start() - 1
         quoted = before >= 0 and text[before] in "\"'"
@@ -180,7 +191,8 @@ def redact_quoted_authorization(text: str, mask, is_reference, is_opaque) -> str
         elif (quoted and budget > 0 and (key := _PAIR_NAME_RE.search(text[max(0, before - depth - 64):before - depth]))
                 and key.group(1) == text[before] and len(key.group(2)) == depth):
             if name.span() not in walked:
-                start = _object_start(text, floor, before - depth, depth, text[before])
+                start = _object_start(text, 0 if reach > 0 else floor, before - depth, depth, text[before])
+                reach -= before - start
                 strings, end = _object_strings(text, start, depth, text[before])
                 budget -= end - start
                 walked = set(strings)

@@ -11,7 +11,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {trial: diag-ram, ramdisk: true}
+          - {trial: ram-1, ramdisk: true}
+          - {trial: disk-1, ramdisk: false}
+          - {trial: ram-2, ramdisk: true}
+          - {trial: disk-2, ramdisk: false}
+          - {trial: ram-3, ramdisk: true}
+          - {trial: disk-3, ramdisk: false}
     uses: ./.github/workflows/tests.yml
     with:
       ramdisk: ${{ matrix.ramdisk }}
@@ -24,7 +29,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {trial: diag-ram, ramdisk: true}
+          - {trial: ram-1, ramdisk: true}
+          - {trial: disk-1, ramdisk: false}
+          - {trial: ram-2, ramdisk: true}
+          - {trial: disk-2, ramdisk: false}
+          - {trial: ram-3, ramdisk: true}
+          - {trial: disk-3, ramdisk: false}
     uses: ./.github/workflows/tests-os.yml
     with:
       ramdisk: ${{ matrix.ramdisk }}

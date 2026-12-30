@@ -53,14 +53,12 @@ SUMS
     fsutil fsinfo volumeinfo R:
     mkdir -p /r/Temp
     # The GitHub arm64 image keeps Defender's real-time scan on but excludes C:\ and D:\. Give R:\ the same
-    # treatment, or the comparison measures the virus scanner.
-    pwsh -NoProfile -Command '
-      try {
-        $s = Get-MpComputerStatus -ErrorAction Stop
-        "Defender real-time: $($s.RealTimeProtectionEnabled); excluded before: $((Get-MpPreference).ExclusionPath -join ", ")"
-        if ($s.RealTimeProtectionEnabled) { Add-MpPreference -ExclusionPath "R:\" -ErrorAction Stop }
-        "excluded after: $((Get-MpPreference).ExclusionPath -join ", ")"
-      } catch { "Defender: $_" }'
+    # treatment, or the comparison measures the virus scanner. Blacksmith's x64 image has no Defender.
+    # Windows PowerShell, not pwsh: its module cache was warmed by the step before.
+    if [ "$RUNNER_ARCH" = ARM64 ]; then
+      powershell.exe -NoProfile -NonInteractive -Command 'Add-MpPreference -ExclusionPath R:\ -ErrorAction Stop; (Get-MpPreference).ExclusionPath' | tee excluded.txt
+      grep -q '^R:' excluded.txt
+    fi
     # run_tests.sh forwards TEMP and TMP; the runner derives its root from them.
     printf 'TEMP=R:\\Temp\nTMP=R:\\Temp\n' >> "$GITHUB_ENV"
     ;;

@@ -77,6 +77,10 @@ describe('a page opened in a new chat', () => {
   it('belongs to the agent the chat is for, and stays beside it on the first message', () => {
     // The window's gateway is still on the agent whose chat was open before.
     $activeGatewayProfile.set('scout')
+    setSessionOwnerHint('scout-chat', { connectionId: 'local', profile: 'scout' })
+    $selectedStoredSessionId.set('scout-chat')
+    $activeSessionId.set('scout-chat')
+    expect(getPreviewScope()).toBe('scout')
     showNewChat('default')
     newBrowserTab()
     const { id } = lastTab()

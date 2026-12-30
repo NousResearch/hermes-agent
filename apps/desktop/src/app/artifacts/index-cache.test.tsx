@@ -64,13 +64,19 @@ it('keeps a chat in the classic window when newer cron runs fill it (#176078)', 
     last_active: 2000 + index
   }))
   const chat = { id: 'kept', title: 'Chat', profile: 'default', source: null as string | null, last_active: 1000 }
+  const telegram = { id: 'tg', title: 'Telegram', profile: 'default', source: 'telegram' as string | null, last_active: 999 }
+  const oneshot = { id: 'os', title: 'Oneshot', profile: 'default', source: 'oneshot' as string | null, last_active: 998 }
+  const acp = { id: 'acp-1', title: 'ACP', profile: 'default', source: 'acp' as string | null, last_active: 997 }
+  let seenExclude: string[] = []
 
   listAllProfileSessions.mockImplementation(async (...args: unknown[]) => {
     const limit = args[0] as number
-    const excluded = (args[5] as { excludeSources?: string[] } | undefined)?.excludeSources ?? []
+    seenExclude = (args[5] as { excludeSources?: string[] } | undefined)?.excludeSources ?? []
 
     return {
-      sessions: [...cron, chat].filter(session => !excluded.includes(session.source ?? '')).slice(0, limit)
+      sessions: [...cron, chat, telegram, oneshot, acp]
+        .filter(session => !seenExclude.includes(session.source ?? ''))
+        .slice(0, limit)
     }
   })
   getSessionMessages.mockImplementation(async (...args: unknown[]) => {
@@ -85,6 +91,10 @@ it('keeps a chat in the classic window when newer cron runs fill it (#176078)', 
   mount()
 
   await screen.findByRole('button', { name: 'kept.md' })
+  await screen.findByRole('button', { name: 'tg.md' })
+  await screen.findByRole('button', { name: 'os.md' })
+  await screen.findByRole('button', { name: 'acp-1.md' })
+  expect(seenExclude).not.toContain('subagent')
 })
 
 it('classic re-indexes on every visit, as on main', async () => {

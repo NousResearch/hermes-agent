@@ -46,7 +46,7 @@ import {
   sessionMarker
 } from '@/app/artifacts/item-index-snapshot'
 import { getSessionMessages, listAllProfileSessions } from '@/hermes'
-import { chatExcludedSessionSourceIds } from '@/lib/session-source'
+import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
@@ -592,7 +592,7 @@ async function runRefresh(owner: string): Promise<void> {
 
   try {
     const list = await listAllProfileSessions(INDEXED_CHAT_WINDOW, 1, 'exclude', 'recent', 'all', {
-      excludeSources: chatExcludedSessionSourceIds()
+      excludeSources: libraryExcludedSessionSourceIds()
     })
 
     if (!stillOwner()) {

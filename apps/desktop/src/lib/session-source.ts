@@ -191,6 +191,17 @@ export function chatExcludedSessionSourceIds(): string[] {
   return ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool', ...allMessagingSessionSourceIds()]
 }
 
+/** Sources Library and classic Artifacts leave out of their 30-session window:
+ *  automation runs that otherwise starve real chats out. Intentionally keeps
+ *  messaging platforms (neither page fetches messaging chats separately),
+ *  `oneshot` / `acp` (resuming one in Desktop retains its original source),
+ *  and omits `subagent` (`subagent_listing_scope` treats naming `subagent` as
+ *  the sidebar recents request and re-admits delegate runs when
+ *  `sessions.show_subagents` is on; omitting it keeps them hidden). */
+export function libraryExcludedSessionSourceIds(): string[] {
+  return ['cron', 'kanban', 'tool']
+}
+
 /** True when a source id is an external messaging platform (gets its own
  *  sidebar section) rather than a local/CLI/desktop session. */
 export function isMessagingSource(source: null | string | undefined): boolean {

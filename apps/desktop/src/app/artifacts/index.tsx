@@ -30,7 +30,7 @@ import {
   useLinkTitle
 } from '@/lib/external-link'
 import { FileImage, FileText, FolderOpen, Link2 } from '@/lib/icons'
-import { chatExcludedSessionSourceIds } from '@/lib/session-source'
+import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import { fmtDayTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -127,7 +127,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     try {
       const sessions = (
         await listAllProfileSessions(30, 1, 'exclude', 'recent', 'all', {
-          excludeSources: chatExcludedSessionSourceIds()
+          excludeSources: libraryExcludedSessionSourceIds()
         })
       ).sessions
 

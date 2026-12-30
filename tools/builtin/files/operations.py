@@ -31,12 +31,14 @@ from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension, is_columnar_data
 from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
+from agent.redaction.placeholders import placeholder_refusal
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult, past_eof_note,
     _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
-from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
+from tools.builtin.files.lint import (
+    LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS, _refuse_introduced_json_constant)
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.utf16 import read_page_snippet
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
@@ -201,40 +203,6 @@ def _split_segments(output: str, sentinel: str) -> list[str]:
     always ``sentinel + "\n"`` on its own line; the text after the final sentinel
     is the status segment."""
     return output.split(sentinel + "\n")
-
-
-def _json_nonstandard_constant(text: str) -> Optional[str]:
-    """First NaN/Infinity/-Infinity in ``text`` when it is otherwise valid JSON,
-    else None. ``json.loads`` accepts these JavaScript extensions by default."""
-    if "NaN" not in text and "Infinity" not in text:
-        return None
-    found: list[str] = []
-
-    def note_constant(value: str) -> float:
-        found.append(value)
-        return float("nan")
-
-    try:
-        json.loads(_strip_bom(text)[0], parse_constant=note_constant)
-    except (ValueError, RecursionError):  # unparseable text has no constant to report
-        return None
-    return found[0] if found else None
-
-
-def _refuse_introduced_json_constant(path: str, content: str,
-                                     pre_content: Optional[str]) -> Optional[WriteResult]:
-    """Refuse a JSON write that INTRODUCES a nonstandard constant (strict JSON
-    consumers reject them). A file that already holds one keeps accepting
-    unrelated edits, which is why the lenient syntax gate can't do this check."""
-    constant = _json_nonstandard_constant(content)
-    if constant is None:
-        return None
-    if pre_content is not None and _json_nonstandard_constant(pre_content) is not None:
-        return None
-    return WriteResult(error=(
-        f"Refusing to write '{path}': candidate content uses {constant}, which is "
-        "not valid JSON. The file was NOT created or modified. Use null or a "
-        "string instead and retry."))
 
 
 class Shell:
@@ -1805,7 +1773,7 @@ class ShellFileOperations(FileOperations):
     def write_file(self, path: str, content: str, pre_content: Optional[str] = None) -> WriteResult:
         """Write content atomically, creating parent directories as needed.
 
-        Order: deny list → lone-surrogate refusal → fail-closed syntax gate on the
+        Order: deny list → lone-surrogate refusal → redaction-placeholder refusal → fail-closed syntax gate on the
         CANDIDATE content (JSON/YAML/TOML) → one compound on-disk probe
         (pre-content when wanted, CRLF, BOM; see ``_probe_write_target``) →
         JSON NaN/Infinity refusal when the write introduces one → CRLF/BOM
@@ -1823,6 +1791,10 @@ class ShellFileOperations(FileOperations):
         refused = self._reject_unencodable(path, content)
         if refused is not None:
             return refused
+        # The patch modes pass pre_content and have checked their own input; the rest of the file is
+        # already on disk, so a placeholder-shaped string there must not block an unrelated edit.
+        if pre_content is None and (placeholder := placeholder_refusal("content", content)):
+            return WriteResult(error=placeholder)
         ext = os.path.splitext(path)[1].lower()
         refused = self._fail_closed_syntax_error(path, ext, content)
         if refused is not None:
@@ -1933,6 +1905,9 @@ class ShellFileOperations(FileOperations):
         denied = get_write_denied_error(path)
         if denied:
             return PatchResult(error=denied)
+        for argument, text in (("old_string", old_string), ("new_string", new_string)):
+            if placeholder := placeholder_refusal(argument, text):
+                return PatchResult(error=placeholder)
         data, failed = self._read_exact_bytes(path)
         if data is None:
             # Any other failed read may carry the file's encoded bytes in stdout, so only this reason is shown.
@@ -1973,6 +1948,8 @@ class ShellFileOperations(FileOperations):
     def patch_v4a(self, patch_content: str) -> PatchResult:
         """Apply a V4A format patch (``*** Begin Patch`` / ``*** Update File:`` /
         ``@@ hint @@`` hunks / ``*** End Patch``)."""
+        if placeholder := placeholder_refusal("the patch", patch_content):
+            return PatchResult(error=placeholder)
         operations, parse_error = parse_v4a_patch(patch_content)
         if parse_error:
             return PatchResult(error=f"Failed to parse patch: {parse_error}")

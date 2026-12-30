@@ -15,6 +15,7 @@ from contextlib import suppress
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
+from agent import turn_tool_tally
 from agent.display import redact_tool_args_for_display
 from agent.provider_error_resets import responses_reset_fields
 from agent.reasoning_summaries import redact_reasoning_fields
@@ -828,6 +829,8 @@ def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]]) -> 
     for projected_message in projected_messages:
         _redact_projected_assistant_row(projected_message)
         append_message(messages, projected_message)
+        if projected_message.get("role") == "assistant":
+            turn_tool_tally.count_issued(agent, projected_message)
     if getattr(agent, "_session_db", None) is None:
         return False
     flush_ok = False

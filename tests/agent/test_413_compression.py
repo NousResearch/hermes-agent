@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 
 
 from agent.compaction.context_compressor import SUMMARY_PREFIX, _DB_PERSISTED_MARKER
+from agent.compaction import _feasibility as feas
 from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
@@ -381,8 +382,6 @@ class TestPreflightCompression:
         """The compacting status must land BEFORE the first-attempt feasibility probe (live catalog /
         provider lookups): a slow probe otherwise leaves the Desktop working row on a bare spinner with no
         \"Summarizing thread\" label (#111294). The probe's hard rejection still retires the phase."""
-        import agent.compaction.conversation_compression as cc
-
         agent.compression_enabled = True
         agent._compression_feasibility_checked = False
         events = []
@@ -393,7 +392,7 @@ class TestPreflightCompression:
             return [{"role": "user", "content": f"{SUMMARY_PREFIX}\nPrevious conversation"}]
 
         with (
-            patch.object(cc, "check_compression_model_feasibility",
+            patch.object(feas, "check_compression_model_feasibility",
                          side_effect=lambda a: events.append(("probe", "feasibility"))),
             patch.object(agent.context_compressor, "compress", side_effect=_fake_compress),
             patch.object(agent, "_build_system_prompt", return_value="new system prompt"),
@@ -409,7 +408,7 @@ class TestPreflightCompression:
         agent._compression_feasibility_checked = False
         events.clear()
         with (
-            patch.object(cc, "check_compression_model_feasibility", side_effect=ValueError("aux too small")),
+            patch.object(feas, "check_compression_model_feasibility", side_effect=ValueError("aux too small")),
             pytest.raises(ValueError),
         ):
             agent._compress_context([{"role": "user", "content": "hello"}], "system prompt", approx_tokens=1234)

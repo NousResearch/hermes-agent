@@ -226,3 +226,114 @@ class TestKnownLossIsARefusal:
         with pytest.raises(GoalStoreUnavailable) as info:
             mgr.clear()
         assert "session store is unavailable" in str(info.value)
+
+
+class TestTerminalRowIsNotResurrected:
+    """A long-lived manager must adopt a pause of the same objective, but never revive a dead goal.
+
+    ``_reestablish_lineage`` exists so the classic CLI — whose manager outlives pauses — can resume
+    after another manager paused the goal. It matches objectives by ``created_at``, which is exactly
+    what makes it unsafe against a terminal row: ``cleared`` and ``done`` keep the same objective,
+    so a stale manager would flip them back to ``active`` and authorize a continuation for work the
+    user deliberately ended.
+    """
+
+    def test_stale_resume_after_clear_refused_and_row_survives(self, store):
+        keeper = GoalManager("t")
+        keeper.set("finish the report")
+        GoalManager("t").clear()
+        assert _durable("t")[1].status == "cleared"
+
+        with pytest.raises(RuntimeError, match="Goal changed while saving"):
+            keeper.resume()
+
+        assert _durable("t")[1].status == "cleared"
+
+    def test_stale_resume_after_done_refused_and_row_survives(self, store):
+        keeper = GoalManager("t")
+        keeper.set("finish the report")
+        GoalManager("t").mark_done("finished")
+        assert _durable("t")[1].status == "done"
+
+        with pytest.raises(RuntimeError, match="Goal changed while saving"):
+            keeper.resume()
+
+        assert _durable("t")[1].status == "done"
+
+    def test_stale_clear_after_clear_is_a_noop_not_a_success(self, store):
+        keeper = GoalManager("t")
+        keeper.set("finish the report")
+        GoalManager("t").clear()
+
+        # The keeper still holds an active goal; clearing again must not report a success it
+        # cannot stand behind. Either a refusal or a silent no-op is acceptable, resurrecting
+        # the cleared row is not.
+        try:
+            keeper.clear()
+        except RuntimeError:
+            pass
+        assert _durable("t")[1].status == "cleared"
+
+    def test_resume_after_another_managers_pause_still_works(self, store):
+        """The positive control: the mechanism this review questioned must keep working."""
+        GoalManager("t").set("finish the report")
+        GoalManager("t").pause()
+        assert _durable("t")[1].status == "paused"
+
+        keeper = GoalManager("t")
+        keeper.resume()
+
+        assert _durable("t")[1].status == "active"
+
+
+class TestAdoptionDoesNotCrossRoundBoundary:
+    """Turn accounting belongs to a round; a manager from an older round must not un-spend a new one.
+
+    A fresh ``/goal continue N`` keeps the objective's ``created_at`` but bumps ``round`` and resets
+    ``turns_used``. Laying an older manager's turn counts on top would hand the new round back turns
+    that were already spent — the same objective, a different budget period.
+    """
+
+    def test_stale_manager_does_not_reintroduce_previous_round_turns(self, store):
+        stale = GoalManager("t")
+        stale.set("finish the report")
+        stale._state.turns_used = 9          # this manager's own, unpersisted progress
+
+        # Another manager starts a FRESH round with a new budget.
+        GoalManager("t").resume(reset_budget=True, max_turns=30)
+        fresh = _durable("t")[1]
+        assert (fresh.round, fresh.turns_used) == (1, 0)
+
+        stale.pause()                         # adopts the newer row
+
+        adopted = _durable("t")[1]
+        assert adopted.round == 1
+        assert adopted.turns_used == 0, "a prior round's turns must not be spent in the new round"
+
+    def test_turns_are_preserved_within_the_same_round(self, store):
+        """The negative control for the fix above: real progress in the current round survives."""
+        keeper = GoalManager("t")
+        keeper.set("finish the report")
+        keeper._state.turns_used = 3
+
+        GoalManager("t").pause()              # same round, another writer
+        keeper.pause()
+
+        adopted = _durable("t")[1]
+        assert adopted.round == 0
+        assert adopted.turns_used == 3, "the manager's own unpersisted progress is lost"
+
+    def test_older_last_turn_at_does_not_overwrite_newer(self, store):
+        stale = GoalManager("t")
+        stale.set("finish the report")
+        stale._state.last_turn_at = 1000.0
+        stale._state.turns_used = 1
+
+        # A later, genuine turn by another writer.
+        fresher = GoalManager("t")
+        fresher._state.turns_used = 2
+        fresher._state.last_turn_at = 2000.0
+        fresher.pause()
+
+        stale.pause()
+        assert _durable("t")[1].last_turn_at == 2000.0

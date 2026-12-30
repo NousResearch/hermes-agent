@@ -123,14 +123,18 @@ def write_goal(db: Any, key: str, state: Any, new_blocker: bool, *, expected: Op
     return True
 
 
-def adopt_lineage(row: Any, turns: int, last_turn_at: float) -> Any:
+def adopt_lineage(row: Any, held: Any) -> Any:
     """Lay a manager's own unpersisted advances back on the row it just adopted.
 
-    The IDENTITY the guard compares must equal the STORED row exactly (or the conditional write can
-    never match); the WORKING state then gets these advances back, or a turn already spent is lost.
+    The IDENTITY the guard compares must equal the STORED row exactly, or the conditional write can
+    never match; the WORKING state then gets these advances back, or a turn already spent is lost.
+
+    Turn accounting belongs to a ROUND: when the stored row is already in a later round, another
+    writer reset the budget, so these older counts would un-spend the new round.
     """
-    row.turns_used = max(row.turns_used, turns)
-    row.last_turn_at = last_turn_at
+    if row.round == getattr(held, "round", row.round):
+        row.turns_used = max(row.turns_used, held.turns_used)
+        row.last_turn_at = max(row.last_turn_at or 0.0, held.last_turn_at or 0.0)
     return row
 
 

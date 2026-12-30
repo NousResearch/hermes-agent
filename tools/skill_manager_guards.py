@@ -8,7 +8,7 @@ import logging
 import threading
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from utils.files import _file_digest
 
@@ -316,6 +316,28 @@ def changed_since_staged(payload: dict[str, Any]) -> list[str]:
         if version != pin["version"] and not (path is not None and pin["file"] and _still_has(path, pin["old"])):
             changed.append(f"{pin['name']}/{pin['file']}".rstrip("/"))
     return sorted(set(changed))
+
+
+def later_writes_follow(payload: dict[str, Any]) -> Callable[[], None]:
+    """Call before an approved write, and the result once it succeeded: writes queued after it that were still
+    current then expect the files as it left them, so only an edit made since refuses them. A patch whose exact
+    text was there is left alone: :func:`changed_since_staged` looks for that text itself."""
+    from approval import write_approval as wa  # health: allow PLC0415 -- skill reads import this module too
+    queued = wa.list_pending(wa.SKILLS)
+    at = next((i for i, record in enumerate(queued) if record["payload"] == payload), len(queued))
+    names, current = {pin["name"] for pin in payload.get("replaces") or ()}, []
+    for record in queued[at + 1:]:
+        for pin in record["payload"].get("replaces") or ():
+            if pin["name"] in names:
+                path, version = _file_version(pin["name"], pin["file"])
+                if version == pin["version"] and not (path is not None and _still_has(path, pin["old"])):
+                    current.append((record, pin))
+
+    def follow() -> None:
+        for record, pin in current:
+            pin["version"] = _file_version(pin["name"], pin["file"])[1]
+            wa.update_pending(record)
+    return follow
 
 
 def _locked_guard(name: str, action: str) -> Optional[dict[str, Any]]:

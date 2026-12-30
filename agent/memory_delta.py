@@ -120,6 +120,13 @@ def _render(target: str, known: list[str], current: list[str]) -> str:
     return min("".join(lines), line(_ALL, current), key=len) if lines else ""
 
 
+def dropped_changes_note(prompt: str, dropped: list[Any]) -> str:
+    """What the messages left out of a shortened replay said changed since ``prompt``, as one note; empty if nothing."""
+    before, after = _known_entries(prompt, []), _known_entries(prompt, dropped)
+    lines = "".join(_render(target, before[target], known) for target, known in after.items())
+    return _HEAD + lines if lines else ""
+
+
 def stage_memory_note(agent: Any, prompt: Any, messages: list[Any]) -> None:
     """Set this turn's note, empty when the model already knows what is saved. Forks that share a parent's
     transcript are not the user's next message, and a codex_app_server thread takes no ``api_content``."""

@@ -44,7 +44,7 @@ from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
     _validate_delete_target, _is_background_review, _refusal as _err, background_review_digest,
-    background_review_wrote, changed_since_staged, pin_staged_targets)
+    background_review_wrote, changed_since_staged, later_writes_follow, pin_staged_targets)
 from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
     _batch_history, _provider_changed, _provider_claim, _skill_manage_batch, _stale_match_error)
@@ -855,7 +855,11 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
                     f"Not applied: {', '.join(changed)} changed after this write was proposed, and approving it "
                     "would discard the newer edit. It stays pending: reject it, or ask for the change again.",
                     success=False)
-            return _skill_manage_from(payload)
+            follow = later_writes_follow(payload)
+            result = _skill_manage_from(payload)
+            if json.loads(result).get("success"):
+                follow()
+            return result
     finally:
         _replaying_background_write.reset(bg_token)
         _skill_gate_bypass.reset(token)

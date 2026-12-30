@@ -6,6 +6,7 @@ import type { ProfileScope } from '@/api/client'
 import { mutateSessionHttp } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import { captureIaRecorder } from '@/store/ia-metrics'
+import { placePinnedChat } from '@/store/pinned-order'
 import { $cronSessions, $messagingSessions, $sessions, sessionPinId } from '@/store/session'
 import { $sessionPinWriteIntent, capturePinEdits, settleRemotePinWrite } from '@/store/session-pin-sync'
 import {
@@ -288,6 +289,10 @@ export function useSimplifiedPinWrites(
     // A pin or unpin of this chat made elsewhere in the app while the write is out is newer intent too. It
     // may publish no write intent (an unloaded row waits as pending), or name the owner differently.
     const edits = capturePinEdits(row, liveInstallIdOf)
+
+    if (value) {
+      placePinnedChat(sessionPinId(row))
+    }
 
     const record = captureIaRecorder()
     const previous = previousKeys

@@ -184,9 +184,9 @@ class MCPServerTask:
         self._refresh_lock = asyncio.Lock()
         self._rpc_lock = asyncio.Lock()
         self._pending_refresh_tasks: set[asyncio.Task] = set()
-        # Set by a tools/list_changed that lands while a refresh is live; the live refresh
-        # runs one follow-up tools/list instead of the burst queueing one RPC each.
-        self._refresh_requested: bool = False
+        # A session can stay connected while a tools/list cursor crosses catalog versions.
+        self._tools_revision = 0
+        self._discovering_tools = False
         # contextvars snapshot inside session.call_tool(): the SDK runs elicitation/create on a
         # task that does not inherit HERMES_SESSION_PLATFORM, so the callback replays this.
         self._pending_call_context: Optional[contextvars.Context] = None
@@ -239,25 +239,26 @@ class MCPServerTask:
         self._advance_generation()
         self.session = None
 
-    def _schedule_tools_refresh(self) -> asyncio.Task:
+    def _schedule_tools_refresh(self) -> Optional[asyncio.Task]:
         """Refresh tools in the background. Notifications that land while a refresh is live share it:
         one follow-up ``tools/list`` picks up whatever changed meanwhile, so a server flooding
         ``tools/list_changed`` cannot queue one paginated list per notification."""
+        self._tools_revision += 1
+        if self._discovering_tools:
+            return None  # Discovery must finish a fresh list before declaring the server ready.
         live = next((t for t in self._pending_refresh_tasks if not t.done()), None)
         if live is not None:
-            self._refresh_requested = True
             return live
 
         async def _run():
             while True:
-                self._refresh_requested = False
+                revision = self._tools_revision
                 try:
                     await self._refresh_tools()
                 except Exception:
                     logger.exception("MCP server '%s': dynamic tool refresh failed", self.name)
-                # No await between this check and the task finishing: a notification either set the
-                # flag (go again) or finds this task done and starts a fresh one.
-                if not self._refresh_requested:
+                # No await between checking the revision and the task finishing.
+                if revision == self._tools_revision:
                     return
 
         task = asyncio.create_task(_run())
@@ -329,6 +330,8 @@ class MCPServerTask:
                     logger.debug("MCP server '%s': skipping dynamic tool refresh; session not connected", self.name)
                     return
                 new_mcp_tools = await self._list_all_tools(session)
+                if new_mcp_tools is None:
+                    return  # Keep the last complete catalog until the scheduled follow-up.
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
@@ -1491,17 +1494,25 @@ class MCPServerTask:
                     f"(Streamable HTTP: {http_detail}; SSE: {_unwrap_exception_group(sse_exc)})."
                 ) from sse_exc
 
-    async def _list_all_tools(self, session, cache_meta_out: Optional[dict] = None) -> list:
+    async def _list_all_tools(self, session, cache_meta_out: Optional[dict] = None) -> Optional[list]:
         """``tools/list`` with ``connect_timeout`` on each page. Callers hold ``_rpc_lock``, and a refresh or a
         reconnect has nobody waiting on it, so an unanswered page would block every later call to this server
         for good. The limit is per page, so a server that keeps answering can finish a long list."""
         timeout = float((self._config or {}).get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
+        revision = self._tools_revision
         self._listing_drops = {}  # under the caller's lock: a queued refresh can't mix its verdicts in
         try:
             tools = await _paginate_full_list(
                 session.list_tools, "tools", self.name, cache_meta_out=cache_meta_out, page_timeout=timeout)
         except TimeoutError:
             raise TimeoutError(f"a tools/list page did not answer within {timeout:g}s") from None
+        except Exception as exc:
+            # A server may invalidate the cursor when it announces a change.
+            if revision != self._tools_revision and _errors._jsonrpc_matches(_unwrap_exception_group(exc), (-32602,), ()):
+                return None
+            raise
+        if revision != self._tools_revision:
+            return None
         self._dropped_tools = dict(self._listing_drops)  # a copy: keepalive re-lists write the scratch one
         return tools
 
@@ -1516,8 +1527,19 @@ class MCPServerTask:
             self._tools = []
         else:
             async with self._rpc_lock:
-                self._list_cache_meta = {}
-                self._tools = await self._list_all_tools(self.session, self._list_cache_meta)
+                self._discovering_tools = True
+                try:
+                    # Bound the lock hold even if every traversal triggers a notification.
+                    for _ in range(2):
+                        hints = {}
+                        tools = await self._list_all_tools(self.session, hints)
+                        if tools is not None:
+                            self._tools, self._list_cache_meta = tools, hints
+                            break
+                    else:
+                        raise RuntimeError("Tool list changed during both discovery attempts")
+                finally:
+                    self._discovering_tools = False
         self._register_discovered_tools_if_needed()
 
     def _register_discovered_tools_if_needed(self) -> None:

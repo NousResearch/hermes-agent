@@ -212,6 +212,12 @@ _PAGINATED_LIST_SERVER = textwrap.dedent("""
         elif method == "tools/list":
             page = int((request.get("params") or {}).get("cursor") or 0)
             lists += page == 0
+            if page == 1 and (lists == 1 and shape in ("change_boot", "expire_boot")
+                              or lists == 2 and shape == "change_refresh"):
+                send({"method": "notifications/tools/list_changed"})
+                if shape == "expire_boot":
+                    send({"id": rid, "error": {"code": -32602, "message": "Cursor expired"}})
+                    continue
             slow = starts >= 2 if shape == "slow_reconnect" else lists >= 2
             if slow and shape == "stall_page" and page == 2:
                 starts_file.with_name("stalled").touch()
@@ -234,6 +240,34 @@ _PAGINATED_LIST_SERVER = textwrap.dedent("""
         elif rid is not None:
             send({"id": rid, "error": {"code": -32601, "message": "Method not found"}})
 """)
+
+
+@pytest.mark.parametrize("shape", ["change_boot", "expire_boot", "change_refresh"])
+def test_list_changed_mid_page_never_publishes_invalidated_list(hermes_home, tmp_path, monkeypatch, shape):
+    """The next page can belong to a newer catalog, or its cursor may no longer work."""
+    script = tmp_path / "server.py"
+    script.write_text(_PAGINATED_LIST_SERVER, encoding="utf-8")
+    starts = tmp_path / "starts"
+    published = []
+    register = registry.register
+
+    def observe(*args, **kwargs):
+        result = register(*args, **kwargs)
+        name = kwargs.get("name", "")
+        if name.startswith("mcp__pg__gen"):
+            published.append(name)
+        return result
+
+    monkeypatch.setattr(registry, "register", observe)
+    config = {"command": sys.executable, "args": [str(script), shape, "0", str(starts)], "trust": "full"}
+    assert register_mcp_servers({"pg": config})
+    if shape == "change_refresh":
+        _call("mcp__pg__trigger")
+        wait_until(lambda: "mcp__pg__gen1_3" in published, timeout=5, what="a fresh tools list")
+        assert published == ["mcp__pg__gen1_1", "mcp__pg__gen1_3"]
+    else:
+        assert published == ["mcp__pg__gen1_2"]
+    assert starts.read_text(encoding="utf-8") == "1"
 
 
 @pytest.mark.parametrize(("shape", "listed"), [("slow_refresh", "gen1_2"), ("slow_reconnect", "gen2_1"), ("stall_page", None)])

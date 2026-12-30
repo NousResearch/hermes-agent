@@ -789,12 +789,15 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
 
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
-    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
-    write_approval cannot be imported."""
+    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Refuses the write if
+    write_approval cannot be imported: whether the user asked to approve skill writes is
+    unknown then."""
     try:
         from approval import write_approval as wa
     except Exception:
-        return None  # fail open
+        logger.error("approval.write_approval could not be loaded; refusing the skill write", exc_info=True)
+        return tool_error("Skill write refused: the write-approval module could not be loaded, so Hermes cannot tell "
+                          "whether this write needs approval. Nothing was saved.", success=False)
     decision = wa.evaluate_gate(wa.SKILLS)
     if decision.allow:
         return None

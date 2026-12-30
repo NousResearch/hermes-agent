@@ -36,6 +36,7 @@ from agent.redaction.gates import (
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
+from agent.redaction.setting import redaction_flag, redaction_flag_enabled
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -86,7 +87,8 @@ _SENSITIVE_QUERY_PARAMS = frozenset({
 # to this env var in hermes_cli/main.py, gateway/run.py, and cli.py) or `HERMES_REDACT_SECRETS=false` in
 # ~/.hermes/.env. An opt-out warning is logged at gateway and CLI startup so operators see the downgrade —
 # see `_log_redaction_status()` in gateway/run.py and cli.py.
-_REDACT_ENABLED = os.getenv("HERMES_REDACT_SECRETS", "true").lower() in {"1", "true", "yes", "on"}
+# health: allow HX005 -- deliberate launch snapshot; routed profiles resolve through _redact_enabled
+_REDACT_ENABLED = redaction_flag_enabled(os.getenv("HERMES_REDACT_SECRETS"))
 
 # Routed multiplex profiles: the import-time snapshot above is the LAUNCH profile's policy. A profile
 # served under a HERMES_HOME override follows its own ``security.redact_secrets`` (its ``.env`` value
@@ -129,18 +131,14 @@ def _redact_enabled() -> bool:
     home_key = hermes_home_key()
     from agent.secret_scope import current_secret_scope
     scope = current_secret_scope()
-    raw = scope.get("HERMES_REDACT_SECRETS") if scope else None
+    raw = redaction_flag(scope.get("HERMES_REDACT_SECRETS")) if scope else None
     if raw is None and scope is None:
         # No live scope (the log listener thread formats routed records): the profile's own .env, as
         # its scope would have it. Not recorded yet: redact, since .env may opt the profile back in.
         if home_key not in _ENV_POLICY_BY_HOME:
             return True
-        raw = _ENV_POLICY_BY_HOME[home_key]
-    if raw is None:
-        raw = _CONFIG_POLICY_BY_HOME.get(home_key)
-    if raw is None:
-        return True
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+        raw = redaction_flag(_ENV_POLICY_BY_HOME[home_key])
+    return redaction_flag_enabled(_CONFIG_POLICY_BY_HOME.get(home_key) if raw is None else raw)
 
 # Known API key prefixes -- match the prefix + contiguous token chars.
 # Every pattern MUST start with a literal prefix: _PREFIX_SUBSTRINGS (the cheap

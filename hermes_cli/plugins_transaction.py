@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 import os
@@ -114,15 +114,21 @@ class ReviewGate:
         """Whether an accepted caution scan still applies: it was given for the approval's revision."""
         return self.approval is None or self.approval.revision == revision
 
-    def settle(self, revision: str, manifest: dict, staged: Path) -> None:
+    def settle(self, revision: str, manifest: dict, staged: Path, *, final: bool = True) -> None:
         """Return when nothing needs consent, or when *approval* is exactly this review. An approval that no
-        longer matches is void even when the candidate now asks for less: the user answered another one."""
-        from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
+        longer matches is void even when the candidate now asks for less: the user answered another one.
+        Before npm runs (not *final*) the approval may also name a Desktop entry *staged* does not have yet,
+        because npm can generate it; the *final* check then decides."""
+        from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, _desktop_surface
 
         delta = self.delta(manifest, staged)
         pending = pending_consent(self.target, staged, assume_deps_consent=self.assume_deps_consent,
                                   review_packaging=self.review_packaging)
-        if UpdateReview.of(revision, delta, pending) != (self.approval or UpdateReview(revision)):
+        review, approved = UpdateReview.of(revision, delta, pending), self.approval or UpdateReview(revision)
+        if not final and not _desktop_surface(staged):
+            if review == replace(approved, delta=tuple(item for item in approved.delta if item[0] != "desktop")):
+                return
+        if review != approved:
             raise RepinConsentRequired(self.name, revision, delta, pending)
         self.on_approved()
 
@@ -229,7 +235,7 @@ def _refresh_declared_dependencies(
     *,
     interactive: bool,
     assume_deps_consent: bool = False,
-    settle: Callable[[], None] | None = None,
+    settle: Callable[[bool], None] | None = None,
 ) -> bool:
     """The one step every update prepares its *staged* tree with, right before publication.
 
@@ -242,16 +248,16 @@ def _refresh_declared_dependencies(
     behalf. *assume_deps_consent* (used by active ``tier: official`` catalog re-pins) skips that
     refusal/prompt only when the plugin is already active; disabled or inactive installs and an
     inactive plugin turning itself on (for example via ``kind: model-provider``) still require
-    consent. *settle* replaces the question for a client that reviews without a terminal: it raises
-    unless the user approved this candidate, before npm runs and again on what is published.
+    consent. *settle(final)* replaces the question for a client that reviews without a terminal: it raises
+    unless the user approved this candidate, before npm runs and again (*final*) on what is published.
     """
     if settle is None:
         _ask_about_dependencies(target, staged, manifest, interactive=interactive,
                                 assume_deps_consent=assume_deps_consent)
         return _rebuild_node_deps(target, staged)
-    settle()
+    settle(False)
     left_for_enable = _rebuild_node_deps(target, staged)
-    settle()
+    settle(True)
     return left_for_enable
 
 
@@ -316,7 +322,7 @@ def refresh_recloned_dependencies(target: Path, staged: Path, manifest: dict, *,
 
     consented = False
 
-    def _settle() -> None:
+    def _settle(_final: bool) -> None:
         nonlocal consented
         consented = consented or _consent_active_replacement(staged, target, node=False)
 
@@ -496,7 +502,7 @@ def update_plugin(
             was_pending = node_deps_pending(target)
             left_for_enable = _refresh_declared_dependencies(
                 target, staged, manifest, interactive=interactive, assume_deps_consent=assume_deps_consent,
-                settle=None if review is None else lambda: review.settle(candidate, manifest, staged),
+                settle=None if review is None else lambda final: review.settle(candidate, manifest, staged, final=final),
             )
             if tree_digest(target) != before:
                 raise pc.PluginOperationError("Plugin files changed while preparing the update; retry.")

@@ -115,7 +115,8 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
         if review is None:
             return refresh_recloned_dependencies(target, tree, manifest, interactive=interactive)
         return _refresh_declared_dependencies(target, tree, manifest, interactive=False,
-                                              settle=lambda: review.settle(candidate, manifest, tree))
+                                              settle=lambda final: review.settle(
+                                                  candidate, manifest, tree, final=final))
 
     def _accepted_for_candidate(_result) -> bool:  # known only once the source is cloned
         return force and review is not None and review.covers(candidate)

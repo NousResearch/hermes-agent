@@ -27,6 +27,7 @@ def npm(monkeypatch):
 
     class Runs(list):
         reason = None
+        desktop_entry = False  # npm builds the plugin's plugin.js
 
     runs = Runs()
 
@@ -36,6 +37,8 @@ def npm(monkeypatch):
         if runs.reason is None:
             (plugin_dir / "node_modules").mkdir(exist_ok=True)
             (plugin_dir / "node_modules" / "fresh").write_text("new", encoding="utf-8")
+            if runs.desktop_entry:
+                (plugin_dir / "plugin.js").write_text("export default {}", encoding="utf-8")
         return runs.reason
 
     monkeypatch.setattr(workspace, "install_node_sidecar", install)
@@ -520,3 +523,55 @@ def test_node_packages_that_cannot_be_copied_leave_the_plugin_unchanged(plugin, 
 
     assert "could not be kept: No space left on device" in result.get("rpc_error", ""), result
     assert plugin.state() == before and (plugin.target / "node_modules" / "old").is_file()
+
+
+def _reviewed_release(plugin, npm) -> tuple[str, tuple, dict]:
+    """A release whose packages were reviewed and whose npm run builds a Desktop entry: its commit, the state
+    before it and the first review."""
+    _with_node(plugin, enabled=True, libraries=("shared-library",))
+    before = plugin.state()
+    released = plugin.publish("2.0.0", libraries=("shared-library", "second-library"), files=_package(2))
+    npm.desktop_entry = True
+    answer = _review._update()
+    assert answer["update_review"]["delta"] == {} and npm == []
+    return released, before, _review._approval(answer)
+
+
+@pytest.mark.parametrize("plugin", ["catalog"], indirect=True)
+def test_an_approved_generated_desktop_entry_applies(plugin, npm):
+    released, before, approval = _reviewed_release(plugin, npm)
+
+    second = _review._update(update_approval=approval)
+
+    assert second["update_review"]["delta"] == {"desktop": ["plugin.js"]}
+    assert plugin.state() == before and not (plugin.target / "plugin.js").exists()
+    applied = _review._update(update_approval=_review._approval(second))
+    assert applied.get("ok") is True, applied
+    assert plugin.state()[0] == released and (plugin.target / "plugin.js").is_file()
+
+
+@pytest.mark.parametrize("plugin", ["catalog"], indirect=True)
+def test_a_generated_desktop_entry_does_not_cover_other_changes(plugin, npm):
+    _released, before, approval = _reviewed_release(plugin, npm)
+    approval = _review._approval(_review._update(update_approval=approval))
+    npm.clear()
+
+    for wrong in ({"python_dependencies": []}, {"python_dependencies": ["third-library"]}, {"packaging_only": True},
+                  {"activation_required": True}, {"delta": {**approval["delta"], "tools": ["shell_out"]}}):
+        assert _review._update(update_approval={**approval, **wrong}).get("consent_required") is True, wrong
+    moved = plugin.publish("2.0.1", libraries=("shared-library", "second-library"))
+    again = _review._update(update_approval=approval)
+
+    assert again["consent_required"] is True and again["update_review"]["revision"] == moved
+    assert npm == [] and plugin.state() == before
+
+
+@ALL_LAYOUTS
+def test_an_approved_desktop_entry_npm_does_not_build_is_reviewed_again(plugin, npm):
+    _released, before, approval = _reviewed_release(plugin, npm)
+    npm.desktop_entry = False
+
+    again = _review._update(update_approval={**approval, "delta": {"desktop": ["plugin.js"]}})
+
+    assert again.get("consent_required") is True and again["update_review"]["delta"] == {}
+    assert len(npm) == 1 and plugin.state() == before

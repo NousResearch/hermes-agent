@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { useEffect, useMemo, useState } from 'react'
@@ -5,9 +6,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { listAllProfileSessions } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { sessionTitle } from '@/lib/chat-runtime'
 import { Check, MessageCircle } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { $lockedHiddenSessionIds, isSessionLockedHidden, maskedSessionTitle } from '@/store/chat-lock'
 import type { SessionInfo } from '@/types/hermes'
 
 interface SessionPickerDialogProps {
@@ -27,6 +28,7 @@ interface SessionPickerDialogProps {
  */
 export function SessionPickerDialog({ activeStoredSessionId, onOpenChange, onResume, open }: SessionPickerDialogProps) {
   const { t } = useI18n()
+  useStore($lockedHiddenSessionIds)
   const [search, setSearch] = useState('')
 
   const sessionsQuery = useQuery({
@@ -61,8 +63,9 @@ export function SessionPickerDialog({ activeStoredSessionId, onOpenChange, onRes
                 heading={t.commandCenter.sections.sessions}
               >
                 {sessions.map(session => {
-                  const title = sessionTitle(session)
-                  const preview = session.preview?.trim()
+                  const locked = isSessionLockedHidden(session.id, session._lineage_root_id)
+                  const title = maskedSessionTitle(session, t)
+                  const preview = locked ? null : session.preview?.trim()
 
                   return (
                     <CommandItem
@@ -72,7 +75,7 @@ export function SessionPickerDialog({ activeStoredSessionId, onOpenChange, onRes
                         onResume(session.id, session)
                         onOpenChange(false)
                       }}
-                      value={`${title} ${preview ?? ''} ${session.id}`}
+                      value={locked ? `${title} ${session.id}` : `${title} ${preview ?? ''} ${session.id}`}
                     >
                       <MessageCircle className="size-4 shrink-0 text-muted-foreground" />
                       <span className="flex min-w-0 flex-col leading-snug">

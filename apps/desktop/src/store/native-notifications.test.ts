@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
 
+import { $chatLock, DEFAULT_CHAT_LOCK_SETTINGS, resetChatLockForTests } from './chat-lock'
 import { $gateway } from './gateway'
 import { setHapticsMuted } from './haptics'
 import {
@@ -57,6 +58,7 @@ beforeEach(() => {
 
   setActiveSessionId(null)
   $sessions.set([])
+  resetChatLockForTests()
   resetBackgroundPollingGuard()
   setWindowState({ focused: false, hidden: true })
   __resetNativeNotifyBaselineForTests()
@@ -67,6 +69,7 @@ afterEach(() => {
   clearPluginNotifyHandlers()
   __resetTrackedDesktopChatSessionsForTests()
   $sessions.set([])
+  resetChatLockForTests()
 
   if (initialHermesDesktop) {
     desktopWindow.hermesDesktop = initialHermesDesktop
@@ -487,5 +490,86 @@ describe('app sounds mute', () => {
 
   it('leaves OS notification sound alone when not muted', () => {
     expect(fire()).toEqual([undefined, undefined])
+  })
+})
+
+describe('chat-lock lineage-safe notification redaction', () => {
+  it('redacts locked session notifications with no tile and resolves compressed-tip sessions to lineage root', () => {
+    $chatLock.set({
+      cooldownUntil: null,
+      failedAttempts: 0,
+      hasPasscode: true,
+      hasRecoveryPassphrase: true,
+      lockedSessionIds: ['sess-locked-notile', 'root-1'],
+      settings: { ...DEFAULT_CHAT_LOCK_SETTINGS },
+      stateError: null,
+      unlockedSessionIds: []
+    })
+
+    // (a) Locked session with no tile / runtime mapping (storedSessionIdForRuntimeId returns null).
+    setWindowState({ focused: false, hidden: true })
+    noteDesktopChatSession('sess-locked-notile')
+    $sessions.set([
+      {
+        id: 'sess-locked-notile',
+        title: 'Private Board Notes'
+      } as never,
+      {
+        _lineage_root_id: 'root-1',
+        id: 'tip-2',
+        title: 'Secret Acquisition'
+      } as never
+    ])
+
+    expect(
+      dispatchNativeNotification({
+        actions: [{ id: 'approve', text: 'Approve' }],
+        body: 'Approve $50M wire transfer',
+        kind: 'approval',
+        sessionId: 'sess-locked-notile',
+        title: 'Approval needed'
+      })
+    ).toBe(true)
+
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        actions: undefined,
+        body: 'New message in a locked chat',
+        focusSessionId: 'sess-locked-notile',
+        title: 'Locked chat'
+      })
+    )
+    expect(JSON.stringify(notify.mock.calls.at(-1))).not.toContain('Private Board Notes')
+    expect(JSON.stringify(notify.mock.calls.at(-1))).not.toContain('wire transfer')
+
+    // (b) Compressed-tip session whose lineage root is locked.
+    const runtimeTip = freshSession()
+    publishSessionState(runtimeTip, createClientSessionState('tip-2'))
+    noteDesktopChatSession(runtimeTip)
+
+    try {
+      expect(
+        dispatchNativeNotification({
+          actions: [{ id: 'approve', text: 'Approve' }],
+          body: 'Confidential acquisition memo ready',
+          kind: 'turnDone',
+          sessionId: runtimeTip,
+          title: 'Hermes finished'
+        })
+      ).toBe(true)
+
+      expect(notify).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          actions: undefined,
+          body: 'New message in a locked chat',
+          focusSessionId: 'root-1',
+          title: 'Locked chat'
+        })
+      )
+      expect(JSON.stringify(notify.mock.calls.at(-1))).not.toContain('Secret Acquisition')
+      expect(JSON.stringify(notify.mock.calls.at(-1))).not.toContain('acquisition memo')
+    } finally {
+      dropSessionState(runtimeTip)
+    }
   })
 })

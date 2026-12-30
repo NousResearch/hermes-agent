@@ -24,6 +24,7 @@ import { agentNameWithMachine } from '@/lib/chat-agent-identity'
 import { hostHas } from '@/lib/host-capabilities'
 
 import { $tabFlashText } from './browser-tab-attention'
+import { $lockedHiddenSessionIds, isSessionLockedHidden } from './chat-lock'
 import { $connectionsRegistry } from './connection-registry-state'
 import { $activeConnectionId } from './connections'
 import { $fleetRoster } from './fleet-roster'
@@ -56,13 +57,25 @@ export function browserTabTitle({ agent, caption, needsInput, unread, working }:
 }
 
 const $focusedCaption = computed(
-  [$focusedStoredSessionId, $sessions, $sessionTiles, $botChatScopes, $workspaceOwnerLabels, $workspaceOwnerChats],
+  [
+    $focusedStoredSessionId,
+    $sessions,
+    $sessionTiles,
+    $botChatScopes,
+    $workspaceOwnerLabels,
+    $workspaceOwnerChats,
+    $lockedHiddenSessionIds
+  ],
   (focused, sessions, tiles, botChatScopes) => {
     if (!focused) {
       return ''
     }
 
     const row = sessions.find(session => sessionMatchesStoredId(session, focused))
+
+    if (isSessionLockedHidden(focused, row?._lineage_root_id)) {
+      return ''
+    }
     const scope = tiles.find(candidate => candidate.storedSessionId === focused) ?? botChatScopes[focused]
     // Hidden relationship chats (canonical Bot Chats) are absent from the list;
     // their tab or botChatScope keeps a stable title, which the owner label stands in for.

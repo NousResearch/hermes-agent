@@ -6,6 +6,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { ruApproval } from './ru_approval'
 import { ruBoot } from './ru_boot'
 import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
+import { ruChatLock } from './ru_chat_lock'
 import { ruClarify } from './ru_clarify'
 import { ruConnectors } from './ru_connectors'
 import { ruCronControl } from './ru_cron_control'
@@ -62,6 +63,7 @@ export const ruOverrides = {
     labels: 'Метки'
   },
   simplifiedAgents: simplifiedAgentsCopy['ru'],
+  chatLock: ruChatLock,
   gatewayGroupOpen: {
     opening: 'Открываем групповой чат…',
     lookupFailed: "Не удалось найти эту группу на шлюзе. Попробуйте ещё раз.",

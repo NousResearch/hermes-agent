@@ -3,9 +3,12 @@ import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
+import { useI18n } from '@/i18n'
+import { enChatLock } from '@/i18n/en_chat_lock'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
+import { $lockedHiddenSessionIds, isSessionLockedHidden } from '@/store/chat-lock'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { $switcherIndex, $switcherOpen, $switcherSessions, closeSwitcher } from '@/store/session-switcher'
 
@@ -16,10 +19,12 @@ import { openSession } from './open-session'
 // Compact session-switcher HUD — keyboard-driven from `use-keybinds`, rows
 // clickable via mousedown (Ctrl+click on macOS). No Dialog: Tab stays global.
 export function SessionSwitcher() {
+  const { t } = useI18n()
   const open = useStore($switcherOpen)
   const sessions = useStore($switcherSessions)
   const index = useStore($switcherIndex)
   const bindings = useStore($bindings)
+  useStore($lockedHiddenSessionIds)
   const navigate = useNavigate()
 
   const activeRef = useRef<HTMLDivElement>(null)
@@ -76,7 +81,11 @@ export function SessionSwitcher() {
               ref={selected ? activeRef : undefined}
             >
               <SessionStatusDot className="shrink-0" session={session} storedSessionId={session.id} />
-              <span className="min-w-0 flex-1 truncate">{sessionTitle(session)}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {isSessionLockedHidden(session.id, session._lineage_root_id)
+                  ? (t.chatLock ?? enChatLock).lockedChatTitle
+                  : sessionTitle(session)}
+              </span>
               {slotCombo && (
                 <span
                   className={cn(

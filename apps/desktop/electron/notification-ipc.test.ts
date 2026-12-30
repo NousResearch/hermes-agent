@@ -8,7 +8,7 @@ import type { HermesNotification } from './notification-types'
 const host = vi.hoisted(() => ({
   handle: vi.fn(),
   fromWebContents: vi.fn(),
-  shown: [] as EventEmitter[],
+  shown: [] as Array<EventEmitter & { options?: Record<string, unknown> }>,
   supported: true
 }))
 
@@ -16,6 +16,13 @@ vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: host.fromWebContents },
   ipcMain: { handle: host.handle },
   Notification: class extends EventEmitter {
+    options: Record<string, unknown> | undefined
+
+    constructor(options?: Record<string, unknown>) {
+      super()
+      this.options = options
+    }
+
     static isSupported() {
       return host.supported
     }
@@ -26,7 +33,7 @@ vi.mock('electron', () => ({
   }
 }))
 
-import { registerNativeNotifications } from './notification-ipc'
+import { REDACTED_LOCKED_NOTIFICATION_TEXT, registerNativeNotifications } from './notification-ipc'
 
 function windowStub(focused = true) {
   return Object.assign(new EventEmitter(), {
@@ -212,4 +219,99 @@ it.each([
     | undefined
 
   expect(answer?.()).toBe(expected)
+})
+
+it('redacts title, body, and actions for locked sessions while preserving unlocked notifications', async () => {
+  const source = windowStub()
+  host.fromWebContents.mockReturnValue(source)
+  const focusWindow = vi.fn()
+  const lockedIds = new Set(['stored-locked'])
+
+  registerNativeNotifications({
+    focusWindow,
+    getMainWindow: () => source as unknown as BrowserWindow,
+    isSessionLocked: id => Boolean(id && lockedIds.has(id)),
+    platform: 'darwin'
+  })
+
+  const notify = host.handle.mock.calls[0][1] as (
+    event: IpcMainInvokeEvent,
+    payload: HermesNotification
+  ) => Promise<boolean>
+  const event = { sender: source.webContents } as unknown as IpcMainInvokeEvent
+
+  await notify(event, {
+    actions: [{ id: 'approve', text: 'Approve' }],
+    body: 'Secret acquisition offer: $42M',
+    focusSessionId: 'stored-locked',
+    kind: 'approval',
+    sessionId: 'runtime-locked',
+    title: 'Confidential Merger'
+  })
+
+  const redacted = host.shown[0]
+  expect(redacted.options?.title).toBe('Hermes')
+  expect(redacted.options?.body).toBe(REDACTED_LOCKED_NOTIFICATION_TEXT)
+  expect(redacted.options?.actions).toEqual([])
+  expect(JSON.stringify(redacted.options)).not.toContain('Confidential Merger')
+  expect(JSON.stringify(redacted.options)).not.toContain('Secret acquisition')
+
+  // Clicking the redacted notification still navigates to the locked chat's unlock screen.
+  redacted.emit('click')
+  expect(focusWindow).toHaveBeenCalledWith(source)
+  expect(source.webContents.send).toHaveBeenCalledWith('hermes:focus-session', 'stored-locked')
+
+  // Once unlocked, original title, body, and actions pass through normally.
+  lockedIds.delete('stored-locked')
+  await notify(event, {
+    actions: [{ id: 'approve', text: 'Approve' }],
+    body: 'Visible body text',
+    focusSessionId: 'stored-locked',
+    kind: 'turnDone',
+    sessionId: 'runtime-unlocked',
+    title: 'Visible Title'
+  })
+
+  const visible = host.shown[1]
+  expect(visible.options?.title).toBe('Visible Title')
+  expect(visible.options?.body).toBe('Visible body text')
+  expect(visible.options?.actions).toEqual([{ text: 'Approve', type: 'button' }])
+})
+
+it('redacts when focusSessionId is undefined and sessionId is the locked id (exact-id defense-in-depth)', async () => {
+  const source = windowStub()
+  host.fromWebContents.mockReturnValue(source)
+  const focusWindow = vi.fn()
+  const lockedIds = new Set(['stored-locked'])
+
+  registerNativeNotifications({
+    focusWindow,
+    getMainWindow: () => source as unknown as BrowserWindow,
+    isSessionLocked: id => Boolean(id && lockedIds.has(id)),
+    platform: 'darwin'
+  })
+
+  const notify = host.handle.mock.calls[0][1] as (
+    event: IpcMainInvokeEvent,
+    payload: HermesNotification
+  ) => Promise<boolean>
+  const event = { sender: source.webContents } as unknown as IpcMainInvokeEvent
+
+  await notify(event, {
+    actions: [{ id: 'approve', text: 'Approve' }],
+    body: 'Locked secret text',
+    kind: 'approval',
+    sessionId: 'stored-locked',
+    title: 'Locked Secret Title'
+  })
+
+  const redacted = host.shown[0]
+  expect(redacted.options?.title).toBe('Hermes')
+  expect(redacted.options?.body).toBe(REDACTED_LOCKED_NOTIFICATION_TEXT)
+  expect(redacted.options?.actions).toEqual([])
+  expect(JSON.stringify(redacted.options)).not.toContain('Locked Secret Title')
+  expect(JSON.stringify(redacted.options)).not.toContain('Locked secret text')
+
+  redacted.emit('click')
+  expect(source.webContents.send).toHaveBeenCalledWith('hermes:focus-session', 'stored-locked')
 })

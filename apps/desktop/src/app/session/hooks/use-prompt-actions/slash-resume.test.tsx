@@ -6,6 +6,7 @@ import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { getSession } from '@/hermes'
 import { en } from '@/i18n/en'
+import { $chatLock, DEFAULT_CHAT_LOCK_SETTINGS, resetChatLockForTests } from '@/store/chat-lock'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
 import {
@@ -184,6 +185,46 @@ describe('/resume with a name or an id', () => {
       expect($layoutTree.get()).toMatchObject({ active: 'session-tile:saved-alpha' })
     } else {
       expect(navigate).toHaveBeenCalledWith(expect.stringContaining('saved-alpha'))
+    }
+  })
+
+  it('does not match or open a locked session via /resume using its hidden title or preview', async () => {
+    const openPickedSession = vi.fn()
+    setSessions(() => [
+      sessionInfo({
+        id: '20260610_150000_locked',
+        preview: 'Classified payroll figures',
+        title: 'Secret Executive Review'
+      })
+    ])
+    $chatLock.set({
+      cooldownUntil: null,
+      failedAttempts: 0,
+      hasPasscode: true,
+      hasRecoveryPassphrase: true,
+      lockedSessionIds: ['20260610_150000_locked'],
+      settings: { ...DEFAULT_CHAT_LOCK_SETTINGS },
+      stateError: null,
+      unlockedSessionIds: []
+    })
+
+    try {
+      let handle: HarnessHandle | null = null
+      await actRender(
+        <Harness
+          onReady={h => (handle = h)}
+          openPickedSession={openPickedSession}
+          refreshSessions={async () => undefined}
+          requestGateway={vi.fn(async () => ({}) as never)}
+        />
+      )
+
+      await handle!.submitText('/resume executive review')
+      await handle!.submitText('/resume payroll figures')
+
+      expect(openPickedSession).not.toHaveBeenCalled()
+    } finally {
+      resetChatLockForTests()
     }
   })
 })

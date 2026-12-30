@@ -2,8 +2,12 @@ import { useStore } from '@nanostores/react'
 import { type CSSProperties, useCallback, useContext, useSyncExternalStore } from 'react'
 
 import { ChatHeaderIdentitySlot } from '@/components/chat-header-identity-slot'
+import { TitleMenuTrigger } from '@/components/ui/title-menu-trigger'
+import { useI18n } from '@/i18n'
+import { enChatLock } from '@/i18n/en_chat_lock'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { cn } from '@/lib/utils'
+import { useIsSessionLockedHidden } from '@/store/chat-lock'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $profiles } from '@/store/profile'
 import {
@@ -25,6 +29,7 @@ import {
   TitlebarToolsWidthContext
 } from '../shell/titlebar'
 
+import { ChatLockButton } from './chat-lock-button'
 import { ProfileTag } from './profile-tag'
 import { SessionActionsMenu } from './sidebar/session-actions-menu'
 
@@ -102,6 +107,40 @@ function selectedSessionIsPinned(
   return Boolean(selectedSessionId && pinnedSessionIds.includes(selectedSessionId))
 }
 
+function ChatHeaderTrigger({
+  identitySessionId,
+  lockedHidden,
+  title
+}: {
+  identitySessionId: string
+  lockedHidden: boolean
+  title: string
+}) {
+  return lockedHidden ? (
+    <TitleMenuTrigger>{title}</TitleMenuTrigger>
+  ) : (
+    <ChatHeaderIdentitySlot sessionId={identitySessionId} title={title} />
+  )
+}
+
+function useChatHeaderLockDisplay(
+  activeStoredSession: SessionInfo | null | undefined,
+  selectedSessionId: null | string,
+  activeSessionId: null | string,
+  rawTitle: string
+) {
+  const { t } = useI18n()
+  const identitySessionId = activeStoredSession?.id || selectedSessionId || activeSessionId || ''
+  const lockedHidden = useIsSessionLockedHidden(identitySessionId, activeStoredSession?._lineage_root_id)
+
+  return {
+    identitySessionId,
+    lockedHidden,
+    lockSessionId: selectedSessionId || activeStoredSession?.id || null,
+    title: lockedHidden ? (t.chatLock ?? enChatLock).lockedChatTitle : rawTitle
+  }
+}
+
 export function ChatHeader({
   activeSessionId,
   isRoutedSessionView,
@@ -115,6 +154,13 @@ export function ChatHeader({
   const titlebarToolsWidth = useContext(TitlebarToolsWidthContext)
 
   const activeStoredSession = useOpenChatRow(selectedSessionId || activeSessionId || '')
+  const rawTitle = chatHeaderTitle(activeStoredSession, botChatScopes, selectedSessionId)
+  const { identitySessionId, lockedHidden, lockSessionId, title } = useChatHeaderLockDisplay(
+    activeStoredSession,
+    selectedSessionId,
+    activeSessionId,
+    rawTitle
+  )
 
   // Recheck the row on click. The main toggle retries a missing row by id alone, which is the
   // local pin path for a chat that has not loaded yet — but never when that lookup would select a
@@ -129,12 +175,10 @@ export function ChatHeader({
     }
   }
 
-  const title = chatHeaderTitle(activeStoredSession, botChatScopes, selectedSessionId)
-
   // Which agent/persona owns this chat — glanceable in the header once a
   // second profile exists, so the open session's ownership is never ambiguous
   // (#66003). Single-profile users see the unchanged header.
-  const showProfileTag = profiles.length > 1 && Boolean(activeStoredSession)
+  const showProfileTag = !lockedHidden && profiles.length > 1 && Boolean(activeStoredSession)
 
   // Pins live on the durable lineage-root id, but selectedSessionId is the live
   // (tip) id — resolve through the loaded row so the menu reflects the pin
@@ -148,18 +192,13 @@ export function ChatHeader({
     return null
   }
 
-  // The loaded row's live id first, then whatever id the caller selected while
-  // the row is still loading — both are stored ids, the space a canonical
-  // bot chat's registry entry is keyed by (never the runtime id).
-  const identitySessionId = activeStoredSession?.id || selectedSessionId || activeSessionId || ''
-
   return (
     <header
       className={cn(titlebarHeaderBaseClass, isRoutedSessionView && titlebarHeaderShadowClass)}
       style={titlebarToolsWidth ? ({ '--titlebar-tools-width': titlebarToolsWidth } as CSSProperties) : undefined}
     >
       <div
-        className={cn(titlebarHeaderTitleClass, showProfileTag && 'flex items-center')}
+        className={cn(titlebarHeaderTitleClass, 'flex items-center gap-1')}
         style={{
           maxWidth:
             'calc(100vw - var(--titlebar-content-inset,0px) - var(--titlebar-tools-right) - var(--titlebar-tools-width) - 1.5rem)'
@@ -177,8 +216,9 @@ export function ChatHeader({
           surface="tab"
           title={title}
         >
-          <ChatHeaderIdentitySlot sessionId={identitySessionId} title={title} />
+          <ChatHeaderTrigger identitySessionId={identitySessionId} lockedHidden={lockedHidden} title={title} />
         </SessionActionsMenu>
+        <ChatLockButton lineageRootId={activeStoredSession?._lineage_root_id} sessionId={lockSessionId} />
       </div>
     </header>
   )

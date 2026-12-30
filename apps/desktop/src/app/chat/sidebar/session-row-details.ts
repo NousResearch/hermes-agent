@@ -1,3 +1,4 @@
+import { isSessionLockedHidden } from '@/store/chat-lock'
 import type { SessionListDensity } from '@/store/session-list-density'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -9,6 +10,10 @@ export interface SessionRowDetails {
 export interface SessionRowFormatters {
   messageCount: (count: number) => string
   toolCallCount: (count: number) => string
+}
+
+export interface SessionRowDetailsOptions {
+  locked?: boolean
 }
 
 const modelLabel = (model: null | string) => model?.split('/').pop()?.trim() || null
@@ -27,7 +32,15 @@ export const sessionRowEstimate = (density: SessionListDensity) =>
  *  on a cold start, before any measurement can correct it. */
 export const SESSION_CARD_ROW_ESTIMATE_PX = 96
 
-export function sessionRowDetails(session: SessionInfo, fmt: SessionRowFormatters): SessionRowDetails {
+export function sessionRowDetails(
+  session: SessionInfo,
+  fmt: SessionRowFormatters,
+  options?: SessionRowDetailsOptions
+): SessionRowDetails {
+  if (options?.locked ?? isSessionLockedHidden(session.id, session._lineage_root_id)) {
+    return { metadata: '', preview: null }
+  }
+
   const preview = oneLine(session.preview)
   const hasOwnTitle = Boolean(session.title?.trim())
 

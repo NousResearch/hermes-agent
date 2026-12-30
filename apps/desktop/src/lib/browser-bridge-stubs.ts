@@ -1,6 +1,25 @@
-import type { DesktopBootProgress, DesktopBootstrapState } from '@/global'
+import type { ChatLockSnapshot, DesktopBootProgress, DesktopBootstrapState } from '@/global'
 import { bootReadyCopy } from '@/lib/boot-copy'
 import { shellCopy } from '@/lib/shell-copy'
+
+function emptyChatLockSnapshot(): ChatLockSnapshot {
+  return {
+    cooldownUntil: null,
+    failedAttempts: 0,
+    hasPasscode: false,
+    hasRecoveryPassphrase: false,
+    lockFilePath: '',
+    lockedSessionIds: [],
+    settings: {
+      idleMinutes: 15,
+      lockOnAllWindowsBlur: false,
+      lockOnClose: true,
+      lockOnOsLock: true
+    },
+    stateError: null,
+    unlockedSessionIds: []
+  }
+}
 function noopUnsubscribe(): () => void {
   return () => undefined
 }
@@ -46,6 +65,25 @@ export const BROWSER_BRIDGE_STUBS = {
     throw browserUnsupported(reconfiguration())
   },
   cancelBootstrap: async () => ({ cancelled: false, ok: true }),
+  chatLock: {
+    changePasscode: async () => ({ error: 'unsupported' as const, ok: false, snapshot: emptyChatLockSnapshot() }),
+    lockAll: async () => emptyChatLockSnapshot(),
+    lockSession: async () => ({ error: 'unsupported' as const, ok: false, snapshot: emptyChatLockSnapshot() }),
+    onChanged: noopUnsubscribe,
+    regenerateRecoveryPassphrase: async () => ({
+      error: 'unsupported' as const,
+      ok: false,
+      snapshot: emptyChatLockSnapshot()
+    }),
+    removeLock: async () => ({ error: 'unsupported' as const, ok: false, snapshot: emptyChatLockSnapshot() }),
+    resetPasscode: async () => ({ error: 'unsupported' as const, ok: false, snapshot: emptyChatLockSnapshot() }),
+    setPasscode: async () => ({ error: 'unsupported' as const, ok: false, snapshot: emptyChatLockSnapshot() }),
+    revealLockFile: async () => false,
+    snapshot: null,
+    status: async () => emptyChatLockSnapshot(),
+    unlockSession: async () => ({ error: 'unsupported' as const, ok: false, snapshot: emptyChatLockSnapshot() }),
+    updateSettings: async () => emptyChatLockSnapshot()
+  },
   // Rendering an untrusted link must not contact its destination. PrettyLink
   // uses the URL slug when no title is available; Electron keeps its resolver.
   fetchLinkTitle: async () => '',

@@ -7,6 +7,7 @@ import { zhHantAssistant } from './zh-hant_assistant'
 import { zhHantBoot } from './zh-hant_boot'
 import { zhHantCapabilities } from './zh-hant_capabilities'
 import { zhHantChat } from './zh-hant_chat'
+import { zhHantChatLock } from './zh-hant_chat_lock'
 import { zhHantChrome } from './zh-hant_chrome'
 import { zhHantCommandCenter } from './zh-hant_command_center'
 import { zhHantCommon } from './zh-hant_common'
@@ -41,6 +42,7 @@ export const zhHantOverrides = {
     labels: '標籤'
   },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
+  chatLock: zhHantChatLock,
   keybinds: {
     categories: {
       editor: '檔案編輯器（固定按鍵）'

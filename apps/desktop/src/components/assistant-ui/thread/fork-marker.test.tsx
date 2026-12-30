@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { sessionRoute } from '@/app/routes'
 import { StableNavigateProvider } from '@/app/stable-navigate'
+import { $chatLock, DEFAULT_CHAT_LOCK_SETTINGS, resetChatLockForTests } from '@/store/chat-lock'
 import { $sessionResumeRequest, $sessions } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { makeSessionInfo } from '@/test/session-info'
@@ -525,5 +526,54 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
       ownerRoute: { connectionId: 'remote-1', profile: 'work' },
       sessionId: 'shared-parent'
     })
+  })
+
+  it('masks a locked parent session title in the branch fork marker', async () => {
+    const lockedParent = makeSessionInfo({
+      connection_id: 'local',
+      id: 'locked-parent',
+      profile: 'default',
+      title: 'Secret Parent Conversation'
+    })
+    const childBranch = makeSessionInfo({
+      _branched_from: 'locked-parent',
+      connection_id: 'local',
+      fork_after_row_id: 10,
+      id: 'child-branch',
+      parent_session_id: 'locked-parent',
+      profile: 'default',
+      started_at: 200,
+      title: 'Public child branch'
+    })
+    $sessions.set([lockedParent, childBranch])
+    $chatLock.set({
+      cooldownUntil: null,
+      failedAttempts: 0,
+      hasPasscode: true,
+      hasRecoveryPassphrase: true,
+      lockedSessionIds: ['locked-parent'],
+      settings: { ...DEFAULT_CHAT_LOCK_SETTINGS },
+      stateError: null,
+      unlockedSessionIds: []
+    })
+
+    try {
+      const messages = [
+        makeUserMsg('u1', 'Inherited', 100, 9),
+        makeAssistantMsg('a1', 'Inherited reply', 101, 10),
+        makeUserMsg('u2', 'New branch turn', 210, 11)
+      ]
+
+      const { container } = render(<ThreadHarness messages={messages} sessionId="child-branch" />)
+
+      await act(async () => {
+        await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+      })
+
+      expect(container.textContent).not.toContain('Secret Parent Conversation')
+      expect(container.textContent).toContain('Locked chat')
+    } finally {
+      resetChatLockForTests()
+    }
   })
 })

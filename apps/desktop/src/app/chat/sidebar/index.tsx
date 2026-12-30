@@ -30,6 +30,7 @@ import { comboTokens } from '@/lib/keybinds/combo'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { normalizeSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { cn } from '@/lib/utils'
+import { isSessionLockedHidden } from '@/store/chat-lock'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $cronJobs } from '@/store/cron'
@@ -190,7 +191,7 @@ import { buildSessionByAnyId, resolvePinnedSessions } from './session-index'
 import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
-import { useServerSessionSearch } from './use-server-session-search'
+import { useExcludeLockedSessions, useServerSessionSearch } from './use-server-session-search'
 import { mergeWithProjectShelf, useClassicMessagingFilter } from './use-sidebar-messaging'
 
 export { searchResultToSession, stripFtsMarkers } from './search-result-to-session'
@@ -276,6 +277,11 @@ export function mergeSearchResults(
     }
 
     const loaded = sessionByAnyId.get(match.session_id)
+
+    if (isSessionLockedHidden(match.session_id, loaded?._lineage_root_id)) {
+      continue
+    }
+
     // Stored ids are unique only within an owner. A search hit names the profile that served it,
     // so a loaded row from another profile that happens to share its id is a different chat and
     // must not stand in for the hit's actions (HADESK-608).
@@ -660,11 +666,10 @@ export function ChatSidebar({
   )
 
   const { searchPending, serverMatches } = useServerSessionSearch(trimmedQuery, searchScope)
-
-  const searchResults = useMemo(
+  const searchResults = useExcludeLockedSessions(useMemo(
     () => filterRows(mergeSearchResults(sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending)),
     [filterRows, sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending]
-  )
+  ))
 
   const unpinnedAgentSessions = useMemo(
     () => sortedSessions.filter(s => !isPinnedSession(s)),

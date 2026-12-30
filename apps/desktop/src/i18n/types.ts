@@ -17,6 +17,7 @@ import type { BillingTranslations } from './types_billing'
 import type { BootTranslations } from './types_boot'
 import type { CatalogTranslations } from './types_catalog'
 import type { CatalogInstallTranslations } from './types_catalog_install'
+import type { ChatLockTranslations } from './types_chat_lock'
 import type { ClarifyCopy } from './types_clarify'
 import type { CloudBrowserSignInCopy } from './types_cloud_sign_in'
 import type { ConnectorAccountsTranslations, ConnectorCardTranslations } from './types_connectors'
@@ -117,6 +118,7 @@ interface ModeOptionCopy {
 
 export interface Translations extends NoticeTranslations, BillingTranslations {
   simplifiedAgents: SimplifiedAgentsCopy
+  chatLock: ChatLockTranslations
   /** Shared-metrics consent: first-run dialog + Settings › Safety toggles. */
   sharedMetrics: SharedMetricsTranslations
   /** A profile a plugin runs in a sandbox: its planned start, restart and stop. */

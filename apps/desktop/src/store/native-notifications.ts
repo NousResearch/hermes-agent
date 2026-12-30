@@ -2,11 +2,14 @@ import { clipUnits } from '@hermes/shared/text-clip'
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
+import { enChatLock } from '@/i18n/en_chat_lock'
+import { runtimeTranslations } from '@/i18n/runtime'
 import { browserNotificationsAllowed } from '@/lib/browser-notifications'
 import { type HermesOpenTarget, resolveHermesOpenPath } from '@/lib/hermes-open-target'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { persistString, storedString } from '@/lib/storage'
 
+import { isSessionLockedHidden } from './chat-lock'
 import { recordFeatureToggle } from './desktop-metrics'
 import { $gateway } from './gateway'
 import { $hapticsMuted } from './haptics'
@@ -19,7 +22,7 @@ import {
   sessionApprovalRequests
 } from './prompts'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
-import { $activeSessionId, ownerLookupSessionRows, sessionMatchesStoredId } from './session'
+import { $activeSessionId, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from './session'
 import { storedSessionIdForRuntimeId } from './session-states'
 
 export type { HermesOpenTarget }
@@ -232,13 +235,65 @@ const NAMED_TITLE_KEYS: Partial<Record<NativeNotificationKind, string>> = {
   input: 'notifications.native.inputTitleNamed'
 }
 
+export const REDACTED_LOCKED_NOTIFICATION_BODY = 'New message in a locked chat'
+
+function lockedChatNotificationTitle(): string {
+  return (runtimeTranslations().chatLock ?? enChatLock).lockedChatTitle
+}
+
 /** Sidebar naming order (title → preview → short id), truncated for OS notification titles. */
 function sessionLabel(runtimeSessionId: string): string {
   const storedId = storedSessionIdForRuntimeId(runtimeSessionId) ?? runtimeSessionId
   const row = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedId))
+
+  if (isSessionLockedHidden(row?.id ?? storedId, row?._lineage_root_id)) {
+    return lockedChatNotificationTitle()
+  }
+
   const name = row?.title?.trim() || row?.preview?.trim() || shortSessionId(storedId)
 
   return name.length > 80 ? `${clipUnits(name, 80).trimEnd()}…` : name
+}
+
+function resolveNotificationLockPayload(
+  input: NativeNotificationInput,
+  computedTitle: string
+): {
+  actions: NativeNotificationAction[] | undefined
+  body: string | undefined
+  focusSessionId: string | undefined
+  title: string
+} {
+  if (!input.sessionId) {
+    return {
+      actions: input.actions,
+      body: input.body,
+      focusSessionId: undefined,
+      title: computedTitle
+    }
+  }
+
+  const mappedStoredId = storedSessionIdForRuntimeId(input.sessionId)
+  const lookupId = mappedStoredId ?? input.sessionId
+  const row = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, lookupId))
+  const locked = isSessionLockedHidden(row?.id ?? lookupId, row?._lineage_root_id)
+  const focusSessionId = row ? sessionPinId(row) : (mappedStoredId ?? (locked ? lookupId : undefined))
+
+  if (locked) {
+    return {
+      actions: undefined,
+      body: REDACTED_LOCKED_NOTIFICATION_BODY,
+      focusSessionId,
+      title: lockedChatNotificationTitle()
+    }
+  }
+
+  return {
+    actions: input.actions,
+    body: input.body,
+    focusSessionId,
+    title: computedTitle
+  }
 }
 
 /** Sidebar naming order (title → preview → short id) via the locale's
@@ -385,7 +440,7 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
   }
 
   const namedKey = input.sessionId ? (input.namedTitleKey ?? NAMED_TITLE_KEYS[input.kind]) : undefined
-  const title =
+  const computedTitle =
     namedKey && input.sessionId
       ? withSessionLabel(namedKey, input.sessionId)
       : input.sessionId &&
@@ -393,14 +448,15 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
           input.sessionId !== $activeSessionId.get()
         ? `${input.title} — ${sessionLabel(input.sessionId)}`
         : input.title
+  const resolved = resolveNotificationLockPayload(input, computedTitle)
 
   void window.hermesDesktop?.notify({
-    actions: input.actions,
+    actions: resolved.actions,
     activate: input.activate,
-    body: input.body,
+    body: resolved.body,
     coalesceKey: input.coalesceKey,
     coalesceTtlMs: input.coalesceTtlMs,
-    focusSessionId: input.sessionId ? (storedSessionIdForRuntimeId(input.sessionId) ?? undefined) : undefined,
+    focusSessionId: resolved.focusSessionId,
     icon: input.icon,
     kind: input.kind,
     notifyId: input.notifyId,
@@ -408,7 +464,7 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
     // The app-sounds mute also silences OS notification sounds.
     silent: $hapticsMuted.get() || input.silent,
     tag: input.tag,
-    title
+    title: resolved.title
   })
 
   return true

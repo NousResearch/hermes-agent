@@ -3,6 +3,7 @@ import { arAssistant } from './ar_assistant'
 import { arBoot } from './ar_boot'
 import { arCapabilities } from './ar_capabilities'
 import { arChat } from './ar_chat'
+import { arChatLock } from './ar_chat_lock'
 import { arChrome } from './ar_chrome'
 import { arCommandCenter } from './ar_command_center'
 import { arCommon } from './ar_common'
@@ -40,6 +41,7 @@ export const arOverrides = {
     labels: 'التصنيفات'
   },
   simplifiedAgents: simplifiedAgentsCopy['ar'],
+  chatLock: arChatLock,
   gatewayGroupOpen: {
     opening: 'جارٍ فتح محادثة المجموعة…',
     lookupFailed: "تعذّر العثور على هذه المجموعة على البوابة. حاول مجددًا.",

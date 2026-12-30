@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tip } from '@/components/ui/tooltip'
 import { deleteSession, setSessionArchived } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { enChatLock } from '@/i18n/en_chat_lock'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { pathLeaf } from '@/lib/display-path'
@@ -17,6 +18,7 @@ import { Archive, ArchiveOff, FolderOpen, Loader2, Trash2 } from '@/lib/icons'
 import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { forgetArchivedSession } from '@/store/archive-undo'
+import { $lockedHiddenSessionIds, isSessionLockedHidden } from '@/store/chat-lock'
 import { confirm } from '@/store/confirm'
 import { bindingsFor } from '@/store/keybinds'
 import { notify, notifyError } from '@/store/notifications'
@@ -29,6 +31,7 @@ import { listEveryArchivedSession } from '@/store/sidebar-archive'
 import type { SessionInfo } from '@/types/hermes'
 
 import { AUTO_ARCHIVE_PERIODS, useAutoArchiveConfig } from './auto-archive'
+import { ChatLockSettingsSection } from './chat-lock-settings'
 import { EmptyState, ListRow, SectionHeading, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import {
   SettingsCard,
@@ -108,7 +111,9 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
   const { t, locale } = useI18n()
   const pages = settingsPagesCopy(locale)
   const s = t.settings.sessions
+  const lockedChatTitle = (t.chatLock ?? enChatLock).lockedChatTitle
   const redesign = usePortalShell()
+  const lockedHidden = useStore($lockedHiddenSessionIds)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [archiveOpen, setArchiveOpen] = useState(false)
   const archiveListId = useId()
@@ -145,10 +150,13 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
   const remove = useCallback(
     async (session: SessionInfo) => {
+      const label = isSessionLockedHidden(session.id, session._lineage_root_id)
+        ? lockedChatTitle
+        : sessionTitle(session)
       const ok = await confirm({
         confirmLabel: s.deletePermanently,
         destructive: true,
-        title: s.deleteConfirm(sessionTitle(session))
+        title: s.deleteConfirm(label)
       })
 
       if (!ok) {
@@ -178,7 +186,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         setBusyKey(null)
       }
     },
-    [s, setLocalSessions]
+    [lockedChatTitle, s, setLocalSessions]
   )
 
   const linkedSession = useDeepLinkHighlight({
@@ -202,7 +210,8 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
     ) : (
       <div className="grid gap-1">
         {sessions.map(session => {
-          const label = pathLeaf(session.cwd)
+          const locked = lockedHidden.size > 0 && isSessionLockedHidden(session.id, session._lineage_root_id)
+          const label = locked ? '' : pathLeaf(session.cwd)
           const rowKey = archivedSessionKey(session)
           const busy = busyKey === rowKey
 
@@ -236,9 +245,9 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
                     </Tip>
                   </div>
                 }
-                description={session.preview || undefined}
+                description={locked ? undefined : session.preview || undefined}
                 hint={label ? `${label} · ${s.messages(session.message_count)}` : s.messages(session.message_count)}
-                title={sessionTitle(session)}
+                title={locked ? lockedChatTitle : sessionTitle(session)}
               />
             </div>
           )
@@ -255,6 +264,8 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
       <SettingsPageDescription>{pages.intro.sessions}</SettingsPageDescription>
       <SettingsOverview>
         {includeDefaultDirectory && !redesign && <DefaultProjectDirSetting />}
+
+        <ChatLockSettingsSection />
 
         <SettingsGroup title={pages.archive}>
           {redesign ? (

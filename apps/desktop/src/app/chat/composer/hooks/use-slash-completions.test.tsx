@@ -5,6 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HermesGateway } from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
+import { $chatLock, DEFAULT_CHAT_LOCK_SETTINGS, resetChatLockForTests } from '@/store/chat-lock'
+import { $sessions } from '@/store/session'
+import { makeSessionInfo } from '@/test/session-info'
 
 import { isSkillItem } from '../composer-utils'
 
@@ -186,5 +189,45 @@ describe('useSlashCompletions', () => {
     expect(groupOf('/refine')).toBe('Commands')
     expect(groupOf('/compress')).toBe('Commands')
     expect(groupOf('/docx')).toBe('Skills')
+  })
+
+  it('masks locked sessions and never matches locked previews in /resume completions', async () => {
+    const request = vi.fn().mockResolvedValue(CATALOG)
+    $sessions.set([
+      makeSessionInfo({
+        id: 'sess-locked',
+        preview: 'Hidden acquisition amount',
+        title: 'Top Secret Deal'
+      })
+    ])
+    $chatLock.set({
+      cooldownUntil: null,
+      failedAttempts: 0,
+      hasPasscode: true,
+      hasRecoveryPassphrase: true,
+      lockedSessionIds: ['sess-locked'],
+      settings: { ...DEFAULT_CHAT_LOCK_SETTINGS },
+      stateError: null,
+      unlockedSessionIds: []
+    })
+
+    try {
+      const api = harness({ request } as unknown as HermesGateway)
+
+      const recent = await completions(api, 'resume ')
+      const lockedEntry = recent.find(item => (item.metadata as { command?: string })?.command === '/resume sess-locked')
+      expect(lockedEntry).toBeTruthy()
+      const meta = lockedEntry?.metadata as { display?: string; meta?: string }
+      expect(meta.display).toBe('Locked chat')
+      expect(meta.meta).toBe('')
+      expect(JSON.stringify(recent)).not.toContain('Top Secret Deal')
+      expect(JSON.stringify(recent)).not.toContain('Hidden acquisition amount')
+
+      expect(await completions(api, 'resume acquisition')).toEqual([])
+      expect(await completions(api, 'resume Secret Deal')).toEqual([])
+    } finally {
+      $sessions.set([])
+      resetChatLockForTests()
+    }
   })
 })

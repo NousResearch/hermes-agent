@@ -192,6 +192,7 @@ export function clearHermesGlobalKeys(target: object): void {
 export function resetSharedDesktopTestCaches(): void {
   MockApiClient.clearMockResponses()
   clearPlaybackSourceCache()
+  ;(globalThis as Record<symbol, (() => void) | undefined>)[Symbol.for('hermes.desktop.resetChatLock')]?.()
   _resetDraftUrlSyncForTests()
   _resetSettledTurnsForTests()
 }

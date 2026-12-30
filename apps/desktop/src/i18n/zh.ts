@@ -7,6 +7,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import { zhApproval } from './zh_approval'
 import { zhCatalog, zhSkillDeepLink } from './zh_catalog'
+import { zhChatLock } from './zh_chat_lock'
 import { zhClarify } from './zh_clarify'
 import { zhConnectorCard } from './zh_connector_card'
 import { zhCronControl } from './zh_cron_control'
@@ -63,6 +64,7 @@ export const zhOverrides = {
     labels: '标签'
   },
   simplifiedAgents: simplifiedAgentsCopy['zh'],
+  chatLock: zhChatLock,
   gatewayGroupOpen: {
     opening: '正在打开群聊…',
     lookupFailed: "无法在网关上查找此群组，请重试。",

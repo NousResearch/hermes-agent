@@ -1,4 +1,5 @@
 import { normalize } from '@/lib/text'
+import { isSessionLockedHidden } from '@/store/chat-lock'
 import type { SessionInfo } from '@/types/hermes'
 
 import { sessionTitle } from './chat-runtime'
@@ -9,6 +10,10 @@ export function sessionMatchesSearch(session: SessionInfo, query: string): boole
 
   if (!needle) {
     return true
+  }
+
+  if (isSessionLockedHidden(session.id, session._lineage_root_id)) {
+    return false
   }
 
   return [

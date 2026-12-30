@@ -61,6 +61,10 @@ const localSkin = ipcRenderer.sendSync('hermes:skin:local')
 // a preference set in another window or in this machine's Webapp paints at once.
 const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapshot')
 
+// Desktop per-chat padlock state, read before the first paint so locked chat
+// titles and transcripts never flash unmasked on window open.
+const chatLockSnapshot = ipcRenderer.sendSync('hermes:chat-lock:snapshot')
+
 // Remember notifications even while the renderer is still booting with an old descriptor.
 const endedLogins = new Set<string>()
 const logoutListeners = new Set<(id: string) => void>()
@@ -100,6 +104,32 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.on('hermes:ui-preferences:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:ui-preferences:changed', listener)
+    }
+  },
+  chatLock: {
+    snapshot: chatLockSnapshot && typeof chatLockSnapshot === 'object' ? chatLockSnapshot : null,
+    status: () => ipcRenderer.invoke('hermes:chat-lock:status'),
+    setPasscode: (passcode, recoveryPassphrase) =>
+      ipcRenderer.invoke('hermes:chat-lock:set-passcode', { passcode, recoveryPassphrase }),
+    changePasscode: (currentPasscode, nextPasscode) =>
+      ipcRenderer.invoke('hermes:chat-lock:change-passcode', { currentPasscode, nextPasscode }),
+    regenerateRecoveryPassphrase: (currentPasscode, recoveryPassphrase) =>
+      ipcRenderer.invoke('hermes:chat-lock:regenerate-recovery', { currentPasscode, recoveryPassphrase }),
+    resetPasscode: recoveryPassphrase =>
+      ipcRenderer.invoke('hermes:chat-lock:reset-passcode', { recoveryPassphrase }),
+    lockSession: sessionId => ipcRenderer.invoke('hermes:chat-lock:lock-session', { sessionId }),
+    unlockSession: (sessionId, passcode) =>
+      ipcRenderer.invoke('hermes:chat-lock:unlock-session', { passcode, sessionId }),
+    removeLock: (sessionId, passcode) =>
+      ipcRenderer.invoke('hermes:chat-lock:remove-lock', { passcode, sessionId }),
+    lockAll: () => ipcRenderer.invoke('hermes:chat-lock:lock-all'),
+    updateSettings: patch => ipcRenderer.invoke('hermes:chat-lock:update-settings', patch),
+    revealLockFile: () => ipcRenderer.invoke('hermes:chat-lock:reveal-file'),
+    onChanged: callback => {
+      const listener = (_event, snapshot) => callback(snapshot)
+      ipcRenderer.on('hermes:chat-lock:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:chat-lock:changed', listener)
     }
   },
   getConnection: (profile, opts) => ipcRenderer.invoke('hermes:connection', profile, opts).then(unwrapCloudSignInIpc),

@@ -514,6 +514,12 @@ export const SETTINGS_MANIFEST = {
       subpage: 'archived',
       keywords: ['archive', 'stale', 'cleanup', 'old chats', 'days', 'after'],
       copy: t => ({ label: t.settings.sessions.autoArchiveTitle, description: t.settings.sessions.autoArchiveDesc })
+    },
+    chatLock: {
+      subpage: 'archived',
+      available: () => hostHas('chatLock'),
+      keywords: ['lock', 'padlock', 'passcode', 'lock code', 'privacy', 'auto-lock', 'hide chat'],
+      copy: t => ({ label: t.chatLock.settingsTitle, description: t.chatLock.settingsNote })
     }
   },
   gateway: {

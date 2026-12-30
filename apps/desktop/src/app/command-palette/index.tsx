@@ -61,6 +61,7 @@ import {
 import { getServers } from '@/lib/mcp-servers'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
+import { $lockedHiddenSessionIds, isSessionLockedHidden } from '@/store/chat-lock'
 import { $repoWorktrees } from '@/store/coding-status'
 import {
   $commandPaletteOpen,
@@ -738,8 +739,20 @@ export function useEnsurePaletteProjects(): void {
 function usePaletteInputs() {
   return {
     interfaceMode: useStore($interfaceMode),
+    lockedHiddenSessionIds: useStore($lockedHiddenSessionIds),
     pendingPage: useStore($commandPalettePage)
   }
+}
+
+function isVisiblePaletteSession(
+  session: { _lineage_root_id?: null | string; id: string },
+  removedSessionIds: ReadonlySet<string>,
+  lockedHiddenSessionIds: ReadonlySet<string>
+): boolean {
+  return (
+    !removedSessionIds.has(session.id) &&
+    (lockedHiddenSessionIds.size === 0 || !isSessionLockedHidden(session.id, session._lineage_root_id))
+  )
 }
 
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
@@ -747,7 +760,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const { t, locale } = useI18n()
   const portal = usePortalShell()
   const connections = useConnectionsPaletteTerms(portal)
-  const { interfaceMode, pendingPage } = usePaletteInputs()
+  const { interfaceMode, lockedHiddenSessionIds, pendingPage } = usePaletteInputs()
   const bindings = useStore($bindings)
   const worktrees = useStore($repoWorktrees)
   const projectTree = useStore($projectTree)
@@ -840,13 +853,13 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     )
 
     return (sessionsQuery.data?.sessions ?? [])
-      .filter(session => !removedSessionIds.has(session.id))
+      .filter(session => isVisiblePaletteSession(session, removedSessionIds, lockedHiddenSessionIds))
       .map(session => {
         const live = byId.get(session.id)
 
         return live ? { ...session, pinned: live.pinned, title: live.title } : session
       })
-  }, [liveCronSessions, liveMessagingSessions, liveSessions, removedSessionIds, sessionsQuery.data])
+  }, [liveCronSessions, liveMessagingSessions, liveSessions, lockedHiddenSessionIds, removedSessionIds, sessionsQuery.data])
 
   // Same resolution as the sidebar's Pinned section: local pin order first,
   // then server-flagged pins, minus our own in-flight unpins.
@@ -864,8 +877,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
   const archivedSessions = useMemo(
-    () => (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry),
-    [archivedQuery.data]
+    () => (archivedQuery.data?.sessions ?? []).filter(s => s.archived && isVisiblePaletteSession(s, removedSessionIds, lockedHiddenSessionIds)).map(toSessionEntry),
+    [archivedQuery.data, lockedHiddenSessionIds, removedSessionIds]
   )
 
   // Search/sub-page are local to a mount, and this component remounts per open

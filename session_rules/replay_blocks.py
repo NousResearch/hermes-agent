@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Optional
 
 
@@ -78,6 +79,22 @@ def without_closed_summary_reasoning(messages: list[Any]) -> list[Any]:
             out[i] = dict(msg)
             _drop_reasoning(out[i])
     return out
+
+
+def compaction_handoff_id(messages: list[Any]) -> Optional[str]:
+    """Identity of the compaction handoffs in *messages* (any role carries one), or None when there is none.
+    It digests each handoff's text alone, in order, so a restated request or steer merged into a carrier row,
+    a lost metadata key or a state.db reload leaves it unchanged, and every compaction changes it, even one
+    that keeps an older carrier. Native replay keys sealed reasoning to it (Bedrock's issuer stamp)."""
+    from session_rules.turns import _content_text_for_contains, _handoff_only_content, is_compaction_summary_message
+
+    digest = None
+    for msg in messages:
+        if isinstance(msg, dict) and is_compaction_summary_message(msg):
+            digest = digest or hashlib.sha256()
+            text = _content_text_for_contains(_handoff_only_content(msg.get("content")))
+            digest.update(text.encode("utf-8", "surrogatepass") + b"\0")
+    return None if digest is None else digest.hexdigest()[:16]
 
 
 def resync_ordered_sidecar(blocks: list[Any], text: str, spec: tuple) -> list[Any]:

@@ -8,12 +8,7 @@ from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
-    AttachmentsSection,
-    DatabaseSection,
-    FallbackSection,
-    RuntimeSection,
-    SessionSection,
-)
+    AttachmentsSection, DatabaseSection, FallbackSection, RuntimeSection, SessionSection)
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
 #: user pins one. LEGACY_SANDBOX_IMAGES are the plain defaults that preceded the desktop stack
@@ -48,6 +43,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 0/null disables.
     "max_live_sessions": 16,
     "session": SessionSection.defaults(),
+    # allow_cross_profile: false = session_search neither reads other profiles from this one nor this one
+    # from others. It limits that tool only; it does not isolate profiles (terminal/file tools still can).
+    "session_search": {"allow_cross_profile": True},
     # Where the TUI/desktop gateway stages session file attachments (uploads, pasted
     # text). "hermes-home" (default) keeps <profile home>/attachments — the dir
     # container backends bind-mount, so @file: refs resolve in the sandbox (#76577).
@@ -108,13 +106,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max seconds a submitted prompt waits for the deferred agent build (MCP discovery, model
         # metadata, skills scan) before failing visibly. The prompt is delivered as soon as the
         # build completes (progress notice past 30s), so this only fires on a hung build. Raise for
-        # many slow/unreachable MCP servers.
-        # See #63078.
+        # many slow/unreachable MCP servers (#63078).
         "build_wait_timeout": 600,
         # Hermes-level retries for API errors (connection drops, timeouts, 5xx) around the whole call; the
         # SDK also retries (max_retries=2). Set 1 for fast failover to fallbacks; raise for longer hiccups.
         "api_max_retries": 3,
         "codex_request_compression": True,  # zstd to official Codex; a bare-400 frame resends as JSON
+        "codex_websocket": True,  # ChatGPT login: one WebSocket per session, new items only; HTTP on failure
         # Once api_max_retries AND the fallback chain are spent on a transient outage (5xx, 529, timeouts)
         # with nothing delivered yet, retry this many more cycles (15/30/60/60/60s, Retry-After up to 120s)
         # with a visible countdown; Esc stops it, auth/format/billing/policy never enter. 0 disables.
@@ -638,8 +636,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # auto: official Codex subscription only. True also opts in on other eligible
         # Responses routes. False keeps Hermes summaries; see agent.compaction.modes.native.
         "codex_responses_native": "auto",
-        # Absolute server compaction trigger (input tokens). None follows the local trigger with a
-        # safety margin; explicit values only clamp downward so the server goes first.
+        # Absolute server compaction trigger (input tokens). None: a net above Hermes' own trigger on the Codex
+        # subscription, just below it elsewhere. Explicit values only clamp downward so the server goes first.
         "codex_responses_compact_threshold": None,
         # Compaction stays in place. Earlier turns remain searchable; legacy in_place: false only warns.
         # Per-model threshold overrides: keys substring-match the model name (longest wins), values
@@ -888,8 +886,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # CLI-only: cumulative turn output tokens on the live spinner ("· ↓ 1.2k tok").
         "spinner_token_flow": True,
         # Gateway tool-progress grouping where edits are supported: "accumulate" edits one bubble |
-        # "separate" one message per tool (noisier). Needs tool_progress enabled. Per-platform:
-        # display.platforms.<platform>.tool_progress_grouping.
+        # "latest" edits one that names only the current action | "separate" one message per tool (noisier).
+        # Needs tool_progress enabled. Per-platform: display.platforms.<platform>.tool_progress_grouping.
         "tool_progress_grouping": "accumulate",
         # Custom long-running status phrases. Defaults: gateway/assets/status_phrases.yaml.
         # `path`/`paths` = HERMES_HOME-relative YAML files/dirs (or conventional status_phrases.yaml
@@ -1587,8 +1585,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cron_mode": "deny",
         "single_query_mode": "deny",
         "unattended_mode": "deny",
-        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
-        # commands touching /etc".
+        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE commands touching /etc".
         "smart_policy": "",
         # After this many guardian DENYs in a row, or policy refusals in one turn, the deny message hard-stops. 0 off.
         "denial_breaker_threshold": 3,
@@ -1600,6 +1597,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "approvers": ["*"],
         "approvers_only": False,  # opt-in: exec approvals need a listed approver/admin, never just the requester (peer bot)
         "shared_chat_always": True,  # false: no Always on shared-chat exec approvals with narrowed approvers (session tier)
+        "ask_in_local_turns": {"execute_code": False, "browser_exec": False},  # opt-in per tool: a local viewer's own turn gets the whole-script approval too
         # /reload mcp confirms before rebuilding the MCP tool set (it invalidates the prompt cache). "Always Approve" → false.
         "mcp_reload_confirm": True,
         # /clear, /new, /reset, /undo confirm before discarding state (approval.slash_confirm). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
@@ -1687,9 +1685,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # DENIES unless transport_fallback is "builtin". Presentation only: plugins cannot detect,
         # suppress, or auto-approve commands outside a correlated human response.
         "approval": {"transport": "builtin", "transport_fallback": "deny"},
-        # Writes to agent-instruction files (AGENTS.md/CLAUDE.md/SOUL.md/.cursorrules, project-local
-        # .hermes config) always need human approval, even under yolo. Extra patterns are fnmatch
-        # globs on the basename (e.g. "*.mdc").
+        # Writes to agent-instruction files (AGENTS.md/AGENTS.override.md/CLAUDE.md/SOUL.md/.hermes.md/
+        # HERMES.md/.cursorrules/.cursor/rules/*.mdc, project-local .hermes config) always need human
+        # approval, even under yolo. Extra patterns are fnmatch globs on the basename (e.g. "*.mdc").
         "protected_instruction_files": True,
         "protected_instruction_extra_patterns": [],
         "website_blocklist": {"enabled": False, "domains": [], "shared_files": []},
@@ -2618,10 +2616,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backend": "auto",
         "models_max": 4,  # Router process: how many models may be resident at once.
         "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
-        # Extra ports detection probes for an external llama-server (besides 8080).
+        # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],
     },
-    "_config_version": 63,  # Config schema version - bump this when adding new required fields
+    "_config_version": 66,  # Config schema version - bump this when adding new required fields
 }
 
 

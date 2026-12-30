@@ -808,11 +808,12 @@ export interface SharedMetricsStartupLatencyParams {
 export interface SharedMetricsStartupLatencyResult {
   ok: boolean
 }
-/** One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage`` download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known. */
+/** One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage`` download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known, ``failure_class`` a closed reason for a failed run (anything else reads ``unknown``). */
 export interface SharedMetricsUpdateRunParams {
   profile?: string | null
   outcome: string
   failed_stage?: string | null
+  failure_class?: string | null
   mechanism?: string | null
   duration_ms?: number | null
   from_commit_date?: number | null
@@ -963,6 +964,7 @@ export interface ModelOptionProvider {
   usage_free_models?: string[] | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
+  selection_warnings?: Record<string, string> | null
   [key: string]: unknown
 }
 /** ``hermes_cli/inventory.py::_apply_capabilities``. */
@@ -2255,7 +2257,7 @@ export interface ClientCapabilitiesParams {
   client?: CanonicalClientIdentity | null
   device?: UserDeviceDescriptor | UserDeviceOff | null
 }
-/** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
+/** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``, ``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
 export interface CanonicalClientIdentity {
   name: string
   version?: string | null
@@ -2451,6 +2453,8 @@ export interface ProfileCanonicalSession {
   message_count?: number
   live_message_count?: number | null
   earlier_ids?: string[]
+  unread?: boolean
+  last_read_at?: number | null
 }
 /** ``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the active profile, no bundled skills); ``mirror_credentials`` and ``share_auth`` default on (the bot page's defaults) so a headless bot has a provider. */
 export interface ProfilesCreateParams {
@@ -2519,6 +2523,7 @@ export interface ProfilesDescribeResult {
   skills?: CapabilityEntry[]
   toolsets?: ToolsetEntry[]
   toolsets_pinned?: boolean
+  takes_offered_toolsets?: boolean
   mcp_servers?: McpServerEntry[]
 }
 export interface ProfileModelPin {
@@ -2554,6 +2559,7 @@ export interface ProfilesConfigureParams {
   confirm_expensive_model?: boolean | string | null
   disabled_skills?: string[] | null
   enabled_toolsets?: string[] | null
+  offered_toolsets?: string[] | null
   enabled_mcp_servers?: string[] | null
 }
 /** ``confirm_required`` mirrors ``config.set``: a guarded model pick wrote nothing yet. */
@@ -4444,6 +4450,7 @@ export interface CommandCatalogMeta {
   argument_mode?: ArgumentMode | null
   desktop?: string | null
   desktop_subcommands?: string[] | null
+  desktop_bare_only?: boolean | null
   slash_exec?: boolean | null
 }
 export type ArgumentMode = 'options' | 'text' | 'mixed'
@@ -4924,6 +4931,8 @@ export interface McpServerRuntimeRow {
   source: McpServerSource
   plugin?: string | null
   needs_auth?: boolean
+  icon_url?: string | null
+  icon_url_dark?: string | null
 }
 export type McpRuntimeStatus = 'connected' | 'disabled' | 'connecting' | 'failed' | 'lazy' | 'configured'
 /** ``preset`` (a CLI preset name) and/or ``config`` (url/command/args/env/headers/auth/tools); a ``bearer_token`` is written to the profile's .env, only the header template persists. */
@@ -5825,7 +5834,7 @@ export interface WorkerScopeParams {
   birth: number
   secret: string
 }
-/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``; ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it. */
+/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``; ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``; ``compression_count`` means it takes the ``compression.count`` receipt. An owner predating any of them omits it. */
 export interface WorkerAdoption {
   execution_id: string
   session_id: string
@@ -5838,6 +5847,7 @@ export interface WorkerAdoption {
   publish_excluded_tail_ids?: boolean
   compaction_prompt?: boolean
   turn_clock?: boolean
+  compression_count?: boolean
   [key: string]: unknown
 }
 export interface WorkerPersistParams {
@@ -5968,9 +5978,10 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
-  approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | null
+  approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null
+  edit_changes?: ((string | null)[])[] | null
   jobs?: ApprovalJob[] | null
   question?: string | null
   multi_select?: boolean | null
@@ -6178,6 +6189,7 @@ export interface CanonicalSubmitParams {
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
   observe_computer?: boolean
+  automatic?: boolean
 }
 export interface CanonicalTurnAuthor {
   id?: string | null
@@ -6504,7 +6516,7 @@ export interface SetupBuildAnswer {
   build: string
   label?: string | null
 }
-/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is the agent creating a scheduled job: ``description`` is the job as the user will see it, ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit`` is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``. A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry ``include`` (the 1-based indices to keep, absent = all). An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
+/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is the agent creating a scheduled job: ``description`` is the job as the user will see it, ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit`` is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``. ``spend`` is the agent starting one paid job: ``description`` is what it costs, only ``once`` / ``deny``. A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry ``include`` (the 1-based indices to keep, absent = all). An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
 export interface ApprovalRequestParams {
   session_id: string
   request_id: string
@@ -6531,7 +6543,7 @@ export interface ApprovalRequestParams {
   file_diff?: ApprovalFileDiff | null
   [key: string]: unknown
 }
-export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'
+export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend'
 export type ApprovalAccessLevel = 'read' | 'read_write'
 /** What a connector call will do, read from its own arguments (``tools/connectors/effects.py``): who receives it, the signed-in account that acts (null until a call on that connector has reported one), whether it can be undone (null when unknown), and what the card did not read. */
 export interface ApprovalEffect {
@@ -6807,6 +6819,7 @@ export interface GatewayReadyPayload {
   reply_surface?: boolean | null
   hud_origin?: boolean | null
   observe_computer?: boolean | null
+  automatic_turns?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
@@ -6936,6 +6949,7 @@ export interface MessageCompletePayload {
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
   unsaved?: string | null
+  silent?: boolean | null
   runtime_footer?: string | null
 }
 /** ``prompt_turn._result_status``. */
@@ -6963,6 +6977,7 @@ export interface PersistedTurn {
 export interface StatusUpdatePayload {
   kind: string
   text: string
+  outcome?: 'compacted' | 'deferred' | 'skipped' | 'failed' | null
 }
 /** ``usage``: the status-bar view (``server._get_usage``), sent by the embedded backend's ticker (``server._start_usage_ticker``) and by a canonical local viewer's gateway after every API call and at turn end (``gateway/session_usage.py::usage_frame``). Read this. Deprecated: the top-level session-cumulative counters (``usage_stats``, the ``session.stats`` dict) that the gateway frame also carries. They are kept for existing readers; new readers use ``usage``, or ``session.stats`` for the raw counters. The embedded ticker never sends them. */
 export interface SessionUsagePayload {
@@ -8586,6 +8601,8 @@ export interface BackendGatewayEventMap {
   'tool.progress': ToolProgressPayload
   /** A tool call began (stable id + full args). */
   'tool.start': ToolStartPayload
+  /** The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete. */
+  'turn.finishing': EmptyPayload
   /** Barge-in: the spoken interjection interrupted the turn; no payload. */
   'voice.interrupted': Record<string, never>
   /** Live STT text so far while the user is still speaking. */
@@ -8678,6 +8695,7 @@ export const GATEWAY_EVENT_TYPES = [
   'tool.output_risk',
   'tool.progress',
   'tool.start',
+  'turn.finishing',
   'voice.interrupted',
   'voice.partial',
   'voice.status',

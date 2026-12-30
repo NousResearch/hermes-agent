@@ -48,7 +48,7 @@ import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
 import { $gatewaySwitching } from '@/store/gateway-switch'
-import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
+import { $pinnedSessionIds, pinSession } from '@/store/layout'
 import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
@@ -68,8 +68,10 @@ import {
   sessionPinId
 } from '@/store/session'
 import { sessionNeedsInput } from '@/store/session-card-wait'
+import { unpinSessionDurable } from '@/store/session-pin-sync'
 import { isSessionRemovalPending } from '@/store/session-removal'
 import { requestForSessionProfile } from '@/store/session-request-router'
+import { sessionRowForOwner, sessionRowMatchesOwner } from '@/store/session-row-owner'
 import {
   $botChatScopes,
   $sessionStates,
@@ -81,8 +83,10 @@ import {
   patchSessionTile,
   type SessionTile,
   sessionTileDelegate,
+  tileOpenedElsewhere,
   unbindTileRuntime
 } from '@/store/session-states'
+import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 import { $provisionalTileMessages, clearProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import type { SessionInfo } from '@/types/hermes'
@@ -345,8 +349,8 @@ export function toggleTilePin(storedSessionId: string): void {
   const stored = tileStoredRow(storedSessionId)
   const pinId = stored ? sessionPinId(stored) : storedSessionId
 
-  if ($pinnedSessionIds.get().includes(pinId)) {
-    unpinSession(pinId)
+  if (stored?.pinned === true || $pinnedSessionIds.get().includes(pinId)) {
+    unpinSessionDurable(pinId, stored)
   } else {
     pinSession(pinId)
   }
@@ -957,6 +961,9 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
  *  new activity lands it there — resolving through the tree keeps its tab
  *  titled and tinted instead of a grey "Session" placeholder.
  *
+ *  A tile whose route names an owner only ever resolves that owner's row: another machine's
+ *  same-id copy is a different chat, and handing it over sent the tile's pin write there (#148392).
+ *
  *  The slice scan is `ownerLookupSessionRows`, not `$sessions`: the sidebar
  *  fetch splits its rows three ways, and a telegram/discord/cron conversation
  *  is listed ONLY in `$messagingSessions` / `$cronSessions` — recents excludes
@@ -965,18 +972,30 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
  *  amount of activity would ever move it into recents. */
 export function tileStoredRow(storedSessionId: string): SessionInfo | undefined {
   const match = (s: SessionInfo) => sessionMatchesStoredId(s, storedSessionId)
+  const rows = ownerLookupSessionRows()
+  // The tile's own owner decides between same-id rows (a copied profile, or the same chat listed
+  // from two connections): taking the first match let its pin write target the wrong copy.
+  const owner = tileOwnerRoute($sessionTiles.get(), rows, storedSessionId)
+  const projectRows = $projectTree
+    .get()
+    .flatMap(p => [
+      ...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)),
+      ...(p.previewSessions ?? []),
+      ...(p.shelfSessions ?? [])
+    ])
+  const owned = sessionRowForOwner(storedSessionId, owner)
 
-  return (
-    ownerLookupSessionRows().find(match) ??
-    $projectTree
-      .get()
-      .flatMap(p => [
-        ...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)),
-        ...(p.previewSessions ?? []),
-        ...(p.shelfSessions ?? [])
-      ])
-      .find(match)
-  )
+  if (owned) {
+    return owned
+  }
+
+  // A tile routed to another owner takes no same-id copy of another machine or profile — not from
+  // the slices and not from the tree: that lookup is how a pin write reached the wrong copy (#148392).
+  if (owner) {
+    return projectRows.find(candidate => match(candidate) && sessionRowMatchesOwner(candidate, owner))
+  }
+
+  return rows.find(match) ?? projectRows.find(match)
 }
 
 /** What `tileStoredRow` reads. A tab only re-renders for its own changes, so a part of it that
@@ -1033,6 +1052,7 @@ export function startUnrestoredTileTitleBackfill(lookup = probeStoredSession): (
               !current.runtimeId &&
               !tileStoredRow(tile.storedSessionId) &&
               !tileBackendIdentityChanged(tile.ownerRoute?.connectionId, $connection.get()) &&
+              !tileOpenedElsewhere(tile) &&
               !draft.text.trim() &&
               draft.attachments.length === 0
             ) {
@@ -1057,9 +1077,14 @@ export function startUnrestoredTileTitleBackfill(lookup = probeStoredSession): (
 
 /** Drop persisted tile bindings that belong to a different backend than the
  *  one that just became active, and latch the wrong-backend error so a later
- *  resume cannot turn a cross-backend 404 into the durable-session retry copy. */
+ *  resume cannot turn a cross-backend 404 into the durable-session retry copy.
+ *  Classic only: the redesign's tabs span machines and resume on their own. */
 export function startTileBackendIdentityGuard(activeConnection = () => $connection.get()): () => void {
   const run = () => {
+    if ($sessionListSpansProfiles.get()) {
+      return
+    }
+
     const connection = activeConnection()
     const tiles = $sessionTiles.get()
     const next = unbindTilesForBackendIdentityChange(tiles, connection)
@@ -1223,11 +1248,12 @@ function useTileMenuRow(storedSessionId: string): {
   pinId: string
   profile?: string
   renameable: boolean
+  rowPinned: boolean
   title: string
 } {
   const cache = useRef<{
     key: string
-    value: { pinId: string; profile?: string; renameable: boolean; title: string }
+    value: { pinId: string; profile?: string; renameable: boolean; rowPinned: boolean; title: string }
   } | null>(null)
 
   const subscribe = useCallback((onChange: () => void) => {
@@ -1245,10 +1271,14 @@ function useTileMenuRow(storedSessionId: string): {
     const title = tileTitle(storedSessionId)
     const profile = stored?.profile
     const renameable = workspaceSessionRenameable(tileWorkspaceScope(storedSessionId))
-    const key = `${pinId}\u0000${title}\u0000${profile ?? ''}\u0000${renameable}`
+    // The menu's Pin/Unpin label follows the row's backend flag too (a server-flag-only pin the
+    // local set never adopted), so a flip has to move the memo key or the open menu keeps the
+    // stale verb.
+    const rowPinned = stored?.pinned === true
+    const key = `${pinId}\u0000${title}\u0000${profile ?? ''}\u0000${renameable}\u0000${rowPinned}`
 
     if (cache.current?.key !== key) {
-      cache.current = { key, value: { pinId, profile, renameable, title } }
+      cache.current = { key, value: { pinId, profile, renameable, rowPinned, title } }
     }
 
     return cache.current.value
@@ -1271,9 +1301,11 @@ interface SessionTabMenuTarget {
  *  generic over stored ids, primary included). One source for the right-click
  *  menu and the phone picker's button menu, so the two never drift. */
 function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneId }: SessionTabMenuTarget) {
-  const { pinId, profile, renameable, title } = useTileMenuRow(storedSessionId)
+  const { pinId, profile, renameable, rowPinned, title } = useTileMenuRow(storedSessionId)
   const pinnedSessionIds = useStore($pinnedSessionIds)
-  const pinned = pinnedSessionIds.includes(pinId)
+  const stored = tileStoredRow(storedSessionId)
+  // A backend pin the local set has not adopted yet is still a pin: unpin it instead of re-pinning.
+  const pinned = pinnedSessionIds.includes(pinId) || rowPinned
 
   return {
     onArchive: () => void sessionTileDelegate()?.archiveSession(storedSessionId),
@@ -1281,7 +1313,7 @@ function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneI
     onClose,
     onDelete: () => void sessionTileDelegate()?.deleteSession(storedSessionId),
     onHideTabBar,
-    onPin: () => (pinned ? unpinSession(pinId) : pinSession(pinId)),
+    onPin: () => (pinned ? unpinSessionDurable(pinId, stored) : pinSession(pinId)),
     pinned,
     profile,
     renameable,

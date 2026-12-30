@@ -19,6 +19,7 @@ from agent.codex_persistent_turn import (
 )
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
+from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
 from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS
@@ -41,7 +42,6 @@ class ResponseCheckVerdict:
     action: str
     thinking_spinner: Any
     messages: Any
-    active_system_prompt: Any
     finish_reason: Any
     retry_count: Any
     compression_attempts: Any
@@ -137,7 +137,7 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
 
 def check_api_response(
     agent: Any, *, response: Any, _retry: Any, thinking_spinner: Any, messages: Any,
-    api_messages: Any, api_kwargs: Any, active_system_prompt: Any, conversation_history: Any,
+    api_kwargs: Any, conversation_history: Any,
     finish_reason: Any, retry_count: Any, max_retries: Any, compression_attempts: Any,
     max_compression_attempts: Any, length_continue_retries: Any, truncated_response_parts: Any,
     truncated_tool_call_retries: Any, current_turn_user_idx: Any, api_call_count: Any,
@@ -152,8 +152,7 @@ def check_api_response(
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ResponseCheckVerdict:
         return ResponseCheckVerdict(
-            action=action, thinking_spinner=thinking_spinner, messages=messages,
-            active_system_prompt=active_system_prompt, finish_reason=finish_reason,
+            action=action, thinking_spinner=thinking_spinner, messages=messages, finish_reason=finish_reason,
             retry_count=retry_count, compression_attempts=compression_attempts,
             length_continue_retries=length_continue_retries,
             truncated_response_parts=truncated_response_parts,
@@ -199,8 +198,7 @@ def check_api_response(
             )
         _iv = retry_invalid_response(
             agent, response=response, error_details=error_details, _retry=_retry,
-            thinking_spinner=thinking_spinner, messages=messages, api_messages=api_messages,
-            api_kwargs=api_kwargs, active_system_prompt=active_system_prompt,
+            thinking_spinner=thinking_spinner, messages=messages, api_kwargs=api_kwargs,
             conversation_history=conversation_history, retry_count=retry_count,
             max_retries=max_retries, compression_attempts=compression_attempts,
             api_call_count=api_call_count, api_request_id=api_request_id,
@@ -208,7 +206,6 @@ def check_api_response(
             effective_task_id=effective_task_id, turn_id=turn_id,
         )
         thinking_spinner = _iv.thinking_spinner
-        active_system_prompt = _iv.active_system_prompt
         retry_count = _iv.retry_count
         compression_attempts = _iv.compression_attempts
         if _iv.action != "fallthrough":
@@ -250,19 +247,16 @@ def check_api_response(
         _note_steer_response(agent)
         _rv = handle_content_policy_refusal(
             agent, response, _retry, thinking_spinner=thinking_spinner, messages=messages,
-            api_messages=api_messages, api_kwargs=api_kwargs,
-            active_system_prompt=active_system_prompt, conversation_history=conversation_history,
+            api_kwargs=api_kwargs, conversation_history=conversation_history,
             api_call_count=api_call_count, effective_task_id=effective_task_id, turn_id=turn_id,
             api_request_id=api_request_id, api_start_time=api_start_time, retry_count=retry_count,
             max_retries=max_retries, current_turn_user_idx=current_turn_user_idx,
             route_attempts=route_attempts,
         )
         thinking_spinner = None
-        active_system_prompt = _rv.active_system_prompt
-        if _rv.action == "return":
+        if _rv.transition is None:
             return _verdict("return", _rv.result)
-        retry_count = 0
-        compression_attempts = 0
+        retry_count, compression_attempts = _rv.transition.restart_counters
         return _verdict("break")
 
     if finish_reason == "length":
@@ -323,12 +317,11 @@ def check_api_response(
 class InvalidResponseVerdict:
     """``action``: ``"continue"`` (retry the API call after backoff), ``"break"`` (fallback
     armed / redirect pending) or ``"return"`` (``result``: terminal invalid-response result or
-    interrupt during backoff). Rebinds ``thinking_spinner``/``active_system_prompt``/
-    ``retry_count``/``compression_attempts``."""
+    interrupt during backoff). Rebinds ``thinking_spinner``/``retry_count``/
+    ``compression_attempts``."""
 
     action: str
     thinking_spinner: Any
-    active_system_prompt: Any
     retry_count: Any
     compression_attempts: Any
     result: Optional[dict[str, Any]] = None
@@ -336,7 +329,7 @@ class InvalidResponseVerdict:
 
 def retry_invalid_response(
     agent: Any, *, response: Any, error_details: Any, _retry: Any, thinking_spinner: Any,
-    messages: Any, api_messages: Any, api_kwargs: Any, active_system_prompt: Any,
+    messages: Any, api_kwargs: Any,
     conversation_history: Any, retry_count: Any, max_retries: Any, compression_attempts: Any,
     api_call_count: Any, api_request_id: Any, api_start_time: Any, api_duration: Any,
     effective_task_id: Any, turn_id: Any,
@@ -344,7 +337,6 @@ def retry_invalid_response(
     """Malformed/empty provider response: fire the error hook, stop the spinner, eager
     fallback (empty responses often mean rate limiting), terminal result at max retries,
     else jittered backoff that preserves a pending redirect."""
-    from agent.conversation_loop import _arm_fallback_restart
     from agent.retry_utils import jittered_backoff
     from agent.turn_interrupt_exit import interruptible_backoff_sleep
     from agent.turn_recovery import describe_invalid_response
@@ -352,8 +344,7 @@ def retry_invalid_response(
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> InvalidResponseVerdict:
         return InvalidResponseVerdict(
-            action=action, thinking_spinner=thinking_spinner,
-            active_system_prompt=active_system_prompt, retry_count=retry_count,
+            action=action, thinking_spinner=thinking_spinner, retry_count=retry_count,
             compression_attempts=compression_attempts, result=result,
         )
 
@@ -386,13 +377,10 @@ def retry_invalid_response(
     # Eager fallback: empty/malformed responses often mean rate limiting.
     if agent._fallback_index < len(agent._fallback_chain):
         agent._buffer_diagnostic_status("⚠️ Empty/malformed response — switching to fallback...")
-    if agent._try_activate_fallback():
+    if (_switched := activate_fallback_transition(agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
         # The buffered status above is dropped once the fallback answers: log the trigger (#152101).
         logger.warning("%sInvalid API response (%s) — switched to fallback", agent.log_prefix, ", ".join(error_details))
-        active_system_prompt = _arm_fallback_restart(
-            agent, api_messages, active_system_prompt, _retry)
-        retry_count = 0
-        compression_attempts = 0
+        retry_count, compression_attempts = _switched.restart_counters
         return _verdict("break")
 
     error_msg, provider_name, _failure_hint = describe_invalid_response(
@@ -406,11 +394,8 @@ def retry_invalid_response(
     if retry_count >= max_retries:
         if agent._has_pending_fallback():
             agent._buffer_diagnostic_status(f"⚠️ Max retries ({max_retries}) for invalid responses — trying fallback...")
-        if agent._try_activate_fallback():
-            active_system_prompt = _arm_fallback_restart(
-                agent, api_messages, active_system_prompt, _retry)
-            retry_count = 0
-            compression_attempts = 0
+        if (_switched := activate_fallback_transition(agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
+            retry_count, compression_attempts = _switched.restart_counters
             return _verdict("break")
         # Terminal — flush buffered retry trace so user sees what happened.
         agent._flush_status_buffer()

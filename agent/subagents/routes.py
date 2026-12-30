@@ -22,7 +22,7 @@ from agent.delegation_provider import (
 )
 from hermes_cli.fallback_config import get_fallback_chain
 from hermes_cli.model_normalize import startup_model, startup_spelling
-from agent.subagents.config import _resolve_delegation_credentials, child_endpoint
+from agent.subagents.config import _resolve_delegation_credentials, child_api_mode, child_endpoint
 from tools.delegate_tool_tasks import named_route_fields, names_route
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -166,6 +166,12 @@ def delegated_profile_scope(home: Any) -> Iterator[None]:
         yield
 
 
+def leaves_profile(home: Any) -> bool:
+    """Whether a child routed to profile ``home`` runs outside the profile in effect (``None``: no profile route)."""
+    from hermes_constants import get_hermes_home, hermes_home_key
+    return home is not None and hermes_home_key(home) != hermes_home_key(get_hermes_home())
+
+
 def child_profile_scope(child: Any) -> contextlib.AbstractContextManager:
     """The profile scope a built child's own work runs in (its startup credential lease, every conversation turn
     incl. the output_schema retry); a no-op for children without a profile route. Parent bookkeeping (registry,
@@ -186,8 +192,9 @@ def _profile_model_request(cfg: Mapping[str, Any]) -> dict[str, Any]:
     request: dict[str, Any] = {"target_model": model or None}
     if not isinstance(model, str) or not model.strip():
         return request
+    # The model came from config, so its provider is a pin: a vendor prefix stays in the model id (#125578).
     startup = resolve_startup_model_route(
-        model, current_provider=cfg_provider.lower(), user_providers=cfg.get("providers"),
+        model, current_provider=cfg_provider.lower(), pinned_provider=cfg_provider, user_providers=cfg.get("providers"),
         custom_providers=cfg.get("custom_providers"), alias_config=dict(cfg))
     if startup is not None:
         request = {"target_model": startup.model, "requested": startup.provider or None,
@@ -368,10 +375,13 @@ def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]]
 @dataclass(frozen=True)
 class _ChildStart:
     """What a route's child starts on, from the rules its construction applies (``child_endpoint``,
-    ``startup_model``), and whether a value a call names is that."""
+    ``startup_model``, ``child_api_mode``), and whether a value a call names is that."""
 
     provider: str
     provider_names: frozenset[str]
+    provider_identities: frozenset[tuple]
+    base_url: Optional[str]
+    api_mode: Optional[str]
     model: str
     endpoint_picks_model: bool
 
@@ -383,19 +393,50 @@ class _ChildStart:
         provider = str(endpoint.provider or "").strip().lower()
         configured = creds.get("model") or getattr(parent_agent, "model", None)
         model = startup_model(provider, endpoint.base_url, configured)
-        names = (provider, endpoint.requested_provider, route.configured_provider)
-        return cls(provider, frozenset(str(n).strip().lower() for n in names if n), str(model or ""),
-                   model != startup_spelling(configured, provider))
+        names = frozenset(str(n).strip().lower() for n in (
+            provider, endpoint.requested_provider, route.configured_provider) if n)
+        identities = _provider_identities(
+            provider, route.configured_provider or endpoint.requested_provider, endpoint.base_url, model)
+        return cls(provider, names, identities, endpoint.base_url,
+                   child_api_mode(parent_agent, endpoint.provider, configured, creds.get("api_mode")),
+                   str(model or ""), model != startup_spelling(configured, provider))
 
     def runs_on(self, name: str, value: Any) -> bool:
-        """Whether *value* names this start's ``model``/``provider``. Another spelling of the model does; a model the
-        endpoint replaces does not, so the value is respelled and never put through the replacement."""
+        """Whether *value* names this start's ``model``/``provider``. Another spelling startup resolves to the same one
+        does; a model the endpoint replaces does not, so the value is respelled and never put through the replacement."""
         if not isinstance(value, str):
             return False
         asked = value.strip()
         if name == "provider":
-            return asked.lower() in self.provider_names
-        return self.model.lower() in (asked.lower(), str(startup_spelling(asked, self.provider)).lower())
+            from hermes_cli.runtime_provider_custom import startup_provider_identity  # health: allow PLC0415 -- keep model_tools startup lazy
+            return (asked.lower() in self.provider_names
+                    or startup_provider_identity(asked, self.base_url, self.model) in self.provider_identities)
+        respelled = str(startup_spelling(asked, self.provider))
+        return (self.model.lower() in (asked.lower(), respelled.lower())
+                or self._request_model(self.model).lower() == self._request_model(respelled).lower())
+
+    def _request_model(self, model: str) -> str:
+        """The id this start's requests send for *model*: the Messages wire respells Claude ids, the others send it
+        as typed."""
+        from agent.anthropic_endpoints import keeps_model_dots
+        from agent.anthropic_message_convert import wire_model_name
+        from hermes_cli.providers import is_actual_route
+        if self.api_mode != "anthropic_messages" or is_actual_route(self.provider, self.base_url or ""):
+            return model  # Actual is always called over chat completions
+        return wire_model_name(model, self.base_url, preserve_dots=keeps_model_dots(self.provider, self.base_url))
+
+
+def _provider_identities(provider: str, requested: Optional[str], base_url: Optional[str],
+                         model: Any) -> frozenset[tuple]:
+    """``startup_provider_identity`` of a route at its live URL: its custom entry's alone when it runs on one, so a
+    built-in sharing the entry's name is another provider; else its built-in's. Empty for an endpoint no name selects."""
+    from agent.custom_entry_pool import custom_runtime_name
+    from hermes_cli.runtime_provider_custom import startup_provider_identity  # health: allow PLC0415 -- keep model_tools startup lazy
+    if entry := custom_runtime_name(provider, requested, base_url):
+        identity = startup_provider_identity(entry, base_url, model)
+        return frozenset({identity} if identity and identity[0] != "builtin" else ())
+    builtin = ("builtin", provider)
+    return frozenset({builtin} if startup_provider_identity(provider, base_url, model) == builtin else ())
 
 
 def _route_conflict(task_list: list[dict[str, Any]], routes: list[TaskRoute], requested: Mapping[str, Any],

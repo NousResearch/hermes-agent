@@ -185,6 +185,7 @@ def _wake_if_disconnected(server: Any) -> bool:
             return
         if not _can_proactively_wake(server):
             return
+        server._woken_by_call = True
         event.set()
 
     loop = _store.loop
@@ -517,10 +518,12 @@ def _clear_connect_cooldowns(keys=None) -> None:
     if keys is None:
         _store.connect_retry_after.clear()
         _store.connect_failures.clear()
+        _store.connect_retry_identity.clear()
     else:
         for key in keys:
             _store.connect_retry_after.pop(key, None)
             _store.connect_failures.pop(key, None)
+            _store.connect_retry_identity.pop(key, None)
 
 
 def _reregister_orphaned_adopters() -> None:
@@ -838,7 +841,7 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     for key in lazy:
         _discovery._forget_lazy_server(key)
     _registration.reconcile_adopter_utilities(servers, scope)
-    added = _discovery._awaiting_connect(wanted, scope)
+    added = _discovery._awaiting_connect(wanted, scope, servers)
     if added:
         _discovery.discover_mcp_tools()
     elif teardown:

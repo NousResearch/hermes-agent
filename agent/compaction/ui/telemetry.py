@@ -76,6 +76,7 @@ class CompressionTelemetryMixin:
             "summary_input_chars": None, "summary_input_sampled_chars": None, "summary_input_omitted_chars": None,
             "summary_input_record_count": None, "summary_input_sampled_record_count": None,
             "summary_input_elided_record_count": None,
+            "summary_output_chars": None,
             # Candidate effect is captured by the compressor, then replaced with the exact committed shape.
             "method": "none", "items_dropped": 0, "messages_before": None, "messages_after": None,
             "tokens_before": None, "tokens_after": None, "tokens_reclaimed": None, "token_count_method": None,
@@ -85,6 +86,12 @@ class CompressionTelemetryMixin:
         }
         self._active_compression_telemetry = self._last_compression_telemetry = telemetry
         return telemetry
+
+    def _record_summary_output(self, summary: str | None) -> None:
+        """Measure the augmented iterative base before handoff framing and commit-time salvage."""
+        telemetry = self._active_compression_telemetry
+        if telemetry is not None and isinstance(summary, str):
+            telemetry["summary_output_chars"] = len(summary)
 
     def _record_compression_regions(
         self, *, head_messages: list[dict[str, Any]], middle_messages: list[dict[str, Any]],
@@ -235,9 +242,9 @@ def _record_committed_attempt_effect(
 
             # Without a SessionDB, the manual-compression caller performs this rejoin after compress_context returns.
             messages_after = rejoin_compressed_head_and_tail(messages_after, verbatim_tail)
-        recorder = getattr(agent.context_compressor, "_record_committed_compression_effect", None)
-        if callable(recorder):
-            recorder(messages_before, messages_after)
+        engine = agent.context_compressor
+        if isinstance(engine, CompressionTelemetryMixin):
+            engine._record_committed_compression_effect(messages_before, messages_after)
     except Exception:
         logger.debug("failed to record committed compression effect", exc_info=True)
 
@@ -252,9 +259,11 @@ def _attempt_seed(
     An emit with no attempt begun (pool saturation) gets a fresh id and an unknown trigger."""
     if attempt_seed:
         return dict(attempt_seed)
-    attempt_id = getattr(agent, "_compression_attempt_id", None) if attempt_began else None
+    from agent.compaction.host_views import agent_session_id, compaction_attempt_id
+
+    attempt_id = compaction_attempt_id(agent) if attempt_began else None
     return {
-        "attempt_id": attempt_id or uuid.uuid4().hex, "session_id": getattr(agent, "session_id", "") or "",
+        "attempt_id": attempt_id or uuid.uuid4().hex, "session_id": agent_session_id(agent) or "",
         "trigger_source": "unknown",
     }
 
@@ -265,7 +274,7 @@ def _log_attempt_record(payload: dict[str, Any]) -> None:
 
 
 # Fields describing the rewritten transcript; the input-side counts (messages_before, tokens_before) stay.
-_CANDIDATE_EFFECT_FIELDS = ("messages_after", "tokens_after", "tokens_reclaimed", "items_dropped")
+_CANDIDATE_EFFECT_FIELDS = ("messages_after", "tokens_after", "tokens_reclaimed", "items_dropped", "summary_output_chars")
 
 
 def _emit_compression_attempt_telemetry(
@@ -284,7 +293,9 @@ def _emit_compression_attempt_telemetry(
 
     try:
         compressor = agent.context_compressor
-        telemetry = getattr(compressor, "_last_compression_telemetry", None) if include_last_telemetry else None
+        # Only the built-in compressor keeps per-attempt telemetry and fallback flags (this mixin's fields).
+        ledger = compressor if isinstance(compressor, CompressionTelemetryMixin) else None
+        telemetry = ledger._last_compression_telemetry if ledger is not None and include_last_telemetry else None
         seed = _attempt_seed(agent, attempt_began=include_last_telemetry, attempt_seed=attempt_seed)
         own = isinstance(telemetry, dict) and telemetry.get("attempt_id") == seed["attempt_id"]
         if not own:
@@ -317,19 +328,19 @@ def _emit_compression_attempt_telemetry(
         # The compressor's fallback flags are this attempt's only when its telemetry is.
         payload["fallback_used"] = bool(
             payload.get("fallback_used")
-            or own and (
-                getattr(compressor, "_last_summary_fallback_used", False)
-                or getattr(compressor, "_last_aux_model_failure_model", None)
+            or own and ledger is not None and (
+                ledger._last_summary_fallback_used or ledger._last_aux_model_failure_model
             )
         )
         _log_attempt_record(payload)
         publish_attempt(agent, payload)
+        from agent.compaction.protocols import PreparedEngine
+        from agent.compaction.route_plan import engine_policy
         from hermes_cli.observability.shared_metrics_events import finish_compression_attempt
 
-        finish_compression_attempt(
-            commit_status, payload.get("failure_class"), getattr(agent.context_compressor, "context_length", None), agent=agent,
-        )
-        state = getattr(compressor, "prepared_compaction", None)
+        window = engine_policy(compressor).context_length if compressor is not None else None
+        finish_compression_attempt(commit_status, payload.get("failure_class"), window or None, agent=agent)
+        state = compressor.prepared_compaction if isinstance(compressor, PreparedEngine) else None
         spliced = payload.get("prepared_summary") or (
             state is not None and state.spliced_attempt_id is not None and state.spliced_attempt_id == seed["attempt_id"])
         if spliced and commit_status != "committed":
@@ -357,17 +368,20 @@ def _emit_bypassed_attempt_telemetry(
     thread, or the session lease showed another path already owns the work. The compressor's telemetry still
     describes an earlier attempt, so this record starts from the attempt seed. Shared metrics have never
     counted these exits and still do not."""
+    from agent.compaction import host_views
+    from agent.compaction.protocols import EngineSizing
     from agent.compaction.ui.display import publish_attempt
 
     try:
-        compressor = getattr(agent, "context_compressor", None)
+        compressor = host_views.agent_engine(agent)
+        # Private caches only: the public properties can trigger a synchronous context-length probe.
+        sizing = compressor if isinstance(compressor, EngineSizing) else None
         payload = {
             "event": "compression_attempt", "route": route, "method": method, "failure_class": failure_class,
             **_attempt_seed(agent, attempt_seed=attempt_seed),
-            "main_provider": getattr(agent, "provider", "") or "", "main_model": getattr(agent, "model", "") or "",
-            # Private caches only: the public properties can trigger a synchronous context-length probe.
-            "main_context_limit": getattr(compressor, "_resolved_context_length", None),
-            "effective_threshold": getattr(compressor, "_threshold_tokens", None),
+            "main_provider": host_views.agent_provider(agent), "main_model": host_views.agent_model(agent),
+            "main_context_limit": sizing._resolved_context_length if sizing is not None else None,
+            "effective_threshold": sizing._threshold_tokens if sizing is not None else None,
             "current_estimated_tokens": approx_tokens if isinstance(approx_tokens, int) else None,
             "total_duration_ms": int((time.monotonic() - started_at) * 1000), "commit_status": commit_status,
             "split_status": "not_applicable", "fallback_used": False,

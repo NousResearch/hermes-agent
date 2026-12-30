@@ -29,6 +29,7 @@ except ImportError:
     # would reset the already-imported ``web`` to None (500 on POST /v1/runs).
     RequestKey = None  # type: ignore[assignment,misc]
 
+from agent.turn_failure_copy import classify_turn_outcome
 from gateway.platforms import api_server_drain
 from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
 from gateway.turn_executor import _UnboundedThreadExecutor
@@ -266,17 +267,18 @@ def _run_event(run_id: str, name: str, **fields: Any) -> dict[str, Any]:
     return {"event": name, "run_id": run_id, "timestamp": time.time(), **fields}
 
 
+_RUN_STATUS = {"interrupted": "cancelled", "complete": "completed", "budget_handoff": "failed", "unfinished": "failed"}
+
+
 def terminal_run_status(result: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Map a ``run_conversation`` result to its terminal run status and the wire fields every
-    terminal event/status carries. An interrupted turn is ``cancelled``; a turn that ended
-    without finishing (``failed``, ``partial``, or ``completed=False`` such as the iteration
-    budget) is ``failed``, so ``completed: true`` never rides next to ``partial: true``."""
-    interrupted = bool(result.get("interrupted"))
-    finished = (
-        not interrupted and not result.get("failed") and not result.get("partial")
-        and result.get("completed") is not False
-    )
-    status = "cancelled" if interrupted else "completed" if finished else "failed"
+    terminal event/status carries, as a table over ``classify_turn_outcome``. An interrupted turn
+    is ``cancelled``; a turn that ended without finishing (unfinished, or the iteration budget's
+    handoff, by the documented run contract) is ``failed``, so ``completed: true`` never rides
+    next to ``partial: true``."""
+    outcome = classify_turn_outcome(result)
+    status = _RUN_STATUS[outcome]
+    interrupted, finished = outcome == "interrupted", outcome == "complete"
     fields: dict[str, Any] = {
         "completed": finished, "partial": bool(result.get("partial")), "interrupted": interrupted,
     }
@@ -790,7 +792,7 @@ async def run_internal_session_turn(self, *, session_id: str, text: str, profile
                 user_message=text, conversation_history=history, session_id=resolved,
                 gateway_session_key=None, **overrides, route=route, requested_runtime={},
                 route_source="global", session_history_delivery="1",
-                notification_category=notification_category,
+                notification_category=notification_category, wake=True,
             )
             return
         raise RuntimeError(

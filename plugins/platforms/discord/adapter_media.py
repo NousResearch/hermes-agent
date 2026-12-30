@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.context_references import inert_references
 from agent.i18n import t
 from gateway.platforms.base import SendResult
 
@@ -32,6 +33,12 @@ def files_not_the_senders(message: Any, replied_to: Any, snapshot_files: list, r
     forwarded one (a snapshot names no author). They are cached with a path note, never inlined."""
     replied_author_id = getattr(getattr(replied_to, "author", None), "id", None)
     return snapshot_files + ([] if replied_author_id == message.author.id else replied_files)
+
+
+def snapshot_text(parts: list[str]) -> str:
+    """A forward's text, which stands in for the sender's empty message. The original's author wrote it
+    (a snapshot names none), so its ``@`` references stay literal."""
+    return inert_references("\n".join(parts))
 
 
 def replied_files_for_turn(client: Any, replied_to: Any) -> tuple[list, bool]:
@@ -152,21 +159,25 @@ class DiscordMediaMixin:
         notice = t(
             "platform.discord.media.upload_too_large",
             filename=filename, size_mb=f"{size_mb:.1f}", limit_mb=f"{limit_mb:.0f}")
+        posted = None
         try:
             shown = self.warning_notifications_enabled()
             if shown:
                 # Legacy: the notice is posted in-channel only (forum parents get no bare notice).
                 if not self._is_forum_parent(channel):
                     await channel.send(content=notice)
+                    posted = {"failure_notice_sent": True}
             elif caption:
                 # Hidden: the requested caption still travels, on the channel's native shape.
                 if self._is_forum_parent(channel):
-                    await self._send_to_forum(channel, caption)
+                    sent = (await self._send_to_forum(channel, caption)).success
                 else:
                     await channel.send(content=caption)
+                    sent = True
+                posted = {"caption_sent": sent}
         except Exception:
             logger.debug("[%s] Failed to send oversized-file notice for %s", self.name, filename, exc_info=True)
-        return SendResult(success=False, error=error)
+        return SendResult(success=False, error=error, raw_response=posted)
 
     async def _send_file_attachment(
         self, chat_id: str, file_path: str, caption: Optional[str] = None,
@@ -216,6 +227,7 @@ class DiscordMediaMixin:
                 success=False,
                 error=f"Discord accepted the message but attached no files ({filename})",
                 message_id=str(getattr(msg, "id", "") or "") or None,
+                raw_response={"caption_sent": bool(caption)},
             )
         return SendResult(success=True, message_id=str(msg.id))
 
@@ -291,7 +303,7 @@ class DiscordMediaMixin:
                             continue
                         files.append(_discord_mod.File(local_path, filename=os.path.basename(local_path)))
                     else:
-                        if not is_safe_url(image_url):
+                        if not await asyncio.to_thread(is_safe_url, image_url):
                             logger.warning("[%s] Blocked unsafe image URL in batch", self.name)
                             continue
                         # Download to BytesIO so it renders inline
@@ -301,7 +313,8 @@ class DiscordMediaMixin:
                             _proxy = resolve_proxy_url(platform_env_var="DISCORD_PROXY")
                             _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
                             if aiohttp_session is None:
-                                aiohttp_session = _aiohttp.ClientSession(**_sess_kw)
+                                from utils.url_safety import create_ssrf_safe_aiohttp_session
+                                aiohttp_session = create_ssrf_safe_aiohttp_session(**_sess_kw)
                             status, data, headers = await _read_url_image_with_redirect_guard(
                                 aiohttp_session, image_url,
                                 timeout=_aiohttp.ClientTimeout(total=30), request_kwargs=_req_kw,
@@ -505,9 +518,10 @@ class DiscordMediaMixin:
         ``fallback(metadata)`` is the base-adapter URL send (``error_metadata`` after download failure)."""
         from plugins.platforms.discord.adapter import _prompt_target_id, _read_url_image_with_redirect_guard, discord, is_safe_url
 
-        if not self._client:
+        safe = self._client and await asyncio.to_thread(is_safe_url, url)  # ty: ignore[missing-attribute]  # set by DiscordAdapter
+        if not self._client:  # also when a disconnect landed during the check
             return SendResult(success=False, error="Not connected")
-        if not is_safe_url(url):
+        if not safe:
             logger.warning("[%s] Blocked unsafe %s URL during Discord send_%s", self.name, kind, kind)
             return await fallback(metadata)
         try:
@@ -517,7 +531,8 @@ class DiscordMediaMixin:
                 return SendResult(success=False, error=f"Channel {chat_id} not found")
             from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
             _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(resolve_proxy_url(platform_env_var="DISCORD_PROXY"))
-            async with aiohttp.ClientSession(**_sess_kw) as session:
+            from utils.url_safety import create_ssrf_safe_aiohttp_session
+            async with create_ssrf_safe_aiohttp_session(**_sess_kw) as session:
                 status, data, headers = await _read_url_image_with_redirect_guard(
                     session, url, timeout=aiohttp.ClientTimeout(total=30), request_kwargs=_req_kw,
                 )

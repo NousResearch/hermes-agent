@@ -3,7 +3,7 @@
 import type { Unstable_DirectiveSegment } from '@assistant-ui/core'
 import type { TextMessagePartComponent, TextMessagePartProps } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import type { FC } from 'react'
+import type { FC, ReactNode } from 'react'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
@@ -85,31 +85,67 @@ function useSessionFilePath(path: string): string {
   return `${cwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\//, '')}`
 }
 
+/** Splits text into its chip/text body and its media row: the refs that render
+ *  as a photo or player rather than a chip. The two are separable because a
+ *  user bubble's media must render OUTSIDE its edit button (a thumbnail inside
+ *  it would open the editor instead of the photo). */
+export function splitDirectiveContent(text: string, inline = false): { media: ReactNode; segments: Unstable_DirectiveSegment[] } {
+  const { cleanedText, images } = safeEmbeddedImages(text)
+  const segments: Unstable_DirectiveSegment[] = []
+  const mediaSegments: MentionSegment[] = []
+
+  for (const segment of safeDirectiveSegments(cleanedText)) {
+    if (segment.kind === 'mention' && mentionDisplay(segment, inline) !== 'chip') {
+      mediaSegments.push(segment)
+    } else {
+      segments.push(segment)
+    }
+  }
+
+  const media =
+    mediaSegments.length > 0 || images.length > 0 ? (
+      <span className="mt-2 flex flex-wrap gap-2" data-slot="aui_embedded-images">
+        {mediaSegments.map((segment, index) =>
+          mentionDisplay(segment) === 'image' ? (
+            <DirectiveImage id={segment.id} key={`img-ref-${index}-${segment.id}`} label={segment.label} />
+          ) : (
+            <DirectivePlayback id={segment.id} key={`media-ref-${index}-${segment.id}`} />
+          )
+        )}
+        {images.map((src, index) => (
+          <ZoomableImage
+            alt=""
+            className="max-h-48 max-w-full rounded-lg border border-(--ui-stroke-tertiary) object-contain"
+            draggable={false}
+            key={`img-${index}`}
+            slot="aui_embedded-image"
+            src={src}
+          />
+        ))}
+      </span>
+    ) : null
+
+  return { media, segments }
+}
+
 /**
  * Renders text containing Hermes directives (`@file:...`, `@image:...`) as
  * inline chips. Embedded MEDIA images render below as a thumbnail row.
  */
-export function DirectiveContent({ inline = false, text }: { inline?: boolean; text: string }) {
-  const { cleanedText, images } = useMemo(() => safeEmbeddedImages(text ?? ''), [text])
-  const segments = useMemo(() => safeDirectiveSegments(cleanedText), [cleanedText])
+export function DirectiveContent({ text }: { text: string }) {
+  const { media, segments } = useMemo(() => splitDirectiveContent(text ?? ''), [text])
 
-  // Media refs render as a block-level row (like embedded base64 images
-  // below), not inline mid-text — otherwise a large thumbnail or player gets
-  // wedged between words and breaks the text's line flow.
-  const mediaSegments = useMemo(
-    () =>
-      segments.filter(
-        (segment): segment is MentionSegment => segment.kind === 'mention' && mentionDisplay(segment, inline) !== 'chip'
-      ),
-    [inline, segments]
-  )
+  return <DirectiveBody segments={segments}>{media}</DirectiveBody>
+}
 
+/** The chip/text body of directive content, with its media row appended last. */
+export function DirectiveBody({ children, segments }: { children?: ReactNode; segments: Unstable_DirectiveSegment[] }) {
   return (
     <span className="whitespace-pre-line" data-slot="aui_directive-text">
       {segments.map((segment, index) =>
         segment.kind === 'text' ? (
           <Fragment key={`t-${index}`}>{segment.text}</Fragment>
-        ) : mentionDisplay(segment, inline) !== 'chip' ? null : segment.type === 'session' ? (
+        ) : segment.type === 'session' ? (
           <SessionRefChip key={`m-${index}-${segment.id}`} label={segment.label} value={segment.id} />
         ) : segment.type === 'skill' ? (
           <SlashChip key={`m-${index}-${segment.id}`} kind="skill" label={segment.label} value={segment.id} />
@@ -119,27 +155,7 @@ export function DirectiveContent({ inline = false, text }: { inline?: boolean; t
           <DirectiveChip id={segment.id} key={`m-${index}-${segment.id}`} label={segment.label} type={segment.type} />
         )
       )}
-      {(mediaSegments.length > 0 || images.length > 0) && (
-        <span className="mt-2 flex flex-wrap gap-2" data-slot="aui_embedded-images">
-          {mediaSegments.map((segment, index) =>
-            mentionDisplay(segment, inline) === 'image' ? (
-              <DirectiveImage id={segment.id} key={`img-ref-${index}-${segment.id}`} label={segment.label} />
-            ) : (
-              <DirectivePlayback id={segment.id} key={`media-ref-${index}-${segment.id}`} />
-            )
-          )}
-          {images.map((src, index) => (
-            <ZoomableImage
-              alt=""
-              className="max-h-48 max-w-full rounded-lg border border-(--ui-stroke-tertiary) object-contain"
-              draggable={false}
-              key={`img-${index}`}
-              slot="aui_embedded-image"
-              src={src}
-            />
-          ))}
-        </span>
-      )}
+      {children}
     </span>
   )
 }

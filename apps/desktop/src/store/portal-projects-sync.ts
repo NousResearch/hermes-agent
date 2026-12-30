@@ -1,4 +1,5 @@
 import { isDefinitiveSessionMutationRejection, LOCAL_CONNECTION_ID, randomUuid } from '@hermes/shared'
+import { atom } from 'nanostores'
 
 import {
   getSession,
@@ -319,13 +320,19 @@ function isSidebarChatSource(source: null | string | undefined): boolean {
   return !id || (!NON_CHAT_NO_PROJECT_SOURCES.has(id) && !isMessagingSource(id))
 }
 
+/** The filing each chat was last confirmed with this run, by {@link portalOptimisticKey}. An unsent tab is in no
+ *  session list, so its filing can only be read here. */
+export const $landedPortalMemberships = atom<Readonly<Record<string, null | string>>>({})
+
 export function patchLoadedSessionProjectId(
   owner: AgentSidebarOwner,
   sessionId: string,
   projectId: string | null,
   source?: PortalCarrySource
 ): void {
-  landedMemberships.set(portalOptimisticKey(owner, sessionId), {
+  const key = portalOptimisticKey(owner, sessionId)
+  $landedPortalMemberships.set({ ...$landedPortalMemberships.get(), [key]: projectId })
+  landedMemberships.set(key, {
     epoch: ++membershipWriteEpoch,
     owner,
     projectId,
@@ -731,7 +738,7 @@ async function writePortalSessionMembership(
 
 /** Owner-routed `session.workspace.move`: updates the backend session's workspace `cwd` directly
  *  on the owning machine/profile without depending on the active gateway's `$projectTree`. */
-async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string, cwd: string): Promise<void> {
+export async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string, cwd: string): Promise<void> {
   await requestGatewayForAgent(
     owner.connectionId,
     owner.profile,

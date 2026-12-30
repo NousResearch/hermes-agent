@@ -283,6 +283,7 @@ class SessionListingMixin:
             tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title, model=tip.model,
             system_prompt=tip.system_prompt, cwd=tip.cwd, git_branch=tip.git_branch, git_repo_root=tip.git_repo_root,
             transcript_revision=tip.transcript_revision, turn_started_at=tip.turn_started_at,
+            runtime_revision=tip.runtime_revision, runtime_generation=tip.runtime_generation,
         )
 
     def _entry(
@@ -872,6 +873,7 @@ class SessionListingMixin:
             if stored.message.role in ("user", "assistant") and str(stored.message.content or "").strip()
         ]
         text = " ".join(str(lines[-1]).split()) if lines else ""
+        _last_active, last_message = self._activity_and_message_times(scope, target)
         return RosterSession(
             id=SessionId(root["session_id"]),
             resolved_id=SessionId(tip),
@@ -882,6 +884,8 @@ class SessionListingMixin:
             last_active=activity_or_start(target),
             message_count=self._counter(scope, tip),
             earlier_ids=tuple(sid for sid in segments if sid not in (root["session_id"], tip)),
+            unread=_unread(target["last_read_at"], last_message),
+            last_read_at=target["last_read_at"],
         )
 
     def roster_sessions(self, *, owner_user_id: Optional[str], owner: OwnerRule | None) -> RosterSessions:

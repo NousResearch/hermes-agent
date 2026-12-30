@@ -102,6 +102,8 @@ def _stamp_gateway_routing(proc_session, get_session_env) -> None:
         setattr(proc_session, attr, get_session_env(var, ""))
     from gateway.session_private_reply import private_asker  # health: allow PLC0415 -- lazy like the gateway imports below
     proc_session.watcher_private_to = private_asker()
+    from gateway.session_context import borrowed_sender  # health: allow PLC0415 -- as above
+    proc_session.watcher_borrowed_sender = borrowed_sender()
 
 
 def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, task_id,
@@ -174,6 +176,7 @@ def _register_completion_watcher(process_registry, proc_session, session_key) ->
            for attr, _ in _ROUTING_FIELDS[:-1]},
         "notify_on_complete": True, "parent_session_id": proc_session.parent_session_id,
         "private_to": getattr(proc_session, "watcher_private_to", ""),  # absent on a process an older module built
+        "borrowed_sender": getattr(proc_session, "watcher_borrowed_sender", ""),
     }
     runner_ref = getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", None)
     runner = runner_ref() if callable(runner_ref) else None

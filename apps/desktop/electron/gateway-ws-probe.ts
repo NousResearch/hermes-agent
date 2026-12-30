@@ -172,8 +172,8 @@ function probeGatewayWebSocket<T>(
       if (isRelayGatewayCloseCode(event?.code)) {
         const message =
           event.code === WS_CLOSE_GATEWAY_UNAVAILABLE
-            ? 'The session relay could not connect to the Hermes gateway.'
-            : 'The session relay lost its connection to the Hermes gateway.'
+            ? "Sign-in accepted, but that machine could not reach this agent's gateway. Check that it is running there."
+            : "Sign-in accepted, but that machine lost its connection to this agent's gateway. Check that it is running there."
 
         finish({ ok: false, relayFailure: true, reason: closeReason(event, message) })
         return
@@ -268,9 +268,10 @@ async function checkGatewayWebSocket(wsUrl: string | null, headers: Record<strin
     return
   }
 
-  // A relay close means the client already reached the server over WebSocket.
+  // The machine let this client in and its next hop failed. Kept short: past 180 characters a notice
+  // shows only its title and folds the reason away.
   if (probe.relayFailure) {
-    throw new Error(`${probe.reason} Check the Hermes logs on the server.`)
+    throw new Error(probe.reason)
   }
 
   throw new Error(

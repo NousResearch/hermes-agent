@@ -110,12 +110,12 @@ test('probe fails when the gateway accepts then immediately closes (auth rejecte
   assert.match(result.reason, /forbidden/)
 })
 
-const authAdvice = /credential|auth|firewall/i
+const authAdvice = /credential|auth|firewall|rejected/i
 
 test.each([
-  { code: 4513, reason: 'gateway_unavailable: dial_failed', message: /session relay could not connect/i, omit: authAdvice },
-  { code: 4514, reason: 'gateway_lost', message: /session relay lost/i, omit: authAdvice },
-  { code: 4403, reason: 'forbidden', message: /credential rejected.*firewall/i, omit: /session relay/i }
+  { code: 4513, reason: 'gateway_unavailable: dial_failed', message: /sign-in accepted, but that machine could not reach this agent's gateway/i, omit: authAdvice },
+  { code: 4514, reason: 'gateway_lost', message: /sign-in accepted, but that machine lost its connection/i, omit: authAdvice },
+  { code: 4403, reason: 'forbidden', message: /credential rejected.*firewall/i, omit: /sign-in accepted/i }
 ])('connection test distinguishes relay and credential failures ($code)', async ({ code, reason, message, omit }) => {
   const { FakeWs, instances } = makeFakeWs()
   vi.stubGlobal('WebSocket', FakeWs)

@@ -499,3 +499,68 @@ class TestKanbanCursorFollowsSubmission:
         server._notif_poll_kanban("sid-2", second)
         assert len(submits) == 2
         assert "recovered completion" in submits[1][1]
+
+    def test_rotation_between_split_turns_reclaims_deferred_completion(self, monkeypatch):
+        """A session key rotation after a diagnostic turn still delivers the deferred completion once."""
+        from gateway import warning_notifications as _wn
+        from hermes_cli import kanban_db as _kb
+        from tui_gateway import session_lifecycle as _sl
+
+        tid = _create_subscribed_task()
+        with kbc.connect() as conn:
+            _kb._append_event(conn, tid, "crashed", {"error": "boom"})
+        _complete(tid, summary="post-rotation completion")
+        monkeypatch.setattr(_wn, "warning_notifications_enabled", lambda *_a, **_kw: False)
+        submits = []
+        monkeypatch.setattr(server, "_run_prompt_submit", lambda *args, **kw: submits.append(args[3]) or True)
+        session = self._session(running=False)
+        server._notif_poll_kanban("sid", session)
+        assert len(submits) == 1
+        assert "post-rotation completion" not in submits[0]
+
+        # Rotate session_key to a continuation id before the next idle poll.
+        new_key = "tui-continuation-key"
+        _sl._adopt_continuation_key(session, new_key)
+        assert session["session_key"] == new_key
+        assert SESSION_KEY in session.get("_rotated_from", ())
+        # Also test colliding subscription on the new key (created at MAX(id) with no unseen events):
+        # reclaim must preserve the old key's earlier cursor so the completion is still delivered.
+        with kbc.connect() as conn:
+            kbn.add_notify_sub(conn, task_id=tid, platform="tui", chat_id=new_key)
+
+        session["running"] = False
+        server._notif_poll_kanban("sid", session)
+        assert len(submits) == 2
+        assert "post-rotation completion" in submits[1]
+
+        # Subsequent idle poll does not replay.
+        session["running"] = False
+        server._notif_poll_kanban("sid", session)
+        assert len(submits) == 2
+
+    def test_archived_board_after_busy_poll_still_delivers_deferred_notice(self, monkeypatch):
+        """A notice seen while busy stays deliverable even if its non-default board is archived before idle."""
+        from hermes_cli import kanban_db as _kb
+
+        slug = "ephemeral-board"
+        _kb.create_board(slug, name="Ephemeral")
+        with kbc.connect(board=slug) as conn:
+            tid = _kb.create_task(conn, title="board task", assignee="worker")
+            kbn.add_notify_sub(conn, task_id=tid, platform="tui", chat_id=SESSION_KEY)
+            _kb.complete_task(conn, tid, summary="from archived board")
+
+        submits = []
+        monkeypatch.setattr(server, "_run_prompt_submit", lambda *args, **kw: submits.append(args[3]) or True)
+        session = self._session(running=True)
+        server._notif_poll_kanban("sid", session)
+        assert submits == []
+        assert slug in session.get("_kanban_deferred_boards", set())
+
+        # Archive the board while the chat is still busy so list_boards(include_archived=False) skips it.
+        _kb.write_board_metadata(slug, archived=True)
+        assert slug not in {b["slug"] for b in _kb.list_boards(include_archived=False)}
+        session["running"] = False
+        server._notif_poll_kanban("sid", session)
+        assert len(submits) == 1
+        assert "from archived board" in submits[0]
+        assert slug not in session.get("_kanban_deferred_boards", set())

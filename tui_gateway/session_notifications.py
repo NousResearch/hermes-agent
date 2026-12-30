@@ -678,16 +678,21 @@ def _kb_stray_delegate_keys(session: dict, session_key: str) -> tuple:
     return keys
 
 
-def _kb_reclaim_stray_subs(_kbn, slug: str, session_key: str, stray: tuple) -> bool:
-    """Re-key ``tui`` subscriptions bound to this session's own subagents back onto it. True when the board is
-    clean afterwards (nothing to move, or moved); False on a DB error so the caller retries next poll."""
+def _kb_reclaim_stray_subs(
+    _kbn, slug: str, session_key: str, stray: tuple, *, preserve_unseen: bool = False,
+) -> bool:
+    """Re-key ``tui`` subscriptions bound to this session's prior/subagent keys back onto it. True when the
+    board is clean afterwards (nothing to move, or moved); False on a DB error so the caller retries next poll."""
     import sqlite3
     from hermes_cli import kanban_db_connect as _kbc
     try:
         if not any(_kbn.count_notify_subs(board=slug, platform="tui", chat_id=k) for k in stray):
             return True
         with contextlib.closing(_kbc.connect(board=slug)) as conn:
-            _kbn.retarget_notify_subs(conn, platform="tui", from_chat_ids=stray, to_chat_id=session_key)
+            _kbn.retarget_notify_subs(
+                conn, platform="tui", from_chat_ids=stray, to_chat_id=session_key,
+                preserve_unseen=preserve_unseen,
+            )
         return True
     except sqlite3.Error as exc:  # busy/locked board: the caller retries next poll
         _notif_log_failure(f"kanban stray-subscription reclaim failed on {slug}", exc)
@@ -746,6 +751,7 @@ def _kb_poll_sub(_kb, conn, slug: str, sub: dict, delivery: dict | None = None) 
                 _kbn.remove_notify_sub(conn, **sub_ident)
         return texts
     if not delivery["ready"]:
+        delivery.setdefault("deferred_boards", set()).add(slug)
         return []  # busy: the board keeps the range for the poll that can run the turn
     delivery["subs"].append((slug, sub_ident, end, archived, entries))
     return texts
@@ -774,7 +780,7 @@ def _kb_advance_boards(items: list, uncommitted: dict | None = None) -> None:
             _notif_log_failure(f"kanban notification cursor advance failed on {slug}", exc)
 
 
-def _kb_select_batch(prior: list, subs: list, split: bool, diagnostic_cls) -> tuple[list, list, list, bool]:
+def _kb_select_batch(prior: list, subs: list, split: bool, diagnostic_cls) -> tuple[list, list, list, bool, set]:
     """Select one turn's texts and the exact contiguous cursor ranges it covers. When ``split`` separates diagnostic
     and visible notices, only the contiguous prefix matching the chosen category is taken per subscription; later
     events stay unseen on the board rather than advancing past unsubmitted notices."""
@@ -783,6 +789,7 @@ def _kb_select_batch(prior: list, subs: list, split: bool, diagnostic_cls) -> tu
     batch = [t for t in prior if not split or isinstance(t, diagnostic_cls) == want_diag]
     leftover = [t for t in prior if split and isinstance(t, diagnostic_cls) != want_diag]
     advances: list = []
+    deferred_boards: set = set()
     for slug, sub_ident, end, archived, entries in subs:
         prefix_end = None
         took_all = True
@@ -793,13 +800,25 @@ def _kb_select_batch(prior: list, subs: list, split: bool, diagnostic_cls) -> tu
             prefix_end = ev_id
             if item is not None:
                 batch.append(item)
+        if not took_all:
+            deferred_boards.add(slug)
         if prefix_end is not None:
             advances.append((slug, sub_ident, end if took_all else prefix_end, archived and took_all))
-    return batch, leftover, advances, want_diag
+    return batch, leftover, advances, want_diag, deferred_boards
+
+
+def _kb_rotated_keys(session: dict, session_key: str) -> tuple:
+    """Prior keys recorded by ``_adopt_continuation_key`` whose Kanban subscriptions have not yet moved."""
+    reclaimed = session.get("_kanban_reclaimed_rotated") or ()
+    return tuple(sorted(
+        str(k) for k in (session.get("_rotated_from") or ())
+        if k and str(k) != session_key and str(k) not in reclaimed
+    ))
 
 
 def _kb_poll_board(_kb, slug: str, session_key: str, stray: tuple = (), unreclaimed: list | None = None,
-                   delivery: dict | None = None) -> list:
+                   delivery: dict | None = None, rotated: tuple = (),
+                   unreclaimed_rotated: list | None = None) -> list:
     """Poll this session's unseen events on one board, delivering the texts of a range it may take. One poller per
     live session: the board is not opened writable unless it has a subscription owned by this exact session (a failed
     read-only probe — locked/corrupt DB — falls through so delivery is preserved). A board whose stray-subscription
@@ -808,6 +827,14 @@ def _kb_poll_board(_kb, slug: str, session_key: str, stray: tuple = (), unreclai
     from hermes_cli import kanban_db_notify as _kbn
     if stray and not _kb_reclaim_stray_subs(_kbn, slug, session_key, stray) and unreclaimed is not None:
         unreclaimed.append(slug)
+    skip_boards = {key[0] for key in (delivery.get("skip_subs", ()) if delivery is not None else ())}
+    if rotated:
+        if slug in skip_boards:
+            if unreclaimed_rotated is not None:
+                unreclaimed_rotated.append(slug)
+        elif not _kb_reclaim_stray_subs(_kbn, slug, session_key, rotated, preserve_unseen=True):
+            if unreclaimed_rotated is not None:
+                unreclaimed_rotated.append(slug)
     with contextlib.suppress(Exception):
         if _kbn.count_notify_subs(board=slug, platform="tui", chat_id=session_key) == 0:
             return []
@@ -850,15 +877,28 @@ def _collect_kanban_notifications(session: dict, delivery: dict | None = None) -
             boards = [_kb.read_board_metadata(_kb.DEFAULT_BOARD)]
         except Exception:
             return []
+    # Include any board that had unseen events deferred while busy or split-batched, even if archived since.
+    for deferred_slug in tuple(session.get("_kanban_deferred_boards") or ()):
+        with contextlib.suppress(Exception):
+            boards.append(_kb.read_board_metadata(deferred_slug))
     # dict keyed by resolved DB identity: first slug per DB wins (a pinned HERMES_KANBAN_DB aliases slugs).
     unique = {}
     for slug, resolved in (_kb_board_key(_kb, board_meta) for board_meta in boards):
         unique.setdefault(resolved, slug)
     stray, unreclaimed = _kb_stray_delegate_keys(session, session_key), []
+    rotated, unreclaimed_rotated = _kb_rotated_keys(session, session_key), []
     texts = [t for slug in unique.values()
-             for t in _kb_poll_board(_kb, slug, session_key, stray, unreclaimed, delivery)]
+             for t in _kb_poll_board(
+                 _kb, slug, session_key, stray, unreclaimed, delivery,
+                 rotated=rotated, unreclaimed_rotated=unreclaimed_rotated,
+             )]
     if stray and not unreclaimed:
         session["_kanban_stray_keys"] = ()  # every board is clean; stop probing
+    if rotated and not unreclaimed_rotated:
+        session.setdefault("_kanban_reclaimed_rotated", set()).update(rotated)
+    if delivery is not None and (unreclaimed or unreclaimed_rotated):
+        delivery.setdefault("deferred_boards", set()).update(unreclaimed)
+        delivery["deferred_boards"].update(unreclaimed_rotated)
     return texts
 
 
@@ -876,7 +916,10 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
     if uncommitted:
         _kb_advance_boards(list(uncommitted.values()), uncommitted)
     prior = session.get("_kanban_pending") or []
-    delivery = {"sid": sid, "ready": not _notif_busy(session), "subs": [], "skip_subs": set(uncommitted)}
+    delivery = {
+        "sid": sid, "ready": not _notif_busy(session), "subs": [],
+        "skip_subs": set(uncommitted), "deferred_boards": set(),
+    }
     pending = prior
     try:
         pending = prior + _collect_kanban_notifications(session, delivery)
@@ -886,13 +929,19 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
     if not pending:
         silent = [(slug, ident, end, arch) for slug, ident, end, arch, _ in delivery["subs"]]
         _kb_advance_boards(silent, uncommitted)  # silent kinds only: nothing to wake the agent for
+        session["_kanban_deferred_boards"] = set(delivery["deferred_boards"]) | {k[0] for k in uncommitted}
         return
     if not _notif_claim_turn(session):
+        session["_kanban_deferred_boards"] = (
+            set(delivery["deferred_boards"]) | {slug for slug, *_ in delivery["subs"]} | {k[0] for k in uncommitted}
+        )
         return  # a user turn holds the session; the pending texts and their board cursors stay put
     with session["history_lock"]:
         from gateway.warning_notifications import DiagnosticText, warning_notifications_enabled
         split = not warning_notifications_enabled("tui")
-        batch, leftover, advances, diagnostic = _kb_select_batch(prior, delivery["subs"], split, DiagnosticText)
+        batch, leftover, advances, diagnostic, split_deferred = _kb_select_batch(
+            prior, delivery["subs"], split, DiagnosticText,
+        )
     from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND, notice_presentation
     accepted = False
     with contextlib.suppress(Exception):  # logged by ``_notif_submit``; its events stay unseen below
@@ -905,6 +954,13 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
     session["_kanban_pending"] = leftover if accepted else prior
     if accepted:
         _kb_advance_boards(advances, uncommitted)
+        session["_kanban_deferred_boards"] = (
+            set(delivery["deferred_boards"]) | split_deferred | {k[0] for k in uncommitted}
+        )
+    else:
+        session["_kanban_deferred_boards"] = (
+            set(delivery["deferred_boards"]) | {slug for slug, *_ in delivery["subs"]} | {k[0] for k in uncommitted}
+        )
 
 
 def _notif_defer_event(evt, claim, put=None):

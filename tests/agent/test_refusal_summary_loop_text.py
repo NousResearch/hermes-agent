@@ -5,7 +5,7 @@ from concurrent.futures import Future
 
 import pytest
 
-from agent.context_compressor import ContextCompressor, _summarize_tool_result
+from agent.compaction.context_compressor import ContextCompressor, _summarize_tool_result
 from agent.conversation_loop import RUN_BUDGET_WRAPUP_NOTICE
 from agent.turn_iteration_prep import ITERATION_BUDGET_WARNING_TEMPLATE
 from agent.lsp import deferred

@@ -6,6 +6,7 @@ from unittest.mock import ANY, MagicMock
 import pytest
 
 from agent.turn_finalizer import finalize_turn
+from gateway.session_results import prepare_result
 
 
 class _LimitAgent:
@@ -47,9 +48,12 @@ class _LimitAgent:
         self._handle_max_iterations_called = False
         self._completion_explainer = completion_explainer
 
-    def _handle_max_iterations(self, messages, api_call_count):
+    def _handle_max_iterations(self, messages, api_call_count, **_turn):
         self._handle_max_iterations_called = True
         return "summary from extra call"
+
+    def _fire_turn_finishing(self):
+        pass
 
     def _emit_status(self, *_args, **_kwargs):
         pass
@@ -415,3 +419,40 @@ def test_finalize_turn_starts_the_title_upgrade_the_prologue_held_back():
     _finalize(agent, final_response="done", exit_reason="text_response(1)", api_call_count=1)
     assert ran.wait(timeout=5), "deferred title upgrade never started"
     assert agent._deferred_title_upgrade is None
+
+class _ExplainingAgent(_LimitAgent):
+    def _format_turn_completion_explanation(self, _reason, *_args, **_kwargs):
+        return "Hermes stopped this turn."
+
+
+@pytest.mark.parametrize(("exit_reason", "final_response"), [
+    ("redirect_restart_limit_exceeded", ""),
+    ("rebuilt_restart_limit_exceeded", None),
+    ("empty_response_exhausted", "(empty)"),
+    ("local_processing_error(KeyError: 'x')", "Hermes hit an internal error while processing the reply."),
+    ("guardrail_halt", "Hermes stopped the tool loop: read_file kept failing."),
+])
+def test_hermes_stop_notice_at_the_cap_is_not_a_kept_answer(monkeypatch, exit_reason, final_response):
+    """#179342: a Hermes-authored stop notice must never settle as ``partial`` model text."""
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
+    agent = _ExplainingAgent(completion_explainer=True)
+
+    result = _finalize(agent, final_response=final_response, exit_reason=exit_reason)
+
+    assert result["final_response"]
+    assert result["completed"] is False
+    assert result["answer_kept"] is False
+    _outcome, stored = prepare_result({"payload": {}}, result["final_response"], "completed", {"result": result})
+    assert _outcome == "failed"
+    assert not stored["result"].get("partial")
+
+
+def test_model_text_at_the_cap_still_reads_as_kept(monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
+    agent = _ExplainingAgent(completion_explainer=True)
+
+    result = _finalize(agent, final_response="Here is what I found so far.", exit_reason="rebuilt_restart_limit_exceeded")
+
+    assert "answer_kept" not in result
+    _outcome, stored = prepare_result({"payload": {}}, result["final_response"], "completed", {"result": result})
+    assert stored["result"].get("partial") is True

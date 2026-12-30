@@ -68,13 +68,15 @@ async def test_truncated_preview_is_backed_by_the_full_command_or_deny_only(comm
 
 
 @pytest.mark.asyncio
-async def test_a_file_change_holding_a_fenced_example_is_sent_whole_and_stays_approvable():
-    """AGENTS.md often holds a fenced example: its diff is read, not copied into a shell, so its fences are
-    split to keep ours closed. The same text as a command stays Deny-only (above)."""
+@pytest.mark.parametrize("data", [{"pattern_key": "protected_instruction_file"},
+                                  {"pattern_key": "mcp_elicitation", "prose": True}], ids=["file", "mcp-form"])
+async def test_prose_holding_a_fenced_example_is_sent_whole_and_stays_approvable(data):
+    """AGENTS.md or an MCP server's permission question often holds a fenced example: it is read, not copied into
+    a shell, so its fences are split to keep ours closed. The same text as a command stays Deny-only (above)."""
     from gateway.platforms.base_exec_approval import approval_kind_of, approval_kind_scope
     adapter = _Chat()
     diff = "write_file /repo/AGENTS.md\n+```sh\n+make test\n+```\n" + "+- rule\n" * 150 + "+TAIL"
-    with approval_kind_scope(approval_kind_of({"pattern_key": "protected_instruction_file"})):
+    with approval_kind_scope(approval_kind_of(data)):
         await _ask(adapter, diff)
     assert _choices(adapter) == ["once", "session", "always", "deny"]
     assert adapter.sent[0].count("```") == 2 and adapter.sent[0].replace("\u200c", "") == f"```\n{diff}\n```"

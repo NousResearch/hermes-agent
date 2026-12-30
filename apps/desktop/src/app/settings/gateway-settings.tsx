@@ -317,13 +317,17 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const acceptSavedConfig = (config: GatewaySettingsState): void => {
     const normalized = normalizeGatewaySettingsState(config, window.hermesDesktop?.remoteOnlyBackend)
 
+    // A saved sign-in can still hold the token of the gateway saved before it, and an env-owned remote
+    // takes its token from the environment: neither is a token for this address.
+    const ownsToken = normalized.remoteAuthMode === 'token' && !normalized.envOverride
+
     setState(normalized)
     remote.reset({
       url: normalized.remoteUrl,
       authMode: normalized.remoteAuthMode,
       oauthConnected: normalized.remoteOauthConnected,
-      tokenSet: normalized.remoteTokenSet,
-      tokenPreview: normalized.remoteTokenPreview
+      tokenSet: ownsToken && normalized.remoteTokenSet,
+      tokenPreview: ownsToken ? normalized.remoteTokenPreview : null
     })
   }
 

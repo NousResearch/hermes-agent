@@ -149,6 +149,31 @@ def test_stage_commit_roundtrip_clears_changes(client, repo):
 
 
 
+def test_review_lists_new_files_a_repo_config_hides_because_revert_all_deletes_them(client, repo):
+    subprocess.run(["git", "config", "status.showUntrackedFiles", "no"], cwd=repo, check=True)
+    (Path(repo) / "new-work.txt").write_text("work\n", encoding="utf-8")
+
+    listed = client.get("/api/git/review/list", params={"path": str(repo), "scope": "uncommitted"}).json()["files"]
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": None}).raise_for_status()
+
+    assert not (Path(repo) / "new-work.txt").exists()
+    assert "new-work.txt" in [f["path"] for f in listed]
+
+
+def test_review_keeps_one_row_per_new_file_when_the_repo_asks_for_all(client, repo):
+    subprocess.run(["git", "config", "status.showUntrackedFiles", "all"], cwd=repo, check=True)
+    keep, drop = Path(repo) / "notes" / "sub" / "draft", Path(repo) / "notes" / "notes"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("keep\n", encoding="utf-8")
+    drop.write_text("drop\n", encoding="utf-8")
+
+    listed = client.get("/api/git/review/list", params={"path": str(repo), "scope": "uncommitted"}).json()["files"]
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "notes/notes"}).raise_for_status()
+
+    assert {"notes/notes", "notes/sub/draft"} <= {f["path"] for f in listed}
+    assert keep.exists() and not drop.exists()
+
+
 def test_worktree_add_refuses_a_full_disk_with_507_until_told_to_ignore_it(client, repo):
     from hermes_constants import get_hermes_home
     # A margin no disk has: the real free space of the test disk is always short of it.

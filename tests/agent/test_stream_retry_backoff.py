@@ -53,6 +53,19 @@ def test_transient_drops_retry_with_capped_exponential_backoff():
     assert "error" not in call.result
 
 
+def test_rejected_certificate_is_not_reconnected():
+    """The SDK wraps a failed certificate check like a dropped connection; reconnecting repeats it."""
+    anthropic = pytest.importorskip("anthropic")
+    agent = _agent()
+    call = _bare_call(agent)
+    error = anthropic.APIConnectionError(request=httpx.Request("POST", "https://127.0.0.1/v1/messages"))
+    error.__cause__ = httpx.ConnectError(
+        "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1082)")
+
+    assert call._handle_stream_error(error, 0, max_retries=2) is False
+    assert call.result["error"] is error
+
+
 @pytest.mark.real_retry_backoff
 @pytest.mark.parametrize("stop", ["interrupt", "request_cancelled"])
 def test_backoff_wait_returns_immediately_on_interrupt(stop):

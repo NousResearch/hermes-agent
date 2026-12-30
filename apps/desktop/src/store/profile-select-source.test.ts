@@ -25,6 +25,7 @@ vi.mock('@/store/gateway', () => ({
   activeGatewayProfileKey: () => ensureGatewayForProfile.mock.lastCall?.[0] ?? $activeGatewayProfile.get(),
   ensureGatewayForAgent,
   ensureGatewayForProfile,
+  isActivePrimary: () => true,
   openGatewayForProfile
 }))
 vi.mock('@/hermes', () => ({
@@ -35,8 +36,12 @@ vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }
 vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph }))
 
 const { $activeGatewayProfile, newSessionInProfile, selectProfile } = await import('./profile')
+const { $connectionsRegistry } = await import('./connection-registry-state')
+const { $connection } = await import('@/store/session')
 
 beforeEach(() => {
+  $connectionsRegistry.set(null)
+  $connection.set(null)
   ensureGatewayForProfile.mockClear()
   ensureGatewayForAgent.mockClear()
   activeGatewayConnectionId.mockReset()
@@ -163,6 +168,29 @@ describe('selectProfile startup preference (#79886)', () => {
 
     await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('mini', 'researcher'))
     expect(rememberProfile).not.toHaveBeenCalled()
+  })
+
+  it('does not replace the local startup preference with a pick onto the unsettled remote primary', async () => {
+    $connectionsRegistry.set({
+      connections: [
+        { id: 'homelab', kind: 'remote', label: 'Homelab', tokenSet: true, tokenPreview: null },
+        { id: 'local', kind: 'local', label: 'This device', tokenSet: false, tokenPreview: null }
+      ],
+      primary: 'homelab',
+      secureTokenStorage: true,
+      version: 2
+    } as never)
+
+    try {
+      activeGatewayConnectionId.mockReturnValue(null)
+      selectProfile('work')
+
+      await vi.waitFor(() => expect(ensureGatewayForAgent).toHaveBeenCalledWith('homelab', 'work'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(rememberProfile).not.toHaveBeenCalled()
+    } finally {
+      $connectionsRegistry.set(null)
+    }
   })
 
   it('remembers an already-active local profile after returning from All Profiles', async () => {

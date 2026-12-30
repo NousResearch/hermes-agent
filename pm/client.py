@@ -12,7 +12,7 @@ import threading
 import uuid
 
 from pm import paths, plugin_inputs
-from pm.package import InstallError, Runner, StatePackage
+from pm.package import InstallBusy, InstallError, Runner, StatePackage
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection
 from pm.runtime import is_runtime, runtime_command, runtime_environment
 from pm.worker_operations import OPERATIONS
@@ -96,7 +96,7 @@ def _raise_worker_error(error: dict):
     """Re-raise a worker failure as the caller-side exception it names."""
     if "package" in error:
         from pm.workspace import ResolutionConflict
-        kind = ResolutionConflict if error["type"] == "ResolutionConflict" else InstallError
+        kind = {"ResolutionConflict": ResolutionConflict, "InstallBusy": InstallBusy}.get(error["type"], InstallError)
         raise kind(error["package"], error["cause"], error["remedy"])
     if error["type"] == "DownloadPaused":
         from pm.downloader import DownloadPaused
@@ -112,6 +112,7 @@ class _SharedWorker:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.ended = False  # the block is over: a thread that copied its context starts its own worker
         self._commands: dict[tuple, list[str]] = {}
         self._process: subprocess.Popen | None = None
         self._command: list[str] | None = None
@@ -177,6 +178,7 @@ def one_worker():
     finally:
         _worker_session.reset(token)
         with session.lock:
+            session.ended = True
             session.close()
 
 
@@ -269,6 +271,9 @@ def _request(operation, arguments, *, callbacks=None, pause_event=None, project_
     session = _worker_session.get()
     if session is not None and not session.lock.acquire(blocking=False):
         session = None  # another request holds the shared worker: this one gets its own
+    elif session is not None and session.ended:
+        session.lock.release()
+        session = None
     try:
         command = _worker_command(spec, arguments, worker, environment,
                                   launch=session.launch if session is not None else None)

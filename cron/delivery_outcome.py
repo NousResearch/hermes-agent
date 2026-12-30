@@ -212,7 +212,8 @@ def record_delivery_result(
             uncertain=uncertain)
         # The payload keeps the run's execution id (an Inbox failure lane files into that run's
         # session); the queue key is the notice's own.
-        notice_job = dict(job, failure_deliver=lane, _failure_incident_id=incident_id)
+        notice_job = dict(job, failure_deliver=lane, _failure_incident_id=incident_id,
+                          _delivery_failure_notice=True)
         if built:
             # Bare platforms this code put in the lane would each resolve as a mirror-eligible
             # "home" target the user never addressed, so that notice never mirrors into chat
@@ -338,3 +339,31 @@ def settle_quietly(job_id: Optional[str], execution_id: Optional[str]) -> None:
         settle_queued_delivery(job_id, execution_id)
     except Exception:
         logger.warning("Cron delivery %s: outcome write-back failed", execution_id, exc_info=True)
+
+
+def settle_redelivered(obligation_id: str) -> None:
+    """A text the live adapter had refused arrived through the gateway's delivery ledger (#175701).
+
+    Its run is booked delivered. The job's status and its delivery incident follow only while that
+    run is the job's latest send, checked under the job lock every newer run's bookkeeping takes."""
+    from cron.delivery_queue import mark_redelivered
+    from cron.executions import latest_send_execution_id, settle_owed_redelivery
+    from cron.incidents import resolve_delivery_incidents
+    from cron.jobs import _with_job, save_jobs
+
+    run = settle_owed_redelivery(obligation_id)
+    if run is None:
+        return
+    mark_redelivered(run["id"])
+
+    def apply(jobs, _i, job):
+        if latest_send_execution_id(run["job_id"]) != run["id"]:
+            return
+        if job.get("last_status") == "delivery_failed":
+            job["last_status"] = "ok"
+        job["last_delivery_error"] = None
+        save_jobs(jobs)
+        if run["status"] == "completed":  # a failed run's text was its failure notice, not output
+            resolve_delivery_incidents(run["job_id"])
+
+    _with_job(run["job_id"], apply)

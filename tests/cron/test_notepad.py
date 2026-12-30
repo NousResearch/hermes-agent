@@ -134,9 +134,9 @@ class TestJobRemovalCleanup:
         # Sibling jobs' notepads are untouched.
         assert notepad.get_note(other["id"], "cursor") == "keep"
 
-    def test_remove_job_survives_notepad_failure(self, cron_env, notepad, monkeypatch):
+    def test_remove_job_survives_notepad_failure(self, cron_env, notepad, monkeypatch, caplog):
         """Notepad cleanup is best effort — a notepad error must never block
-        job removal itself."""
+        job removal itself, but the log says at its default level that the notes are still there."""
         from cron.jobs import create_job, get_job, remove_job
 
         job = create_job(prompt="Check the feed", schedule="every 1h")
@@ -145,8 +145,10 @@ class TestJobRemovalCleanup:
             raise RuntimeError("disk on fire")
 
         monkeypatch.setattr(notepad, "clear_notepad", _boom)
-        assert remove_job(job["id"]) is True
+        with caplog.at_level("WARNING"):
+            assert remove_job(job["id"]) is True
         assert get_job(job["id"]) is None
+        assert any(job["id"] in r.getMessage() and "notepad.db" in r.getMessage() for r in caplog.records)
 
 
 class TestNotepadCaps:

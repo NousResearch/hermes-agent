@@ -12,6 +12,7 @@ import concurrent.futures
 import itertools
 import json
 import logging
+import math
 import socket
 import threading
 import time
@@ -203,6 +204,44 @@ _WS_ANSWER_METHODS = frozenset({"clarify.lock"})
 def _answers_open_request(req: Any) -> bool:
     from tui_gateway.server_requests import is_response_frame
     return isinstance(req, dict) and (req.get("method") in _WS_ANSWER_METHODS or is_response_frame(req))
+
+
+@dataclass(slots=True)
+class _DesktopCompression:
+    params: dict
+    task: asyncio.Task
+    connection: Any
+    resumed: bool = False
+    replay_epoch: str | None = None
+    disconnected: bool = False
+
+
+def _compression_destination(connection: Any, req: dict) -> tuple[Any, tuple[int, str]] | None:
+    params = req.get("params")
+    if connection is None or not isinstance(params, dict):
+        return None
+    sid, profile = params.get("session_id"), params.get("profile")
+    if not isinstance(sid, str) or not sid or (profile is not None and not isinstance(profile, str)):
+        return None
+    owner = connection.serving_connection(params)
+    if owner is None:
+        return None
+    # Desktop omits profile on the mutation but can spell out "default" on the
+    # follow-up snapshot. Resolve both through the same profile router as dispatch.
+    return owner, (id(owner.authority), sid)
+
+
+def _desktop_compression_wait_seconds() -> float:
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    maximum = float(DEFAULT_CONFIG["compression"]["desktop_pending_after_seconds"])
+    compression = load_config_readonly().get("compression")
+    value = compression.get("desktop_pending_after_seconds") if isinstance(compression, dict) else None
+    if type(value) not in (int, float) or value <= 0 or (isinstance(value, float) and not math.isfinite(value)):
+        return maximum
+    # Leave 30 seconds before the Desktop client's 660-second RPC deadline.
+    return float(min(value, maximum))
 
 
 def _starts_compress(req: Any) -> bool:
@@ -690,6 +729,7 @@ class _WSDispatchLanes:
         self.frames: dict[asyncio.Task, Any] = {}
         self.last: dict[Any, asyncio.Task] = {}
         self.compressing: dict[Any, tuple[asyncio.Task, set[asyncio.Task], set[asyncio.Task]]] = {}
+        self.desktop_compressions: dict[tuple[int, str], _DesktopCompression] = {}
         # Server monotonic receipt stamps ``(received_at, seq)`` for queued cross-lane-ordered frames,
         # keyed by id(req) so the wire dict is never mutated and bare object() transports stay untouched.
         self._received_at: dict[int, tuple[float, int] | float] = {}
@@ -715,12 +755,118 @@ class _WSDispatchLanes:
     def error(code: int, message: str, req_id: Any) -> dict:
         return {"jsonrpc": "2.0", "error": {"code": code, "message": message}, "id": req_id}
 
+    async def _dispatch_desktop_compression(self, req: dict, owner: Any, key: tuple[int, str]) -> dict:
+        assert self.transport is not None
+        params = {name: value for name, value in req["params"].items() if name != "profile"}
+        current = self.desktop_compressions.get(key)
+        if current is not None and current.params != params and current.task.done():
+            # A Desktop that never finished its snapshot read is free to try a new compression.
+            current.resumed = True
+            self._finish_desktop_compression(key, current)
+            current = None
+        if current is not None:
+            if current.params != params:
+                return self.error(4001, "session_busy", req["id"])
+        else:
+            if len(self.desktop_compressions) >= _WS_DISPATCH_QUEUE_MAX:
+                return await _dispatch_request(self.authority_connection, req, "session.mutate", self.transport)
+            from gateway.session_authorities import async_owner_scope
+            async with async_owner_scope(owner.authority):
+                wait_seconds = await asyncio.to_thread(_desktop_compression_wait_seconds)
+            task = asyncio.create_task(_dispatch_request(self.authority_connection, req, "session.mutate", self.transport))
+            try:
+                await asyncio.wait({task}, timeout=wait_seconds)
+            except asyncio.CancelledError:
+                await _settle({task}, cancel=True, bounded=True)
+                raise
+            if task.done():
+                return task.result()
+            current = self.desktop_compressions[key] = _DesktopCompression(params, task, owner)
+            task.add_done_callback(lambda _: self._finish_desktop_compression(key, current))
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {
+            "session_id": key[1], "operation": "compress", "status": "pending",
+            "message": "compression still running in the background"}}
+
+    def _finish_desktop_compression(self, key: tuple[int, str], pending: _DesktopCompression) -> None:
+        task = pending.task
+        if not task.done() or task.cancelled():
+            return
+        error = task.exception()
+        assert self.transport is not None
+        disconnected = pending.disconnected or self.client_gone.is_set() or self.transport.closed
+        if (not pending.resumed and not disconnected) or self.desktop_compressions.get(key) is not pending:
+            return
+        del self.desktop_compressions[key]
+        response = task.result() if error is None else {}
+        if error is not None:
+            _log.error("deferred compression failed peer=%s session=%s", self.peer, key[1], exc_info=error)
+        result = response.get("result", {})
+        summary = result.get("summary") or {}
+        refused = error is not None or "error" in response
+        if refused:
+            refusal = response.get("error", {})
+            detail = (refusal.get("data") or {}).get("detail") or refusal.get("message", "internal error")
+            kind, text = "ready", f"Compression failed: {detail}"
+        elif result.get("status") == "preview":
+            kind, text = "ready", "\n".join(result.get("lines", ())) or "Compression preview ready"
+        elif result.get("status") == "noop":
+            kind, text = "ready", summary.get("headline") or "No changes from compression"
+        else:
+            count = result.get("message_count")
+            kind = "compacted"
+            text = summary.get("headline") or (
+                f"Compressed context: {count} messages retained" if count is not None else "Context compression complete")
+        _, sid = key
+        authority = pending.connection.authority
+        live = authority.sessions.get(sid)
+        # A successful receipt attests the caller's control grant. Use the owner's sequenced stream
+        # for that result, including across reconnects. Keep refusal details on the requesting socket.
+        stream = getattr(live, "event_stream", None) if "result" in response else None
+        if refused and disconnected and pending.resumed and live is not None:
+            from gateway.session_contract import SessionRef
+            from persistence.core.errors import AuthorityRefusal
+            try:
+                authority.authorize(pending.connection.actor, SessionRef(authority.profile_id, sid), "session:control")
+            except AuthorityRefusal:
+                pass
+            else:
+                stream = live.event_stream
+                text = "Context compression failed"
+
+        def publish(event_type, payload):
+            if stream is not None:
+                # This manual result belongs to the chat, independent of any turn starting meanwhile.
+                stream.publish(sid, payload, event_type=event_type, execution={})
+            elif not disconnected:
+                event = {"type": event_type, "session_id": sid, "payload": payload}
+                if pending.replay_epoch is not None:
+                    event["replay_epoch"] = pending.replay_epoch
+                self.transport.write({"jsonrpc": "2.0", "method": "event", "params": event})
+
+        publish("status.update", {"kind": kind, "text": text})
+        if refused or summary.get("aborted"):
+            # The ready edge consumes Desktop's pending state and adds the result to the chat.
+            # Replace its generic completion toast with the same result at the error level.
+            publish("notification.show", {"key": f"session-compress:{sid}", "level": "error",
+                                          "kind": "ttl", "text": text, "ttl_ms": 5000})
+
     async def dispatch_one(self, req: Any) -> None:
         """Dispatch one request and write its inline reply."""
         req_id = req.get("id") if isinstance(req, dict) else None
         req_method = req.get("method") if isinstance(req, dict) else None
         transport = self.transport
         assert transport is not None  # lanes start only after handle_ws binds the transport
+        client = getattr(transport, "client_identity", None) or {}
+        desktop_compress = req_id is not None and client.get("kind") == "desktop" and _starts_compress(req)
+        # The pending receipt's follow-up read has no open/activation options. An unrelated tab
+        # activation overtaking it must not consume the compression's completion event.
+        params = req.get("params") if isinstance(req, dict) else None
+        snapshot_read = (req_method == "session.resume" and isinstance(params, dict)
+                         and params.get("source") == "desktop"
+                         and params.keys() <= {"session_id", "profile", "source"})
+        destination = (_compression_destination(self.authority_connection, req)
+                       if desktop_compress or (snapshot_read and self.desktop_compressions) else None)
+        pending = self.desktop_compressions.get(destination[1]) if snapshot_read and destination else None
         # dispatch() may schedule long handlers on the pool; it returns None then and the worker
         # writes the response itself via transport.write (a separate thread, so that is the safe
         # path). Inline handlers return the response dict, written here from the loop.
@@ -729,7 +875,10 @@ class _WSDispatchLanes:
         received_at, receipt_seq = stamp if isinstance(stamp, tuple) else (stamp, 0)
         try:
             with presence_receipt_time(received_at, receipt_seq):
-                resp = await _dispatch_request(self.authority_connection, req, req_method, transport)
+                if desktop_compress and destination is not None:
+                    resp = await self._dispatch_desktop_compression(req, *destination)
+                else:
+                    resp = await _dispatch_request(self.authority_connection, req, req_method, transport)
         # health: allow BLE001 -- dispatch boundary: logs the traceback (_log.exception) and answers -32603
         except Exception:
             self.dispatch_crashes += 1
@@ -740,6 +889,12 @@ class _WSDispatchLanes:
         if resp is not None:
             await self.reply(resp, "send_failed_after_response",
                              "ws response send failed peer=%s id=%s method=%s", self.peer, req_id, req_method)
+            if pending is not None and "result" in resp:
+                # The canonical Desktop resumes after the pending receipt, before it arms its UI
+                # notice. Send the terminal event only after that reply has gone onto the wire.
+                pending.resumed = True
+                pending.replay_epoch = resp.get("result", {}).get("replay_epoch")
+                self._finish_desktop_compression(destination[1], pending)
 
     # -- lanes -------------------------------------------------------------------------------------
 
@@ -1091,6 +1246,11 @@ class _WSDispatchLanes:
             await asyncio.sleep(0)  # a finished lane leaves the set in its callback: without a yield this never ends
             if stalled:
                 break
+        # The Desktop may reconnect with its pending notice still armed. Let the authoritatively
+        # completed mutation publish to the session stream even after this viewer has detached.
+        for key, pending in tuple(self.desktop_compressions.items()):
+            pending.disconnected = True
+            self._finish_desktop_compression(key, pending)
         getattr(self, "_received_at", {}).clear()
 
     async def _end_dispatcher(self, stalled: bool) -> None:

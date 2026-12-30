@@ -7,7 +7,7 @@ import { IncrementalSpeechSentenceBuffer } from '@/lib/speech-text'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { cachedVoiceAck, warmVoiceAcks } from '@/lib/voice-ack-cache'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
-import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
+import { DOUBT_SOUND_MS, monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
 import {
   isVoiceReplyAudible,
@@ -117,6 +117,9 @@ const INTERRUPT_SETTLE_TIMEOUT_MS = 5_000
  *  it heard speech) unless it is shorter than this. */
 const METER_FAILURE_MIN_CLIP_MS = 750
 
+/** How long the playback layer takes to report a reply it was told to stop. */
+const REPLY_SETTLE_MS = 50
+
 /** A listening take that opens this soon after a reply finished playing can
  *  still hear it: speaker latency (Bluetooth, the OS mixer) and room reverb
  *  keep the reply's last words audible after playback reports done. Such a
@@ -145,6 +148,23 @@ function heardOwnReply(transcript: string, take: MicRecording, takeEndedAt: numb
   const audible = audibleSpeechBetween(heardAt - POST_PLAYBACK_ECHO_WINDOW_MS, heardAt)
 
   return Boolean(audible) && isTtsEcho(transcript, audible)
+}
+
+/** A short sound over the reply was the user after all: words that fit into it and that the reply
+ *  did not say just then. A stop command always counts. */
+function isDoubtAnswered(heard: string, spoken: string): boolean {
+  const words = heard.trim().toLowerCase().replace(/[\s.,!?]+$/, '')
+
+  if (isVoiceStopCommand(heard)) {
+    return true
+  }
+
+  return (
+    words !== '' &&
+    !spoken.toLowerCase().includes(words) &&
+    !isTtsEcho(heard, spoken) &&
+    !saysMoreThanWasHeard(heard, DOUBT_SOUND_MS)
+  )
 }
 
 /** The transcript holds more words than the take has sound for: a caption speech-to-text made up for
@@ -922,7 +942,7 @@ export function useVoiceConversation({
    * fall back to normal listening.
    */
   const submitCapturedUtterance = useCallback(
-    async (audio: Blob | null, take: ListenTake | null) => {
+    async (audio: Blob | null, take: ListenTake | null, heard: null | string = null) => {
       const echoSource = bargeEchoTextRef.current
       const conversation = conversationRef.current
 
@@ -1000,7 +1020,7 @@ export function useVoiceConversation({
         // Same readiness barrier as handleTurn (inside transcribeTake): the
         // barge capture transcribes with the warm-up issued when this
         // conversation last started listening.
-        const transcript = await transcribeTake(audio, take, conversation, live)
+        const transcript = heard ?? (await transcribeTake(audio, take, conversation, live))
 
         if (transcript === null) {
           return
@@ -1162,6 +1182,54 @@ export function useVoiceConversation({
       return
     }
 
+    const replyHeard = (duringPlayback: boolean) => {
+      // Snapshot what the capture can hold before playback is cut: the text
+      // audible within the recorder's pre-roll, which spans a gap between
+      // sentences. Queued or failed text never played, so it is not echo.
+      // The WS relay streams PCM with no per-sentence text: when nothing of
+      // this reply was attributed, a trip while audio flows compares the
+      // reply as a whole.
+      const now = Date.now()
+      const replyStartedAt = replySpeechStartedAtRef.current
+      const attributed = replyStartedAt !== null && audibleSpeechBetween(replyStartedAt, now) !== ''
+      const audible = audibleSpeechBetween(now - BARGE_ECHO_WINDOW_MS, now)
+      const wholeReply = duringPlayback && !attributed ? (pendingResponse()?.text ?? '') : ''
+
+      return audible || wholeReply
+    }
+
+    const cutReply = (spoken: string) => {
+      bargeEchoTextRef.current = spoken
+      bargeCapturePendingRef.current = true
+      bargedRef.current = true
+      ackGate.stopWatching()
+      markVoicePlaybackInterrupted()
+      stopVoicePlayback()
+      // Mid-generation: the transcript decides (submitCapturedUtterance): an aside joins the
+      // running turn, a cancel interrupts it.
+      bargedMidTurnRef.current = busyRef.current
+    }
+
+    // A short sound the reply's echo may have made. The reply goes on; its words, if it had any the
+    // reply did not just say, interrupt after all ("stop").
+    const hearDoubt = async (audio: Blob, spoken: string) => {
+      const heard = conversation && (await onTranscribeAudio?.(audio, conversation.owner).catch(() => ''))
+
+      if (!heard || !isDoubtAnswered(heard, spoken) || conversationRef.current !== conversation) {
+        return
+      }
+
+      if (statusRef.current === 'speaking' && !bargeCapturePendingRef.current && !mutedRef.current) {
+        stopBargeMonitorRef.current?.()
+        cutReply(spoken)
+        // The stopped reply settles first, as it does under a capture that is still running.
+        await new Promise(resolve => window.setTimeout(resolve, REPLY_SETTLE_MS))
+        bargeCapturePendingRef.current = false
+        stopBargeMonitorRef.current = null
+        void submitCapturedUtterance(audio, null, heard.trim())
+      }
+    }
+
     stopBargeMonitorRef.current = monitorSpeechDuringPlayback({
       isPlaying: () => $voicePlayback.get().status === 'speaking',
       thresholdMultiplier: $bargeInThresholdMultiplier.get(),
@@ -1172,23 +1240,7 @@ export function useVoiceConversation({
       // The mic heard the user over the reply: mute it now, ahead of the barge-in confirming.
       silencePlayback: silenced => silenceVoicePlayback(silenced),
       onSpeech: duringPlayback => {
-        // Snapshot what the capture can hold before playback is cut: the text
-        // audible within the recorder's pre-roll, which spans a gap between
-        // sentences. Queued or failed text never played, so it is not echo.
-        // The WS relay streams PCM with no per-sentence text: when nothing of
-        // this reply was attributed, a trip while audio flows compares the
-        // reply as a whole.
-        const now = Date.now()
-        const replyStartedAt = replySpeechStartedAtRef.current
-        const attributed = replyStartedAt !== null && audibleSpeechBetween(replyStartedAt, now) !== ''
-        const audible = audibleSpeechBetween(now - BARGE_ECHO_WINDOW_MS, now)
-        const wholeReply = duringPlayback && !attributed ? (pendingResponse()?.text ?? '') : ''
-        bargeEchoTextRef.current = audible || wholeReply
-        bargeCapturePendingRef.current = true
-        bargedRef.current = true
-        ackGate.stopWatching()
-        markVoicePlaybackInterrupted()
-        stopVoicePlayback()
+        cutReply(replyHeard(duringPlayback))
 
         // Stream the interruption from its onset (the shared mic's pre-roll
         // holds the words that tripped the monitor).
@@ -1198,10 +1250,6 @@ export function useVoiceConversation({
           take.speechStarted()
           stopBargePcmRef.current = mic.onPcm(take.pushPcm)
         }
-
-        // Mid-generation: the transcript decides (submitCapturedUtterance): an aside joins the
-        // running turn, a cancel interrupts it.
-        bargedMidTurnRef.current = busyRef.current
       },
       onUtterance: audio => {
         const take = bargeTakeRef.current
@@ -1216,9 +1264,18 @@ export function useVoiceConversation({
         }
 
         void submitCapturedUtterance(audio, take)
+      },
+      onDoubt: audio => {
+        const spoken = replyHeard(true)
+        stopBargeMonitorRef.current = null
+        void reopenMicRef.current()
+
+        if (audio) {
+          void hearDoubt(audio, spoken)
+        }
       }
     })
-  }, [ackGate, listener, pendingResponse, submitCapturedUtterance])
+  }, [ackGate, listener, onTranscribeAudio, pendingResponse, submitCapturedUtterance])
 
   // Unmuted while the turn runs: mute closed the mic. Open it again, then listen for interruptions
   // on it. A mic that will not open is reported by the next listening start.

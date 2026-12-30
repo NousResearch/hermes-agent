@@ -79,6 +79,7 @@ function hostAction(
     get defaults() {
       return inChromiumAppWindow() ? native : tab
     },
+    everyDefault: [...native, ...tab],
     // Alt+letter has no Cmd/Ctrl, so it needs the editable-target opt-in to
     // fire from the composer the way the native ⌘/Ctrl chord does. Fixed, not
     // keyed on the window kind: a user's Alt rebind outlives a move into an
@@ -107,6 +108,8 @@ export interface KeybindActionMeta {
   category: KeybindCategory
   /** Default combos. Empty = shipped unbound (user can assign one). */
   defaults: readonly string[]
+  /** Its defaults in every kind of browser window, when `defaults` follows the window. */
+  everyDefault?: readonly string[]
   /** Display label for CONTRIBUTED actions (built-ins use i18n). */
   label?: string
   /**
@@ -149,6 +152,7 @@ function browserTabUnboundAction(
     get defaults() {
       return yieldsToBrowserTab && !inChromiumAppWindow() ? [] : native
     },
+    everyDefault: native,
     ...(options.passthrough ? { passthrough: true as const } : {})
   }
 }

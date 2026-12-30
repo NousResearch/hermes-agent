@@ -218,9 +218,13 @@ function hasWordEraseModifier(event: KeyboardEvent): boolean {
 
 /** The actions bound to `combo` that this window offers, or undefined when none. An action it does
  *  not offer (e.g. the statusbar toggle in the redesign) never claims its chord, so the key reaches
- *  the next action or the page untouched instead of being swallowed as a silent no-op. */
-function offeredActionsFor(combo: string): string[] | undefined {
-  const offered = $comboIndex.get().get(combo)?.filter(keybindActionAvailable)
+ *  the next action or the page untouched instead of being swallowed as a silent no-op. Nor does Edit
+ *  in a text field, where it never runs. */
+function offeredActionsFor(combo: string, target: EventTarget | null): string[] | undefined {
+  const offered = $comboIndex
+    .get()
+    .get(combo)
+    ?.filter(id => keybindActionAvailable(id) && !(id === 'view.editPreview' && isEditableTarget(target)))
 
   return offered?.length ? offered : undefined
 }
@@ -799,7 +803,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      const actionIds = offeredActionsFor(combo)
+      const actionIds = offeredActionsFor(combo, event.target)
 
       // Unbound printable → type-to-focus. Bound chords (shift+n, …) win above.
       if (!actionIds) {

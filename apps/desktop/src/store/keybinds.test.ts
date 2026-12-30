@@ -122,6 +122,22 @@ describe('keybinds store persist vs late-registered contributed actions', () => 
     expect(result.current).toMatch(/E$/)
   })
 
+  it('keeps the shipped order for a saved binding that still lists the default', async () => {
+    const { $comboIndex, conflictsFor, setBinding } = await import('./keybinds')
+
+    setBinding('session.new', ['mod+n', 'mod+alt+y'])
+    setBinding('profile.switch.1', ['ctrl+1', 'mod+alt+u'])
+
+    // New agent answers first on the Agents page, and tab numbers before profiles.
+    expect($comboIndex.get().get('mod+n')).toEqual(['agents.new', 'session.new'])
+    expect($comboIndex.get().get('mod+1')?.slice(0, 2)).toEqual(['view.tabSlot.1', 'profile.switch.1'])
+    expect(conflictsFor('session.new', 'mod+n')).toEqual([])
+
+    // The chord it was really moved to is the user's.
+    setBinding('session.new', ['mod+n', 'mod+e'])
+    expect($comboIndex.get().get('mod+e')).toEqual(['session.new', 'view.editPreview'])
+  })
+
   it('treats Backspace and Delete during capture as a cleared binding', async () => {
     const keybinds = await import('./keybinds')
 

@@ -1,8 +1,14 @@
 """A credential whose value has a space in it is masked to the end of its line in env dumps and .env reads."""
+import json
+
 import pytest
 
-from agent.redact import _should_redact_assignment, redact_terminal_output, register_vault_redaction_value
+from agent.redact import (
+    _should_redact_assignment, redact_code_output, redact_for_egress, redact_terminal_output,
+    register_vault_redaction_value)
+from agent.redact_secret_sources import publish_secret_source_values, redact_secret_source_values
 from agent.redaction.env_lines import mask_env_values_with_spaces
+from hermes_constants import get_hermes_home
 
 SECRET = "live-token-should-not-leak"
 KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
@@ -29,6 +35,13 @@ KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
     f"DB_PASSWORD= first {SECRET}",
     f"DB_PASSWORD=\t first {SECRET}",
     f'DB_PASSWORD= "first {SECRET}"',
+    # Under an AUTHORIZATION name a setting word or a scheme is one only while it stands alone.
+    f"MCP_AUTHORIZATION=enabled {SECRET}",
+    f"MCP_AUTHORIZATION=yes {SECRET}",
+    f"MCP_AUTHORIZATION=Negotiate $2b$12${SECRET}",  # starts like a reference, is none
+    f"MCP_AUTHORIZATION='true {SECRET}'",
+    f"MCP_AUTHORIZATION=Negotiate {SECRET}",
+    f'MCP_AUTHORIZATION="Basic {SECRET}"',
 ])
 def test_value_is_masked_to_end_of_line(command, line):
     masked = redact_terminal_output(f"{line}\nPATH=/usr/bin\nHOME=/home/u", command, force=True)
@@ -97,6 +110,8 @@ def test_numbered_file_lines_are_masked(command):
     ("cat ~/.bashrc", "export SSH_AUTH_SOCK=$(gpgconf --list-dirs agent-ssh-socket)"),
     ("cat ~/.bashrc", "export SSH_AUTH_SOCK=$(ls -t $(find /tmp -name agent) | head -1)"),
     ("cat ~/.bashrc", "export AUTH_TOKEN=$OTHER && echo ok"),
+    ("cat ~/.bashrc", 'export MCP_AUTHORIZATION="Bearer $MCP_TOKEN"'),
+    ("cat ~/.bashrc", 'export MCP_AUTHORIZATION="Basic $(cat /run/basic-auth)"'),
     ("cat ~/.bashrc", 'export SSH_KEY="$HOME/.ssh/id_ed25519"; ssh-add "$SSH_KEY"'),
     ("cat ~/.bashrc", 'export SSH_KEY="$HOME"/.ssh/id_ed25519 # deploy key'),
 ])
@@ -127,6 +142,60 @@ def test_words_after_a_registered_value_are_masked(command, key, form):
     masked = redact_terminal_output(text, command, force=True)
     assert SECRET not in masked and "made-up" not in masked
     assert masked.endswith("\nNOTE=tok_«redacted-vault-secret» tail note")
+
+
+SETTINGS = ["enabled", "disabled", "required", "optional", "1", "0", "Basic", "Bearer", "Negotiate", '""', "''", '"enabled"']
+
+
+@pytest.mark.parametrize("command", ["env", "cat .env", "python3 -c x"])
+@pytest.mark.parametrize("value", [*SETTINGS, ""])
+def test_authorization_setting_stays_readable(command, value):
+    text = f"REQUIRE_AUTHORIZATION={value}\nPATH=/usr/bin\nAUTHORIZATION={value}\nHOME=/home/u"
+    for end in ("\n", "\r\n", " \n"):  # execute_code judges the whole rest of the line
+        shown = text.replace("\n", end)
+        assert redact_terminal_output(shown, command, force=True) == shown
+        assert redact_code_output(shown, force=True) == shown
+
+
+@pytest.mark.parametrize("line", ["AUTHORIZATION=", "AUTHORIZATION =", "AUTHORIZATION = ", "AUTHORIZATION=  # set in the vault"])
+def test_empty_authorization_keeps_the_next_line(line):
+    text = f"{line}\nPATH=/usr/bin"
+    assert redact_terminal_output(text, "cat .env", force=True) == text
+
+
+@pytest.mark.parametrize("quote", ['"', "'", ""])
+@pytest.mark.parametrize("equals", ["=", " = "])
+def test_bearer_token_in_a_chat_reply_is_still_found_by_the_bearer_sweep(quote, equals):
+    text = f"run: export MCP_AUTHORIZATION{equals}{quote}Bearer {SECRET}{quote}"
+    assert redact_for_egress(text) == text.replace(SECRET, "[redacted]")
+
+
+@pytest.mark.parametrize("line", [
+    json.dumps({"command": f'export MCP_AUTHORIZATION="Bearer {SECRET}"'}),
+    json.dumps(json.dumps({"command": f'export MCP_AUTHORIZATION="Bearer {SECRET}"'})),
+    f'MCP_AUTHORIZATION = f"Bearer {SECRET}"',
+    f"MCP_AUTHORIZATION=$'Bearer {SECRET}'",
+    f"MCP_AUTHORIZATION=`Bearer {SECRET}`",
+], ids=["json", "json-in-json", "f-string", "ansi-c", "backtick"])
+def test_bearer_token_behind_other_quotes_is_still_found_by_the_bearer_sweep(line):
+    assert redact_for_egress(line) == line.replace(SECRET, "[redacted]")
+
+
+def test_blanks_before_a_masked_value_are_kept():
+    assert redact_terminal_output(f"DB_PASSWORD= \tfirst {SECRET}", "env", force=True) == "DB_PASSWORD= \t***"
+
+
+@pytest.mark.parametrize("value", [SECRET, f"Bearer {SECRET}", f"enabled {SECRET}", "hunter2"])
+def test_authorization_credential_is_masked(value):
+    for hide in (lambda t: redact_terminal_output(t, "env", force=True), lambda t: redact_code_output(t, force=True)):
+        assert value.split()[-1] not in hide(f"MCP_AUTHORIZATION={value}\nPATH=/usr/bin")
+
+
+def test_authorization_setting_from_a_secret_source_is_not_registered():
+    publish_secret_source_values(get_hermes_home(), {
+        "REQUIRE_AUTHORIZATION": "required", "AUTHORIZATION": "disabled", "MCP_AUTHORIZATION": "strict-mode"})
+    text = "this field is required, that one is disabled"
+    assert redact_secret_source_values(text) == text
 
 
 def test_other_commands_keep_their_assignments():

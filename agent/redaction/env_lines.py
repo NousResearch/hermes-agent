@@ -19,8 +19,19 @@ _LINE_RE = re.compile(
     re.MULTILINE)
 _GENERAL_VALUE_RE = re.compile(r"""(['"]?)(\S+)\1""")  # the value as the general pass (_ENV_ASSIGN_RE) reads it
 _AUTH_SCHEMES = ("bearer", "basic")
+# What stands alone under a name ending in ``AUTHORIZATION`` and is no credential: a setting (``REQUIRE_AUTHORIZATION=1``),
+# a scheme without its token, nothing.
+_SETTING_RE = re.compile(
+    r"""\s*+(['"]?)(?:true|false|yes|no|on|off|null|none|[01]|enabled|disabled|required|optional|basic|bearer|negotiate)?\1\s*""",
+    re.IGNORECASE)
 _REPLACED = "«redacted"  # how the marker starts that stands for a registered value
 _OPAQUE_VALUE = "0" * 32  # what such a marker stands for: a credential under any name that can hold one
+
+
+def gate_name(name: str, value: str) -> str:
+    """The name to judge *value* under. Only where a whole line is read is ``*AUTHORIZATION`` a credential name: the general
+    pass would hide the first word (``Bearer``) and with it what the header passes need to find the token."""
+    return "AUTH" if name.endswith("AUTHORIZATION") and not _SETTING_RE.fullmatch(value) else name
 
 
 @as_read
@@ -36,21 +47,25 @@ def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *
         first, *rest = body.split()
         quote = first[0] if first[0] in "'\"" else ""
         open_quote = bool(quote) and (len(first) == 1 or first[-1] != quote)
+        name = gate_name(key, body)
         # The key-block pass needs the BEGIN line to find the lines below it.
-        if not rest or "PRIVATE KEY" in body:
+        if not (rest or name != key) or "PRIVATE KEY" in body or (env_file and blanks and first[0] == "#"):
             return m[0]
-        # In a file a ``#`` starts a comment after one word, and after blanks with no word before it.
-        if env_file and ((blanks and first[0] == "#") or (rest[0].startswith("#") and not open_quote)):
-            return m[0]
+        if env_file and rest and rest[0].startswith("#") and not open_quote:  # a comment after one word
+            if gate_name(key, first) == key:
+                return m[0]
+            body, rest = first, []
         bare = first.strip("'\"")
         # A file's quotes are shell syntax; ``env`` prints a value raw: a quote that closes inside the word is data.
         judged = [next(_GENERAL_VALUE_RE.finditer(first))[2] if env_file else first if open_quote else bare]
-        if bare.lower() in _AUTH_SCHEMES:
+        if rest and name != key and _SETTING_RE.fullmatch(bare):  # the words after it decide, a file may refer to them
+            judged = [rest[0].strip("'\"") if env_file and rest[0].startswith("$") else body]
+        elif rest and bare.lower() in _AUTH_SCHEMES:
             judged.append(rest[0].strip("'\""))
         judged = [_OPAQUE_VALUE if _REPLACED in word else word for word in judged]
-        if not any(should_redact(key, word, check_keyword=True) for word in judged):
+        if not any(should_redact(name, word, check_keyword=True) for word in judged):
             return m[0]
-        if not open_quote or body[-1] != quote:
+        if (rest and not open_quote) or body[-1] != quote:
             quote = ""
         return f"{head}{key}={blanks}{quote}***{quote}{value[len(body):]}"
 

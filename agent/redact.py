@@ -26,7 +26,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
-from agent.redaction.env_lines import mask_env_values_with_spaces
+from agent.redaction.env_lines import gate_name, mask_env_values_with_spaces
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.file_reads import file_read_operands, prints_a_file
 from agent.redaction.gates import (
@@ -448,9 +448,8 @@ def _has_password_keyword(key: str) -> bool:
 
 # Tool-defined env names that glue the keyword onto a prefix with no separator, so the
 # word-boundary test can never see it: libpq's ``PGPASSWORD``, MySQL's ``MYSQL_PWD`` (bare
-# ``PWD`` is the shell's working directory, so only this exact name), sshpass's ``SSHPASS``. Also an env
-# name ending in ``AUTHORIZATION`` (upper case only: ``authorization: required`` is prose or a config word).
-_GLUED_CREDENTIAL_ENV_RE = re.compile(r"PGPASSWORD|MYSQL_PWD|SSHPASS|(?-i:(?:[A-Z0-9_]*_)?AUTHORIZATION)", re.IGNORECASE)
+# ``PWD`` is the shell's working directory, so only this exact name), sshpass's ``SSHPASS``.
+_GLUED_CREDENTIAL_ENV_RE = re.compile(r"PGPASSWORD|MYSQL_PWD|SSHPASS", re.IGNORECASE)
 
 
 def _is_glued_credential_env(key: str) -> bool:
@@ -1817,7 +1816,7 @@ def _mask_env_dump_line(m: "re.Match[str]", mask_env) -> str:
     prefix, key, value = m.groups()
     quote = value[0] if len(value) > 1 and value[0] in "'\"" and value[-1] == value[0] else ""
     inner = value[1:-1] if quote else value
-    if _should_redact_assignment(key, inner, check_keyword=True):
+    if _should_redact_assignment(gate_name(key, inner), inner, check_keyword=True):
         return f"{prefix}{key}={quote}{_mask_token(inner)}{quote}"
     return _ENV_ASSIGN_RE.sub(mask_env, m.group(0))
 

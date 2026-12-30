@@ -134,22 +134,25 @@ describe('createSessionRpcDispatcher: fail closed', () => {
 })
 
 describe('createSessionRpcDispatcher: exact owner rungs', () => {
-  it.each(['rt-omar', 'stored-omar'])(
-    "sends a loaded chat's request (%s) to the machine it was loaded from, not to another copy of it",
-    async session_id => {
-      const studio = { connectionId: 'studio', profile: 'omar' }
-      setSessions([makeSessionInfo({ connection_id: 'local', id: 'stored-omar', profile: 'omar' })])
-      setSessionOwnerHint('stored-omar', { connectionId: 'local', profile: 'omar' })
-      const states = new Map([['rt-omar', { owner: studio, storedSessionId: 'stored-omar' }]])
-      gatewayMocks.requestGatewayForAgent.mockRejectedValueOnce(new Error('4001: session not found'))
-      const { request } = dispatcher(undefined, 'stored-omar', states)
+  it.each([
+    ['rt-omar', 'another machine', { connectionId: 'studio', profile: 'omar' }],
+    ['stored-omar', 'another machine', { connectionId: 'studio', profile: 'omar' }],
+    ['rt-omar', 'another agent of this machine', { connectionId: 'local', profile: 'work' }]
+  ])("sends a loaded chat's request (%s) to %s it was loaded from, not to another copy of it", async (session_id, _, loadedFrom) => {
+    setSessions([makeSessionInfo({ connection_id: 'local', id: 'stored-omar', profile: 'omar' })])
+    setSessionOwnerHint('stored-omar', { connectionId: 'local', profile: 'omar' })
+    const states = new Map([['rt-omar', { owner: loadedFrom, storedSessionId: 'stored-omar' }]])
+    gatewayMocks.requestGatewayForAgent.mockRejectedValueOnce(new Error('4001: session not found'))
+    const { request } = dispatcher(undefined, 'stored-omar', states)
 
-      await expect(request('process.list', { session_id })).rejects.toThrow('session not found')
-      expect(gatewayMocks.requestGatewayForAgent.mock.calls[0].slice(0, 2)).toEqual(['studio', 'omar'])
-      // The reload after a lost session asks the same machine again.
-      expect(sessionMocks.requestSessionResume).toHaveBeenCalledWith('stored-omar', studio)
-    }
-  )
+    await expect(request('process.list', { session_id })).rejects.toThrow('session not found')
+    expect(gatewayMocks.requestGatewayForAgent.mock.calls[0].slice(0, 2)).toEqual([
+      loadedFrom.connectionId,
+      loadedFrom.profile
+    ])
+    // The reload after a lost session asks the same copy again.
+    expect(sessionMocks.requestSessionResume).toHaveBeenCalledWith('stored-omar', loadedFrom)
+  })
 
   it('routes by the connection-tagged row when the hint is gone (runtime id translated to the stored id)', async () => {
     setSessions([makeSessionInfo({ connection_id: 'local', id: 'stored-omar', profile: 'omar' })])

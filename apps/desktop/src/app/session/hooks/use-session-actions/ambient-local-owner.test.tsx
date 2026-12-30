@@ -173,8 +173,10 @@ describe('untagged resume ambient owner', () => {
     }
   )
 
-  it("remembers the machine whose copy it loads, not the one another copy was opened on before", async () => {
-    const studio = { connectionId: 'studio', profile: 'default' }
+  it.each([
+    { connectionId: 'studio', profile: 'default' },
+    { connectionId: 'local', profile: 'work' }
+  ])('remembers the copy it loads ($connectionId/$profile), not another one opened before', async opened => {
     const primary = { connectionState: 'open', request: vi.fn(async (method: string) => rpcResult(method)) }
     gateways.setPrimaryGateway(primary as never, 'default')
     gateways.setPrimaryGatewayConnection(descriptor('local'))
@@ -189,8 +191,8 @@ describe('untagged resume ambient owner', () => {
         }}
       />
     )
-    await act(() => resume('stored', true, studio))
-    expect(getSessionOwnerHint('stored')).toEqual(studio)
+    await act(() => resume('stored', true, opened))
+    expect(getSessionOwnerHint('stored')).toEqual(opened)
 
     // Both copies known: opening one again leaves only that one, with what was known about it.
     setSessionOwnerHint('stored', { connectionId: 'local', profile: 'default', targetProfile: 'ceo' })

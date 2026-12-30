@@ -769,3 +769,26 @@ it.each([
   expect(alert.textContent!.includes('Couldn’t add')).toBe(!outdated)
   expect(sheet.getByRole<HTMLButtonElement>('button', { name: 'Add agent' }).disabled).toBe(outdated)
 })
+
+it('forgets the model key choice when another copy is cancelled', async () => {
+  api.installed = [{ id: paper.name, name: 'morning' }]
+  api.modelKey = { name: 'OPENROUTER_API_KEY' }
+  const sheet = await details()
+  const box = () => screen.findByRole('checkbox', { name: 'Use my model key for this agent' })
+  fireEvent.click(sheet.getByRole('button', { name: 'Add another copy' }))
+  fireEvent.click(await box())
+  expect((await box()).getAttribute('aria-checked')).toBe('true')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('checkbox')).toBeNull())
+  fireEvent.click(sheet.getByRole('button', { name: 'Add another copy' }))
+  expect((await box()).getAttribute('aria-checked')).toBe('false')
+})
+it('keeps the model key choice when only the name was taken', async () => {
+  api.modelKey = { name: 'OPENROUTER_API_KEY' }
+  const sheet = await details()
+  fireEvent.click(sheet.getByRole('checkbox'))
+  fireEvent.click(sheet.getByRole('button', { name: 'Add agent' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
+  expect(sheet.getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
+})

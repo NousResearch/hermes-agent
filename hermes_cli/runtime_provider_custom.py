@@ -185,7 +185,7 @@ def _warn_model_key_withheld(model_cfg: dict[str, Any], base_url: str, api_key: 
 
 
 def _entry_url(entry: dict[str, Any]) -> str:
-    return next((_clean(entry.get(k)) for k in ("api", "url", "base_url") if _clean(entry.get(k))), "")
+    return next((v.strip() for k in ("api", "url", "base_url") if isinstance((v := entry.get(k)), str) and v.strip()), "")
 
 
 # ── field lifting shared by ``providers:`` and legacy ``custom_providers:`` entries ────────
@@ -416,7 +416,7 @@ def startup_pin_keeps_prefix(
     if pin_id == "auto":
         return False
     if isinstance(user_providers, dict):
-        block = user_providers.get(pin_raw)
+        block = user_providers.get(pin_raw.lower())
         if isinstance(block, dict) and not is_provider_enabled(block):
             # Mirror _raise_if_provider_disabled: keep the prefix so runtime refuses the disabled
             # pin instead of rewriting requested_provider to the built-in and bypassing enabled: false.

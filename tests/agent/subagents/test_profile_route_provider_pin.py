@@ -86,15 +86,16 @@ def test_profile_model_request_reads_bare_custom_base_url_from_caller_cfg(monkey
     assert (with_url["target_model"], with_url["requested"]) == ("hf:zai-org/GLM-5.3-Flash", None)
 
 
-def test_profile_route_refuses_disabled_alias_named_provider_instead_of_routing_to_builtin(monkeypatch):
-    """A disabled ``providers.glm`` block must still fail closed rather than silently routing to
-    built-in ``zai`` when ``ZAI_API_KEY`` is set."""
-    monkeypatch.setenv("ZAI_API_KEY", "sk-zai-test-key-1234567890")
+@pytest.mark.parametrize("pin", ["glm", "GLM"])
+def test_profile_route_refuses_disabled_alias_named_provider_instead_of_routing_to_builtin(monkeypatch, pin):
+    """A disabled ``providers.glm`` block must still fail closed (regardless of pin casing) rather
+    than silently routing to built-in ``zai`` even when the profile's own ``.env`` has ``ZAI_API_KEY``."""
     monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
-    home = Path(get_hermes_home()) / "profiles" / "disabled-glm"
+    home = Path(get_hermes_home()) / "profiles" / f"disabled-{pin}"
     home.mkdir(parents=True)
+    (home / ".env").write_text("ZAI_API_KEY=sk-zai-test-key-1234567890\n")
     (home / "config.yaml").write_text(
-        "model:\n  default: zai:glm-4.5\n  provider: glm\n"
+        f"model:\n  default: zai:glm-4.5\n  provider: {pin}\n"
         "providers:\n  glm:\n    base_url: http://127.0.0.1:9/v1\n    enabled: false\n")
     with pytest.raises(routes.DelegationRouteError, match="disabled in config"):
         routes._profile_route(home)

@@ -83,7 +83,12 @@ describe('chat setting policy', () => {
     expect(rows.length).toBeGreaterThan(12)
     expect(rows.flatMap(keysOf).filter(key => !settingPlace(key))).toEqual([])
     // A row marked as a link is one: asking for it never puts a live control in the reply.
-    expect(rows.filter(row => row.includes('**Link:**')).flatMap(keysOf).filter(chatMayChangeSetting)).toEqual([])
+    expect(
+      rows
+        .filter(row => row.includes('**Link:**'))
+        .flatMap(keysOf)
+        .filter(chatMayChangeSetting)
+    ).toEqual([])
     expect(settingHref(settingPlace('providers')!)).toContain('pview=keys')
   })
 })

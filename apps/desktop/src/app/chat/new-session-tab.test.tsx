@@ -360,7 +360,7 @@ describe('an agent card "+" that stacks a tab', () => {
     expect(creates()).toHaveLength(4)
   })
 
-  it("a project's repeated \"+\" goes back to its blank tab and leaves no phantom New chat behind", async () => {
+  it('a project\'s repeated "+" goes back to its blank tab and leaves no phantom New chat behind', async () => {
     const releases = holdCreates()
     const openNewSessionTile = mountPlusActions()
     const target = { claimPendingProject: true, profile: NEW.profile, route: NEW }
@@ -392,7 +392,7 @@ describe('an agent card "+" that stacks a tab', () => {
     expect(creates()).toHaveLength(2)
   })
 
-  it("a project's \"+\" opens a new tab once its blank tab was moved to another folder", async () => {
+  it('a project\'s "+" opens a new tab once its blank tab was moved to another folder', async () => {
     let n = 0
     vi.mocked(requestGatewayForAgent).mockImplementation(async () => {
       n += 1

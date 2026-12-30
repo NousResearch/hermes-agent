@@ -56,7 +56,7 @@ describe('composer effort ownership', () => {
     expect($composerReasoningEffort.get()).toBe('')
   })
 
-  it('keeps this window\'s pick when another window saves its own, and when its socket reconnects', async () => {
+  it("keeps this window's pick when another window saves its own, and when its socket reconnects", async () => {
     setComposerSelectionOwner('local', 'default')
     setComposerReasoningEffort('low')
     const key = 'hermes.desktop.composer.reasoning-override.v1.registry.local.default'

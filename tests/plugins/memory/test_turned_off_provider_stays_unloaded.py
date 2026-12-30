@@ -242,6 +242,78 @@ def test_memory_status_and_setup_leave_a_turned_off_pip_provider_unloaded(instal
     assert not load_config()["memory"].get("provider")
 
 
+def _way_back(kind: str) -> str:
+    from hermes_constants import get_hermes_home
+
+    return ("plugins enable notes`" if kind in ("user", "project")
+            else f"by removing 'notes' from plugins.disabled in {get_hermes_home() / 'config.yaml'}.")
+
+
+@pytest.mark.parametrize("picker", [False, True])
+@pytest.mark.parametrize("kind", ALL_KINDS)
+def test_memory_setup_says_how_to_turn_a_turned_off_provider_on(install, capsys, kind, picker):
+    """Named, and through the picker when no other provider is installed."""
+    from hermes_cli import memory_setup
+
+    notes = install(kind)
+    _config(disabled=["notes"])
+
+    memory_setup.memory_command(SimpleNamespace(memory_command="setup", provider=None if picker else "notes"))
+
+    out = capsys.readouterr().out
+    assert "plugins.disabled lists it" in out and _way_back(kind) in out
+    assert "not found" not in out and "No memory provider plugins detected" not in out
+    assert not notes.was_loaded()
+
+
+@pytest.mark.parametrize("selected", ["", "notes"])
+@pytest.mark.parametrize("kind", ALL_KINDS)
+def test_memory_status_lists_a_turned_off_provider_with_the_way_back_once(install, capsys, kind, selected):
+    from hermes_cli import memory_setup
+
+    notes = install(kind)
+    _config(selected=selected, disabled=["notes"])
+
+    memory_setup.cmd_status(SimpleNamespace())
+
+    out = capsys.readouterr().out
+    assert "• notes  (turned off)" in out.split("Installed plugins:")[1]
+    assert out.count(_way_back(kind)) == 1
+    assert not notes.was_loaded()
+
+
+@pytest.mark.parametrize("kind", ALL_KINDS)
+def test_doctor_names_a_way_back_that_works_for_a_turned_off_provider(install, monkeypatch, kind):
+    from hermes_cli import doctor, doctor_state
+    from hermes_constants import get_hermes_home
+
+    notes = install(kind)
+    _config(selected="notes", disabled=["notes"])
+    monkeypatch.setattr(doctor, "HERMES_HOME", get_hermes_home())
+
+    finding = doctor_state._check_memory_provider(False)
+
+    assert len(finding.manual_issues) == 1 and _way_back(kind) in finding.manual_issues[0]
+    assert not notes.was_loaded()
+
+
+def test_memory_setup_and_status_without_a_turned_off_provider_answer_as_before(install, capsys):
+    """Control: nothing installed, then one installed and on."""
+    from hermes_cli import memory_setup
+
+    _config(disabled=["notes"])
+    memory_setup.memory_command(SimpleNamespace(memory_command="setup", provider="notes"))
+    memory_setup.memory_command(SimpleNamespace(memory_command="setup", provider=None))
+    out = capsys.readouterr().out
+    assert "Memory provider 'notes' not found." in out and "No memory provider plugins detected." in out
+
+    install("package")
+    _config(selected="notes")
+    memory_setup.cmd_status(SimpleNamespace())
+    out = capsys.readouterr().out
+    assert "• notes  (no setup needed) ← active" in out and "turned off" not in out
+
+
 @pytest.mark.parametrize("on", [{"selected": "notes"}, {"enabled": ["notes"]}])
 @pytest.mark.parametrize("kind", ALL_KINDS)
 def test_a_turned_on_provider_is_listed_as_available_and_loads(install, kind, on):

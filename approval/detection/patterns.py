@@ -7,6 +7,7 @@ prompting live here.
 import bisect
 import fnmatch
 import functools
+import itertools
 import os
 import re
 import shlex
@@ -30,6 +31,10 @@ from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
+from approval.detection.shell_segments import (
+    _SECOND_READ_RE, _blank_shell_redirections, _iter_quote_context_segments, _detection_reads,
+    _iter_top_level_shell_segments, _shell_command_segment,
+)
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
@@ -489,7 +494,9 @@ def _detect_hardline_command(command: str) -> tuple:
     # benign grep). Only quoted newlines are masked: they are data, and masking keeps quoting intact.
     # Read the floors' sources: the raw command (a body may be a script something runs later) and the
     # body-dropped copies (a body quote can hide a grep after the terminator from the raw read).
-    for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=True):
+    # The quoting verdict alone is taken on the copy with data grep words blanked; the patterns read both.
+    reads = _detection_reads(command)
+    for source in heredoc_scan_sources(reads[-1], _SHELL_NAMES_RE, floors=True):
         if _grep_safe_detection_variant(_mask_quoted_newlines(expand_ansi_c_quotes(source)))[1]:
             return (True, _MALFORMED_EXEC_DESCRIPTION)
     from approval.detection.wrappers import hardline_detection_variants
@@ -500,7 +507,8 @@ def _detect_hardline_command(command: str) -> tuple:
     if "whatif" in command.lower() and not whatif_preview_is_real(command):
         patterns = _HARDLINE_PATTERNS_NO_WHATIF
     capped: list[str] = []
-    for command_variant in hardline_detection_variants(command, capped=capped):
+    for command_variant in itertools.chain.from_iterable(
+            hardline_detection_variants(read, capped=capped) for read in reads):
         variant_lower = command_variant.lower()
         masked_lower: str | None = None
         for pattern_re, description, quote_masked in patterns:
@@ -1193,18 +1201,6 @@ def _shell_segment_tokens(segment: str, start: int) -> list[str] | None:
         return None
 
 
-def _iter_top_level_shell_segments(command: str):
-    """Yield top-level command segments in one left-to-right pass."""
-    start = 0
-    for kind, i, j, quote in _scan_shell(command, comments=True):
-        if kind == "comment" or (kind == "char" and quote is None and command[i] in ";&|\n"):
-            if start < i:
-                yield command[start:i]
-            start = j
-    if start < len(command):
-        yield command[start:]
-
-
 def _interpreter_exec_flag(family: str, args: list[str]) -> str | None:
     """Return an execution-bearing interpreter option, if present."""
     flags, with_arg = _INTERPRETER_EXEC_FLAGS[family], _INTERPRETER_WITH_ARG[family]
@@ -1328,34 +1324,64 @@ def _powershell_command_payload(args: list[str]) -> str | None:
 
 
 def _execution_flag_findings(command: str):
-    """Yield scoped execution mechanisms and any executable payloads."""
+    """Yield scoped execution mechanisms and any executable payloads (may repeat)."""
     for segment in _iter_top_level_shell_segments(command):
-        for start, _, word in _iter_shell_command_word_spans(segment):
-            executable = _deobfuscate_shell_word_for_detection(word)
+        for start, family, name in _iter_exec_words(segment):
             tokens = _shell_segment_tokens(segment, start)
-            executable_name = os.path.basename(executable).lower()
-            family = _interpreter_family(executable)
             if tokens is None:
-                if family is not None or executable_name in _READ_TOOL_EXEC_FLAGS:
+                if family is not None or name in _READ_TOOL_EXEC_FLAGS:
                     yield (_MALFORMED_EXEC_DESCRIPTION, None)
-                continue
-            if not tokens:
-                continue
-            args = tokens[1:]
-            if family and _interpreter_exec_flag(family, args):
-                yield ("script execution via -e/-c flag",
-                       _powershell_command_payload(args) if family == "powershell" else None)
-            elif family and any(token.startswith("<<") for token in args):
-                yield ("script execution via heredoc", None)
-            else:
-                if executable_name in _SHELL_NAMES:
-                    found, payload = _bash_exec_payload(args)
-                    if found:
-                        yield ("shell command via -c/-lc flag", payload)
-                if executable_name in _READ_TOOL_EXEC_FLAGS:
-                    finding = _read_tool_exec_flag(executable_name, args)
-                    if finding:
-                        yield (f"arbitrary program execution via {executable_name} {finding[0]}", finding[1])
+            elif tokens:
+                yield from _command_word_findings(family, name, tokens[1:], tokens)
+    # Only substitutions and redirections can make the second read differ; skip the cost otherwise.
+    if _SECOND_READ_RE.search(command):
+        # A separate bound, so it never exhausts the first read's (run eagerly: no yield under it).
+        # Running out here is an unfinished scan like any other: it propagates and fails closed.
+        with _parser_budget.extra_read_budget():
+            added = list(_nested_read_findings(command))
+        yield from added
+
+
+def _nested_read_findings(command: str):
+    """A second read that only adds findings: a quoted $(...) kept whole, each command lexed up to its
+    own boundary (not through the enclosing `)"`), with and without its redirections, which are not
+    argv (`bash 2>x -c`). Added, not replacing: normalized text can turn `\\)` / `\\>` into operators."""
+    for segment in _iter_quote_context_segments(command):
+        for start, family, name in _iter_exec_words(segment):
+            bounded = _shell_command_segment(segment, start)
+            tokens = _shell_segment_tokens(bounded, 0)
+            argv = _shell_segment_tokens(_blank_shell_redirections(bounded), 0) if tokens else None
+            if argv:
+                yield from _command_word_findings(family, name, argv[1:], tokens)
+
+
+def _iter_exec_words(segment: str):
+    """Yield ``(start, interpreter_family, name)`` for each command word a check below reads; other
+    commands are not lexed at all."""
+    for start, _, word in _iter_shell_command_word_spans(segment):
+        executable = _deobfuscate_shell_word_for_detection(word)
+        name = os.path.basename(executable).lower()
+        family = _interpreter_family(executable)
+        if family or name in _SHELL_NAMES or name in _READ_TOOL_EXEC_FLAGS:
+            yield start, family, name
+
+
+def _command_word_findings(family: str | None, executable_name: str, args: list[str], raw: list[str]):
+    """Findings for one command word: *args* is its argv, *raw* its words with redirections."""
+    if family and _interpreter_exec_flag(family, args):
+        yield ("script execution via -e/-c flag",
+               _powershell_command_payload(args) if family == "powershell" else None)
+    elif family and any(token.startswith("<<") for token in raw[1:]):
+        yield ("script execution via heredoc", None)
+    else:
+        if executable_name in _SHELL_NAMES:
+            found, payload = _bash_exec_payload(args)
+            if found:
+                yield ("shell command via -c/-lc flag", payload)
+        if executable_name in _READ_TOOL_EXEC_FLAGS:
+            finding = _read_tool_exec_flag(executable_name, args)
+            if finding:
+                yield (f"arbitrary program execution via {executable_name} {finding[0]}", finding[1])
 
 
 def _eval_payload(args: list[str]) -> str | None:
@@ -1585,21 +1611,6 @@ def _iter_shell_command_word_spans(command: str):
                 break
             wrapper, options = name, True
             positionals = _COMMAND_WRAPPER_POSITIONAL_ARGS.get(name, 0)
-
-
-def _shell_command_segment(command: str, start: int) -> str:
-    """Bound a candidate to its command, preserving quoted argument bytes. The ``&``/``|`` of a ``2>&1``,
-    ``<&3``, ``>|`` or ``&>`` redirection is part of the command, not a separator."""
-    end = len(command)
-    redirect_end = -1  # end of an unquoted, unescaped `<`/`>` (a quoted or escaped one is a literal)
-    for kind, i, j, quote in _scan_shell(command, start, subst="uq", brace=True, comments=True):
-        if kind == "char" and quote is None and ((command[i] == "&" and (redirect_end == i or command.startswith(">", j))) or (command[i] == "|" and redirect_end == i and command[i - 1] == ">")):
-            continue
-        redirect_end = j if kind == "char" and quote is None and command[i] in "<>" else -1
-        if kind == "comment" or (kind == "char" and quote is None and command[i] in ";&|\n)`"):
-            end = i
-            break
-    return command[start:end].strip()
 
 
 def _command_detection_variants(
@@ -1896,7 +1907,9 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
     capped: list[str] = []
-    for command_variant in _command_detection_variants(command, capped=capped):
+    reads = _detection_reads(command)
+    for command_variant in itertools.chain.from_iterable(
+            _command_detection_variants(read, capped=capped) for read in reads):
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
         for pattern_re, description in patterns:
@@ -1926,7 +1939,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         if _INVISIBLE_UNICODE_DESCRIPTION in only and _HIDDEN_VARIATION_SELECTOR_RE.search(command):
             yield _INVISIBLE_UNICODE_DESCRIPTION
         return
-    for description, _ in _execution_flag_findings_both_reads(command):
+    for description, _ in itertools.chain.from_iterable(map(_execution_flag_findings_both_reads, reads)):
         yield description
     if _is_shell_token_spliced_gateway_lifecycle(command):
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION

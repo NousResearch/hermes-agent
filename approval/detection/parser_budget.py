@@ -42,10 +42,11 @@ class ParserBudgetExceeded(Exception):
 
 
 class _Budget:
-    __slots__ = ("memo", "remaining")
+    __slots__ = ("extra", "limit", "memo", "remaining")
 
     def __init__(self, limit: int) -> None:
-        self.remaining = limit
+        self.limit = self.remaining = limit
+        self.extra: _Budget | None = None  # the one bound all of this call's extra reads share
         # (fn, *args) -> result of a pure scanner call: every command-start and word pass re-asks
         # for the same substitution ends and command words, and only a fresh call is real work.
         self.memo: dict[tuple, object] = {}
@@ -63,6 +64,26 @@ def parser_budget(command: str):
         yield
         return
     token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command)))
+    try:
+        yield
+    finally:
+        _active.reset(token)
+
+
+@contextlib.contextmanager
+def extra_read_budget():
+    """Charge an additional read to its own bound, so it cannot use up the main scan's: ONE per
+    detection call, half as large, with the same memo (a call costs at most 1.5 budgets). A no-op
+    outside a detection call. Do not ``yield`` out of a generator while inside it."""
+    budget = _active.get()
+    if budget is None:
+        yield
+        return
+    if budget.extra is None:
+        budget.extra = _Budget(budget.limit // 2)
+        budget.extra.memo = budget.memo
+        budget.extra.extra = budget.extra  # a nested extra read spends the same bound
+    token = _active.set(budget.extra)
     try:
         yield
     finally:

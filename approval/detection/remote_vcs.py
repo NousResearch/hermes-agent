@@ -11,11 +11,13 @@ branches as normal work. Each description is the approval key ``command_allowlis
 """
 
 import importlib
+import itertools
 import re
 
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.git_options import _GIT_PUSH_ARGS
 from approval.detection.patterns import _CMDPOS, _RE_FLAGS, _SCAN_INCOMPLETE_DESCRIPTION, _lower_preserving_flags
+from approval.detection.shell_segments import _detection_reads
 from approval.detection.wrappers import hardline_detection_variants
 
 def _legacy_git_anchored_push() -> str:
@@ -138,7 +140,7 @@ def detect_remote_writes(command: str) -> list[str]:
     found: dict[str, None] = {}
     try:
         with _parser_budget.parser_budget(command):
-            for variant in hardline_detection_variants(command):
+            for variant in itertools.chain.from_iterable(map(hardline_detection_variants, _detection_reads(command))):
                 lowered = _lower_preserving_flags(variant)
                 found.update((description, None) for pattern_re, description in _COMPILED
                              if description not in found and pattern_re.search(lowered))

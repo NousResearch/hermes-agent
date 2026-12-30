@@ -922,6 +922,11 @@ export interface SubmitTextOptions {
    *  frames the quoted excerpt for the model. Optional to every older backend. */
   replyTo?: ReplyTarget
   fromQueue?: boolean
+  /** The queue sends this by itself, nobody pressed Send: it may not dial or wake a machine that is away. */
+  automatic?: boolean
+  /** A queued send that was not taken and may simply go later: the chat's turn is still running, or its machine
+   *  went away before anything was sent. */
+  onNotTaken?: () => void
   interruptTurn?: boolean
   /** Called once with the EXACT session identity the backend accepted the
    *  prompt into — the live runtime id after any stale-runtime recovery, plus
@@ -932,6 +937,9 @@ export interface SubmitTextOptions {
   onAccepted?: (identity: { runtimeSessionId: string; storedSessionId: null | string }) => void
   /** A prompt was dispatched but no admission or definite refusal came back. */
   onDeliveryUnknown?: () => void
+  /** The send may have arrived on a backend that cannot recognise a repeat of it. A queue drain that passes
+   *  this keeps the message and never sends it again by itself. */
+  onResendUnsafe?: () => void
   /** Runtime session id to submit into. Queue drains pass this so a
    *  backgrounded/source session cannot be replaced by the current foreground
    *  session between enqueue and drain. */
@@ -959,17 +967,22 @@ function isApiTextRefusal(error: unknown): boolean {
   )
 }
 
+/** An automatic send stopped before it left: its machine is away, and only the user may wake it. */
+export class MachineAwayError extends Error {
+  override name = 'MachineAwayError'
+}
+
+/** The send was refused, by the backend or before it left, so no turn runs for it. */
+export const isDefiniteSendRefusal = (error: unknown): boolean =>
+  error instanceof MachineAwayError ||
+  (!isUnconfirmedForward(error) &&
+    ((error instanceof JsonRpcGatewayError && typeof error.code === 'number' && error.code >= 4000 && error.code < 5000) ||
+      isSessionBusyError(error) ||
+      isSessionNotFoundError(error)))
+
 /** Distinguish lost receipts from explicit RPC refusals before a caller offers a resend. */
 export function reportUncertainDelivery(error: unknown, options?: SubmitTextOptions) {
-  if (isUnconfirmedForward(error)) {
-    options?.onDeliveryUnknown?.()
-
-    return
-  }
-  if (error instanceof JsonRpcGatewayError && typeof error.code === 'number' && error.code >= 4000 && error.code < 5000) {
-    return
-  }
-  if (!isSessionBusyError(error) && !isSessionNotFoundError(error)) {
+  if (!isDefiniteSendRefusal(error)) {
     options?.onDeliveryUnknown?.()
   }
 }

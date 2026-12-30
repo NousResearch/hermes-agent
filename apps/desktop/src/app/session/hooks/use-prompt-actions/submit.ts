@@ -38,6 +38,7 @@ import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/sto
 import { trackPendingSubmission } from '@/store/pending-submissions'
 import { draftProjectSettled } from '@/store/portal-project-draft'
 import { flushPresenceForSubmit } from '@/store/presence'
+import { queuedChatOffline } from '@/store/queued-chat-route'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import { replyToWire } from '@/store/reply-target'
 import {
@@ -51,7 +52,6 @@ import {
   setTurnStartedAt,
   touchSessionActivity
 } from '@/store/session'
-import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { ambientGatewayOwnsEverySession, sessionOwnerIsKnown } from '@/store/session-owner-resolution'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
@@ -87,11 +87,13 @@ import {
   type GatewayRequest,
   inlineErrorMessage,
   isAdmittedSubmissionConflict,
+  isDefiniteSendRefusal,
   isForwardedReceipt,
   isNoTurnReceipt,
   isProviderSetupError,
   isSessionBusyError,
   isTargetSessionBusy,
+  MachineAwayError,
   ownershipErrorSurface,
   refusalDroppedImages,
   releaseSubmitInFlight,
@@ -293,6 +295,15 @@ function handleSubmitCatch(params: {
 
   // A queued drain that raced a not-yet-settled turn gets a transient "session busy" (4009).
   if (params.options?.fromQueue && isSessionBusyError(params.err)) {
+    params.options.onNotTaken?.()
+
+    return false
+  }
+
+  if (params.err instanceof MachineAwayError) {
+    params.dropOptimistic(params.failedSessionId)
+    params.options?.onNotTaken?.()
+
     return false
   }
 
@@ -376,16 +387,16 @@ function runtimeProvenForTarget(
 const clearOwnClock = (enteredAt: number) => (current: null | number) => (current === enteredAt ? null : current)
 
 // Keep the owner's socket through staging until prompt.submit takes its turn
-// lease. Eager uploads and polls outside a send cannot wake the machine.
+// lease. Eager uploads and polls outside a send, and the queue's own sends, cannot wake the machine.
 const captureAmbientDestination = (
   sessionId: null | string | undefined,
   request: GatewayRequest,
   restoredOwner?: { owner: SessionOwnerScope }
 ) => captureSubmissionDestination(sessionId, request, restoredOwner, { ambient: true })
 
-function retainForStaging(owner: SessionOwnerScope) {
+function retainForStaging(owner: SessionOwnerScope, userTurn: boolean) {
   return isSessionOwnerRoute(owner)
-    ? retainGatewayForAgent(owner.connectionId, owner.profile, { userTurn: true })
+    ? retainGatewayForAgent(owner.connectionId, owner.profile, { userTurn })
     : undefined
 }
 
@@ -766,7 +777,22 @@ async function handleSubmitError(error: unknown, journaled: Promise<string>, sen
   }
 
   // The entry an explicit retry adopts must exist before the composer gets its text back.
-  await journaled.catch(err => console.warn('[prepared-submission-write]', err))
+  const retryKey = await journaled.catch(err => console.warn('[prepared-submission-write]', err))
+
+  // The queue row keeps the message and says why it waits; the user's own Send is then a new send.
+  if (legacyAttempted && send.options?.onResendUnsafe) {
+    send.options.onResendUnsafe()
+
+    if (retryKey) {
+      await removePreparedSubmission(retryKey, id).catch(err => console.warn('[prepared-submission-retire]', err))
+    }
+
+    send.dropOptimistic(send.sessionId)
+    send.releaseBusy()
+    notify({ kind: 'warning', message: translateNow('promptNotices.legacySendUnconfirmed') })
+
+    return false
+  }
 
   if (!disconnected) {
     throw error
@@ -814,6 +840,11 @@ function createPromptSender(
     if (!presenceFlushed && !options?.fromQueue && options?.displayKind !== 'hidden') {
       presenceFlushed = true
       flushPresenceForSubmit()
+    }
+
+    // The turn's lease below dials as the user's own open.
+    if (options?.automatic && queuedChatOffline(options.storedSessionId)) {
+      throw new MachineAwayError('The queued message was not sent: its machine is away.')
     }
 
     return requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS).catch(error => {
@@ -1045,11 +1076,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         retained = adopted?.entry
         retainedKey = adopted?.key
 
-        // A legacy send has no deduplication identity. After an ambiguous ACK
-        // even an upgraded server cannot safely admit it under the saved ID, so
-        // the retry is refused once, visibly, and the entry is retired: sending
-        // the words again afterwards is the user's informed new turn.
+        // A legacy send has no deduplication identity. After an ambiguous ACK even an upgraded server cannot
+        // safely admit it under the saved ID, so the retry is refused once, visibly, and the entry is retired:
+        // sending the words again afterwards is the user's informed new turn.
         if (retained?.legacyAttempted && retainedKey) {
+          options?.onResendUnsafe?.()
           await removePreparedSubmission(retainedKey, retained.id).catch(error => console.warn('[prepared-submission-retire]', error))
           notify({ kind: 'warning', title: copy.promptFailed, message: translateNow('promptNotices.legacySendUnconfirmed') })
 
@@ -1600,7 +1631,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         if (!attachResult) {
           settleCreatedView('publish') // Uploads wait; a held new-chat view goes up first.
-          releaseStaging = await retainForStaging(destination.owner)
+          releaseStaging = await retainForStaging(destination.owner, !options?.automatic)
           attachResult = await syncAttachmentsForSubmit(sessionId, attachments, {
             updateComposerAttachments: usingComposerAttachments,
             storedSessionId: targetStoredSessionId,
@@ -1745,10 +1776,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                       submitWithReplyToFallback(sent, sendPrompt)
                     )
                   } catch (legacyError) {
-                    // "session not found" is refused before admission: nothing ran under this identityless
-                    // send, so the stale-runtime recovery below may offer it again on the recovered runtime
-                    // (a queued message drained right after its backend restarted).
-                    if (isSessionNotFoundError(legacyError)) {
+                    // A refusal is an answer: nothing ran under this identityless send, so the busy retry and the
+                    // stale-runtime recovery around it may offer it again (a queued message, backend restarted).
+                    if (isDefiniteSendRefusal(legacyError)) {
                       prepared.legacyAttempted = false
                       await writePreparedSubmission(await journaled, prepared)
                     }

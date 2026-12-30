@@ -81,3 +81,34 @@ it('a queued send to a restarted legacy backend recovers the session and is sent
   expect(admitted).toHaveLength(1)
   expect(admitted[0]).toMatchObject({ text: 'try again' })
 })
+
+it.each([
+  ['a lost answer holds the queued message', new Error('WebSocket closed'), false, 2, 1],
+  ['a busy refusal is retried', Object.assign(new Error('session busy'), { code: 4009 }), true, 4, 0]
+])('an identityless queued send: %s (#178324)', async (_name, failure, sent, calls, held) => {
+  const submits: Record<string, unknown>[] = []
+  const onResendUnsafe = vi.fn()
+
+  const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'session.resume') {return { session_id: 'rt-chat' } as never}
+
+    if (method !== 'prompt.submit') {return {} as never}
+    submits.push(params!)
+
+    if (params?.submission_id) {throw Object.assign(new Error('capability refused'), { code: 4094 })}
+
+    if (submits.length === 2) {throw failure}
+
+    return { ok: true } as never
+  })
+
+  let handle: HarnessHandle | null = null
+  await actRender(<Harness onReady={h => (handle = h)} rawAdmissionReceipts refreshSessions={async () => undefined} requestGateway={requestGateway} />)
+  const options = { fromQueue: true, onResendUnsafe, submission_id: 'queued-legacy' }
+  expect(await handle!.submitText('lentil soup', options)).toBe(sent)
+  expect(submits).toHaveLength(calls)
+  expect(onResendUnsafe).toHaveBeenCalledTimes(held)
+
+  // Held, the user's own Send goes out at once.
+  if (held) {expect(await handle!.submitText('lentil soup', options)).toBe(true)}
+})

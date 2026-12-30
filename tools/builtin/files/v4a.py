@@ -243,10 +243,10 @@ def _entry_refusal(op: PatchOperation, file_ops: Any) -> Optional[str]:
     return None
 
 
-def _read_only(path: str, file_ops: Any) -> bool:
-    """Whether this machine's writer will refuse ``path`` because the user made the file read-only."""
+def _host_path(path: str, file_ops: Any) -> Optional[str]:
+    """``path`` as this machine's writer opens it, or None when another writer (a remote shell) will."""
     enabled = getattr(file_ops, "_native_read_enabled", None)
-    return bool(enabled and enabled()) and native.is_read_only(file_ops._native_path(file_ops._expand_path(path)))
+    return file_ops._native_path(file_ops._expand_path(path)) if enabled and enabled() else None
 
 
 def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> list[str]:
@@ -300,8 +300,9 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
         if read_err or simulated is None:
             errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
             return
-        if on_disk and _read_only(on_disk, file_ops):
-            errors.append(f"{op.file_path}: Permission denied (the file is read-only)")
+        host_path = _host_path(on_disk, file_ops) if on_disk else None
+        if host_path and (refusal := native.write_refusal(host_path)):
+            errors.append(f"{op.file_path}: {refusal}")
             return
         for hunk_index, hunk in enumerate(op.hunks, start=1):
             search_lines, replace_lines = _split_hunk(hunk)

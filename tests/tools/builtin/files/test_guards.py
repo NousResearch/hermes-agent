@@ -458,6 +458,48 @@ def test_a_patch_reaching_a_read_only_file_changes_nothing(tmp_path, monkeypatch
         "open.txt": "old\n", "locked.txt": "old\n"}
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("folder_mode, written", [(0o755, True), (0o555, False), (0o1777, False)],
+                         ids=["own-folder", "locked-folder", "sticky-folder"])
+def test_a_file_someone_else_owns_is_written_where_the_folder_allows_it(tmp_path, monkeypatch, folder_mode, written):
+    """A container leaves root's files in the user's project. Nobody marked them read-only, so they are replaced;
+    where the folder forbids that, the whole patch is refused up front."""
+    if os.geteuid() == 0:
+        pytest.skip("root may write any file")
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1")
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    foreign, first = folder / "foreign.txt", tmp_path / "open.txt"
+    for path in (foreign, first):
+        path.write_text("old\n", encoding="utf-8")
+    foreign.chmod(0o444)  # this user may not write it, as with root's 0644
+    folder.chmod(folder_mode)
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    # Only the owner id is faked (no root here): every other file fact is the real one.
+    real_stat, theirs = os.stat, {foreign.stat().st_ino} | ({folder.stat().st_ino} if folder_mode & stat.S_ISVTX else set())
+
+    def stat_with_owner(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if st.st_ino not in theirs:
+            return st
+        fields = list(st)
+        fields[stat.ST_UID] = os.geteuid() + 1
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "stat", stat_with_owner)
+    try:
+        result = ops.patch_v4a("*** Begin Patch\n*** Update File: open.txt\n@@\n-old\n+new\n"
+                               "*** Update File: shared/foreign.txt\n@@\n-old\n+new\n*** End Patch")
+    finally:
+        monkeypatch.undo()
+        folder.chmod(0o755)
+    text = "new\n" if written else "old\n"
+    assert (first.read_text(encoding="utf-8"), foreign.read_text(encoding="utf-8")) == (text, text), result.error
+    if not written:
+        assert "no files were modified" in result.error and "Permission denied" in result.error
+        assert "chmod" not in result.error  # only the owner can do that
+
+
 def test_atomic_write_surrogates_eol_bom_verification_and_input_validation(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))

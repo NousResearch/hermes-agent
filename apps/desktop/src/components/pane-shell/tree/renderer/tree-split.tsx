@@ -984,7 +984,7 @@ export function TreeSplit({
           <div
             className="relative flex min-h-0 min-w-0"
             key={child.id}
-            style={trackStyle({ collapsed, minimized, sizing, track }, horizontal, absorbs, grow(i))}
+            style={trackStyle({ collapsed, minimized, rail: railColumn, sizing, track }, horizontal, absorbs, grow(i))}
           >
             {partner >= 0 && (
               <Sash
@@ -1057,19 +1057,27 @@ function useLeadingShare(
 interface TrackBox {
   collapsed: boolean
   minimized: boolean
+  /** One of the rails of a column that holds nothing else. */
+  rail: boolean
   sizing: null | PaneSizing
   track: null | string
 }
 
 /** A track wrapper's box along its split's axis. */
 function trackStyle(
-  { collapsed, minimized, sizing, track }: TrackBox,
+  { collapsed, minimized, rail, sizing, track }: TrackBox,
   horizontal: boolean,
   absorbs: boolean,
   grow: number
 ): CSSProperties {
   if (collapsed) {
     return { display: 'none' }
+  }
+
+  if (minimized && rail && !horizontal) {
+    // Rails stacked in one column are as long as their tabs. When they do not all fit they shrink and
+    // scroll, so the last one stays inside the window.
+    return { flex: '0 1 auto', minHeight: MINIMIZED_TRACK }
   }
 
   if (minimized) {

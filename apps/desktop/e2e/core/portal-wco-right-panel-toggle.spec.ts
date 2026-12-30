@@ -20,7 +20,8 @@ interface FixtureState {
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
   stackedChats?: boolean
-  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column'
+  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column' | 'minimized-right-stack'
+  filesAbove?: boolean
 }
 
 interface Box {
@@ -669,6 +670,44 @@ test('minimized right column stands as a rail with its tab and Restore button be
     // The rail is the way back: a press on it opens the zone again.
     await page.locator('[data-tree-group="rail-zone"] [role="tab"]').click()
     await expect(page.getByText('Plugin panel')).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
+
+test('stacked minimized zones stay inside the window when their tabs do not fit', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 560 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { layout: 'minimized-right-stack', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+
+    const lower = page.locator('[data-tree-group="rail-zone"] [role="tab"]')
+    const box = (await lower.boundingBox())!
+    expect(box.y).toBeLessThan(560)
+
+    // A real click at the part of the tab that is in the window opens the lower zone.
+    await page.mouse.click(box.x + box.width / 2, box.y + 6)
+    await expect(page.getByText('Plugin panel')).toBeVisible()
+  } finally {
+    await page.close()
+  }
+})
+
+test('a zone gives up the space for the window buttons when a panel opens above it', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    const zone = page.locator('[data-tree-group="rail-zone"]')
+    const padding = () => zone.evaluate(el => getComputedStyle(el).paddingTop)
+
+    await setState(page, { layout: 'minimized-right-column', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+    expect(await padding()).toBe('48px')
+
+    await setState(page, { filesAbove: true, layout: 'minimized-right-column', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+    await expect(page.getByText('Files panel')).toBeVisible()
+    await expect.poll(padding).toBe('0px')
   } finally {
     await page.close()
   }

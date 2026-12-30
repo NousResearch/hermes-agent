@@ -67,6 +67,10 @@ export function watchWindowControlsReserve(): () => void {
       return reserve && { ...reserve, px: reserve.px / browserUiScale(zone, rect) }
     })
 
+    // A zone that is no longer at the top (a panel opened above it) keeps its element, and owes nothing.
+    document
+      .querySelectorAll<HTMLElement>(`[data-tree-group][${REACH_ATTR}]:not([data-window-top])`)
+      .forEach(zone => publish(zone, null))
     zones.forEach((zone, i) => publish(zone, reserves[i]))
     observe([...zones, ...(controls ? [controls] : [])])
   }

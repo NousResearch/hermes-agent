@@ -1033,6 +1033,15 @@ def _unwrap_tool_error_message(raw: str) -> str:
     return raw
 
 
+def parked_mcp_tools() -> dict[str, str]:
+    """``{tool: server}`` for the servers this scope sees that are down for now (parked): their tools are out of the
+    registry until they reconnect."""
+    scope = _models._mcp_registry_scope()
+    with _store.lock:
+        return {name: _key_name(key) for key, server in _store.servers.items()
+                if _models._server_visible_in_scope(key, scope) for name in server._parked_tool_names}
+
+
 def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[Any, str, _conn.MCPServerTask]]:
     if not isinstance(tool_name, str) or not tool_name.startswith(MCP_TOOL_NAME_PREFIX):
         return None

@@ -835,7 +835,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         statuses: dict = {}
         rejections: dict = {}
         reached_server = False
-        request: dict = {"sent": False, "session": None}  # this attempt only: a timeout while it still waited its turn sent nothing
+        # This attempt only: a timeout while it still waited its turn sent nothing.
+        request: dict = {"sent": False, "session": None}
 
         async def _call():
             nonlocal reached_server
@@ -1027,7 +1028,8 @@ _make_get_prompt_handler = _make_utility_handler(
 
 
 def _make_check_fn(server_name: str):
-    """Connection-alive check; lazy (schema-cache registered) servers count as available.
+    """Known-server check. A server that lost its session keeps its tools: a call says it is unreachable and wakes it.
+    Lazy (schema-cache registered) servers count as available.
 
     When the server's owner registered an application declaration (`requires.app`), the
     application must also be present on this host, or the tools are not offered even while a
@@ -1039,9 +1041,7 @@ def _make_check_fn(server_name: str):
     def _connected() -> bool:
         with _store.lock:
             key = _resolve_server_key(server_name)
-            server = _store.servers.get(key)
-            return ((server is not None and (server.session is not None or server._is_recycled_stdio()))
-                    or key in _store.lazy_configs)
+            return key in _store.servers or key in _store.lazy_configs
 
     def _check() -> bool:
         if not _connected():

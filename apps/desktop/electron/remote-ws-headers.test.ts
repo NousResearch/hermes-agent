@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { createLocalGatewayDials } from './local-gateway'
 import {
   applyRemoteRequestHeaders,
   attachRemoteRequestHeaderListener,
@@ -28,6 +29,76 @@ const accessHeaders = {
   'CF-Access-Client-Id': 'client-id',
   'CF-Access-Client-Secret': 'client-secret'
 }
+
+type ListenerArgs = Parameters<typeof attachRemoteRequestHeaderListener>
+
+function intercept(lookup: ListenerArgs[1], dial?: ListenerArgs[2]) {
+  const webRequest = { onBeforeSendHeaders: vi.fn(), onCompleted: vi.fn(), onErrorOccurred: vi.fn() }
+  attachRemoteRequestHeaderListener({ webRequest }, lookup, dial)
+
+  return {
+    cancel: (id: number) => webRequest.onErrorOccurred.mock.calls[0][0]({ id }),
+    send(id: number, url: string, requestHeaders: Record<string, string> = {}) {
+      const details = { id, url, requestHeaders, resourceType: 'webSocket', webContentsId: 42 }
+
+      return new Promise(resolve => webRequest.onBeforeSendHeaders.mock.calls[0][0](details, resolve))
+    }
+  }
+}
+
+describe('request headers during asynchronous route checks', () => {
+  const start = 'https://gateway.example/login'
+  const redirect = 'https://identity.example/callback'
+
+  it('strips the previous hop on a delayed redirect and cancels a failed lookup', async () => {
+    const waiting = Promise.withResolvers<Record<string, string>>()
+    const lookup = vi.fn().mockResolvedValueOnce(accessHeaders).mockReturnValueOnce(waiting.promise)
+    const { send } = intercept(lookup)
+
+    await send(1, start)
+    const next = send(1, redirect, { ...accessHeaders, Cookie: 'idp' })
+    waiting.resolve({})
+    expect(await next).toEqual({ requestHeaders: { Cookie: 'idp' } })
+
+    lookup.mockResolvedValueOnce(accessHeaders).mockRejectedValueOnce(new Error('storage unavailable'))
+    await send(2, start)
+    expect(await send(2, redirect, accessHeaders)).toEqual({ cancel: true })
+  })
+
+  it('a canceled lookup cannot repopulate tracking for a reused request id', async () => {
+    const waiting = Promise.withResolvers<Record<string, string>>()
+    const lookup = vi.fn().mockReturnValueOnce(waiting.promise).mockResolvedValueOnce({ 'X-New': 'new' })
+    const { send, cancel } = intercept(lookup)
+    const old = send(1, start)
+    cancel(1)
+    expect(await send(1, start)).toEqual({ requestHeaders: { 'X-New': 'new' } })
+    waiting.resolve({ 'X-Previous': 'old' })
+    expect(await old).toEqual({ cancel: true })
+
+    lookup.mockResolvedValueOnce({})
+    expect(await send(1, redirect, { 'x-new': 'new', 'X-Previous': 'unrelated' })).toEqual({
+      requestHeaders: { 'X-Previous': 'unrelated' }
+    })
+  })
+
+  it('skips file lookup for local assets and one-use native dials on the default session', async () => {
+    const dials = createLocalGatewayDials()
+    const url = dials.preparePlugin('http://127.0.0.1:9120', '/api/plugins/test/socket', 'single-use', 42)
+    const lookup = vi.fn().mockResolvedValue({})
+    const oauth = intercept(lookup)
+    const native = intercept(lookup, dials.headers)
+
+    expect(await oauth.send(1, url)).toEqual({})
+    lookup.mockClear()
+    expect(await native.send(2, url, { Origin: 'app://hermes' })).toEqual({
+      requestHeaders: { 'X-Hermes-Gateway-Ticket': 'single-use' }
+    })
+    expect(await native.send(3, 'file:///app/script.js')).toEqual({})
+    expect(lookup).not.toHaveBeenCalled()
+    expect(await native.send(4, url)).toEqual({})
+    expect(lookup).toHaveBeenCalledOnce()
+  })
+})
 
 function createHarness(connection: RegistryGatewayWsConnection) {
   const store = createRemoteWsHeaderStore()

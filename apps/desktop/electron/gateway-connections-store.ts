@@ -44,6 +44,7 @@ import path from 'node:path'
 
 import { cloudMachineLink, type CloudMachineLink, normalizeDisconnectedCloudMachines } from './cloud-machines-types'
 import { normalizeRemoteBaseUrl } from './connection-config'
+import { connectionFileStamp } from './connection-config-file'
 import {
   connectionIdForLabel,
   type ConnectionRegistry,
@@ -778,6 +779,8 @@ export interface GatewayConnectionsStore {
   file: string
   tokensFile: string
   read(): ConnectionRegistry
+  /** Validate browser credentials, forcing a fresh read if the observation was unstable. */
+  readObserved(stamp: string | null): ConnectionRegistry
   /** `read`, but a store that cannot be read throws instead of answering a local-only list. */
   readStrict(): ConnectionRegistry
   /** The locked snapshots on either side of this write, including any rebase. */
@@ -810,9 +813,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
 
   const stampOf = () => {
     try {
-      const stat = fs.statSync(file)
-
-      return `${stat.mtimeMs}:${stat.size}:${stat.ino}`
+      return connectionFileStamp(fs.statSync(file))
     } catch {
       return 'missing'
     }
@@ -920,10 +921,10 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
   }
 
   function read(): ConnectionRegistry {
-    if (cache && cacheStamp === stampOf()) {
-      return cache
-    }
+    return cache && cacheStamp === stampOf() ? cache : refresh(false)
+  }
 
+  function refresh(strict: boolean): ConnectionRegistry {
     try {
       const after = readFresh()
 
@@ -938,9 +939,12 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
 
       return after
     } catch (error) {
-      deps.log?.(`[connections] ${(error as Error).message}; keeping the last known list`)
       // Read again next time, so a sign-out cleanup that failed here is retried.
       cacheStamp = null
+      if (strict) {
+        throw error
+      }
+      deps.log?.(`[connections] ${(error as Error).message}; keeping the last known list`)
 
       return cache || normalizeRegistry(null)
     }
@@ -1209,6 +1213,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     file,
     tokensFile,
     read,
+    readObserved: stamp => (stamp !== null && cache && cacheStamp === stamp ? cache : refresh(true)),
     readStrict: () => (cache && cacheStamp === stampOf() ? cache : readFresh()),
     write,
     invalidate: () => {

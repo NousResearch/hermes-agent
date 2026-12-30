@@ -5,11 +5,52 @@ import { modeIsRemoteLike } from './connection-config'
 import { sanitizeConnectionProfiles } from './connection-profiles'
 import { tightenSecretFileMode, writeSecretFileAtomic } from './hardening'
 
+export function connectionFileStamp(stat: fs.Stats): string {
+  return `${stat.mtimeMs}:${stat.size}:${stat.ino}`
+}
+
 // connection.json on disk: the remote gateway token next to its URL and SSH
 // host/user/keyPath. Electron-free so the file's permissions can be tested on
-// real files; main.ts owns the path and the mtime cache.
+// real files. Main supplies the path and owns one cache for all its readers.
 
-export function readConnectionConfigFile(filePath: string) {
+export function createConnectionConfigStore(file: string) {
+  type Config = ReturnType<typeof readConnectionConfigFile>
+  let cache: Config | null = null
+  let cacheStamp: string | null = null
+
+  function read(strict = false) {
+    let stamp: string
+
+    try {
+      stamp = connectionFileStamp(fs.statSync(file))
+    } catch (error) {
+      if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error
+      }
+      stamp = 'missing'
+    }
+
+    if (strict || !cache || cacheStamp !== stamp) {
+      cache = readConnectionConfigFile(file, strict)
+      cacheStamp = stamp
+    }
+
+    return cache
+  }
+
+  return {
+    file,
+    read: () => read(),
+    readObserved: (stamp: string | null) => (stamp !== null && cache && cacheStamp === stamp ? cache : read(true)),
+    write(config: Config) {
+      writeConnectionConfigFile(file, config)
+      cache = config
+      cacheStamp = connectionFileStamp(fs.statSync(file))
+    }
+  }
+}
+
+export function readConnectionConfigFile(filePath: string, strict = false) {
   let config = { mode: 'local', remote: {}, profiles: {} }
 
   try {
@@ -55,7 +96,10 @@ export function readConnectionConfigFile(filePath: string) {
         profiles: sanitizeConnectionProfiles(parsed.profiles)
       }
     }
-  } catch {
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error
+    }
     // Missing or malformed connection settings should fall back to local.
   }
 

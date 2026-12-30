@@ -40,6 +40,7 @@ vi.mock('node:child_process', async importActual => {
 })
 
 import { applyConnectionConfigAtomically } from './connection-config-apply'
+import { createConnectionConfigStore } from './connection-config-file'
 import {
   mergeConnectionInput,
   normalizeConnectionInput,
@@ -60,6 +61,7 @@ import { createNativeTokenCache, loadNativeTokenSet, persistNativeTokenSet } fro
 import { mintGatewayWsTicketWithRetries } from './oauth-rest-request'
 import { parseAgentTokenResponse } from './portal-oauth'
 import { RemoteLogins } from './remote-logins'
+import { createBrowserHeaderLookup } from './remote-ws-headers'
 
 // Desktop (this module) and the Webapp's Python server (hermes_cli/gateway_connections.py)
 // keep ONE saved-gateways list. Existing Desktop users must keep everything on the move.
@@ -118,6 +120,136 @@ function storeFor(root: string, userData: string, v1: unknown = {}) {
 
 const readJson = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'))
 const writeJson = (file: string, doc: unknown) => fs.writeFileSync(file, JSON.stringify(doc))
+
+function browserRoutes() {
+  const { root, userData } = scratch()
+  const config = createConnectionConfigStore(path.join(userData, 'connection.json'))
+  const registry = storeFor(root, userData)
+  config.write({ mode: 'local', remote: {}, profiles: {} })
+  registry.read()
+  const lookup = createBrowserHeaderLookup(config, registry, (_url, current, saved) => ({
+    mode: current.mode,
+    route: saved.connections.find(row => row.id === 'work')?.url ?? ''
+  }))
+
+  return { config, registry, lookup }
+}
+
+test('warm browser header checks start together and do not stat either file synchronously', async () => {
+  const { config, registry, lookup } = browserRoutes()
+  const hold = Promise.withResolvers<void>()
+  const original = fs.promises.stat.bind(fs.promises)
+  const stat = vi.spyOn(fs.promises, 'stat').mockImplementationOnce(async file => {
+    await hold.promise
+
+    return original(file)
+  })
+  const sync = vi.spyOn(fs, 'statSync')
+
+  try {
+    const events: string[] = []
+    const pending = lookup('https://gateway.example/login').then(result => {
+      events.push('headers')
+
+      return result
+    })
+    const observedFiles = stat.mock.calls.map(([file]) => file)
+    assert.deepEqual(observedFiles, [config.file, registry.file])
+    await new Promise<void>(resolve => setImmediate(resolve))
+    events.push('tick')
+    hold.resolve()
+    assert.deepEqual(await pending, { mode: 'local', route: '' })
+    assert.deepEqual(events, ['tick', 'headers'])
+    assert.equal(
+      sync.mock.calls.some(([file]) => file === config.file || file === registry.file),
+      false
+    )
+  } finally {
+    hold.resolve()
+    stat.mockRestore()
+    sync.mockRestore()
+  }
+})
+
+test('a settings write and registry invalidation win while a browser header check is pending', async () => {
+  const { config, registry, lookup } = browserRoutes()
+  const observed = fs.statSync(registry.file)
+  const hold = Promise.withResolvers<fs.Stats>()
+  const stat = vi
+    .spyOn(fs.promises, 'stat')
+    .mockResolvedValueOnce(fs.statSync(config.file))
+    .mockReturnValueOnce(hold.promise)
+
+  try {
+    const pending = lookup('https://gateway.example/login')
+    await new Promise<void>(resolve => setImmediate(resolve))
+    config.write({ mode: 'ssh', remote: {}, profiles: {} })
+    const doc = readJson(registry.file)
+    doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url: 'https://work.example' })
+    doc.revision++
+    writeJson(registry.file, doc)
+    registry.invalidate()
+    hold.resolve(observed)
+    assert.deepEqual(await pending, { mode: 'ssh', route: 'https://work.example' })
+  } finally {
+    hold.resolve(observed)
+    stat.mockRestore()
+  }
+})
+
+test.each([0, 1])('an external rewrite wins while route stat %i is delayed', async delayed => {
+  const { config, registry, lookup } = browserRoutes()
+  const before = [fs.statSync(config.file), fs.statSync(registry.file)]
+  const hold = Promise.withResolvers<fs.Stats>()
+  const first = before.map(stat => Promise.resolve(stat))
+  first[delayed] = hold.promise
+  const stat = vi.spyOn(fs.promises, 'stat').mockReturnValueOnce(first[0]).mockReturnValueOnce(first[1])
+
+  try {
+    const pending = lookup('https://gateway.example/login')
+    await new Promise<void>(resolve => setImmediate(resolve))
+    // Neither writer updates this process's cache or fires its file watcher.
+    writeJson(config.file, { mode: 'ssh', remote: {}, profiles: {} })
+    const doc = readJson(registry.file)
+    doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url: 'https://work.example' })
+    doc.revision++
+    writeJson(registry.file, doc)
+    hold.resolve(before[delayed])
+
+    assert.deepEqual(await pending, { mode: 'ssh', route: 'https://work.example' })
+  } finally {
+    hold.resolve(before[delayed])
+    stat.mockRestore()
+  }
+})
+
+test('a failed registry read cannot send cached browser credentials after a detach', async () => {
+  const { config, registry } = browserRoutes()
+  const doc = readJson(registry.file)
+  const url = 'https://work.example'
+  const headers = { 'X-Access': { encoding: 'plain', value: 'before-detach' } }
+  doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url, headers })
+  doc.revision++
+  writeJson(registry.file, doc)
+  const lookup = createBrowserHeaderLookup(config, registry, (_url, _config, current) => ({
+    access: decrypt(current.connections.find(row => row.id === 'work')?.headers?.['X-Access'])
+  }))
+
+  assert.deepEqual(await lookup(url), { access: 'before-detach' })
+  doc.connections.pop()
+  doc.revision++
+  writeJson(registry.file, doc)
+  const read = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('access denied'), { code: 'EACCES' })
+  })
+  try {
+    await assert.rejects(lookup(url), /access denied/)
+    assert.equal(read.mock.calls[0][0], registry.file)
+  } finally {
+    read.mockRestore()
+  }
+  assert.deepEqual(await lookup(url), { access: '' })
+})
 
 const tokenSet = (access: string) => ({
   accessToken: access,
@@ -548,6 +680,21 @@ test('the TypeScript normalizer produces the shared fixture the Python twin is h
   })
 })
 
+function assertPrivateRegistry(root: string) {
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(path.join(root, GATEWAY_CONNECTIONS_FILE)).mode & 0o777, 0o600)
+
+    return
+  }
+
+  // Windows protects the staged file with a DACL. stat().mode cannot report it.
+  const prefix = path.join(root, `.${GATEWAY_CONNECTIONS_FILE}.`)
+  const staged = aclExec.calls.find(({ file, args }) => file === 'icacls' && String(args[0]).startsWith(prefix))
+  assert.ok(staged)
+  assert.ok(staged.args.includes('/inheritance:r'))
+  assert.ok(staged.args.includes(`*${aclExec.sid}:F`))
+}
+
 test('a v1-only user (connection.json, no connections.json) migrates with the token made plain', () => {
   const { root, userData } = scratch()
 
@@ -586,7 +733,7 @@ test('a v1-only user (connection.json, no connections.json) migrates with the to
     remoteProfile: 'coder'
   })
   assert.equal(registry.connections.length, 3)
-  assert.equal(fs.statSync(path.join(root, GATEWAY_CONNECTIONS_FILE)).mode & 0o777, 0o600)
+  assertPrivateRegistry(root)
   assert.equal(fs.existsSync(path.join(userData, 'connections.json')), false, 'userData is never written')
 })
 

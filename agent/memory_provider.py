@@ -164,6 +164,22 @@ class MemoryProvider(ABC):
     ``agent_identity`` / ``caller_gsk`` to ``handle_tool_call`` when it accepts ``**kwargs``. Those
     keywords name the same profile the instance is bound to; they are not a reason to rebind. Core
     cannot see inside a provider: one that keeps a process-wide binding still breaks this contract.
+
+    Threading contract. The manager does not only call providers from the turn's thread:
+
+    - turn sync (``sync_turn``) and queued recall (``queue_prefetch``) run on the manager's single
+      ``mem-sync`` worker; ``prefetch()`` runs on a ``memory-prefetch-<name>`` thread bounded by the
+      manager's prefetch timeout;
+    - a gateway may evict a cached agent whose manager is still flushing pending syncs while a fresh
+      manager for the same session is built and starts its first prefetch. In-flight sync_turn and
+      queue_prefetch calls are counted per profile, provider name and ``session_id`` across manager
+      instances, and prefetch waits for those calls to return before calling the provider (bounded by
+      its own timeout). Background calls never wait for one another;
+    - calls for different sessions, concurrent background calls, tool hooks, checkpoint/session-end
+      hooks and shutdown can still reach provider instances concurrently. Shared process-level
+      resources (SQLite connections, caches, HTTP clients) must be thread-safe on their own: this
+      coordination only orders prefetch behind in-flight background calls for the same session, not a
+      process-wide lock.
     """
 
     # Providers that durably checkpoint every successful on_pre_compress() set this to
@@ -217,7 +233,11 @@ class MemoryProvider(ABC):
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         """Formatted recall context for the upcoming turn ("" if none). Must be fast — recall
-        in the background and return cached results; ``session_id`` scopes concurrent sessions."""
+        in the background and return cached results; ``session_id`` scopes concurrent sessions.
+        Called on a ``memory-prefetch-<name>`` thread. Before the call, waits for any in-flight
+        ``sync_turn`` / ``queue_prefetch`` call with the same ``session_id`` (across manager instances)
+        to return. Background calls do not wait for one another, and other sessions may call
+        concurrently, so shared state must be thread-safe (see the class threading contract)."""
         return ""
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:

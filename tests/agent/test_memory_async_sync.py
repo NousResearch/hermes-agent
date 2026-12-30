@@ -166,3 +166,65 @@ def test_shutdown_timeout_abandons_queued_write_with_state_and_log(monkeypatch, 
     assert "queued" not in calls
     assert "abandoning 1 queued memory write" in caplog.text
     release.set()
+
+
+def test_rebuilt_agent_prefetch_waits_for_evicted_agent_sync():
+    """Regression test for #179717: a rebuilt manager's prefetch for the same session must wait for
+    the evicted manager's in-flight mem-sync call instead of calling the provider concurrently."""
+    calls = []
+    sync_started = threading.Event()
+    release_sync = threading.Event()
+
+    class _SharedProvider(MemoryProvider):
+        def __init__(self):
+            self._name = "shared"
+
+        @property
+        def name(self) -> str:
+            return self._name
+
+        def is_available(self) -> bool:
+            return True
+
+        def initialize(self, session_id: str = "", **kwargs) -> None:
+            pass
+
+        def get_tool_schemas(self):
+            return []
+
+        def sync_turn(self, user_content, assistant_content, *, session_id: str = "", messages=None) -> None:
+            calls.append("sync-start")
+            sync_started.set()
+            assert release_sync.wait(timeout=5)
+            calls.append("sync-end")
+
+        def prefetch(self, query, *, session_id: str = "") -> str:
+            calls.append("prefetch")
+            return "recalled"
+
+    old_manager = MemoryManager(external_prefetch_timeout=5.0)
+    old_manager.add_provider(_SharedProvider())
+    old_manager.sync_all("turn", "reply", session_id="s1")
+    assert sync_started.wait(timeout=5)
+
+    new_manager = MemoryManager(external_prefetch_timeout=5.0)
+    new_manager.add_provider(_SharedProvider())
+    result = {}
+    worker = threading.Thread(target=lambda: result.update(text=new_manager.prefetch_all("q", session_id="s1")))
+    worker.start()
+    try:
+        deadline = time.monotonic() + 2
+        while not any(t.name == "memory-prefetch-shared" for t in threading.enumerate()):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        time.sleep(0.2)
+        assert calls == ["sync-start"]
+    finally:
+        release_sync.set()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert calls == ["sync-start", "sync-end", "prefetch"]
+    assert result["text"] == "recalled"
+    assert old_manager.flush_pending(timeout=5)
+    old_manager.shutdown_all()
+    new_manager.shutdown_all()

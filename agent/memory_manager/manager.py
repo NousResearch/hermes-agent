@@ -26,7 +26,7 @@ from agent.redact_vault_values import REDACTED_VAULT_VALUE, vault_scope, vault_v
 from agent.memory_caller_scope import SessionHistory, bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
 from agent.memory_context import provider_visible_messages
 from agent.memory_cron_retention import CronRunRetention
-from agent.memory_manager.prefetch import ProviderPrefetch
+from agent.memory_manager.prefetch import ProviderPrefetch, background_provider_call
 from agent.memory_manager_tools import normalize_tool_schema
 from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, RecallOutcome, SessionMemory, ctx_bound
 from session_rules.turns import extract_user_instruction_from_skill_message
@@ -549,7 +549,9 @@ class MemoryManager:
         clean_query = _redact_for_provider(clean_query)
         self._submit_background(lambda: self._each_provider(
             "queue_prefetch failed (non-fatal)",
-            lambda p: self._call_unless_stalled(p, lambda: p.queue_prefetch(clean_query, session_id=session_id)),
+            lambda p: self._call_unless_stalled(
+                p, lambda: p.queue_prefetch(clean_query, session_id=session_id), session_id=session_id,
+            ),
             providers=providers,
         ), kind="prefetch")
 
@@ -597,7 +599,9 @@ class MemoryManager:
                 for keyword, value in optional_kwargs.items():
                     if value is not None and self._provider_sync_accepts(provider, keyword):
                         kwargs[keyword] = value
-                self._call_unless_stalled(provider, lambda: provider.sync_turn(user, assistant, **kwargs))
+                self._call_unless_stalled(
+                    provider, lambda: provider.sync_turn(user, assistant, **kwargs), session_id=session_id,
+                )
 
             self._each_provider("sync_turn failed", _sync, level=logging.WARNING, providers=providers)
 
@@ -691,10 +695,13 @@ class MemoryManager:
             logger.debug("Inline memory background task failed: %s", e)
         return None
 
-    def _call_unless_stalled(self, provider: MemoryProvider, call: Callable[[], Any]) -> None:
+    def _call_unless_stalled(self, provider: MemoryProvider, call: Callable[[], Any], *,
+                             session_id: str = "") -> None:
         """Run a background provider call unless _BACKGROUND_GATE skips it (the provider has stuck calls);
         skipping costs that turn's write/prefetch but stops a wedged backend from pinning one more
-        thread per fresh manager. The builtin provider is never gated."""
+        thread per fresh manager. The builtin provider is never gated. External calls are counted per
+        profile/provider/session so a rebuilt agent's first prefetch waits for an in-flight mem-sync call
+        instead of overlapping it; the count never blocks another background call."""
         if provider.name == "builtin":
             call()
             return
@@ -712,8 +719,9 @@ class MemoryManager:
             return
         ok = False
         try:
-            call()
-            ok = True
+            with background_provider_call(key, session_id):
+                call()
+                ok = True
         finally:
             self._BACKGROUND_GATE.leave(key, token, ok=ok)
 

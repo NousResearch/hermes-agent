@@ -3,14 +3,74 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Optional, Protocol
+from typing import Any, Iterator, Optional, Protocol
 
 from agent.hook_output_spill import spill_if_oversized
 from agent.memory_provider import MemoryProvider, RecallOutcome, spawn_context_thread
 
 logger = logging.getLogger(__name__)
+
+# A gateway can evict an agent and rebuild one for the same session while the old manager's mem-sync
+# worker still has a provider call in flight. The manager counts those calls per (profile, provider,
+# session) here so the rebuilt manager's prefetch waits for them before calling the provider. The count
+# is shared across manager instances; other sessions and later background calls are never blocked.
+class _BackgroundCallState:
+    __slots__ = ("active", "condition")
+
+    def __init__(self) -> None:
+        self.condition = threading.Condition()
+        self.active = 0
+
+
+_BACKGROUND_CALLS: dict[tuple[tuple[str, str], str], list[Any]] = {}
+_BACKGROUND_CALLS_GUARD = threading.Lock()
+
+
+@contextmanager
+def _background_call_state(key: tuple[str, str], session_id: str) -> Iterator[_BackgroundCallState]:
+    """Reference-counted state for one key and session, removed with its last user."""
+    lock_key = (key, session_id or "")
+    with _BACKGROUND_CALLS_GUARD:
+        entry = _BACKGROUND_CALLS.get(lock_key)
+        if entry is None:
+            entry = [_BackgroundCallState(), 0]
+            _BACKGROUND_CALLS[lock_key] = entry
+        entry[1] += 1
+        state = entry[0]
+    try:
+        yield state
+    finally:
+        with _BACKGROUND_CALLS_GUARD:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _BACKGROUND_CALLS.pop(lock_key, None)
+
+
+@contextmanager
+def background_provider_call(key: tuple[str, str], session_id: str) -> Iterator[None]:
+    """Count an in-flight sync_turn/queue_prefetch call until it returns (success or failure)."""
+    with _background_call_state(key, session_id) as state:
+        with state.condition:
+            state.active += 1
+        try:
+            yield
+        finally:
+            with state.condition:
+                state.active -= 1
+                if state.active == 0:
+                    state.condition.notify_all()
+
+
+def wait_for_background_provider_calls(key: tuple[str, str], session_id: str) -> None:
+    """Wait until no counted call for this profile, provider and session is in flight."""
+    with _background_call_state(key, session_id) as state:
+        with state.condition:
+            while state.active:
+                state.condition.wait()
 
 
 class CallGate(Protocol):
@@ -55,6 +115,7 @@ class ProviderPrefetch:
         result_box: dict[str, Any] = {}
 
         def _run() -> None:
+            wait_for_background_provider_calls(key, session_id)
             try:
                 result_box["value"] = provider.prefetch(query, session_id=session_id) or ""
             except Exception as exc:  # health: allow BLE001 -- plugin boundary: any provider error goes to the caller thread, which re-raises it

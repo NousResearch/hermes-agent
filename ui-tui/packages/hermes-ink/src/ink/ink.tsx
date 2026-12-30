@@ -77,6 +77,7 @@ import {
 } from './selection.js'
 import {
   needsAltScreenResizeScrollbackClear,
+  skipKittyKeyboardProtocol,
   supportsExtendedKeys,
   SYNC_OUTPUT_SUPPORTED,
   type Terminal,
@@ -86,23 +87,24 @@ import {
   CURSOR_HOME,
   cursorMove,
   cursorPosition,
-  DISABLE_KITTY_KEYBOARD,
   DISABLE_MODIFY_OTHER_KEYS,
-  ENABLE_KITTY_KEYBOARD,
   ENABLE_MODIFY_OTHER_KEYS,
   ERASE_SCREEN,
   ERASE_SCROLLBACK
 } from './termio/csi.js'
 import {
   DBP,
-  DFE,
+  DISABLE_FOCUS_AND_SCHEME_REPORTS,
   DISABLE_MOUSE_TRACKING,
+  ENABLE_FOCUS_AND_SCHEME_REPORTS,
   enableMouseTrackingFor,
   ENTER_ALT_SCREEN,
   EXIT_ALT_SCREEN,
   type MouseTrackingMode,
   SHOW_CURSOR
 } from './termio/dec.js'
+import { isDashboardHosted } from './termio/host.js'
+import * as kittyKeyboard from './termio/kitty-keyboard.js'
 import {
   CLEAR_ITERM2_PROGRESS,
   CLEAR_TAB_STATUS,
@@ -290,6 +292,12 @@ export default class Ink {
   // render() takes; deferring into the atomic block means old content stays
   // visible until the new frame is fully ready.
   private needsEraseBeforePaint = false
+  // Scopes the scrollback-deep erase (CSI 3J) to resize healing only. Apple
+  // Terminal preserves alt-screen reflow artifacts in scrollback across a
+  // resize, which is the one case worth clearing history for. Other erase
+  // requesters (focus regain) must stay 2J-only — wiping the user's
+  // scrollback on an ordinary tab switch is data loss, not recovery.
+  private needsDeepEraseBeforePaint = false
   // Native cursor positioning: a component (via useDeclaredCursor) declares
   // where the terminal cursor should be parked after each frame. Terminal
   // emulators render IME preedit text at the physical cursor position, and
@@ -586,6 +594,7 @@ export default class Ink {
 
     this.resetFramesForAltScreen()
     this.needsEraseBeforePaint = true
+    this.needsDeepEraseBeforePaint = true
 
     this.resizeSettleTimer = setTimeout(() => {
       this.resizeSettleTimer = null
@@ -596,8 +605,62 @@ export default class Ink {
 
       this.resetFramesForAltScreen()
       this.needsEraseBeforePaint = true
+      this.needsDeepEraseBeforePaint = true
       this.render(this.currentNode!)
     }, 160)
+  }
+
+  private handleTerminalFocusChange(isFocused: boolean): void {
+    if (!isFocused || !this.options.stdout.isTTY) {
+      return
+    }
+
+    // Focus-in means the terminal emulator has just made this tab/pane
+    // visible again. Some emulators throttle or coalesce hidden-tab output;
+    // if we continue with the pre-blur virtual cursor/backbuffer, only the
+    // next small dirty region may repaint and stale status/progress rows can
+    // remain visible. Defer one tick so TerminalFocusProvider subscribers
+    // observe the new focus state first, then reset the virtual frames and
+    // repaint from scratch.
+    //
+    // The clear is required (a row that is BLANK in the new frame is skipped
+    // by the diff, so a stale row survives a buffer-only reset), but it is
+    // queued via needsEraseBeforePaint rather than written directly: that
+    // folds it into this frame's patch list so clear+paint reach the terminal
+    // in ONE write. forceRedraw()'s separate stdout.write(ERASE_SCREEN) is
+    // what makes an ordinary tab switch flash a blank screen.
+    //
+    // Modes are re-asserted too: an emulator that dropped DEC mouse tracking
+    // while the pane was hidden would otherwise stay dead until the DECRQM
+    // watchdog's next 2s probe. reassertTerminalModes(false) is the
+    // non-destructive form — extended keys + mouse preset, no alt-screen
+    // re-entry, no erase — so it costs a few idempotent bytes and no flicker.
+    //
+    // Under the dashboard the emulator is xterm.js over a WebSocket: it never
+    // drops hidden-tab writes, so the clear+repaint is only a flash on every
+    // OS app-switch. Re-assert modes and stop; the focus report still reaches
+    // TerminalFocusProvider.
+    queueMicrotask(() => {
+      if (this.isUnmounted || this.isPaused || !this.options.stdout.isTTY || this.currentNode === null) {
+        return
+      }
+
+      this.reassertTerminalModes(false)
+
+      if (isDashboardHosted()) {
+        return
+      }
+
+      if (this.altScreenActive) {
+        this.resetFramesForAltScreen()
+      } else {
+        this.repaint()
+        this.invalidatePrevFrame()
+      }
+
+      this.needsEraseBeforePaint = true
+      this.onRender()
+    })
   }
 
   resolveExitPromise: () => void = () => {}
@@ -617,14 +680,13 @@ export default class Ink {
       // Disable extended key reporting first — editors that don't speak
       // CSI-u (e.g. nano) show "Unknown sequence" for every Ctrl-<key> if
       // kitty/modifyOtherKeys stays active. exitAlternateScreen re-enables.
-      DISABLE_KITTY_KEYBOARD +
+      kittyKeyboard.handoff(this.altScreenActive) +
         DISABLE_MODIFY_OTHER_KEYS +
         (this.altScreenMouseTracking !== 'off' ? DISABLE_MOUSE_TRACKING : '') +
         // disable mouse (no-op if off)
         (this.altScreenActive ? '' : '\x1b[?1049h') +
         // enter alt (already in alt if fullscreen)
-        '\x1b[?1004l' +
-        // disable focus reporting
+        DISABLE_FOCUS_AND_SCHEME_REPORTS +
         '\x1b[0m' +
         // reset attributes
         '\x1b[?25h' +
@@ -660,8 +722,8 @@ export default class Ink {
         // setAltScreenMouseTracking / reenterAltScreen.
         DISABLE_MOUSE_TRACKING +
         enableMouseTrackingFor(this.altScreenMouseTracking) +
-        (this.altScreenActive ? '' : '\x1b[?1049l') +
-        // exit alt (non-fullscreen only)
+        kittyKeyboard.resume(this.altScreenActive) +
+        // exit alt (non-fullscreen only), popping what we pushed there first
         '\x1b[?25l' // hide cursor (Ink manages)
     )
     this.resumeStdin()
@@ -677,11 +739,10 @@ export default class Ink {
     // editors (vim, nano, etc.) write their own modifyOtherKeys level on
     // entry and reset it on exit, leaving us unable to distinguish
     // ctrl+shift+<letter> from ctrl+<letter>. Pop-before-push keeps the
-    // Kitty stack balanced (a well-behaved editor restores our entry, so
-    // without the pop we'd accumulate depth on each editor round-trip).
+    // Kitty stack balanced; the pop is a no-op unless we still hold an entry.
     this.options.stdout.write(
-      '\x1b[?1004h' +
-        (supportsExtendedKeys() ? DISABLE_KITTY_KEYBOARD + ENABLE_KITTY_KEYBOARD + ENABLE_MODIFY_OTHER_KEYS : '')
+      ENABLE_FOCUS_AND_SCHEME_REPORTS +
+        (supportsExtendedKeys() ? kittyKeyboard.reassert(skipKittyKeyboardProtocol()) + ENABLE_MODIFY_OTHER_KEYS : '')
     )
   }
   onRender() {
@@ -1004,12 +1065,34 @@ export default class Ink {
       // is still healed even if the repaint is visible.
       if (needsAltScreenErase) {
         this.needsEraseBeforePaint = false
-        optimized.unshift(needsAltScreenResizeScrollbackClear() ? DEEP_ERASE_THEN_HOME_PATCH : ERASE_THEN_HOME_PATCH)
+        // CSI 3J only when resize healing asked for it — see
+        // needsDeepEraseBeforePaint. A focus-regain erase must not take the
+        // user's scrollback with it.
+        const deep = this.needsDeepEraseBeforePaint && needsAltScreenResizeScrollbackClear()
+        this.needsDeepEraseBeforePaint = false
+        optimized.unshift(deep ? DEEP_ERASE_THEN_HOME_PATCH : ERASE_THEN_HOME_PATCH)
       } else {
         optimized.unshift(CURSOR_HOME_PATCH)
       }
 
       optimized.push(this.altScreenParkPatch)
+    } else if (this.needsEraseBeforePaint) {
+      // Main screen (INLINE_MODE). Same atomicity contract as the
+      // alt-screen branch above: fold the clear into this frame's patch list
+      // so clear+paint land in one write instead of a bare
+      // stdout.write(ERASE_SCREEN) followed by the frame. No cursor park —
+      // main-screen cursor position is meaningful (it's the prompt row) and
+      // log-update already restores it. No CSI 3J: scrollback is the user's
+      // history here, not a resize artifact.
+      //
+      // Always consume the flag, but only emit the clear when this frame
+      // actually repaints: a queued erase riding a later incremental frame
+      // (spinner tick) would wipe content that frame doesn't redraw.
+      this.needsEraseBeforePaint = false
+
+      if (hasDiff) {
+        optimized.unshift(ERASE_THEN_HOME_PATCH)
+      }
     }
 
     // Native cursor positioning: park the terminal cursor at the declared
@@ -1134,7 +1217,13 @@ export default class Ink {
     const { bytes: writeBytes, backpressure } = writeDiffToTerminal(
       this.terminal,
       optimized,
-      this.altScreenActive && !SYNC_OUTPUT_SUPPORTED,
+      // Never emit BSU/ESU (DEC 2026) on terminals that don't support it —
+      // main screen included. Multiplexers like Zellij re-parse and re-chunk
+      // the stream with their own timing, so the markers buy no atomicity and
+      // stale frames get pushed into main-screen scrollback as repeated
+      // chrome (#66490). Supported terminals keep today's behavior on both
+      // screens (skip=false → BSU/ESU wrapped).
+      !SYNC_OUTPUT_SUPPORTED,
       trackDrain
         ? () => {
             // Callback fires once Node has flushed the chunk to the OS.
@@ -1392,7 +1481,9 @@ export default class Ink {
     // Pop-before-push keeps Kitty stack depth at 1 instead of accumulating
     // on each call.
     if (supportsExtendedKeys()) {
-      this.options.stdout.write(DISABLE_KITTY_KEYBOARD + ENABLE_KITTY_KEYBOARD + ENABLE_MODIFY_OTHER_KEYS)
+      this.options.stdout.write(
+        kittyKeyboard.reassert(skipKittyKeyboardProtocol()) + ENABLE_MODIFY_OTHER_KEYS
+      )
     }
 
     if (!this.altScreenActive) {
@@ -1459,6 +1550,7 @@ export default class Ink {
    * stays true. ENTER_ALT_SCREEN is a terminal-side no-op if already in alt.
    */
   private reenterAltScreen(): void {
+    kittyKeyboard.enterAlt()
     // DISABLE_MOUSE_TRACKING before enableMouseTrackingFor — same as
     // setAltScreenMouseTracking / AlternateScreen mount / handleResize.
     // DEC private modes have no atomic "set this bitmask" sequence, only
@@ -2398,6 +2490,7 @@ export default class Ink {
         onSelectionChange={this.notifySelectionChange}
         onSelectionDrag={this.handleSelectionDrag}
         onStdinResume={this.reassertTerminalModes}
+        onTerminalFocusChange={this.handleTerminalFocusChange}
         selection={this.selection}
         stderr={this.options.stderr}
         stdin={this.options.stdin}
@@ -2444,7 +2537,7 @@ export default class Ink {
       if (this.altScreenActive) {
         // <AlternateScreen>'s unmount effect won't run during signal-exit.
         // Exit alt screen FIRST so other cleanup sequences go to the main screen.
-        writeSync(1, EXIT_ALT_SCREEN)
+        writeSync(1, kittyKeyboard.leaveAlt() + EXIT_ALT_SCREEN)
       }
 
       // Disable mouse tracking — unconditional because altScreenActive can be
@@ -2455,9 +2548,9 @@ export default class Ink {
       this.drainStdin()
       // Disable extended key reporting (both kitty and modifyOtherKeys)
       writeSync(1, DISABLE_MODIFY_OTHER_KEYS)
-      writeSync(1, DISABLE_KITTY_KEYBOARD)
-      // Disable focus events (DECSET 1004)
-      writeSync(1, DFE)
+      writeSync(1, kittyKeyboard.popAll()) // only entries we pushed: a blind pop clears the shell's mode
+      // Disable focus events (DECSET 1004) and theme-change notices (DEC 2031)
+      writeSync(1, DISABLE_FOCUS_AND_SCHEME_REPORTS)
       // Disable bracketed paste mode
       writeSync(1, DBP)
       // Show cursor

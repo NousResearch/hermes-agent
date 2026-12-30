@@ -1,10 +1,12 @@
 """Tests for kanban_board_render.py (pure render layer, no DB)."""
 
+from typing import Optional
+
 from hermes_cli import kanban_board_render as r
 from hermes_cli.kanban_db import Task
 
 
-def _make_task(task_id: str, title: str, status: str, assignee: str = None) -> Task:
+def _make_task(task_id: str, title: str, status: str, assignee: Optional[str] = None) -> Task:
     """Build a Task with all required (no-default) fields, matching the
     live dataclass field set. Everything else uses dataclass defaults."""
     return Task(

@@ -8,6 +8,7 @@ import pytest
 
 from hermes_cli import kanban as k
 from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
 
 
 def _parse(argv: list[str]) -> argparse.Namespace:
@@ -71,7 +72,7 @@ def test_board_global_board_flag_precedes_subcommand():
 
 
 def test_board_json_dispatch(kanban_home, capsys):
-    with kb.connect() as conn:
+    with kbc.connect() as conn:
         kb.create_task(conn, title="hello world")
     rc = k.kanban_command(_parse(["board", "--json"]))
     out = capsys.readouterr().out

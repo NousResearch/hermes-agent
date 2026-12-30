@@ -10,7 +10,12 @@ import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
 import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
-import { $finishingSessions, $thinkingSessions, setSessionFinishing, setSessionModelThinking } from '@/store/provider-wait'
+import {
+  $finishingSessions,
+  $thinkingSessions,
+  setSessionFinishing,
+  setSessionModelThinking
+} from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $activeSessionId, $busy, $messages, $turnStartedAt } from '@/store/session'
 import { $draftingToolSessions, setSessionDraftingTool } from '@/store/tool-drafting'
@@ -129,13 +134,20 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
   it('never flashes a row through a run of quick tool calls', async () => {
     // Finish-to-start gaps measured on a real gateway whose model answers in 80-400 ms.
     const gaps = [187, 255, 343, 443, 162, 303, 395]
-    const call = (index: number, settled: boolean) => ({ ...toolCall('terminal', settled), toolCallId: `call-${index}` })
+    const call = (index: number, settled: boolean) => ({
+      ...toolCall('terminal', settled),
+      toolCallId: `call-${index}`
+    })
 
     const run = (calls: number, settled: boolean) => (
       <Harness
         messages={[
           userMessage('u1', 'look around'),
-          assistant('a1', Array.from({ length: calls }, (_, index) => call(index, index < calls - 1 || settled)), true)
+          assistant(
+            'a1',
+            Array.from({ length: calls }, (_, index) => call(index, index < calls - 1 || settled)),
+            true
+          )
         ]}
       />
     )

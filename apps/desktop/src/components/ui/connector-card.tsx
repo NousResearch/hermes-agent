@@ -96,7 +96,11 @@ export function ConnectorRow({ action, children, connector, cue, mark, markLabel
           </div>
         </div>
         <span className="flex shrink-0 items-center justify-end">
-          <span aria-live="polite" className={confirmed ? 'inline-flex items-center gap-1 text-xs font-medium text-ds-success' : 'sr-only'} role="status">
+          <span
+            aria-live="polite"
+            className={confirmed ? 'inline-flex items-center gap-1 text-xs font-medium text-ds-success' : 'sr-only'}
+            role="status"
+          >
             {confirmed ? (
               <>
                 <PixelIcon className="size-4 shrink-0 text-ds-success" name="check" />

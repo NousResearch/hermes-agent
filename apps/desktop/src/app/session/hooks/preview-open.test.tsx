@@ -15,7 +15,14 @@ import {
   type PreviewTarget,
   setPreviewTabPinned
 } from '@/store/preview'
-import { $activeSessionId, $connection, $currentCwd, $messages, $selectedStoredSessionId, setSessions } from '@/store/session'
+import {
+  $activeSessionId,
+  $connection,
+  $currentCwd,
+  $messages,
+  $selectedStoredSessionId,
+  setSessions
+} from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
 import { usePreviewRouting } from './use-preview-routing'
@@ -168,7 +175,10 @@ describe('preview routing', () => {
     })
 
     it("opens a file of another machine's chat through that machine from a local window (#170532)", async () => {
-      const api = vi.fn(async (_request: { connectionId?: string; path: string }) => ({ binary: false, text: '# Report' }))
+      const api = vi.fn(async (_request: { connectionId?: string; path: string }) => ({
+        binary: false,
+        text: '# Report'
+      }))
       const missing = { ...fileTarget('/srv/report.md'), previewKind: 'missing' }
       Object.defineProperty(window, 'hermesDesktop', {
         configurable: true,

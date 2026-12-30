@@ -8,12 +8,7 @@ import { setPrimaryGatewayConnection } from './gateway'
 import { $notifications, clearNotifications } from './notifications'
 import { $sessions, _resetSessionOwnerHintsForTests, setSelectedStoredSessionId, setSessionOwnerHint } from './session'
 import { canOpenSessionOwner } from './session-owner-open'
-import {
-  $sessionTiles,
-  focusOpenSession,
-  openSessionTile,
-  setSessionTileWorkspaceScope
-} from './session-states'
+import { $sessionTiles, focusOpenSession, openSessionTile, setSessionTileWorkspaceScope } from './session-states'
 import { $shellChoice } from './shell-variant'
 
 const id = 'shared-session'

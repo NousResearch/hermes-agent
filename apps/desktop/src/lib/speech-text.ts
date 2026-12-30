@@ -381,9 +381,7 @@ const DIRECTIVE_LINE_RE =
 export function sanitizeTextForSpeech(text: string): string {
   // Tables first: their right-align marker is a trailing colon (":-"), and
   // closing colons before the table detector runs would mangle it.
-  const withoutTables = summarizeMarkdownTables(
-    stripRuntimeStatusLines(String(text)).replace(DIRECTIVE_LINE_RE, '$1')
-  )
+  const withoutTables = summarizeMarkdownTables(stripRuntimeStatusLines(String(text)).replace(DIRECTIVE_LINE_RE, '$1'))
 
   // Close line-final colons BEFORE newlines are flattened: "the regex list:"
   // followed by a code block keeps its colon if this runs after the flatten,

@@ -160,7 +160,8 @@ describe('PortalSidebar session click', () => {
     const pending = Promise.withResolvers<never>()
     const request = vi.spyOn(api, 'hermesApi').mockReturnValue(pending.promise)
     const { container } = mount()
-    const mark = () => rowOf(container, SESSIONS[0].id)?.querySelector('[data-slot="session-status"]')?.getAttribute('data-state')
+    const mark = () =>
+      rowOf(container, SESSIONS[0].id)?.querySelector('[data-slot="session-status"]')?.getAttribute('data-state')
 
     try {
       fireEvent.keyDown(screen.getByRole('button', { name: 'Session actions: Chat 0' }), { key: 'Enter' })
@@ -217,7 +218,13 @@ describe('PortalSidebar session click', () => {
       }))
     } as never)
     $sessions.set(
-      connections.map(connection_id => ({ ...SESSIONS[0], connection_id, id: 'shared', pinned: true, title: `Via ${connection_id}` }))
+      connections.map(connection_id => ({
+        ...SESSIONS[0],
+        connection_id,
+        id: 'shared',
+        pinned: true,
+        title: `Via ${connection_id}`
+      }))
     )
     const tile = (storedSessionId: string, connectionId: string) => ({
       ownerRoute: { connectionId, profile: 'default' },

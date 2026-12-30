@@ -49,6 +49,7 @@ import {
   setScreenUnavailable,
   setScreenViewer
 } from './screen-state'
+import { useScreenFullscreen, useScreenTouchControls } from './screen-view'
 import type { RosterRow } from './types'
 
 type RfbLike = {
@@ -56,12 +57,14 @@ type RfbLike = {
   scaleViewport: boolean
   resizeSession: boolean
   focusOnClick: boolean
+  showDotCursor: boolean
   background: string
   qualityLevel: number
   addEventListener: (type: string, handler: (event: { detail?: { clean?: boolean; reason?: string } }) => void) => void
   disconnect: () => void
   focus: () => void
   clipboardPasteFrom: (text: string) => void
+  sendKey: (keysym: number, code: null | string, down?: boolean) => void
 }
 
 type ConnState = 'idle' | 'attaching' | 'live' | 'error'
@@ -181,6 +184,232 @@ function ScreenHolderBadge({
   )
 }
 
+const FULLSCREEN_BUTTON = 'size-8 rounded-full p-0 text-white hover:bg-white/15 hover:text-white'
+const FULLSCREEN_TEXT_BUTTON = 'h-8 rounded-full px-3 text-xs text-white hover:bg-white/15 hover:text-white'
+
+/** Full screen hides the pane header; this small bar over the top of the remote screen keeps what a phone
+ *  needs: its keyboard and touchpad, taking over and handing back, and the way out. */
+function ScreenFullscreenBar({
+  canTakeOver,
+  iHold,
+  labels,
+  onExit,
+  onHandBack,
+  onKeyboard,
+  onTakeOver,
+  onTouchpad,
+  open,
+  touchInput,
+  touchpad
+}: {
+  canTakeOver: boolean
+  iHold: boolean
+  labels: { exitFullscreen: string; handBack: string; keyboard: string; takeOver: string; touchpad: string }
+  onExit: () => void
+  onHandBack: () => void
+  onKeyboard: () => void
+  onTakeOver: () => void
+  onTouchpad: () => void
+  open: boolean
+  touchInput: boolean
+  touchpad: boolean
+}) {
+  if (!open) {
+    return null
+  }
+
+  return (
+    <div
+      className="absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-black/60 p-0.5 text-white shadow-lg ring-1 ring-white/15 backdrop-blur-sm"
+      data-slot="bot-screen-fullscreen-bar"
+    >
+      {iHold && touchInput ? (
+        <>
+          <Button
+            aria-label={labels.keyboard}
+            className={FULLSCREEN_BUTTON}
+            data-slot="bot-screen-keyboard"
+            onClick={onKeyboard}
+            size="sm"
+            variant="ghost"
+          >
+            <Codicon name="keyboard" />
+          </Button>
+          <Button
+            aria-label={labels.touchpad}
+            aria-pressed={touchpad}
+            className={touchpad ? `${FULLSCREEN_BUTTON} bg-white/20` : FULLSCREEN_BUTTON}
+            data-slot="bot-screen-touchpad"
+            onClick={onTouchpad}
+            size="sm"
+            variant="ghost"
+          >
+            <Codicon name="inspect" />
+          </Button>
+        </>
+      ) : null}
+      {/* Taking over and handing back are the controls that matter most: words, not an icon to guess. */}
+      {iHold ? (
+        <Button
+          className={FULLSCREEN_TEXT_BUTTON}
+          data-slot="bot-screen-fullscreen-hand-back"
+          onClick={onHandBack}
+          size="sm"
+          variant="ghost"
+        >
+          {labels.handBack}
+        </Button>
+      ) : (
+        <Button
+          className={FULLSCREEN_TEXT_BUTTON}
+          data-slot="bot-screen-fullscreen-take-over"
+          disabled={!canTakeOver}
+          onClick={onTakeOver}
+          size="sm"
+          variant="ghost"
+        >
+          {labels.takeOver}
+        </Button>
+      )}
+      <Button
+        aria-label={labels.exitFullscreen}
+        className={FULLSCREEN_BUTTON}
+        data-slot="bot-screen-exit-fullscreen"
+        onClick={onExit}
+        size="sm"
+        variant="ghost"
+      >
+        <Codicon name="screen-normal" />
+      </Button>
+    </div>
+  )
+}
+
+/** Which display the screen is and its size. */
+function ScreenMeta({ status }: { status: DisplayStatus | null }) {
+  return status?.display ? (
+    <span className="text-muted-foreground" data-slot="bot-screen-meta">
+      {status.display} · {status.geometry}
+    </span>
+  ) : null
+}
+
+/** The pane's root: its place in the layout, or the whole window in full screen, where no hold opens an app menu
+ *  (the top layer would hide it anyway). */
+function paneRootProps(fullscreen: boolean) {
+  return fullscreen
+    ? {
+        className:
+          'fixed inset-0 z-[9999] m-0 flex h-auto max-h-none w-auto max-w-none flex-col overflow-hidden border-0 bg-black p-0 text-white',
+        'data-context-menu-skip': '',
+        'data-fullscreen': true
+      }
+    : { className: 'flex h-full min-h-0 flex-col' }
+}
+
+/** In touchpad mode the stage takes every touch itself (screen-touchpad.ts), and says so for canvas focus. */
+function touchpadStageProps(active: boolean) {
+  return active ? { 'data-touchpad': true, style: { touchAction: 'none' } } : {}
+}
+
+/** Focused by the Keyboard button to raise the phone keyboard; screen-keyboard.ts replays what is typed into it.
+ *  16px text keeps iOS from zooming in on focus. */
+function PhoneKeyboardInput({
+  holding,
+  inputRef,
+  label,
+  touchInput
+}: {
+  holding: boolean
+  inputRef: (el: HTMLTextAreaElement | null) => void
+  label: string
+  touchInput: boolean
+}) {
+  return holding && touchInput ? (
+    <textarea
+      aria-label={label}
+      autoCapitalize="off"
+      autoComplete="off"
+      autoCorrect="off"
+      className="pointer-events-none absolute top-0 left-0 size-px resize-none overflow-hidden border-0 bg-transparent p-0 text-base opacity-0"
+      data-slot="bot-screen-keyboard-input"
+      data-terminal=""
+      ref={inputRef}
+      spellCheck={false}
+      tabIndex={-1}
+    />
+  ) : null
+}
+
+/** How this device views the screen: the phone keyboard and touchpad mode (touch devices, while holding it) and
+ *  full screen. */
+function ScreenViewControls({
+  holding,
+  labels,
+  onFullscreen,
+  onKeyboard,
+  onTouchpad,
+  touchInput,
+  touchpad
+}: {
+  holding: boolean
+  labels: {
+    fullscreen: string
+    keyboard: string
+    keyboardHint: string
+    touchpad: string
+    touchpadHint: string
+  }
+  onFullscreen: () => void
+  onKeyboard: () => void
+  onTouchpad: () => void
+  touchInput: boolean
+  touchpad: boolean
+}) {
+  return (
+    <>
+      {holding && touchInput ? (
+        <>
+          <Tip label={labels.keyboardHint}>
+            <Button
+              aria-label={labels.keyboard}
+              data-slot="bot-screen-keyboard"
+              onClick={onKeyboard}
+              size="sm"
+              variant="ghost"
+            >
+              <Codicon name="keyboard" />
+            </Button>
+          </Tip>
+          <Tip label={labels.touchpadHint}>
+            <Button
+              aria-label={labels.touchpad}
+              aria-pressed={touchpad}
+              data-slot="bot-screen-touchpad"
+              onClick={onTouchpad}
+              size="sm"
+              variant={touchpad ? 'secondary' : 'ghost'}
+            >
+              <Codicon name="inspect" />
+            </Button>
+          </Tip>
+        </>
+      ) : null}
+      <Tip label={labels.fullscreen}>
+        <Button
+          aria-label={labels.fullscreen}
+          data-slot="bot-screen-fullscreen"
+          onClick={onFullscreen}
+          size="sm"
+          variant="ghost"
+        >
+          <Codicon name="screen-full" />
+        </Button>
+      </Tip>
+    </>
+  )
+}
+
 export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const t = useBots()
   const screen = useValue($screenState)
@@ -208,6 +437,10 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const attachGeneration = useRef(0)
   const dialedAt = useRef(0)
   const rapidEvictions = useRef(0)
+  // The phone keyboard and touchpad mode (touch devices), kept per device; full screen.
+  const view = useScreenTouchControls({ canvasHost, holding: iHold, live: conn === 'live', rfb })
+  const { syncCanvasFocus } = view
+  const { enterFullscreen, exitFullscreen, fullscreen, paneRoot } = useScreenFullscreen(status?.running)
 
   const refresh = useCallback(async () => {
     // A reply that a newer request, a start result or a pushed event overtook is dropped by
@@ -399,6 +632,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           void refresh()
         })
         rfb.current = client
+        syncCanvasFocus()
         // Explicit user paste (forwarded as noVNC ClientCutText while holding), fallback cursor tag, and zoom settle.
         domCleanup.current = bindClientDomHooks(
           client,
@@ -413,7 +647,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         }
       }
     },
-    [bot, detach, refresh, t.screen.controlTaken, t.screen.streamLost]
+    [bot, detach, refresh, syncCanvasFocus, t.screen.controlTaken, t.screen.streamLost]
   )
 
   // Visibility is not lifecycle: the stream stays attached while the pane is
@@ -586,19 +820,23 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   }
 
   const humanOther = lease?.holder === 'human' && !iHold
+  // The lease is granted to a server-minted viewer id; until `display.observe` has minted one for this attach a
+  // Take over could only send an empty id and dead-end on "viewer_id required". Reconnect is the way to mint one.
+  const canTakeOver = !busy && conn !== 'attaching' && Boolean(viewer)
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-slot="bot-screen-pane">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs" data-slot="bot-screen-header">
+    <div {...paneRootProps(fullscreen)} data-slot="bot-screen-pane" ref={paneRoot}>
+      {/* Full screen hides the header; its floating bar takes over what a phone needs. */}
+      <div
+        className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs"
+        data-slot="bot-screen-header"
+        hidden={fullscreen}
+      >
         <Codicon name="device-desktop" />
         <span className="font-medium" data-slot="bot-screen-title">
           {t.screen.title}
         </span>
-        {status?.display ? (
-          <span className="text-muted-foreground" data-slot="bot-screen-meta">
-            {status.display} · {status.geometry}
-          </span>
-        ) : null}
+        <ScreenMeta status={status} />
         {status?.placement?.startsWith('terminal:') ? (
           // Where the desktop lives matters for what a takeover can reach: inside the terminal's sandbox,
           // not on the gateway host.
@@ -636,14 +874,20 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
                 </Button>
               </Tip>
             ) : null}
-            {/* The lease is granted to a server-minted viewer id; until `display.observe` has
-                minted one for this attach a Take over could only send an empty id and dead-end
-                on "viewer_id required". Reconnect is the way to mint one. */}
-            <Button disabled={busy || conn === 'attaching' || !viewer} onClick={() => void takeOver()} size="sm">
+            <Button disabled={!canTakeOver} onClick={() => void takeOver()} size="sm">
               <Codicon name="record-keys" /> {t.screen.takeOver}
             </Button>
           </>
         )}
+        <ScreenViewControls
+          holding={iHold}
+          labels={t.screen}
+          onFullscreen={enterFullscreen}
+          onKeyboard={view.openKeyboard}
+          onTouchpad={view.toggleTouchpad}
+          touchInput={view.touchInput}
+          touchpad={view.touchpad}
+        />
         <Tip label={t.screen.reconnect}>
           <Button
             aria-label={t.screen.reconnect}
@@ -668,8 +912,36 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         {/* data-terminal: the same keyboard-ownership marker the terminal pane uses, so the app's
             type-to-focus / bare-key shortcuts never steal keystrokes meant for the remote screen.
             data-remote-screen: tells the ⌘W close-tab router this is NOT a local terminal tab —
-            the chord belongs to the remote desktop, nothing local should close. */}
-        <div className="absolute inset-0" data-remote-screen="" data-terminal="" ref={canvasHost} />
+            the chord belongs to the remote desktop, nothing local should close.
+            data-context-menu-skip: a right-click or a touch hold here is the remote desktop's (noVNC sends
+            it there), never the app's or the pane's menu. */}
+        <div
+          className="absolute inset-0"
+          data-context-menu-skip=""
+          data-remote-screen=""
+          data-terminal=""
+          ref={canvasHost}
+          {...touchpadStageProps(view.touchpadActive)}
+        />
+        <PhoneKeyboardInput
+          holding={iHold}
+          inputRef={view.keyboardRef}
+          label={t.screen.keyboard}
+          touchInput={view.touchInput}
+        />
+        <ScreenFullscreenBar
+          canTakeOver={canTakeOver}
+          iHold={iHold}
+          labels={t.screen}
+          onExit={exitFullscreen}
+          onHandBack={() => void handBack()}
+          onKeyboard={view.openKeyboard}
+          onTakeOver={() => void takeOver()}
+          onTouchpad={view.toggleTouchpad}
+          open={fullscreen}
+          touchInput={view.touchInput}
+          touchpad={view.touchpad}
+        />
         {conn === 'attaching' ? (
           <div
             className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/70"

@@ -27,8 +27,10 @@ from persistence.core.admin import PHYSICAL_ADMIN, HealthCheckUnavailable, Profi
 from persistence.sqlite_v2 import _backend, _holder, _registry, sql_registry
 from persistence.sqlite_v2._holder import StoreHolder
 from persistence.sqlite_v2.admin import V2ProfileRepairAdmin, V2StoreAdmin, _holders
+from tests.contracts._waiting import wait_past
 from tests.persistence_sqlite_v2.conftest import require_implemented
 from tests.persistence_sqlite_v2 import statement_counting
+from tests.waiting import wait_until
 
 FILES = ("state.db", "payloads.db", "projections.db")
 # The body key of the seeded prompt text 'p' (the sha256 of the text).
@@ -403,7 +405,13 @@ def test_the_auto_maintenance_lock_is_exclusive(db: Path):
 def test_the_change_stamp_moves_with_the_record(db: Path):
     admin = _admin(db)
     before = admin.change_stamp()
-    time.sleep(0.01)
+    probe = db.with_name("clock-probe")
+
+    def file_clock_passed() -> bool:
+        probe.touch()
+        return probe.stat().st_mtime_ns > before
+
+    wait_until(file_clock_passed, what="the file timestamp clock to pass the first stamp")
     _seed(db, "s1")
     assert admin.change_stamp() > before
 
@@ -495,7 +503,7 @@ def test_the_preflight_snapshot_keeps_the_newest_two(db: Path):
         result = admin.preflight_backup()
         paths.append(Path(result["path"]))
         assert result["bytes"] == paths[-1].stat().st_size
-        time.sleep(0.002)
+        wait_past(time.time())                               # the next snapshot's name holds a later microsecond
     kept = sorted(db.parent.glob("state.db.pre-update-emergency-*.bak"))
     assert kept == sorted(paths[1:])
     assert all(p.with_name(p.name + ".payloads.db").exists() for p in kept)

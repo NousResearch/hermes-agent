@@ -593,7 +593,7 @@ class V2ProfileRepairAdmin(AdminTarget):
             with holder.read() as conn:
                 if conn.execute(_PRESENT, (session_id,)).fetchone():
                     return "present"
-            bodies = list(payload.get("payloads") or ())
+            bodies: list[dict[str, Any]] = list(payload.get("payloads") or ())
             if bodies:
                 holder.write(lambda conn: _IMPORT_PAYLOAD.many(conn, bodies), file="payloads")
 

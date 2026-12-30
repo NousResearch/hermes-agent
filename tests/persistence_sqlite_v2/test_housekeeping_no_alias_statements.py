@@ -27,7 +27,7 @@ from persistence.sqlite_v2.projections import rollup, search_docs
 from tests.persistence_sqlite_v2.test_delete_v2 import (
     age, child, create, end, exists, lease, pin, raw, run_engine, sid, turn, write,
 )
-from tests.persistence_sqlite_v2.test_stmt_budgets import seed_conversation, store
+from tests.persistence_sqlite_v2.test_stmt_budgets import seed_conversation
 
 # The family's 25 statements at the P1 base (``SC9-STATEMENTS.tsv`` of run r6f497e), by declaring file: rewritten
 # (still registered) and deleted (their only purpose was alias data; ``portability.exists`` without its alias arm is the

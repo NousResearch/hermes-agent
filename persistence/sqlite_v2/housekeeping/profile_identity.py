@@ -497,7 +497,7 @@ class SQLiteV2ProfileIdentityRepository:
                            or (homes is not None and _references_present(conn, homes)))
             if not present and not holder.read_only:   # nothing names the old profile: every facet counts 0, no write
                 return ProfileRekeyCounts(**{f.name: 0 for f in dataclasses.fields(ProfileRekeyCounts)})
-            return holder.write(write)  # type: ignore[no-any-return]
+            return holder.write(write)
 
     def rehome_paths(self, prefixes: Mapping[str, str], homes: Optional[Mapping[str, str]] = None) -> int:
         """Main f2f8fe9e409, bc4f6b9874c, e52460e64bb, 0587a43491f: the message copies and the frozen credential
@@ -511,7 +511,7 @@ class SQLiteV2ProfileIdentityRepository:
             def write(conn: Any) -> int:
                 changed = _rehome_messages(conn, holder, pairs) if pairs else 0
                 return changed + (_rebind_policy_homes(conn, moved) if moved else 0)
-            return transcript_write(holder, write)  # type: ignore[no-any-return]
+            return transcript_write(holder, write)
 
     def purge_profile(self, profile: str, *, routes_only: bool = False) -> ProfilePurgeCounts:
         """``routes_only`` keeps heartbeats and obligations, whose ``profile`` names the transport and can be another
@@ -531,7 +531,7 @@ class SQLiteV2ProfileIdentityRepository:
                 telegram_dm_topic_bindings=conn.execute(_PURGE_BINDINGS, (name, low, high)).rowcount,
             )
         with translated():
-            return self._store.holder().write(write)  # type: ignore[no-any-return]
+            return self._store.holder().write(write)
 
 
 register_repository("profile_identity", SQLiteV2ProfileIdentityRepository)

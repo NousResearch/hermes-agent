@@ -27,7 +27,7 @@ from persistence.sqlite_v2.conversation._session_graph import Graph
 from persistence.sqlite_v2.housekeeping import _portability, delete_engine, maintenance
 from persistence.sqlite_v2.projections import rollup
 from tests.persistence_sqlite_v2.test_stmt_budgets import (
-    _traced_connections, assert_independent_of_n, measuring, seed_conversation, store,
+    _traced_connections, assert_independent_of_n, measuring, seed_conversation,
 )
 
 DAY = 86400.0

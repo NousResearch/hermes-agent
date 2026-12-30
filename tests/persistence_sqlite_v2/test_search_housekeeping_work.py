@@ -30,7 +30,7 @@ from tests.persistence_sqlite_v2.conftest import null_params
 from tests.persistence_sqlite_v2.test_delete_v2 import (
     DAY, _activity, _seed_selection_store, create, end, write,
 )
-from tests.persistence_sqlite_v2.test_stmt_budgets import measuring, store  # the store fixture
+from tests.persistence_sqlite_v2.test_stmt_budgets import measuring
 
 T0 = 1_790_000_000.0
 
@@ -241,22 +241,26 @@ def test_hk_f10_rekey_of_an_absent_profile_opens_no_write(store: Any, monkeypatc
 @pytest.mark.parametrize("facet", ["origin", "key", "payload", "backend", "route", "receipt", "binding"])
 def test_hk_f10_any_one_facet_naming_the_profile_takes_the_write(store: Any, facet: str):
     key = "agent:alpha:telegram:1"
-    if facet in ("origin", "key", "payload"):
-        create(store, "s", session_key=key if facet == "key" else None,
-               profile_name="alpha" if facet == "origin" else None,
-               origin={"profile": "alpha"} if facet == "payload" else None)
-    elif facet == "backend":
-        write(store, "INSERT INTO backends(id, profile, pid, started_at, last_heartbeat) VALUES ('b', 'alpha', 1, 0, 0)")
-    elif facet == "route":
-        write(store, "INSERT INTO routes(route_scope, session_key, entry_text, updated_at) VALUES ('t', ?, '{}', 0)",
-              (key,))
-    elif facet == "receipt":
-        write(store, "INSERT INTO receipts(key, kind, result_json, created_at) VALUES ('bind:x', 'bind', ?, 0)",
-              (json.dumps({"entry": {"origin": {"profile": "alpha"}}}),))
-    else:
-        create(store, "s")
-        write(store, "INSERT INTO topic_bindings(profile_name, chat_id, thread_id, user_id, session_key, session_id, "
-                     "linked_at, updated_at) VALUES ('other', 'c', 't', 'u', ?, 's', 0, 0)", (key,))
+    session_fields: dict[str, dict[str, Any]] = {
+        "origin": {"session_key": None, "profile_name": "alpha", "origin": None},
+        "key": {"session_key": key, "profile_name": None, "origin": None},
+        "payload": {"session_key": None, "profile_name": None, "origin": {"profile": "alpha"}},
+        "binding": {},
+    }
+    rows: dict[str, tuple[str, tuple]] = {
+        "backend": ("INSERT INTO backends(id, profile, pid, started_at, last_heartbeat) "
+                    "VALUES ('b', 'alpha', 1, 0, 0)", ()),
+        "route": ("INSERT INTO routes(route_scope, session_key, entry_text, updated_at) VALUES ('t', ?, '{}', 0)",
+                  (key,)),
+        "receipt": ("INSERT INTO receipts(key, kind, result_json, created_at) VALUES ('bind:x', 'bind', ?, 0)",
+                    (json.dumps({"entry": {"origin": {"profile": "alpha"}}}),)),
+        "binding": ("INSERT INTO topic_bindings(profile_name, chat_id, thread_id, user_id, session_key, session_id, "
+                    "linked_at, updated_at) VALUES ('other', 'c', 't', 'u', ?, 's', 0, 0)", (key,)),
+    }
+    if facet in session_fields:
+        create(store, "s", **session_fields[facet])
+    if facet in rows:
+        write(store, *rows[facet])
     assert sum(store.profile_identity.rekey_profile("alpha", "beta").as_dict().values()) == 1
 
 

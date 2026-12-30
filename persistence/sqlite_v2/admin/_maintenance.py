@@ -216,16 +216,17 @@ class MaintenanceAdmin(DoctorAdmin):
         files = self.existing()
         if STATE_DB not in files:
             return None
-        facts = []
+        facts: list[tuple[int, int, int]] = []
         try:
             for path in files.values():
                 with read_only(path) as conn:
-                    facts.append(tuple(int(conn.execute(f"PRAGMA {pragma}").fetchone()[0])
-                                       for pragma in ("page_count", "page_size", "freelist_count")))
+                    pages, page_size, free = (int(conn.execute(f"PRAGMA {pragma}").fetchone()[0])
+                                              for pragma in ("page_count", "page_size", "freelist_count"))
+                    facts.append((pages, page_size, free))
         except (sqlite3.Error, TypeError, ValueError) as exc:
             logger.debug("Could not read the page facts of %s: %s", self.db_path, exc)
             return None
-        return facts  # type: ignore[return-value]
+        return facts
 
     def logical_size_bytes(self) -> Optional[int]:
         """``page_count * page_size`` summed over the files: the store's size once each WAL is checkpointed in."""

@@ -172,7 +172,8 @@ class DoctorAdmin(AdminTarget):
         """The most processes holding any one file of the store (a lower bound on the store's holders); None when a
         scan cannot tell."""
         counts = [_holders.count_holders(path) for path in self.existing().values()]
-        return None if None in counts else max(counts, default=0)
+        known = [count for count in counts if count is not None]
+        return max(known, default=0) if len(known) == len(counts) else None
 
     def deleted_sidecar_holders(self) -> list[tuple[int, str]]:
         """Processes holding an unlinked or replaced ``-wal``/``-shm`` generation of any file of the store."""

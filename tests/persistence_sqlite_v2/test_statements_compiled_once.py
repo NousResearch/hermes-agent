@@ -40,7 +40,6 @@ from persistence.sqlite_v2.projections import rollup, runner
 from persistence.sqlite_v2.workers import _core
 from tests.persistence_sqlite_v2.conftest import LAYOUTS, is_provider_module, null_params, without_comments
 from tests.persistence_sqlite_v2.test_delete_v2 import create, write
-from tests.persistence_sqlite_v2.test_stmt_budgets import store  # the store fixture
 from persistence.sqlite_v2.ddl.state import RECEIPT_TYPED, receipt_typed, receipt_typed_text
 
 # The typed receipt columns a raw-SQL seed fills from its body (P2 A2).

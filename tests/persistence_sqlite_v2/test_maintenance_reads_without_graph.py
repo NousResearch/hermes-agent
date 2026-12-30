@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 import logging
 import time
 from pathlib import Path
@@ -26,7 +27,7 @@ from persistence.sqlite_v2.housekeeping import maintenance
 from tests.persistence_sqlite_v2.test_delete_v2 import (
     DAY, _activity, _seed_selection_store, age, create, end, pin, raw, sid, write,
 )
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring, store
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring
 
 _CATALOGS = {"sessions.catalog", "sessions.catalog.writer"}
 
@@ -265,28 +266,27 @@ def test_the_moved_filters_drop_only_rows_select_rejects_without_a_warning(store
     now = _seed_sg(store)
     caplog.set_level(logging.WARNING)
     compared = matched = dropped = 0
-    for crit in _sg_criteria(now):
-        for before in (None, now - 30 * DAY, now + DAY):
-            for how in ({}, {"pinned_only": True}, {"ended": False}, {"ended": None}):
-                for source in (None, "telegram"):
-                    resolved, narrow, cutoff = maintenance._narrow(None, dataclasses.replace(crit, last_active_before=before))
-                    assert narrow
-                    outs = []
-                    for moved in (False, True):
-                        caplog.clear()
-                        with store.holder().read(snapshot=True) as conn:
-                            selection = _arms(conn, cutoff, source, resolved, how)[moved]
-                            try:
-                                found = maintenance.select(selection, maintenance._Facts(conn), None, source, resolved,
-                                                           **how)
-                                result: Any = [n.id for n in maintenance._recency_order(found)]
-                            except TypeError as exc:                    # a bound select cannot compare: same either way
-                                result = ("TypeError", str(exc))
-                        outs.append((result, [(r.levelno, r.getMessage()) for r in caplog.records], len(selection.by_id)))
-                    assert outs[0][:2] == outs[1][:2], (crit, before, how, source)
-                    compared += 1
-                    matched += len(outs[0][0]) if isinstance(outs[0][0], list) else 0
-                    dropped += outs[0][2] - outs[1][2]
+    matrix = itertools.product(_sg_criteria(now), (None, now - 30 * DAY, now + DAY),
+                               ({}, {"pinned_only": True}, {"ended": False}, {"ended": None}), (None, "telegram"))
+    for crit, before, how, source in matrix:
+        resolved, narrow, cutoff = maintenance._narrow(None, dataclasses.replace(crit, last_active_before=before))
+        assert narrow
+        outs = []
+        for moved in (False, True):
+            caplog.clear()
+            with store.holder().read(snapshot=True) as conn:
+                selection = _arms(conn, cutoff, source, resolved, how)[moved]
+                try:
+                    found = maintenance.select(selection, maintenance._Facts(conn), None, source, resolved,
+                                               **how)
+                    result: Any = [n.id for n in maintenance._recency_order(found)]
+                except TypeError as exc:                    # a bound select cannot compare: same either way
+                    result = ("TypeError", str(exc))
+            outs.append((result, [(r.levelno, r.getMessage()) for r in caplog.records], len(selection.by_id)))
+        assert outs[0][:2] == outs[1][:2], (crit, before, how, source)
+        compared += 1
+        matched += len(outs[0][0]) if isinstance(outs[0][0], list) else 0
+        dropped += outs[0][2] - outs[1][2]
     assert compared > 500 and matched > 500 and dropped > 500           # the matrix drops rows and matches rows
 
 

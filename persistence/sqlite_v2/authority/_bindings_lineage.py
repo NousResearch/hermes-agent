@@ -295,7 +295,7 @@ def earlier_chat_segments(conn: Any, owner: str, tip: Optional[str]) -> list[str
         first = cache.get(segments[0])
         parent = first.parent_id if first is not None else None
         parent_node = cache.get(parent) if parent and parent not in segments else None
-        if parent_node is None or cache.step(parent_node) != segments[0]:
+        if parent is None or parent_node is None or cache.step(parent_node) != segments[0]:
             return [sid for sid in segments if sid not in (owner, tip)]
         segments.insert(0, parent)
 

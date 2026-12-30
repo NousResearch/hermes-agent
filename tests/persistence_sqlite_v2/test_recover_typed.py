@@ -8,7 +8,11 @@ import json
 from pathlib import Path
 
 from persistence.sqlite_v2.ddl.state import RECEIPT_TYPED, TURN_TYPED, receipt_typed_text, turn_typed
-from tests.persistence_sqlite_v2.test_admin_v2 import _admin, _raw, _seed, db  # db: the fixture
+from tests.persistence_sqlite_v2 import test_admin_v2 as admin_v2
+from tests.persistence_sqlite_v2.test_admin_v2 import _admin, _raw, _seed
+
+# The fixture of ``test_admin_v2``, bound here so this module's tests resolve it.
+db = admin_v2.db
 
 _TYPED_RECEIPT = ", ".join(RECEIPT_TYPED)
 

@@ -20,7 +20,7 @@ from persistence.sqlite_v2.projections import search_docs, search_query
 from tests.contracts._scopes import profile_scope
 from tests.contracts._sqlite_backend import _open_sqlite_backend
 from tests.contracts._sqlite_v2_backend import _open_sqlite_v2_backend
-from tests.persistence_sqlite_v2.test_search_v2 import append, ids, pj, session, store
+from tests.persistence_sqlite_v2.test_search_v2 import append, ids, pj, session
 
 T0 = 1_790_000_000.0
 SCOPE = profile_scope("pp-j")

@@ -23,8 +23,6 @@ import pytest
 from persistence.sqlite_v2._holder import StoreHolder
 from persistence.sqlite_v2.admin import V2ProfileRepairAdmin, _holders
 from persistence.sqlite_v2.ddl.state import RECEIPT_TYPED, TURN_TYPED, receipt_typed_text, turn_typed
-# The store fixture (a fresh sqlite-v2 store handle).
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 PROMPT = "be brief"
 # A turn whose body names platform "telegram" but whose typed cell says "api", and a creation receipt whose body

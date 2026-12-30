@@ -23,7 +23,7 @@ from persistence.sqlite_v2.admin import V2StoreAdmin
 from persistence.sqlite_v2.admin.profile_repair import V2ProfileRepairAdmin
 from tests.contracts._reference import open_reference_backend
 from tests.contracts._scopes import profile_scope
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring, store
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring
 
 ANCHOR, ROUTE = "_usage_anchor", "_context_route"
 KEYS = (ANCHOR, ROUTE, "yolo_mode", "provider", "_worktrees")

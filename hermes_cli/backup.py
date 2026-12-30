@@ -28,6 +28,7 @@ from hermes_cli.archive_safe import archive_parts_or_empty, normalize_archive_pa
 from hermes_cli.backup_atomic import _atomic_output_path, publish_private_tree
 from hermes_cli.backup_integrity import verify_sqlite_integrity
 from hermes_cli.backup_members import _write_zip_file, restore_sandbox_member, sandbox_db_copy, sandbox_location
+from hermes_cli.backup_members.store import store_copy_order, store_size
 from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
@@ -335,10 +336,6 @@ def _should_exclude(rel_path: Path) -> bool:
     return name in _EXCLUDED_NAMES or name.startswith(_EXCLUDED_PREFIXES) or name.endswith(_EXCLUDED_SUFFIXES)
 
 
-def _store_file_order(name: str) -> int:
-    return {"state.db": 1, "payloads.db": 2}.get(name, 0)
-
-
 def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional[set] = None):
     """Yield ``(abs_path, rel_path)`` for every file a full backup should hold.
 
@@ -359,8 +356,7 @@ def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional
         # No walk may follow a junction.
         dirnames[:] = prune_backup_staging(
             Path(dirpath), [name for name in kept if not _is_link_path(Path(dirpath) / name)])
-        # A sqlite-v2 store's files, in the order a live store is copied in: the bodies last, so none a record names is missed.
-        for fname in sorted(filenames, key=_store_file_order):
+        for fname in store_copy_order(filenames):
             rel = rel_dir / fname
             fpath = hermes_root / rel
             # zipfile.write() follows file symlinks, so skip links before any archive write can
@@ -1173,15 +1169,11 @@ def _create_quick_snapshot_locked(
     root = _quick_snapshot_root(home)
 
     def _too_large(path: Path, rel_name: str) -> bool:
-        """True (and warn) when ``path`` exceeds the max_file_size cap. The store is one item: its copy brings a
-        sqlite-v2 store's two other files along, so they count too."""
+        """True (and warn) when ``path`` exceeds the max_file_size cap."""
         if max_file_size is None:
             return False
         try:
-            size = path.stat().st_size
-            if rel_name == "state.db":
-                size += sum(extra.stat().st_size for name in ("payloads.db", "projections.db")
-                            if (extra := path.with_name(name)).is_file())
+            size = store_size(path) if rel_name == "state.db" else path.stat().st_size
         except OSError:
             return False
         if size <= max_file_size:

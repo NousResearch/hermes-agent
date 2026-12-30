@@ -624,7 +624,8 @@ class SessionPortability:
                 if not drain or drained or not _usage_owed(holder, session_id):
                     record = build_record(found[0], loader=totals_loader(holder, found[0], conn=conn))
                     # The 66 stored cells straight into the export row (``as_session_row`` without its marker merge).
-                    row = SessionExportRow(**record._row_cells(), last_active=last_active,  # type: ignore[arg-type]
+                    cells: dict[str, Any] = dict(record._row_cells())
+                    row = SessionExportRow(**cells, last_active=last_active,
                                            reset_from=record.reset_from or None,
                                            branched_from=record.branched_from or None)
                     # A session that is not active exports no turn clock: its process was killed mid-turn (main

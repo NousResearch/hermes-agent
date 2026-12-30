@@ -26,7 +26,7 @@ from session_rules.turns import (
     coalesce_tool_call_id, restates_inflight_request, sidecar_steer_text, split_user_originated_turn,
 )
 
-from ._messages_rows import LIVE_CARRY_SLOT, Row, on_display
+from ._messages_rows import Row, carried_to, on_display
 from ._parts import CONTENT_SLOT
 
 __all__ = ["display_key", "display_set", "model_only", "multi_live", "replay_filters"]
@@ -262,7 +262,7 @@ def display_set(rows: Sequence[Row], *, first_ids: Optional[dict[int, int]] = No
         uid = row.cells.get("message_uid")
         if uid and row.visibility is not RowVisibility.REWOUND and not model_only(row) and row.id not in later:
             occurrences[(row.session_id, uid)] = occurrences.get((row.session_id, uid), 0) + 1
-    handoffs: dict[tuple, list] = {}
+    handoffs: dict[Optional[tuple], list] = {}
     consumed: dict[tuple, int] = {}
     # Content carries the row's timestamp, so a row can share a removed row's content only at a removed row's
     # timestamp: only those are matched by content (legacy ``_dedupe_display_generations``), none without a removal.
@@ -312,10 +312,8 @@ def display_set(rows: Sequence[Row], *, first_ids: Optional[dict[int, int]] = No
     out = []
     for key in keys:
         row = seen[key]
-        carry = next((p for p in row.parts if p.ordinal == LIVE_CARRY_SLOT and p.audience == "display" and p.body
-                      and p.body.isdigit()), None)
-        if carry is not None:
-            live_id = int(carry.body)
+        live_id = carried_to(row.parts)
+        if live_id is not None:
             row = replace(row, id=live_id, visibility=RowVisibility.ACTIVE)
             if first_ids is not None:
                 first_ids[live_id] = first_ids.get(seen[key].id, first_id[key])

@@ -23,8 +23,6 @@ from persistence.conversation.sessions import NewSession
 from persistence import SessionId
 from persistence.sqlite_v2._holder import StoreHolder
 from persistence.sqlite_v2.admin import V2StoreAdmin, _holders
-# The store fixture (a fresh sqlite-v2 store handle).
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 PROMPT = "be brief"
 TOOLS = json.dumps([{"name": "terminal"}])

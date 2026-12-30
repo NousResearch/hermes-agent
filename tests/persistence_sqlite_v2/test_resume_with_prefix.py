@@ -16,7 +16,6 @@ import pytest
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession, SessionLineageKind
 from persistence.core.identity import SessionId
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 
 def _seed(store: Any) -> None:

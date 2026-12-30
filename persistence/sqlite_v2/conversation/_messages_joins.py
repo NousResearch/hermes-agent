@@ -68,8 +68,8 @@ def _holds(content: Any, uids: Sequence[Any], rows: Sequence[Row]) -> bool:
     if not all(named) or named != list(uids) or len(named) != len(set(named)):
         return False
     texts = [row.cells.get("content") for row in rows]
-    return (all(isinstance(text, str) and text.strip() for text in texts)
-            and "\n".join(text.strip() for text in texts) == content)
+    bodies = [text.strip() for text in texts if isinstance(text, str) and text.strip()]
+    return len(bodies) == len(texts) and "\n".join(bodies) == content
 
 
 def _archived_replies(holder: Any, rows: Sequence[Row], join: Row) -> list[Row]:

@@ -87,7 +87,7 @@ export function publishCreatedSessionView(view: CreatedSessionView): void {
 
   if (stored) {
     $adoptingDraftId.set(stored)
-    adoptNewSessionDraft(stored)
+    adoptNewSessionDraft(stored, capturedRoute)
     createOverrides?.onComposerScopeAssigned?.(stored)
 
     try {

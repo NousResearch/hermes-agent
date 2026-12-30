@@ -1543,6 +1543,18 @@ export function previewScopeForRuntime(runtimeId: string | undefined): string {
   return normalizeProfileKey(profile || $activeGatewayProfile.get())
 }
 
+/** Who an agent's preview request acts for: its agent, its machine and its chat. */
+export function previewOwnerForRuntime(runtimeId: string) {
+  const owner = knownOwnerForSession(runtimeId)
+
+  return {
+    connectionId: owner && typeof owner === 'object' ? owner.connectionId : undefined,
+    profile: previewScopeForRuntime(runtimeId),
+    runtimeId,
+    sessionId: storedSessionIdForRuntimeId(runtimeId)
+  }
+}
+
 const syncPreviewScope = watchPreviewScope(knownOwnerForSession, previewScopeForRuntime)
 
 /** The mode of the backend that serves `owner`: the route's own `mode`, else

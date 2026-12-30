@@ -454,9 +454,11 @@ export async function refreshAllItems(): Promise<void> {
 
   await refreshItemIndex()
 
-  // A recent-list failure leaves the window unknown: sweeping the older pages now could drop a chat that the
-  // failed list moved into but the successful older page no longer shows.
-  if (ownerIndex(owner).error) {
+  // A recent-list failure, whole or from some profiles only, leaves the window partly unknown: sweeping the older
+  // pages now could drop a chat that the unread list moved into but the successful older page no longer shows.
+  const { error, recentIncomplete } = ownerIndex(owner)
+
+  if (error || recentIncomplete) {
     return
   }
 

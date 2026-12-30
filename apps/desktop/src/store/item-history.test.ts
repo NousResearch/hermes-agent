@@ -25,7 +25,7 @@ function gateway(count: number, { keepsItems = true } = {}) {
   const broken = new Set<string>()
   const holds = new Map<string, { promise: Promise<void>; release: () => void; started: boolean }>()
   const pageHolds = new Map<number, { promise: Promise<void>; release: () => void; started: boolean }>()
-  const state = { asked: 0, listFails: false, lists: 0, recentFails: false }
+  const state = { asked: 0, listFails: false, lists: 0, recentFails: false, recentPartial: false }
 
   const items = (id: string, request: { body?: unknown; method?: string }) => {
     state.asked += 1
@@ -69,7 +69,7 @@ function gateway(count: number, { keepsItems = true } = {}) {
       const rows = chats.slice(offset, offset + Number(url.searchParams.get('limit')))
 
       return {
-        errors: [],
+        errors: state.recentPartial && offset === 0 ? [{ profile: 'design' }] : [],
         sessions: rows.map(chat => ({
           id: chat.id,
           last_active: 10_000 - Number(chat.id.slice(1)),
@@ -424,4 +424,22 @@ it('does not sweep older pages when the recent list failed', async () => {
   expect(served.state.lists).toBe(lists + 1)
   expect($itemIndex.get().local?.error).toBeTruthy()
   expect(files(Object.values(history()!.chats))).toEqual(saved)
+})
+
+it('does not sweep older pages when only some recent profiles failed', async () => {
+  const served = gateway(40)
+
+  await refreshAllItems()
+  await loadOlderItems()
+  const historyBefore = files(Object.values(history()!.chats))
+  const lists = served.state.lists
+
+  // One profile's recent list failed while this one succeeded: the window is only partly known.
+  served.state.recentPartial = true
+  await refreshAllItems()
+  served.state.recentPartial = false
+
+  expect($itemIndex.get().local?.recentIncomplete).toBe(true)
+  expect(served.state.lists).toBe(lists + 1)
+  expect(files(Object.values(history()!.chats))).toEqual(historyBefore)
 })

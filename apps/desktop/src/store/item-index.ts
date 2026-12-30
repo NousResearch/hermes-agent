@@ -98,6 +98,8 @@ export interface OwnerIndex {
   failures: ArtifactLoadFailure[]
   /** Every chat the list counted, inside the window or past it (null until a list named it). */
   listed?: null | number
+  /** Some profile's recent list could not be read this time, so the window is only partly known. */
+  recentIncomplete?: boolean
 }
 
 /** Every owner this window has opened, by owner key. */
@@ -688,7 +690,7 @@ async function runRefresh(owner: string): Promise<void> {
       return
     }
 
-    setOwner(owner, { listed: list.total ?? null })
+    setOwner(owner, { listed: list.total ?? null, recentIncomplete: Boolean(list.errors?.length) })
 
     const rows = list.sessions
     const listed = new Set(rows.map(row => chatFromRow(owner, row).key))

@@ -21,6 +21,7 @@ import {
   portalPreviewHostPane,
   prepareDeveloperToolPanel
 } from '@/app/redesign/developer-tool-panel'
+import { DiscardChangesDialog } from '@/components/chat/discard-changes'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
@@ -34,7 +35,6 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow, useI18n } from '@/i18n'
@@ -604,20 +604,16 @@ export function PreviewDiscardConfirm() {
   const tabId = tab?.id ?? null
 
   return (
-    <ConfirmDialog
-      confirmLabel={t.previewDraft.discardConfirm}
-      description={t.previewDraft.discardBody(tab?.target.label || t.preview.unsavedChanges)}
-      destructive
-      dismissOnConfirm
+    <DiscardChangesDialog
+      label={tab?.target.label || t.preview.unsavedChanges}
       onClose={() => tabId && dequeuePreviewDiscard(tabId)}
-      onConfirm={() => {
+      onDiscard={() => {
         if (tabId) {
           dequeuePreviewDiscard(tabId)
           closePreviewTile(tabId, discardDraftAndCloseTab)
         }
       }}
       open={tabId !== null}
-      title={t.previewDraft.discardTitle}
     />
   )
 }

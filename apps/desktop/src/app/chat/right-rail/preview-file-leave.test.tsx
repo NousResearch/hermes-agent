@@ -1,0 +1,107 @@
+import { EditorView } from '@codemirror/view'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { en } from '@/i18n/en'
+import { previewDraft, prunePreviewDrafts } from '@/store/preview-edit'
+
+import { LocalFilePreview } from './preview-file'
+
+vi.mock('@/components/chat/shiki-highlighter', () => ({
+  LazyShiki: ({ code }: { code: string }) => <pre>{code}</pre>
+}))
+
+const path = '/workspace/note.txt'
+const url = `file://${path}`
+const TAB = `file:${url}`
+let disk = ''
+let write: () => Promise<void> = async () => undefined
+
+beforeEach(() => {
+  // jsdom has no text layout, and CodeMirror measures on the first frame it gets.
+  Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] })
+  disk = 'on disk'
+  write = async () => undefined
+  vi.stubGlobal('hermesDesktop', {
+    readFileText: async () => ({ binary: false, path, text: disk, truncated: false }),
+    writeTextFile: async (_file: string, content: string) => {
+      await write()
+      disk = content
+
+      return { path }
+    }
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  prunePreviewDrafts(new Set())
+  vi.unstubAllGlobals()
+  Reflect.deleteProperty(Range.prototype, 'getClientRects')
+})
+
+async function editing(text: string) {
+  const { container } = render(
+    <LocalFilePreview
+      reloadKey={0}
+      tabId={TAB}
+      target={{ kind: 'file', label: 'note.txt', path, previewKind: 'text', source: path, url }}
+    />
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-content')!)!
+  act(() => view.dispatch({ changes: { from: 0, insert: text }, selection: { anchor: text.length } }))
+
+  return view
+}
+
+const escape = (element: Element) => fireEvent.keyDown(element, { key: 'Escape' })
+const question = () => screen.findByRole('dialog', { name: en.previewDraft.discardTitle })
+const noQuestion = () => waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+it('asks before Escape or Cancel drops typed text, and keeps the editor unless Discard is chosen', async () => {
+  const view = await editing('typed ')
+
+  // A second Escape answers the question with "keep editing", never with "discard".
+  escape(view.contentDOM)
+  escape(await question())
+  await noQuestion()
+  expect(view.dom.isConnected).toBe(true)
+  expect(view.state.doc.toString()).toBe('typed on disk')
+  expect(view.hasFocus).toBe(true)
+  expect(view.state.selection.main.head).toBe('typed '.length)
+
+  fireEvent.click(screen.getByRole('button', { name: en.common.cancel }))
+  fireEvent.click(within(await question()).getByRole('button', { name: en.previewDraft.discardConfirm }))
+  await screen.findByRole('button', { name: 'Edit' })
+  expect(disk).toBe('on disk')
+  expect(previewDraft(TAB)).toBeUndefined()
+
+  // Nothing typed, nothing to ask.
+  cleanup()
+  escape((await editing('')).contentDOM)
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it.each(['saved', 'failed'])('waits for a running save before Escape leaves (write %s)', async result => {
+  let answer = () => undefined as void
+  write = () => new Promise((resolve, reject) => (answer = () => (result === 'saved' ? resolve() : reject(new Error('disk full')))))
+
+  const view = await editing('typed ')
+  fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+  await act(async () => undefined)
+  escape(view.contentDOM)
+  await act(async () => answer())
+
+  if (result === 'saved') {
+    await screen.findByRole('button', { name: 'Edit' })
+    expect(disk).toBe('typed on disk')
+  } else {
+    await screen.findByText(/disk full/)
+    expect(view.dom.isConnected).toBe(true)
+    expect(view.state.doc.toString()).toBe('typed on disk')
+  }
+
+  expect(screen.queryByRole('dialog')).toBeNull()
+})

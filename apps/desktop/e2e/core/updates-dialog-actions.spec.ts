@@ -199,3 +199,35 @@ for (const shell of ['portal', 'classic']) {
     await page.close()
   })
 }
+
+for (const [shell, height] of [
+  ['portal', 660],
+  ['classic', 600]
+] as const) {
+  test(`${shell}: a double-click does not confirm the running work it has only just listed`, async () => {
+    const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height, width: 800 } })
+    await page.goto(`${url}?shell=${shell}&work=1`)
+
+    const install = page.getByRole('button', { exact: true, name: 'Restart to update' })
+    const applied = () => page.evaluate(() => (window as unknown as { __applied: unknown[] }).__applied)
+    await expect.poll(() => reachable(page, 'button', 'Restart to update'), { timeout: 60_000 }).toBe(true)
+    const box = (await install.boundingBox())!
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.up()
+    await expect(page.getByText('1 active task is running')).toBeAttached()
+
+    // The pinned button is still under the pointer, so the second click lands on it.
+    await expect
+      .poll(() => install.evaluate((el, at) => el.contains(document.elementFromPoint(at[0], at[1])), [x, y]))
+      .toBe(true)
+    await page.mouse.down({ clickCount: 2 })
+    await page.mouse.up({ clickCount: 2 })
+    expect(await applied()).toEqual([{}])
+
+    await install.click()
+    await expect.poll(applied).toEqual([{}, { confirmActiveWork: true }])
+    await page.close()
+  })
+}

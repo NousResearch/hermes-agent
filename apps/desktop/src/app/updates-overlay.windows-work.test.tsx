@@ -109,6 +109,18 @@ describe('a Windows app update while Hermes is working', () => {
     expect(scrolled.mock.contexts.some(el => (el as Element).contains(heading))).toBe(true)
   })
 
+  it.each([false, true] as const)('does not take the second click of a double-click as the answer (portal=%s)', async portal => {
+    $shellChoice.set(portal)
+    startActiveUpdate('client')
+    await screen.findByText('1 active task is running')
+
+    fireEvent.click(restart(), { detail: 2 })
+    expect(apply.mock.calls).toEqual([[{}]])
+
+    fireEvent.click(restart(), { detail: 1 })
+    expect(apply.mock.calls).toEqual([[{}], [{ confirmActiveWork: true }]])
+  })
+
   it('asks again when the dialog is opened later, as other work may be running by then', async () => {
     startActiveUpdate('client')
     await screen.findByText('1 active task is running')

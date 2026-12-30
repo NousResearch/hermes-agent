@@ -3373,17 +3373,22 @@ def _prune_job_output(job_output_dir: Path, keep: int) -> int:
 
 
 # Residue the count-limited ``*.md`` prune cannot see (#179581): temp files an interrupted atomic
-# write left in a job's dir (``.output_*``) and legacy per-run files dropped directly into
-# ``cron/output/``. Age-gated so a live writer's temp file or a recent file is never collected.
+# write left in a job's dir (``.output_*``) and the full-output copies DeliveryRouter._save_full_output
+# writes directly into ``cron/output/`` (``<job_id>_<YYYYMMDD>_<HHMMSS>.txt``). Age-gated so a live
+# writer's temp file or a recent file is never collected; a live job keeps its newest *keep*
+# full-output copies (a delivered message may still point at them), like its ``*.md`` run outputs.
 _CRON_OUTPUT_TMP_MAX_AGE_SECONDS = 24 * 60 * 60
 _CRON_OUTPUT_STRAY_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+_FULL_OUTPUT_NAME = re.compile(r"(.+)_\d{8}_\d{6}\.txt")  # DeliveryRouter._save_full_output
 
 
-def _prune_cron_output_residue(job_output_dir: Path) -> int:
-    """Remove old atomic-write temps from *job_output_dir* and stray files directly under its
-    parent (``cron/output/``); returns count deleted. The per-job ``*.md`` run outputs stay with
-    ``_prune_job_output`` (count-limited, not age-limited) and subdirectories are never touched;
-    failures are swallowed so they can never break output saving."""
+def _prune_cron_output_residue(job_output_dir: Path, keep: int = 0) -> int:
+    """Remove old atomic-write temps from *job_output_dir* and old full-output copies directly
+    under its parent (``cron/output/``); returns count deleted. The newest *keep* full-output files
+    of every job that still has its dir stay (they are named by job id and timestamp, so a reverse
+    sort is newest-first); the rest go once past the age gate. Per-job ``*.md`` run outputs stay
+    with ``_prune_job_output``, subdirectories are never touched, and failures are swallowed so
+    they can never break output saving."""
     now = time.time()
     deleted = 0
     for directory, prefix, max_age in (
@@ -3391,13 +3396,19 @@ def _prune_cron_output_residue(job_output_dir: Path) -> int:
         (job_output_dir.parent, "", _CRON_OUTPUT_STRAY_MAX_AGE_SECONDS),
     ):
         try:
-            entries = list(directory.iterdir())
+            entries = sorted(directory.iterdir(), reverse=True)
         except OSError:
             continue
+        seen: dict[str, int] = {}
         for path in entries:
             try:
                 if not path.name.startswith(prefix) or not path.is_file():
                     continue
+                full = _FULL_OUTPUT_NAME.fullmatch(path.name)
+                if full and (directory / full[1]).is_dir():
+                    seen[full[1]] = seen.get(full[1], 0) + 1
+                    if seen[full[1]] <= keep:
+                        continue
                 if now - path.stat().st_mtime < max_age:
                     continue
                 path.unlink()
@@ -3421,7 +3432,7 @@ def save_job_output(job_id: str, output: str):
     keep = _cron_output_keep()
     _prune_job_output(job_output_dir, keep)
     if keep > 0:
-        _prune_cron_output_residue(job_output_dir)
+        _prune_cron_output_residue(job_output_dir, keep)
     return output_file
 
 

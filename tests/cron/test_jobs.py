@@ -1330,6 +1330,21 @@ class TestCronOutputRetention:
         save_job_output("residue-job", "# Results")
         assert not stale_tmp.exists()
 
+    def test_live_jobs_keep_newest_full_outputs_past_the_age_gate(self, tmp_path):
+        """A live job's newest full-output copies stay (delivered messages point at them); older
+        copies and those of a removed job fall to the 7-day rule."""
+        from cron.jobs import _prune_cron_output_residue
+        output = tmp_path / "output"
+        live = output / "job1"
+        live.mkdir(parents=True)
+        kept = [self._aged(output / f"job1_2026110{i}_120000.txt", days=30) for i in (1, 2, 3)]
+        removed = self._aged(output / "job2_20261101_120000.txt", days=30)
+
+        assert _prune_cron_output_residue(live, keep=2) == 2
+
+        assert kept[2].exists() and kept[1].exists() and not kept[0].exists()
+        assert not removed.exists()
+
 
 # =========================================================================
 # claim_dispatch — pre-run one-shot crash safety (issue #38758)

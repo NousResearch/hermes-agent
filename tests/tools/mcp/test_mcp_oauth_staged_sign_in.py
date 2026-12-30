@@ -230,7 +230,7 @@ def test_failed_sign_in_does_not_call_a_declined_one_in_use(hermes_home, servers
     assert mcp_command(argparse.Namespace(mcp_action=action.partition("_")[0], name=None if every else "srv",
                                           flow=None, all=every)) == 1
     printed = capsys.readouterr().out
-    assert "client registration" in printed and "Hermes does not refresh it until" in printed
+    assert "client registration" in printed and "The next use refreshes it if its server confirms its details." in printed
     assert ("To replace it, run" in printed) is device  # the same browser login would fail again
 
 

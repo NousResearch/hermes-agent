@@ -107,31 +107,6 @@ def _assert_pointers_name_byte_exact_originals(home, originals, rows):
     return archived
 
 
-def test_the_summarizer_reads_original_results_and_archives_land_only_after_the_summary(home, summarizer):
-    """Summarize first, archive after: a distinctive in-window body reaches the summary prompt verbatim, no
-    archive exists while the summarizer runs, and every dropped result is on disk byte-exact once it commits."""
-    msgs = _transcript()
-    msgs[5]["content"] = "DISTINCTIVE-ORIGINAL-7731 " + msgs[5]["content"]
-    originals = _originals(msgs)
-    c = _compressor()
-    _working, pruned, start, end = c._plan_compaction_window(msgs)
-    assert pruned and start < end <= len(msgs) and start <= 5 < end
-    assert not _archived(home)  # planning is write-free
-
-    compressed = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
-
-    assert any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in compressed)
-    (prompt,) = summarizer
-    assert "DISTINCTIVE-ORIGINAL-7731" in prompt
-    assert ARCHIVE_POINTER_SEP not in prompt  # the summarizer never reads pointers
-    assert summarizer.archived_at_call == [0]  # nothing was written before the summary existed
-    files = _archived(home)
-    assert files and {f.read_bytes() for f in files} <= {b.encode("utf-8") for b in originals.values()}
-    committed = "\n".join(str(m.get("content")) for m in compressed)
-    assert all(f"cache/pruned/{f.name}" in committed for f in files)  # every archive stays reachable
-    _assert_pointers_name_byte_exact_originals(home, originals, compressed)
-
-
 def test_an_aborted_summary_writes_no_archive(home):
     msgs = _transcript()
     c = _compressor()

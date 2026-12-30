@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, Literal, NamedTuple, Optional, Tuple
 
 from agent.error_classifier import FailoverReason
+from agent.redaction.exception_text import mask_exception_text
 from agent.stream_max_lifetime import StreamLifetimeExceeded
 from hermes_constants import display_hermes_home
 from persistence.conversation.messages import (
@@ -760,8 +761,8 @@ def content_policy_copy(*, label: str, summary: str) -> str:
 
 
 def short_detail(exc: Any, limit: int = 200) -> str:
-    """First line of an exception's text, capped, for a trailing ``Details:`` line."""
-    text = (str(exc) or type(exc).__name__).strip().splitlines()
+    """First line of an exception's text, without credentials and capped, for a trailing ``Details:`` line."""
+    text = (mask_exception_text(str(exc)) or type(exc).__name__).strip().splitlines()
     first = text[0] if text else type(exc).__name__
     return first if len(first) <= limit else first[: limit - 1] + "…"
 

@@ -14,9 +14,9 @@ import sys
 from typing import Any
 
 from agent.message_metadata import append_message
+from agent.redaction.exception_text import mask_exception_text
 from agent.turn_failure_copy import short_detail, site_copy
 from session_rules.tool_call_names import tool_call_name
-from tools.results import mask_exception_text
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -101,7 +101,8 @@ def handle_outer_loop_error(
     # good — and each retry just spams another traceback. Break immediately so the turn exits cleanly.
     # (#93217)
     if sys.is_finalizing() or _is_interpreter_shutdown_error(e):
-        error_msg = f"Interpreter is shutting down — cannot continue (API call #{api_call_count}): {e}"
+        error_msg = mask_exception_text(
+            f"Interpreter is shutting down — cannot continue (API call #{api_call_count}): {e}")
         try:
             agent._safe_print(f"❌ {error_msg}", diagnostic=True)
         except (OSError, ValueError):
@@ -132,6 +133,8 @@ def handle_outer_loop_error(
         error_msg = f"Error during local message processing after API call #{api_call_count}: {e!s}"
     else:
         error_msg = f"Error during API call #{api_call_count}: {e!s}"
+    # Before any cut below: part of a key matches no pattern. The traceback goes to the log only.
+    error_msg = mask_exception_text(error_msg)
     # Honor the _vprint contract: suppress_status_output silences hard failures;
     # quiet_mode -q still shows them. Traceback is logged below.
     if getattr(agent, "suppress_status_output", False):
@@ -165,7 +168,7 @@ def handle_outer_loop_error(
                         "role": "tool",
                         "name": tool_call_name(tc),
                         "tool_call_id": tc["id"],
-                        "content": mask_exception_text(f"Error executing tool: {error_msg}"),
+                        "content": f"Error executing tool: {error_msg}",
                     })
         break
 

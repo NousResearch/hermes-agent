@@ -25,6 +25,7 @@ from hermes_cli.bundle_migration.launchers import (
     _extract_source_root_from_text,
 )
 from hermes_cli.bundle_migration.models import SourceServiceRef
+from hermes_cli.gateway_systemd_unit_text import unit_text_values
 
 _WIN_SET_ENV_RE = re.compile(
     r"""^\s*(?:set\s+)?"?HERMES_HOME\s*=\s*([^"\r\n]+)"?\s*$""",
@@ -497,6 +498,21 @@ def _dangling_source_root_from_text(text: str, hermes_home: Path) -> Path | None
     return None
 
 
+def _systemd_unit_references_source(text: str, source_root: Path, hermes_home: Path) -> bool:
+    return not _is_bundle_path_text(text) and _argv_references_source(
+        unit_text_values(text), source_root, hermes_home, platform="linux")
+
+
+def _dangling_source_root_from_systemd_unit(text: str, hermes_home: Path) -> Path | None:
+    if _is_bundle_path_text(text):
+        return None
+    values = unit_text_values(text)
+    root = _dangling_source_root_from_argv(values, hermes_home, platform="linux")
+    if root is None and _extract_source_root_from_argv(values, hermes_home) is None:
+        return _dangling_source_root_from_text(text, hermes_home)  # a path that is not absolute (``%h/...``)
+    return root
+
+
 def _is_dangling_source_text(text: str, hermes_home: Path) -> bool:
     return _dangling_source_root_from_text(text, hermes_home) is not None
 
@@ -572,9 +588,9 @@ def _discover_systemd_services(
                 continue
             dangling_root: Path | None = None
             if source_root is not None:
-                matches = _text_references_source(text, source_root, hermes_home, platform="linux")
+                matches = _systemd_unit_references_source(text, source_root, hermes_home)
             else:
-                dangling_root = _dangling_source_root_from_text(text, hermes_home)
+                dangling_root = _dangling_source_root_from_systemd_unit(text, hermes_home)
                 matches = dangling_root is not None
             if not matches:
                 continue

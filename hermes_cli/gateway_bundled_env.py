@@ -48,11 +48,17 @@ def fits_systemd_line(value: str) -> bool:
 
 
 def systemd_literal(value: str) -> str:
-    """*value* for a unit setting that takes the rest of the line as it is (``WorkingDirectory=``): ``%``
-    doubled so specifier expansion leaves it alone. ``ValueError`` when no line can hold it."""
+    """*value* with ``%`` doubled, so specifier expansion leaves it alone. ``ValueError`` when no line of a
+    unit file can hold it."""
     if not fits_systemd_line(value):
         raise ValueError(f"A systemd unit cannot hold this value, it contains a line break or control character: {value!r}")
     return value.replace("%", "%%")
+
+
+def systemd_directory(path: str) -> str:
+    """*path* for ``WorkingDirectory=``, which takes the rest of its line without unquoting it. A backslash
+    at the end would continue the line, so such a path gets a ``/`` after it, which names the same directory."""
+    return systemd_literal(path) + ("/" if path.endswith("\\") else "")
 
 
 def systemd_quoted(value: str) -> str:

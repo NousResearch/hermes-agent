@@ -440,6 +440,26 @@ def test_values_with_special_characters_read_back_unchanged(tmp_path, monkeypatc
     assert gw.systemd_unit_is_current(system=True)
 
 
+@pytest.mark.parametrize("ending", ["\\", "\\\\"], ids=["one", "two"])
+def test_a_working_directory_ending_in_a_backslash_ends_its_line(tmp_path, monkeypatch, ending):
+    """A backslash at the end of a line continues it, so the next setting would become part of the path."""
+    home = tmp_path / "svc" / f"hermes{ending}"
+    unit = tmp_path / "units" / "hermes-gateway.service"
+    unit.parent.mkdir()
+    text = _service_home_unit(monkeypatch, home, ["node-22"])
+    unit.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+
+    lines = [line for line, _ in unit_text._unit_lines(text)]
+    directory = next(line for line in lines if line.startswith("WorkingDirectory="))
+    assert directory == f"WorkingDirectory={home}/"
+    assert Path(directory.partition("=")[2]).samefile(home)
+    assert lines[lines.index(directory) + 1] == f'Environment="HOME={home.parent}"'
+    assert unit_text.unit_service_user(unit)[0]
+    assert gw._hermes_home_pinned_by_unit(unit) == str(home)
+    assert gw.systemd_unit_is_current(system=True)
+
+
 def test_a_home_no_unit_line_can_hold_is_refused(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="line break"):
         _service_home_unit(monkeypatch, tmp_path / "two\nlines" / ".hermes", ["node-22"])

@@ -19,7 +19,11 @@
 
 import { computed } from 'nanostores'
 
-import { $workspaceOwnerChats, $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import {
+  $workspaceOwnerChats,
+  $workspaceOwnerLabels,
+  workspaceOwnerTitle
+} from '@/components/pane-shell/workspace-scope'
 import { agentNameWithMachine } from '@/lib/chat-agent-identity'
 import { hostHas } from '@/lib/host-capabilities'
 

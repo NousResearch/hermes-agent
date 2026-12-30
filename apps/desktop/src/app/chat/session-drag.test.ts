@@ -164,9 +164,19 @@ describe('session drop targeting across stacked tabs', () => {
     stubRect(document.querySelector('[data-tree-group="left"]')!, { bottom: 800, left: 0, right: 500, top: 0 })
     stubRect(document.querySelector('[data-zone-tabstrip="left"]')!, { bottom: 40, left: 0, right: 500, top: 0 })
     stubRect(document.querySelector('[data-tree-tab="workspace"]')!, { bottom: 40, left: 0, right: 160, top: 0 })
-    stubRect(document.querySelector('[data-session-anchor="workspace"]')!, { bottom: 800, left: 0, right: 500, top: 40 })
+    stubRect(document.querySelector('[data-session-anchor="workspace"]')!, {
+      bottom: 800,
+      left: 0,
+      right: 500,
+      top: 40
+    })
     stubRect(document.querySelector('[data-tree-group="right"]')!, { bottom: 800, left: 500, right: 1000, top: 0 })
-    stubRect(document.querySelector('[data-session-anchor="session-tile:stay"]')!, { bottom: 800, left: 500, right: 1000, top: 40 })
+    stubRect(document.querySelector('[data-session-anchor="session-tile:stay"]')!, {
+      bottom: 800,
+      left: 500,
+      right: 1000,
+      top: 40
+    })
     $shellChoice.set(true)
     $activeTreeGroup.set('right')
     $layoutTree.set(

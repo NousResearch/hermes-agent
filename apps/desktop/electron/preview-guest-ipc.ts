@@ -37,10 +37,8 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
       throw new Error('Preview owner window is unavailable')
     }
 
-    return beginPreviewGuestActivity(
-      event.sender,
-      webContents.fromId(webContentsId as number) ?? undefined,
-      () => holdWindow(owner)
+    return beginPreviewGuestActivity(event.sender, webContents.fromId(webContentsId as number) ?? undefined, () =>
+      holdWindow(owner)
     )
   })
 

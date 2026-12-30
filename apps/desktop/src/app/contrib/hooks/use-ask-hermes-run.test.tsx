@@ -50,7 +50,7 @@ it('waits for the connection, then sends once to its own new chat, never as a co
   expect(showChats).toHaveBeenCalledOnce()
 })
 
-it('does not wait for the window\'s machine when the question goes to another one', async () => {
+it("does not wait for the window's machine when the question goes to another one", async () => {
   $gatewayState.set('closed')
   const open = vi.fn(async () => chat)
   mount(open)

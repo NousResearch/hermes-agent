@@ -183,7 +183,11 @@ function catalogHeld(query: object) {
   return pendingCatalogs.has(query) || queuedCatalogs.has(query)
 }
 
-export function queueCatalogPick(query: object | undefined, pick?: { model: string; provider: string }, after?: number) {
+export function queueCatalogPick(
+  query: object | undefined,
+  pick?: { model: string; provider: string },
+  after?: number
+) {
   if (!query) {
     return
   }
@@ -239,7 +243,11 @@ export interface ModelOptionsRequest {
 }
 
 /** Provider setup needs the Desktop route alias, not the gateway's resolved catalog profile. */
-export function modelSetupOwner(connectionId: null | string | undefined, catalogProfile: string, setupProfile?: string) {
+export function modelSetupOwner(
+  connectionId: null | string | undefined,
+  catalogProfile: string,
+  setupProfile?: string
+) {
   return { connectionId, profile: setupProfile ?? catalogProfile }
 }
 
@@ -255,7 +263,10 @@ export function modelOptionsQueryKey(
 }
 
 function hasPickerRows(options: ModelOptionsResult | null | undefined): boolean {
-  return options?.providers?.some(provider => provider.reauth_required === true || (provider.models?.length ?? 0) > 0) ?? false
+  return (
+    options?.providers?.some(provider => provider.reauth_required === true || (provider.models?.length ?? 0) > 0) ??
+    false
+  )
 }
 
 function restModelOptions(

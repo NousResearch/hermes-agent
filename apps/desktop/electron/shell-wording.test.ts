@@ -80,7 +80,6 @@ describe('classic keeps the main-branch wording', () => {
     expect(cloudDownMessage()).toContain('or switch to Local mode in Settings → Gateway. ')
     expect(plainTextRefusal()).toContain('confirm the plain-text storage option when prompted in Settings → Gateway, ')
   })
-
 })
 
 describe('the redesign points at Settings → Machines', () => {

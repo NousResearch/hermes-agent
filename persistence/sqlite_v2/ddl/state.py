@@ -13,7 +13,7 @@ from typing import Optional
 from .._ddl import SCHEMA_VERSION
 
 SQL = """\
--- ---------- store identity and bookkeeping (no profile-wide turn counter: ordinals are per session) ----------
+-- ---------- store identity and bookkeeping (a turn's ordinal is the store-wide admission_seq) ----------
 CREATE TABLE store (
     singleton            INTEGER PRIMARY KEY CHECK (singleton = 1),
     store_id             TEXT    NOT NULL,

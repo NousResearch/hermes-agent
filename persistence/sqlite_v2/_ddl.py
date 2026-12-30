@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+import sqlite_support
+
 __all__ = [
     "FILES",
     "SCHEMA_VERSION",
@@ -26,11 +28,13 @@ __all__ = [
     "StoreFileMissing",
     "StoreKindMismatch",
     "check_stamp",
+    "enable_wal",
     "fts5_options",
     "guard_fts_ddl",
     "holds_data",
     "initialize",
     "is_blank",
+    "refuse_unsafe_wal",
     "schema_drift",
     "statements",
     "tables",
@@ -146,6 +150,47 @@ def is_blank(conn: sqlite3.Connection, schema: str = "main") -> bool:
             and conn.execute(f"SELECT COUNT(*) FROM {schema}.sqlite_master").fetchone()[0] == 0)
 
 
+def _wal_avoided_because(path: str) -> Optional[str]:
+    """Why the current store would keep the file at ``path``, not in WAL yet, out of it, or None: the checks of
+    ``sqlite_support.apply_wal_with_fallback``."""
+    if sqlite_support.resolve_journal_mode() == "delete":
+        return "database.journal_mode is delete in config.yaml"
+    if sqlite_support.is_sqlite_wal_reset_vulnerable():
+        return f"SQLite {sqlite3.sqlite_version} has the WAL-reset bug ({sqlite_support.wal_reset_repair_hint()})"
+    if sqlite_support.path_on_cross_vm_fs(path):
+        return ("its folder is shared from the host into a virtual machine (virtiofs/9p), where WAL can silently damage "
+                "a database (move it to a native volume)")
+    if sqlite_support._path_on_network_fs(path) and not sqlite_support._journal_mode_explicitly_configured():
+        return ("its folder is on a network filesystem, where WAL can stall for tens of seconds (set "
+                "database.journal_mode: wal in config.yaml to use it anyway)")
+    return None
+
+
+def refuse_unsafe_wal(path: str | Path) -> None:
+    """Raise ``WalUnsupportedError`` when the current store would not put the file at ``path`` into WAL. sqlite-v2 has
+    no rollback-journal mode to fall back to, so it does not open there."""
+    reason = _wal_avoided_because(str(path))
+    if reason is not None:
+        raise sqlite_support.WalUnsupportedError(
+            f"{path} was not opened: a sqlite-v2 store runs only in SQLite's WAL mode, and {reason}. A new store can "
+            "use persistence.provider: sqlite, which also runs without WAL")
+
+
+def enable_wal(conn: sqlite3.Connection) -> None:
+    """Put the database on ``conn`` into WAL, or raise ``WalUnsupportedError``. One already in WAL is left as it is,
+    whatever the configuration says: leaving WAL while another process has the file open can lose its commits."""
+    if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
+        return
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    refuse_unsafe_wal(path)
+    # Some filesystems (NFS and SMB on macOS) refuse WAL without an error: only the returned mode tells.
+    mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0].lower()
+    if mode != "wal":
+        raise sqlite_support.WalUnsupportedError(
+            f"{path} was not opened: a sqlite-v2 store runs only in SQLite's WAL mode, and the file stayed in journal "
+            f"mode {mode}")
+
+
 def initialize(conn: sqlite3.Connection, file: str, *, store_id: str, now: float, file_generation: str,
                begin: Callable[[], None], retry: Optional[Callable[[Callable[[], Any]], Any]] = None) -> bool:
     """Give the blank database on ``conn`` (autocommit, the file's configured writer) ``file``'s schema; True when it
@@ -161,8 +206,7 @@ def initialize(conn: sqlite3.Connection, file: str, *, store_id: str, now: float
             return False
         conn.execute("PRAGMA page_size = 4096")
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
-        if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-            conn.execute("PRAGMA journal_mode = WAL")
+        enable_wal(conn)
         return True
 
     if not run(_configure_blank):

@@ -1,4 +1,4 @@
-"""Four indexes no plan, foreign-key program, trigger program or INDEXED BY names are gone (spec 036, P2 row E4):
+"""Four indexes no plan, foreign-key program, trigger program or INDEXED BY names are gone:
 ``deliveries_open``, ``deliveries_platform``, ``session_views_project`` and ``usage_at``. The foreign-key index
 ``messages_prefix_sha`` and every ``subscriptions`` index stay."""
 

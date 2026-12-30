@@ -1,6 +1,6 @@
-"""sqlite-v2 ``state_meta`` and ``health`` (spec 036 task w2-aux-small): the plain key/value door on ``state_meta`` with
-its compare-and-set ``replace`` and rowid-ordered ``list_prefix``, the health facade on a handle, their statement
-budgets (G1) and their access paths (G2)."""
+"""sqlite-v2 ``state_meta`` and ``health``: the plain key/value door on ``state_meta`` with its compare-and-set
+``replace`` and rowid-ordered ``list_prefix``, the health facade on a handle, their statement budgets and their access
+paths."""
 
 from __future__ import annotations
 
@@ -55,8 +55,7 @@ def store(home: Path) -> Iterator[SQLiteV2Store]:
 
 @contextmanager
 def counted(handle: SQLiteV2Store) -> Iterator[list[str]]:
-    """The counted statements (G1 convention: no transaction control, no PRAGMA) ``handle``'s holder runs in the
-    block."""
+    """The counted statements (no transaction control, no PRAGMA) ``handle``'s holder runs in the block."""
     holder = handle.holder()
     seen: list[str] = []
 
@@ -222,7 +221,7 @@ def test_a_reader_sees_a_value_another_handle_just_committed(home: Path):
         assert reader.state_meta.get("k") == "2"
 
 
-# ------------------------------------------------------------------ G1: one statement per verb
+# ------------------------------------------------------------------ one statement per verb
 
 @pytest.mark.parametrize("verb, args", [
     ("get", ("k",)), ("get", ("absent",)), ("set", ("k", "v2")), ("set", ("new", "v")),
@@ -244,7 +243,7 @@ def test_list_prefix_stays_one_statement_however_many_keys_match(store: SQLiteV2
     assert len(entries) == 50 and len(seen) == 1
 
 
-# ------------------------------------------------------------------ G2: declared access paths
+# ------------------------------------------------------------------ declared access paths
 
 def test_the_statements_are_declared_by_the_state_meta_module():
     for name in STATEMENTS:
@@ -304,3 +303,16 @@ def test_health_reports_a_damaged_store_corrupt_and_stays_latched(home: Path):
         assert (probe.status, probe.detail) == ("degraded", "corrupt")
         assert reader.health.storage_state() is StorageState.CORRUPT
         assert reader.health.probe().detail == "corrupt"
+
+
+def test_usage_queued_before_close_is_written_by_close(tmp_path: Path):
+    holder = _holder.StoreHolder(tmp_path / "state.db")
+    with holder.write_txn() as conn:
+        conn.execute("INSERT INTO principals(id, kind, created_at) VALUES ('p', 'person', 1)")
+        conn.execute("INSERT INTO sessions(id, owner_principal_id, created_via, created_at) "
+                     "VALUES ('s', 'p', 'cli', 1)")
+    holder.usage_buffer.enqueue({"session_id": "s", "at": 1.0, "input_tokens": 7})
+    holder.close()
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        assert conn.execute("SELECT input_tokens FROM usage").fetchall() == [(7,)]
+    conn.close()

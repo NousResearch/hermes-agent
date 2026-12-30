@@ -20,6 +20,7 @@ import sys
 import threading
 import types
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
 
 import pytest
@@ -109,6 +110,15 @@ def _audit(_holder_obj: Any, sql: str, _many: bool) -> None:
 
 statement_counting.install()
 statement_counting.add_statement_observer(_audit)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Mark every test of this directory ``requires_wal``: where SQLite has the WAL-reset bug a sqlite-v2 store refuses
+    to open, and the root conftest skips the marked tests with that reason."""
+    for item in items:
+        if Path(__file__).parent in item.path.parents:
+            item.add_marker(pytest.mark.requires_wal)
 
 
 def drain_unregistered() -> list[UnregisteredStatement]:

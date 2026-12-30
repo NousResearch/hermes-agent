@@ -21,7 +21,7 @@ from typing import Optional
 
 __all__ = ["CLASSES", "Statement", "all_statements", "declare", "get", "is_registered"]
 
-#: The statement classes of DESIGN.md section 6.
+#: The statement classes ``declare`` accepts.
 CLASSES: frozenset[str] = frozenset({"hot write", "hot read", "user read", "analytics", "maintenance", "admin"})
 
 

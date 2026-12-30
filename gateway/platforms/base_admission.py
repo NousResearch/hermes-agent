@@ -48,3 +48,19 @@ async def await_idle_admission(adapter, event, session_key) -> None:
     finally:
         if waiting.get(session_key) is event:
             waiting.pop(session_key, None)
+
+
+async def dispatch_inline_handler(handler, event):
+    """Run an inline (active-session bypass) handler. A plugin rewrite may turn the command into
+    a FIFO turn: that admission settles at the row's commit (``admit_message`` returns without a
+    waiter; the drain delivers the turn's reply), and the event ACKs then — never over a recorded
+    DROP or transient RETRY."""
+    from gateway.session_ingress import inline_commit_only
+    token = inline_commit_only.set(True)
+    try:
+        response = await handler(event)
+    finally:
+        inline_commit_only.reset(token)
+    if event._gateway_drop_reason is None and not event._gateway_retry:
+        event._gateway_accept()
+    return response

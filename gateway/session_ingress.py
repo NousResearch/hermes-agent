@@ -40,6 +40,9 @@ busy_commit: ContextVar[asyncio.Future | None] = ContextVar('busy_commit', defau
 # settled (a handled effect ran or an in-process turn was claimed), so the transport gets its
 # verdict without waiting for the task; never resolved by cancellation or bare task completion.
 idle_receipt_settled: ContextVar[asyncio.Future | None] = ContextVar('idle_receipt_settled', default=None)
+# Set by an inline (active-session bypass) handler call: a command a plugin rewrites into a FIFO
+# turn settles at the row's commit — no waiter registered here; the drain delivers its reply.
+inline_commit_only: ContextVar[bool] = ContextVar('inline_commit_only', default=False)
 
 
 def settle_idle_receipt() -> None:
@@ -135,6 +138,7 @@ async def admit_message(authority, event):
         if exc.reason == 'runtime_draining' and runner._draining:
             # A restart's after-turn wait or a stop refused it before commit: the same notice the
             # in-process path gives, not a turn error that offers a /retry into the drain (#152410).
+            event._gateway_retry_later()  # transient refusal: nothing ran, the receipt stays RETRY
             from agent.i18n import t
             return t('gateway.busy.drain_rejected_new_work', action=runner._status_action_gerund())
         if exc.reason == 'admission_conflict' and exc.field == ADMITTED_REQUEST_CONFLICT['field']:
@@ -147,11 +151,14 @@ async def admit_message(authority, event):
         if exc.reason != 'queue_full':
             raise
         # Nothing was committed (main's busy-queue cap): say so instead of a generic turn error.
+        event._gateway_retry_later()  # transient refusal: the notice is no admission (an inline caller must RETRY)
         return QUEUE_FULL_REPLY
     finally:
         messaging_admission.reset(ingress)
     if receipt.status == 'terminal':
         return None
+    if inline_commit_only.get():
+        return None  # an inline command rewritten into a FIFO turn: the drain delivers the reply
     # Only the delivery waiter is process-local; execution reads the committed snapshot.
     authority.native_waiters.add(receipt.admission_id)
     waiter = authority.waiters.setdefault(receipt.admission_id, asyncio.get_running_loop().create_future())

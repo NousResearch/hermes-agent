@@ -3340,9 +3340,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if handler is None:
             raise RuntimeError("Message handler unavailable")
         thread_meta = _thread_metadata_for_event(event)
-        response = await handler(event)
-        if event._gateway_drop_reason is None and not event._gateway_retry:  # retire inline: DROP terminal, retry refusal stays RETRY
-            event._gateway_accept()
+        from gateway.platforms.base_admission import dispatch_inline_handler
+        response = await dispatch_inline_handler(handler, event)
         text, eph_ttl = self._unwrap_ephemeral(response)
         if not text:
             return

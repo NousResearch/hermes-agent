@@ -826,6 +826,71 @@ async def test_retry_flag_propagates_through_a_rewrite_to_the_transport_event(mo
 
 
 @pytest.mark.asyncio
+async def test_a_busy_command_rewritten_to_text_retries_on_a_full_fifo(monkeypatch):
+    """cuuush finding 1: in a busy chat a plugin rewrites ``/status`` into plain text; the
+    follow-up meets the authority FIFO. Full → the command event stays RETRY (a refusal notice is
+    not an admission), and the same message offered again after the drain runs exactly once."""
+    from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX
+
+    async def rewrite(name, **kwargs):
+        if name == 'pre_gateway_dispatch' and kwargs['event'].text == '/status':
+            return [{'action': 'rewrite', 'text': 'two'}]
+        return []
+    monkeypatch.setattr('hermes_cli.plugins.ainvoke_hook', rewrite)
+
+    _runner, adapter, authority, source, _key, seen, finish = await _matrix_setup(
+        'adapter-busy', monkeypatch, 'rewrite-busy-full')
+    try:
+        for i in range(ADMISSION_QUEUE_MAX):  # the running turn keeps the drain busy: full queue
+            await authority.admit_native(MessageEvent(text=f'seed {i}', source=source, message_id=f's{i}'))
+        event = MessageEvent(text='/status', source=source, message_id='w1')
+        await asyncio.wait_for(adapter.handle_message(event), 10)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('RETRY', None)
+        assert any('Too many messages' in str(text) for text in adapter.sent), adapter.sent
+        finish.set()
+        await async_wait_until(lambda: f's{ADMISSION_QUEUE_MAX - 1}' in seen, timeout=20, what='the FIFO to drain')
+        assert 'w1' not in seen, 'the refused follow-up ran anyway'
+        retry = MessageEvent(text='/status', source=source, message_id='w1')
+        await asyncio.wait_for(adapter.handle_message(retry), 10)
+        assert (retry.gateway_status, retry.gateway_drop_reason) == ('ACK', None)
+        await async_wait_until(lambda: seen.count('w1') == 1, timeout=20, what='the follow-up runs once')
+    finally:
+        finish.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_busy_command_rewritten_to_text_settles_at_commit_not_turn_end(monkeypatch):
+    """cuuush finding 2: with room the follow-up commits, but the transport's ``handle_message``
+    must return at that commit — not when the running turn ends. The queued turn's reply is then
+    delivered by the drain (exactly once)."""
+    async def rewrite(name, **kwargs):
+        if name == 'pre_gateway_dispatch' and kwargs['event'].text == '/status':
+            return [{'action': 'rewrite', 'text': 'two'}]
+        return []
+    monkeypatch.setattr('hermes_cli.plugins.ainvoke_hook', rewrite)
+
+    _runner, adapter, authority, source, _key, seen, finish = await _matrix_setup(
+        'adapter-busy', monkeypatch, 'rewrite-busy-room')
+    try:
+        event = MessageEvent(text='/status', source=source, message_id='w2')
+        await asyncio.wait_for(adapter.handle_message(event), 5)  # before the fix: waits for finish
+        assert not finish.is_set(), 'handle_message returned only after the running turn ended'
+        assert 'w2' not in seen, 'the follow-up ran while the first turn still holds the session'
+        assert (event.gateway_status, event.gateway_drop_reason) == ('ACK', None)
+        [row] = [r for r in _rows(authority) if r['request_id'] == 'w2']
+        assert getattr(row['status'], 'value', row['status']) == 'queued'
+        finish.set()
+        await async_wait_until(lambda: seen.count('w2') == 1, timeout=20, what='the follow-up turn runs once')
+        await async_wait_until(lambda: adapter.sent == ['ok'], timeout=20, what='the queued turn reply once')
+    finally:
+        finish.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
 async def test_a_reoffered_event_resets_the_transient_refusal_flag(monkeypatch):
     """Review follow-up: ``handle_message`` resets the disposition fields per delivery — the
     transient ``_gateway_retry`` too. A transport re-offering the same event object after a RETRY

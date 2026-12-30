@@ -7,7 +7,7 @@ import { resetLibraryItemsCapability } from '@/hermes'
 
 import { $itemHistory, _resetItemHistoryForTests, loadOlderItems, refreshAllItems } from './item-history'
 import { $itemIndex, _resetItemIndexForTests } from './item-index'
-import { $removedSessionIds } from './session-removal'
+import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from './session-removal'
 
 interface Kept {
   indexed_count?: number
@@ -22,7 +22,8 @@ function gateway(count: number, { keepsItems = true } = {}) {
   const kept = new Map<string, Kept>()
   const reads: string[] = []
   const broken = new Set<string>()
-  const state = { asked: 0, listFails: false }
+  const holds = new Map<string, { promise: Promise<void>; release: () => void; started: boolean }>()
+  const state = { asked: 0, listFails: false, lists: 0 }
 
   const items = (id: string, request: { body?: unknown; method?: string }) => {
     state.asked += 1
@@ -50,6 +51,7 @@ function gateway(count: number, { keepsItems = true } = {}) {
 
     if (url.pathname === '/api/profiles/sessions') {
       const offset = Number(url.searchParams.get('offset'))
+      state.lists += 1
 
       if (state.listFails && offset > 0) {
         throw new Error('offline')
@@ -77,6 +79,13 @@ function gateway(count: number, { keepsItems = true } = {}) {
     if (leaf === 'messages') {
       reads.push(id)
 
+      const held = holds.get(id)
+
+      if (held) {
+        held.started = true
+        await held.promise
+      }
+
       if (broken.has(id)) {
         throw new Error('unreadable')
       }
@@ -93,7 +102,15 @@ function gateway(count: number, { keepsItems = true } = {}) {
 
   vi.stubGlobal('hermesDesktop', { api })
 
-  return { broken, chats, kept, reads, state }
+  const hold = (id: string) => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const gate = { promise, release: resolve, started: false }
+    holds.set(id, gate)
+
+    return gate
+  }
+
+  return { broken, chats, hold, holds, kept, reads, state }
 }
 
 /** Another browser: nothing in memory or storage. */
@@ -220,4 +237,40 @@ it('reaches the chat an archived one moved into the recent window when it looks 
   const reached = [...recent(), ...Object.values(history()!.chats)]
   expect(new Set(files(reached))).toEqual(new Set(served.chats.map(chat => `/work/${chat.id}-v1.md`)))
   expect(history()!.complete).toBe(true)
+})
+
+it('lists one page per load more and a bounded pair on a refresh, never every page again', async () => {
+  const served = gateway(100)
+
+  await refreshAllItems()
+  expect(served.state.lists).toBe(1)
+
+  await loadOlderItems()
+  expect(served.state.lists).toBe(3)
+  await loadOlderItems()
+  expect(served.state.lists).toBe(5)
+  await loadOlderItems()
+  expect(served.state.lists).toBe(7)
+  expect(history()).toMatchObject({ complete: true, pages: 3 })
+
+  await refreshAllItems()
+  expect(served.state.lists).toBe(10)
+})
+
+it('never republishes a chat deleted while its older read is in flight, even after the hide is pruned', async () => {
+  const served = gateway(40)
+
+  await refreshAllItems()
+  const gate = served.hold('c35')
+  const loading = loadOlderItems()
+
+  await vi.waitFor(() => expect(gate.started).toBe(true))
+  // Deleted and rolled back while the transcript read is in flight: membership clears, the generation does not.
+  tombstoneSessions(['c35'])
+  untombstoneSessions(['c35'])
+  expect($removedSessionIds.get().has('c35')).toBe(false)
+  gate.release()
+  await loading
+
+  expect(files(Object.values(history()!.chats))).not.toContain('/work/c35-v1.md')
 })

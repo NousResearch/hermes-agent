@@ -28,7 +28,8 @@ import {
   type ArtifactLoadFailure,
   type ArtifactRecord,
   artifactSessionTitle,
-  collectArtifactsForSession
+  collectArtifactsForSession,
+  type SessionArtifactReadResult
 } from '@/app/artifacts/artifact-utils'
 import {
   capChatItems,
@@ -563,7 +564,7 @@ function resolveCommittedItems(
   held: IndexedChat | undefined,
   sourceItems: ArtifactRecord[] | undefined,
   title: string,
-  result: Awaited<ReturnType<typeof readChat>>
+  result: SessionArtifactReadResult
 ): ArtifactRecord[] {
   if (!result.incremental || !held || !sourceItems) {
     return result.artifacts
@@ -584,7 +585,7 @@ function buildCommittedChat(args: {
   owner: string
   preLiveBase?: ConfirmedChatBase
   readLiveEpoch: number
-  result: Awaited<ReturnType<typeof readChat>>
+  result: SessionArtifactReadResult
   row: SessionInfo
 }): IndexedChat {
   const { held, key, marker, owner, preLiveBase, readLiveEpoch, result, row } = args
@@ -632,7 +633,7 @@ function commitSingleFlightResult(args: {
   preLiveBase?: ConfirmedChatBase
   readLiveEpoch: number
   readStartedAt: number
-  result: Awaited<ReturnType<typeof readChatItems>>
+  result: SessionArtifactReadResult
   row: SessionInfo
 }): SingleFlightOutcome {
   const { key, marker, owner, preLiveBase, readLiveEpoch, readStartedAt, result, row } = args

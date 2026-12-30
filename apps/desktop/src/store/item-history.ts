@@ -2,7 +2,9 @@
  * Older chats for the Library, past the item index's window of recent ones. Nothing here runs on its own: each
  * ask lists one more page of chats and reads the ones not read yet (from the gateway's kept items when it has
  * them, `chat-item-read.ts`). Held for this window only, apart from the stored index, so a long history neither
- * fills its storage nor is dropped when another window refreshes the recent chats.
+ * fills its storage nor is dropped when another window refreshes the recent chats. Pages are listed once; a
+ * refresh re-lists only the page beside the recent window and the last one, so looking back costs one request
+ * per ask, never one per page already looked at.
  */
 import { atom } from 'nanostores'
 
@@ -24,7 +26,12 @@ import {
   REFRESH_CONCURRENCY,
   refreshItemIndex
 } from './item-index'
-import { $removedSessionIds } from './session-removal'
+import {
+  $removedSessionIds,
+  captureSessionTombstoneGenerations,
+  type SessionTombstoneGenerationSnapshot,
+  tombstoneLifecycleChanged
+} from './session-removal'
 
 export interface ItemHistory {
   /** Older chats already read, by chat key. */
@@ -57,10 +64,34 @@ export const $itemHistory = atom<Record<string, ItemHistory>>({})
 
 const running = new Map<string, Promise<void>>()
 
+/** Every older row listed so far, by owner and chat key: a page is listed once, and a read is retried
+ *  from here instead of asking the list for its page again. */
+const listedRows = new Map<string, Map<string, SessionInfo>>()
+
+const rowsOf = (owner: string): Map<string, SessionInfo> => {
+  const held = listedRows.get(owner)
+
+  if (held) {
+    return held
+  }
+
+  const rows = new Map<string, SessionInfo>()
+  listedRows.set(owner, rows)
+
+  return rows
+}
+
 const historyOf = (owner: string) => $itemHistory.get()[owner] ?? EMPTY_HISTORY
 
 function patch(owner: string, change: Partial<ItemHistory>): void {
   $itemHistory.set({ ...$itemHistory.get(), [owner]: { ...historyOf(owner), ...change } })
+}
+
+/** A chat whose removal lifecycle moved while this run was listing or reading: never published under this run,
+ *  even after the optimistic set prunes. The snapshot is taken before the list is asked, so a delete that begins
+ *  and rolls back mid-read still counts as removed for this run only; the next run re-admits it. */
+function removedSince(snapshot: SessionTombstoneGenerationSnapshot, row: SessionInfo): boolean {
+  return $removedSessionIds.get().has(row.id) || tombstoneLifecycleChanged(snapshot, [row.id])
 }
 
 $removedSessionIds.listen(ids => {
@@ -71,24 +102,36 @@ $removedSessionIds.listen(ids => {
       patch(owner, { chats })
     }
   }
+
+  for (const rows of listedRows.values()) {
+    for (const [key, row] of rows) {
+      if (ids.has(row.id)) {
+        rows.delete(key)
+      }
+    }
+  }
 })
 
 interface OlderRows {
   complete: boolean
   /** Profiles the list could not read: their chats already held stay. */
   failed: Set<string>
-  pages: number
+  /** The highest page this ask listed. */
+  last: number
+  /** Every older row listed so far, this ask's included. */
   rows: Map<string, SessionInfo>
 }
 
-/** The rows of the first `pages` pages past the recent window. With several connected machines the window holds
- *  the newest chats of each, so a page can repeat it: `further` lists on until a chat not held yet shows up. */
-async function listOlder(owner: string, pages: number, further: boolean): Promise<OlderRows> {
-  const found: OlderRows = { complete: false, failed: new Set(), pages: 0, rows: new Map() }
+/** Lists *pages* (1-based, past the recent window) and, when *further*, keeps going until a chat not held yet
+ *  shows up. With several connected machines the window holds the newest chats of each, so a page can repeat
+ *  it: the next page is asked instead. */
+async function listOlder(owner: string, pages: readonly number[], further: boolean): Promise<OlderRows> {
+  const rows = rowsOf(owner)
+  const found: OlderRows = { complete: false, failed: new Set(), last: pages.at(-1) ?? 0, rows }
   const held = { ...historyOf(owner).chats, ...ownerIndex(owner).snapshot.chats }
-  const nothingNew = () => further && [...found.rows.keys()].every(key => key in held)
+  let added = false
 
-  for (let page = 1; !found.complete && (page <= pages || nothingNew()); page += 1) {
+  const ask = async (page: number) => {
     const offset = page * INDEXED_CHAT_WINDOW
 
     const list = await listAllProfileSessions(
@@ -102,19 +145,38 @@ async function listOlder(owner: string, pages: number, further: boolean): Promis
     )
 
     for (const row of list.sessions) {
-      found.rows.set(chatFromRow(owner, row).key, row)
+      const key = chatFromRow(owner, row).key
+
+      rows.set(key, row)
+      added ||= !(key in held)
     }
 
     failedProfiles(list.errors).forEach(profile => found.failed.add(profile))
     found.complete = offset + INDEXED_CHAT_WINDOW >= (list.total ?? 0)
-    found.pages = page
+    found.last = page
+  }
+
+  for (const page of pages) {
+    if (found.complete) {
+      break
+    }
+
+    await ask(page)
+  }
+
+  while (further && !found.complete && !added) {
+    await ask(found.last + 1)
   }
 
   return found
 }
 
 /** Reads the listed chats this window does not hold as they are now, publishing each as it lands. */
-async function readOlder(owner: string, rows: Map<string, SessionInfo>): Promise<ArtifactLoadFailure[]> {
+async function readOlder(
+  owner: string,
+  rows: Map<string, SessionInfo>,
+  removalSnapshot: SessionTombstoneGenerationSnapshot
+): Promise<ArtifactLoadFailure[]> {
   const recent = ownerIndex(owner).snapshot.chats
   const held = historyOf(owner).chats
 
@@ -132,6 +194,11 @@ async function readOlder(owner: string, rows: Map<string, SessionInfo>): Promise
     // A switch of machine stops the reads: a row without its own connection would dial the new one.
     while (next < unread.length && activeItemIndexOwner() === owner) {
       const [key, row] = unread[next++]!
+
+      if (removedSince(removalSnapshot, row)) {
+        continue
+      }
+
       const read = await readChatItems(row, () => activeItemIndexOwner() === owner)
 
       if (activeItemIndexOwner() !== owner) {
@@ -142,7 +209,7 @@ async function readOlder(owner: string, rows: Map<string, SessionInfo>): Promise
       failures.push(...read.failures)
 
       const chat = read.failures.length ? null : indexedFromRow(owner, row, read.artifacts, sessionMarker(row))
-      const keep = chat && !$removedSessionIds.get().has(row.id)
+      const keep = chat && !removedSince(removalSnapshot, row)
 
       patch(owner, {
         progress: { done, total: unread.length },
@@ -157,13 +224,17 @@ async function readOlder(owner: string, rows: Map<string, SessionInfo>): Promise
 }
 
 /** Keeps what the list still names, under its current title; a chat deleted or archived elsewhere goes. */
-function reconcile(owner: string, { failed, rows }: OlderRows): Record<string, IndexedChat> {
+function reconcile(
+  owner: string,
+  { failed, rows }: OlderRows,
+  removalSnapshot: SessionTombstoneGenerationSnapshot
+): Record<string, IndexedChat> {
   const chats: Record<string, IndexedChat> = {}
 
   for (const [key, chat] of Object.entries(historyOf(owner).chats)) {
     const row = rows.get(key)
 
-    if (row) {
+    if (row && !removedSince(removalSnapshot, row)) {
       const title = artifactSessionTitle(row)
 
       chats[key] =
@@ -178,8 +249,22 @@ function reconcile(owner: string, { failed, rows }: OlderRows): Record<string, I
   return chats
 }
 
-async function run(owner: string, pages: number, further: boolean): Promise<void> {
+/** The pages this ask lists: the next one for a load more, or the page beside the recent window and the last
+ *  one for a refresh, where chats pushed out of the window and shifts at the end show up. */
+function pagesToRead(owner: string, further: boolean): number[] {
+  const { pages } = historyOf(owner)
+
+  if (further) {
+    return [pages + 1]
+  }
+
+  return pages > 1 ? [1, pages] : [1]
+}
+
+async function run(owner: string, further: boolean): Promise<void> {
   patch(owner, { error: null, failures: [], loading: true, progress: null })
+
+  const removalSnapshot = captureSessionTombstoneGenerations()
 
   try {
     if (further) {
@@ -197,14 +282,14 @@ async function run(owner: string, pages: number, further: boolean): Promise<void
       }
     }
 
-    const listed = await listOlder(owner, pages, further)
+    const listed = await listOlder(owner, pagesToRead(owner, further), further)
 
     if (activeItemIndexOwner() !== owner) {
       return
     }
 
-    patch(owner, { chats: reconcile(owner, listed) })
-    const failures = await readOlder(owner, listed.rows)
+    patch(owner, { chats: reconcile(owner, listed, removalSnapshot) })
+    const failures = await readOlder(owner, listed.rows, removalSnapshot)
 
     if (activeItemIndexOwner() !== owner) {
       return
@@ -215,7 +300,7 @@ async function run(owner: string, pages: number, further: boolean): Promise<void
       // A profile that could not be listed leaves the page unfinished: the next ask lists it again.
       ...(listed.failed.size
         ? { error: new Error([...listed.failed].join(', ')) }
-        : { complete: listed.complete, pages: listed.pages })
+        : { complete: listed.complete, pages: listed.last })
     })
   } catch (error) {
     patch(owner, { error })
@@ -224,14 +309,14 @@ async function run(owner: string, pages: number, further: boolean): Promise<void
   }
 }
 
-function start(owner: string, pages: number, further = false): Promise<void> {
+function start(owner: string, further: boolean): Promise<void> {
   const current = running.get(owner)
 
   if (current) {
     return current
   }
 
-  const next = run(owner, pages, further).finally(() => running.delete(owner))
+  const next = run(owner, further).finally(() => running.delete(owner))
 
   running.set(owner, next)
 
@@ -240,9 +325,7 @@ function start(owner: string, pages: number, further = false): Promise<void> {
 
 /** Check the recent chats again, then look through the next page of older ones. A page that failed is asked for again, not skipped. */
 export function loadOlderItems(): Promise<void> {
-  const owner = activeItemIndexOwner()
-
-  return start(owner, historyOf(owner).pages + 1, true)
+  return start(activeItemIndexOwner(), true)
 }
 
 /** Check the recent chats, then the older ones already looked through: a chat that left the recent window since
@@ -255,11 +338,12 @@ export async function refreshAllItems(): Promise<void> {
   const { pages } = historyOf(owner)
 
   if (pages > 0 && activeItemIndexOwner() === owner) {
-    await start(owner, pages)
+    await start(owner, false)
   }
 }
 
 export function _resetItemHistoryForTests(): void {
   running.clear()
+  listedRows.clear()
   $itemHistory.set({})
 }

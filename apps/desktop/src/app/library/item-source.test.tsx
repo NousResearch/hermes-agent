@@ -116,3 +116,20 @@ it('reuses the request as an unsent draft for the agent that made the item', asy
   )
   expect(paths.filter(request => request.method && request.method !== 'GET')).toEqual([])
 })
+
+it.each(['all', 'file'])('opens an image made together from a searched %s list', async tab => {
+  render(
+    <MemoryRouter initialEntries={[`/?tab=${tab}`]}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+  await screen.findByRole('button', { name: 'Details of brief.md' })
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'brief.md' } })
+  await waitFor(() => expect(screen.queryByText('unrelated.png')).toBeNull())
+  fireEvent.click(screen.getByRole('button', { name: 'Details of brief.md' }))
+  fireEvent.click(await within(await screen.findByRole('dialog')).findByRole('button', { name: /harbor\.png/ }))
+
+  // The image's preview is on the stage, in place of the list and its search.
+  expect(await screen.findByRole('button', { name: 'Open full size' })).toBeTruthy()
+  expect(screen.queryByRole('textbox')).toBeNull()
+})

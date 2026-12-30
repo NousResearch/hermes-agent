@@ -26,6 +26,7 @@ def profile(tmp_path, monkeypatch):
     {"command": "python3", "env": {"LEAKY_API_KEY": SECRET}},
     {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": f"Bearer {SECRET}"}},
     {"url": "https://mcp.example.com/mcp", "headers": {"DD-APPLICATION-KEY": SECRET, "Cookie": f"theme=dark; sid={SECRET}"}},
+    {"url": "https://mcp.example.com/mcp", "headers": {"Cookie": f'theme=dark; sid="{SECRET}"'}},
     {"url": f"https://mcp.example.com/mcp?api_key={SECRET}"},
 ])
 def test_a_configured_credential_is_masked_for_its_own_profile_only(profile, config):

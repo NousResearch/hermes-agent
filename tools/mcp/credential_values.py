@@ -69,7 +69,7 @@ def _is_relative_path(value: str) -> bool:
 def _bare_values(name: str, value: str) -> list[str]:
     """The secrets in one env or header value, as a server prints them: without ``Bearer`` or a cookie's name."""
     if name.lower() == "cookie":
-        return [part.partition("=")[2].strip() for part in value.split(";")]
+        return [part.partition("=")[2].strip().strip('"') for part in value.split(";")]
     value = re.sub(r"^[A-Za-z][\w-]*\s+(?=\S+$)", "", value.strip())
     return [re.sub(r"^token=", "", value).strip("\"'")]
 

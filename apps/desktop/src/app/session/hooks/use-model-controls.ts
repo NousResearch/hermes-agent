@@ -23,7 +23,10 @@ import { isTimeoutError } from '@/lib/with-timeout'
 import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
 import { composerSpeed } from '@/store/composer-speed'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { notify } from '@/store/notifications'
+import { openChatPickScope } from '@/store/open-chat-pick-scope'
+import { pickedProviderRemoved } from '@/store/picked-provider-removed'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
@@ -35,8 +38,9 @@ import {
   getComposerSelectionGeneration,
   getComposerSelectionScope,
   getCurrentModelSource,
-  markComposerSelectionManual,
+  noteComposerEdit,
   releaseComposerModelSelection,
+  saveComposerSelection,
   setCurrentFastMode,
   setCurrentModel,
   setCurrentModelSource,
@@ -323,6 +327,27 @@ function pickTarget(selection: ModelSelection, chatOnly: boolean) {
   return { inPrimary, liveSessionId, touchesPrimary: inPrimary && !chatOnly }
 }
 
+/** Lets go of the new-chat pick when its provider was removed. False when the user picked, opened a chat or
+ *  switched agent while the machine was asked: this refresh is out of date. */
+async function checkComposerPickProvider(profile: string, current: () => boolean): Promise<boolean> {
+  const generation = getComposerSelectionGeneration()
+  const scope = getComposerSelectionScope()
+  const pick = getComposerModelSelection()
+  const removed = await pickedProviderRemoved({ connectionId: activeGatewayConnectionId() || 'local', profile }, pick)
+
+  const unchanged =
+    current() &&
+    !$activeSessionId.get() &&
+    getComposerSelectionGeneration() === generation &&
+    getComposerSelectionScope() === scope
+
+  if (removed && unchanged) {
+    releaseComposerModelSelection(pick, scope)
+  }
+
+  return unchanged
+}
+
 export function useModelControls({
   cacheOwnerConnectionId,
   cacheProfile,
@@ -415,6 +440,12 @@ export function useModelControls({
 
       try {
         if ($activeSessionId.get()) {
+          return
+        }
+
+        const isCurrent = () => profileRefreshEpochRef.current === profileRefreshEpoch
+
+        if (!force && isManualComposerPick() && !(await checkComposerPickProvider(profile, isCurrent))) {
           return
         }
 
@@ -522,6 +553,8 @@ export function useModelControls({
   const selectModel = useCallback(
     async (selection: ModelSelection): Promise<boolean> => {
       const { inPrimary, liveSessionId, touchesPrimary } = pickTarget(selection, chatOnly)
+      // The chat's agent, read once: the answer can come back after the user has moved on.
+      const composerScope = openChatPickScope()
 
       const readSnapshot = (): ModelPickSnapshot => {
         // The slice is the rollback baseline, not the composer globals: the pill
@@ -533,7 +566,7 @@ export function useModelControls({
         const liveState = liveSessionId ? $sessionStates.get()[liveSessionId] : undefined
 
         return {
-          composerSelection: getComposerModelSelection(),
+          composerSelection: getComposerModelSelection(composerScope),
           model: liveState ? liveState.model : touchesPrimary ? $currentModel.get() : '',
           provider: liveState ? liveState.provider : touchesPrimary ? $currentProvider.get() : '',
           reasoningEffortWire: liveState
@@ -546,15 +579,15 @@ export function useModelControls({
 
       const before = readSnapshot()
       const baseRevision = liveSessionId ? $sessionStates.get()[liveSessionId]?.revision : undefined
-      const composerScope = getComposerSelectionScope()
       const liveGatewayProfile = cacheProfile || $activeGatewayProfile.get()
       const owner = modelSetupOwner(cacheOwnerConnectionId, liveGatewayProfile, setupProfile)
 
       const paintSelection = () => {
         if (touchesPrimary) {
-          setCurrentModel(selection.model)
-          setCurrentProvider(selection.provider)
-          markComposerSelectionManual()
+          noteComposerEdit()
+          setCurrentModelTransient(selection.model)
+          setCurrentProviderTransient(selection.provider)
+          saveComposerSelection({ model: selection.model, provider: selection.provider, source: 'manual' }, composerScope)
         }
 
         // Optimistic — session.info confirms; a failed pick rolls back. The wire stamp belongs to
@@ -588,9 +621,7 @@ export function useModelControls({
         // The composer globals are what the UI currently shows, so they are
         // only repainted while the user is still looking at this session.
         if (touchesPrimary && repaintUi) {
-          setCurrentModel(snapshot.composerSelection.model)
-          setCurrentProvider(snapshot.composerSelection.provider)
-          setCurrentModelSource(snapshot.composerSelection.source)
+          saveComposerSelection(snapshot.composerSelection, composerScope)
           // Restore runtime paint/stamp separately; neither is sticky launch intent.
           setCurrentModelTransient(snapshot.model)
           setCurrentProviderTransient(snapshot.provider)

@@ -28,7 +28,7 @@ import {
   setModelPreset
 } from '@/store/model-presets'
 import { notify } from '@/store/notifications'
-import { $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
+import { $defaultReasoningEffort, noteComposerEdit } from '@/store/session'
 
 import type { ModelMenuController } from './model-catalog-menu'
 
@@ -183,7 +183,7 @@ export function useModelMenuController({
     }
 
     if (touchesPrimary) {
-      markComposerSelectionManual()
+      noteComposerEdit()
     }
 
     if (!matchesSurface(resolvedSurfaceRoute(row))) {

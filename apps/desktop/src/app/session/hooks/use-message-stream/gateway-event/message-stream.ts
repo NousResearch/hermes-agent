@@ -1,4 +1,4 @@
-import { type BillingBlock, mergeUsage } from '@hermes/shared'
+import { type BillingBlock, mergeUsage, registryBackendScopeKey } from '@hermes/shared'
 
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import type { ClientSessionState } from '@/app/types'
@@ -17,7 +17,14 @@ import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { executionAdmission } from '@/lib/execution-authority'
 import { triggerHaptic } from '@/lib/haptics'
-import { billingCtaLabel, clearBillingBlock, runBillingRecovery, setBillingBlock } from '@/store/billing-block'
+import {
+  billingCtaLabel,
+  billingToastId,
+  clearBillingBlock,
+  runBillingRecovery,
+  setBillingBlock
+} from '@/store/billing-block'
+import { checkBillingRecovery } from '@/store/billing-recovery'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { setSessionCompacting } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -46,6 +53,15 @@ function firstBillingLine(text: string): string {
   return (text || '').split('\n')[0]?.trim() ?? ''
 }
 
+/** One turn's identity, the same on its start, its end and every later delivery of either: the owner's admission, else
+ * (an older gateway) the frame's own stamp. */
+function billingTurnId({ event, sessionId }: GatewayEventContext): null | string {
+  const { admission_id, replayEpoch, replay_epoch, seq } = event
+  const turn = admission_id ?? (typeof seq === 'number' ? `${replay_epoch ?? replayEpoch ?? ''}:${seq}` : null)
+
+  return turn && `${sessionId}:${turn}`
+}
+
 /**
  * A turn failed on a billing wall (out of credits / payment required). The
  * gateway forwards the structured descriptor built by `agent/billing_links.py`;
@@ -55,12 +71,7 @@ function firstBillingLine(text: string): string {
  * (Nous → in-app Settings → Billing, other providers → their billing page); on
  * screen the banner and the turn's card carry it, so no toast repeats them.
  */
-function surfaceBillingBlock(
-  sessionId: string,
-  raw: unknown,
-  toast: boolean,
-  { replayEpoch, replay_epoch, seq }: GatewayEventContext['event']
-): void {
+function surfaceBillingBlock(ctx: GatewayEventContext, sessionId: string, raw: unknown): void {
   if (!raw || typeof raw !== 'object') {
     return
   }
@@ -71,9 +82,22 @@ function surfaceBillingBlock(
     return
   }
 
-  const occurrence = typeof seq === 'number' ? `${sessionId}:${replay_epoch ?? replayEpoch ?? ''}:${seq}` : null
+  const backend = registryBackendScopeKey(ctx.event.connectionId ?? null, ctx.event.profile ?? null)
 
-  if (!setBillingBlock(sessionId, block, occurrence) || !toast) {
+  const raised = setBillingBlock(sessionId, block, {
+    backend,
+    connectionId: ctx.event.connectionId ?? null,
+    failureId: billingTurnId(ctx),
+    profile: ctx.event.profile ?? 'default'
+  })
+
+  if (!raised) {
+    return
+  }
+
+  void checkBillingRecovery(sessionId)
+
+  if (ctx.isActiveEvent) {
     return
   }
 
@@ -83,8 +107,8 @@ function surfaceBillingBlock(
   }
 
   notify({
-    // Collapse repeat walls from the same provider into one toast.
-    id: `billing-block:${block.provider}`,
+    // Collapse repeat walls from the same account into one toast.
+    id: billingToastId({ backend, block }),
     kind: 'warning',
     icon: 'credit-card',
     title: block.is_nous
@@ -385,7 +409,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
   nativeSubagentSessionsRef.current.delete(sessionId)
   // A fresh turn on this session optimistically clears its billing wall;
   // if credits are still exhausted the next failure re-raises it.
-  clearBillingBlock(sessionId)
+  clearBillingBlock(sessionId, billingTurnId(ctx))
 
   if (isActiveEvent) {
     triggerHaptic('streamStart')
@@ -728,7 +752,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     const usageWindowWall = parseErrorSurface(payload?.error_surface)?.code === 'usage_window'
 
     if (payload?.billing && !usageWindowWall) {
-      surfaceBillingBlock(sessionId, payload.billing, !isActiveEvent, ctx.event)
+      surfaceBillingBlock(ctx, sessionId, payload.billing)
     }
 
     // History-commit note (e.g. a mid-turn desync) the gateway chose to surface.

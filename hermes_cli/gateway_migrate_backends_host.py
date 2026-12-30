@@ -1388,8 +1388,9 @@ class SystemHost:
         from hermes_platform.resolver import locate_command
         from terminal_backends.local import build_subprocess_env
         # The caller's env unscrubbed (the run reads the same credentials), pinned to this home.
-        env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False,
-                                   extra={"HERMES_HOME": str(self.home)})
+        from hermes_cli.private_urls_env import pass_on_start_value
+        env = pass_on_start_value(build_subprocess_env(scrub_secrets=False, inherit_profile_home=False,
+                                                       extra={"HERMES_HOME": str(self.home)}))
         unit = f"{DETACHED_UNIT_PREFIX}{int(time.time())}"
         systemd_run = locate_command("systemd-run").command  # a tuple: () when missing, else (path,)
         if systemd_run and self.gateway_kind() == "systemd":

@@ -144,8 +144,6 @@ _FAKE_IP_UNDECLARABLE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
 # Global toggle cache (process lifetime; see _global_allow_private_urls).
 _allow_private_resolved, _cached_allow_private = False, False
 _fake_ip_resolved, _cached_fake_ip_ranges = False, ()
-# Served profile homes already told that the launch profile's ``.env`` opt-in does not cover them.
-_launch_opt_in_warned: set[str] = set()
 
 
 def _global_allow_private_urls() -> bool:
@@ -184,7 +182,12 @@ def _resolve_allow_private_urls() -> bool:
                 return True
     except Exception:
         pass  # config unavailable (tests, early import) — keep default
-    _warn_launch_opt_in_not_shared()
+    served = _served_home()
+    if served is not None:
+        # health: allow HX018 -- the notice names the served profile, which hermes_cli keeps track of
+        # health: allow PLC0415 -- lazy like the config reads here: hermes_cli imports this module
+        from hermes_cli.private_urls_env import warn_launch_opt_in_not_shared
+        warn_launch_opt_in_not_shared(served)
     return False
 
 
@@ -199,7 +202,7 @@ def _allow_private_urls_env() -> str:
         from agent.secret_scope import current_secret_scope, override_home_secret
         # health: allow HX018 -- only the dotenv loader knows what the process was started with
         # health: allow PLC0415 -- lazy like the config reads here: hermes_cli imports this module
-        from hermes_cli.env_loader import started_with
+        from hermes_cli.private_urls_env import start_value
     except ImportError:
         return os.getenv("HERMES_ALLOW_PRIVATE_URLS", "")  # early import: no profile scope can be bound yet
     if _served_home() is None:
@@ -208,7 +211,7 @@ def _allow_private_urls_env() -> str:
     # A home override with no scope bound (an ACP task's overlay home): that home's own mapping, managed
     # ``.env`` included, as a bound scope would hold it.
     own = override_home_secret("HERMES_ALLOW_PRIVATE_URLS") if scope is None else scope.get("HERMES_ALLOW_PRIVATE_URLS")
-    return own or started_with("HERMES_ALLOW_PRIVATE_URLS") or ""
+    return own or start_value() or ""
 
 
 def _served_home() -> Optional[str]:
@@ -223,22 +226,6 @@ def _served_home() -> Optional[str]:
     if home is None or hermes_home_key(home) == hermes_home_key(get_routing_process_hermes_home()):
         return None
     return str(home)
-
-
-def _warn_launch_opt_in_not_shared() -> None:
-    """Say once per served profile that the launch profile's ``.env`` opt-in does not cover it, and what
-    to add: without this, a job of that profile only starts reporting a blocked address."""
-    home = _served_home()
-    if home is None or home in _launch_opt_in_warned:
-        return
-    if os.getenv("HERMES_ALLOW_PRIVATE_URLS", "").strip().lower() not in {"true", "1", "yes"}:
-        return
-    _launch_opt_in_warned.add(home)
-    logger.warning(
-        "HERMES_ALLOW_PRIVATE_URLS in the launch profile's .env applies to that profile only: private and "
-        "LAN addresses stay blocked for the profile at %s. To allow them there, add "
-        "HERMES_ALLOW_PRIVATE_URLS=true to its .env or security.allow_private_urls: true to its config.yaml.",
-        home)
 
 
 def _managed_allow_private_urls() -> Optional[bool]:

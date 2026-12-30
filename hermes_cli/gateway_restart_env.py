@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Optional
+from hermes_cli.private_urls_env import pass_on_start_value
 from hermes_cli.profile_env import load_env_file
 
 
@@ -80,7 +81,7 @@ def profile_gateway_restart_env(home: Optional[str]) -> Optional[dict[str, str]]
     env["HERMES_HOME"] = str(target)
     apply_scratch_tmp_env(env)
     env.update((k, v) for k, v in build_profile_secret_scope(target).items() if v is not None)
-    return env
+    return pass_on_start_value(env)
 
 
 def pin_host_profile_selector(argv: list[str]) -> list[str]:
@@ -160,4 +161,4 @@ def restart_watcher_env(run_argv: list[str], *, host: bool, home: Optional[str])
         env = profile_gateway_restart_env(home or _argv_profile_home(run_argv))
         # None = the launcher's own profile: its env, exported tokens included, still minus the markers.
         env = dict(os.environ) if env is None else env  # health: allow PS-P05 -- respawns the same profile's gateway that armed it
-    return strip_supervisor_markers(env)
+    return strip_supervisor_markers(pass_on_start_value(env))

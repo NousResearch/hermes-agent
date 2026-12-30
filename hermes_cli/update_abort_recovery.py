@@ -101,7 +101,8 @@ def _run_fresh_recovery_process(
     """Spawn ``hermes_cli.update_restart_recovery --stdin`` detached from this process; None when it
     could not run (no systemd-run in gateway mode, OSError, timeout) — the caller fails closed."""
     command = [sys.executable, "-m", "hermes_cli.update_restart_recovery", "--stdin"]
-    env = os.environ.copy()
+    from hermes_cli.private_urls_env import pass_on_start_value
+    env = pass_on_start_value(os.environ.copy())  # it starts gateways from the environ it gets
     env["HERMES_UPDATE_RESTART_RECOVERY"] = "1"
     for marker in ("_HERMES_GATEWAY", "HERMES_GATEWAY", "HERMES_GATEWAY_MODE"):
         env.pop(marker, None)

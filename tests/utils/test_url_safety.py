@@ -385,6 +385,7 @@ if sys.argv[1] != "no-load":
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import build_profile_secret_scope, set_multiplex_active, set_secret_scope
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_cli import private_urls_env
 from utils import url_safety
 if sys.argv[2] == "reload":  # the line is added to the launch .env while the process runs
     from hermes_cli.config import reload_env
@@ -398,7 +399,7 @@ class _Keep(logging.Handler):
     def emit(self, record):
         if "HERMES_ALLOW_PRIVATE_URLS" in record.getMessage():
             warnings.append(record.getMessage())
-url_safety.logger.addHandler(_Keep())
+private_urls_env.logger.addHandler(_Keep())
 def ask(home):
     with bind_state(scope_for_profile(home)):
         return url_safety._global_allow_private_urls()
@@ -424,12 +425,40 @@ print(json.dumps({**out, "warnings": warnings}))
 """
 
 
+# A Hermes process that loaded its .env and starts another one: prints the environment that one gets.
+_STARTER_PROBE = """
+import json, os, sys
+from pathlib import Path
+from hermes_cli.env_loader import load_hermes_dotenv
+home = Path(os.environ["HERMES_HOME"])
+load_hermes_dotenv(hermes_home=home)
+from hermes_cli.gateway_restart_env import restart_watcher_env
+from terminal_backends.local import gateway_child_env, host_gateway_child_env
+env = {
+    "host": host_gateway_child_env,
+    "ensure": lambda: gateway_child_env(home, base=dict(os.environ)),
+    "respawn": lambda: restart_watcher_env(["hermes", "gateway", "run"], host=False, home=None),
+}[sys.argv[1]]()
+print(json.dumps(env))
+"""
+
+
+def _run_probe(code, args, env):
+    repo = str(Path(__file__).resolve().parents[2])
+    done = subprocess.run([sys.executable, "-c", code, *args], env=env, cwd=repo,
+                          capture_output=True, text=True, timeout=120, check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
 def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=None, managed=None,
-                     mode="multiplex", later=("none", "")):
+                     starter=None, starters=(), mode="multiplex", later=("none", "")):
     """Start a fresh process as a gateway would start: *started* in its environment, *launch* in the launch
     profile's ``.env``, *managed* in the managed ``.env``; the served profile has *own* in its ``.env`` and
     *config* in its ``config.yaml``. *later* is a (reload|save, value) change of the launch ``.env`` made
-    while the process runs."""
+    while the process runs. *starters* are the Hermes processes, each started by the one before, that end in
+    starting this one, and *starter* is the ``.env`` value of the named profile they run for (None: the
+    launch profile itself)."""
     root = tmp_path / ".hermes"
     served = root / "profiles" / "served"
     served.mkdir(parents=True)
@@ -445,11 +474,14 @@ def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=No
     env.update(HERMES_HOME=str(root), HOME=str(tmp_path), HERMES_MANAGED_DIR=str(tmp_path / "managed"))
     if started:
         env["HERMES_ALLOW_PRIVATE_URLS"] = started
-    repo = str(Path(__file__).resolve().parents[2])
-    done = subprocess.run([sys.executable, "-c", _GATEWAY_PROBE, mode, *later], env=env, cwd=repo,
-                          capture_output=True, text=True, timeout=120, check=False)
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout.strip().splitlines()[-1]), served
+    if starter:
+        named = root / "profiles" / "starter"
+        named.mkdir()
+        (named / ".env").write_text(line(starter), encoding="utf-8")
+        env["HERMES_HOME"] = str(named)
+    for name in starters:
+        env = _run_probe(_STARTER_PROBE, [name], env)
+    return _run_probe(_GATEWAY_PROBE, [mode, *later], env), served
 
 
 @pytest.mark.parametrize("given, launch_allowed, served_allowed", [
@@ -477,6 +509,17 @@ def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=No
     ({"managed": "true", "mode": "home-only"}, True, True),
     ({"managed": "false", "config": "true"}, False, False),
     ({"started": "true", "mode": "no-load"}, True, True),    # no dotenv load ran: the process value is a start value
+    # started by a Hermes process that has the .env loaded: its line is still no start value, a real one stays one
+    ({"launch": "true", "starters": ["host"]}, True, False),
+    ({"launch": "true", "starters": ["ensure"]}, True, False),
+    ({"launch": "true", "starters": ["respawn"]}, True, False),
+    ({"launch": "true", "starters": ["ensure", "respawn", "host", "host"]}, True, False),
+    ({"started": "true", "launch": "false", "starters": ["host", "respawn"]}, False, True),
+    ({"started": "false", "launch": "true", "config": "true", "starters": ["host"]}, True, False),
+    # a named profile's process starts the default gateway: neither profile's line is a start value
+    ({"starter": "true", "starters": ["host"]}, False, False),
+    ({"starter": "false", "launch": "true", "starters": ["host"]}, True, False),
+    ({"started": "false", "starter": "true", "launch": "true", "config": "true", "starters": ["host"]}, True, False),
 ])
 def test_launch_env_file_value_counts_for_the_launch_profile_only(tmp_path, given, launch_allowed, served_allowed):
     answers, _ = _gateway_answers(tmp_path, **given)
@@ -485,6 +528,7 @@ def test_launch_env_file_value_counts_for_the_launch_profile_only(tmp_path, give
 
 @pytest.mark.parametrize("given", [
     {"launch": "true"}, {"later": ("reload", "true")}, {"launch": "true", "mode": "home-only"},
+    {"launch": "true", "starters": ["host"]},
 ])
 def test_served_profile_is_told_once_which_setting_to_add(tmp_path, given):
     answers, served = _gateway_answers(tmp_path, **given)

@@ -16,6 +16,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Mapping
 
+from hermes_cli.private_urls_env import pass_on_start_value
+
 # Exact names (Windows matches case-insensitively). Host plumbing, never a profile's settings.
 _HOST_NAMES = frozenset({
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TZ", "LANG", "LANGUAGE",
@@ -53,10 +55,13 @@ _HOST_NAMES = frozenset({
 _HOST_PREFIXES = ("LC_",)
 
 
-def worker_client_env(env: Mapping[str, str], assignee_home: str | Path) -> dict[str, str]:
+def worker_client_env(env: Mapping[str, str], assignee_home: str | Path, *, routed: bool = True) -> dict[str, str]:
     """*env* reduced to what the worker client for *assignee_home*, and a gateway it starts, may take
     from the host. The launch profile's ``.env`` / source residue goes first: an allowlisted name it
-    defines (an ``HTTPS_PROXY`` with credentials in the URL) is that profile's, not the host's."""
+    defines (an ``HTTPS_PROXY`` with credentials in the URL) is that profile's, not the host's.
+    The launch profile's own worker (*routed* False) keeps *env*."""
+    if not routed:
+        return pass_on_start_value(dict(env))
     from hermes_cli.config_backend import deployment_env_names
     from terminal_backends.local import strip_launch_profile_env
     host = strip_launch_profile_env(dict(env), assignee_home)
@@ -64,4 +69,5 @@ def worker_client_env(env: Mapping[str, str], assignee_home: str | Path) -> dict
     # profile's; without it the assignee's gateway reads its config from the file backend. Its
     # credential is not part of it: the assignee resolves its own and fails closed without it.
     names = _HOST_NAMES | {name.upper() for name in deployment_env_names()}
-    return {k: v for k, v in host.items() if k.upper() in names or k.upper().startswith(_HOST_PREFIXES)}
+    return pass_on_start_value(
+        {k: v for k, v in host.items() if k.upper() in names or k.upper().startswith(_HOST_PREFIXES)})

@@ -278,13 +278,17 @@ def _reset_env_loader() -> None:
         "_LOADED_DOTENV_KEYS", "_MANAGED_DOTENV_KEYS",
         "_SECRET_SOURCE_VALUES_BY_HOME", "_SECRET_SOURCE_RESTORE_BY_HOME",
         "_SECRET_SOURCE_WRITES_BY_HOME", "_RELEASED_BRIDGE_CLAIMS_BY_HOME",
-        "_APPLIED_HOMES", "_DOTENV_PUBLISHED", "_START_ENVIRON",
+        "_APPLIED_HOMES", "_DOTENV_PUBLISHED",
     ):
         obj = getattr(el, name, None)
         if isinstance(obj, (dict, set)):
             obj.clear()
     if hasattr(el, "_LAUNCH_ENVIRON"):
         el._LAUNCH_ENVIRON = None
+    private_urls_env = loaded_module("hermes_cli.private_urls_env")
+    if private_urls_env is not None:
+        private_urls_env._START_VALUE.clear()
+        private_urls_env._WARNED_HOMES.clear()
 
 
 def _reset_auth_store(*, clear_holders: bool = False) -> None:

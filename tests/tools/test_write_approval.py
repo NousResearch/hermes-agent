@@ -616,10 +616,9 @@ def test_pending_path_requires_eight_lowercase_hex_digits(hermes_home, key):
 @pytest.mark.parametrize("spelling", [
     "traversal", "absolute", pytest.param("link", marks=pytest.mark.platforms("posix"))])
 def test_skills_diff_never_reads_a_target_approval_would_refuse(hermes_home, tmp_path, spelling, change, shape):
-    """Staging precedes the write handler's path check, so /skills diff must apply it before reading:
-    a file outside the skill is reported as refused, never shown."""
+    """A record staged by an older version, or a link made since, can name a file outside the skill:
+    /skills diff applies the write handler's path check before reading, and reports it as refused."""
     from pathlib import Path
-    from tools.skill_manager_tool import skill_manage
 
     references = Path(hermes_home, "skills", "demo", "references")
     references.mkdir(parents=True)
@@ -631,13 +630,12 @@ def test_skills_diff_never_reads_a_target_approval_would_refuse(hermes_home, tmp
         (references / "link.md").symlink_to(outside)
     target = {"traversal": os.path.relpath(outside, references.parent), "absolute": str(outside),
               "link": "references/link.md"}[spelling]
-    _set_approval("skills", True)
 
     def staged_diff(file_path):
         op = {"name": "demo", "file_path": file_path, **change}
-        staged = json.loads(skill_manage(**op) if shape == "flat"
-                            else skill_manage(action="", name="", operations=[op]))
-        return staged["pending_id"], commands.handle_pending_subcommand(wa.SKILLS, ["diff", staged["pending_id"]])
+        staged = wa.stage_write(wa.SKILLS, op if shape == "flat" else {"action": "batch", "operations": [op]},
+                                summary="s", origin="foreground")
+        return staged["id"], commands.handle_pending_subcommand(wa.SKILLS, ["diff", staged["id"]])
 
     pending_id, preview = staged_diff(target)
     assert "PRIVATE-LINE" not in preview and f"({change['action']} would fail: " in preview, preview
@@ -648,18 +646,17 @@ def test_skills_diff_never_reads_a_target_approval_would_refuse(hermes_home, tmp
 def test_skills_diff_reports_a_write_file_without_a_path(hermes_home):
     """Approval refuses it, so the preview must not show it as a SKILL.md replacement."""
     from pathlib import Path
-    from tools.skill_manager_tool import skill_manage
 
     skill = Path(hermes_home, "skills", "demo")
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: demo\ndescription: d\n---\n\n# Demo\n", encoding="utf-8")
-    _set_approval("skills", True)
-    staged = json.loads(skill_manage(action="write_file", name="demo", file_content="new\n"))
+    staged = wa.stage_write(wa.SKILLS, {"action": "write_file", "name": "demo", "file_content": "new\n"},
+                            summary="s", origin="foreground")
 
-    preview = commands.handle_pending_subcommand(wa.SKILLS, ["diff", staged["pending_id"]])
+    preview = commands.handle_pending_subcommand(wa.SKILLS, ["diff", staged["id"]])
 
     assert "(write_file would fail: " in preview and "-# Demo" not in preview, preview
-    assert commands.handle_pending_subcommand(wa.SKILLS, ["approve", staged["pending_id"]]).startswith("Approved 0 ")
+    assert commands.handle_pending_subcommand(wa.SKILLS, ["approve", staged["id"]]).startswith("Approved 0 ")
 
 
 @pytest.mark.parametrize("change", [
@@ -667,17 +664,15 @@ def test_skills_diff_reports_a_write_file_without_a_path(hermes_home):
     {"action": "patch", "file_path": ["references/notes.md"], "old_string": "PRIVATE", "new_string": "X"},
 ], ids=["write_file", "patch"])
 def test_skills_diff_reports_a_path_that_is_not_text(hermes_home, change):
-    """A flat call is staged before its argument types are checked; the preview must report the path, not raise."""
+    """An older version staged a flat call without checking its argument types; the preview must report the path, not raise."""
     from pathlib import Path
-    from tools.skill_manager_tool import skill_manage
 
     skill = Path(hermes_home, "skills", "demo")
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: demo\ndescription: d\n---\n\n# Demo\n", encoding="utf-8")
-    _set_approval("skills", True)
-    staged = json.loads(skill_manage(name="demo", **change))
+    staged = wa.stage_write(wa.SKILLS, {"name": "demo", **change}, summary="s", origin="foreground")
 
-    preview = commands.handle_pending_subcommand(wa.SKILLS, ["diff", staged["pending_id"]])
+    preview = commands.handle_pending_subcommand(wa.SKILLS, ["diff", staged["id"]])
 
     assert f"({change['action']} would fail: file_path must be a string.)" in preview, preview
-    assert commands.handle_pending_subcommand(wa.SKILLS, ["approve", staged["pending_id"]]).startswith("Approved 0 ")
+    assert commands.handle_pending_subcommand(wa.SKILLS, ["approve", staged["id"]]).startswith("Approved 0 ")

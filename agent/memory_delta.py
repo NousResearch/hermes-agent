@@ -76,7 +76,8 @@ def _apply_own_write(known: dict[str, list[str]], args: Any, result: Any) -> Non
         # A batch reports the text before the file trims it and normalizes its line endings.
         # Compared masked, as the prompt and the disk read show it: a note must not repeat a credential.
         old, new = (None if text is None else mask_credentials(_disk_text(text).strip()) for text in (old, new))
-        if old == new:
+        duplicate = index in (result.get("unchanged_operations") or []) if operations else result.get("unchanged")
+        if old == new or (op.get("action") == "add" and duplicate and new in entries):
             continue
         _swap(entries, old if old is None or old in entries else prompt_safe_entry(old, result["target"]), new)
 

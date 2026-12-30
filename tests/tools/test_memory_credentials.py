@@ -191,6 +191,21 @@ def test_literal_and_generated_masks_share_one_selector(store, tmp_path, action)
     assert path.read_text(encoding="utf-8") == "\n§\n".join(entries)
 
 
+def test_duplicate_add_then_patch_does_not_announce_our_own_edit(store):
+    add = {"action": "add", "content": "Build host: use *** for emphasis"}
+    assert _ask(store, add)["success"]
+    store.load_from_disk()
+    operations = [add, {"action": "patch", "old_text": "Build host", "content": "CI host"}]
+    reply = _ask(store, *operations)
+    assert reply["success"] and reply["unchanged_operations"] == [1]
+    agent = SimpleNamespace(_memory_store=store)
+    arguments = json.dumps({"target": "memory", "operations": operations})
+    stage_memory_note(agent, store.format_for_system_prompt("memory"), [
+        {"tool_calls": [{"id": "1", "function": {"name": "memory", "arguments": arguments}}]},
+        {"role": "tool", "tool_call_id": "1", "content": json.dumps(reply)}])
+    assert not agent._memory_note
+
+
 def test_a_staged_replacement_by_masked_form_is_reviewed_as_it_will_be_saved(store):
     assert _ask(store, {"action": "add", "content": HIDDEN[0]})["success"]
     op = {"action": "patch", "old_text": _shown(store), "content": "Staging uses SSO", "matched_entry": HIDDEN[0]}

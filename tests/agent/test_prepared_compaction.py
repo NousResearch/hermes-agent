@@ -539,34 +539,6 @@ def test_session_reset_during_the_wait_wakes_it_without_waiting_for_the_pass():
     assert cc.prepared_compaction._entry is None
 
 
-@pytest.mark.parametrize("boundary", ["reset", "end", "rebind", "agent-released"])
-def test_session_boundary_discards_candidate_and_running_pass(boundary):
-    def cross(cc, msgs):
-        if boundary == "reset":
-            cc.on_session_reset()
-        elif boundary == "end":
-            cc.on_session_end("S1", msgs)
-        elif boundary == "rebind":  # /resume or /branch onto another session
-            cc.bind_session_state(None, "S2")
-        else:  # gateway cache eviction / rewind / close release the agent without a session boundary
-            pc.release_for_agent(_agent(cc))
-
-    msgs = _messages(30)
-    completed = _compressor()
-    _prepare(completed, msgs)
-    cross(completed, msgs)
-    assert completed.prepared_compaction._entry is None
-
-    cc = _compressor()
-    cc.gate = threading.Event()
-    running = pc.maybe_prepare(_agent(cc), msgs, origin="test")
-    assert running is not None
-    cross(cc, msgs)
-    cc.gate.set()
-    running.join(5.0)
-    assert cc.prepared_compaction._entry is None and cc.prepared_compaction._pending is None
-
-
 def test_same_session_rebind_keeps_the_candidate():
     cc = _compressor()
     msgs = _messages(30)

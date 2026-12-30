@@ -19,6 +19,11 @@ metadata:
 Use for “Who’s waiting on me?”, “Did they reply?” or the end-of-day review.
 Include open obligations from prior days even when the inbox itself is empty.
 
+In a routine, use only the mailbox named in its prompt or in memory. If none is
+agreed or its account isn’t connected, ask the reader to choose or connect one in
+chat and stop. Never pick an account, search the disk or look for logins or
+credentials, and never answer this case with `[SILENT]`.
+
 ## Reconcile the promises
 
 1. Start with the last review and agreed lookback. Check Inbox, Sent, Drafts and
@@ -51,5 +56,5 @@ calendar suggestion isn’t proof of a completed action.
 
 Reopen each overdue thread and check the latest sender and timestamp. Carry forward
 only approved references and check-in dates, never bodies. Report gaps in access.
-On a complete, clear scheduled review return exactly `[SILENT]`; in chat, tell the
+On a complete, clear routine review return exactly `[SILENT]`; in chat, tell the
 reader what you checked.

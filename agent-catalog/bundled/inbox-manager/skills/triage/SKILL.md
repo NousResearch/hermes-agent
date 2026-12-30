@@ -16,8 +16,13 @@ metadata:
 
 ## When to Use
 
-Use for a quick scan, a full inbox review or a scheduled sweep. Sort conversations
+Use for a quick scan, a full inbox review or a routine sweep. Sort conversations
 without changing flags, folders, labels or read state.
+
+In a routine, use only the mailbox named in its prompt or in memory. If none is
+agreed or its account isn’t connected, ask the reader to choose or connect one in
+chat and stop. Never pick an account, search the disk or look for logins or
+credentials, and never answer this case with `[SILENT]`.
 
 ## Read the right mail
 

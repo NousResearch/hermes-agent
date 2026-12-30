@@ -66,8 +66,8 @@ Don’t ask on scheduled runs, explicit one-offs, or after a decline or activati
 If the reader skips, cancels or says “Not now”, leave the schedule alone.
 
 For a custom time, ask what days and time work. Confirm the time zone and where
-it should go, using known preferences and only real destinations. Local means
-saved in Run history, not sent to chat. Once confirmed, use `cronjob_manage` to
+it should go, using known preferences and only real destinations. Suggest the
+Hermes Inbox. Once confirmed, use `cronjob_manage` to
 update the existing Morning edition (`morning-edition`), creating one only if
 absent. Include the agreed sections, sources, cutoff, reading time and any saved
 edition path. Enable it, verify the schedule, time zone, destination and state,
@@ -97,7 +97,12 @@ Only on explicit approval, queue the exact paper above, not a fresh news run:
   on success, not “Delivered” without a receipt. If it fails, say so. Never
   trigger it again, modify the recurring paper, or send email or channel messages.
 
-On a scheduled run, check for later updates before using the starting point. If
+In a routine with no agreed sections, make a short general edition from reputable
+public sources. Say in one line that it uses the default mix and invite the reader
+to choose topics in chat. Don’t call `clarify`, search the disk or look for logins
+or credentials.
+
+On a routine run, check for later updates before using the starting point. If
 nothing meaningful changed or came due, return exactly `[SILENT]`. Never use that
 response to a direct question.
 

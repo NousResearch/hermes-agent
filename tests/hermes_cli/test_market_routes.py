@@ -618,6 +618,49 @@ def test_add_forwards_exact_displayed_release_only_with_create_authority(
     updates.preview_market_update.assert_called_once_with(key, "fresh")
 
 
+def test_a_model_key_comes_only_from_the_callers_own_profile(daemon, updates, monkeypatch):
+    """Two agents on one gateway. Neither the listing nor Add reads the other one's key."""
+    from agent import secret_scope
+
+    for name in ("DEEPSEEK_API_KEY", "GLM_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    keys = {
+        daemon.launch: ("deepseek", "DEEPSEEK_API_KEY", "launch-own-key-1234"),
+        daemon.beta: ("zai", "GLM_API_KEY", "beta-own-key-5678"),
+    }
+    for home, (provider, name, value) in keys.items():
+        model = {"provider": provider, "default": "m", "base_url": "https://models.example/v1"}
+        (home / "config.yaml").write_text(json.dumps({"model": model}))
+        (home / ".env").write_text(f"{name}={value}\nGLM_BASE_URL=https://models.example/v1\n")
+        (home / "cache").mkdir(exist_ok=True)
+        (home / "cache/agent-catalog.json").write_text('{"entries": [], "removed": []}')
+    client, store = daemon.client, web_server.app.state.gateway_runner.session_ticket_store
+
+    def ticket(home, purpose):
+        return {"X-Hermes-Gateway-Ticket": store.mint(profile_id=str(home), subject="desktop", purpose=purpose)}
+
+    was_active = secret_scope.is_multiplex_active()
+    secret_scope.set_multiplex_active(True)
+    try:
+        assert client.get(CATALOG).status_code == 401
+        other = client.get(CATALOG, params={"profile": "default"}, headers=ticket(daemon.beta, "native-http"))
+        assert other.status_code == 403
+        for at, (home, (_, name, value)) in enumerate(keys.items()):
+            listing = client.get(CATALOG, headers=ticket(home, "native-http"))
+            assert listing.json()["model_key"] == {"name": name}
+            body = {"id": "study-coach", "name": f"coach{at}", "use_model_key": True}
+            assert client.post(CATALOG, json=body).status_code == 401
+            assert client.post(CATALOG, json=body, headers=ticket(home, "native-http")).status_code == 403
+            added = client.post(CATALOG, json=body, headers=ticket(home, "native-profile-create"))
+            assert added.status_code == 200, added.text
+            assert added.json()["warnings"] == []
+            saved = (daemon.launch / f"profiles/coach{at}/.env").read_text()
+            assert [v for _, _, v in keys.values() if v in saved] == [value]
+            assert value not in listing.text + added.text
+    finally:
+        secret_scope.set_multiplex_active(was_active)
+
+
 def test_auth_and_receipt_must_both_name_the_selected_copy(agent, updates):
     client = agent.client
     update = {**COPY, "expected_token": "review"}

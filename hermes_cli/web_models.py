@@ -580,6 +580,12 @@ class ProfileCatalogInstall(BaseModel):
     display_name: Optional[str] = None
     expected_version: Optional[str] = None
     expected_sha: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    use_model_key: bool = False  # copy the selected model's key to this one agent
+
+    @field_validator("use_model_key", mode="before")
+    @classmethod
+    def _only_true(cls, value: Any) -> bool:
+        return value is True  # never read a copy of a key into "true" or 1
 
     @field_validator("display_name")
     @classmethod

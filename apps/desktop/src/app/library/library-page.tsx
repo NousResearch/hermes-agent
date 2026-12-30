@@ -33,7 +33,7 @@ const TABLE_PAGE = 100
 const ALL_IMAGES = 4
 const ALL_ROWS = 6
 /** All's table strips, each the head of its own tab. */
-const TABLE_KINDS = ['file', 'link'] as const
+const TABLE_KINDS = ['audio', 'file', 'link'] as const
 
 // Filter tabs now render horizontally via Foundations 03.1 PageTabs (HADESK-265 §6).
 
@@ -227,8 +227,14 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const navigate = useNavigate()
   const index = useItemIndex()
   const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
-  const [queries, setQueries] = useState<Record<ArtifactFilter, string>>({ all: '', image: '', file: '', link: '' })
-  const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
+  const [queries, setQueries] = useState<Record<ArtifactFilter, string>>({
+    all: '',
+    image: '',
+    audio: '',
+    file: '',
+    link: ''
+  })
+  const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, audio: 1, file: 1, link: 1 })
   const [preview, setPreview] = useState<null | string>(null)
   const [lightbox, setLightbox] = useState(false)
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)

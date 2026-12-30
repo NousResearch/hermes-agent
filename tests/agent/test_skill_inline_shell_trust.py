@@ -2,6 +2,8 @@
 auto-execute `` !`cmd` `` snippets, mirroring the hub scan's INSTALL_POLICY trust
 gate — a ``--force`` or pre-scanner community install must not re-arm them."""
 import json
+import os
+import shutil
 from unittest.mock import patch
 
 import pytest
@@ -128,6 +130,52 @@ def test_snippet_gets_the_scrubbed_child_environment(tmp_path, monkeypatch):
     ):
         result = json.loads(registry.dispatch("skill_view", {"name": "env-skill"}))
     assert "Env: [][][plain]" in result["content"]
+
+
+@pytest.mark.platforms("posix")  # compares paths a bash child prints
+def test_snippet_keeps_the_home_path_and_venv_of_the_hermes_process(tmp_path, monkeypatch):
+    """Withholding secrets does not move an existing snippet to other files or another ``python``, even
+    where the terminal gets the profile's own HOME, the Hermes command dir and no venv."""
+    from agent.skill_preprocessing import run_inline_shell
+    from terminal_backends import local
+
+    bash_dir = os.path.dirname(shutil.which("bash"))
+    (tmp_path / "hermes" / "home").mkdir(parents=True)
+    own = {"HOME": str(tmp_path / "user"), "PATH": os.pathsep.join([str(tmp_path / "venv" / "bin"), bash_dir]),
+           "VIRTUAL_ENV": str(tmp_path / "venv"), "CONDA_PREFIX": str(tmp_path / "conda"),
+           "PYTHONHOME": str(tmp_path / "py"), "PYTHONPATH": local.project_root_str()}
+    for name, value in {**own, "HERMES_HOME": str(tmp_path / "hermes"), "TERMINAL_HOME_MODE": "profile"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(local, "_HERMES_BIN_DIR", str(tmp_path / "hermes-bin"))
+    terminal = local.build_subprocess_env(strip_launch_profile=True)
+    assert all(terminal.get(name) != value for name, value in own.items())  # the premise
+
+    out = run_inline_shell("; ".join(f'echo "${name}"' for name in own), tmp_path, 5)
+    assert out.splitlines() == list(own.values())
+
+
+@pytest.mark.platforms("posix")
+def test_snippet_env_fills_in_a_missing_home_but_no_path(tmp_path, monkeypatch):
+    """Under a service manager that sets neither: ``~`` works, and bash keeps its built-in PATH, which a
+    PATH holding only the Hermes command dir would replace."""
+    from agent.skill_preprocessing import _snippet_env
+
+    monkeypatch.delenv("PATH")
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.setenv("HERMES_REAL_HOME", str(tmp_path))
+    monkeypatch.setattr("terminal_backends.local._HERMES_BIN_DIR", str(tmp_path / "hermes-bin"))
+    env = _snippet_env()
+    assert "PATH" not in env and env["HOME"] == str(tmp_path)
+
+
+@pytest.mark.platforms("windows")
+def test_snippet_env_keeps_git_bash_path_conversion(monkeypatch):
+    """The terminal turns off Git Bash's ``/c/...`` argument conversion; existing snippets rely on it."""
+    from agent.skill_preprocessing import _snippet_env
+
+    monkeypatch.delenv("MSYS_NO_PATHCONV", raising=False)
+    monkeypatch.delenv("MSYS2_ARG_CONV_EXCL", raising=False)
+    assert not {"MSYS_NO_PATHCONV", "MSYS2_ARG_CONV_EXCL"} & set(_snippet_env())
 
 
 def test_snippet_of_a_served_profile_sees_that_profiles_environment(tmp_path, monkeypatch):

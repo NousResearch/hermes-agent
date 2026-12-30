@@ -928,6 +928,13 @@ class GoalStoreUnavailable(RuntimeError):
     certain_noncommit = False
 
 
+class GoalSuperseded(RuntimeError):
+    """A replacement whose conditional write lost to another writer: a known conflict.
+
+    Nothing of ours landed, so the candidate must not be published or authorized.
+    """
+
+
 class GoalOutcomeUnknown(RuntimeError):
     """A goal mutation whose outcome could not be established.
 
@@ -944,34 +951,24 @@ class GoalManager:
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
         self._state: Optional[GoalState] = load_goal(session_id)
-        # The identity of the row as it was last PERSISTED, not as it is now in
-        # memory. A conditional write must be judged against this: comparing
-        # against the live object would treat our own unpersisted deltas (a
-        # turn spent, a wait barrier set) as evidence that someone else won the
-        # row, rejecting legitimate writes; and it would let a stale writer
-        # whose snapshot matches its own mutation overwrite a newer goal.
+        # Identity of the row as last PERSISTED, not as it is in memory: comparing against the
+        # live object would treat our own unpersisted deltas as evidence someone else won the row.
         self._persisted_identity: Optional[dict[str, Any]] = (
             _identity(self._state) if self._state is not None else None
         )
         self._judged: Optional[dict[str, Any]] = None
         self.superseded = False
-        # Number of writes THIS manager has confirmed. Used only to tell a local commit from a
-        # refresh inside a guard; it is not a revision the store knows about and must never be
-        # compared across processes.
+        # Writes THIS manager confirmed, only to tell a local commit from a refresh inside a guard.
         self._writes_committed = 0
-        # True when the last settlement could not establish the row. The manager then holds no
-        # authority: it must not write against a snapshot it never saw.
+        # True when the last settlement could not establish the row: no authority to write.
         self._authority_invalid = False
-        # How many ``unless_replaced`` blocks are open. The OUTERMOST one restores ``_judged``
-        # exactly as it found it; a nested one never touches it, so an inner settlement (which may
-        # clear ``_judged``) cannot silently leave the enclosing operation unguarded.
+        # Open ``unless_replaced`` depth: only the outermost restores ``_judged``, so an inner
+        # settlement cannot silently leave the enclosing operation unguarded.
         self._guard_depth = 0
-        # The snapshot the outermost open block is guarding, or None outside one. A settlement
-        # restores it, so the rest of the block keeps the authority it started with.
+        # Snapshot the outermost open block guards; a settlement restores it.
         self._guard_snapshot: Optional[dict[str, Any]] = None
-        # True once a row for this session has been READ or WRITTEN. Without it, a store that
-        # vanishes is a bootstrap window (in-memory state is the whole truth); with it, the same
-        # store is gone and a mutation cannot be persisted — which is a lost update, not a drop.
+        # True once a row was READ or WRITTEN: a vanished store is then a lost update, not a
+        # bootstrap window where in-memory state is the whole truth.
         self._had_persisted = self._state is not None
 
     @contextlib.contextmanager
@@ -1028,12 +1025,7 @@ class GoalManager:
         presenting "no goal", which would let a later write recreate a goal that still exists.
         """
         self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)
-        status, state = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
-        if status is GoalRowStatus.PRESENT and state is not None:
-            self._adopt_persisted_row(state)
-            return
-        self._state, self._persisted_identity = None, None
-        self._authority_invalid = status is not GoalRowStatus.ABSENT
+        self._read_row()
 
     # --- introspection ------------------------------------------------
 
@@ -1179,23 +1171,25 @@ class GoalManager:
         _warn_dropped_write("GoalManager", "goal", self.session_id)
         return state
 
-    def _reconcile_after_refusal(self) -> None:
-        """Drop an uncommitted mutation and re-read the row that stands.
-
-        The mutation is already in ``self._state`` and cannot be un-applied field by field, so the
-        row is reloaded. A read that cannot establish the row (unavailable or unparseable) is NOT
-        absence: it invalidates the manager. Only ``ABSENT`` clears the state.
-        """
-        self.superseded = False
+    def _read_row(self) -> None:
+        """Adopt the row that stands; an unreadable store invalidates rather than reads as absent."""
         status, state = read_goal_strict(self.session_id, _get_session_db, GoalState.from_json)
         if status is GoalRowStatus.PRESENT and state is not None:
             self._adopt_persisted_row(state)
             return
         self._state, self._persisted_identity = None, None
         self._authority_invalid = status is not GoalRowStatus.ABSENT
+
+    def _reconcile_after_refusal(self) -> None:
+        """Drop an uncommitted mutation and re-read the row that stands.
+
+        The mutation is already in ``self._state``, so the row is reloaded. An unreadable row is
+        NOT absence: it invalidates the manager. Only ``ABSENT`` clears the state.
+        """
+        self.superseded = False
+        self._read_row()
         if not self._authority_invalid:
-            # The row is established again (present or proven absent): the enclosing guard keeps
-            # the snapshot it started with.
+            # The row is established again: the enclosing guard keeps its snapshot.
             self._restore_guard_snapshot()
         else:
             logger.debug("GoalManager: reconcile after refused write could not read the row")
@@ -1254,8 +1248,7 @@ class GoalManager:
 
         A create and a modification have different concurrency semantics, so this does not use the
         persisted-snapshot guard: replacing is an intentional overwrite. The goal is built as a
-        CANDIDATE and installed only once the write is confirmed, so a refused replacement cannot be
-        committed later by an unrelated mutation.
+        CANDIDATE, installed only once the write is confirmed and not refused as superseded.
         """
         goal = (goal or "").strip()
         if not goal:
@@ -1266,10 +1259,18 @@ class GoalManager:
             contract=contract if contract is not None else GoalContract(),
         )
         previous, previous_identity = self._state, self._persisted_identity
+        # Fresh verdict: an earlier supersession must not condemn this replacement.
+        self.superseded = False
         try:
             # Persist the CANDIDATE without publishing it: the working state still holds the goal
             # that stands, so a failed write cannot contaminate it.
             self._save(state=candidate)
+            if self.superseded:
+                # Another writer holds the row; reconcile to it rather than publishing a rejected
+                # goal and authorizing a kickoff for it.
+                self._state = previous
+                self._reconcile_after_refusal()
+                raise GoalSuperseded("Goal changed while saving. Reopen it and try again.")
         except PersistenceError as exc:
             if exc.certain_noncommit:
                 # Proven not to have landed: the previous state is still the truth.

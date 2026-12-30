@@ -316,6 +316,12 @@ def dispatch_goal_command(
         # it is before any of them can tell the user there is nothing to clear, edit or inspect.
         if mgr.authority_invalid:
             mgr.refresh()
+            if mgr.authority_invalid:
+                # The row could not be read back. Reporting "no active goal" here would invite the
+                # user to replace a goal that may still exist, so say the state is unavailable.
+                raise goals.GoalStoreUnavailable(
+                    "Goal state is unavailable. Try again when the session store is available."
+                )
         if verb == "--":
             # Verbatim goal text for goals that start with a control word (`/goal -- pause the cron`).
             return _set(mgr, rest, drafting=False, last_user_message=last_user_message,
@@ -346,6 +352,10 @@ def dispatch_goal_command(
         # error with no cleanup and no continuation, because a command that did not
         # commit must not authorize either. The cause stays in the message so the user
         # learns it was the store, not a stale edit.
+        return GoalCommandResult(f"/goal: {exc}", error=True)
+    except goals.GoalSuperseded as exc:
+        # Another writer won the row. Nothing of this command landed and the manager has already
+        # reconciled to what stands, so this is a conflict to retry, not a failed store write.
         return GoalCommandResult(f"/goal: {exc}", error=True)
     except (goals.GoalOutcomeUnknown, PersistenceError) as exc:
         # Uncertain: the store raised without proving the write stored nothing, so it may have

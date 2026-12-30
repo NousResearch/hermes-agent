@@ -228,6 +228,7 @@ export class WakeAudioHandoff {
   private readonly sampleRate: number
   private readonly offerTtlMs: number
   private readonly capSamples: number
+  private readonly utteranceCapSamples: number
   private readonly now: () => number
   private readonly onRelease: (() => void) | undefined
 
@@ -243,6 +244,8 @@ export class WakeAudioHandoff {
   private continuationSamples = 0
   private listeners = new Set<(pcm: Int16Array) => void>()
   private begun = false
+  /** Post-begin first-utterance samples delivered toward the hard ceiling. */
+  private recordedSamples = 0
   readonly lease: WakeUtteranceLease
 
   constructor(options: WakeAudioHandoffOptions = {}) {
@@ -252,6 +255,7 @@ export class WakeAudioHandoff {
     const utteranceCapMs = Math.max(1, Math.trunc(options.utteranceCapMs ?? WAKE_UTTERANCE_HARD_CEILING_MS))
 
     this.capSamples = Math.trunc(((this.offerTtlMs + utteranceCapMs) / 1000) * this.sampleRate)
+    this.utteranceCapSamples = Math.max(1, Math.trunc((utteranceCapMs / 1000) * this.sampleRate))
     this.now = options.now ?? (() => Date.now())
     this.onRelease = options.onRelease
 
@@ -311,7 +315,34 @@ export class WakeAudioHandoff {
       return
     }
 
-    // Recording: the recorder owns the take's storage; just deliver.
+    // Recording: enforce the hard ceiling on the active take. The excess is
+    // clipped (memory stays bounded) and the take is marked truncated so the
+    // caller retries instead of submitting a partial transcript as complete.
+    const remaining = this.utteranceCapSamples - this.recordedSamples
+
+    if (remaining <= 0) {
+      if (pcm.length > 0) {
+        this.truncatedFlag = true
+      }
+
+      return
+    }
+
+    if (pcm.length > remaining) {
+      this.truncatedFlag = true
+      this.recordedSamples = this.utteranceCapSamples
+
+      const clipped = pcm.subarray(0, remaining)
+
+      for (const listener of this.listeners) {
+        listener(clipped)
+      }
+
+      return
+    }
+
+    this.recordedSamples += pcm.length
+
     for (const listener of this.listeners) {
       listener(pcm)
     }

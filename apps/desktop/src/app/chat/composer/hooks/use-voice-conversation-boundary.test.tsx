@@ -354,3 +354,77 @@ it('never submits a truncated wake take and re-arms for a clean retry', async ()
     await hook.result.current.end()
   })
 })
+
+// The 60 s conversation timeout closes a leased take too — it is a hard cap,
+// not a completed utterance, so the same visible retry path applies.
+it('marks a timed-out leased wake take truncated and re-arms the retry', async () => {
+  vi.useFakeTimers()
+  mocks.mic.start.mockClear()
+  mocks.mic.stop.mockClear()
+  vi.mocked(notifyError).mockClear()
+  mocks.mic.stop.mockResolvedValueOnce({
+    audio: new Blob(['clip']),
+    durationMs: 60_000,
+    heardSpeech: true,
+    truncated: false
+  })
+
+  const lease = {
+    begin: vi.fn(() => null),
+    cancel: vi.fn(),
+    finish: vi.fn(),
+    generation: 7,
+    onSamples: vi.fn(() => () => undefined),
+    state: 'offered',
+    truncated: false
+  } as unknown as WakeUtteranceLease
+
+  let handed = false
+  const captureLease = vi.fn((): WakeUtteranceLease | null => {
+    if (handed) {
+      return null
+    }
+
+    handed = true
+
+    return lease
+  })
+  const transcribe = vi.fn(async () => 'long speech')
+  const onSubmit = vi.fn(async () => undefined)
+
+  const hook = renderHook(() =>
+    useVoiceConversation({
+      busy: false,
+      captureLease,
+      consumePendingResponse: vi.fn(),
+      enabled: true,
+      onSubmit,
+      onTranscribeAudio: transcribe,
+      pendingResponse: () => null
+    })
+  )
+
+  await act(async () => {
+    await hook.result.current.start()
+  })
+  expect(mocks.mic.start).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000)
+    await vi.advanceTimersByTimeAsync(0)
+  })
+
+  expect(notifyError).toHaveBeenCalledWith(expect.any(Error), 'recording failed')
+  expect(transcribe).not.toHaveBeenCalled()
+  expect(onSubmit).not.toHaveBeenCalled()
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  expect(mocks.mic.start).toHaveBeenCalledTimes(2)
+  expect(mocks.mic.start).toHaveBeenNthCalledWith(2, expect.objectContaining({ captureLease: undefined }))
+
+  await act(async () => {
+    await hook.result.current.end()
+  })
+})

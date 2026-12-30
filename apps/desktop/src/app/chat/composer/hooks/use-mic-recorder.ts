@@ -13,6 +13,10 @@ import { encodePcmWavMono, pcmInt16Level, WAKE_SAMPLE_RATE, type WakeUtteranceLe
 
 type BrowserAudioContext = typeof AudioContext
 
+/** Leased PCM meter window: 20 ms at 16 kHz so a short utterance inside a
+ *  multi-second retained prefix is not averaged away by one chunk-level RMS. */
+const LEASE_METER_WINDOW_SAMPLES = Math.max(1, Math.round(WAKE_SAMPLE_RATE / 50))
+
 export interface MicRecorderOptions {
   onLevel?: (level: number) => void
   onError?: (error: Error) => void
@@ -550,16 +554,15 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
 
   /**
    * Leased-take VAD/silence policy adapter: the meter's semantics driven by
-   *  raw PCM chunks instead of analyser ticks. The level is `pcmInt16Level`
-   *  (the meter's normalized scale, NOT raw int16 RMS), and silence accrues on
-   *  the audio timeline (chunk sample counts) — so a prefix-only utterance
-   *  still counts as speech and ends the take on the trailing silence.
+   *  short raw PCM windows instead of analyser ticks. The level is
+   *  `pcmInt16Level` (the meter's normalized scale, NOT raw int16 RMS), and
+   *  silence accrues on the audio timeline (sample counts) — so a prefix-only
+   *  utterance still counts as speech and ends the take on trailing silence.
    */
-  const processLeasedChunk = (chunk: Int16Array, options: MicRecorderOptions) => {
-    leasePcmRef.current.push(chunk)
-    leaseSamplesRef.current += chunk.length
+  const meterLeasedWindow = (frame: Int16Array, options: MicRecorderOptions) => {
+    leaseSamplesRef.current += frame.length
 
-    const level = pcmInt16Level(chunk)
+    const level = pcmInt16Level(frame)
 
     if (document.visibilityState === 'visible') {
       setLevel(level)
@@ -570,12 +573,12 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     const speechThreshold = options.silenceLevel ?? 0
 
     if (speechThreshold > 0 && options.onSilence && !silenceTriggeredRef.current) {
-      const chunkMs = (chunk.length / WAKE_SAMPLE_RATE) * 1000
+      const frameMs = (frame.length / WAKE_SAMPLE_RATE) * 1000
       const elapsedMs = (leaseSamplesRef.current / WAKE_SAMPLE_RATE) * 1000
-      // The chunk covers [elapsedMs - chunkMs, elapsedMs] of audio: quiet
-      // accrues from the chunk's START, not from its end, so a whole quiet
-      // chunk counts toward the silence hold against the chunk before it.
-      const chunkStartMs = elapsedMs - chunkMs
+      // The frame covers [elapsedMs - frameMs, elapsedMs] of audio: quiet
+      // accrues from the frame's START, not from its end, so a whole quiet
+      // frame counts toward the silence hold against the frame before it.
+      const frameStartMs = elapsedMs - frameMs
 
       if (level >= speechThreshold) {
         if (!heardSpeechRef.current) {
@@ -589,10 +592,10 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
         return
       }
 
-      silenceStartedAtRef.current ??= chunkStartMs
+      silenceStartedAtRef.current ??= frameStartMs
       const speechHold = typeof options.silenceMs === 'function' ? options.silenceMs() : options.silenceMs
       const silenceMs = (heardSpeechRef.current ? speechHold : options.idleSilenceMs) ?? 0
-      const quietSince = heardSpeechRef.current ? (silenceStartedAtRef.current ?? chunkStartMs) : 0
+      const quietSince = heardSpeechRef.current ? (silenceStartedAtRef.current ?? frameStartMs) : 0
 
       if (silenceMs > 0 && elapsedMs - quietSince >= silenceMs) {
         silenceTriggeredRef.current = true
@@ -600,6 +603,17 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
         // processing must not re-enter the caller before start() resolves.
         window.setTimeout(() => options.onSilence?.(), 0)
       }
+    }
+  }
+
+  const processLeasedChunk = (chunk: Int16Array, options: MicRecorderOptions) => {
+    // Keep the original samples intact for the WAV; meter chronologically in
+    // short windows so a brief request among silence is still heard.
+    leasePcmRef.current.push(chunk)
+
+    for (let offset = 0; offset < chunk.length; offset += LEASE_METER_WINDOW_SAMPLES) {
+      const frame = chunk.subarray(offset, Math.min(chunk.length, offset + LEASE_METER_WINDOW_SAMPLES))
+      meterLeasedWindow(frame, options)
     }
   }
 

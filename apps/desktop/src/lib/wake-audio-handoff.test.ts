@@ -173,6 +173,40 @@ describe('WakeAudioHandoff first-utterance continuity', () => {
 
     expect(snapshot).toHaveLength(30)
   })
+
+  it('enforces the hard ceiling on the active take and clips delivery after begin()', () => {
+    const handoff = new WakeAudioHandoff({
+      offerTtlMs: 5,
+      retentionSamples: 8,
+      utteranceCapMs: 5,
+      now: () => 0
+    })
+    // Active first-utterance ceiling = 5 ms at 16 kHz = 80 samples.
+    handoff.write(seq(0, 8))
+
+    const lease = handoff.offer()!
+    const snapshot = lease.begin()!
+
+    expect(snapshot).toHaveLength(8)
+    expect(lease.truncated).toBe(false)
+
+    const heard: Int16Array[] = []
+    lease.onSamples(chunk => heard.push(chunk))
+
+    handoff.write(seq(0, 50))
+    expect(lease.truncated).toBe(false)
+
+    handoff.write(seq(50, 50)) // 30 of 50 fit; the excess clips and flags
+    expect(lease.truncated).toBe(true)
+
+    handoff.write(seq(100, 10)) // past the ceiling: dropped
+    lease.finish()
+
+    const live = concat(heard)
+
+    expect(live).toHaveLength(80)
+    expect(Array.from(live)).toEqual([...Array(80).keys()])
+  })
 })
 
 describe('WakeAudioHandoff lifecycle bounds', () => {

@@ -699,6 +699,37 @@ describe('useMicRecorder leased first-utterance take', () => {
     expect(Array.from(wav.samples)).toEqual(Array.from(ramp(1, 16)))
   })
 
+  it('hears a brief utterance surrounded by silence inside the retained prefix', async () => {
+    const handoff = new WakeAudioHandoff({ retentionSamples: 16_000, now: () => 0 })
+    // ~937 ms quiet + one 20 ms request (~0.19 on the meter) + ~42 ms quiet.
+    // The whole-prefix RMS would be ~0.026, below the 0.075 speech threshold.
+    handoff.write(new Int16Array(15_000))
+    handoff.write(Int16Array.from({ length: 320 }, () => 2000))
+    handoff.write(new Int16Array(680))
+    const lease = handoff.offer()!
+    const onSilence = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({
+        captureLease: lease,
+        onSilence,
+        silenceLevel: 0.075,
+        silenceMs: 25
+      })
+    })
+
+    expect(lease.truncated).toBe(false)
+    expect(result.current.recording).toBe(true)
+    await flush()
+
+    const recording = await stopTake(result.current.handle)
+
+    expect(onSilence).toHaveBeenCalledOnce()
+    expect(recording?.heardSpeech).toBe(true)
+    expect(recording?.truncated).toBe(false)
+  })
+
   it('counts speech spoken wholly in the retained prefix and ends on trailing silence', async () => {
     const handoff = new WakeAudioHandoff({ retentionSamples: 8, now: () => 0 })
     // Loud prefix BEFORE the wake reaches the UI — the user already finished.

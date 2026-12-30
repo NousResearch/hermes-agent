@@ -33,7 +33,11 @@ from gateway.platforms._shared import (
 
 from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
-from .threads import SessionSpaces, ThreadCountStore as _ThreadCountStore
+from .native_stream import NativeStreamMixin, NativeStreams, cancelled_stream
+from .threads import (
+    _TYPING_CONSUMED_SENTINEL, _card_key, _event_card_key, _meta_card_key, _thread_body, SessionSpaces,
+    ThreadCountStore as _ThreadCountStore,
+)
 
 
 def _adc_would_borrow_foreign_credentials() -> bool:
@@ -156,10 +160,6 @@ _RATE_LIMIT_WARN_THRESHOLD = 5
 _RETRY_MAX_ATTEMPTS, _RETRY_BASE_DELAY, _RETRY_MAX_DELAY, _RETRY_JITTER = 3, 1.0, 8.0, 0.3
 _RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 _TRANSPORT_ERROR_PHRASES = ("timeout", "timed out", "broken pipe", "remote disconnected")
-# Left in ``_typing_messages`` after ``send()`` patched the typing card: stops
-# ``_keep_typing`` from creating a fresh card and ``stop_typing`` from deleting
-# (tombstoning) the response we just patched.
-_TYPING_CONSUMED_SENTINEL = "<consumed>"
 # Per-user token key of the turn running in this context (``_turn_sender_bound``): ``None`` for no
 # Chat-message turn, ``""`` for one with no single sender key (legacy token / setup notice).
 _TURN_SENDER: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("google_chat_turn_sender", default=None)
@@ -321,14 +321,6 @@ _SA_ERROR_MESSAGES = {
 }
 
 
-def _thread_body(text: str, thread_id: Optional[str]) -> dict[str, Any]:
-    """``{"text": ...}`` plus ``thread.name`` when replying into a thread."""
-    body: dict[str, Any] = {"text": text}
-    if thread_id:
-        body["thread"] = {"name": thread_id}
-    return body
-
-
 def _opened_thread(result: SendResult) -> Optional[str]:
     """The Chat session an unthreaded ``_create_message`` opened, if it did."""
     raw = getattr(result, "raw_response", None)
@@ -339,25 +331,6 @@ def _with_markup(body: dict[str, Any]) -> dict[str, Any]:
     """Declare that ``text`` is in Chat's own dialect (what ``format_message`` writes). Undeclared text follows the
     app's console default, which is standard Markdown for newly created apps: there ``*bold*`` shows as italic."""
     return {**body, "markupSyntax": "MARKUP_SYNTAX_CHAT"} if "text" in body else body
-
-
-def _card_key(chat_id: str, thread: Any) -> str:
-    """Typing-card slot: one per (space, session thread). Threads of one space run concurrent
-    turns, so a space-wide slot let one thread's turn patch or retire another thread's card."""
-    return f"{chat_id}\x00{thread}" if isinstance(thread, str) and thread else chat_id
-
-
-def _meta_card_key(chat_id: str, metadata: Any) -> str:
-    """``_card_key`` from send/typing metadata: the turn's explicit thread, never the space's
-    last-inbound fallback (another thread's inbound moves that)."""
-    thread = next((metadata[k] for k in ("thread_id", "thread_name", "thread_ts")
-                   if metadata.get(k)), None) if isinstance(metadata, dict) else None
-    return _card_key(chat_id, thread)
-
-
-def _event_card_key(event: MessageEvent) -> Optional[str]:
-    source = event.source
-    return None if source is None else _card_key(source.chat_id, getattr(source, "thread_id", None))
 
 
 def _create_kwargs(chat_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -408,7 +381,7 @@ def _quoted_reply_context(msg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-class GoogleChatAdapter(BasePlatformAdapter):
+class GoogleChatAdapter(NativeStreamMixin):
     """Google Chat bot adapter: Pub/Sub pull (or HTTP callbacks) + Chat REST API. Env vars
     are documented in gateway/config.py (GOOGLE_CHAT_PROJECT_ID, GOOGLE_CHAT_SUBSCRIPTION_NAME,
     GOOGLE_CHAT_SERVICE_ACCOUNT_JSON + optional allowlist/home-channel/flow-control keys)."""
@@ -462,6 +435,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # Typing cards that lost a race with send(); patched away at end of turn.
         self._orphan_typing_messages: dict[str, list[str]] = {}
         # Card maps below are keyed by ``_card_key`` (space + session thread), not bare chat_id.
+        self._streams = NativeStreams(self._stream_call, self._marker_text, self._post_leftover)
         # card key → the turn that started last there: an abandoned older turn leaves its cards alone.
         self._typing_turns: dict[str, MessageEvent] = {}
         # Snapshot profile-scoped settings now: Pub/Sub callbacks run on threads
@@ -713,6 +687,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
     async def disconnect(self) -> None:
         """Clean shutdown: stop accepting new messages, wait in-flight, close clients."""
         self._shutting_down = True
+        with contextlib.suppress(asyncio.TimeoutError):  # no reply may look unfinished after a restart
+            await asyncio.wait_for(self._streams.close_all(), timeout=10.0)
         if self._supervisor_task and not self._supervisor_task.done():
             self._supervisor_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
@@ -875,7 +851,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 dump = "<redact filter unavailable>"
             logger.debug("[GoogleChat] RAW envelope (redacted): %s", dump[:2000])
         try:
-            if "membership" in ce_type or "MEMBERSHIP" in ce_type:
+            if (click := cancelled_stream(envelope)) is not None:
+                self._submit_on_loop(self._on_stop_click(*click))
+            elif "membership" in ce_type or "MEMBERSHIP" in ce_type:
                 mpl = (envelope.get("chat") or {}).get("membershipPayload") or {}
                 space = mpl.get("space") or {}
                 if "created" in ce_type:
@@ -901,6 +879,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
 
     async def dispatch_http_event(self, envelope: dict[str, Any]) -> dict[str, Any]:
         from gateway.parked_route_refusal import ParkedRouteRefused, retryable_ingress
+        if (click := cancelled_stream(envelope)) is not None:
+            await self._on_stop_click(*click)
+            return {}
         prepared = self._prepare_inbound(envelope)
         if prepared is None:
             return {}
@@ -985,6 +966,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         """A follow-up the runner drains in-band runs and is delivered in the opener's task, so from
         here that task's files have a single asker only if both came from the same sender."""
         opener = _TURN_SENDER.get()
+        self._streams.note_asker(event)
         with _turn_sender_bound(event.raw_message):
             yield event
         if isinstance(event.raw_message, dict) and _sender_token_key(event.raw_message) != opener:
@@ -1158,7 +1140,12 @@ class GoogleChatAdapter(BasePlatformAdapter):
             if typing_msg_name == _TYPING_CONSUMED_SENTINEL:
                 typing_msg_name = None
             patched_typing = False
+            if self._streams.claims(card_key, reply_to, metadata):
+                last_result, chunks[0] = await self._streams.finish(card_key, chunks[0])
+                patched_typing = True
             for idx, chunk in enumerate(chunks):
+                if not chunk:
+                    continue  # already committed from the stream
                 # Only set thread on the create path; patch inherits.
                 body = _thread_body(chunk, thread_id if (idx > 0 or not typing_msg_name) else None)
                 try:
@@ -1399,13 +1386,16 @@ class GoogleChatAdapter(BasePlatformAdapter):
         key = _meta_card_key(chat_id, metadata)
         if key in self._typing_messages:
             return
+        if self._streams.get(key) is not None:
+            await self._streams.keep_alive(key)
+            return
         if key in self._typing_card_inflight:
             # Bounded wait for the running create so "the card is up when we return".
             with contextlib.suppress(asyncio.TimeoutError, KeyError):
                 await asyncio.wait_for(self._typing_card_inflight[key].wait(), timeout=5.0)
             return
         thread_id = self._resolve_thread_id(reply_to=None, metadata=metadata, chat_id=chat_id)
-        body = _thread_body(getattr(self.config, "typing_status_text", None) or t("platform.google_chat.typing.thinking"), thread_id)
+        body = _thread_body(self._marker_text(), thread_id)
         self._typing_card_inflight[key] = completed = asyncio.Event()
         # Publish first: a concurrent close either invalidates this token or is visible here.
         if (turn := _TYPING_TURN.get()) is not None and self._typing_turns.get(_event_card_key(turn)) is not turn:
@@ -1415,6 +1405,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
 
         async def _create_and_record() -> None:
             try:
+                if await self._begin_marker_stream(key, metadata):
+                    return
                 result = await self._create_message(chat_id, body)
                 if result.success and result.message_id:
                     if self._typing_card_inflight.get(key) is not completed:
@@ -1455,6 +1447,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # queued completion before that delivery gets a chance to patch the answer.
         if (key := _event_card_key(event)) is not None:
             self._typing_turns[key] = event
+            self._streams.note_asker(event)
         token = _TYPING_TURN.set(event if key is not None else None)  # copied into the task's context
         try:
             return super()._start_typing_refresh(event, interrupt_event, metadata)
@@ -1470,15 +1463,18 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self._typing_turns.pop(key, None)
         self._typing_card_inflight.pop(key, None)
         card, orphans = self._typing_messages.pop(key, None), self._orphan_typing_messages.pop(key, [])
-        if (card not in (None, _TYPING_CONSUMED_SENTINEL) or orphans) and self._loop_accepts_callbacks(loop := self._loop):
+        stream = self._streams.detach(key)
+        if (card not in (None, _TYPING_CONSUMED_SENTINEL) or orphans or stream) and self._loop_accepts_callbacks(loop := self._loop):
             with contextlib.suppress(RuntimeError):  # the loop may close after the check
-                loop.call_soon_threadsafe(self._retire_abandoned_cards, card, orphans,
+                loop.call_soon_threadsafe(self._retire_abandoned_cards, card, orphans, key, stream,
                                           context=self._scope_ctx.copy() if self._scope_ctx is not None else None)
 
-    def _retire_abandoned_cards(self, card: Optional[str], orphans: list[str]) -> None:
-        task = asyncio.ensure_future(self._retire_typing_cards(card, orphans, t("platform.google_chat.typing.no_reply")))
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
+    def _retire_abandoned_cards(self, card: Optional[str], orphans: list[str], key: str, stream: Any) -> None:
+        for work in (self._retire_typing_cards(card, orphans, t("platform.google_chat.typing.no_reply")),
+                     *([self._streams.close(key, stream)] if stream is not None else [])):
+            task = asyncio.ensure_future(work)
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
 
     async def _retire_typing_cards(self, card: Optional[str], orphans: list[str], label: str) -> None:
         if card and card != _TYPING_CONSUMED_SENTINEL:
@@ -1494,6 +1490,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
             return
         if self._typing_turns.get(key) is event:
             self._typing_turns.pop(key, None)
+        if key not in self._typing_turns:  # a newer turn, or the one a follow-up runs in, still owns the stream
+            await self._streams.close(key)
         label = t("platform.google_chat.typing.interrupted" if outcome == ProcessingOutcome.CANCELLED
                   else "platform.google_chat.typing.no_reply")
         await self._retire_typing_cards(
@@ -1505,6 +1503,12 @@ class GoogleChatAdapter(BasePlatformAdapter):
         real card (caller creates a message) — the SENTINEL stays so ``_keep_typing`` doesn't
         post a fresh card during a subsequent attachment send. Raises transient HttpErrors."""
         key = _meta_card_key(chat_id, metadata)
+        if (stream := self._streams.get(key)) is not None and not stream.text:
+            self._typing_messages[key] = _TYPING_CONSUMED_SENTINEL
+            if text.strip():
+                return (await self._streams.finish(key, text))[0]
+            await self._streams.close(key)
+            return None
         current = self._typing_messages.get(key)
         if not current or current == _TYPING_CONSUMED_SENTINEL:
             return None
@@ -1707,6 +1711,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         return SendResult(
             success=False, error="google_chat: native attachment requires user OAuth — run /setup-files in chat",
             raw_response={"failure_notice_sent" if notice in body else "caption_sent": True} if body else None)
+
+    def _marker_text(self) -> str:
+        return getattr(self.config, "typing_status_text", None) or t("platform.google_chat.typing.thinking")
 
     async def _get_space(self, name: str) -> dict[str, Any]:
         return await asyncio.to_thread(lambda: self._chat_api.spaces().get(name=name).execute(http=self._new_authed_http()))

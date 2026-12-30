@@ -228,6 +228,28 @@ event does not say.
 
 See [Google's session guide](https://developers.google.com/workspace/chat/sessions).
 
+### Streamed replies with a Stop button
+
+With [streaming](./telegram.md#streaming-transport-gatewaystreamingtransport) switched on, replies in a
+thread use Google Chat's own message streaming: the answer appears as it is
+written, with a **Stop** button for the person who asked.
+
+```yaml
+streaming:
+  enabled: true      # off by default
+  # transport: edit  # keep the older behavior: one message that is edited as it grows
+```
+
+- **Stop** does the same as typing `/stop`. The text written so far stays as a
+  normal message.
+- It works in group threads and in DMs with
+  [Agentic features](#separate-conversations-in-a-dm-agentic-features) on.
+  Elsewhere, and whenever Google refuses a stream, Hermes edits a message instead.
+- If the gateway is killed in the middle of a reply, Google finishes that message
+  by itself after ten minutes without updates.
+
+See [Google's streaming guide](https://developers.google.com/workspace/chat/stream-messages).
+
 ### Customizing the working-state marker
 
 The marker text is configurable via `typing_status_text` in

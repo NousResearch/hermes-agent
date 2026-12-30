@@ -1,4 +1,5 @@
-"""Google Chat thread state: the persisted DM side-thread counter, and which DMs give every session its own thread."""
+"""Google Chat threads: outbound placement, per-thread marker slots, the persisted DM side-thread counter, and
+which DMs give every session its own thread."""
 
 from __future__ import annotations
 
@@ -9,9 +10,43 @@ import os
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
+
+from gateway.platforms.event import MessageEvent
 
 logger = logging.getLogger("gateway.platforms.google_chat")
+
+# Left in ``_typing_messages`` after ``send()`` patched the typing card: stops
+# ``_keep_typing`` from creating a fresh card and ``stop_typing`` from deleting
+# (tombstoning) the response we just patched.
+_TYPING_CONSUMED_SENTINEL = "<consumed>"
+
+
+def _thread_body(text: str, thread_id: Optional[str]) -> dict[str, Any]:
+    """``{"text": ...}`` plus ``thread.name`` when replying into a thread."""
+    body: dict[str, Any] = {"text": text}
+    if thread_id:
+        body["thread"] = {"name": thread_id}
+    return body
+
+
+def _card_key(chat_id: str, thread: Any) -> str:
+    """Typing-card slot: one per (space, session thread). Threads of one space run concurrent
+    turns, so a space-wide slot let one thread's turn patch or retire another thread's card."""
+    return f"{chat_id}\x00{thread}" if isinstance(thread, str) and thread else chat_id
+
+
+def _meta_card_key(chat_id: str, metadata: Any) -> str:
+    """``_card_key`` from send/typing metadata: the turn's explicit thread, never the space's
+    last-inbound fallback (another thread's inbound moves that)."""
+    thread = next((metadata[k] for k in ("thread_id", "thread_name", "thread_ts")
+                   if metadata.get(k)), None) if isinstance(metadata, dict) else None
+    return _card_key(chat_id, thread)
+
+
+def _event_card_key(event: MessageEvent) -> Optional[str]:
+    source = event.source
+    return None if source is None else _card_key(source.chat_id, getattr(source, "thread_id", None))
 
 
 class SessionSpaces:

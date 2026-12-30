@@ -953,6 +953,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             if len(chunks) <= 1:
                 # Malformed/legacy adapter result must still be splittable.
                 chunks = self._split_text_chunks(head, self._safe_limit, self._len_fn)
+            if self._use_draft_streaming and not tick.got_done:  # the reply goes on: "(1/2)" is not its length
+                chunks = [c.removesuffix(f" ({i}/{len(chunks)})") for i, c in enumerate(chunks, 1)]
         else:
             chunks = [head, ""]  # the held tail is what overflows: seal the settled text whole
         reply_to = self._initial_reply_to_id

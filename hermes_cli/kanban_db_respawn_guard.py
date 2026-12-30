@@ -17,6 +17,7 @@ the old fixed cooldown:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
@@ -656,3 +657,48 @@ def _is_handoff_event(kind: str, payload: Optional[str]) -> bool:
 
 
 from hermes_cli import kanban_db as _kb
+
+
+@dataclass
+class DeadWorker:
+    """How ``detect_crashed_workers`` should book one dead worker."""
+
+    kind: str
+    code: Optional[int]
+    error_text: str
+    event_kind: str
+    event_payload: dict
+    protocol_violation: bool = False
+    rate_limited: bool = False
+    terminal_provider: bool = False
+    """``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``: the provider rejected the worker's
+    credential/model — trips the breaker on this first occurrence."""
+
+    @property
+    def run_outcome(self) -> str:
+        # A rate-limited requeue is recorded as ``rate_limited`` so board history
+        # doesn't show a phantom crash for a quota wall.
+        if self.kind == "provider_refused":
+            return "blocked"
+        return "rate_limited" if self.rate_limited else "crashed"
+
+def policy_refusal_record(pid, claimer, code) -> DeadWorker:
+    """A provider's final policy decision is an operator hold, not a crash."""
+    kind = "provider_refused"
+    return DeadWorker(kind, code, f"pid {pid} stopped: provider policy refused this request",
+                      kind, {"pid": pid, "claimer": claimer, "exit_kind": kind,
+                             "exit_code": code, "retryable": False})
+
+
+def record_policy_refusal(conn, task_id, dead: DeadWorker, source_status, run_id):
+    """Persist a sticky, non-crash hold inside the matched claim's reclaim transaction."""
+    from hermes_cli import kanban_db as _kb
+    conn.execute(
+        "UPDATE tasks SET block_kind='needs_input', block_recurrences=1, "
+        "last_failure_error=? WHERE id=? AND status='blocked'",
+        (dead.error_text[:500], task_id),
+    )
+    _kb._append_event(conn, task_id, "blocked", {
+        "kind": "needs_input", "reason": dead.error_text,
+        "disposition": dead.event_kind, "source_status": source_status,
+    }, run_id=run_id)

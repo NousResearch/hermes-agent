@@ -171,10 +171,14 @@ class PluginChoice:
 
         return {name} if plugin_dir is None else plugin_spellings(plugin_dir, name)
 
+    def disabled_entries(self, plugin_dir: Optional[Path], name: str) -> list[str]:
+        """The entries of ``plugins.disabled`` that name the plugin, under any spelling the plugin commands
+        write: the provider name, its directory name or its manifest ``name:`` (read without importing)."""
+        return sorted(self._spellings(plugin_dir, name) & self.disabled) if self.disabled else []
+
     def is_disabled(self, plugin_dir: Optional[Path], name: str) -> bool:
-        """Whether ``plugins.disabled`` lists the plugin under any spelling the plugin commands write:
-        the provider name, its directory name or its manifest ``name:`` (read without importing)."""
-        return bool(self.disabled and self._spellings(plugin_dir, name) & self.disabled)
+        """Whether ``plugins.disabled`` lists the plugin under any spelling."""
+        return bool(self.disabled_entries(plugin_dir, name))
 
     def allows_import(self, plugin_dir: Optional[Path], name: str) -> bool:
         """A user plugin's code may run for a listing only when it is turned on: selected for this

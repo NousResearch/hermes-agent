@@ -738,6 +738,7 @@ export const esOverrides = {
       'view.findInPage': 'Buscar en la página',
       'view.findNext': 'Siguiente coincidencia',
       'view.findPrevious': 'Coincidencia anterior',
+      'view.editPreview': 'Editar el archivo de la vista previa',
       'view.tabSlot.1': 'Cambiar a la pestaña 1',
       'view.tabSlot.2': 'Cambiar a la pestaña 2',
       'view.tabSlot.3': 'Cambiar a la pestaña 3',
@@ -5320,6 +5321,9 @@ export const esOverrides = {
     diskChangedTitle: 'Archivo cambiado en el disco',
     diskChangedBody:
       'Este archivo cambió desde que lo abriste. ¿Quieres sobrescribirlo con tu versión o descartar tus cambios y recargar?',
+    diskChangedKeepBoth:
+      'Hermes u otro programa cambió este archivo mientras lo editabas. Los cambios están en lugares distintos, así que puedes conservar ambos.',
+    keepBoth: 'Conservar ambos',
     overwrite: 'Sobrescribir',
     discardReload: 'Descartar y recargar',
     console: {

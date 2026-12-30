@@ -22,6 +22,7 @@ from hermes_cli.bundle_migration.services import (
     check_windows_task_ownership,
     find_foreign_target_service,
 )
+from hermes_platform.resolver.windows_system import system_tool
 
 _SUBPROCESS_TIMEOUT_S = 30.0
 _STOP_GRACE_S = 8.0
@@ -155,7 +156,7 @@ def _windows_task_exists(task_name: str) -> bool | None:
     """Return True if *task_name* exists, False ONLY on confirmed absence, None if inconclusive."""
     try:
         proc = subprocess.run(
-            ["schtasks.exe", "/Query", "/TN", task_name],
+            ["schtasks.exe", "/Query", "/TN", task_name], executable=system_tool("schtasks"),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -194,7 +195,7 @@ def _remove_windows_service_checked(svc: SourceServiceRef, warnings: list[str]) 
                 return (False, True)
         try:
             subprocess.run(
-                ["schtasks.exe", "/End", "/TN", svc.identifier],
+                ["schtasks.exe", "/End", "/TN", svc.identifier], executable=system_tool("schtasks"),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=_SUBPROCESS_TIMEOUT_S,
@@ -206,7 +207,7 @@ def _remove_windows_service_checked(svc: SourceServiceRef, warnings: list[str]) 
             return (False, True)
         try:
             delete_proc = subprocess.run(
-                ["schtasks.exe", "/Delete", "/TN", svc.identifier, "/F"],
+                ["schtasks.exe", "/Delete", "/TN", svc.identifier, "/F"], executable=system_tool("schtasks"),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,

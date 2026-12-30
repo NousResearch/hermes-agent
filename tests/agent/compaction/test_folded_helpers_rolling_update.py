@@ -60,7 +60,8 @@ def precache(owner):
 stale = {owner: precache(owner) for owner in OWNERS}
 assert not hasattr(stale["policy"], "in_place_compaction")
 assert not [n for n in ("MAX_TAIL_MESSAGE_FLOOR", "TAIL_MAX_THRESHOLD_FRACTION", "tail_soft_ceiling",
-                        "lean_trigger_limit", "min_tail_rows") if hasattr(stale["policy"], n)]
+                        "lean_trigger_limit", "min_tail_rows", "plan_compaction_cut", "CutPlanFact")
+            if hasattr(stale["policy"], n)]
 assert not hasattr(stale["session"], "context_engine_persistence")
 assert not hasattr(stale["attempt"], "revalidate_compression_feasibility")
 assert not hasattr(stale["assembly"], "is_user_role_scaffolding")
@@ -116,6 +117,15 @@ assert agent._compression_feasibility_checked is True
 from agent.compaction.context_compressor import ContextCompressor
 cc = ContextCompressor(model="test-model", config_context_length=256_000, quiet_mode=True)
 assert cc._tail_soft_ceiling(10_000) == 15_000
+# The one cut planner loads fresh beside the stale policy and plans with that policy's snapshot.
+from agent.compaction._cut_planner import plan_compaction_cut
+rows = [{{"role": "system", "content": "s"}}] + [{{"role": r, "content": "x" * 400}} for r in ("user", "assistant") * 6]
+policy = stale["policy"].CompactionPolicy(
+    enabled=True, context_length=256_000, threshold=128_000, tail_budget=200, protect_first_n=0, protect_last_n=3,
+    max_attempts=3, abort_on_failure=False, input_window=256_000,
+)
+fact = plan_compaction_cut(rows, policy, price=lambda i: 50, head_end=1)
+assert 1 < fact.tail_start < len(rows)
 """)
 
 

@@ -701,6 +701,7 @@ export const en: Translations = {
       'view.findInPage': 'Find in page',
       'view.findNext': 'Find next match',
       'view.findPrevious': 'Find previous match',
+      'view.editPreview': 'Edit previewed file',
       'view.tabSlot.1': 'Switch to tab 1',
       'view.tabSlot.2': 'Switch to tab 2',
       'view.tabSlot.3': 'Switch to tab 3',
@@ -4830,6 +4831,9 @@ export const en: Translations = {
     diskChangedTitle: 'File changed on disk',
     diskChangedBody:
       'This file changed since you opened it. Overwrite it with your version, or discard your edits and reload?',
+    diskChangedKeepBoth:
+      'Hermes or another program changed this file while you were editing. Your changes are in different places, so both can be kept.',
+    keepBoth: 'Keep both',
     overwrite: 'Overwrite',
     discardReload: 'Discard & reload',
     console: {

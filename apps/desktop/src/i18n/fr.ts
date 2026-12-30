@@ -735,6 +735,7 @@ export const frOverrides = {
       'view.findInPage': 'Rechercher dans la page',
       'view.findNext': 'Rechercher la correspondance suivante',
       'view.findPrevious': 'Rechercher la correspondance précédente',
+      'view.editPreview': 'Modifier le fichier affiché en aperçu',
       'view.tabSlot.1': "Basculer vers l'onglet 1",
       'view.tabSlot.2': "Basculer vers l'onglet 2",
       'view.tabSlot.3': "Basculer vers l'onglet 3",
@@ -5345,6 +5346,9 @@ export const frOverrides = {
     diskChangedTitle: 'Fichier modifié sur le disque',
     diskChangedBody:
       "Ce fichier a changé depuis que vous l'avez ouvert. L'écraser avec votre version, ou abandonner vos modifications et recharger ?",
+    diskChangedKeepBoth:
+      'Hermes ou un autre programme a modifié ce fichier pendant que vous le modifiiez. Les changements sont à des endroits différents : vous pouvez garder les deux.',
+    keepBoth: 'Garder les deux',
     overwrite: 'Écraser',
     discardReload: 'Abandonner et recharger',
     console: {

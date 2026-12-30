@@ -21,8 +21,9 @@ import {
   portalPreviewHostPane,
   prepareDeveloperToolPanel
 } from '@/app/redesign/developer-tool-panel'
+import { DiscardChangesDialog } from '@/components/chat/discard-changes'
 import { togglePaneReveal } from '@/components/pane-shell'
-import { findGroup } from '@/components/pane-shell/tree/model'
+import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
   $layoutTree,
@@ -34,7 +35,6 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow, useI18n } from '@/i18n'
@@ -63,8 +63,10 @@ import {
   type PreviewTarget,
   setPreviewTabPinned
 } from '@/store/preview'
+import { watchPreviewDraftScope } from '@/store/preview-draft-scope'
 import { $dirtyPreviewUrls, $pendingPreviewDiscards, dequeuePreviewDiscard } from '@/store/preview-edit'
 import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { pageTabOpener } from '@/store/preview-ownership'
 import { $focusedTreePaneId } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow } from '@/store/windows'
@@ -72,6 +74,7 @@ import { canOpenBrowserWindow } from '@/store/windows'
 import { paneMirror } from './pane-mirror'
 import { PreviewTilePane } from './right-rail/preview'
 import { forgetPreviewConsole } from './right-rail/preview-console-store'
+import { previewPageHeld } from './right-rail/preview-page-hold'
 
 /** The target behind a tile id, or null once its tab is gone. */
 function targetFor(tabId: string): PreviewTarget | null {
@@ -260,6 +263,34 @@ function PreviewDraftDot({ tabId }: { tabId: string }) {
 
 const previewPaneId = (tabId: string) => `${PREVIEW_TILE_PREFIX}:${tabId}`
 
+/** The strip holding the page that opened this tab, without the tab itself; null when it is not docked. */
+function openerStrip(tabId: string): null | { pane: string; panes: string[] } {
+  const opener = pageTabOpener.get(tabId)
+  const tree = $layoutTree.get()
+  const pane = opener ? previewPaneId(opener) : ''
+  const panes = opener && tree ? findGroupOfPane(tree, pane)?.panes : undefined
+
+  return panes ? { pane, panes: panes.filter(id => id !== previewPaneId(tabId)) } : null
+}
+
+/** A page's new tab goes right after the page; one returning together with it keeps the list's order. */
+function slotAfterOpener(tabId: string): string | undefined {
+  if (!pageTabOpener.has(tabId)) {
+    return undefined
+  }
+
+  const strip = openerStrip(tabId)
+
+  if (strip) {
+    return strip.panes[strip.panes.indexOf(strip.pane) + 1]
+  }
+
+  const tabs = $previewTabs.get()
+  const next = tabs[tabs.findIndex(tab => tab.id === tabId) + 1]
+
+  return next && previewPaneId(next.id)
+}
+
 /** Where a NEW preview tile stacks. In the redesign's wide side panel every
  *  preview is one of its tabs, so it docks against the panel whatever its kind
  *  (a file peek used to open its own column while only a URL joined the panel).
@@ -270,6 +301,12 @@ const previewPaneId = (tabId: string) => `${PREVIEW_TILE_PREFIX}:${tabId}`
  *  anchor arriving with it (store.ts). */
 function existingPreviewAnchor(tabId: string): string | undefined {
   const own = previewPaneId(tabId)
+  const opener = openerStrip(tabId)
+
+  if (opener) {
+    return opener.pane
+  }
+
   const portalHost = portalPreviewHostPane()
 
   if (portalHost && portalHost !== own) {
@@ -291,6 +328,7 @@ function existingPreviewAnchor(tabId: string): string | undefined {
  *  and the tree's active pane agreeing, and front a tile when its tab is
  *  selected. Call once from the root. */
 export function watchPreviewTiles(): void {
+  watchPreviewDraftScope()
   watchPreviewTileMirror()
 
   window.hermesDesktop?.onBrowserPopoutClosed?.(tabId => {
@@ -440,8 +478,10 @@ export function watchPreviewTiles(): void {
  *  running while its session is off screen. Eight covers flipping between
  *  the handful of chats a user is actually working in; past that the
  *  longest-hidden one is unmounted and reloads from its saved address when
- *  its session returns (the tab itself is never closed). */
+ *  its session returns (the tab itself is never closed). A page in use
+ *  (`previewPageHeld`) is passed over, up to the held limit. */
 const HIDDEN_LIVE_PREVIEW_LIMIT = 8
+const HIDDEN_HELD_PREVIEW_LIMIT = 16
 
 /** A page (live Browser guest or rendered HTML) whose body must survive
  *  being out of view; a text peek is cheap to re-render. Looked up in every
@@ -468,6 +508,8 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   retain: retainHiddenPreview,
   offscreenOpen: $offscreenPreviewOpen,
   retainLimit: HIDDEN_LIVE_PREVIEW_LIMIT,
+  held: previewPageHeld,
+  heldLimit: HIDDEN_HELD_PREVIEW_LIMIT,
   key: tab => tab.id,
   prefix: PREVIEW_TILE_PREFIX,
   // The FIRST preview still opens its own zone docked beside main (identical
@@ -477,6 +519,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   // (#93610), turning three file opens into three ever-narrower columns.
   dir: tab => (existingPreviewAnchor(tab.id) ? 'center' : 'right'),
   anchor: tab => existingPreviewAnchor(tab.id),
+  before: tab => slotAfterOpener(tab.id),
   minWidth: '22rem',
   // A Browser stacked into the tool panel folds with it on a deep sash drag (the left
   // sidebar's mirror): hide the panel's tools first; alone in a zone of its own, the tile
@@ -561,20 +604,16 @@ export function PreviewDiscardConfirm() {
   const tabId = tab?.id ?? null
 
   return (
-    <ConfirmDialog
-      confirmLabel={t.previewDraft.discardConfirm}
-      description={t.previewDraft.discardBody(tab?.target.label || t.preview.unsavedChanges)}
-      destructive
-      dismissOnConfirm
+    <DiscardChangesDialog
+      label={tab?.target.label || t.preview.unsavedChanges}
       onClose={() => tabId && dequeuePreviewDiscard(tabId)}
-      onConfirm={() => {
+      onDiscard={() => {
         if (tabId) {
           dequeuePreviewDiscard(tabId)
           closePreviewTile(tabId, discardDraftAndCloseTab)
         }
       }}
       open={tabId !== null}
-      title={t.previewDraft.discardTitle}
     />
   )
 }

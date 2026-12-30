@@ -96,7 +96,9 @@ function tagRowsWithConnection(rows: unknown[], connectionId: string): void {
  * window is on the primary. A window pinned to another gateway (e.g. an SSH box)
  * still gets the primary's local rows merged into its all-profiles list. Left
  * untagged, a local-only profile like `laptop` is filed under the remote gateway,
- * and opening it dials a profile that does not exist there. Only fills in rows
+ * and opening it dials a profile that does not exist there. A window pinned to
+ * nothing reads a bare row as This device's, so a primary served by a saved
+ * remote is named there too (#168080). Only fills in rows
  * that have no tag yet, and does nothing when the primary IS the pinned
  * connection (the renderer's stamp is already right). */
 export function tagPrimarySessionRows(
@@ -107,7 +109,7 @@ export function tagPrimarySessionRows(
   const pinned = String(pinnedConnectionId ?? '').trim()
   const owner = String(primaryConnectionId ?? '').trim() || 'local'
 
-  if (!pinned || pinned === owner) {
+  if (pinned ? pinned === owner : owner === 'local') {
     return data
   }
 
@@ -350,6 +352,11 @@ export interface ProfileSessionAggregateRouteOptions {
 
 export interface ProfileSessionAggregateFetchOptions extends ProfileSessionAggregateRouteOptions {
   fetchJsonForGlobalRemote: FetchJsonForProfile
+}
+
+/** One read of the aggregate. `servedBy`: the backend that answered it, null when none did; it never dials. */
+export interface OwnedAggregateFetchOptions extends ProfileSessionAggregateFetchOptions {
+  servedBy: () => Promise<unknown>
 }
 
 // The primary backend normally owns aggregate profile reads. In mixed remote
@@ -1769,12 +1776,12 @@ export async function primaryAggregateConnectionId(resolve: () => Promise<unknow
   }
 }
 
-/** Tag the primary aggregate's rows for a window pinned to another gateway, when the primary's
+/** Tag the primary aggregate's rows for a window on another gateway (or on none), when the primary's
  *  owner is known (see `primaryAggregateConnectionId`). Returns that owner. */
 export async function tagPrimaryAggregateRows(
   data: unknown,
   resolve: () => Promise<unknown>,
-  pinnedConnectionId: string
+  pinnedConnectionId: null | string
 ): Promise<null | string> {
   const owner = await primaryAggregateConnectionId(resolve)
 
@@ -1783,6 +1790,35 @@ export async function tagPrimaryAggregateRows(
   }
 
   return owner
+}
+
+/** `fetchPrimaryProfileSessions` with its rows filed under the gateway that answered this very read. */
+export async function fetchOwnedPrimarySessions(
+  searchParams: URLSearchParams,
+  fetchJsonForProfile: FetchJsonForProfile,
+  options: { prefixForMerge?: boolean; aggregate: OwnedAggregateFetchOptions },
+  pinnedConnectionId: null | string
+): Promise<{ data: ProfileSessionsResponse; owner: null | string }> {
+  const data = await fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, options)
+
+  return { data, owner: await tagPrimaryAggregateRows(data, options.aggregate.servedBy, pinnedConnectionId) }
+}
+
+/** A reply the app-wide remote gave directly (no merge): its rows are its saved machine's, not this device's, and a
+ *  whole list covers that machine, so the sidebar drops a chat that is gone from it. */
+export function tagAppWideResponse(
+  request: { method?: string; path: string },
+  connection: { connectionId?: string; source?: string },
+  response: unknown,
+  saved: () => readonly { id: string; kind?: string }[]
+): unknown {
+  const owner = connection.connectionId
+
+  if (connection.source !== 'settings' || !owner || (request.method || 'GET').toUpperCase() !== 'GET') {
+    return response
+  }
+
+  return withUncoveredConnections(request, tagRegistrySessionResponse(request.path, response, owner), saved(), owner)
 }
 
 /** A 404 raised by `fetchJson` — the shape is `404: <body>` (see fetchJson). Session lookups are a

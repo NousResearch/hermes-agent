@@ -34,6 +34,7 @@ from tools.mcp.auth import (
     release_refresh_fence,
     remove_oauth_tokens,
 )
+from tools.mcp.auth import flows
 from tools.mcp.auth.flows import (
     _is_valid_cimd_url,
     _make_callback_handler,
@@ -184,6 +185,40 @@ def test_oauth_callback_server_and_query_parsing() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("parked", [True, False])
+def test_redirect_that_arrives_while_the_browser_opens_signs_in(monkeypatch, parked) -> None:
+    """A provider that needs no click redirects before ``webbrowser.open`` has even returned. *parked*: the port
+    was reserved for this sign-in; otherwise it is the one saved from an earlier sign-in, used twice in a row."""
+    port = flows._reserve_callback_port()
+    if not parked:
+        flows._reserved_sockets.pop(port).close()
+    redirects: list[socket.socket] = []
+
+    def browser(url: str) -> bool:
+        conn = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+        conn.sendall(b"GET /callback?code=early&state=st-1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        redirects.append(conn)
+        return True
+
+    monkeypatch.setattr(flows, "_can_open_browser", lambda: True)
+    monkeypatch.setattr(flows.webbrowser, "open", browser)
+    sink: dict = {}
+
+    async def sign_in():
+        await flows._make_redirect_handler(port, state_sink=sink)("https://as.example/authorize?state=st-1")
+        return await flows._make_callback_waiter(port, timeout=5.0, expected_state=sink)()
+
+    for _ in range(1 if parked else 2):
+        with force_interactive_oauth():
+            answer = asyncio.run(sign_in())
+        assert redirects, "the redirect was refused"
+        conn = redirects.pop()
+        while conn.recv(4096):  # the server closes first, which leaves its port in TIME_WAIT
+            pass
+        conn.close()
+        assert (answer.code if hasattr(answer, "code") else answer[0]) == "early"
 
 
 def _callback_status(port: int, query: str) -> int:

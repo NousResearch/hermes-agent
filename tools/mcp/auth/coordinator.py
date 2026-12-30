@@ -56,6 +56,9 @@ _DISCOVERY_CONTEXT_LEAD = "Could not read authorization-server metadata"
 _SET_ASIDE_RECHECK_MARGIN_SECONDS = 60.0
 # Longest a token endpoint's Retry-After is honored: a bogus one must not disable refresh for a day.
 _MAX_REFRESH_WAIT_SECONDS = 3600.0
+# Longest one phase (connect, read, write, waiting for a connection) of a sign-in request may take: the
+# MCP SDK's own default for a request.
+_OAUTH_REQUEST_TIMEOUT_SECONDS = 30.0
 
 # A concrete Entra tenant endpoint as it appears in an RFC 9207 ``iss``: same front door and ``/v2.0``
 # path shape as the ``{tenantid}`` template, with the tenant spelled out (a GUID on the tenant-specific
@@ -151,6 +154,21 @@ def stamp_default_user_agent(request):
     if "user-agent" not in request.headers:
         request.headers["User-Agent"] = _default_auth_request_user_agent()
     return request
+
+
+async def fetch_server_metadata(client: Any, url: str, *, redirects: int = _MAX_DISCOVERY_REDIRECTS) -> tuple[Any, bool]:
+    """GET *url*: ``(response, whether it shows what the server publishes)``. Redirects are followed on the server's
+    own origin, as in the SDK; one that leads elsewhere shows as little as a refusal or an overload."""
+    from mcp.client.auth.utils import create_oauth_metadata_request  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    for left in range(redirects, -1, -1):
+        headers = stamp_default_user_agent(create_oauth_metadata_request(url)).headers
+        response = await client.get(url, headers=headers, follow_redirects=False)
+        following = response.next_request
+        if not left or following is None or not served_by_advertised_server(str(response.url), str(following.url)):
+            break
+        url = str(following.url)
+    status = response.status_code
+    return response, not (300 <= status < 400 or status in (403, 408, 429) or status >= 500)
 
 
 def _asm_discovery_failure(response) -> str | None:
@@ -363,6 +381,12 @@ def bind_issuer_from_context(context: Any) -> None:
         storage.bind_issuer(issuer)
 
 
+def _same_issuer(a: str, b: str) -> bool:
+    """Whether two names of a server, as the SDK's models spell them, differ at most in a slash at the end. The
+    SDK's ``issuers_match`` allows that for a root only; device login accepts it after a path too."""
+    return a.rstrip("/") == b.rstrip("/")
+
+
 def _metadata_names_server(metadata: Any, advertised: str) -> bool:
     """Whether *metadata* is the advertised server's own document, in an issuer shape the sign-in flow
     accepts: the advertised issuer itself, its origin (``metadata_issued_by_origin``), or the Entra
@@ -428,17 +452,16 @@ def configured_secret_belongs_at(storage: HermesTokenStorage, client_id: str, is
     *label* says which server the metadata was fetched for: (True, the PRM-advertised server), (True, None)
     without PRM, (False, None) when that is unknown. A labelled document must come from the bound server
     itself: path-scoped servers on one host may all name that host as their issuer, so the issuer alone
-    cannot tell them apart. An unknown one must name the bound server exactly; the shapes that need the
+    cannot tell them apart. An unknown one must name the bound server (``_same_issuer``); the shapes that need the
     server to resolve (origin-issued, the Entra template, a path issuer without PRM) fail closed."""
-    from mcp.client.auth.utils import issuers_match  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
     bound = storage.configured_client_issuer(client_id)
     known, server = label
     if bound and server:
-        return issuers_match(server, bound)
+        return _same_issuer(server, bound)
     if bound:
-        return _issuer_names_server(issuer, bound) if known else issuers_match(issuer, bound)
+        return _same_issuer(issuer, bound) or (known and _issuer_names_server(issuer, bound))
     evidence = storage.configured_client_evidence(client_id)
-    return not evidence or issuers_match(evidence, issuer) or _issuer_names_server(evidence, issuer)
+    return not evidence or _same_issuer(evidence, issuer) or _issuer_names_server(evidence, issuer)
 
 
 def configured_client_owner_elsewhere(storage: HermesTokenStorage, client_id: str, issuer: str) -> str | None:
@@ -509,15 +532,35 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
 
 
 if TYPE_CHECKING:
+    from mcp.client.auth.exceptions import OAuthFlowError as _SDKOAuthFlowError
     from mcp.client.auth.oauth2 import OAuthClientProvider as _SDKOAuthClientProvider
     _SDK_AVAILABLE = True
 else:
     try:
+        from mcp.client.auth.exceptions import OAuthFlowError as _SDKOAuthFlowError
         from mcp.client.auth.oauth2 import OAuthClientProvider as _SDKOAuthClientProvider
         _SDK_AVAILABLE = True
     except ImportError:
-        _SDKOAuthClientProvider = object
+        _SDKOAuthClientProvider, _SDKOAuthFlowError = object, Exception
         _SDK_AVAILABLE = False
+
+
+class SignInServerPublishesNothing(_SDKOAuthFlowError):
+    """*servers* answered without metadata Hermes can use; none when it only lacks what a new login needs."""
+
+    def __init__(self, message: str, servers: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.servers = servers or []
+
+    def advice(self, own: list[str]) -> str:
+        """What this means for a stored sign-in at *own*, the names of its server."""
+        if {url.rstrip("/") for url in self.servers} & {url.rstrip("/") for url in own}:
+            return (f"The sign-in server {own[0]} does not publish its details in a form Hermes can use. The stored "
+                    "sign-in is kept and not refreshed; the server's operator has to publish them.")
+        if not self.servers:
+            return f"The stored sign-in is kept, and the next use tries to refresh it with the details that {own[0]} publishes."
+        return (f"The stored sign-in is kept; Hermes refreshes it once the details of {own[0]} are confirmed. "
+                f"A new sign-in has to wait until {' or '.join(self.servers)} publishes its details.")
 
 
 def _config_fingerprint(oauth_config: Optional[dict]) -> str:
@@ -601,6 +644,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         self._hermes_metadata_served_from: str | None = None  # the URL that document was read from
         # The access token the resource refused before its expiry: due for a refresh, also after a reload from disk.
         self._hermes_refused_token: str | None = None
+        self._hermes_last_read: Any = None  # the URL of the response the SDK flow was last given
+        self._hermes_unpublished: str | None = None  # why owed metadata cannot be had, when its server did answer
 
     def _hermes_metadata_owed(self) -> bool:
         """Whether the saved metadata was declined and nothing has replaced it yet. The grant then stays as it
@@ -609,21 +654,26 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         return storage is not None and storage.declined_metadata is not None and self.context.oauth_metadata is None
 
     def _hermes_metadata_outage(self) -> ConnectionError | None:
-        """The error for a refresh that waits for metadata nobody serves right now; None when none waits."""
-        if not (self._hermes_metadata_owed() and self.context.can_refresh_token()):
+        """The error for a refresh that waits for metadata nobody serves; None when none waits."""
+        storage = self._hermes_storage()
+        if storage is None or not (self._hermes_metadata_owed() and self.context.can_refresh_token()):
             return None
+        if self._hermes_unpublished:
+            return ConnectionError(f"MCP OAuth '{self._hermes_server_name}': {self._hermes_unpublished}")
         return ConnectionError(
             f"MCP OAuth '{self._hermes_server_name}': the authorization server's metadata is temporarily "
             "unavailable; the stored sign-in is kept and tried again. If this persists, run: "
-            f"hermes {profile_cli_selector()}mcp login {shlex.quote(self._hermes_server_name)}")
+            f"hermes {profile_cli_selector()}mcp login {shlex.quote(self._hermes_server_name)}{storage.declined_login_flow()}")
 
     async def _hermes_settle_owed_metadata(self) -> None:
         """Discover owed metadata and judge the grant by it, before a refresh. Runs under ``context.lock``, and
         a cancelled or failed attempt changes nothing, so the next refresh starts over. Raising the outage
         keeps the SDK from starting a new sign-in although the grant is fine."""
-        found = None
+        found = self._hermes_unpublished = None
         try:
             found = await self._prefetch_oauth_metadata()
+        except SignInServerPublishesNothing as exc:
+            self._hermes_unpublished = exc.advice(self._hermes_storage().sign_in_servers())
         except Exception as exc:  # health: allow BLE001 -- any failed discovery is reported as the outage below
             self._log_nonfatal("metadata discovery before a refresh", exc)
         await self._hermes_apply_discovery(found)
@@ -657,6 +707,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     # Registered there as well: a new sign-in elsewhere registers its own client.
                     context.client_info = info.model_copy(update={"issuer": owner})
                     await storage.set_client_info(context.client_info)
+                if server and not owner:  # its own document may name it in another tolerated spelling
+                    storage.stamp_issuer(str(_metadata_issuer(context)), tokens, renamed_from=server)
                 enforce_refresh_token_issuer(context, owner_elsewhere=owner)
                 self._hermes_drop_refresh_elsewhere()
                 with storage.holding(tokens) as settled:  # a token write that fails is only logged
@@ -685,7 +737,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         if server:
             same = bool(now) and now.rstrip("/") == server.rstrip("/")
         elif now:
-            same = _metadata_names_server(declined, now)
+            same = _same_issuer(str(declined.issuer), now) or _metadata_names_server(declined, now)
         else:
             same = str(declined.issuer).rstrip("/") == issuer
         return None if same else (server or str(declined.issuer))
@@ -778,14 +830,15 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         that installed it, which is ``auth_server_url`` then (the SDK sets it before fetching the document,
         and ``_drive_sdk_auth_flow`` observes every step, so no later discovery can have moved it). A later
         discovery that changes ``auth_server_url`` but fails to replace the document leaves its label.
-        *served_from* is the URL of the response that installed it, kept with the label."""
+        *served_from* is the URL of the response that installed it, kept with the label; in the SDK flow it
+        is the one read last."""
         meta = self.context.oauth_metadata
         if meta is None:
             return (False, None)
         if meta is not self._hermes_metadata_labelled[0]:
             server = self.context.auth_server_url
             self._hermes_metadata_labelled = (meta, True, str(server) if server else None)
-            self._hermes_metadata_served_from = str(served_from) if served_from else None
+            self._hermes_metadata_served_from = str(served_from or self._hermes_last_read or "") or None
         return self._hermes_metadata_labelled[1:]
 
     def _hermes_presents_configured_secret_elsewhere(self) -> bool:
@@ -1368,7 +1421,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         read from)``, or None. ``_hermes_apply_discovery`` installs and saves it. ``replacing`` below is a
         declined saved document, with the advertised server recorded for it. That server is asked while the resource still
         lists it (device login may have skipped the first one listed) or names none now; when the file names
-        none either, the resource's 401 challenge is asked. Redirects are followed as in the SDK's own
+        none either, the resource's 401 challenge is asked. Without any server the issuer of the sign-in decides
+        (``flows._named_issuer_metadata``), unless the MCP host names another one. Redirects are followed as in the SDK's own
         discovery, so the replacement is found where the document came from."""
         from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- avoid coordinator<->client cycle
         httpx = sdk_httpx()
@@ -1377,25 +1431,25 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         from mcp.client.auth.utils import (  # health: allow PLC0415 -- keep mcp SDK lazy on startup
             build_oauth_authorization_server_metadata_discovery_urls,
             build_protected_resource_metadata_discovery_urls,
-            create_oauth_metadata_request,
             extract_resource_metadata_from_www_auth,
             handle_auth_metadata_response,
             handle_protected_resource_response,
         )
         server_url, storage = self.context.server_url, self._hermes_storage()
         replacing = storage.declined_metadata if storage is not None and self._hermes_metadata_owed() else None
-        served_from, previous = None, self.context.auth_server_url
+        served_from, previous, names_another = None, self.context.auth_server_url, False
+        unanswered: list[str] = []  # what was asked for in vain: no answer, or one that says to try later
+        # Who the stored grant belongs to: another server's document is no replacement, whatever the host says now.
+        owner = storage.sign_in_servers()[0].rstrip("/") if storage is not None and replacing else ""
 
         async def _send(client, url: str, label: str):
             try:
-                resp = await client.send(stamp_default_user_agent(create_oauth_metadata_request(url)))
-                for _ in range(_MAX_DISCOVERY_REDIRECTS if replacing else 0):
-                    following = resp.next_request
-                    if following is None or not served_by_advertised_server(str(resp.url), str(following.url)):
-                        break
-                    resp = await client.send(stamp_default_user_agent(create_oauth_metadata_request(str(following.url))))
+                resp, definite = await fetch_server_metadata(client, url, redirects=_MAX_DISCOVERY_REDIRECTS if replacing else 0)
+                if not definite:
+                    unanswered.append(label)
                 return resp
             except httpx.HTTPError as exc:
+                unanswered.append(label)
                 logger.debug("MCP OAuth '%s': %s discovery to %s failed: %s", self._hermes_server_name, label, url, exc)
                 return None
 
@@ -1423,23 +1477,29 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             return (True, prm) if prm else (False, None)
 
         async def _parse_asm(resp):
-            nonlocal served_from
+            nonlocal served_from, names_another
             ok, asm = await handle_auth_metadata_response(resp)
             if not ok:
                 return True, None
-            if asm is None and replacing and resp.status_code == 200:
-                asm = _auth_flows.device_only_metadata(resp)
-            # No server is known to ask: the MCP host's own document is no replacement when it names another
-            # issuer, and the grant would be dropped as moved.
-            if (asm and replacing and not self.context.auth_server_url
-                    and str(asm.issuer).rstrip("/") != str(replacing[0].issuer).rstrip("/")):
-                return True, None
+            if replacing and resp.status_code == 200 and not (asm and self.context.auth_server_url):
+                asm = _auth_flows.refresh_metadata(resp)
+            if replacing and not self.context.auth_server_url:
+                names_another, served_from = _auth_flows.issuer_named_in(resp) not in ("", owner), resp.url
+                return True, None if names_another else asm
             if asm and not self._hermes_prefetched_metadata_names_server(asm, resp):
                 logger.warning("MCP OAuth '%s': ignoring authorization-server metadata from %s: its issuer %s is not "
                                "the server it was fetched for", self._hermes_server_name, resp.url, asm.issuer)
                 return True, None
             served_from = resp.url
             return (True, asm) if asm else (False, None)
+
+        async def _confirmed_by_issuer(metadata, url):
+            """The document of the MCP host that names an issuer elsewhere, or that issuer's own one."""
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as reader:
+                found, server, url = await _auth_flows._named_issuer_metadata(reader, server_url, metadata, url, owner=owner)
+            if server:
+                self.context.auth_server_url = server
+            return found, url
 
         async def _challenged_prm(client):
             """The metadata the resource's 401 challenge points at, for a ``ping`` without credentials."""
@@ -1468,13 +1528,19 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     self.context.protected_resource_metadata = prm
                     if prm.authorization_servers:
                         listed = [str(url) for url in prm.authorization_servers]
-                        self.context.auth_server_url = saved if saved in listed else listed[0]
+                        asked = (saved or owner).rstrip("/")
+                        self.context.auth_server_url = next((url for url in listed if url.rstrip("/") == asked), listed[0])
                 elif saved and not previous:
                     self.context.auth_server_url = saved
                 asm_urls = build_oauth_authorization_server_metadata_discovery_urls(
                     self.context.auth_server_url, server_url
                 )
                 asm = await _first_valid(asm_urls, "ASM", _parse_asm)
+            if replacing and not asm and self.context.auth_server_url and "ASM" not in unanswered:
+                raise SignInServerPublishesNothing("No usable OAuth authorization server metadata", [self.context.auth_server_url])
+            if (replacing and not self.context.auth_server_url and not names_another
+                    and not (asm and served_by_advertised_server(str(asm.issuer), str(served_from)))):
+                asm, served_from = await _confirmed_by_issuer(asm, served_from)
             if not asm:
                 return None
             logger.debug("MCP OAuth '%s': pre-flight ASM discovered token_endpoint=%s",
@@ -1607,7 +1673,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     # A reload from disk is judged in _initialize.
                     if self.context.client_info is None:
                         self._hermes_configured_client_refused = True
-                    self._hermes_metadata_label(getattr(sent, "url", None))  # label a document the step just installed
+                    self._hermes_metadata_label()  # label a document the step just installed
                     if out is not request:
                         try:
                             out = self._hermes_pin_registration_scope(out)
@@ -1615,6 +1681,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                             thrown = exc
                             continue
                         stamp_default_user_agent(out)
+                        # httpx applies a client's timeout only to the request handed to ``send()``, not to
+                        # the ones an auth flow yields: a sign-in server that accepts the connection and
+                        # then says nothing held this flow, and every call behind its lock, without limit.
+                        out.extensions.setdefault("timeout", dict.fromkeys(
+                            ("connect", "read", "write", "pool"), _OAUTH_REQUEST_TIMEOUT_SECONDS))
                     try:
                         sent = yield out
                     except GeneratorExit:
@@ -1629,9 +1700,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                             self._hermes_refused_token = self.context.current_tokens.access_token
                             await inner.aclose()
                             break
-                        served_from = getattr(sent, "url", None)
+                        self._hermes_last_read = getattr(sent, "url", None)
                         sent = await self._hermes_inspect_response(request, out, sent, discovery_failures)
-                        self._hermes_metadata_label(served_from)
+                        self._hermes_metadata_label()
             finally:
                 await self._hermes_release_refresh_fence()
 
@@ -1714,9 +1785,12 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         except StopAsyncIteration:
             self._persist_oauth_metadata_if_changed()
         finally:
-            if resource_lock_released:
-                with anyio.CancelScope(shield=True):
+            with anyio.CancelScope(shield=True):
+                if resource_lock_released:
                     await self.context.lock.acquire()
+                # httpx closes this flow when a yielded request fails (a timeout). Close the inner one here, in
+                # the task that holds the SDK's lock and the refresh fence, not whenever it is collected.
+                await inner.aclose()
         if retry_after_concurrent_auth:
             yield request
             self._persist_oauth_metadata_if_changed()

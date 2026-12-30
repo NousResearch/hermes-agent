@@ -1046,6 +1046,10 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
     """Evaluate one due change watch, update backoff/timestamps, and broadcast if changed.
     *clock* returns the current monotonic time (the probe's cost is ``finish - start``)."""
     started = clock()
+    if event == "sessions.changed" and event in _change_sigs:
+        floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
+        if started - _change_broadcast_at.get(event, -floor) < floor:
+            return  # nothing read now could be sent: still due, so the first tick after the window opens reads once
     try:
         sig = sig_fn()
     except Exception:  # health: allow BLE001 -- a failing signature probe must never kill the shared change-watcher thread or skip sibling watches

@@ -21,6 +21,7 @@ import type {
   TerminalResizeResponse
 } from '@hermes/shared/gateway-types'
 import { JSON_RPC_METHOD_NOT_FOUND, type ServerRequest } from '@hermes/shared/json-rpc-channel'
+import { finishSaving, hasUnsaved, saveUnsavedLocally } from '@hermes/shared/prompt-history'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -114,6 +115,7 @@ function useDie(gw: GatewayClient, exit: () => void) {
         return
       }
 
+      void saveUnsavedLocally() // a second Ctrl+C during that wait
       gw.kill(reason)
       exit()
       process.exit(code)
@@ -129,15 +131,21 @@ function useDie(gw: GatewayClient, exit: () => void) {
   return { die, dieWithCode, exitClose }
 }
 
-/** On a canonical gateway, close this view's sessions (bounded so a dead socket never holds the
- *  terminal) and then re-run the exit; true when the exit was deferred. */
-function deferExitForClose(gw: GatewayClient, state: ExitClose, again: () => void): boolean {
-  if (!gw.isCanonical || state.flight) {
+// Leaves half of the exit limit for the local save to take over from a gateway that hangs.
+const HISTORY_GRACE_MS = 750
+
+/** Finish saving prompt history and, on a canonical gateway, close this view's sessions (bounded so a dead
+ *  socket never holds the terminal), then re-run the exit; true when the exit was deferred. */
+export function deferExitForClose(gw: Pick<GatewayClient, 'isCanonical'>, state: ExitClose, again: () => void): boolean {
+  if (state.flight || (!gw.isCanonical && !hasUnsaved())) {
     return false
   }
 
   state.flight = true
-  void Promise.race([state.close().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 1500))]).then(again)
+  void Promise.race([
+    Promise.allSettled([gw.isCanonical ? state.close() : undefined, finishSaving(HISTORY_GRACE_MS)]),
+    new Promise(resolve => setTimeout(resolve, 1500))
+  ]).then(again)
 
   return true
 }

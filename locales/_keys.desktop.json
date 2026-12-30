@@ -710,6 +710,7 @@
     "assistant.tool.titles.execute_code.pending",
     "assistant.tool.titles.execute_code.pendingAction",
     "assistant.tool.titles.image_generate.done",
+    "assistant.tool.titles.image_generate.failed",
     "assistant.tool.titles.image_generate.pending",
     "assistant.tool.titles.image_generate.pendingAction",
     "assistant.tool.titles.list_files.done",

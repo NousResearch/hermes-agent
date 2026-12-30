@@ -6017,6 +6017,7 @@ export const deOverrides = {
         },
         image_generate: {
           done: 'Bild generiert',
+          failed: 'Bild konnte nicht erzeugt werden',
           pending: 'Generiert Bild',
           pendingAction: 'Generiert'
         },

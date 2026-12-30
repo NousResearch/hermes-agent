@@ -1144,6 +1144,8 @@ A whole reply that is a damaged marker also stays silent: one dropped, extra, sw
 
 Failed jobs always deliver regardless of the `[SILENT]` marker — only successful runs can be silenced. For quiet monitoring jobs, prompt the agent to reply with only `[SILENT]` when there is nothing to report.
 
+Hermes also tells the agent to report a check that failed or did not finish instead of staying silent, unless the job sets its own rule for failures. Smaller models can still miss this, so say it in the prompt when it matters (`Tell me if any check fails`). If you want fewer alerts, put your rule in the prompt, for example `Alert me only after 3 failures in a row` or `Ignore the staging site when it is unreachable`.
+
 ### Declaring a failed run
 
 Runtime failures (exceptions, timeouts, an unreachable model) mark a run as failed. When the agent itself

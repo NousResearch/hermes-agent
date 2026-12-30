@@ -5,7 +5,7 @@
 # Pinned by the multi-arch index digest: uv and node already come from pm's
 # sha-verified lock, and a tag alone would let the base drift under them.
 
-FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS sqlite_build
+FROM debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS sqlite_build
 ARG SQLITE_AUTOCONF_VERSION=3530400
 ARG SQLITE_SHA256=0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c
 RUN apt-get -o Acquire::Retries=3 update && \
@@ -44,7 +44,7 @@ RUN apt-get -o Acquire::Retries=3 update && \
     make install
 
 # Same digest as sqlite_build: the built libsqlite must match this libc.
-FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS runtime_base
+FROM debian:trixie-20261218@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS runtime_base
 
 # Disable Python stdout buffering to ensure logs are printed immediately.
 # Do not write .pyc files at runtime: /opt/hermes is immutable in the
@@ -82,9 +82,14 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/hermes/tools
 # Japanese or Korean PDF that names its font renders blank and still exits 0.
 # libportaudio2 is what the baked [audio-io] extra's sounddevice loads (see
 # python_deps); without it the import fails.
+#
+# A cached layer keeps the Debian packages of the day it was built. docker.yml passes the
+# ISO week here, so its builds do not reuse the apt layers below from an earlier week.
+# sqlite_build does without it: only the compiled library leaves that stage.
+ARG APT_REFRESH=
 RUN apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libolm-dev libportaudio2 libatomic1 procps git openssh-client docker-cli xz-utils tmux poppler-utils poppler-data fonts-wqy-microhei \
+    ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libportaudio2 libatomic1 procps git openssh-client docker-cli xz-utils tmux poppler-utils poppler-data fonts-wqy-microhei \
     libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 && \
     rm -rf /var/lib/apt/lists/*
 
@@ -264,9 +269,9 @@ FROM runtime_base AS python_deps
 # firecrawl never was, so web_extract on hosted agents depended on installing
 # it at first use, which is refused wherever lazy installs are off.
 #
-# Some extras need system packages from runtime_base: [matrix-e2ee]'s python-olm
-# builds against libolm-dev (#30399), and [audio-io]'s sounddevice loads
-# libportaudio2.
+# Some extras need system packages from runtime_base: [audio-io]'s sounddevice
+# loads libportaudio2. [matrix-e2ee] runs on vodozemac wheels and needs none
+# (its former python-olm source build is why libolm-dev was here; #30399).
 #
 # --record-selection records what the build installed (inventoried as a bundle
 # build does) as the store's venv selection. Without it, the first opt-in extra
@@ -283,7 +288,7 @@ RUN touch ./README.md
 # pm.packages.uv_cache_dir() merges into $HERMES_HOME/cache/uv on first use.
 # Do not leave the cache at its default: HERMES_HOME is not set yet in this
 # stage, so the default is /root/.hermes/cache/uv, which nothing reads. A plugin
-# install then runs with an empty cache and builds python-olm from source.
+# install then runs with an empty cache and re-downloads or rebuilds everything.
 RUN python3 -m pm.build_env --source /opt/hermes --python /usr/local/bin/python3 \
     --cache /opt/hermes/uv-cache \
     --out /opt/hermes/.venv --no-install-project --sealed --all-extras --record-selection

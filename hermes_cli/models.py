@@ -22,13 +22,11 @@ import urllib.request
 import urllib.error
 import time
 from pathlib import Path
-from typing import Any, NamedTuple, Optional, TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from typing import TypeGuard
+from typing import Any, NamedTuple, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
+from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -619,7 +617,7 @@ _nous_caps_warm_started = False
 _nous_caps_vision_refreshed = False
 
 
-from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, clamp_effort as _clamp_effort, is_astra_model
+from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, GPT63_ASTRA_MODEL_IDS, clamp_effort as _clamp_effort, is_astra_model, is_gpt6_family
 
 
 def clamp_reasoning_effort_to_supported(
@@ -1409,6 +1407,11 @@ def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
     return live if route["base_url"] else _merge_unique(curated, live)
 
 
+def _is_openai_astra63_model(model: Optional[str]) -> bool:
+    """Exact public API slug from the shared 6.3 Astra set; the Codex-only ``-900k`` alias is excluded."""
+    return (model or "").strip().lower().rsplit("/", 1)[-1] in GPT63_ASTRA_MODEL_IDS
+
+
 def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
     api_key = _provider_env("OPENAI_API_KEY")
     if not api_key:
@@ -1440,7 +1443,7 @@ def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]
     discovered = [m for m in curated if m.lower() in live_lower]
     # Astra is intentionally absent from offline/static catalogs: the official API's
     # account-scoped /models response is the only source that may advertise it.
-    discovered.extend(m for m in live if is_astra_model(m))
+    discovered.extend(m for m in live if is_astra_model(m) or _is_openai_astra63_model(m))
     return discovered or curated or live
 
 
@@ -1760,22 +1763,6 @@ _swr_refresh_inflight: set = set()
 _swr_refresh_lock = threading.Lock()
 
 
-def _cache_entry(fp: str, models: list[str], at: Optional[float] = None) -> dict:
-    """One provider row of the disk cache: credential fingerprint, write time, model ids."""
-    return {"fp": fp, "at": time.time() if at is None else at, "models": list(models)}
-
-
-def _live_result_entry(fp: str, live: list[str], existing: Any, at: Optional[float] = None) -> Optional[dict]:
-    """Row to store for a ``provider_model_ids`` result, or ``None`` to keep *existing*: a curated
-    fallback never replaces the account's real catalog for the same credentials, and when it is
-    stored it is flagged so it expires on the short fallback TTL."""
-    if not isinstance(live, CuratedFallbackModels):
-        return _cache_entry(fp, live, at)
-    if _cache_entry_valid(existing, fp) and not existing.get("fallback"):
-        return None
-    return {**_cache_entry(fp, live, at), "fallback": True}
-
-
 def _ollama_native_probe_reachable() -> bool:
     """Whether the configured local Ollama root answered the native ``/api/tags`` probe (an empty
     catalog from a reachable server is authoritative; a failed probe is not)."""
@@ -1843,7 +1830,8 @@ def _credential_fingerprint(provider: str) -> str:
     parts: list[str] = []
     try:
         from hermes_cli.auth import PROVIDER_REGISTRY
-        pcfg = PROVIDER_REGISTRY.get(provider)
+        # The legacy OpenAI picker uses the same API key as openai-api, but has no registry row.
+        pcfg = PROVIDER_REGISTRY.get("openai-api" if provider == "openai" else provider)
         if pcfg is not None:
             for ev in getattr(pcfg, "api_key_env_vars", ()) or ():
                 parts.append(f"{ev}={_provider_env(ev)}")
@@ -1919,12 +1907,12 @@ def _credential_fingerprint(provider: str) -> str:
                 _mtime_part(rel, get_hermes_home() / rel)
         except Exception:
             pass
+        from agent.credential_sources import adopt_external_logins_enabled
         from providers import list_providers
         profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
-        for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):
-            path = os.path.expanduser(rel)
+        with_borrowed = ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json")
+        for path in map(os.path.expanduser, with_borrowed if adopt_external_logins_enabled() else profile_files):
             _mtime_part(path, path)
-
     blob = "|".join(parts).encode("utf-8", errors="replace")
     # blake2b, not sha256: fingerprint only (collisions = a harmless cache miss), and CodeQL's
     # weak-sensitive-data-hashing rule flags sha256 over env vars named *API_KEY*/*TOKEN*.
@@ -1966,11 +1954,22 @@ def _normalized_cache_slug(provider: Optional[str]) -> str:
     return requested if requested == "ollama" else (normalize_provider(provider) or (provider or ""))
 
 
-def _model_requires_account_discovery(provider: Optional[str], model: str) -> bool:
+def _model_requires_account_discovery(provider: Optional[str], model: str, base_url: str = "") -> bool:
+    """Whether only a verified account listing may advertise *model*. *base_url* is the selected
+    route's endpoint when the caller knows it (a picker row); otherwise the discovery endpoint."""
     from hermes_cli.codex_models import codex_model_requires_account_discovery
     slug = _normalized_cache_slug(provider)
-    return codex_model_requires_account_discovery(model) if slug == "openai-codex" else (
-        slug in {"openai", "openai-api"} and is_astra_model(model))
+    if slug == "openai-codex":
+        return codex_model_requires_account_discovery(model)
+    if slug not in {"openai", "openai-api"}:
+        return False
+    if is_astra_model(model):
+        return True
+    if not _is_openai_astra63_model(model):
+        return False
+    from hermes_cli.providers import is_official_openai_host
+
+    return is_official_openai_host(base_url.strip() or _openai_discovery_base_url(slug))
 
 
 def cached_provider_model_ids(
@@ -2157,9 +2156,9 @@ def _fetch_anthropic_models(
 
 def azure_foundry_model_api_mode(model_name: Optional[str]) -> Optional[str]:
     """``"codex_responses"`` for families that only accept the Responses API on Azure Foundry (GPT-5.x
-    incl. gpt-5-mini, codex, o1/o3/o4), else None. Any ``vendor/`` prefix is stripped first."""
+    incl. gpt-5-mini, GPT-6.x, codex, o1/o3/o4), else None. Any ``vendor/`` prefix is stripped first."""
     raw = str(model_name or "").strip().lower().rsplit("/", 1)[-1]
-    return "codex_responses" if raw and raw.startswith(tuple(_AZURE_FOUNDRY_RESPONSES_PREFIXES)) else None
+    return "codex_responses" if raw.startswith(_AZURE_FOUNDRY_RESPONSES_PREFIXES) or is_gpt6_family(raw) else None
 
 
 _OPENCODE_FAMILIES = ("opencode-go", "opencode-zen")
@@ -2519,20 +2518,6 @@ def _custom_endpoint_fingerprint(
     identity = api_key.cache_identity if isinstance(api_key, CommandTokenSource) else api_key
     blob = "|".join((identity or "", api_mode or "", json.dumps(headers or {}, sort_keys=True)))
     return hashlib.blake2b(blob.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
-
-
-def _cache_entry_valid(
-    entry: Any, fp: str, *, allow_empty: bool = False) -> TypeGuard[dict[str, Any]]:
-    """Well-formed cache row for fingerprint *fp*. Requires a numeric ``at`` so corrupt disk state
-    degrades to a cache miss instead of raising; empty model lists are valid only when the caller
-    opts into an authoritative empty catalog."""
-    return (
-        isinstance(entry, dict)
-        and entry.get("fp") == fp
-        and isinstance(entry.get("models"), list)
-        and (allow_empty or bool(entry["models"]))
-        and isinstance(entry.get("at"), (int, float))
-        and not isinstance(entry.get("at"), bool))
 
 
 def _disk_serve_tier(entry: Any, fp: str, now: float, *, is_ollama: bool,

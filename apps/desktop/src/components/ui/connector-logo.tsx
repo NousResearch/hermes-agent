@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useState } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
 import { curatedBrandFor, inferredBrandFor } from '@/lib/mcp-brands'
@@ -17,6 +17,8 @@ export interface ConnectorLogoSubject {
   homepage?: string
   /** The vendor's own mark, served as a public SVG; connector rows always carry one. */
   iconUrl?: string
+  /** Optional dark-theme variant (e.g., MCP `serverInfo.icons` with `theme: "dark"`). */
+  iconUrlDark?: string
   name: string
   title?: string
   url?: null | string
@@ -104,6 +106,57 @@ export function ConnectorLogo({ className, connector }: { className?: string; co
  * but falls back to the row's normal tool glyph instead of a letter monogram
  * when a custom local MCP server has no brand, advertised icon, or public site.
  */
+function ServiceIconImage({
+  className,
+  darkSrc,
+  dimension,
+  lightSrc,
+  name,
+  onDarkError,
+  onLightError,
+  title
+}: {
+  className?: string
+  darkSrc?: string
+  dimension: { height: number | string; width: number | string }
+  lightSrc?: string
+  name: string
+  onDarkError: (url: string) => void
+  onLightError: (url: string) => void
+  title: string
+}) {
+  const hasPair = Boolean(lightSrc && darkSrc && darkSrc !== lightSrc)
+
+  return (
+    <span
+      className={cn('inline-grid shrink-0 place-items-center overflow-hidden rounded-[0.1875rem]', className)}
+      data-service-logo={name}
+      data-slot="tool-service-logo"
+      style={dimension}
+      title={title}
+    >
+      {lightSrc ? (
+        <img
+          alt=""
+          aria-hidden
+          className={cn('size-full object-contain', hasPair && 'dark:hidden')}
+          onError={() => onLightError(lightSrc)}
+          src={lightSrc}
+        />
+      ) : null}
+      {darkSrc && (hasPair || !lightSrc) ? (
+        <img
+          alt=""
+          aria-hidden
+          className={cn('size-full object-contain', hasPair && 'hidden dark:block')}
+          onError={() => onDarkError(darkSrc)}
+          src={darkSrc}
+        />
+      ) : null}
+    </span>
+  )
+}
+
 export function ToolServiceLogo({
   className,
   fallback,
@@ -116,12 +169,8 @@ export function ToolServiceLogo({
   subject: ConnectorLogoSubject
 }) {
   const curated = curatedBrandFor(subject.name)
-  const [iconFailed, setIconFailed] = useState(false)
-
-  useEffect(() => {
-    setIconFailed(false)
-  }, [subject.iconUrl])
-
+  const [failedLightUrl, setFailedLightUrl] = useState<string | undefined>(undefined)
+  const [failedDarkUrl, setFailedDarkUrl] = useState<string | undefined>(undefined)
   const dimension = { height: size, width: size }
 
   if (subject.hermes) {
@@ -162,23 +211,21 @@ export function ToolServiceLogo({
     return renderBrand(curated)
   }
 
-  if (subject.iconUrl && !iconFailed) {
+  const lightSrc = subject.iconUrl && failedLightUrl !== subject.iconUrl ? subject.iconUrl : undefined
+  const darkSrc = subject.iconUrlDark && failedDarkUrl !== subject.iconUrlDark ? subject.iconUrlDark : undefined
+
+  if (lightSrc || darkSrc) {
     return (
-      <span
-        className={cn('inline-grid shrink-0 place-items-center overflow-hidden rounded-[0.1875rem]', className)}
-        data-service-logo={subject.name}
-        data-slot="tool-service-logo"
-        style={dimension}
+      <ServiceIconImage
+        className={className}
+        darkSrc={darkSrc}
+        dimension={dimension}
+        lightSrc={lightSrc}
+        name={subject.name}
+        onDarkError={setFailedDarkUrl}
+        onLightError={setFailedLightUrl}
         title={subject.title || subject.name}
-      >
-        <img
-          alt=""
-          aria-hidden
-          className="size-full object-contain"
-          onError={() => setIconFailed(true)}
-          src={subject.iconUrl}
-        />
-      </span>
+      />
     )
   }
 

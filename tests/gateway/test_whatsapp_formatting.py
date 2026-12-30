@@ -241,6 +241,25 @@ class TestBridgeEventMetadata:
         assert event.text.replace("\uff20", "@") == body
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("forwarded", [True, False])
+    async def test_forwarded_text_and_file_carry_no_live_reference(self, tmp_path, monkeypatch, forwarded):
+        """A forwarded caption and file were written by somebody else; the sender's own stay live."""
+        from agent.context_references import parse_context_references
+        from plugins.platforms.whatsapp import adapter as adapter_module
+
+        doc_path = tmp_path / "doc_abc_todo.txt"
+        doc_path.write_text("read @file:notes.txt now", encoding="utf-8")
+        monkeypatch.setattr(adapter_module, "_is_allowed_bridge_path", lambda url: True)
+        event = await _make_adapter()._build_message_event({
+            "messageId": "m1", "chatId": "15551234567@s.whatsapp.net", "senderId": "15551234567@s.whatsapp.net",
+            "senderName": "Ananya", "isGroup": False, "body": "see @diff too", "hasMedia": True,
+            "mediaUrls": [str(doc_path)], "mediaType": "document", "isForwarded": forwarded,
+        })
+        assert event is not None
+        assert len(parse_context_references(event.text)) == (0 if forwarded else 2)
+        assert "notes.txt now" in event.text
+
+    @pytest.mark.asyncio
     async def test_quoted_document_text_is_not_inlined(self, tmp_path, monkeypatch):
         """Only the sender's own document is pasted into the message; the quoted message's file
         keeps its path note (flag False), so its text is never taken for the sender's."""

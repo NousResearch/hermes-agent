@@ -251,6 +251,16 @@ class TestSteerChannelNote:
             stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform=platform))
             assert "STEER" in stable, platform
 
+    def test_status_steer_preserves_unfinished_work(self):
+        """#178749: status steering must not be interpreted as ending the task."""
+        stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform="cli"))
+        steer = stable.split("## Mid-turn user steering\n", 1)[1].split("\n\n", 1)[0]
+        assert "status question is an interim update" in steer
+        assert "continue the unfinished work under the user's latest direction" in steer
+        assert "the task is done" in steer
+        assert "stop or pause" in steer
+        assert "need their input" in steer
+
 
 def _init_code_repo(path):
     """A git repo that actually holds code — the coding posture requires a source

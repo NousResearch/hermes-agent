@@ -1744,8 +1744,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 await self._create_message(chat_id, _thread_body(self.format_message(body), thread_id))
         except Exception as exc:
             logger.debug("[GoogleChat] attachment fallback notice send failed", exc_info=not _proxy_error(exc))
+            body = ""
         return SendResult(
-            success=False, error="google_chat: native attachment requires user OAuth — run /setup-files in chat")
+            success=False, error="google_chat: native attachment requires user OAuth — run /setup-files in chat",
+            raw_response={"failure_notice_sent" if notice in body else "caption_sent": True} if body else None)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         """Return {name, type, chat_id} for a space."""

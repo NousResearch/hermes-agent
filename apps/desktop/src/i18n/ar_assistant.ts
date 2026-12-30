@@ -54,6 +54,7 @@ export const arAssistant = {
       stillThinking: 'ما زال يفكّر',
       reviewingToolOutput: 'مراجعة مخرجات الأداة',
       continuingWithModel: model => `المتابعة مع ${model}`,
+      finishingUp: 'جارٍ الإنهاء',
       resumeWhenBackgroundDone: count =>
         count === 1 ? 'سيُستأنف عند انتهاء المهمة الخلفية' : `سيُستأنف عند انتهاء ${count} مهام خلفية`,
       thinking: 'يفكر...',
@@ -383,6 +384,8 @@ export const arAssistant = {
         askTitle: (agent, machine) => `السماح لـ ${agent} على ${machine} باستخدام هذا الحاسوب؟`,
         askBody:
           'سيتمكن من تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات هنا، عبر موافقات الأوامر المعتادة. «عدم السماح» يوقف ذلك لهذا الوكيل؛ ويمكنك إعادة تشغيله من صفحته.',
+        askBodyUnsaved:
+          'سيتمكن من تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات هنا، عبر موافقات الأوامر المعتادة. لن يُحفظ ردك: «السماح» يسري على هذه المحادثة، و«عدم السماح» على هذا الطلب فقط.',
         allow: 'السماح',
         deny: 'عدم السماح',
         askFailed: 'تعذّر حفظ إجابتك'
@@ -471,6 +474,16 @@ export const arAssistant = {
       copyPath: 'نسخ المسار',
       failedCalls: (count: number) => `عدد استدعاءات الأدوات الفاشلة: ${count}`,
       notRecordedCalls: (count: number) => `عدد استدعاءات الأدوات الإضافية غير المسجلة: ${count}`,
+      drafting: {
+        browser: 'جارٍ تحضير إجراء المتصفح…',
+        command: 'جارٍ كتابة الأمر…',
+        delegate: 'جارٍ تحضير المهمة…',
+        edit: 'جارٍ تحضير التعديل…',
+        lookup: 'جارٍ تحضير الاطلاع على الملفات…',
+        other: 'جارٍ تحضير استدعاء الأداة…',
+        page: 'جارٍ التحضير لفتح الصفحة…',
+        search: 'جارٍ تحضير البحث…'
+      },
       skillActivity: {
         loading: 'جارٍ تحميل المهارة',
         loaded: 'تم تحميل المهارة',

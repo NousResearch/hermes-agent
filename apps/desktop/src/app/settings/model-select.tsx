@@ -90,7 +90,8 @@ export function ModelSelect({
     }
 
     if (!models.includes(slug)) {
-      addCustomModel(providerSlug, slug, provider)
+      // A provider saved under an alias still files the id under its catalog row.
+      addCustomModel(provider?.slug ?? providerSlug, slug, provider)
     }
   }
 

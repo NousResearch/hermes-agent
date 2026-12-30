@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { getGlobalModelOptions, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, ChevronUp, Plus, X } from '@/lib/icons'
-import { catalogProviderMatches } from '@/lib/model-options'
+import { catalogProviderMatches, findCatalogProvider } from '@/lib/model-options'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 
@@ -241,7 +241,8 @@ export function FallbackModelsField({
 
   const renderRow = (item: FallbackRow, index: number) => {
     const { entry, id } = item
-    const providerRow = providers.find(provider => provider.slug === entry.provider)
+    const providerRow =
+      providers.find(provider => provider.slug === entry.provider) ?? findCatalogProvider(providers, entry.provider)
     const isCard = variant === 'card'
 
     return (

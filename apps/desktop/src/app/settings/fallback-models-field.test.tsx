@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as Hermes from '@/hermes'
+import { $customModels, withCustomModels } from '@/store/custom-models'
+import { $visibleModels } from '@/store/model-visibility'
 
 // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
 beforeAll(() => {
@@ -105,6 +107,55 @@ describe('FallbackModelsField', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Fallback 1 Model' }), { target: { value: 'backup-2' } })
 
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ ...inline, model: 'backup-2' }, CHAIN[1]])
+  })
+
+  it('offers the catalog models of a provider saved under its alias', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{ name: 'Office', slug: 'custom:office', aliases: ['office'], models: ['office-1', 'office-2'] }]
+    })
+
+    renderField([{ provider: 'office', model: 'office-1' }])
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('Office'))
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+
+    expect(await screen.findByRole('option', { name: 'office-2' })).toBeTruthy()
+  })
+
+  it('remembers a custom model typed under an alias on the catalog row it resolves to', async () => {
+    const office = { name: 'Office', slug: 'custom:office', aliases: ['office'], models: ['office-1', 'office-2'] }
+    getGlobalModelOptions.mockResolvedValue({ providers: [office] })
+    $customModels.set([])
+
+    renderField([{ provider: 'office', model: 'office-1' }])
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('Office'))
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    const input = screen.getByRole('textbox', { name: 'Fallback 1 Model' })
+    fireEvent.change(input, { target: { value: 'office-new' } })
+    fireEvent.blur(input)
+
+    expect(withCustomModels([office], $customModels.get())[0]?.models).toContain('office-new')
+    expect($visibleModels.get()?.has('custom:office::office-new')).toBe(true)
+  })
+
+  it('keeps a custom model being typed under an alias open when the catalog arrives', async () => {
+    const office = { name: 'Office', slug: 'custom:office', aliases: ['office'], models: ['office-1', 'office-2'] }
+    let loadCatalog = () => {}
+    getGlobalModelOptions.mockReturnValue(new Promise(resolve => (loadCatalog = () => resolve({ providers: [office] }))))
+
+    const onChange = renderField([{ provider: 'office', model: 'office-1' }])
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Fallback 1 Model' }), { target: { value: 'off' } })
+
+    loadCatalog()
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toBe('Office'))
+
+    expect(screen.getByRole('textbox', { name: 'Fallback 1 Model' })).toBeTruthy()
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'office', model: 'off' }])
   })
 
   it('removing a row emits the remaining entries with their routing keys intact', async () => {

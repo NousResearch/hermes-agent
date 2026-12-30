@@ -431,7 +431,8 @@ class MessageReadsMixin(MessageBase):
         transcript = self._transcript(scope, session_id)
         for row in reversed(transcript.active() if transcript else []):
             # The store's predicate: TRIM strips spaces only.
-            if row.message.role in ("user", "assistant") and _has_text(row.message.content):
+            if (row.message.role in ("user", "assistant") and _has_text(row.message.content)
+                    and row.message.display_kind != "hidden"):
                 return _content_text(row.message.content)
         return None
 

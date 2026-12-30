@@ -773,7 +773,7 @@ class SQLiteMessageRepository:
                     "SELECT content FROM messages"
                     " WHERE session_id = ? AND role IN ('user', 'assistant')"
                     " AND active = 1 AND content IS NOT NULL AND TRIM(content) != ''"
-                    " ORDER BY id DESC LIMIT 1",
+                    " AND COALESCE(display_kind, '') <> 'hidden' ORDER BY id DESC LIMIT 1",
                     (session_id,)).fetchone()
         return row[0] if row else None
 

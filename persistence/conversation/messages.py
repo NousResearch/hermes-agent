@@ -1402,7 +1402,7 @@ class MessageRepository(Protocol):
         ...
 
     def latest_dialogue_message(self, session_id: SessionId) -> Optional[str]:
-        """The content of the newest active ``user`` or ``assistant`` row whose content is not empty after trimming spaces, or ``None``: the stored cell unchanged."""
+        """The content of the newest active ``user`` or ``assistant`` row whose content is not empty after trimming spaces and whose ``display_kind`` is not ``"hidden"``, or ``None``: the stored cell unchanged."""
         ...
 
     def message_storage_state(self, message_id: MessageId) -> Optional[MessageStorageState]:

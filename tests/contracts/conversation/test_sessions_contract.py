@@ -1334,6 +1334,18 @@ def test_roster_latest_local_chat_skips_hidden_rows(backend, scope_a):
     assert found is not None and found.id == SessionId("sess-lls-shown")
 
 
+def test_roster_preview_skips_a_hidden_row(backend, scope_a):
+    from persistence.conversation.messages import NewMessage
+
+    store_a = backend.open(scope_a)
+    sid = SessionId("sess-lls-notice")
+    store_a.sessions.create(_new(sid, chat_id="local-n", user_id="u4"))
+    store_a.messages.append(sid, NewMessage(role="assistant", content="the build stopped"))
+    store_a.messages.append(sid, NewMessage(role="user", content="watcher: look at the build", display_kind="hidden"))
+    # CONTRACT: the preview is the newest line a person can read: a hidden row, written for the model alone, is none.
+    assert store_a.sessions.roster_sessions(owner_user_id="u4", owner=None).last_session.preview == "the build stopped"
+
+
 def test_roster_refuses_on_a_store_closed_under_its_handle(backend, scope_a, scope_b):
     store_a, store_b = backend.open(scope_a), backend.open(scope_b)
     store_a.sessions.create(_new("sess-roster-closed", chat_id="local-c", user_id="u3"))

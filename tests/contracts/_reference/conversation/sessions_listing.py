@@ -906,6 +906,7 @@ class SessionListingMixin:
             stored.message.content
             for stored in (transcript.active() if transcript is not None else ())
             if stored.message.role in ("user", "assistant") and str(stored.message.content or "").strip()
+            and stored.message.display_kind != "hidden"
         ]
         text = " ".join(str(lines[-1]).split()) if lines else ""
         _last_active, last_message = self._activity_and_message_times(scope, target)

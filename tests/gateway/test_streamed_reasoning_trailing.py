@@ -134,3 +134,12 @@ def test_reasoning_block_is_masked_like_the_reply(monkeypatch, platform, masked)
     assert "the config has" in shown and shown.endswith("done")
     assert (key not in shown) is masked
     assert (body not in shown) is masked
+
+
+def test_reasoning_that_is_only_an_end_marker_shows_no_block(monkeypatch):
+    import gateway.run as gateway_run
+
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {"display": {"show_reasoning": True}})
+    runner = _make_runner(ProgressCaptureAdapter(platform=Platform.TELEGRAM))
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm")
+    assert runner._hmwa_prepend_reasoning({"last_reasoning": "<|eos|>"}, "done", source, False) == "done"

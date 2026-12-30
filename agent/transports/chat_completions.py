@@ -23,7 +23,6 @@ from tools.schema_sanitizer import cut_required_ref_loops
 from agent.request_compat import resolve_request_compat
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
-from session_rules.turns import thinking_part_text
 
 # xAI reserves ``tool_search`` for its server-side tool (HTTP 400 on client
 # declarations); aliased on the wire, mapped back in normalize_response.
@@ -825,10 +824,7 @@ class ChatCompletionsTransport(ProviderTransport):
             content=content, tool_calls=tool_calls, finish_reason=finish_reason,
             # A profile-declared text carrier doubles as the readable reasoning (first declared wins).
             reasoning=getattr(msg, "reasoning", None) or next(
-                (provider_data[k] for k in text_keys if provider_data.get(k)), None)
-            # Typed ``thinking`` parts (Mistral native /v1): response intake coerces list
-            # content to its text parts, so read them here or they are lost.
-            or thinking_part_text(content) or None, usage=usage,
+                (provider_data[k] for k in text_keys if provider_data.get(k)), None), usage=usage,
             provider_data=provider_data or None,
             reasoning_promotion_veto=is_google_thought_delta(msg),
         )

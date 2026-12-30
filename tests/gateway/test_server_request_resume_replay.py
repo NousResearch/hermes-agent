@@ -50,7 +50,7 @@ async def test_a_resumed_viewer_gets_the_waiting_setup_card_and_its_answer_unblo
         reply = await desktop.connection.dispatch({"jsonrpc": "2.0", "id": entry["id"],
                                                    "result": {"answer": {"name": "Sid"}}})
         assert reply is None
-        assert await asyncio.wait_for(answer, 10) == {"answer": {"name": "Sid"}}
+        assert await asyncio.wait_for(answer, 10) == ({"answer": {"name": "Sid"}}, "answered")
         assert not waiting(live.event_stream, stored, "setup_beat")
     finally:
         await desktop.connection.close()
@@ -80,7 +80,7 @@ async def test_a_resumed_viewer_gets_the_waiting_card_and_its_answer_unblocks_th
         reply = await desktop.connection.dispatch({"jsonrpc": "2.0", "id": entry["id"],
                                                    "result": {"answers": {"q0": "Sid"}}})
         assert reply is None
-        assert await asyncio.wait_for(answer, 10) == {"answers": {"q0": "Sid"}, "outcome": "submitted"}
+        assert await asyncio.wait_for(answer, 10) == ({"answers": {"q0": "Sid"}, "outcome": "submitted"}, "answered")
         assert not waiting(live.event_stream, stored, "clarify")
     finally:
         await desktop.connection.close()

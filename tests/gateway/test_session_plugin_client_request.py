@@ -152,7 +152,7 @@ def test_a_broadcast_settles_once_every_recipient_declined_or_left():
     assert worker.is_alive()
     leaves.closed = True
     worker.join(5)
-    assert out["result"] is None and time.monotonic() - started < 5
+    assert out["result"] == (None, "undelivered") and time.monotonic() - started < 5
 
 
 def test_a_replayed_prompt_survives_a_reload_of_its_only_window():
@@ -176,4 +176,4 @@ def test_a_replayed_prompt_survives_a_reload_of_its_only_window():
     assert [r["id"] for r in replayed] == [reloading.frames[0]["id"]]
     assert resolve({"id": replayed[0]["id"], "result": {"value": "pw"}}, transport=_Viewer())
     worker.join(5)
-    assert out["result"] is not None
+    assert out["result"] == ({"value": "pw"}, "answered")

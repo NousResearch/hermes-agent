@@ -45,11 +45,11 @@ GH_PR_MERGE_DESCRIPTION = "gh pr merge (merges a pull request)"
 GH_API_WRITE_DESCRIPTION = "gh api write (POST/PUT/PATCH/DELETE or GraphQL mutation)"
 GH_RELEASE_DESCRIPTION = "gh release create/delete"
 GH_RELEASE_EDIT_DESCRIPTION = "gh release edit (changes a published release)"
-GH_REPO_ADMIN_DESCRIPTION = "gh repo delete/edit/archive/rename (removes a repository or changes its settings)"
+GH_REPO_ADMIN_DESCRIPTION = "gh repo delete/edit/archive/unarchive/rename (removes a repository or changes its settings)"
 GH_SECRET_WRITE_DESCRIPTION = "gh secret/variable set/delete (changes Actions secrets or variables)"
 GH_ISSUE_REMOVE_DESCRIPTION = "gh issue delete/transfer (removes an issue from the repository)"
 GH_WORKFLOW_RUN_DESCRIPTION = "gh workflow run (starts a workflow)"
-GH_RUN_CONTROL_DESCRIPTION = "gh run rerun/cancel (restarts or stops a workflow run)"
+GH_RUN_CONTROL_DESCRIPTION = "gh run rerun/cancel/delete (restarts, stops or removes a workflow run)"
 GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION = "git push to main/master (default branch)"
 GIT_PUSH_ALL_DESCRIPTION = "git push --all/--mirror (includes the default branch)"
 
@@ -96,16 +96,16 @@ _DEFAULT_BRANCH_REFSPEC = (r"""\s++["']?\+?(?:[^\s:;&|<>'"]*+:)?(?:refs/heads/)?
 
 REMOTE_WRITE_PATTERNS = [
     (_GH + r'pr' + _GH_OPTS + r'merge\b', GH_PR_MERGE_DESCRIPTION),
-    (_GH + r'release' + _GH_OPTS + r'(?:create|new|delete)' + _VERB_END, GH_RELEASE_DESCRIPTION),
+    (_GH + r'release' + _GH_OPTS + r'(?:create|new|delete|delete-asset)' + _VERB_END, GH_RELEASE_DESCRIPTION),
     # Its own key: an allowlisted create/delete does not let a job publish a draft or retag a release.
     (_GH + r'release' + _GH_OPTS + r'edit\b', GH_RELEASE_EDIT_DESCRIPTION),
     # The subcommands that are hard to undo or reach past the repository's code. Opening, reviewing, editing
     # and closing pull requests and issues stay allowed: that is the work unattended jobs are set up to do.
-    (_GH + r'repo' + _GH_OPTS + r'(?:delete|edit|archive|rename)' + _VERB_END, GH_REPO_ADMIN_DESCRIPTION),
+    (_GH + r'repo' + _GH_OPTS + r'(?:delete|edit|archive|unarchive|rename)' + _VERB_END, GH_REPO_ADMIN_DESCRIPTION),
     (_GH + r'(?:secret|variable)' + _GH_OPTS + r'(?:set|delete|remove)' + _VERB_END, GH_SECRET_WRITE_DESCRIPTION),
     (_GH + r'issue' + _GH_OPTS + r'(?:delete|transfer)' + _VERB_END, GH_ISSUE_REMOVE_DESCRIPTION),
     (_GH + r'workflow' + _GH_OPTS + r'run' + _VERB_END, GH_WORKFLOW_RUN_DESCRIPTION),
-    (_GH + r'run' + _GH_OPTS + r'(?:rerun|cancel)' + _VERB_END, GH_RUN_CONTROL_DESCRIPTION),
+    (_GH + r'run' + _GH_OPTS + r'(?:rerun|cancel|delete)' + _VERB_END, GH_RUN_CONTROL_DESCRIPTION),
     (_GH + r'api\b' + _SEGMENT + r'''\s["']?(?:-X|--method)(?:\s++|=)?["']?(?:post|put|patch|delete)\b''',
      GH_API_WRITE_DESCRIPTION),
     (_GH + r'api\b[^;&|\n]*?\bgraphql\b[^\n]*?\bmutation\b', GH_API_WRITE_DESCRIPTION),

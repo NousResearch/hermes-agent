@@ -29,6 +29,9 @@ REMOTE_WRITES = [
     "gh workflow run ci.yml", "gh workflow -R o/r run ci.yml --ref main", "gh run rerun 123 --failed",
     "gh run cancel 123", "cd repo && gh repo delete o/r --yes", "timeout 30 gh workflow run ci.yml",
     "gh workflow -R run-llama/llama_index run ci.yml", "gh release -R new-org/x new v1",
+    "gh release delete-asset v1 app.zip -y", "gh release -R o/r delete-asset v1 a",
+    "gh -R o/r release delete-asset v1 app.zip -y", "gh repo unarchive o/r --yes", "gh -R o/r repo unarchive -y",
+    "gh run delete 123",
     "gh api -X POST repos/o/r/merges", "gh api --method=DELETE repos/o/r/git/refs/heads/x",
     "gh api repos/o/r/issues -f title=x",
     "gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }'",
@@ -55,6 +58,8 @@ NOT_REMOTE_WRITES = [
     # `-R`'s value before the verb is a repository, also when its owner's name starts like a refused verb.
     "gh workflow -R run-llama/llama_index list", "gh release -R new-org/x view v1", "gh secret -R set-org/x list",
     "gh run -R cancel-org/x list", "gh issue -R delete/x list", "gh repo -R rename-me/x view",
+    "gh release -R delete-asset/x view v1", "gh release -R delete-org/x view v1",
+    "gh repo sync owner/fork",
     "echo 'gh pr merge 5'", "git push origin feature-x", "git push -u origin fix/main-menu", "git push origin main-fix",
     "git push --dry-run origin main", "git pull origin main", "git checkout main", "grep -r 'git push origin main' docs",
     # A quoted GraphQL endpoint is still a read; a remote or option value named main is not a branch.
@@ -194,7 +199,8 @@ def test_cron_refuses_admin_subcommands_but_reviews_and_opens_pull_requests(monk
     try:
         for command in ("gh repo delete o/r --yes", "gh repo edit o/r --visibility public",
                         "gh secret set TOKEN --body x", "gh variable delete NAME", "gh issue delete 5 --yes",
-                        "gh workflow run ci.yml", "gh run rerun 123", "gh release new v1.0"):
+                        "gh workflow run ci.yml", "gh run rerun 123", "gh release new v1.0",
+                        "gh release delete-asset v1 app.zip -y"):
             result = check_all_command_guards(command, "local")
             assert result["approved"] is False and "approvals.cron_mode" in result["message"], command
         for command in ("gh pr review 5 --approve", "gh pr comment 5 --body ok", "gh pr create --fill",
@@ -240,6 +246,15 @@ def test_a_persons_own_single_query_run_merges_and_pushes_as_before(monkeypatch)
         assert check_all_command_guards(command, "local")["approved"] is True, command
     # Its dangerous-command handling is unchanged: still the single_query_mode deny.
     assert check_all_command_guards("rm -rf /tmp/some-dir", "local")["approved"] is False
+
+
+def test_an_allowlisted_release_key_still_carries_the_asset_delete(chat_turn, monkeypatch):
+    """`gh release delete-asset` has always answered to the `gh release create/delete` key."""
+    from approval import gate
+    from approval.detection.remote_vcs import GH_RELEASE_DESCRIPTION
+    chat_turn(kanban=True)
+    monkeypatch.setattr(gate, "_permanent_set", lambda: {GH_RELEASE_DESCRIPTION})
+    assert check_all_command_guards("gh release delete-asset v1 app.zip -y", "local")["approved"] is True
 
 
 def test_a_long_run_of_redirections_reads_in_one_pass():

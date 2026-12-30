@@ -211,6 +211,46 @@ describe('JsonRpcRequestChannel', () => {
     }
   })
 
+  // The computer's clock can be set back (NTP correction, a wrong time zone fixed by hand). Silence is an
+  // elapsed time, so the verdict must land when it would have without the step.
+  it('a computer clock set back an hour does not delay noticing a dead transport', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const noticedAfter = async (clockStepMs: number) => {
+        const failures: string[] = []
+        const channel = new JsonRpcRequestChannel({
+          heartbeatDeadlineMs: 45_000,
+          heartbeatIntervalMs: 15_000,
+          heartbeatLiveness: 'any-inbound',
+          onHeartbeatFailure: e => void failures.push(e.message)
+        })
+        const { transport, last } = spyTransport()
+
+        channel.attach(transport)
+        channel.startHeartbeat()
+        await vi.advanceTimersByTimeAsync(15_000)
+        channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', id: last().id, result: {} }))
+        // The transport is dead from here on.
+        vi.setSystemTime(Date.now() + clockStepMs)
+
+        for (let seconds = 1; seconds <= 4_000; seconds++) {
+          await vi.advanceTimersByTimeAsync(1_000)
+
+          if (failures.length) {
+            return seconds
+          }
+        }
+
+        return null
+      }
+
+      expect(await noticedAfter(-3_600_000)).toBe(await noticedAfter(0))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   // 'response' mode itself stays available (explicit opt-in): a caller that
   // wants only a pong (or a response to its own request) to prove the
   // backend can answer keeps that stricter contract.

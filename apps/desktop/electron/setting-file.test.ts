@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 import { createDataUrlReadMaxSetting } from './data-url-read-max-setting'
-import { createSecretStoragePolicyStore } from './secret-storage-policy'
+import { createSecretStoragePolicyStore, turnEncryptionOff } from './secret-storage-policy'
 import { writeSettingFile } from './setting-file'
 
 // Mode bits stop neither root nor Windows.
@@ -62,6 +62,37 @@ it.runIf(canLockFolder)('a setting file marked read-only is refused, not replace
 
   fs.chmodSync(limitFile, 0o644)
   expect(limit.set(48).maxMb).toBe(48)
+})
+
+// Write 1 proves the policy can be saved; write 2 is the switch itself, and can still meet a full disk.
+it.each([1, 2])('a refused switch-off leaves encryption on and the secrets encrypted (policy write %i fails)', failing => {
+  let saved = JSON.stringify({ migrated: true, on: true })
+  let secret = 'encrypted'
+  let writes = 0
+  const seen: string[] = []
+
+  const policy = createSecretStoragePolicyStore({
+    readText: () => saved,
+    writeText: text => {
+      if (++writes === failing) {
+        throw new Error('ENOSPC')
+      }
+
+      saved = text
+    }
+  })
+
+  const secrets = {
+    decryptAll: () => void seen.push((secret = 'plain')),
+    encryptAll: () => void seen.push((secret = 'encrypted'))
+  }
+
+  expect(() => turnEncryptionOff(policy, secrets)).toThrow('ENOSPC')
+  expect({ inUse: policy.get().on, saved: JSON.parse(saved).on, secret }).toEqual({ inUse: true, saved: true, secret: 'encrypted' })
+  expect(seen).toEqual(failing === 1 ? [] : ['plain', 'encrypted'])
+
+  turnEncryptionOff(policy, secrets)
+  expect({ inUse: policy.get().on, saved: JSON.parse(saved).on, secret }).toEqual({ inUse: false, saved: false, secret: 'plain' })
 })
 
 it('leaves no temp file when the last step fails, and the next save goes through', () => {

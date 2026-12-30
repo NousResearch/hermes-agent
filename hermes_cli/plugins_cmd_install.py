@@ -213,11 +213,25 @@ def _enable_command(key: str) -> str:
 
 
 def pending_node_deps_warning(key: str, plugin_dir: Path) -> Optional[str]:
-    """One line for an enable with nobody to ask, when an update left the plugin's Node packages; else None."""
+    """One line for whoever ends up with the plugin on and was not asked, when an update left its Node
+    packages; else None."""
     from hermes_cli.plugins_transaction import node_deps_pending
     if not node_deps_pending(plugin_dir):
         return None
     return f"The Node packages of '{key}' are not installed. Run `{_enable_command(key)}` in a terminal to install them."
+
+
+def enabled_node_deps_warning(key: str) -> Optional[str]:
+    """:func:`pending_node_deps_warning` for the plugin *key* that was just turned on."""
+    entry = _pc()._find_plugin_entry(key)
+    return pending_node_deps_warning(key, Path(entry[4])) if entry and entry[3] != "bundled" and entry[4] else None
+
+
+def updated_node_deps_warning(target: Path) -> Optional[str]:
+    """:func:`pending_node_deps_warning` for the plugin an update just published at *target*, if it is active."""
+    from pm.workspace import staged_plugin_active
+    warning = pending_node_deps_warning(target.name, target)
+    return warning if warning and staged_plugin_active(target.resolve(), target) else None
 
 
 def offer_pending_node_deps(key: str, plugin_dir: Path, console) -> bool:
@@ -1260,6 +1274,8 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
     # and in the running gateway; ``activation`` says what is live now vs next session (#87770).
     from hermes_cli.plugins_activation import activate_plugin_now
     if enable:
+        if waiting := pending_node_deps_warning(installed_name, target):  # a tree reused from an earlier install
+            warnings.append(waiting)
         step(InstallPhase.loading_tools)
     activated = activate_plugin_now(installed_name) if enable else {
         "gateway_reloaded": False, "activation": None, "restart_required": False}

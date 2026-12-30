@@ -777,6 +777,7 @@ export async function updateAgentPlugin(
       scan_blocked?: boolean
       scan_verdict?: string
       scan_findings?: AgentPluginScanFinding[]
+      warnings?: string[] | null
     }>('plugins.manage', withProfile({ ...params }, profile), PLUGIN_INSTALL_REQUEST_TIMEOUT_MS)
 
     if (result?.consent_required) {
@@ -800,6 +801,8 @@ export async function updateAgentPlugin(
     if (!result?.ok) {
       throw new Error(failMessage)
     }
+
+    notifyWarnings(result.warnings)
 
     if (generation === loadGeneration && $agentPluginsOwnerKey.get() === request.ownerKey) {
       await loadAgentPlugins(request, profile)

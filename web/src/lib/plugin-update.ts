@@ -58,12 +58,13 @@ function nextQuestion(
 }
 
 /** Update one plugin, asking before each override the backend asks for: what the update adds, installs or
- *  turns on, or new code the security scan rated caution. Resolves true only when the update applied;
- *  throws on a refusal (a dangerous verdict included). */
+ *  turns on, or new code the security scan rated caution. Resolves true only when the update applied, with
+ *  what the user should still know passed to `warn`; throws on a refusal (a dangerous verdict included). */
 export async function runDashboardPluginUpdate(
   name: string,
   copy: PluginUpdateCopy,
   ask: (message: string) => boolean = (message) => window.confirm(message),
+  warn: (warnings: string[]) => void = () => undefined,
 ): Promise<boolean> {
   let options: AgentPluginUpdateOptions = { acceptCapabilities: false, force: false };
   for (;;) {
@@ -76,6 +77,7 @@ export async function runDashboardPluginUpdate(
     }
     if (res.scan_blocked) throw new Error(copy.scanBlocked(name));
     if (!res.ok) throw new Error(res.error ?? name);
+    if (res.warnings?.length) warn(res.warnings);
     return true;
   }
 }

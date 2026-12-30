@@ -1,6 +1,6 @@
 """npm runs in a plugin update only for a plugin that is active before and after it, and only once every
-question is settled. Packages an update leaves are offered by ``hermes plugins enable`` in a terminal, and the
-packages already on disk stay.
+question is settled. Packages an update leaves are offered by ``hermes plugins enable`` in a terminal, every
+surface that ends up with such a plugin on says so, and the packages already on disk stay.
 """
 from __future__ import annotations
 
@@ -409,6 +409,7 @@ def test_updates_rebuild_as_usual_after_a_yes_at_enable(plugin, npm, monkeypatch
     assert (plugin.target / "node_modules" / "fresh").is_file() and PENDING not in _record()
 
 
+WARNING = f"Run `hermes plugins enable {NAME}` in a terminal"
 ALL_ROUTES = pytest.mark.parametrize("update", [_dashboard, _unattended, _terminal])
 CLONED_LAYOUTS = pytest.mark.parametrize("plugin", ["catalog", "subdir"], indirect=True)
 
@@ -523,6 +524,89 @@ def test_node_packages_that_cannot_be_copied_leave_the_plugin_unchanged(plugin, 
 
     assert "could not be kept: No space left on device" in result.get("rpc_error", ""), result
     assert plugin.state() == before and (plugin.target / "node_modules" / "old").is_file()
+
+
+@ALL_LAYOUTS
+def test_an_update_from_a_client_says_what_waits(plugin, npm):
+    _left_for_enable(plugin)
+    plugin.publish("2.1.0", libraries=())
+    assert not any(WARNING in line for line in _review._update()["warnings"]), "the plugin is off"
+    plugin.enable()
+    plugin.publish("3.0.0", libraries=())
+
+    result = _review._update()
+
+    assert result["ok"] is True
+    assert [WARNING in line for line in result["warnings"]] == [True]
+
+
+@ALL_LAYOUTS
+def test_a_terminal_update_prints_what_waits(plugin, npm, monkeypatch, capsys):
+    _active_with_packages_left(plugin)
+    _answers(monkeypatch)
+    plugin.publish("3.0.0", libraries=())
+    capsys.readouterr()
+
+    assert _terminal() is True
+
+    assert _printed(capsys).count(WARNING) == 1
+
+
+@ALL_LAYOUTS
+@pytest.mark.parametrize("batch", [False, True], ids=["gateway", "update-all"])
+def test_an_unattended_update_logs_what_waits(plugin, npm, monkeypatch, caplog, batch):
+    _active_with_packages_left(plugin)
+    plugin.publish("3.0.0", libraries=())
+    caplog.clear()
+
+    assert (_review._update_all(monkeypatch) == "updated") if batch else _unattended()
+
+    assert [WARNING in record.getMessage() for record in caplog.records if "Node packages" in record.getMessage()] == [True]
+
+
+@pytest.mark.parametrize("plugin", ["catalog"], indirect=True)
+def test_enabling_from_the_catalog_card_says_what_waits(plugin, npm):
+    from hermes_cli import plugins_cmd
+
+    _left_for_enable(plugin)
+
+    result = plugins_cmd.dashboard_install_plugin("", force=False, enable=True, catalog_name=NAME)
+
+    assert result["ok"] is True and result["enabled"] is True, result
+    assert npm == [] and [WARNING in line for line in result["warnings"] if "Node packages" in line] == [True]
+
+
+@pytest.mark.parametrize("plugin", ["pull"], indirect=True)
+@pytest.mark.parametrize("screen", ["text", "curses"])
+def test_the_picker_says_what_waits_after_saving(plugin, npm, monkeypatch, capsys, screen):
+    from unittest.mock import MagicMock
+
+    from hermes_cli import curses_ui, plugins_cmd
+
+    _left_for_enable(plugin)
+    row = [entry[5] for entry in plugins_cmd._discover_all_plugins()].index(NAME)
+    monkeypatch.setattr(plugins_cmd, "_provider_categories", list)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    if screen == "text":
+        monkeypatch.setitem(sys.modules, "curses", None)
+        answers = iter([str(row + 1), ""])
+        monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    else:
+        curses, window = MagicMock(), MagicMock()
+        curses.has_colors.return_value = False
+        curses.wrapper = lambda draw: draw(window)
+        window.getmaxyx.return_value = (40, 120)
+        keys = iter([ord("j")] * row + [ord(" "), 27])
+        monkeypatch.setitem(sys.modules, "curses", curses)
+        monkeypatch.setattr(curses_ui, "read_key", lambda _window: next(keys))
+        monkeypatch.setattr(curses_ui, "flush_stdin", lambda: None)
+        monkeypatch.setattr(curses_ui, "_addnstr", lambda *args: None)
+    capsys.readouterr()
+
+    plugins_cmd.cmd_toggle()
+
+    assert _enabled() and npm == [] and _record()[PENDING] is True
+    assert _printed(capsys).count(WARNING) == 1
 
 
 def _reviewed_release(plugin, npm) -> tuple[str, tuple, dict]:

@@ -963,6 +963,9 @@ def repin_catalog_plugin(
                 plugin=installed_name)
         _remove_plugin_core(target)
         warnings.append(f"Plugin renamed itself from '{target.name}' to '{installed_name}'; the old directory was removed.")
+    from hermes_cli.plugins_cmd_install import updated_node_deps_warning
+    if waiting := updated_node_deps_warning(new_target):
+        warnings.append(waiting)
     return RepinResult(entry.sha, True, installed_name, warnings)
 
 

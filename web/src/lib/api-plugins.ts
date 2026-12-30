@@ -40,6 +40,7 @@ export interface AgentPluginUpdateResponse {
   scan_blocked?: boolean;
   scan_verdict?: string;
   scan_findings?: AgentPluginScanFinding[];
+  warnings?: string[];
 }
 
 /** ``POST /api/dashboard/agent-plugins/update-all`` (``update_all_unattended``). ``needs_review``:

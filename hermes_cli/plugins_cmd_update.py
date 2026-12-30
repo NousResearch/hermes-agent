@@ -169,7 +169,7 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
     """
     from rich.markup import escape
     from hermes_cli import plugins_cmd_catalog as catalog
-    from hermes_cli.plugins_cmd_install import interactive_scan_decision
+    from hermes_cli.plugins_cmd_install import interactive_scan_decision, updated_node_deps_warning
     sidecar = catalog.catalog_install_record(target, linked=True)
     if sidecar:  # catalog installs re-pin to the reviewed SHA — never `git pull`
         return catalog.cmd_update_catalog(name, target, sidecar, console, interactive=interactive)
@@ -211,6 +211,8 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
         return False
     console.print(f"[green]✓[/green] Plugin [bold]{name}[/bold] updated.")
     console.print(f"[dim]{out}[/dim]")
+    if waiting := updated_node_deps_warning(target):
+        added.append(waiting)
     for line in added:
         console.print(f"[yellow]⚠ {escape(line)}[/yellow]")
     return True
@@ -446,7 +448,7 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
                              approval: UpdateReview | None = None, surface_gate=None) -> dict[str, Any]:
     from hermes_cli import plugins_cmd_catalog as catalog
     from hermes_cli.plugins_activation import activate_plugin_now
-    from hermes_cli.plugins_cmd_install import scan_blocked_result
+    from hermes_cli.plugins_cmd_install import scan_blocked_result, updated_node_deps_warning
     from hermes_cli.plugins_transaction import ReviewGate
     # A bare accept_capabilities is an older client's yes to the surface it was shown: it keeps the
     # terminal-only refusals instead of getting a second review it cannot answer.
@@ -480,6 +482,8 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
         return {"ok": False, "error": str(exc)}
     _post_pull_housekeeping(target, _pc()._console())
     unchanged = "Already up to date" in msg
+    if not unchanged and (waiting := updated_node_deps_warning(target)):
+        added.append(waiting)
     activated = {} if unchanged else activate_plugin_now(target.name)
     return {"ok": True, "name": name, "output": msg, "unchanged": unchanged, "warnings": added, **activated}
 

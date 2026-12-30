@@ -45,7 +45,7 @@ from hermes_cli.plugins_cmd_install import (
     _check_manifest_version, _consent_python_deps, _display_after_install, _install_plugin_core,
     _install_plugin_python_deps, _prompt_plugin_env_vars, _python_dependency_summary,
     _read_manifest_for_install, cmd_install, dashboard_install_plugin, offer_pending_node_deps,
-    pending_node_deps_warning,
+    enabled_node_deps_warning,
 )
 from hermes_cli.plugins_cmd_listing import (
     _entry_status, _filter_plugin_entries, _literal, cmd_list, cmd_show,
@@ -1449,8 +1449,7 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, force: bool 
             "unchanged": True,
             "restart_required": False,
         }
-    entry = _find_plugin_entry(key) if enabled else None
-    warning = pending_node_deps_warning(key, Path(entry[4])) if entry and entry[3] != "bundled" and entry[4] else None
+    warning = enabled_node_deps_warning(key) if enabled else None
     warnings = {"warnings": [warning]} if warning else {}
     if changed and enabled:
         # Load it now, here and in the running gateway; ``activation`` tells the UI what is live vs

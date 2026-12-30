@@ -221,6 +221,10 @@ VALID_HOOKS: set[str] = {
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
     # run_dir, run_json_path, report_md_path, dry_run. Observer; returns ignored.
     "post_curator_run",
+    # pre_turn: in-process observer after runtime restoration, before prompt construction.
+    # Kwargs: agent (live), user_message, task_id (can be None; Hermes generates the effective ID later).
+    # Return values are ignored.
+    "pre_turn",
     # pre_background_review: once per AUTOMATIC memory/skill review (never /refine), after the fork is
     # built and before its first request. Kwargs: model, provider (the fork's resolved runtime; no
     # fallback chain), routed, parent_model, parent_provider, review_memory, session_id, platform.
@@ -229,9 +233,10 @@ VALID_HOOKS: set[str] = {
     "pre_background_review",
 }
 
-# Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
-# the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review", "llm_http_response"}
+# Shell hooks cannot return these directives or access live Python objects.
+SHELL_UNSUPPORTED_HOOKS: set[str] = {
+    "transform_api_error_classification", "pre_background_review", "llm_http_response", "pre_turn",
+}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 

@@ -137,7 +137,8 @@ def test_async_callbacks_and_shell_hooks_are_refused(plugin_home):
 
     with pytest.raises(TypeError, match="synchronous"):
         context.register_hook("llm_http_response", observe)
-    assert _parse_hooks_block({"llm_http_response": [{"command": "observe-headers"}]}) == []
+    for hook in ("llm_http_response", "pre_turn"):
+        assert _parse_hooks_block({hook: [{"command": "observe"}]}) == []
 
 
 def test_bedrock_clone_retains_response_observation(plugin_home):
@@ -158,22 +159,23 @@ def test_bedrock_clone_retains_response_observation(plugin_home):
 
 @pytest.mark.platforms("any")
 @pytest.mark.parametrize("keyword_hook", [False, True])
-def test_plugin_host_refuses_response_header_access(plugin_home, keyword_hook):
+@pytest.mark.parametrize("hook", ["llm_http_response", "pre_turn"])
+def test_plugin_host_refuses_in_process_hooks(plugin_home, keyword_hook, hook):
     from hermes_cli.plugin_isolation_audit import audit_plugin_dir
 
     home, manager = plugin_home
-    if keyword_hook:
-        source = home / "plugins" / "observer" / "__init__.py"
-        source.write_text(_PLUGIN.replace('register_hook("llm_http_response", ',
-                                          'register_hook(hook_name="llm_http_response", callback='), encoding="utf-8")
+    source = home / "plugins" / "observer" / "__init__.py"
+    registration = f'hook_name="{hook}", callback=' if keyword_hook else f'"{hook}", '
+    source.write_text(_PLUGIN.replace('register_hook("llm_http_response", ', 'register_hook(' + registration),
+                      encoding="utf-8")
     (home / "config.yaml").write_text(yaml.safe_dump({
         "plugins": {"enabled": ["observer"], "isolation": "host"},
     }), encoding="utf-8")
     assert audit_plugin_dir(home / "plugins" / "observer").verdict == "in_process"
     try:
         manager.discover_and_load()
-        assert "llm_http_response" in manager._plugins["observer"].error
-        assert not manager.has_hook("llm_http_response")
+        assert hook in manager._plugins["observer"].error
+        assert not manager.has_hook(hook)
     finally:
         manager._plugin_host().shutdown()
 

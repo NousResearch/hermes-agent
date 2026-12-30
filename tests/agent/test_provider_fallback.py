@@ -5,6 +5,7 @@ the new list-based ``fallback_providers`` config format and chain
 advancement through multiple providers.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -37,6 +38,49 @@ def _mock_client(base_url="https://openrouter.ai/api/v1", api_key="fb-key"):
     mock.base_url = base_url
     mock.api_key = api_key
     return mock
+
+
+def _route_pre_turn(agent, user_message, **kwargs):
+    if user_message == "second":
+        agent._try_activate_fallback()
+    return {"action": "block", "message": "replaced"}
+
+
+def test_pre_turn_observers_run_once_and_route_reused_agent(monkeypatch):
+    from agent.conversation_loop import run_conversation
+    from hermes_cli.plugins import get_plugin_manager
+
+    agent = _make_agent(fallback_model={
+        "provider": "openai", "model": "gpt-4o", "api_mode": "chat_completions",
+    })
+    primary = agent.client.chat.completions.create
+    fallback = _mock_client("https://api.openai.com/v1")
+    secondary = fallback.chat.completions.create
+    for request, text in [(primary, "primary"), (secondary, "fallback")]:
+        reply = SimpleNamespace(content=text, tool_calls=None)
+        request.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=reply, finish_reason="stop")], usage=None, model=text,
+        )
+    broken = MagicMock(side_effect=RuntimeError("observer failed"))
+    route = MagicMock(side_effect=_route_pre_turn)
+    monkeypatch.setitem(get_plugin_manager()._hooks, "pre_turn", [broken, route])
+    with (
+        patch("agent.auxiliary_client.resolve_provider_client", return_value=(fallback, "gpt-4o")),
+        patch("agent.client_lifecycle.get_provider_request_timeout", return_value=None),
+        patch.object(agent, "_create_openai_client", return_value=agent.client),
+    ):
+        first = run_conversation(agent, "first")
+        assert first["final_response"] == "primary"
+        second = agent.run_conversation("second", conversation_history=first["messages"], task_id="task")
+
+    assert second["final_response"] == "fallback"
+    primary.assert_called_once()
+    secondary.assert_called_once()
+    assert secondary.call_args.kwargs["model"] == "gpt-4o"
+    assert broken.call_args_list == route.call_args_list
+    assert [event.kwargs["agent"] for event in route.call_args_list] == [agent, agent]
+    assert [event.kwargs["user_message"] for event in route.call_args_list] == ["first", "second"]
+    assert [event.kwargs["task_id"] for event in route.call_args_list] == [None, "task"]
 
 
 # ── Chain initialisation ──────────────────────────────────────────────────

@@ -124,6 +124,7 @@ HOST_DEGRADED_HOOKS: dict[str, str] = {
 }
 
 HOST_UNSUPPORTED_HOOKS: dict[str, str] = {
+    "pre_turn": "the live agent stays in the Hermes process",
     "llm_http_response": "header access and active model context stay in the Hermes process",
 }
 

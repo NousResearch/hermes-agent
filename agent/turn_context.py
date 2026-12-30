@@ -1564,6 +1564,13 @@ def _persist_turn_start(
     )
 
 
+def _fire_pre_turn(agent, user_message: Any, task_id: Optional[str]) -> None:
+    from hermes_cli.lifecycle import has_hook, invoke_hook
+
+    if has_hook("pre_turn"):
+        invoke_hook("pre_turn", agent=agent, user_message=user_message, task_id=task_id)
+
+
 def build_turn_context(
     agent, user_message: Any, system_message: Optional[str],
     conversation_history: Optional[list[dict[str, Any]]], task_id: Optional[str], stream_callback,
@@ -1618,6 +1625,7 @@ def build_turn_context(
     from tools.skill_provenance import set_review_attended
     set_review_attended(getattr(agent, "_review_attended", False))
     agent._restore_primary_runtime()
+    _fire_pre_turn(agent, user_message, task_id)
     from agent.fallback_notice import fallback_notice_hidden, surface_hidden_fallback
     surface_hidden_fallback(agent)
     if getattr(agent, "_pending_fallback_notice", None) and not fallback_notice_hidden(agent):

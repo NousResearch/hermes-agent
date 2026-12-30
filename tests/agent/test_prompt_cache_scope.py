@@ -229,8 +229,8 @@ class TestTransportWiring:
         k3 = transport.build_kwargs(**base, session_id="rotated-1")
         assert k3["prompt_cache_key"] != k1["prompt_cache_key"]
 
-    def test_codex_session_header_keeps_physical_id(self):
-        """Transcript identity (#57012 contract) must NOT be rewritten."""
+    def test_codex_session_headers_use_logical_scope(self):
+        """Cache affinity follows the rotation-stable logical scope, not the physical transcript id."""
         from agent.transports.codex import ResponsesApiTransport
 
         transport = ResponsesApiTransport()
@@ -245,11 +245,12 @@ class TestTransportWiring:
             cache_scope_id="root-sess",
             is_codex_backend=True,
         )
-        assert kwargs["extra_headers"]["session_id"] == "rotated-1"
-        # Routing header mirrors the body's scoped cache key.
-        assert kwargs["extra_headers"]["x-client-request-id"] == kwargs[
-            "prompt_cache_key"
-        ]
+        headers = kwargs["extra_headers"]
+        assert headers["session-id"] == "root-sess"
+        assert headers["thread-id"] == "root-sess"
+        assert "session_id" not in headers
+        # Official Codex client: x-client-request-id tracks the thread id.
+        assert headers["x-client-request-id"] == "root-sess"
 
     def test_xai_conv_id_uses_logical_scope(self):
         from agent.transports.codex import ResponsesApiTransport

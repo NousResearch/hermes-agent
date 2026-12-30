@@ -1418,6 +1418,37 @@ def _sanitize_consumer_codex_request(agent: Any, request: dict[str, Any]) -> dic
     return sanitized
 
 
+def _header_value(headers: Any, name: str) -> str | None:
+    """Read *name* from response/mapping headers case-insensitively (httpx Headers or plain dict)."""
+    if headers is None:
+        return None
+    getter = getattr(headers, "get", None)
+    value = getter(name) if callable(getter) else None
+    if value is None and hasattr(headers, "items"):
+        value = next((v for k, v in headers.items() if str(k).lower() == name), None)
+    return str(value) if value else None
+
+
+def _note_codex_turn_state(agent: Any, api_kwargs: dict, raw_stream: Any) -> None:
+    """Replay the Codex sticky-routing token this turn's first response carried.
+
+    The backend returns ``x-codex-turn-state`` on the response of the first request of a turn and
+    expects every later request of the same turn (retries, tool-call continuations) to echo it
+    unchanged; a new turn must not inherit it. The token is keyed by ``(turn_id, thread-id)``.
+    """
+    response = getattr(raw_stream, "response", None)
+    token = _header_value(getattr(response, "headers", None), "x-codex-turn-state")
+    extra = api_kwargs.get("extra_headers") if isinstance(api_kwargs, dict) else None
+    if not token or not isinstance(extra, dict):
+        return
+    get_transport = getattr(agent, "_get_transport", None)
+    transport = get_transport() if callable(get_transport) else None
+    record = getattr(transport, "record_codex_turn_state", None)
+    scope = _header_value(extra, "thread-id")
+    if callable(record) and record(turn_id=getattr(agent, "_current_turn_id", None), scope=scope, token=token):
+        extra["x-codex-turn-state"] = token
+
+
 def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta=None):
     """One streaming Responses API request over raw ``responses.create(stream=True)`` events."""
     import httpx as _httpx
@@ -1540,6 +1571,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         # Claim the delta sink for THIS attempt; a newer attempt supersedes this token.
         writer_token["value"] = claim_stream_writer(agent)
         writer_token["raw_stream"] = _raw_stream
+        _note_codex_turn_state(agent, api_kwargs, _raw_stream)
         logger.debug("Codex stream opened (attempt=%s/%s, model=%s)",
             attempt + 1, max_stream_retries + 1, model)
 

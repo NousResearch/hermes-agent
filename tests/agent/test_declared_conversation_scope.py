@@ -326,20 +326,24 @@ class TestPromptCacheKeyStability:
 
         assert key(RUN_1) == key(RUN_2)
 
-    def test_transcript_identity_is_not_rewritten(self, db):
-        """#57012: the session header still carries the physical id."""
+    def test_codex_session_headers_carry_declared_logical_scope(self, db):
+        """Cache-affinity headers use the stable declared scope, not the per-response physical id."""
         from agent.transports.codex import ResponsesApiTransport
 
         seed_session(db, RUN_1, source="api_server")
+        scope = resolve_prompt_cache_scope(_agent(RUN_1, db, CHAT_KEY))
         kwargs = ResponsesApiTransport().build_kwargs(
             model="gpt-5.5",
             messages=[{"role": "system", "content": self.INSTRUCTIONS}],
             tools=[],
             session_id=RUN_1,
-            cache_scope_id=resolve_prompt_cache_scope(_agent(RUN_1, db, CHAT_KEY)),
+            cache_scope_id=scope,
             is_codex_backend=True,
         )
-        assert kwargs["extra_headers"]["session_id"] == RUN_1
+        headers = kwargs["extra_headers"]
+        assert headers["session-id"] == scope
+        assert headers["thread-id"] == scope
+        assert headers["x-client-request-id"] == scope
 
 
 class TestProviderStickyKeys:

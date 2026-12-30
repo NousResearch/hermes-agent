@@ -166,10 +166,13 @@ def test_codex_siblings_share_the_session_header_the_backend_caches_under():
         agent.close()
 
     assert children[0].session_id != children[1].session_id
-    assert one["extra_headers"]["session_id"] == two["extra_headers"]["session_id"]
+    assert one["extra_headers"]["session-id"] == two["extra_headers"]["session-id"]
+    assert one["extra_headers"]["thread-id"] == two["extra_headers"]["thread-id"]
+    assert one["extra_headers"]["x-client-request-id"] == two["extra_headers"]["x-client-request-id"]
     assert one["prompt_cache_key"] == two["prompt_cache_key"]
-    # The delegation tree gets its own scope; the parent keeps its physical session id.
-    assert own["extra_headers"]["session_id"] == "parent" != one["extra_headers"]["session_id"]
+    # The delegation tree gets its own scope; the parent keeps its own logical scope.
+    assert own["extra_headers"]["session-id"] == "parent" != one["extra_headers"]["session-id"]
+    assert own["extra_headers"]["thread-id"] == "parent" != one["extra_headers"]["thread-id"]
     assert own["prompt_cache_key"] != one["prompt_cache_key"]
     assert isolated == children[0].session_id
 

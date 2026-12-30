@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
-    DialogSupervisionMixin, PendingDialog,
+    DialogSupervisionMixin, PendingDialog, _redact_supervisor_text,
 )
 from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
 
@@ -188,9 +188,11 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             )
 
     def respond_to_dialog(self, action: str, *, prompt_text: Optional[str] = None,
-                          dialog_id: Optional[str] = None, timeout: float = 10.0) -> dict[str, Any]:
+                          dialog_id: Optional[str] = None, timeout: float = 10.0,
+                          source_blocked: Optional[Callable[[str], bool]] = None) -> dict[str, Any]:
         """Accept/dismiss a pending dialog (sync bridge onto the supervisor loop). Returns
-        ``{"ok": True, "dialog"}`` or ``{"ok": False, "error"}`` for recoverable errors."""
+        ``{"ok": True, "dialog"}`` or ``{"ok": False, "error"}`` for recoverable errors. A dialog whose
+        ``source_url`` ``source_blocked`` refuses stays open: neither answered nor described."""
         if action not in {"accept", "dismiss"}:
             return _fail(f"action must be 'accept' or 'dismiss', got {action!r}")
         with self._state_lock:
@@ -207,6 +209,9 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 return _fail(f"{len(pending)} pending dialogs; specify dialog_id. Candidates: {[d.id for d in pending]}")
             else:
                 dialog = pending[0]
+        if source_blocked is not None and source_blocked(dialog.source_url):
+            return _fail(f"Blocked: the page that opened dialog {dialog.id} is at a private or internal address, or its "
+                         f"address is unknown ({_redact_supervisor_text(dialog.source_url) or 'none reported'}).")
         loop = self._loop
         if loop is None:
             return _fail("supervisor loop is not running")

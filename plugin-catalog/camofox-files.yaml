@@ -1,8 +1,8 @@
 name: camofox-files
 title: Camofox Files & Tabs
 repo: https://github.com/Adridot/hermes-camofox-files
-sha: 40c0b0bff1d24a7ed836d89555b483933c0d0cd7
-version: "0.6.0"
+sha: bf35c806909cec76578ef2703359260f77e1a175
+version: "0.6.1"
 description: "Adds file upload, downloads, popup and tab handling, and lighter page reads to the official Camofox
   browser plugin, which must be installed. The agent can attach a file to a form, get back what a click
   downloaded (or the PDF shown in the tab), follow and switch windows, click elements that have no ref, wait for

@@ -43,6 +43,15 @@ def test_reader_never_observes_a_contended_partial_rewrite(tmp_path, read):
         assert reader.result(timeout=5) == completed
 
 
+def test_wait_can_expire_while_the_publisher_holds_the_lock(tmp_path):
+    key = 'a' * 32
+    with ThreadPoolExecutor(1) as pool:
+        with _locked(tmp_path) as root:
+            _write(root / f'{key}.json', dict(delivery_id=key, status='queued'))
+            waiter = pool.submit(await_delivery, tmp_path, key, timeout=0)
+            assert waiter.result(timeout=3) is None
+
+
 @pytest.mark.platforms('posix')
 def test_wait_does_not_treat_an_inaccessible_mailbox_as_missing(tmp_path):
     runtime = tmp_path / 'runtime'

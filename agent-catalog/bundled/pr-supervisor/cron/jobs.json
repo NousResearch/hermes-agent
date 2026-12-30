@@ -3,7 +3,7 @@
     {
       "id": "pr-ci-watch",
       "name": "PR & CI watch",
-      "prompt": "Use pr-watch on the saved repo and tracked PRs. Compare current heads, failed check runs and review comment IDs with the last successful watch. Link only new failures and new or edited review comments that need attention. Report incomplete coverage separately. Keep the repo read-only and do not post. If nothing changed, return exactly [SILENT].",
+      "prompt": "First check the setup. You need the saved GitHub repo (OWNER/REPO). Look only in this prompt and your memory. If there is none, use no other tools, reply with this and stop: “I don’t have a repo to watch yet. Tell me in chat which GitHub repo to watch, and whether to follow your pull requests or the whole team’s.” Never pick a repo yourself, search the disk or look for logins or credentials. Having nothing set up is not the same as nothing changed, so never answer it with [SILENT]. Otherwise continue. Use pr-watch on the saved repo and tracked PRs. Compare current heads, failed check runs and review comment IDs with the last successful watch. Link only new failures and new or edited review comments that need attention. Report incomplete coverage separately. Keep the repo read-only and do not post. If nothing changed, return exactly [SILENT].",
       "skills": [
         "ci-triage",
         "pr-watch",
@@ -12,16 +12,16 @@
       ],
       "schedule": {
         "kind": "cron",
-        "expr": "*/30 9-18 * * 1-5",
-        "display": "*/30 9-18 * * 1-5"
+        "expr": "0 9-18 * * 1-5",
+        "display": "0 9-18 * * 1-5"
       },
-      "schedule_display": "*/30 9-18 * * 1-5",
-      "deliver": "local"
+      "schedule_display": "0 9-18 * * 1-5",
+      "deliver": "inbox"
     },
     {
       "id": "morning-repo-digest",
       "name": "Morning repo digest",
-      "prompt": "Use pr-watch to check the saved repo for pending reviews, failing checks and stale branches. Group by next action, link each PR or branch once and give the last activity date. Keep this read-only. Flag any missing coverage. If the queue is clean, return exactly [SILENT].",
+      "prompt": "First check the setup. You need the saved GitHub repo (OWNER/REPO). Look only in this prompt and your memory. If there is none, use no other tools, reply with this and stop: “I don’t have a repo for the morning digest yet. Tell me in chat which GitHub repo to check, and after how many days a branch counts as stale.” Never pick a repo yourself, search the disk or look for logins or credentials. Having nothing set up is not the same as nothing changed, so never answer it with [SILENT]. Otherwise continue. Use pr-watch to check the saved repo for pending reviews, failing checks and stale branches. Group by next action, link each PR or branch once and give the last activity date. Keep this read-only. Flag any missing coverage. If the queue is clean, return exactly [SILENT].",
       "skills": [
         "ci-triage",
         "pr-watch",
@@ -34,7 +34,7 @@
         "display": "0 9 * * 1-5"
       },
       "schedule_display": "0 9 * * 1-5",
-      "deliver": "local"
+      "deliver": "inbox"
     }
   ]
 }

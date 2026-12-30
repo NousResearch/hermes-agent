@@ -24,6 +24,9 @@ not every mention of its keywords.
 1. Recover the agreed question and latest dated brief from the workspace, memory
    or session history. Read the actual conclusion, scope, citations and change test.
    If no baseline exists, make a first brief with permission. Don’t invent a change.
+   In a routine, use only a question and brief named in its prompt or in memory. If
+   there is none, ask which question to follow and stop. Never pick one yourself,
+   search the disk or look for logins or credentials.
 2. Reopen each controlling source, including pages with stable URLs that may have
    been revised. Check for corrections, withdrawals and new primary results. Compare
    observation dates with publication and effective dates. Honor notes-only scope.
@@ -53,5 +56,6 @@ isn’t a retraction. Don’t treat a different question as an update to this on
 ## Verification
 
 Check each alert against the last reported version and the original decision rule.
-On an uneventful routine run return exactly `[SILENT]`. On a direct request, give
-the last check date and a brief account of what still holds.
+On an uneventful routine run return exactly `[SILENT]`, never when no question is
+set up. On a direct request, give the last check date and a brief account of what
+still holds.

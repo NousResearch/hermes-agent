@@ -1,0 +1,33 @@
+name: corte
+title: Corte
+repo: https://github.com/Math-300/corte
+sha: cd39202989f940c6bad0a4c448006b358dd281e4
+subdir: corte
+version: "0.1.0"
+description: "Video editing desk for agents (interface in Spanish): several agents edit several vertical videos at once from one shared queue while you watch, correct and approve. Cuts silences and filler words from a talking video, times captions to each word, draws 16 animated pieces in 5 styles with 46 sound effects, and renders the MP4 with no browser and no FFmpeg."
+maintainer: Math-300
+category: tools
+tier: community
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/Math-300/corte/blob/cd39202989f940c6bad0a4c448006b358dd281e4/corte/README.md
+readme: true
+platforms: [linux]
+image: https://raw.githubusercontent.com/Math-300/corte/cd39202989f940c6bad0a4c448006b358dd281e4/docs/portada.png
+screenshots:
+  - https://raw.githubusercontent.com/Math-300/corte/cd39202989f940c6bad0a4c448006b358dd281e4/docs/sala.png
+  - https://raw.githubusercontent.com/Math-300/corte/cd39202989f940c6bad0a4c448006b358dd281e4/docs/mesa.png
+  - https://raw.githubusercontent.com/Math-300/corte/cd39202989f940c6bad0a4c448006b358dd281e4/docs/piezas.png
+capabilities:
+  provides_tools: [corte_catalogo, corte_cuadro, corte_escribe, corte_mesa, corte_mide, corte_prepara]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - The interface, the agent guide and the caption rules are in Spanish only.
+  - Hermes itself must run on Linux x86-64 with AVX2; Hermes Desktop can be on another computer.
+  - Word timing needs your own Deepgram key (audio only is sent) or a words file you supply. Everything else works without it.
+  - Recordings must be H.264 8-bit or HEVC 8 to 10-bit with AAC sound; 4:2:2 and mirrored video are refused. Finished videos are limited to 3 minutes.
+  - It has sound effects and voice, but no background music.
+attested_binaries:
+  - bin/corte
+  - web/panel.wasm

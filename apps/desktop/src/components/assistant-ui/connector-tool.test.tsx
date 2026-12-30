@@ -1,20 +1,28 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
-import { connectionRequestOwnsPart, ConnectorOffer, ConnectorTool } from '@/components/assistant-ui/connector-tool'
-import { I18nProvider } from '@/i18n'
+import {
+  connectionRequestOwnsPart,
+  ConnectorOffer,
+  ConnectorTool
+} from '@/components/assistant-ui/connector-tool'
+import { I18nProvider, resolveTranslations } from '@/i18n'
 import {
   $connectionRequests,
   type ConnectionRequest,
   type ConnectionTarget,
   setConnectionRequest
 } from '@/store/connection-request'
-import { $gateway, setPrimaryGateway } from '@/store/gateway'
+import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $notifications } from '@/store/notifications'
 import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+
+// The wording the active shell renders (the redesign by default).
+const en = resolveTranslations('en')
 
 const SESSION_ID = 'session-1'
 const OWNER = { connectionId: 'connection-1', profile: 'default' }
@@ -24,9 +32,13 @@ const PRIMARY_OWNER = { connectionId: null, profile: 'default' }
 const GMAIL: ConnectionTarget = {
   action: 'connect',
   connectUrl: 'https://connect.example/gmail',
+  connectionId: '',
   detail: '',
+  discoveryError: null,
   kind: 'connector',
+  instructions: null,
   name: 'gmail',
+  requiredEnv: [],
   state: 'pending',
   tools: []
 }
@@ -34,6 +46,7 @@ const GMAIL: ConnectionTarget = {
 const REQUEST: ConnectionRequest = {
   deadlineAt: 1_800_000_000,
   opId: 'operation-1',
+  seq: 0,
   toolCallId: 'connector-call-1',
   sessionId: SESSION_ID,
   settled: false,
@@ -71,14 +84,19 @@ function view(sessionId: string): SessionView {
     $model: atom(''),
     $provider: atom(''),
     $reasoningEffort: atom(''),
+    $reasoningEffortPending: atom(false),
+    $reasoningEffortWire: atom(''),
     $runtimeId: atom(sessionId),
     $storedId: atom(sessionId),
+    $transcriptStoredId: atom(sessionId),
     $turnStartedAt: atom(null),
     kind: 'primary'
   }
 }
 
 function renderOffer(request = REQUEST) {
+  setConnectionRequest(request)
+
   return render(
     <I18nProvider configClient={null} initialLocale="en">
       <ConnectorOffer owner={PRIMARY_OWNER} request={request} />
@@ -110,33 +128,43 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('ConnectorTool operation card', () => {
-  it('does not call connectors.list or create a timer on mount', () => {
-    vi.useFakeTimers()
-    const request = vi.fn()
-    // SAFETY: the store calls only `request`; the rest of the client is never touched in these tests.
-    $gateway.set({ request } as never)
+function Where() {
+  const { pathname, search } = useLocation()
 
-    renderOffer()
+  return <output data-testid="where">{`${pathname}${search}`}</output>
+}
 
-    expect(request).not.toHaveBeenCalledWith('connectors.list', expect.anything())
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it('offers one verb per row and Continue below; nothing per row says no', () => {
-    renderOffer({
+describe('ConnectorOffer named-account notice', () => {
+  it('names the connected account and opens Rename for that account id on the Connectors tab', () => {
+    const request = {
       ...REQUEST,
-      targets: [
-        { ...GMAIL, state: 'initiated' },
-        { ...GMAIL, connectUrl: null, name: 'notion', state: 'failed' },
-        { ...GMAIL, name: 'linear', state: 'connected' }
-      ]
-    })
+      settled: true,
+      targets: [{ ...GMAIL, alias: 'work', connectionId: 'ca_work', state: 'connected' as const }]
+    }
 
-    expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual(['Connect', 'Try again', 'Continue'])
-    expect(screen.queryByRole('button', { name: 'Not now' })).toBeNull()
+    setConnectionRequest(request)
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MemoryRouter initialEntries={['/chat']}>
+          <Routes>
+            <Route element={<ConnectorOffer owner={PRIMARY_OWNER} request={request} />} path="/chat" />
+            <Route element={<Where />} path="*" />
+          </Routes>
+        </MemoryRouter>
+      </I18nProvider>
+    )
+
+    expect(screen.getAllByText(en.connectors.namedAccount('Gmail', 'work'))).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: en.connectors.renameAccount }))
+
+    expect(screen.getByTestId('where').textContent).toBe(
+      '/capabilities?tab=connectors&connector=gmail&profile=default&rename=ca_work'
+    )
   })
+})
 
+describe('ConnectorTool operation card', () => {
   it('opens the stored link from Connect on a waiting row, without an RPC', async () => {
     const request = vi.fn()
     // SAFETY: the store calls only `request`; the rest of the client is never touched in these tests.
@@ -155,7 +183,7 @@ describe('ConnectorTool operation card', () => {
     expect(request).not.toHaveBeenCalledWith('connectors.connect', expect.anything())
   })
 
-  it('Try again mints a fresh link on the open operation and opens it at once', async () => {
+  it('Try again mints a fresh link on the open operation and never opens a browser by itself', async () => {
     const openExternal = vi.fn()
     // SAFETY: the card reads only `openExternal` from the preload bridge.
     window.hermesDesktop = { openExternal } as never
@@ -171,11 +199,12 @@ describe('ConnectorTool operation card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
 
     await waitFor(() => {
-      expect(openExternal).toHaveBeenCalledWith('https://connect.example/gmail-2')
+      expect(request).toHaveBeenCalledTimes(1)
     })
+    expect(openExternal).not.toHaveBeenCalled()
     expect(request).toHaveBeenCalledWith(
       'connectors.connect',
-      { connectors: ['gmail'], reconnect: true, session_id: SESSION_ID },
+      { connectors: ['gmail'], owner: { session_id: SESSION_ID, type: 'session' }, reconnect: true },
       expect.any(Number),
       undefined
     )
@@ -198,28 +227,110 @@ describe('ConnectorTool operation card', () => {
     expect(screen.queryByText('LINK_STILL_VALID')).toBeNull()
   })
 
-  it('Continue settles the whole operation', async () => {
+  it('Not now settles an operation where nothing has resolved yet', async () => {
     const request = vi.fn().mockResolvedValue({ status: 'ok' })
-    // SAFETY: the store calls only `request`; the rest of the client is never touched in these tests.
-    $gateway.set({ request } as never)
+    // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
+    setPrimaryGateway({ request } as never)
+    setPrimaryGatewayConnectionId('connection-1')
 
     renderConnector()
 
-    fireEvent.click(await waitFor(() => screen.getByRole('button', { name: 'Continue' })))
+    fireEvent.click(await waitFor(() => screen.getByRole('button', { name: en.connectors.skip })))
 
     await waitFor(() => {
       expect(request).toHaveBeenCalledWith('connection.respond', {
         op_id: 'operation-1',
-        result: { settled_by: 'continue' },
-        session_id: SESSION_ID
+        owner: { session_id: SESSION_ID, type: 'session' },
+        result: { targets: [{ name: 'gmail', status: 'skipped' }] }
       })
     })
+  })
+
+  it('Skip remaining settles only the rest, leaving the confirmed connection in place', async () => {
+    const request = vi.fn().mockResolvedValue({ status: 'ok' })
+    // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
+    setPrimaryGateway({ request } as never)
+    setPrimaryGatewayConnectionId('connection-1')
+
+    renderOffer({
+      ...REQUEST,
+      targets: [
+        { ...GMAIL, state: 'connected' },
+        { ...GMAIL, name: 'notion', state: 'pending' }
+      ]
+    })
+
+    fireEvent.click(await waitFor(() => screen.getByRole('button', { name: en.connectors.skipRemaining })))
+
+    await waitFor(() => {
+      expect(request).toHaveBeenCalledWith('connection.respond', {
+        op_id: 'operation-1',
+        owner: { session_id: SESSION_ID, type: 'session' },
+        result: { targets: [{ name: 'notion', status: 'skipped' }] }
+      })
+    })
+    expect(screen.getByText(en.connectors.connected)).toBeTruthy()
+  })
+
+  it('keeps every row live while another one connects, and never marks it connected', () => {
+    const openExternal = vi.fn()
+    // SAFETY: the card reads only `openExternal` from the preload bridge.
+    window.hermesDesktop = { openExternal } as never
+
+    renderOffer({
+      ...REQUEST,
+      targets: [GMAIL, { ...GMAIL, connectUrl: 'https://connect.example/notion', name: 'notion' }]
+    })
+
+    const [gmail, notion] = screen.getAllByRole('button', { name: en.connectors.connect })
+    fireEvent.click(gmail)
+
+    const status = (button: HTMLElement) => button.closest('[data-connector-row]')?.querySelector('[role="status"]')
+    expect(notion.hasAttribute('disabled')).toBe(false)
+    expect(status(gmail)?.textContent).toBe(en.connectors.waiting)
+    expect(status(notion)?.textContent).toBe(en.connectors.notConnected)
+    expect(screen.queryByText(en.connectors.connected)).toBeNull()
+  })
+
+  it('leaves the other rows live while one reissues its link', async () => {
+    const request = vi.fn().mockReturnValue(new Promise(() => {}))
+    // SAFETY: the card calls only `request` on the primary socket; nothing else is touched.
+    setPrimaryGateway({ request } as never)
+
+    renderOffer({
+      ...REQUEST,
+      targets: [
+        { ...GMAIL, connectUrl: null, state: 'failed' },
+        { ...GMAIL, connectUrl: null, name: 'notion', state: 'failed' }
+      ]
+    })
+
+    const [first, second] = screen.getAllByRole('button', { name: en.connectors.retry })
+    fireEvent.click(first)
+
+    await waitFor(() => expect(first.getAttribute('aria-busy')).toBe('true'))
+    expect(second.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('offers no resting mark and no type badge on a connector row', () => {
+    renderOffer({
+      ...REQUEST,
+      targets: [GMAIL, { ...GMAIL, name: 'notion' }]
+    })
+
+    for (const row of window.document.querySelectorAll('[data-connector-row]')) {
+      expect(row.querySelector('[role="status"] svg')).toBeNull()
+    }
+    expect(screen.queryByText(en.assistant.catalogInstall.kind.plugin)).toBeNull()
+    expect(screen.queryByText(en.assistant.catalogInstall.kind.skill)).toBeNull()
   })
 
   it('never binds to a tool row from a different call, even for the same apps', () => {
     // A second connect for gmail opens a new operation on a new tool_call_id. The old row must stay
     // dead: it is matched by id only, never by connector names.
-    expect(connectionRequestOwnsPart(props(), { ...REQUEST, opId: 'operation-2', toolCallId: 'connector-call-2' })).toBe(false)
+    expect(
+      connectionRequestOwnsPart(props(), { ...REQUEST, opId: 'operation-2', toolCallId: 'connector-call-2' })
+    ).toBe(false)
     expect(connectionRequestOwnsPart(props(), REQUEST)).toBe(true)
   })
 
@@ -240,7 +351,8 @@ describe('ConnectorTool operation card', () => {
     const buttons = [...window.document.querySelectorAll('[data-connector-offer] button')]
 
     expect(buttons.every(button => button.hasAttribute('disabled'))).toBe(true)
-    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.connectors.skip })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.connectors.skipRemaining })).toBeNull()
     expect(screen.getByText('Connected')).toBeTruthy()
     expect(screen.getByText('Skipped')).toBeTruthy()
     expect(screen.getByText('Not connected')).toBeTruthy()

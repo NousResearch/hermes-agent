@@ -20,7 +20,7 @@ import json
 import logging
 
 import hermes_cli.auth as auth_mod
-import hermes_cli.auth_nous as auth_nous
+from hermes_cli import auth_nous
 from agent.credential_pool import CredentialPool, PooledCredential
 
 from tests.hermes_cli.test_auth_nous_provider import _invoke_jwt, _setup_nous_auth
@@ -44,7 +44,7 @@ def test_forced_refresh_adopts_peer_rotation_instead_of_reposting(tmp_path, monk
 
     posts = []
 
-    def _fake_refresh_access_token(*, client, portal_base_url, client_id, refresh_token):
+    def _fake_refresh_access_token(*, client, portal_base_url, client_id, refresh_token, scope=None):
         posts.append(refresh_token)
         return {
             "access_token": _invoke_jwt(seconds=7200),

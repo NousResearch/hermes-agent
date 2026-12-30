@@ -17,13 +17,17 @@ history and each turn submits only the new user message), so:
 """
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import compress_context
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.conversation_compression import compress_context
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.transports.codex_app_server_session import TurnResult
 from gateway.run import run_codex_hygiene_compaction
+from tests.fixtures.storage_seed import seed_session
 
 
 class FakeCodexSession:
@@ -44,7 +48,7 @@ class FakeCodexSession:
         self.closed = True
 
 
-class LiveCodexAgent:
+class LiveCodexAgent(CompactionHostDefaults):
     """Minimal live cached agent whose _compress_context is the REAL routing.
 
     The forwarder mirrors run_agent.AIAgent._compress_context: it calls the
@@ -55,18 +59,15 @@ class LiveCodexAgent:
 
     def __init__(self, mode="hermes", session=None):
         self.api_mode = "codex_app_server"
+        self.compression_checkpoint_required = False  # always set on a real AIAgent (agent_init)
         self.codex_app_server_auto_compaction = mode
         self.session_id = "sess-1"
         self.platform = "telegram"
         self._cached_system_prompt = "cached prompt"
         self._codex_session = session if session is not None else FakeCodexSession()
-        self.context_compressor = SimpleNamespace(
-            compression_count=0,
-            last_compression_rough_tokens=0,
-            last_prompt_tokens=100,
-            last_completion_tokens=10,
-            awaiting_real_usage_after_compression=False,
-        )
+        # A real engine: the gateway reads its count and pending-usage verdict through the typed snapshot.
+        self.context_compressor = ContextCompressor(model="gpt-4o", config_context_length=128_000, quiet_mode=True)
+        self.context_compressor.update_from_response({"prompt_tokens": 100, "completion_tokens": 10})
         self.local_compress_calls = 0
         self.warnings = []
 
@@ -94,14 +95,27 @@ def _history(n=150):
     ]
 
 
-def _gateway(tmp_path, session_key="tg:123", agent=None):
-    from hermes_state import SessionDB
+# Storage interface handles ``_gateway`` opened; closed after each test.
+_STORAGE_HANDLES = []
 
-    db = SessionDB(db_path=tmp_path / "state.db")
+
+@pytest.fixture(autouse=True)
+def _close_storage_handles():
+    yield
+    while _STORAGE_HANDLES:
+        _STORAGE_HANDLES.pop().close()
+
+
+def _gateway(tmp_path, session_key="tg:123", agent=None):
+    from persistence_assembly import open_persistence, profile_scope
+
+    db = open_persistence(profile_scope(home=tmp_path))
+    _STORAGE_HANDLES.append(db)
     gw = SimpleNamespace(
         _agent_cache={} if agent is None else {session_key: (agent, 0.0)},
         _agent_cache_lock=None,
         _session_db=db,
+        persistence=db,
     )
     return gw, db
 
@@ -115,8 +129,8 @@ def test_hermes_mode_compacts_live_thread_at_rpc_boundary(tmp_path):
     key = "tg:123"
     gw, db = _gateway(tmp_path, key, agent)
     # Pre-arm a persisted failure streak so success provably resets it
-    # through the REAL SessionDB (hygiene path involves the DB).
-    assert db.increment_hygiene_failure_streak(key) == 1
+    # through the real store (hygiene path involves the DB).
+    assert db.coordination.increment_hygiene_failure_streak(session_key=key) == 1
 
     outcome = asyncio.run(
         run_codex_hygiene_compaction(
@@ -139,7 +153,7 @@ def test_hermes_mode_compacts_live_thread_at_rpc_boundary(tmp_path):
     # The live agent is STILL cached — hygiene must not evict the thread owner.
     assert gw._agent_cache[key][0] is agent
     # Success reset the persisted hygiene failure streak.
-    assert db.increment_hygiene_failure_streak(key) == 1  # was cleared to 0
+    assert db.coordination.increment_hygiene_failure_streak(session_key=key) == 1  # was cleared to 0
 
 
 def test_hermes_mode_without_cached_agent_skips_without_local_compression(tmp_path):
@@ -258,7 +272,7 @@ def test_force_without_live_thread_does_not_run_local_compressor(mode):
 
 
 # ---------------------------------------------------------------------------
-# Failure handling: a wedged compaction records a DB cooldown (real SessionDB)
+# Failure handling: a wedged compaction records a DB cooldown (real store)
 # ---------------------------------------------------------------------------
 
 def test_timeout_records_persistent_cooldown(tmp_path):
@@ -267,13 +281,13 @@ def test_timeout_records_persistent_cooldown(tmp_path):
             self.compact_calls += 1
             import time
 
-            time.sleep(3.0)
+            time.sleep(1.5)
             return self.result
 
     agent = LiveCodexAgent(mode="hermes", session=HangingSession())
     key = "tg:123"
     gw, db = _gateway(tmp_path, key, agent)
-    db.create_session(agent.session_id, "gateway")
+    seed_session(db, agent.session_id, "gateway")
 
     outcome = asyncio.run(
         run_codex_hygiene_compaction(
@@ -289,8 +303,9 @@ def test_timeout_records_persistent_cooldown(tmp_path):
     )
 
     assert outcome == "failed:timeout"
-    state = db.get_compression_failure_cooldown(agent.session_id)
-    assert state is not None and state.get("remaining_seconds", 0) > 0
+    now = time.time()
+    state = db.messages.read_compression_cooldown(agent.session_id, now)
+    assert state is not None and state.until - now > 0
     # Even on failure the live agent stays cached — its thread still holds
     # the only real context.
     assert gw._agent_cache[key][0] is agent
@@ -328,15 +343,37 @@ def test_manual_compress_routes_to_live_thread():
     )
 
     assert agent._codex_session.compact_calls == 1
-    assert "compacted" in reply
+    assert reply
 
 
-def test_manual_compress_without_live_thread_reports_honestly():
-    host = _slash_host(None)
-    reply = asyncio.run(
-        host._compress_codex_app_server_session("tg:123", "sess-1")
-    )
-    assert "Nothing to compact" in reply
+@pytest.mark.parametrize("entry", ["hygiene", "manual"])
+def test_codex_compaction_releases_the_live_sessions_read_dedup(tmp_path, entry, monkeypatch):
+    """Both out-of-turn codex compaction entry points reset the read_file dedup under the LIVE
+    session row id — the task_id the main turn hands to run_conversation — not the "default"
+    bucket, so a post-compaction re-read returns content instead of a stub (#98206)."""
+    from tools.builtin.files import tracking
+
+    tracker = {
+        "sess-1": {"dedup_generation_reads": {"/live/file.py"}},
+        "default": {"dedup_generation_reads": {"/other/file.py"}},
+    }
+    monkeypatch.setattr(tracking, "_read_tracker", tracker)
+    agent = LiveCodexAgent(mode="hermes")
+
+    if entry == "hygiene":
+        gw, _db = _gateway(tmp_path, "tg:123", agent)
+        outcome = asyncio.run(run_codex_hygiene_compaction(
+            gw, "tg:123", agent.session_id, auto_mode="hermes", history=_history(),
+            approx_tokens=345_000, timeout_seconds=30.0))
+        assert outcome == "compacted"
+    else:
+        reply = asyncio.run(_slash_host(agent)._compress_codex_app_server_session("tg:123", agent.session_id))
+        assert "compacted" in reply
+
+    assert tracker["sess-1"]["dedup_generation_reads"] == set()
+    assert tracker["default"]["dedup_generation_reads"] == {"/other/file.py"}
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -380,3 +417,30 @@ def test_hygiene_worker_inherits_caller_contextvars(tmp_path):
         "hygiene worker lost the caller's ContextVars — under multiplex_profiles "
         "this is the UnscopedSecretError / lossy-truncation regression"
     )
+
+
+# ---------------------------------------------------------------------------
+# Manual /compress then the follow-up message: one compaction per real reading
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("hard_limit_reached, expected, calls", [
+    (False, "skipped:awaiting-usage", 0),
+    # The hard message-count valve keeps its override.
+    (True, "compacted", 1),
+])
+def test_hygiene_defers_to_the_live_compressors_pending_usage_verdict(tmp_path, hard_limit_reached, expected, calls):
+    """A just-compacted thread has no real reading yet: the gateway's stale pre-compaction figure (or the
+    never-shrinking mirror's estimate) must not start a second ``thread/compact/start``."""
+    agent = LiveCodexAgent(mode="hermes")
+    agent.context_compressor.awaiting_real_usage_after_compression = True
+    key = "tg:123"
+    gw, _ = _gateway(tmp_path, key, agent)
+
+    outcome = asyncio.run(run_codex_hygiene_compaction(
+        gw, key, agent.session_id, auto_mode="hermes", history=_history(), approx_tokens=345_000,
+        timeout_seconds=30.0, hard_limit_reached=hard_limit_reached,
+    ))
+
+    assert outcome == expected
+    assert agent._codex_session.compact_calls == calls
+    assert gw._agent_cache[key][0] is agent

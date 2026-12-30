@@ -14,10 +14,11 @@ Usage:
 import json
 import os
 import random
+import re
 import shutil
 import tempfile
 import time
-import yaml
+import hermes_yaml as yaml
 import logging
 import asyncio
 from pathlib import Path
@@ -30,17 +31,58 @@ import fire
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn, TimeElapsedColumn, TimeRemainingColumn
 from rich.console import Console
 from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
+from agent.compaction.stubs import elide_middle
+from agent.redact import _may_start_prefixed_token, redact_sensitive_text
 from agent.retry_utils import jittered_backoff
+from agent.trajectory import _redact_json, redact_trajectory_value
 from hermes_cli.env_loader import load_hermes_dotenv
+from hermes_cli._startup_fast import project_root_str
 
 # Load .env from HERMES_HOME first, then project root as a dev fallback.
-load_hermes_dotenv(hermes_home=get_hermes_home(), project_env=Path(__file__).parent / ".env")
+load_hermes_dotenv(hermes_home=get_hermes_home(), project_env=Path(project_root_str()) / ".env")
+
+
+# A word may start with ``_`` or ``-``, so the redactor sees that a key is glued to it (``_sk-build-scripts``).
+_ESCAPE_THEN_WORD_RE = re.compile(r"(\\[bfnrt]|)([A-Za-z0-9_-][A-Za-z0-9_.+/=%-]{9,})")
+# Key formats that do not read as the start of a folder name, and whose body can lack a long mixed run.
+_VENDOR_KEY_RE = re.compile(r"AKIA|AIza|AQ\.|SG\.|gAAAA|GR1348941|xox[a-eprs]-|xapp-\d|gl[a-z]+-")
+
+
+def _scrub_turn(value: Any) -> Any:
+    """``value`` as the summariser, a third-party endpoint, may see it.
+
+    Tool JSON is decoded first: in its raw text a key after an escaped line break is glued to the ``n``. Decoding
+    does not reach every key (JSON inside a JSON string, JSON next to a literal tool tag, object names), so words
+    are checked once more in the result. One word at a time, because a pass over the whole text can match from one
+    tool result into the next and drop what is between.
+    """
+    try:
+        if isinstance(value, (dict, list)):  # another tool's file: the same rules as for stored tool JSON
+            value = json.dumps(_redact_json(value), ensure_ascii=False)
+        else:
+            value = redact_trajectory_value(value)
+    except (ValueError, RecursionError):  # tool JSON the decoder refuses (huge number, deep nesting)
+        value = redact_sensitive_text(str(value), force=True)
+    if not isinstance(value, str):
+        return value
+    return _ESCAPE_THEN_WORD_RE.sub(_scrub_word, value)
+
+
+def _scrub_word(m: re.Match[str]) -> str:
+    escape, word = m.groups()
+    if not _may_start_prefixed_token(word):
+        return m[0]
+    if not escape or _VENDOR_KEY_RE.match(word):
+        return escape + redact_sensitive_text(word, force=True)
+    # ``\tsk-build-scripts`` can be a Windows path as well: the ``_`` asks for the redactor's rule for a key glued
+    # to other text, which wants a random-looking body.
+    return escape + redact_sensitive_text(f"_{word}", force=True)[1:]
 
 
 def _response_finish_reason(response: Any) -> str:
     """Lowercased ``choices[0].finish_reason`` of a dict/object response, ``""`` if absent.
 
-    Local copy of ``agent.context_compressor._response_finish_reason``: this
+    Local copy of ``agent.compaction.context_compressor._response_finish_reason``: this
     standalone CLI deliberately avoids importing the heavy context compressor.
     """
     try:
@@ -57,7 +99,6 @@ def _effective_temperature_for_model(model: str, requested_temperature: Optional
 
     Returns ``None`` when the model manages temperature server-side (Kimi);
     callers must omit the ``temperature`` kwarg entirely in that case.
-    Shared with ``mini_swe_runner`` (which passes ``requested_temperature=None``).
     """
     try:
         from agent.auxiliary_client import _fixed_temperature_for_model, OMIT_TEMPERATURE
@@ -66,10 +107,10 @@ def _effective_temperature_for_model(model: str, requested_temperature: Optional
     fixed_temperature = _fixed_temperature_for_model(model, base_url)
     if fixed_temperature is OMIT_TEMPERATURE:
         return None  # caller must omit temperature
-    return requested_temperature if fixed_temperature is None else fixed_temperature
+    return float(fixed_temperature) if isinstance(fixed_temperature, (int, float)) else requested_temperature
 
 
-def _load_jsonl(path: Path, on_error: Optional[Callable[[int, json.JSONDecodeError], None]] = None, start: int = 0) -> List[Tuple[int, Any]]:
+def _load_jsonl(path: Path, on_error: Optional[Callable[[int, json.JSONDecodeError], None]] = None, start: int = 0) -> list[tuple[int, Any]]:
     """Return ``(line_num, entry)`` for each non-blank line; bad lines go to ``on_error``."""
     entries = []
     with open(path, 'r', encoding='utf-8') as f:
@@ -86,12 +127,11 @@ def _load_jsonl(path: Path, on_error: Optional[Callable[[int, json.JSONDecodeErr
 
 def _write_jsonl(path: Path, entries) -> None:
     with open(path, 'w', encoding='utf-8') as f:
-        for entry in entries:
-            f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+        f.writelines(json.dumps(entry, ensure_ascii=False) + '\n' for entry in entries)
 
 
 # YAML section -> keys; "yaml_key:attr" when the config attribute name differs.
-_YAML_SECTIONS: Dict[str, Tuple[str, ...]] = {
+_YAML_SECTIONS: dict[str, tuple[str, ...]] = {
     "tokenizer": ("name:tokenizer_name", "trust_remote_code"),
     "compression": ("target_max_tokens", "summary_target_tokens"),
     "protected_turns": ("first_system:protect_first_system", "first_human:protect_first_human",
@@ -107,6 +147,8 @@ _YAML_SECTIONS: Dict[str, Tuple[str, ...]] = {
 class CompressionConfig:
     """Configuration for trajectory compression (tokenizer / targets / protected turns / summarizer / output / processing / metrics)."""
     tokenizer_name: str = "moonshotai/Kimi-K2-Thinking"
+    # When True, loading the tokenizer runs Python code shipped in the ``tokenizer_name`` repository.
+    # Some tokenizers need it (the Kimi default does); set it to False for any that does not.
     trust_remote_code: bool = True
     target_max_tokens: int = 15250
     summary_target_tokens: int = 750
@@ -169,7 +211,7 @@ class TrajectoryMetrics:
     summarization_api_calls: int = 0
     summarization_errors: int = 0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["compression_ratio"] = round(self.compression_ratio, 4)
         region = {"start_idx": d.pop("turns_compressed_start_idx"), "end_idx": d.pop("turns_compressed_end_idx"),
@@ -199,9 +241,9 @@ class AggregateMetrics:
     total_turns_removed: int = 0
     total_summarization_calls: int = 0
     total_summarization_errors: int = 0
-    compression_ratios: List[float] = field(default_factory=list)
-    tokens_saved_list: List[int] = field(default_factory=list)
-    turns_removed_list: List[int] = field(default_factory=list)
+    compression_ratios: list[float] = field(default_factory=list)
+    tokens_saved_list: list[int] = field(default_factory=list)
+    turns_removed_list: list[int] = field(default_factory=list)
     processing_start_time: str = ""
     processing_end_time: str = ""
     processing_duration_seconds: float = 0.0
@@ -225,7 +267,7 @@ class AggregateMetrics:
         self.trajectories_skipped_under_target += bool(metrics.skipped_under_target)
         self.trajectories_still_over_limit += bool(metrics.still_over_limit)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "summary": {"total_trajectories": self.total_trajectories, "trajectories_compressed": self.trajectories_compressed,
                         "trajectories_skipped_under_target": self.trajectories_skipped_under_target,
@@ -245,7 +287,7 @@ class AggregateMetrics:
 
 
 # Ordered (hostname, provider) table for _detect_provider (codex is matched separately).
-_PROVIDER_HOSTS: Tuple[Tuple[str, str], ...] = (
+_PROVIDER_HOSTS: tuple[tuple[str, str], ...] = (
     ("openrouter.ai", "openrouter"), ("nousresearch.com", "nous"), ("z.ai", "zai"), ("moonshot.ai", "kimi-coding"),
     ("moonshot.cn", "kimi-coding"), ("api.kimi.com", "kimi-coding"), ("arcee.ai", "arcee"), ("minimaxi.com", "minimax-cn"),
     ("minimax.io", "minimax"),
@@ -289,14 +331,18 @@ class TrajectoryCompressor:
     def __init__(self, config: CompressionConfig):
         self.config = config
         self.aggregate_metrics = AggregateMetrics()
+        self.logger = logging.getLogger(__name__)
         self._init_tokenizer()
         self._init_summarizer()
-        self.logger = logging.getLogger(__name__)
 
     def _init_tokenizer(self):
         """Initialize HuggingFace tokenizer for token counting."""
         try:
             from transformers import AutoTokenizer
+            if self.config.trust_remote_code:
+                self.logger.warning(
+                    "trust_remote_code is on for tokenizer '%s': loading it runs code from that repository. "
+                    "Only use it with a repository you trust.", self.config.tokenizer_name)
             self.tokenizer = AutoTokenizer.from_pretrained(self.config.tokenizer_name, trust_remote_code=self.config.trust_remote_code)
             print(f"✅ Loaded tokenizer: {self.config.tokenizer_name}")
         except Exception as e:
@@ -352,16 +398,16 @@ class TrajectoryCompressor:
         except Exception:
             return len(text) // 4
 
-    def count_trajectory_tokens(self, trajectory: List[Dict[str, str]]) -> int:
+    def count_trajectory_tokens(self, trajectory: list[dict[str, str]]) -> int:
         return sum(self.count_turn_tokens(trajectory))
 
-    def count_turn_tokens(self, trajectory: List[Dict[str, str]]) -> List[int]:
+    def count_turn_tokens(self, trajectory: list[dict[str, str]]) -> list[int]:
         return [self.count_tokens(turn.get("value", "")) for turn in trajectory]
 
-    def _find_protected_indices(self, trajectory: List[Dict[str, str]]) -> Tuple[set, int, int]:
+    def _find_protected_indices(self, trajectory: list[dict[str, str]]) -> tuple[set, int, int]:
         """Return ``(protected_set, compressible_start, compressible_end)``."""
         n = len(trajectory)
-        first_seen: Dict[str, int] = {}
+        first_seen: dict[str, int] = {}
         for i, turn in enumerate(trajectory):
             first_seen.setdefault(turn.get("from", ""), i)
         protected = {first_seen[role] for role in ("system", "human", "gpt", "tool")
@@ -373,7 +419,7 @@ class TrajectoryCompressor:
         return protected, max(head_protected) + 1 if head_protected else 0, min(tail_protected) if tail_protected else n
 
     @staticmethod
-    def _snap_boundary(trajectory: List[Dict[str, str]], idx: int, min_idx: int, max_idx: int) -> int:
+    def _snap_boundary(trajectory: list[dict[str, str]], idx: int, min_idx: int, max_idx: int) -> int:
         """Move a boundary onto the nearest turn boundary within ``[min_idx, max_idx]`` that does not
         split a gpt <tool_call>/tool <tool_response> pair.
 
@@ -394,14 +440,17 @@ class TrajectoryCompressor:
             backward -= 1
         return backward
 
-    def _extract_turn_content_for_summary(self, trajectory: List[Dict[str, str]], start: int, end: int) -> str:
-        """Format turns ``[start, end)`` for the summarization prompt (long values truncated)."""
+    def _extract_turn_content_for_summary(self, trajectory: list[dict[str, str]], start: int, end: int) -> str:
+        """Format turns ``[start, end)`` for the summarization prompt (scrubbed, long values truncated)."""
         parts = []
         for i in range(start, end):
             turn = trajectory[i]
-            value = turn.get("value", "")
+            # Each turn on its own (a pass over the joined text matches from a key marker in one turn to its end
+            # in another and drops the turns between), and before the cut below (which can remove the part a rule
+            # matches on).
+            value = _scrub_turn(turn.get("value", ""))
             if len(value) > 3000:
-                value = value[:1500] + "\n...[truncated]...\n" + value[-500:]
+                value = elide_middle(value, 1500, 500)
             parts.append(f"[Turn {i} - {turn.get('from', 'unknown').upper()}]:\n{value}")
         return "\n\n".join(parts)
 
@@ -423,7 +472,7 @@ TURNS TO SUMMARIZE:
 
 Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
 
-    def _summary_request(self, prompt: str) -> Tuple[Optional[float], Dict[str, Any]]:
+    def _summary_request(self, prompt: str) -> tuple[Optional[float], dict[str, Any]]:
         """Return ``(temperature, create-kwargs)``; temperature None means omit it."""
         cfg = self.config
         temperature = _effective_temperature_for_model(cfg.summarization_model, cfg.temperature, cfg.base_url)
@@ -491,7 +540,7 @@ Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
                     return _SUMMARY_FALLBACK
                 await asyncio.sleep(delay)
 
-    def _plan_compression(self, trajectory: List[Dict[str, str]], metrics: TrajectoryMetrics) -> Optional[Tuple[int, int]]:
+    def _plan_compression(self, trajectory: list[dict[str, str]], metrics: TrajectoryMetrics) -> Optional[tuple[int, int]]:
         """Choose the ``[start, until)`` region to summarize, or None if nothing can be.
 
         Fills the pre-compression metrics either way. Accumulates turns from the
@@ -532,8 +581,8 @@ Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
         metrics.turns_in_compressed_region = until - start
         return start, until
 
-    def _assemble_compressed(self, trajectory: List[Dict[str, str]], start: int, until: int, summary: str,
-                             metrics: TrajectoryMetrics) -> List[Dict[str, str]]:
+    def _assemble_compressed(self, trajectory: list[dict[str, str]], start: int, until: int, summary: str,
+                             metrics: TrajectoryMetrics) -> list[dict[str, str]]:
         """Head (with summary notice on system) + summary human turn + verbatim tail; finalize metrics."""
         compressed = []
         for turn in trajectory[:start]:
@@ -552,7 +601,7 @@ Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
         metrics.still_over_limit = metrics.compressed_tokens > self.config.target_max_tokens
         return compressed
 
-    def compress_trajectory(self, trajectory: List[Dict[str, str]]) -> Tuple[List[Dict[str, str]], TrajectoryMetrics]:
+    def compress_trajectory(self, trajectory: list[dict[str, str]]) -> tuple[list[dict[str, str]], TrajectoryMetrics]:
         """Compress one trajectory into the target budget; returns ``(trajectory, metrics)``."""
         metrics = TrajectoryMetrics()
         region = self._plan_compression(trajectory, metrics)
@@ -561,7 +610,7 @@ Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
         summary = self._generate_summary(self._extract_turn_content_for_summary(trajectory, *region), metrics)
         return self._assemble_compressed(trajectory, *region, summary, metrics), metrics
 
-    async def compress_trajectory_async(self, trajectory: List[Dict[str, str]]) -> Tuple[List[Dict[str, str]], TrajectoryMetrics]:
+    async def compress_trajectory_async(self, trajectory: list[dict[str, str]]) -> tuple[list[dict[str, str]], TrajectoryMetrics]:
         """Async twin of ``compress_trajectory``."""
         metrics = TrajectoryMetrics()
         region = self._plan_compression(trajectory, metrics)
@@ -570,9 +619,9 @@ Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
         summary = await self._generate_summary_async(self._extract_turn_content_for_summary(trajectory, *region), metrics)
         return self._assemble_compressed(trajectory, *region, summary, metrics), metrics
 
-    async def process_entry_async(self, entry: Dict[str, Any]) -> Tuple[Dict[str, Any], TrajectoryMetrics]:
+    async def process_entry_async(self, entry: dict[str, Any]) -> tuple[dict[str, Any], TrajectoryMetrics]:
         """Compress one JSONL entry's ``conversations``; attach metrics when compressed."""
-        if "conversations" not in entry:
+        if not isinstance(entry, dict) or "conversations" not in entry:
             return entry, TrajectoryMetrics()
         compressed_trajectory, metrics = await self.compress_trajectory_async(entry["conversations"])
         result = dict(entry, conversations=compressed_trajectory)
@@ -584,7 +633,7 @@ Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
         """Compress every ``*.jsonl`` in ``input_dir`` into ``output_dir`` (async, parallel API calls)."""
         asyncio.run(self._process_directory_async(input_dir, output_dir))
 
-    async def _process_one(self, run: _RunProgress, file_path: Path, entry_idx: int, entry: Dict) -> Optional[Tuple[Dict[str, Any], TrajectoryMetrics]]:
+    async def _process_one(self, run: _RunProgress, file_path: Path, entry_idx: int, entry: dict) -> Optional[tuple[dict[str, Any], TrajectoryMetrics]]:
         """Process one entry under the semaphore/timeout; None means dropped (timed out)."""
         async with run.semaphore:
             async with run.lock:
@@ -599,7 +648,7 @@ Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
                     run.skipped += bool(metrics.skipped_under_target)
                     run.finish()
                 return processed_entry, metrics
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self.logger.warning("Timeout processing entry from %s:%s (>%ss)", file_path, entry_idx, self.config.per_trajectory_timeout)
                 async with run.lock:
                     self.aggregate_metrics.trajectories_failed += 1
@@ -668,7 +717,7 @@ Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
         self._print_summary()
         if self.config.metrics_enabled:
             metrics_path = output_dir / self.config.metrics_output_file
-            with open(metrics_path, 'w', encoding="utf-8") as f:
+            with open(metrics_path, 'w', encoding="utf-8") as f:  # noqa: ASYNC230 -- small local write; a local open() is non-blocking in practice
                 json.dump(self.aggregate_metrics.to_dict(), f, indent=2)
             console.print(f"\n💾 Metrics saved to {metrics_path}")
 
@@ -677,7 +726,7 @@ Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
         m = self.aggregate_metrics.to_dict()
         s, t, u, a, z, p = m['summary'], m['tokens'], m['turns'], m['averages'], m['summarization'], m['processing']
         total, compressed = s['total_trajectories'], s['trajectories_compressed']
-        pct = lambda n: (n / max(total, 1)) * 100  # noqa: E731
+        pct = lambda n: (n / max(total, 1)) * 100
         duration = p['duration_seconds']
         time_str = f"{duration/60:.1f} minutes" if duration > 60 else f"{duration:.1f} seconds"
 
@@ -829,8 +878,8 @@ def _run_dir_mode(input_path: Path, output: Optional[str], compression_config: C
     print("\n✅ Compression complete!")
 
 
-def main(input: str, output: str = None, config: str = "configs/trajectory_compression.yaml", target_max_tokens: int = None,
-         tokenizer: str = None, sample_percent: float = None, seed: int = 42, dry_run: bool = False):
+def main(input: str, output: str | None = None, config: str = "configs/trajectory_compression.yaml", target_max_tokens: int | None = None,
+         tokenizer: str | None = None, sample_percent: float | None = None, seed: int = 42, dry_run: bool = False):
     """
     Compress agent trajectories to fit within a target token budget.
     

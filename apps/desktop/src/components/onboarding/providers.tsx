@@ -1,24 +1,26 @@
 import { RowButton } from '@/components/ui/row-button'
 import { useI18n } from '@/i18n'
 import { Check, ChevronRight, Terminal } from '@/lib/icons'
+import { PROVIDER_DISPLAY_NAMES } from '@/lib/model-status-label'
 import type { OAuthProvider } from '@/types/hermes'
 
-const PROVIDER_DISPLAY: Record<string, { order: number; title: string }> = {
-  nous: { order: 0, title: 'Nous Portal' },
-  'openai-codex': { order: 1, title: 'ChatGPT or Codex Subscription' },
-  'minimax-oauth': { order: 2, title: 'MiniMax' },
-  'qwen-oauth': { order: 3, title: 'Qwen Code' },
-  'xai-oauth': { order: 4, title: 'xAI Grok' },
-  // Both Anthropic entries sit at the bottom: the API-key path first, then
-  // the subscription OAuth path (only works with extra usage credits).
-  anthropic: { order: 5, title: 'Anthropic API Key' },
-  'claude-code': { order: 6, title: 'Anthropic OAuth: Required Extra Usage Credits to Use Subscription' }
+// Titles live in PROVIDER_DISPLAY_NAMES (shared with the model pill); this is
+// only the featured order. Both Anthropic entries sit at the bottom: the API-key
+// path first, then the subscription OAuth path (only works with extra usage credits).
+const PROVIDER_ORDER: Record<string, number> = {
+  nous: 0,
+  'openai-codex': 1,
+  'minimax-oauth': 2,
+  'qwen-oauth': 3,
+  'xai-oauth': 4,
+  anthropic: 5,
+  'claude-code': 6
 }
 
 const assetPath = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`
 
-export const providerTitle = (p: OAuthProvider) => PROVIDER_DISPLAY[p.id]?.title ?? p.name
-const orderOf = (p: OAuthProvider) => PROVIDER_DISPLAY[p.id]?.order ?? 99
+export const providerTitle = (p: OAuthProvider) => PROVIDER_DISPLAY_NAMES[p.id] ?? p.name
+const orderOf = (p: OAuthProvider) => PROVIDER_ORDER[p.id] ?? 99
 
 export const sortProviders = (providers: OAuthProvider[]) =>
   [...providers].sort((a, b) => orderOf(a) - orderOf(b) || a.name.localeCompare(b.name))
@@ -32,7 +34,7 @@ export function FeaturedProviderRow({
 }) {
   const { t } = useI18n()
   const freeTier = provider.status?.free_tier === true
-  const loggedIn = provider.status?.logged_in && !freeTier
+  const loggedIn = providerSignedIn(provider)
 
   return (
     <button
@@ -127,6 +129,27 @@ export function OpenRouterProviderRow({ onClick }: { onClick: () => void }) {
   return <KeyProviderRow onClick={onClick} pitch={t.onboarding.openRouterPitch} title="OpenRouter" />
 }
 
+/** Signed-in account email for a provider row, from the status the backend
+ *  reports. Falls back to an email-shaped source label. */
+/** Signed in: a token that is no free-tier identity, and for an external CLI a login that is actually there. */
+export function providerSignedIn(provider: Pick<OAuthProvider, 'status'>): boolean {
+  const status = provider.status
+
+  return Boolean(status?.logged_in) && status?.free_tier !== true && status?.auth_verified !== false
+}
+
+export function connectedAccountEmail(provider: Pick<OAuthProvider, 'status'>): null | string {
+  const direct = provider.status?.email?.trim() || provider.status?.account_email?.trim()
+
+  if (direct) {
+    return direct
+  }
+
+  const label = provider.status?.source_label?.trim()
+
+  return label && label.includes('@') ? label : null
+}
+
 export function ProviderRow({
   onSelect,
   provider
@@ -136,19 +159,28 @@ export function ProviderRow({
 }) {
   const { t } = useI18n()
   const freeTier = provider.status?.free_tier === true
-  const loggedIn = provider.status?.logged_in && !freeTier
-  const Trail = provider.flow === 'external' ? Terminal : ChevronRight
+  const loggedIn = providerSignedIn(provider)
+  const Trail = provider.flow === 'external' && !provider.cli_login ? Terminal : ChevronRight
+  const email = connectedAccountEmail(provider)
 
   return (
     <RowButton className={PROVIDER_ROW_CLASS} onClick={() => onSelect(provider)}>
       <div className="min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-[length:var(--conversation-text-font-size)] font-semibold">
-            {freeTier ? t.freeTier.providerRowTitle : providerTitle(provider)}
+            {freeTier
+              ? t.freeTier.providerRowTitle
+              : !loggedIn && provider.sign_in_label
+                ? provider.sign_in_label
+                : providerTitle(provider)}
           </span>
           {freeTier ? <FreeTierTag /> : loggedIn ? <ConnectedTag /> : null}
         </div>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">{t.onboarding.flowSubtitles[provider.flow]}</p>
+        {loggedIn && email ? <p className="mt-0.5 truncate text-xs font-medium text-foreground/85">{email}</p> : null}
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          {(loggedIn && provider.subtitle) ||
+            (provider.cli_login ? t.onboarding.cliSignIn.rowSubtitle : t.onboarding.flowSubtitles[provider.flow])}
+        </p>
       </div>
       <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
     </RowButton>

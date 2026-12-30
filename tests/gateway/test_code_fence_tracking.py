@@ -17,7 +17,6 @@ NOT on the FINAL chunk (line 4853-4854: ``if _len(prefix) + _len(remaining)
 skips the fence-closing check that intermediate chunks get at line 4904-4922).
 
 Test categories:
-  A. truncate_message — reasoning-fence format (basic)
   B. truncate_message — unclosed fence (content ≤ max_length → passes through)
   C. truncate_message — multiple alternating ``` blocks
   D. truncate_message — last chunk gap (intermediate closes, final may not)
@@ -28,19 +27,16 @@ Test categories:
   I. Integration: what a fix would look like
 """
 
+import re
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch, ANY
 
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig, ensure_closed_code_fences
 
 
 # ── helpers ───────────────────────────────────────────────────────────────
-
-def _len_with_indicator(text: str) -> int:
-    """Simulate the length after INDICATOR_RESERVE (10) is subtracted."""
-    return len(text)
-
 
 def _count_fences(text: str) -> int:
     """Count triple-backtick code fence markers in text."""
@@ -59,22 +55,6 @@ def _assert_balanced(chunks, label="chunk"):
             f"{label} {i+1}/{len(chunks)} has odd ``` count "
             f"(unbalanced fence)\n  preview: {chunk[:120]}..."
         )
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  A. truncate_message — reasoning-fence format (short content)
-# ═══════════════════════════════════════════════════════════════════════════
-
-class TestTruncateMessageShort:
-    """Content that fits in one message (≤ max_length)."""
-
-
-    def test_short_unclosed_fence_passes_through(self):
-        """Short content with unclosed ``` is returned as-is (no fix)."""
-        content = "💭 **Reasoning:**\n```\ncut off"
-        result = BasePlatformAdapter.truncate_message(content, 500)
-        assert result == [content]
-        assert _odd_fences(result[0]), "Short unclosed content stays unclosed"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -137,27 +117,6 @@ class TestTruncateMessageCarryLang:
 #  D. truncate_message — THE GAP: last chunk does not auto-close
 # ═══════════════════════════════════════════════════════════════════════════
 
-class TestTruncateMessageLastChunkGap:
-    """The final chunk (when ``remaining`` fits) is appended via the
-    early-break path at line 4853-4854 of base.py, which does NOT run
-    the fence-balance check.  If the remaining content has an odd count
-    of ```, so does the final chunk."""
-
-    def test_last_chunk_can_have_odd_fence_when_content_unclosed(self):
-        """Content with unclosed ``` where the last chunk fits → no fix."""
-        long_body = "\n".join(f"line{i}" for i in range(100))
-        content = f"```\n{long_body}"
-        # The first split happens at ~186 chars, last chunk is small
-        chunks = BasePlatformAdapter.truncate_message(content, 150)
-        assert len(chunks) >= 2
-        # The last chunk may have odd ``` because the remaining content
-        # (after carry_lang prefix) doesn't contain a closing ```
-        last = chunks[-1]
-        # Strip the (N/N) indicator
-        last_clean = last.rsplit(" (", 1)[0]
-        if _odd_fences(last_clean):
-            # This demonstrates the GAP — last chunk has unbalanced fence
-            pass  # Not asserting — the gap is real
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -175,12 +134,6 @@ class TestFilterAndAccumulate:
             adapter=MagicMock(), chat_id="12345", config=cfg,
         )
 
-    def test_plain_text_preserved(self):
-        c = self._consumer()
-        c._filter_and_accumulate("Hello world")
-        assert c._accumulated == "Hello world"
-
-
     def test_fence_inside_think_is_stripped(self):
         c = self._consumer()
         c._filter_and_accumulate(
@@ -195,62 +148,18 @@ class TestFilterAndAccumulate:
 #  F. _split_text_chunks — NO fence tracking (fallback final path)
 # ═══════════════════════════════════════════════════════════════════════════
 
-class TestSplitTextChunks:
-    """GatewayStreamConsumer._split_text_chunks is a simple text splitter
-    with NO code-fence awareness.  Used by _send_fallback_final."""
-
-    def test_split_inside_fence_does_not_close(self):
-        """Split lands inside ``` → no auto-close."""
-        long = "\n".join(f"code{i}" for i in range(30))
-        text = f"```python\n{long}\n```"
-        chunks = GatewayStreamConsumer._split_text_chunks(text, 60)
-        assert len(chunks) >= 2
-        # First chunk may have odd ``` — no fence tracking
-        # Just verify chunks are of type str and non-empty
-        assert all(isinstance(c, str) and c for c in chunks)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  G. Reasoning truncation — model cut off mid-reasoning-block
 # ═══════════════════════════════════════════════════════════════════════════
 
-class TestReasoningTruncation:
-    """When the model runs out of tokens mid-reasoning-block."""
-
-    DISCORD_LIMIT = 2000
-
-    def test_short_truncation_unfixed(self):
-        """Fits in one message → truncate_message passes through unfixed."""
-        truncated = "💭 **Reasoning:**\n```\nI was thinking about"
-        chunks = BasePlatformAdapter.truncate_message(truncated, self.DISCORD_LIMIT)
-        assert chunks == [truncated]
-        assert _odd_fences(chunks[0])
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  H. Stream consumer — unclosed fence in final send (GAP)
 # ═══════════════════════════════════════════════════════════════════════════
 
-class TestStreamConsumerFinalSendGap:
-    """The stream consumer's normal final-send path (_send_or_edit via
-    run()) does not check for or fix unclosed ```.  The _accumulated
-    text goes to the adapter verbatim.
-
-    Note: This class uses synchronous tests because pytest-asyncio is not
-    installed in this project (existing stream consumer tests use it but
-    the conftest may register the marker differently).  We test the
-    accumulator behaviour directly.
-    """
-
-    def test_accumulator_has_no_fence_closing(self):
-        """Unit-level: _filter_and_accumulate does not track fence state."""
-        cfg = StreamConsumerConfig(buffer_only=True)
-        c = GatewayStreamConsumer(
-            adapter=MagicMock(), chat_id="12345", config=cfg,
-        )
-        c._filter_and_accumulate("A\n```\nunclosed")
-        assert "```" in c._accumulated
-        assert _odd_fences(c._accumulated), "GAP: no fence closing"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -307,125 +216,18 @@ class TestEnsureClosedCodeFences:
 #  J. Missing: edit path bypasses truncate_message (GAP G2/G3)
 # ═══════════════════════════════════════════════════════════════════════════
 
-class TestEditPathBypass:
-    """When _send_or_edit has an existing _message_id, it calls
-    _edit_message() directly — bypassing truncate_message entirely.
-    This means code-fence tracking is NEVER applied to streaming edits."""
-
-    def test_edit_path_does_not_call_truncate_message(self):
-        """With _message_id set, _send_or_edit calls _edit_message
-        without passing through truncate_message."""
-        adapter = MagicMock()
-        adapter.edit_message = AsyncMock(return_value=MagicMock(
-            success=True, message_id="msg_1",
-        ))
-        adapter.MAX_MESSAGE_LENGTH = 2000
-        adapter.message_len_fn = len
-
-        config = StreamConsumerConfig(
-            buffer_only=False, transport="edit",
-            edit_interval=9999, buffer_threshold=9999,
-        )
-        consumer = GatewayStreamConsumer(
-            adapter=adapter, chat_id="12345", config=config,
-        )
-
-        # Simulate: already have a message to edit
-        consumer._message_id = "msg_1"
-        consumer._already_sent = True
-
-        # Spy on truncate_message
-        original = BasePlatformAdapter.truncate_message
-        called = []
-
-        def _spy(content, max_len, len_fn=None, **kw):
-            called.append(True)
-            return original(content, max_len, len_fn=len_fn, **kw)
-
-        with patch.object(BasePlatformAdapter, 'truncate_message', _spy):
-            import asyncio
-            result = asyncio.run(
-                consumer._send_or_edit("Hello world\n```\nunclosed",
-                                       finalize=True)
-            )
-
-        # truncate_message should NOT have been called — edit path
-        assert len(called) == 0, (
-            f"Edit path should NOT call truncate_message, called {len(called)} times"
-        )
-        # edit_message should have been called instead
-        adapter.edit_message.assert_called_once()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  K. Missing: overflow split first chunk (GAP G3)
 # ═══════════════════════════════════════════════════════════════════════════
 
-class TestOverflowSplitFenceGap:
-    """run() overflow split loop (lines 567-601) splits at newlines
-    without fence awareness.  The first chunk goes through edit path
-    (_send_or_edit with _message_id set) which has NO fence tracking."""
-
-    def test_overflow_split_first_chunk_no_fence_tracking(self):
-        """Simulate the overflow split loop's behaviour:
-        first chunk split inside ```, sent through edit path — no close."""
-        adapter = MagicMock()
-        adapter.edit_message = AsyncMock(return_value=MagicMock(
-            success=True, message_id="msg_1",
-        ))
-        adapter.MAX_MESSAGE_LENGTH = 2000
-        adapter.message_len_fn = len
-
-        config = StreamConsumerConfig(
-            buffer_only=False, transport="edit",
-            edit_interval=9999, buffer_threshold=9999,
-        )
-        consumer = GatewayStreamConsumer(
-            adapter=adapter, chat_id="12345", config=config,
-        )
-        consumer._message_id = "msg_1"
-        consumer._already_sent = True
-        consumer._edit_supported = True
-
-        # accumulated starts with ``` that gets split
-        consumer._accumulated = "```\n" + "\n".join(f"line{i}" for i in range(30)) + "\n```end"
-
-        # Safe limit small enough to force overflow
-        _safe_limit = 60
-        _raw_limit = 2000
-        _len_fn = len
-        _cp_budget = _len_fn(consumer._accumulated[:60])  # simulate
-
-        split_at = consumer._accumulated.rfind("\n", 0, _cp_budget)
-        chunk = consumer._accumulated[:split_at]
-        remaining = consumer._accumulated[split_at:].lstrip("\n")
-
-        # First chunk should have odd ``` (no close from edit path)
-        first_odd = _odd_fences(chunk)
-        # Second part (remaining) may or may not — depends on split point
-        # Just document the behaviour
-        if first_odd:
-            pass  # This demonstrates the gap: edit path doesn't close fence
 
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  L. Missing: fallback final with unclosed fence (GAP G4)
 # ═══════════════════════════════════════════════════════════════════════════
 
-class TestFallbackFinalFenceGap:
-    """_send_fallback_final uses _split_text_chunks (no fence tracking)
-    then each chunk goes through adapter.send() → truncate_message().
-    But since _split_text_chunks already split to ≤ limit, truncate_message
-    returns the chunk verbatim — unclosed fence passes through."""
-
-    def test_split_text_chunks_preserves_unclosed_fence(self):
-        """_split_text_chunks split inside ``` — chunks still have odd ```"""
-        long = "\n".join(f"code{i}" for i in range(30))
-        text = f"```\n{long}\n```"
-        chunks = GatewayStreamConsumer._split_text_chunks(text, 80)
-        assert len(chunks) >= 2
-        # At least some chunks may have odd ``` (no fence tracking)
-        odd_ones = [c for c in chunks if _odd_fences(c)]
         # Just document: _split_text_chunks doesn't guarantee balanced fences
 
 
@@ -461,3 +263,63 @@ class TestSplitTextChunksFenceBalanced:
         chunks = GatewayStreamConsumer._split_text_chunks(text, 70)
         assert len(chunks) >= 2
         _assert_balanced(chunks, "fallback chunk")
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  N. A chunk boundary next to a fence line never yields an empty code block
+# ═══════════════════════════════════════════════════════════════════════════
+
+_SPLITTERS = [
+    pytest.param(lambda t, n: BasePlatformAdapter.truncate_message(t, n), id="truncate_message"),
+    pytest.param(GatewayStreamConsumer._split_text_chunks, id="stream_fallback"),
+]
+_EMPTY_BLOCK = re.compile(r"(?m)^```[^\n]*\n```[ \t]*(?:\(\d+/\d+\))?$")
+
+
+@pytest.mark.parametrize("split", _SPLITTERS)
+@pytest.mark.parametrize("tail", ["\nExplanation.", "\n", "\n" + "y" * 30])
+def test_no_empty_block_when_boundary_meets_a_fence(split, tail):
+    """The original closing fence right after a boundary must be consumed,
+    not reopened as an empty block before trailing prose; same for an opener on a chunk's last line."""
+    for limit in (60, 100, 2000):
+        for body in range(10, limit + 20):
+            closing = f"```ts\n{'x' * body}\n```{tail}"
+            opening = f"{'p' * body}\n```ts\n{'x' * 20}\n```"
+            # Closer and next opener in one chunk: their backticks pair up, so no other guard moves the cut.
+            back_to_back = f"```\n{'x' * limit}\n{'z' * (body // 2)}\n```\n```ts\n{'x' * 40}\n```"
+            for text in (closing, opening, back_to_back):
+                chunks = split(text, limit)
+                assert not any(_EMPTY_BLOCK.search(c) for c in chunks), (limit, body, chunks)
+                _assert_balanced(chunks, "chunk")
+                kept = re.sub(r"```\w*|\s|\(\d+/\d+\)", "", "\n".join(chunks))
+                assert kept == re.sub(r"```\w*|\s", "", text)
+
+
+@pytest.mark.parametrize("line", ["```python title=KEEPME", "```npm install KEEPME``` then restart"])
+@pytest.mark.parametrize("split", _SPLITTERS)
+def test_text_on_a_fence_line_survives_a_boundary_right_after_it(split, line):
+    """The reopened fence repeats only the language, so the rest of such a line must be sent."""
+    for body in range(10, 130):
+        text = f"{'p' * body}\n{line}\n{'x' * 150}\n```"
+        for limit in (60, 100):
+            out = " ".join(split(text, limit)).replace("\n", " ")
+            assert [out.count(ch) for ch in "KEPM"] == [1, 3, 1, 1], (body, limit, out)
+
+
+@pytest.mark.parametrize("split", _SPLITTERS)
+def test_bare_fence_inside_a_wider_fence_is_kept(split):
+    for body in range(20, 70):
+        text = f"````markdown\n{'x' * body}\n```\nafter bare\n````\n{'y' * 60}"
+        assert "\n".join(split(text, 60)).split("\n").count("```") == 1, body
+
+
+@pytest.mark.parametrize("literal", ["```", "```KEEP"])
+@pytest.mark.parametrize("split", _SPLITTERS)
+def test_backticks_after_a_mid_line_cut_are_not_a_closing_fence(split, literal):
+    """A cut inside a long code line can land right before backticks that are code: they stay."""
+    for body in range(60, 100):
+        text = f"```py\n{'x' * body}{literal}\n{'y' * 100}\n```"
+        out = "".join(split(text, 100))
+        # 3 runs in the source plus the close/reopen pair of at least one cut.
+        assert out.count("```") >= 5, (body, out)
+        assert [out.count(c) for c in "KEP"] == [literal.count(c) for c in "KEP"], (body, out)

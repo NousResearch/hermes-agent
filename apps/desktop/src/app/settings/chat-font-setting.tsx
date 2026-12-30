@@ -1,16 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { saveHermesConfig } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { notifyError } from '@/store/notifications'
-import { CHAT_FONT_SUGGESTIONS, normalizeChatFontFamily, setChatFontFamilyFromConfig } from '@/themes/chat-font'
+import {
+  CHAT_FONT_SUGGESTIONS,
+  normalizeChatFontFamily,
+  resolveChatFontFamily,
+  setChatFontFamilyFromConfig
+} from '@/themes/chat-font'
 import type { HermesConfigRecord } from '@/types/hermes'
 
 import { setHermesConfigCache, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
+import { useProfileSwitchLatch } from '../hooks/use-profile-switch-latch'
+import { useAutosaveTimer } from '../hooks/use-save-on-leave'
 
+import { ComboboxInput } from './combobox-input'
 import { getNested, setNested } from './helpers'
 import { ListRow } from './primitives'
 
@@ -29,30 +36,34 @@ function fontFamilyFromConfig(config: HermesConfigRecord): string {
 export function ChatFontSetting() {
   const { t } = useI18n()
   const copy = t.settings.appearance
-  const { data: loadedConfig } = useHermesConfigRecord()
+  const { data: loadedConfig, dataUpdatedAt, writeScope } = useHermesConfigRecord()
   const [draft, setDraft] = useState<string | null>(null)
-  const [staleConfig, setStaleConfig] = useState<HermesConfigRecord | null>(null)
+  // The seed effect refuses to reseed while the query still carries the
+  // previous profile's stamp. A structurally-shared refetch keeps the object
+  // reference but bumps the stamp.
+  const { arm: armProfileLatch, pending: profilePending } = useProfileSwitchLatch({ dataUpdatedAt })
   const [saveVersion, setSaveVersion] = useState(0)
   const saveVersionRef = useRef(0)
+  const armAutosave = useAutosaveTimer()
 
   const cancelPendingSave = () => {
     saveVersionRef.current = 0
   }
 
   useEffect(() => {
-    if (!loadedConfig || draft !== null || loadedConfig === staleConfig) {
+    if (!loadedConfig || draft !== null || profilePending) {
       return
     }
 
     const value = fontFamilyFromConfig(loadedConfig)
     setDraft(value)
     setChatFontFamilyFromConfig(value)
-  }, [draft, loadedConfig, staleConfig])
+  }, [draft, loadedConfig, profilePending])
 
   useOnProfileSwitch(() => {
     saveVersionRef.current += 1
     setDraft(null)
-    setStaleConfig(loadedConfig ?? null)
+    armProfileLatch()
     setSaveVersion(0)
     setChatFontFamilyFromConfig('')
   })
@@ -71,12 +82,12 @@ export function ChatFontSetting() {
 
     const rollback = fontFamilyFromConfig(loadedConfig)
 
-    const timeout = window.setTimeout(() => {
+    return armAutosave(() => {
       const next = setNested(loadedConfig, CONFIG_PATH, value)
 
       // Sparse patch: PUT /api/config deep-merges; echoing the cached snapshot
       // would overwrite keys other surfaces changed since it loaded.
-      void saveHermesConfig(setNested({}, CONFIG_PATH, value))
+      void saveHermesConfig(setNested({}, CONFIG_PATH, value), writeScope)
         .then(result => {
           if (!result.ok) {
             throw new Error(t.settings.config.autosaveFailed)
@@ -100,9 +111,7 @@ export function ChatFontSetting() {
           notifyError(error, t.settings.config.autosaveFailed)
         })
     }, AUTOSAVE_DELAY_MS)
-
-    return () => window.clearTimeout(timeout)
-  }, [draft, loadedConfig, saveVersion, t.settings.config.autosaveFailed])
+  }, [armAutosave, draft, loadedConfig, saveVersion, t.settings.config.autosaveFailed, writeScope])
 
   const update = (value: string) => {
     saveVersionRef.current += 1
@@ -118,26 +127,27 @@ export function ChatFontSetting() {
       below={
         <div className="mt-3 space-y-2">
           <div className="flex items-center gap-3">
-            <Input
+            <ComboboxInput
               aria-label={copy.chatFontTitle}
               className="flex-1"
               disabled={draft === null}
-              list="hermes-chat-font-families"
-              onChange={event => update(event.target.value)}
+              onChange={update}
+              options={CHAT_FONT_SUGGESTIONS}
               placeholder={copy.chatFontPlaceholder}
+              renderOption={font => (
+                <span style={{ fontFamily: resolveChatFontFamily(font, 'var(--dt-font-sans)') }}>{font}</span>
+              )}
               value={value}
             />
             <Button disabled={!value || draft === null} onClick={() => update('')} size="inline" variant="text">
               {copy.chatFontReset}
             </Button>
           </div>
-          <datalist id="hermes-chat-font-families">
-            {CHAT_FONT_SUGGESTIONS.map(font => (
-              <option key={font} value={font} />
-            ))}
-          </datalist>
           {/* Inherits --dt-font-sans, so it IS the live result, not a simulation. */}
-          <div aria-label={copy.chatFontPreview} className="overflow-hidden px-1 py-2 text-sm text-(--ui-text-secondary)">
+          <div
+            aria-label={copy.chatFontPreview}
+            className="overflow-hidden px-1 py-2 text-sm text-(--ui-text-secondary)"
+          >
             <span className="mr-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
               {copy.chatFontPreview}
             </span>

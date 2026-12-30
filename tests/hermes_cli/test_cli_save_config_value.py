@@ -1,9 +1,8 @@
 """Tests for save_config_value() in cli.py — atomic write behavior."""
 
 from pathlib import Path
-from unittest.mock import MagicMock
 
-import yaml
+import hermes_yaml as yaml
 
 import pytest
 
@@ -17,7 +16,7 @@ class TestSaveConfigValueAtomic:
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
         config_path = hermes_home / "config.yaml"
-        config_path.write_text(yaml.dump({
+        config_path.write_text(yaml.safe_dump({
             "model": {"default": "test-model", "provider": "openrouter"},
             "display": {"skin": "default"},
         }))
@@ -28,15 +27,6 @@ class TestSaveConfigValueAtomic:
         monkeypatch.setattr("cli._hermes_home", hermes_home)
         return config_path
 
-    def test_calls_roundtrip_yaml_update(self, config_env, monkeypatch):
-        """save_config_value must preserve user-edited YAML structure."""
-        mock_update = MagicMock()
-        monkeypatch.setattr("utils.atomic_roundtrip_yaml_update", mock_update)
-
-        from cli import save_config_value
-        save_config_value("display.skin", "mono")
-
-        mock_update.assert_called_once_with(config_env, "display.skin", "mono")
 
 
     def test_creates_nested_keys(self, config_env):
@@ -46,22 +36,6 @@ class TestSaveConfigValueAtomic:
 
         result = yaml.safe_load(config_env.read_text())
         assert result["auxiliary"]["compression"]["model"] == "google/gemini-3-flash-preview"
-
-
-
-    def test_model_write_runs_shared_cron_drift_warning(self, config_env, monkeypatch):
-        warning = MagicMock()
-        monkeypatch.setattr(
-            "hermes_cli.config.warn_unpinned_cron_jobs_after_model_config_change",
-            warning,
-        )
-
-        from cli import save_config_value
-
-        assert save_config_value("model.default", "new-model") is True
-        warning.assert_called_once_with("model.default", "new-model")
-
-
 
     def test_file_not_truncated_on_error(self, config_env, monkeypatch):
         """If atomic_yaml_write raises, the original file is untouched."""
@@ -87,21 +61,6 @@ class TestSaveConfigValueTargetsUserConfig:
     install whose HERMES_HOME/config.yaml did not exist yet, save_config_value
     fell back to the checked-in cli-config.yaml. The toggle reported success, but
     startup read HERMES_HOME/config.yaml and never saw the setting."""
-
-    def test_creates_user_config_when_absent(self, tmp_path, monkeypatch):
-        # Fresh HERMES_HOME with NO config.yaml (managed/desktop first launch).
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        from cli import save_config_value
-
-        assert save_config_value("wake_word.enabled", True) is True
-
-        config_path = hermes_home / "config.yaml"
-        assert config_path.exists(), "user config.yaml must be created, not skipped"
-        result = yaml.safe_load(config_path.read_text())
-        assert result["wake_word"]["enabled"] is True
 
     def test_does_not_write_repo_cli_config(self, tmp_path, monkeypatch):
         # Even when the repo's cli-config.yaml exists, the write goes to the

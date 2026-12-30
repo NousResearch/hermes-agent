@@ -34,6 +34,7 @@ def _git(args, cwd, env=None):
         e.update(env)
     result = subprocess.run(
         ["git", *args], capture_output=True, text=True, cwd=str(cwd), env=e,
+        check=False,
     )
     assert result.returncode == 0, f"git {args} failed: {result.stderr}"
     return result.stdout.strip()
@@ -61,6 +62,20 @@ def repo(tmp_path, monkeypatch):
     return clone
 
 
+@pytest.fixture
+def local_repo(tmp_path, monkeypatch):
+    """``git init`` repo with NO remote at all (the #111895 shape), HOME redirected."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    repo = tmp_path / "local-repo"
+    _git(["init", "-b", "main", str(repo)], tmp_path)
+    (repo / "README.md").write_text("hello\n")
+    _git(["add", "."], repo)
+    _git(["commit", "-m", "init"], repo)
+    (repo / ".worktrees").mkdir()
+    return repo
+
+
 def _add_worktree(repo_path, name, branch=None):
     tree = repo_path / ".worktrees" / name
     branch = branch or f"hermes/{name}"
@@ -75,10 +90,6 @@ def _verdict(records, name):
 
 
 class TestAuditVerdicts:
-    def test_clean_merged_tree_reaps(self, repo):
-        _add_worktree(repo, "hermes-clean")
-        records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
-        assert _verdict(records, "hermes-clean").verdict == "reap"
 
     def test_tracked_modifications_keep(self, repo):
         tree, _ = _add_worktree(repo, "hermes-dirty")
@@ -105,6 +116,51 @@ class TestAuditVerdicts:
         record = _verdict(records, "hermes-work")
         assert record.verdict == "keep"
         assert "unpushed" in record.reason
+
+    def test_unique_commits_without_a_remote_keep_tree_and_branch(self, local_repo):
+        """No remote: unique commits are judged against the local trunk, never "merged/pushed"."""
+        tree, branch = _add_worktree(local_repo, "hermes-local-work")
+        (tree / "new.py").write_text("x = 1\n")
+        _git(["add", "."], tree)
+        _git(["commit", "-m", "unique local work"], tree)
+
+        records = worktree_gc.audit_worktrees(str(local_repo), with_sizes=False)
+        record = _verdict(records, "hermes-local-work")
+        assert record.verdict == "keep"
+        assert "unpushed" in record.reason
+        assert worktree_gc.reclaim_worktrees(str(local_repo), records=records) == []
+        assert tree.exists()
+        assert _git(["rev-parse", "--verify", branch], local_repo)
+
+    def test_without_a_remote_local_trunk_is_the_baseline(self, local_repo):
+        """Control for the no-remote guard: work merged into the local ``main`` still reclaims
+        (tree and squash-merged branch), while a branch holding unique commits — with or without
+        a worktree — is reported and kept by the branch audit instead of vanishing."""
+        clean_tree, _ = _add_worktree(local_repo, "hermes-clean")
+        squashed_tree, _ = _add_worktree(local_repo, "hermes-squashed")
+        (squashed_tree / "k.py").write_text("k = 1\n")
+        _git(["add", "."], squashed_tree)
+        _git(["commit", "-m", "squash me"], squashed_tree)
+        _git(["merge", "--squash", "hermes/hermes-squashed"], local_repo)
+        _git(["commit", "-m", "squash merge"], local_repo)
+        _git(["branch", "orphan-unique", "main"], local_repo)
+        _git(["checkout", "-q", "orphan-unique"], local_repo)
+        (local_repo / "o.py").write_text("o = 1\n")
+        _git(["add", "."], local_repo)
+        _git(["commit", "-m", "unique, no worktree"], local_repo)
+        _git(["checkout", "-q", "main"], local_repo)
+
+        records = worktree_gc.audit_worktrees(str(local_repo), with_sizes=False)
+        assert _verdict(records, "hermes-clean").verdict == "reap"
+        assert _verdict(records, "hermes-squashed").verdict == "reap"
+        worktree_gc.reclaim_worktrees(str(local_repo), records=records)
+        assert not clean_tree.exists() and not squashed_tree.exists()
+
+        by_name = {b.name: b for b in worktree_gc.audit_branches(str(local_repo))}
+        assert by_name["orphan-unique"].verdict == "keep"
+        assert "unique" in by_name["orphan-unique"].reason
+        assert by_name["main"].verdict == "keep"
+        assert "hermes/hermes-squashed" not in by_name  # branch -D ran only on merged work
 
     def test_patch_equivalent_commits_reap(self, repo):
         """The squash/rebase-merge leak: local commit unreachable from any
@@ -150,6 +206,7 @@ class TestReclaim:
         probe = subprocess.run(
             ["git", "rev-parse", "--verify", "--quiet", branch],
             capture_output=True, text=True, cwd=str(repo),
+            check=False,
         )
         assert probe.returncode != 0, "branch should be gone with its tree"
 
@@ -196,6 +253,33 @@ class TestReclaim:
         assert _verdict(records, "hermes-zombie").verdict == "reap"
         worktree_gc.reclaim_worktrees(str(repo), records=records)
         assert not tree.exists()
+
+    def test_tree_is_removed_only_after_every_untracked_path_is_archived(self, repo):
+        """Plain porcelain C-quotes names with spaces or non-ASCII; every listed path (symlinks as
+        links) must reach the archive, and one that cannot must keep the tree."""
+        from hermes_constants import get_hermes_home
+        tree, _ = _add_worktree(repo, "hermes-scratch")
+        files = {"notes.txt": "plain\n", "my notes.md": "meeting\n",
+                 "日本語メモ.txt": "メモ\n", "design docs/spec.md": "spec\n"}
+        for rel, text in files.items():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_text(text, encoding="utf-8")
+        os.symlink("notes.txt", tree / "latest")
+        worktree_gc.reclaim_worktrees(str(repo), records=worktree_gc.audit_worktrees(str(repo), with_sizes=False))
+        assert not tree.exists()
+        [archive] = (get_hermes_home() / "archive" / "worktree-prune").iterdir()
+        archived = {p.relative_to(archive).as_posix(): p.read_text(encoding="utf-8")
+                    for p in archive.rglob("*") if p.is_file() and not p.is_symlink()}
+        assert archived == files
+        assert os.readlink(archive / "latest") == "notes.txt"
+
+        stale, _ = _add_worktree(repo, "hermes-stale")
+        (stale / "a.txt").write_text("a\n")
+        (stale / "b.txt").write_text("b\n")
+        records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
+        (stale / "b.txt").unlink()  # the audit's list no longer matches the disk
+        worktree_gc.reclaim_worktrees(str(repo), records=records)
+        assert (stale / "a.txt").exists(), "an incomplete archive must keep the tree"
 
 
 class TestBranchGC:
@@ -298,7 +382,7 @@ class TestExternalTrees:
         external = worktree_gc.audit_external_trees(str(repo))
         paths = [record.path for record in external]
         assert any("elsewhere-tree" in p for p in paths)
-        record = [r for r in external if "elsewhere-tree" in r.path][0]
+        record = next(r for r in external if "elsewhere-tree" in r.path)
         assert record.branch == "ext/branch"
         assert not record.missing
 
@@ -321,7 +405,7 @@ class TestExternalTrees:
         _shutil.rmtree(ext)
 
         external = worktree_gc.audit_external_trees(str(repo))
-        record = [r for r in external if "vanished-tree" in r.path][0]
+        record = next(r for r in external if "vanished-tree" in r.path)
         assert record.missing
 
         planned = worktree_gc.prune_missing_registrations(str(repo), dry_run=True)
@@ -359,10 +443,10 @@ class TestCmdWorktreeJson:
         _add_worktree(repo, "hermes-json")
         assert cmd_worktree(self._ns(repo, "list")) == 0
         payload = json.loads(capsys.readouterr().out)
-        assert set(payload) == {"repo", "trees", "external_trees", "branches"}
+        assert set(payload) == {"repo", "trees", "external_trees", "branches", "archives"}
         names = [t["name"] for t in payload["trees"]]
         assert "hermes-json" in names
-        tree = [t for t in payload["trees"] if t["name"] == "hermes-json"][0]
+        tree = next(t for t in payload["trees"] if t["name"] == "hermes-json")
         assert {"verdict", "reason", "age_days", "branch"} <= set(tree)
 
     def test_prune_dry_run_json(self, repo, capsys):

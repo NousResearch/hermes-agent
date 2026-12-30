@@ -191,6 +191,29 @@ def test_a_profile_never_adopts_another_accounts_newer_shared_login(homes):
     assert auth_nous._read_shared_nous_state()["refresh_token"] == "RTB"
 
 
+@pytest.mark.parametrize("slot", ["absent", "renewal", "primary"])
+def test_rejected_refresh_only_removes_its_own_shared_entry(homes, monkeypatch, slot):
+    hermes_home, _ = homes
+    rejected = _state("KB", "RTB", issued=-600, sub="uB")
+    other = _state("KA", "RTA", issued=-10, sub="uA")
+    _seed(hermes_home, rejected, rejected if slot == "primary" else other)
+    expected = None if slot == "primary" else auth_nous._read_shared_nous_state()
+    if slot == "renewal":
+        auth_nous._write_shared_nous_state(rejected, renewal=True)
+        shared = auth_nous._read_shared_nous_state()
+        assert shared and shared["renewal"]["refresh_token"] == "RTB"
+
+    def refuse(**kwargs):
+        assert kwargs["refresh_token"] == "RTB"
+        raise auth_mod.AuthError("refused", provider="nous", code="invalid_grant", relogin_required=True)
+
+    monkeypatch.setattr(auth_mod, "_refresh_access_token", refuse)
+    with pytest.raises(auth_mod.AuthError, match="refused"):
+        auth_mod.resolve_nous_runtime_credentials(force_refresh=True)
+    assert "refresh_token" not in _profile_state(hermes_home)
+    assert auth_nous._read_shared_nous_state() == expected
+
+
 def test_a_quarantined_profile_recovers_from_a_siblings_relogin(homes):
     """A quarantined profile has no tokens (so no known identity) and must still adopt the fresh login."""
     hermes_home, _ = homes

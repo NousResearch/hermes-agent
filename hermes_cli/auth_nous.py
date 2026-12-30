@@ -720,7 +720,7 @@ def _read_shared_nous_state(own: Optional[dict[str, Any]] = None, *, publishing:
 
 
 def _clear_shared_nous_state(reason: str, rejected: Optional[dict[str, Any]] = None) -> None:
-    """Remove the shared Nous OAuth store after a terminal token failure (a profile on its own logins: only *rejected*)."""
+    """Remove the shared Nous OAuth store on a logout, or only *rejected* after a terminal token failure."""
     try:
         with _nous_shared_store_lock():
             clear_shared_nous_login(_nous_shared_store_path(), rejected)

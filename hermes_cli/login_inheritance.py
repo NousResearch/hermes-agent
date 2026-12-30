@@ -131,19 +131,20 @@ def _default_profile_holds(own: dict[str, Any]) -> bool:
 
 
 def clear_shared_nous_login(path: Path, rejected: Optional[dict[str, Any]]) -> None:
-    """Remove the shared Nous store at *path*. A profile on its own logins takes only *rejected* out, a grant the
-    Portal refused, and leaves every other login and a newer rotation of that grant. Caller holds the shared lock."""
+    """Remove the shared Nous store at *path* (a logout, which a profile on its own logins does not extend to it).
+    With *rejected*, a login the Portal refused, take only that one out and leave every other login and a newer
+    rotation of it. Caller holds the shared lock."""
     from hermes_cli.auth import _save_private_json
-    if inherits_default_logins():
-        path.unlink(missing_ok=True)
+    if rejected is None:
+        if inherits_default_logins():
+            path.unlink(missing_ok=True)
         return
-    if rejected is None or not path.is_file():
+    if not path.is_file():
         return
-    shared = json.loads(read_store_text(path))
+    shared, token = json.loads(read_store_text(path)), rejected.get("refresh_token")
 
     def dead(copy: Any) -> bool:
-        return (isinstance(copy, dict) and same_nous_grant(copy, rejected)
-                and copy.get("refresh_token") == rejected.get("refresh_token"))
+        return isinstance(copy, dict) and bool(token) and copy.get("refresh_token") == token
     renewal = shared.get(_SHARED_RENEWAL_KEY)
     if dead(shared):
         # An account kept beside it takes its place, as that account's next refresh would do in an empty store.

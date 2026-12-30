@@ -74,7 +74,11 @@ archive and names any item it could not include, such as one that is gone or too
 draft** adds the selected files to the chat you are drafting in, **Ask in new chat** starts a new
 draft on the machine and profile that own them, and **Continue in chat** adds them to the draft of
 the chat they came from when they share one. Files are added all together or not at all, and nothing
-is sent for you. Images can be downloaded but not added to a draft from here; links are not selectable.
+is sent for you. These buttons add files, not images; links are not selectable.
+
+You can also drag files and images from the Library onto a chat that is open beside it. Dragging a
+ticked item takes the whole selection. The items must belong to that chat's own machine and profile.
+Files keep the same check before sending, and pictures are attached like any picture you drop.
 
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; when you return to Chats you land back in the conversation you left,

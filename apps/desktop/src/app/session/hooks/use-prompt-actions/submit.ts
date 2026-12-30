@@ -2,7 +2,7 @@ import { gatewayFailureKind, JsonRpcGatewayError, type PromptSubmitResult, rando
 import { type MutableRefObject, useCallback } from 'react'
 
 import { libraryChips, refuseLibraryChipsInQueue } from '@/app/chat/composer/hooks/library-chip-queue'
-import { libraryRevisionsCurrent } from '@/app/library/library-attach'
+import { draftTarget, libraryRevisionsCurrent } from '@/app/library/library-attach'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
@@ -695,8 +695,14 @@ function noteAcceptedPromptSubmit(
  *  queue drains included (a row queued before queues refused Library chips): a send that starts now
  *  is rechecked; one the owner admits behind work would run past the check, so it is refused and the
  *  row or draft stays. */
-async function libraryChipsStopSend(attachments: ComposerAttachment[], queueAdmission: boolean): Promise<boolean> {
-  return queueAdmission ? refuseLibraryChipsInQueue(attachments) : !(await libraryRevisionsCurrent(attachments))
+async function libraryChipsStopSend(
+  attachments: ComposerAttachment[],
+  queueAdmission: boolean,
+  sendsTo: () => null | string
+): Promise<boolean> {
+  return queueAdmission
+    ? refuseLibraryChipsInQueue(attachments)
+    : !(await libraryRevisionsCurrent(attachments, () => draftTarget(sendsTo())))
 }
 
 /** A queue drain for a session other than the one on screen. */
@@ -886,7 +892,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       // Awaited only when a chip is present, so every other send still leaves in the Enter task.
-      if (libraryChips(attachments).length > 0 && (await libraryChipsStopSend(attachments, queueAdmission))) {
+      const sendsTo = () => options?.storedSessionId ?? selectedStoredSessionIdRef.current
+
+      if (libraryChips(attachments).length > 0 && (await libraryChipsStopSend(attachments, queueAdmission, sendsTo))) {
         return false
       }
 

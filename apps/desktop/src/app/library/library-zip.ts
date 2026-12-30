@@ -2,40 +2,16 @@ import { Zip, ZipPassThrough } from 'fflate'
 
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { downloadBlob } from '@/lib/download'
-import { gatewayImageProxyDataUrl, isArtifactFilePath, mediaName, resolveMediaDisplaySrc } from '@/lib/media'
+import { mediaName } from '@/lib/media'
 import { notify } from '@/store/notifications'
 
-import { downloadItem, itemOwner } from './library-actions'
+import { downloadItem } from './library-actions'
 import type { LibraryPick } from './library-attach'
+import { libraryItemBytes } from './library-bytes'
 import { librarySelectionCopy } from './library-selection-copy'
 
 /** The archive is built in memory: items past this total are left out and named. */
 const ZIP_MAX_BYTES = 512 * 1024 * 1024
-
-function bytesOfDataUrl(dataUrl: string): Uint8Array {
-  const comma = dataUrl.indexOf(',')
-
-  if (!dataUrl.startsWith('data:') || comma < 0) {
-    throw new Error('No file data')
-  }
-
-  const body = dataUrl.slice(comma + 1)
-
-  return /;base64$/i.test(dataUrl.slice(0, comma))
-    ? Uint8Array.from(atob(body), char => char.charCodeAt(0))
-    : new TextEncoder().encode(decodeURIComponent(body))
-}
-
-/** The item's bytes through the reads its preview already uses, pinned to the owner of its chat. */
-async function readPick({ chat, item }: LibraryPick): Promise<Uint8Array> {
-  const owner = { connectionId: itemOwner(chat)?.connectionId, profile: chat?.profile ?? item.profile }
-
-  if (isArtifactFilePath(item.value)) {
-    return bytesOfDataUrl(await resolveMediaDisplaySrc(item.value, owner, item.sessionId, 'open', true))
-  }
-
-  return bytesOfDataUrl(item.value.startsWith('data:') ? item.value : await gatewayImageProxyDataUrl(item.href, owner))
-}
 
 /** A flat entry name no archiver can place outside its folder, numbered when chats share one. */
 function entryName(pick: LibraryPick, taken: Set<string>): string {
@@ -89,7 +65,7 @@ export async function downloadLibraryPicks(
   // One at a time: a selection can span big files, and each is held as text and as bytes.
   for (const [index, pick] of picks.entries()) {
     try {
-      const bytes = await readPick(pick)
+      const bytes = (await libraryItemBytes(pick)).bytes
 
       if (total + bytes.length > ZIP_MAX_BYTES) {
         throw new Error('ZIP is full')

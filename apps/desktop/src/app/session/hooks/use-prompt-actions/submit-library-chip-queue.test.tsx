@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesConnection } from '@/global'
 import type { ComposerAttachment } from '@/store/composer'
 import { $notifications, clearNotifications } from '@/store/notifications'
-import { $connection } from '@/store/session'
+import { $connection, $sessions } from '@/store/session'
 
 import { actRender, Harness, type HarnessHandle } from './index-test-utils'
 
@@ -54,6 +54,7 @@ describe('a queued row with a Library chip', () => {
   afterEach(() => {
     cleanup()
     $connection.set(null)
+    $sessions.set([])
     clearNotifications()
   })
 
@@ -68,6 +69,21 @@ describe('a queued row with a Library chip', () => {
     await handle.submitText('look', { attachments: [chip], fromQueue: true })
     expect(stat).toHaveBeenCalledTimes(2)
     expect(requests).toContain('prompt.submit')
+  })
+
+  it("is checked against the owner of the chat it is sent to, not the main view's", async () => {
+    $sessions.set([{ id: 'split-chat', profile: 'work' }] as never)
+    const { handle, requests } = await renderSubmit()
+    const work = { ...chip, libraryRevision: { ...chip.libraryRevision!, owner: { connectionId: 'local', profile: 'work' } } }
+    const options = { fromQueue: true, sessionId: 'split-runtime', storedSessionId: 'split-chat' }
+
+    // The split's own file reaches its recheck; the main view's profile does not get into the split.
+    stat.mockResolvedValueOnce({ stamp: 'v2' })
+    expect(await handle.submitText('look', { ...options, attachments: [work] })).toBe(false)
+    expect(stat).toHaveBeenCalledTimes(1)
+    expect(await handle.submitText('look', { ...options, attachments: [chip] })).toBe(false)
+    expect(stat).toHaveBeenCalledTimes(1)
+    expect(requests).not.toContain('prompt.submit')
   })
 
   it('is refused before the owner admits it to its queue', async () => {

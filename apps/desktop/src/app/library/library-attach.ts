@@ -24,6 +24,7 @@ import {
 } from '@/store/profile'
 import { $connection, $selectedStoredSessionId, $sessions, resolveComposerSessionKey } from '@/store/session'
 
+import { libraryItemBytes } from './library-bytes'
 import { libraryCopy } from './library-copy'
 import { librarySelectionCopy } from './library-selection-copy'
 
@@ -68,14 +69,15 @@ function newChatRoute(): Route {
   return fresh ? { connectionId: fresh.connectionId, profile: normalizeProfileKey(fresh.profile) } : ambientRoute()
 }
 
-/** The main composer's draft and the machine/profile its send goes to: the selected chat's owner,
- *  else the owner a new chat would get. */
-export function mainDraftTarget(): { key: null | string; route: Route } {
-  const key = resolveComposerSessionKey($selectedStoredSessionId.get(), $sessions.get())
+/** A chat's draft and the machine/profile its send goes to: the chat's own owner, whether it is in
+ *  the main view or a split; with no chat, the owner a new one would get. */
+export function draftTarget(storedSessionId: null | string): { key: null | string; route: Route } {
+  const key = resolveComposerSessionKey(storedSessionId, $sessions.get())
 
   if (key) {
     const ambient = ambientRoute()
-    const owner = sessionFileOwnerScope(key)
+    // A split is filed under its own id, which a resumed chat's draft key can differ from.
+    const owner = (storedSessionId && sessionFileOwnerScope(storedSessionId)) || sessionFileOwnerScope(key)
 
     return {
       key,
@@ -87,6 +89,11 @@ export function mainDraftTarget(): { key: null | string; route: Route } {
 
   return { key: null, route: newChatRoute() }
 }
+
+const mainDraftTarget = () => draftTarget($selectedStoredSessionId.get())
+
+const sameTarget = (a: ReturnType<typeof draftTarget>, b: ReturnType<typeof draftTarget>) =>
+  a.key === b.key && routeKey(a.route) === routeKey(b.route)
 
 const statOnOwner = (path: string, revision: Pick<LibraryRevision, 'owner' | 'sessionId'>) =>
   desktopFsGatewayApi<FileStat>('stat', path, { owner: revision.owner, sessionId: revision.sessionId })
@@ -241,6 +248,84 @@ export async function attachLibraryPicksToDraft(picks: readonly LibraryPick[]): 
   return chips ? commitToMainDraft(chips, target.key, owner) : false
 }
 
+/** An image model input takes these bytes; an SVG or icon is a file the agent reads instead. */
+const sendsAsImage = (item: ArtifactRecord) =>
+  item.kind === 'image' && !/^data:image\/(svg|x-icon)|\.(svg|ico)$/i.test(item.value)
+
+/** The composer a drop landed on. */
+export interface LibraryDropDestination {
+  add: (attachment: ComposerAttachment) => void
+  /** The composer's own drop pipeline, for image bytes. */
+  attachFiles: (files: { file: File; path: string }[], isCurrent: () => boolean) => unknown
+  /** False once the composer shows another draft. */
+  isCurrent: () => boolean
+  target: () => ReturnType<typeof draftTarget>
+}
+
+/** Drop Library items on a visible composer: files as `@file:` references pinned to their revision,
+ *  images as the bytes an ordinary image drop attaches. The composer's own chat must live on the
+ *  items' machine and profile. All or nothing until the composer takes over; never sends. */
+export async function dropLibraryPicks(
+  picks: readonly LibraryPick[],
+  { add, attachFiles, isCurrent, target }: LibraryDropDestination
+): Promise<boolean> {
+  const owner = sharedOwner(picks)
+  const started = target()
+  const locale = getRuntimeI18nLocale()
+
+  if (!owner) {
+    return false
+  }
+
+  const refuse = () => {
+    notify({ kind: 'warning', message: libraryCopy(locale).attach.otherOwner(owner.profile) })
+
+    return false
+  }
+
+  if (routeKey(owner) !== routeKey(started.route)) {
+    return refuse()
+  }
+
+  // An image kept inside the transcript has no path, so no revision to check.
+  const stored = picks.filter(({ item }) => isArtifactFilePath(item.value))
+  const chips = await pinPicks(stored, owner)
+
+  if (!chips) {
+    return false
+  }
+
+  let images: { file: File; path: string }[]
+
+  try {
+    images = await Promise.all(
+      picks
+        .filter(({ item }) => sendsAsImage(item) || !isArtifactFilePath(item.value))
+        .map(async pick => {
+          const { bytes, mime } = await libraryItemBytes(pick)
+
+          return { file: new File([bytes], pick.item.label, { type: mime }), path: '' }
+        })
+    )
+  } catch (error) {
+    notifyError(error, libraryCopy(locale).attach.failed)
+
+    return false
+  }
+
+  if (!isCurrent() || !sameTarget(target(), started)) {
+    return refuse()
+  }
+
+  chips.filter((_, index) => !sendsAsImage(stored[index]!.item)).forEach(add)
+
+  if (images.length > 0) {
+    await attachFiles(images, isCurrent)
+  }
+
+  return true
+}
+
 export const attachLibraryItemToDraft = (item: ArtifactRecord, chat: IndexedChat | undefined): Promise<boolean> =>
   attachLibraryPicksToDraft([{ chat, item }])
 
@@ -287,8 +372,12 @@ export async function continueWithLibraryPicks(picks: readonly LibraryPick[], op
 }
 
 /** Recheck every Library chip right before a send: a file rewritten since it was attached (or now
- *  unreadable) stops the send and keeps the draft, instead of sending a revision nobody picked. */
-export async function libraryRevisionsCurrent(attachments: readonly ComposerAttachment[]): Promise<boolean> {
+ *  unreadable) stops the send and keeps the draft, instead of sending a revision nobody picked.
+ *  `sendsTo` is the chat being sent, which for a split is not the main view's. */
+export async function libraryRevisionsCurrent(
+  attachments: readonly ComposerAttachment[],
+  sendsTo: () => ReturnType<typeof draftTarget> = mainDraftTarget
+): Promise<boolean> {
   const pinned = attachments.filter(
     (attachment): attachment is ComposerAttachment & { libraryRevision: LibraryRevision } =>
       Boolean(attachment.libraryRevision)
@@ -298,7 +387,7 @@ export async function libraryRevisionsCurrent(attachments: readonly ComposerAtta
     return true
   }
 
-  const target = mainDraftTarget()
+  const target = sendsTo()
   const destination = routeKey(target.route)
   const copy = libraryCopy(getRuntimeI18nLocale()).attach
   const foreign = pinned.find(a => routeKey(a.libraryRevision.owner) !== destination)
@@ -331,9 +420,7 @@ export async function libraryRevisionsCurrent(attachments: readonly ComposerAtta
     })
   )
 
-  const now = mainDraftTarget()
-
-  if (now.key !== target.key || routeKey(now.route) !== destination) {
+  if (!sameTarget(sendsTo(), target)) {
     notify({ kind: 'warning', message: copy.otherOwner(target.route.profile) })
 
     return false

@@ -1,5 +1,6 @@
 import {
   createContext,
+  type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
@@ -25,6 +26,7 @@ import {
   type LibraryPick
 } from './library-attach'
 import { useLibraryCopy } from './library-copy'
+import { endLibraryDrag, startLibraryDrag } from './library-drag'
 import { useLibrarySelectionCopy } from './library-selection-copy'
 import { downloadLibraryPicks } from './library-zip'
 
@@ -92,6 +94,21 @@ export function LibrarySelectionScope(props: { children: ReactNode; selection: L
       <LibrarySelectionBar />
     </SelectionContext.Provider>
   )
+}
+
+/** Makes a row or card draggable onto a visible chat: the whole selection when it is part of it,
+ *  else just this item. A link drags as an ordinary link. */
+export function useLibraryDrag(item: ArtifactRecord, chat: IndexedChat | undefined) {
+  const selection = useContext(SelectionContext)
+
+  return canSelect(item)
+    ? {
+        draggable: true,
+        onDragEnd: endLibraryDrag,
+        onDragStart: (event: ReactDragEvent<HTMLElement>) =>
+          startLibraryDrag(event.dataTransfer, selection?.ids.has(item.id) ? selection.picks : [{ chat, item }])
+      }
+    : {}
 }
 
 export function LibrarySelectBox({ item }: { item: ArtifactRecord }) {

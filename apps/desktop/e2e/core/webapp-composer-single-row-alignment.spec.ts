@@ -199,6 +199,8 @@ test('project tab: the label is cut only once the folder path has given up its r
       const name = tab.querySelector<HTMLElement>('.portal-project-tab-name')!
       const path = tab.querySelector<HTMLElement>('.portal-project-tab-path')
       const text = document.createRange()
+      const edges = tab.getBoundingClientRect()
+      const card = document.querySelector('[data-portal-composer] [data-slot="composer-surface"]')!.getBoundingClientRect()
 
       text.selectNodeContents(name)
 
@@ -206,7 +208,7 @@ test('project tab: the label is cut only once the folder path has given up its r
         // scrollWidth rounds away a sub-pixel cut; an ellipsis splits the text into two boxes.
         cut: text.getClientRects().length > 1,
         iconWidth: tab.querySelector<HTMLElement>('.codicon')!.getBoundingClientRect().width,
-        overhang: tab.getBoundingClientRect().right - tab.parentElement!.getBoundingClientRect().right,
+        overhang: Math.max(edges.right - card.right, card.left - edges.left),
         pathWidth: path?.getBoundingClientRect().width ?? 0
       }
     })
@@ -224,7 +226,11 @@ test('project tab: the label is cut only once the folder path has given up its r
     const name = page.locator('.portal-project-tab-name')
 
     await expect(name).toHaveText('Choose a project', { timeout: 120_000 })
-    await page.evaluate(() => document.fonts.ready)
+    await page.evaluate(async () => {
+      // A new chat's composer is narrower than a running conversation's.
+      document.querySelector<HTMLElement>('[data-chat-surface]')!.dataset.chatLanding = 'true'
+      await document.fonts.ready
+    })
 
     for (const width of [1280, 640, 390]) {
       await page.setViewportSize({ width, height: 840 })
@@ -242,6 +248,7 @@ test('project tab: the label is cut only once the folder path has given up its r
         const empty = await read()
 
         expect(empty.cut, `${label}: Choose a project`).toBe(false)
+        expect(empty.overhang, `${label}: the empty tab stays on the composer`).toBeLessThanOrEqual(0)
 
         await openIn('/work/a-really-long-folder-name-for-the-storefront-rewrite-project')
         await expect(name).toHaveText(/^a-really-long/)

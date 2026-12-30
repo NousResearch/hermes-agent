@@ -563,6 +563,110 @@ async def test_safe_sync_recreated_survives_rate_limit_between_mutations():
     assert calls == ["upsert"]
 
 
+_SKILL_FLAT = {
+    "name": "skill",
+    "description": "Run a Hermes skill",
+    "type": 1,
+    "options": [
+        {"type": 3, "name": "name", "description": "Which skill to run",
+         "required": True, "autocomplete": True},
+        {"type": 3, "name": "args", "description": "Optional arguments for the skill",
+         "required": False},
+    ],
+    "nsfw": False,
+    "dm_permission": True,
+    "default_member_permissions": None,
+}
+
+_SKILL_NESTED = {
+    "name": "skill",
+    "description": "Run a Hermes skill",
+    "type": 1,
+    "options": [
+        {"type": 2, "name": "media", "description": "Media skills", "options": [
+            {"type": 1, "name": "gif-search", "description": "Search for a GIF", "options": []},
+        ]},
+    ],
+    "nsfw": False,
+    "dm_permission": True,
+    "default_member_permissions": None,
+}
+
+
+@pytest.mark.asyncio
+async def test_safe_sync_recreates_flat_command_over_stale_nested_shape():
+    """A registry command still nested as subcommands cannot be PATCHed into the flat
+    argument list; it goes through the single full upsert instead."""
+    adapter, fake_http = _sync_adapter([_SKILL_FLAT], [_registry_entry(31, _SKILL_NESTED)])
+
+    summary = await adapter._safe_sync_slash_commands()
+
+    assert summary == {"total": 1, "unchanged": 0, "updated": 0, "recreated": 1,
+                       "created": 0, "deleted": 0}
+    fake_http.upsert_global_command.assert_awaited_once_with(999, _SKILL_FLAT)
+    fake_http.edit_global_command.assert_not_awaited()
+    fake_http.delete_global_command.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_safe_sync_recreates_nested_command_over_stale_flat_shape():
+    """The reverse transition (flat -> nested) takes the same upsert route."""
+    adapter, fake_http = _sync_adapter([_SKILL_NESTED], [_registry_entry(32, _SKILL_FLAT)])
+
+    summary = await adapter._safe_sync_slash_commands()
+
+    assert summary["recreated"] == 1
+    assert summary["updated"] == 0
+    fake_http.upsert_global_command.assert_awaited_once_with(999, _SKILL_NESTED)
+    fake_http.edit_global_command.assert_not_awaited()
+    fake_http.delete_global_command.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_safe_sync_edits_same_shape_option_change_in_place():
+    """A same-shape argument edit stays on the PATCH route (control)."""
+    edited = {
+        **_SKILL_FLAT,
+        "options": [
+            {"type": 3, "name": "name", "description": "Which skill to run",
+             "required": True, "autocomplete": True},
+            {"type": 3, "name": "args", "description": "Extra arguments for the skill",
+             "required": False},
+        ],
+    }
+    adapter, fake_http = _sync_adapter([edited], [_registry_entry(33, _SKILL_FLAT)])
+
+    summary = await adapter._safe_sync_slash_commands()
+
+    assert summary["updated"] == 1
+    assert summary["recreated"] == 0
+    fake_http.edit_global_command.assert_awaited_once_with(999, 33, edited)
+    fake_http.upsert_global_command.assert_not_awaited()
+    fake_http.delete_global_command.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_safe_sync_shape_recreate_upserts_without_deleting_first():
+    """A 429 on the shape-change upsert must leave the old command live, not deleted."""
+    adapter, fake_http = _sync_adapter([_SKILL_FLAT], [_registry_entry(34, _SKILL_NESTED)])
+    calls = []
+
+    async def _upsert(app_id, payload):
+        calls.append("upsert")
+        raise RuntimeError("429 Too Many Requests")
+
+    async def _delete(app_id, command_id):
+        calls.append(f"delete:{command_id}")
+
+    fake_http.upsert_global_command = _upsert
+    fake_http.delete_global_command = _delete
+
+    with pytest.raises(RuntimeError, match="429"):
+        await adapter._safe_sync_slash_commands()
+
+    assert calls == ["upsert"]
+
+
 @pytest.mark.asyncio
 async def test_post_connect_initialization_retries_fingerprint_after_timeout(tmp_path, monkeypatch):
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="test-token"))

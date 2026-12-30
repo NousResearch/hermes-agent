@@ -3,12 +3,12 @@
 ``f(){ rm "$@"; }; f -rf X`` keeps the verb in the definition and its arguments at the call, so no rule
 sees both (#150329). :func:`inline_shell_helpers` puts them together (``{ rm -rf X; }``) and the detector
 scans that text in addition to the command. Only what the call would run is added, so a harmless helper
-stays quiet. ``${1:+word}``, ``${1+word}`` and ``${1/text/new}`` with a literal text are filled in; any other
-edit counts as the argument itself (``${1%/}`` and ``${1/[a-z]/new}`` as ``$1``). Not followed: ``shift``,
-``set --``, arrays, ``<(...)`` arguments, the splitting of an unquoted ``$1``, a ``$1`` inside longer quoted
-text that the body hands to another shell, a program behind ``xargs`` or the like that reads ``$1`` as code, a
-redefinition that only some runs or a later loop pass reach, and helpers from an earlier command or a
-sourced file.
+stays quiet. ``${1:+word}``, ``${1:-word}``, both without the colon, and ``${1/text/new}`` with a literal text
+are filled in; any other edit counts as the argument itself (``${1%/}`` and ``${1/[a-z]/new}`` as ``$1``). Not
+followed: ``shift``, ``set --``, arrays, ``<(...)`` arguments, the splitting of an unquoted ``$1``, a ``$1`` inside
+longer quoted text that the body hands to another shell, a program behind ``xargs`` or the like that reads ``$1``
+as code, a loop or ``if`` piped into a helper, a redefinition that only some runs or a later loop pass reach, and
+helpers from an earlier command or a sourced file.
 """
 
 import bisect
@@ -32,12 +32,15 @@ _ALIAS_VALUE_RE = re.compile(rf"({_NAME})=(.*)", re.DOTALL)
 _PARAMETER_RE = re.compile(r"\$(?:([@*1-9])|\{([@*]|[1-9]\d{0,3}+(?!\d))"
                            r"(?::([1-9]\d{0,3}+)\}|((?:\$\{[^{}]{0,200}+\}|[^}]){0,200}+)\}))")
 _ALTERNATE_RE = re.compile(r"(:?)\+(.*)", re.DOTALL)
+_DEFAULT_RE = re.compile(r"(:?)-(.*)", re.DOTALL)
+_DEFAULT_HINT_RE = re.compile(r"\$\{[@*\d]++:?-")
 # `/text/new` and `//text/new` with a text that is no pattern and holds no quote.
 _LITERAL_EDIT_RE = re.compile(r"""/(/?)((?![#%])(?:[^\\/*?\[$`'"]|\\[^'"])++)(?:/(.*))?""", re.DOTALL)
+_PLAIN_WORD_RE = re.compile(r"[\w./:=@%+-]+")
 # Programs that read a quoted argument as code, at the call (`run bash -c "..."`, `run su - root -c "..."`)
 # or in the body (`db(){ sqlite3 app.db "$1"; }`).
 _CODE_CARRIERS = _SHELL_CARRIER_NAMES - {"."} | {
-    "su", "runuser", "env", "osascript", "powershell", "pwsh", "cmd", "sqlite3", "ssh"}
+    "su", "runuser", "env", "osascript", "powershell", "pwsh", "cmd", "sqlite3", "ssh", "flock"}
 _MAX_NESTED_HELPERS = 3
 # Enough for real helpers, and read to the end within the detector's scan budget.
 _MAX_WRITTEN_CHARS = 8_192
@@ -109,33 +112,77 @@ def _as_argument(word: str) -> str:
     """*word* as the call passes it. Text in quotes is one argument: its spaces and ``;`` become commas, or it
     would read as a command where the rules lose track of the quotes (``notify "done; ..."``). Code in ``$(...)``
     still runs and stays."""
-    if not re.search(r"['\"]", word) or "$(" in word or "`" in word:
+    if not re.search(r"['\"]", word):
         return word
-    return re.sub(r"[\s;&|()<>]", ",", word)
+    return "".join(word[i:j] if kind == "subst" else re.sub(r"[\s;&|()<>]", ",", word[i:j])
+                   for kind, i, j, _ in _scan_shell(word, subst="uq"))
 
 
-def _is_code_carrier(word: str) -> bool:
+def _is_code_carrier(word: str, after: str) -> bool:
+    """Whether *word* names a program that reads code; *after* is the word behind it."""
     # Only the part after a quoted or substituted directory counts: `"/c/Program Files"/Git/bin/bash`.
     word = re.split(r"[\"')`](?=/)", word)[-1]
     if re.search(r"\s", re.sub(r"\\.", "", word)):
         return False  # a message that ends in a path, not a program
-    return _deobfuscate_shell_word_for_detection(word).rsplit("/", 1)[-1].lower() in _CODE_CARRIERS
+    name = _deobfuscate_shell_word_for_detection(word).rsplit("/", 1)[-1].lower()
+    # `env printf ...` leaves it to the program it runs; `env -S "..."` and `env "$@"` can hold code.
+    return name in _CODE_CARRIERS and (name != "env" or bool(after) and not re.match(r"[\w./~]", after))
+
+
+def _has_code_carrier(words: list[str]) -> bool:
+    after = ""
+    for word in reversed(words):
+        if _is_code_carrier(word, after):
+            return True
+        after = word
+    return False
 
 
 def _code_spans(body: str) -> list[tuple[int, int]]:
     """Where *body* names a program that reads its arguments as code, with those arguments."""
-    return [(start, start + len(_shell_command_segment(body, start)))
-            for start, _, word in _iter_shell_command_word_spans(body) if _is_code_carrier(word)]
+    spans = []
+    for start, end, word in _iter_shell_command_word_spans(body):
+        if _is_code_carrier(word, "-"):
+            segment = _shell_command_segment(body, start)
+            if _has_code_carrier([word, *_arguments(segment, end - start)]):
+                spans.append((start, start + len(segment)))
+    return spans
+
+
+def _chosen(match: re.Match[str], words: list[str]) -> list[str]:
+    """The arguments a parameter names, before any edit."""
+    name = match[1] or match[2]
+    first = int(name if name.isdigit() else match[3] or 1) - 1
+    return words[first:first + 1] if name.isdigit() else words[first:]
+
+
+def _used_default(operand: str, chosen: list[str]) -> str | None:
+    """The word of ``${1:-word}`` or ``${1-word}`` where the shell takes it instead of the argument."""
+    default = _DEFAULT_RE.fullmatch(operand)
+    is_set = default and (any(map(_strip_shell_word_syntax, chosen)) if default[1] else chosen)
+    return default[2] if default and not is_set else None
+
+
+def _is_body_text(match: re.Match[str], words: list[str]) -> bool:
+    """Whether a parameter puts text of the body there (``"${1:+word}"``), not words of the call
+    (``"${@+"$@"}"``)."""
+    operand = match[4] or ""
+    alternate = _ALTERNATE_RE.fullmatch(operand)
+    text = alternate[2] if alternate else _used_default(operand, _chosen(match, words))
+    if text is None:
+        return False
+    word = _PARAMETER_RE.fullmatch(text.strip('"'))
+    return not word or not _expanded(word, words) or _is_body_text(word, words)
 
 
 def _expanded(match: re.Match[str], words: list[str]) -> str | None:
     """The text a parameter stands for in a call with *words*; None for a missing argument."""
-    name, operand = match[1] or match[2], match[4] or ""
-    first = int(name if name.isdigit() else match[3] or 1) - 1
-    chosen = words[first:first + 1] if name.isdigit() else words[first:]
+    name, operand, chosen = match[1] or match[2], match[4] or "", _chosen(match, words)
     if alternate := _ALTERNATE_RE.fullmatch(operand):
         is_set = any(map(_strip_shell_word_syntax, chosen)) if alternate[1] else chosen
         return _with_arguments(alternate[2], words, words) if is_set else ""
+    if (default := _used_default(operand, chosen)) is not None:
+        return _with_arguments(default, words, words)
     if not chosen and name.isdigit():
         return None
     if edit := _LITERAL_EDIT_RE.fullmatch(operand):
@@ -164,10 +211,8 @@ def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
             parts.append(body[i:j])
         else:
             resume = match.end()
-            alternate = _ALTERNATE_RE.match(match[4] or "")
-            # `"${1:+word}"` is text of the body, `"${@+"$@"}"` the call's words.
-            word = alternate and _PARAMETER_RE.fullmatch(alternate[2].strip('"'))
-            is_text = alternate and (not word or _ALTERNATE_RE.match(word[4] or "") or not _expanded(word, words))
+            # A single plain word reads the same without its quotes (`git "${1:-push}"`).
+            is_text = _is_body_text(match, words) and not _PLAIN_WORD_RE.fullmatch(chosen)
             if quote and not is_text and parts[-1] == '"' and body.startswith('"', resume):
                 parts.pop()
                 resume += 1
@@ -181,14 +226,27 @@ def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
 
 
 def _pipeline_starts(command: str, starts: list[int]) -> list[int]:
-    """For each command start, where its pipeline begins: a sink rule needs the fetch before ``| f``."""
+    """For each command start, where its pipeline begins: a sink rule needs the fetch before ``| f``, also
+    when either side is a group (``{ ...; } | f``, ``... | { f; }``)."""
     begins: list[int] = []
+    openers: list[tuple[int, int]] = []  # groups whose end is not looked up yet, with their pipeline's begin
+    ends: dict[int, int] = {}  # end of a group -> begin of its pipeline
     for start in starts:
         before = start - 1
         while before >= 0 and command[before].isspace():
             before -= 1
-        piped = begins and before > 0 and command[before] == "|" and command[before - 1] != "|"
-        begins.append(begins[-1] if piped else start)
+        begin, last, operator = start, starts[len(begins) - 1], command[max(before - 1, 0):before + 1]
+        if begins and (operator == "|&" or operator[-1:] == "|" and operator != "||"):
+            for opener, group_begin in openers:
+                if (end := _group_end(command, opener + 1)) is not None:
+                    ends[end] = group_begin
+            openers.clear()
+            begin = min(begins[-1], *(ends.get(i, start) for i in range(last, start)))
+        elif begins and before == last and command[last] in "{(" and begins[-1] < last:
+            begin = begins[-1]  # the first command of a group reads what is piped into the group
+        begins.append(begin)
+        if command[start] in "{(":
+            openers.append((start, begin))
     return begins
 
 
@@ -201,27 +259,43 @@ def _written_out(source: str, helpers: _Helpers, moment: tuple[int, bool] | None
     begins = _pipeline_starts(source, starts)
     for start, end, word in _iter_shell_command_word_spans(source):
         name = _deobfuscate_shell_word_for_detection(word)
-        if name not in helpers.found:
+        if name not in helpers.found or _FUNCTION_HEAD_RE.match(source, start):
             continue
         call = _shell_command_segment(source, start)
         pipeline = "" if as_written else source[begins[bisect.bisect_right(starts, start) - 1]:start]
         code_words = _arguments(call, end - start)
-        words = code_words if any(map(_is_code_carrier, code_words)) else [_as_argument(word) for word in code_words]
+        words = code_words if _has_code_carrier(code_words) else [_as_argument(word) for word in code_words]
         at = moment or helpers.moment(start)
         for _, body, is_function in helpers.called(name, at):
             as_code = text = body if is_function else body + call[end - start:]
-            if is_function and words:
+            if is_function and (words or _DEFAULT_HINT_RE.search(body)):
                 as_code, text = (_with_arguments(body, chosen, code_words) for chosen in (code_words, words))
             elif is_function and "|" not in pipeline:
                 continue  # nothing to fill in: the body is read where it stands
-            is_read = not as_written or any(map(_is_code_carrier, code_words)) or any(
+            is_read = not as_written or _has_code_carrier(code_words) or any(
                 not is_function or _PARAMETER_RE.search(body, *span) for span in _code_spans(body if is_function else text))
             yield pipeline + text, as_code, at, is_read
+
+
+def _joined_lines(text: str) -> str:
+    """*text* without its line continuations, as the shell reads it: a backslash-newline in single quotes or
+    in a comment is none."""
+    if "\\\n" not in text:
+        return text
+    parts = []
+    for kind, i, j, _ in _scan_shell(text, subst="uq", comments=True):
+        if kind == "subst":
+            inner = i + (1 if text[i] == "`" else 2)
+            parts.append(text[i:inner] + _joined_lines(text[inner:j - 1]) + text[j - 1:j])
+        elif kind != "esc" or text[i + 1] != "\n":
+            parts.append(text[i:j])
+    return "".join(parts)
 
 
 def inline_shell_helpers(command: str) -> str:
     """One line per distinct call in *command* of a function or alias it defines, with the call written out;
     empty when there is none. Past the limits the remaining calls stay as the command spells them."""
+    command = _joined_lines(command)
     if not _HELPER_HINT_RE.search(command):
         return ""
     helpers = _Helpers(command)

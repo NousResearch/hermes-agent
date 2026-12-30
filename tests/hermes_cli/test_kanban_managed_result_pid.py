@@ -54,9 +54,10 @@ def test_managed_exit_75_requeues_rate_limited_not_crashed(conn, bound_claim, ex
         kb._append_event(conn, tid, "worker_result", {"pid": interpreter, "claim_lock": task.claim_lock,
                          "exit_code": kb.KANBAN_RATE_LIMIT_EXIT_CODE, "last_output": ""}, run_id=task.current_run_id)
 
-    crashed = kbd.detect_crashed_workers(conn)
+    result = kbd.DispatchResult()
+    crashed = kbd.detect_crashed_workers(conn, result=result)
 
     outcome = conn.execute("SELECT outcome FROM task_runs WHERE id=?", (task.current_run_id,)).fetchone()[0]
     assert outcome == expected
-    assert (tid in kbd.detect_crashed_workers._last_rate_limited) is (expected == "rate_limited")
+    assert (tid in result.rate_limited) is (expected == "rate_limited")
     assert (tid in crashed) is (expected == "crashed")

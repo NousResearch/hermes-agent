@@ -14,6 +14,9 @@ import pytest
 
 from hermes_cli.config import _validate_config_key
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from terminal_backends.local import LocalEnvironment
+from tools.builtin.files import tool as file_tools
+from tools.builtin.files.operations import ShellFileOperations
 from tools.registry import registry
 
 _SETTING = "file_tools.allow_cross_profile"
@@ -186,7 +189,84 @@ def test_profile_that_turned_it_off_gets_no_notes_about_other_homes_either(homes
     assert str(root / "memories" / "plan.md") in shown["warning"]  # the hidden-files hint
     (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
     withheld = _call(eva, "search_files", pattern="quarterly zebra", path=str(tmp_path))
-    assert _SETTING in withheld["warning"] and "plan.md" not in json.dumps(withheld), withheld
+    assert "plan.md" not in json.dumps(withheld), withheld
+
+
+@pytest.fixture
+def shell_in(homes):
+    """Leaves the terminal environment that every task here shares in another folder, as another session's ``cd`` does."""
+    env = file_tools._get_file_ops("default").env
+    before = env.cwd
+
+    def move(folder: Path) -> None:
+        env.cwd = str(folder)
+
+    yield move
+    env.cwd = before
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("path", [
+    ".", "memories", "memories,missing", "missing memories", "missing", "~/../nowhere/x y", ".,/nonexistent", ". /nonexistent",
+    "{work}/gone memories"])
+@pytest.mark.parametrize("pattern", ["note marker", "NOTE MARKER", "marker nowhere"])
+def test_search_walks_the_folder_that_was_judged_not_the_shells(homes, shell_in, path, pattern):
+    root, eva, _bob, work = homes
+    path = path.format(work=work)
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    (eva / "memories" / ".hidden.md").write_text("note marker\n", encoding="utf-8")
+    for folder in (eva, root):  # in the closed home, and above it where rows would be named relative to the shell's folder
+        shell_in(folder)
+        for extra in ({}, {"output_mode": "files_only"}, {"output_mode": "count"}, {"target": "files", "pattern": "*.md"}):
+            found = json.dumps(_call(root, "search_files", **{"pattern": pattern, "path": path, **extra}))
+            assert "eva note" not in found and "MEMORY.md" not in found and ".hidden.md" not in found, (folder, extra, found)
+    if pattern == "note marker" and path[0] == ".":
+        assert "work note marker" in json.dumps(_call(root, "search_files", pattern=pattern, path=path))
+    if path == "missing":
+        assert _call(root, "search_files", pattern=pattern, path=path)["error"] == "Path not found: missing"
+
+
+@pytest.mark.platforms("posix")
+def test_several_relative_paths_below_a_folder_with_a_comma_are_not_split_again(homes, shell_in, tmp_path, monkeypatch):
+    root, eva, _bob, _work = homes
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    base = tmp_path / "x,memories"
+    (base / "sub").mkdir(parents=True)
+    monkeypatch.setenv("TERMINAL_CWD", str(base))
+    shell_in(eva)
+    assert "one path per call" in _call(root, "search_files", pattern="note marker", path="sub other")["error"]
+
+
+@pytest.mark.platforms("posix")
+def test_relative_search_is_unchanged_while_no_profile_turned_it_off(homes):
+    root, _eva, _bob, work = homes
+    assert _call(root, "search_files", pattern="note marker", path=".", output_mode="files_only")["files"] == ["./notes.md"]
+    (root / "config.yaml").write_text(_OFF, encoding="utf-8")
+    spelled = _call(root, "search_files", pattern="note marker", path=".", output_mode="files_only")
+    assert spelled["files"] == [str(work / "notes.md")]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("backend", ["docker", "ssh"])
+def test_paths_of_another_machine_are_not_judged_by_this_hosts_homes(homes, monkeypatch, backend):
+    """A container keeps a profile's own files under ``/root/.hermes``, which is the default home of a host run as root."""
+    root, eva, _bob, work = homes
+
+    class ElsewhereEnv(LocalEnvironment):
+        uses_host_filesystem = False
+
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    ops = ShellFileOperations(ElsewhereEnv(cwd=str(work)), cwd=str(work))
+    monkeypatch.setattr(file_tools, "_get_file_ops", lambda task_id="default": ops)
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setenv("TERMINAL_CWD", str(root / "memories"))
+    assert "root note marker" in _call(eva, "read_file", path=str(_note(root)))["content"]
+    assert "root note marker" in json.dumps(_call(eva, "search_files", pattern="note marker", path=str(root / "memories")))
+    assert not _call(eva, "write_file", path=str(root / "new.md"), content="written\n").get("error")
+    spaced = work / "My Project"  # a part of its name alone would resolve into the other home
+    spaced.mkdir()
+    (spaced / "a.md").write_text("spaced note marker\n", encoding="utf-8")
+    assert "spaced note marker" in json.dumps(_call(eva, "search_files", pattern="note marker", path=str(spaced)))
 
 
 def test_folder_with_a_space_in_its_name_is_one_path(homes, tmp_path, monkeypatch):

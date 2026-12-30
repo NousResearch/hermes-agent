@@ -32,7 +32,7 @@ class ResultPaths:
 
     @cached_property
     def _profiles(self) -> ProfileScope:
-        return ProfileScope(self._index.homes)
+        return ProfileScope(self._task_id, self._index.homes)
 
     def _folder(self, folder: str) -> str | None:
         """*folder* resolved for the task, or None when its files are not this host's to follow links in."""

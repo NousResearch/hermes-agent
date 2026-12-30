@@ -5385,6 +5385,8 @@ export interface PromptReceiptResult {
   execution_generation: number | null
   cancelled_input_ids?: string[] | null
   terminal_input_ids?: string[] | null
+  cancelled_queued_admission_ids?: string[] | null
+  cancelled_queued_input_ids?: string[] | null
   result?: unknown | null
   usage?: Record<string, unknown> | null
   steer_evidence?: 'consumed' | 'needs_confirmation' | 'unknown' | null
@@ -5411,6 +5413,8 @@ export interface AdmissionStatus {
   execution_generation: number | null
   cancelled_input_ids?: string[] | null
   terminal_input_ids?: string[] | null
+  cancelled_queued_admission_ids?: string[] | null
+  cancelled_queued_input_ids?: string[] | null
 }
 export interface PromptResolveUnknownParams {
   session_id: string
@@ -5798,6 +5802,8 @@ export interface A2aForwardResult {
   execution_generation: number | null
   cancelled_input_ids?: string[] | null
   terminal_input_ids?: string[] | null
+  cancelled_queued_admission_ids?: string[] | null
+  cancelled_queued_input_ids?: string[] | null
   session_id: string
   result: unknown | null
 }
@@ -5954,6 +5960,8 @@ export interface CanonicalPendingAdmission {
   execution_generation: number | null
   cancelled_input_ids?: string[] | null
   terminal_input_ids?: string[] | null
+  cancelled_queued_admission_ids?: string[] | null
+  cancelled_queued_input_ids?: string[] | null
   detached_hold?: CanonicalDetachedHold | null
   input_id: string
   text: string

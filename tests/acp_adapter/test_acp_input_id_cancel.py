@@ -1021,3 +1021,141 @@ async def test_older_owner_fallback_of_transferred_steer_never_interrupts_receiv
         release.set()
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
         agent._event_task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_stop_preserves_acked_queued_prompt_text_for_follow_up(owner, tmp_path, monkeypatch):
+    """Real-SessionAuthority E2E for #158471: A is running and B is queued and acked. Stop retains
+    only B (never A) and attaches it once to follow-up C; a later follow-up D is plain D."""
+    monkeypatch.chdir(tmp_path)
+    agent = await _acp(owner)
+    hold, started = asyncio.Event(), asyncio.Event()
+    handle, interrupt = owner.authority.runner._handle_message, owner.authority.interrupt
+
+    async def slow(event):
+        if event.text == 'A':
+            started.set()
+            await hold.wait()
+        return await handle(event)
+
+    async def fast(*args, **kw):
+        hold.set()
+        return await interrupt(*args, **kw)
+
+    owner.authority.runner._handle_message = slow
+    owner.authority.interrupt = fast
+    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    await asyncio.wait_for(started.wait(), 5)
+    second = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+    await async_wait_until(lambda: len(agent._inflight) == 2, timeout=5, what='both acked')
+    try:
+        await asyncio.wait_for(agent.cancel(owner.sid), 5)
+        await _settled(owner, 2)
+        await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 5)
+        assert owner.executed == ['A']
+
+        c = await asyncio.wait_for(agent.prompt([acp.text_block('C')], owner.sid), 5)
+        d = await asyncio.wait_for(agent.prompt([acp.text_block('D')], owner.sid), 5)
+        assert c.stop_reason == 'end_turn'
+        assert d.stop_reason == 'end_turn'
+        assert owner.executed == ['A', 'B\n\nUser correction/guidance after interrupt: C', 'D']
+    finally:
+        hold.set()
+        await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 5)
+        agent._event_task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_stop_preserves_tombstoned_inflight_submit_text_for_follow_up(owner, tmp_path, monkeypatch):
+    """Real-SessionAuthority E2E for #158471: B's submit is delayed until Stop tombstones it by
+    input_id before interrupting A. Follow-up C receives B's text once (never A's)."""
+    monkeypatch.chdir(tmp_path)
+    agent = await _acp(owner)
+    hold, started, sending, tombstoned = [asyncio.Event() for _ in range(4)]
+    handle, rpc, interrupt = (
+        owner.authority.runner._handle_message,
+        owner.wire.rpc,
+        owner.authority.interrupt,
+    )
+
+    async def slow(event):
+        if event.text == 'A':
+            started.set()
+            await hold.wait()
+        return await handle(event)
+
+    async def fast(*args, **kw):
+        hold.set()
+        return await interrupt(*args, **kw)
+
+    async def wire(method, **kw):
+        if method == 'prompt.submit' and kw.get('text') == 'B':
+            sending.set()
+            await tombstoned.wait()
+        result = await rpc(method, **kw)
+        if method == 'prompt.cancel' and ('input_id' in kw or 'input_ids' in kw):
+            tombstoned.set()
+        return result
+
+    owner.authority.runner._handle_message = slow
+    owner.authority.interrupt = fast
+    owner.wire.rpc = wire
+    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    await asyncio.wait_for(started.wait(), 5)
+    second = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+    await asyncio.wait_for(sending.wait(), 5)
+    try:
+        await asyncio.wait_for(agent.cancel(owner.sid), 5)
+        assert (await asyncio.wait_for(second, 5)).stop_reason == 'cancelled'
+        await _settled(owner, 1)
+        await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 5)
+
+        c = await asyncio.wait_for(agent.prompt([acp.text_block('C')], owner.sid), 5)
+        assert c.stop_reason == 'end_turn'
+        assert owner.executed == ['A', 'B\n\nUser correction/guidance after interrupt: C']
+    finally:
+        hold.set()
+        tombstoned.set()
+        await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 5)
+        agent._event_task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_close_queued_prompt_does_not_carry_text_into_reopened_session(owner, tmp_path, monkeypatch):
+    """Real-SessionAuthority E2E: closing a session cancels queued B without carrying B into a
+    reopened session's follow-up prompt C."""
+    monkeypatch.chdir(tmp_path)
+    agent = await _acp(owner)
+    hold, started = asyncio.Event(), asyncio.Event()
+    handle, interrupt = owner.authority.runner._handle_message, owner.authority.interrupt
+
+    async def slow(event):
+        if event.text == 'A':
+            started.set()
+            await hold.wait()
+        return await handle(event)
+
+    async def fast(*args, **kw):
+        hold.set()
+        return await interrupt(*args, **kw)
+
+    owner.authority.runner._handle_message = slow
+    owner.authority.interrupt = fast
+    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    await asyncio.wait_for(started.wait(), 5)
+    second = asyncio.create_task(agent.prompt([acp.text_block('B')], owner.sid))
+    await async_wait_until(lambda: len(agent._inflight) == 2, timeout=5, what='both acked')
+    try:
+        await asyncio.wait_for(agent.close_session(owner.sid), 5)
+        await _settled(owner, 2)
+        await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 5)
+        assert owner.executed == ['A']
+
+        await agent.load_session(cwd=str(tmp_path), session_id=owner.sid)
+        c = await asyncio.wait_for(agent.prompt([acp.text_block('C')], owner.sid), 5)
+        assert c.stop_reason == 'end_turn'
+        assert owner.executed == ['A', 'C']
+    finally:
+        hold.set()
+        await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 5)
+        agent._event_task.cancel()

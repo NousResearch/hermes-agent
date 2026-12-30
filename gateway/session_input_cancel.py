@@ -109,6 +109,20 @@ async def _resolve_batch_targets(
     return all_admissions, admission_to_input, cancelled_input_ids, terminal_input_ids
 
 
+def _record_cancelled_queued(
+    receipt: AdmissionReceipt,
+    aid: str,
+    admission_to_input: dict[str, str],
+    cancelled_queued_admission_ids: list[str],
+    cancelled_queued_input_ids: list[str],
+) -> None:
+    if receipt.status != 'terminal' or receipt.outcome != 'cancelled' or receipt.execution_generation is not None:
+        return
+    cancelled_queued_admission_ids.append(aid)
+    if aid in admission_to_input:
+        cancelled_queued_input_ids.append(admission_to_input[aid])
+
+
 async def cancel_batch(controls, ref: SessionRef, input_ids: list[str], admission_ids: list[str]) -> dict:
     """Resolve and cancel a batch of ``input_ids`` and ``admission_ids`` queued-first."""
     authority, actor = controls.authority, controls.actor
@@ -146,6 +160,8 @@ async def cancel_batch(controls, ref: SessionRef, input_ids: list[str], admissio
             final_receipts[aid] = receipt
 
     # Pass 1: withdraw every queued admission before interrupting any running turn.
+    cancelled_queued_admission_ids: list[str] = []
+    cancelled_queued_input_ids: list[str] = list(cancelled_input_ids)
     for aid in queued_ids:
         try:
             claimed = await authority.cancel_or_claimed(actor, ref, aid)
@@ -157,7 +173,12 @@ async def cancel_batch(controls, ref: SessionRef, input_ids: list[str], admissio
         if claimed is not None and claimed.get('generation') is not None:
             started_generations.append(claimed['generation'])
         else:
-            final_receipts[aid] = await authority.receipt(actor, ref, aid)
+            receipt = await authority.receipt(actor, ref, aid)
+            final_receipts[aid] = receipt
+            _record_cancelled_queued(
+                receipt, aid, admission_to_input,
+                cancelled_queued_admission_ids, cancelled_queued_input_ids,
+            )
 
     # Pass 2: interrupt running turns after all queued work has been withdrawn.
     for generation in dict.fromkeys(started_generations):
@@ -177,4 +198,6 @@ async def cancel_batch(controls, ref: SessionRef, input_ids: list[str], admissio
     out = asdict(_tombstone_receipt(authority, ref))
     out['cancelled_input_ids'] = list(dict.fromkeys(cancelled_input_ids))
     out['terminal_input_ids'] = list(dict.fromkeys(terminal_input_ids))
+    out['cancelled_queued_admission_ids'] = list(dict.fromkeys(cancelled_queued_admission_ids))
+    out['cancelled_queued_input_ids'] = list(dict.fromkeys(cancelled_queued_input_ids))
     return out

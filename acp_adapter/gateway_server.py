@@ -93,6 +93,10 @@ def _bypass_route():
     return {"model": model, "provider": provider}
 
 
+def _attach_interrupted_prompt(interrupted_prompt: str, guidance: str) -> str:
+    return f"{interrupted_prompt}\n\nUser correction/guidance after interrupt: {guidance}"
+
+
 def _tools_changed_notice(payload):
     """The owner re-froze this session's editor MCP tools (a changed config or changed schemas)."""
     servers = ", ".join(payload.get("mcp_servers") or []) or "none"
@@ -127,14 +131,19 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._submitting: dict[str, int] = {}
         self._closing: dict[str, int] = {}
         self._closed_sessions: set[str] = set()
-        # Session -> (content fingerprint, input_id, staged (text, attachments)) of a submit whose ack
-        # never arrived. The editor's retry (that session's next prompt, same content) reuses it, so the authority
+        # Session -> (content fingerprint, input_id, exact (text, attachments) sent) of a submit whose
+        # ack never arrived. The editor's retry (that session's next prompt, same content) reuses it, so the authority
         # returns the same admission.
         self._unacked = {}
+        self._retried_inputs: set[str] = set()
         # Session -> input_ids currently on the wire (prompt.submit in flight) or whose ack was
         # lost; Stop/Close cancels/tombstones them with owned admissions in one queued-first batch.
         self._inflight_inputs: dict[str, set[str]] = {}
         self._unacked_inputs: dict[str, set[str]] = {}
+        self._input_texts: dict[tuple[str, str], str] = {}
+        self._saved_queued_inputs: dict[str, None] = {}
+        self._cancelling: dict[str, asyncio.Event] = {}
+        self._cancelled_queued: dict[str, str] = {}
         # Input ids whose cancellation/tombstone the authority already confirmed (bounded LRU),
         # so a late transport failure on the submit RPC never resurrects a dead retry identity.
         self._cancelled_inputs: dict[str, None] = {}
@@ -347,6 +356,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._segments.clear()
         self._message_ids.clear()
         self._cut.clear()
+        self._cancelled_queued.clear()
         async with self._changed:
             # Every waiter on the old transport wakes to its ambiguous failure, even one that had
             # not yet observed ``_failure`` before it is cleared here.
@@ -509,17 +519,46 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     async def resume_session(self, cwd, session_id, mcp_servers=None, **kwargs):
         return ResumeSessionResponse(**await self._resume(cwd, session_id, mcp_servers))
 
-    async def _cancel_admission(self, session_id, admission_id):
+    def _save_cancelled_queued(self, session_id, text, *, input_id=None, admission_id=None):
+        """Retain text from a prompt cancelled before execution began, deduplicated per input/admission."""
+        if not text or not text.strip():
+            return
+        if input_id is not None:
+            if input_id in self._saved_queued_inputs:
+                return
+            self._saved_queued_inputs[input_id] = None
+            while len(self._saved_queued_inputs) > 256:
+                self._saved_queued_inputs.pop(next(iter(self._saved_queued_inputs)))
+        if admission_id is not None and (session_id, admission_id) in self._inflight:
+            self._inflight[(session_id, admission_id)] = None
+        existing = self._cancelled_queued.get(session_id)
+        self._cancelled_queued[session_id] = f"{existing}\n\n{text}" if existing else text
+
+    async def _wait_for_cancel(self, session_id):
+        # session/cancel is a notification: the editor need not wait before sending a follow-up.
+        while done := self._cancelling.get(session_id):
+            await done.wait()
+
+    async def _cancel_admission(self, session_id, admission_id, *, retain_cancelled=False, stop_event=None):
+        key = (session_id, admission_id)
+        # Completion can retire this entry before the cancel RPC returns.
+        text, link = self._inflight.get(key), self._link
         client = await self._client()
         # Cancel our own admission on the owner; another surface's running turn is not ours to
         # interrupt. Never escalate a ``stale_generation`` refusal to ``session.interrupt``: the
         # owner already interrupts when this admission owns the started turn, and refuses with
         # ``stale_generation`` when it already settled or was steered into another surface's turn.
         try:
-            await client.rpc("prompt.cancel", session_id=session_id, admission_id=admission_id)
+            receipt = await client.rpc("prompt.cancel", session_id=session_id, admission_id=admission_id)
         except GatewayClientError as exc:
             if str(exc) != "stale_generation":
                 raise
+            return
+        if (retain_cancelled and self._link == link and isinstance(receipt, dict)
+                and (stop_event is None or not stop_event.is_set()) and not self._is_closed(session_id)
+                and receipt.get("status") == "terminal" and receipt.get("outcome") == "cancelled"
+                and receipt.get("execution_generation") is None):
+            self._save_cancelled_queued(session_id, text, admission_id=admission_id)
 
     @staticmethod
     def _discard_input(mapping: dict[str, set], session_id: str, item: object) -> None:
@@ -571,7 +610,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             *([retained[1]] if retained is not None else []),
         ]))
 
-    async def _cancel_legacy_fallback(self, client, session_id, input_ids, owned):
+    async def _cancel_legacy_fallback(self, client, session_id, input_ids, owned,
+                                      *, retain_cancelled=False, stop_event=None):
         """Fallback for older owners without ``input_ids``/``admission_ids`` support: scope
         deferred cancel per still-in-flight ``input_id`` and cancel resolved admissions
         queued-first (classified by ``prompt.receipt`` when more than one is targeted)."""
@@ -610,16 +650,61 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                             status = None
                         (queued_ids if status == "queued" else other_ids).append(aid)
                     for admission_id in queued_ids:
-                        await self._cancel_admission(session_id, admission_id)
+                        await self._cancel_admission(
+                            session_id, admission_id, retain_cancelled=retain_cancelled, stop_event=stop_event,
+                        )
                 else:
                     other_ids.extend(pending)
         finally:
             gate.set()
             self._discard_input(self._legacy_queued_done, session_id, gate)
         for admission_id in other_ids:
-            await self._cancel_admission(session_id, admission_id)
+            await self._cancel_admission(
+                session_id, admission_id, retain_cancelled=retain_cancelled, stop_event=stop_event,
+            )
 
-    async def _cancel_session_work(self, session_id, *, tolerate_not_found=False, extra_admission=None):
+    def _snapshot_cancel_texts(self, session_id, input_ids, owned):
+        # Snapshot texts before awaiting: completion or submit unwind can pop them while RPC is in flight.
+        retained_unacked = self._unacked.get(session_id)
+        input_texts: dict[str, str] = {}
+        for iid in input_ids:
+            text = self._input_texts.get((session_id, iid))
+            if text is None and retained_unacked is not None and retained_unacked[1] == iid:
+                text = retained_unacked[2][0]
+            if text:
+                input_texts[iid] = text
+        admission_texts = {
+            aid: self._inflight.get((session_id, aid))
+            for sid, aid in self._inflight
+            if sid == session_id and aid in owned
+        }
+        aid_to_input = {aid: iid for iid, aid in self._input_admissions.items()}
+        return input_texts, admission_texts, aid_to_input
+
+    def _retain_cancelled_queued(
+        self, session_id, receipt, input_texts, admission_texts, aid_to_input, *, link, stop_event,
+    ):
+        if (self._link != link or self._is_closed(session_id)
+                or (stop_event is not None and stop_event.is_set())):
+            return
+        queued_aids = set(receipt.get("cancelled_queued_admission_ids") or ())
+        queued_iids = set(receipt.get("cancelled_queued_input_ids") or ())
+        saved_aids: set[str] = set()
+        saved_iids: set[str] = set()
+        for aid, text in admission_texts.items():
+            if aid in queued_aids and text and text.strip():
+                iid = aid_to_input.get(aid)
+                self._save_cancelled_queued(session_id, text, input_id=iid, admission_id=aid)
+                saved_aids.add(aid)
+                if iid is not None:
+                    saved_iids.add(iid)
+        for iid, text in input_texts.items():
+            aid = self._input_admissions.get(iid)
+            if iid in queued_iids and iid not in saved_iids and aid not in saved_aids:
+                self._save_cancelled_queued(session_id, text, input_id=iid, admission_id=aid)
+
+    async def _cancel_session_work(self, session_id, *, tolerate_not_found=False, extra_admission=None,
+                                   retain_cancelled=False, stop_event=None):
         """Cancel all ACP-owned work for *session_id* (unacked/in-flight input_ids + owned
         admissions) and a running turn the gateway started itself, queued-first on the authority,
         falling back cleanly on older owners."""
@@ -632,6 +717,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         input_ids = self._session_input_ids(session_id)
         if not input_ids and not owned:
             return
+        link = self._link
+        input_texts, admission_texts, aid_to_input = self._snapshot_cancel_texts(session_id, input_ids, owned)
         client = await self._client()
         params: dict[str, object] = {"session_id": session_id}
         if input_ids:
@@ -646,7 +733,10 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                     self._mark_input_cancelled(session_id, iid)
                 return
             if str(exc) == "invalid_params":
-                await self._cancel_legacy_fallback(client, session_id, input_ids, owned)
+                await self._cancel_legacy_fallback(
+                    client, session_id, input_ids, owned,
+                    retain_cancelled=retain_cancelled, stop_event=stop_event,
+                )
                 return
             raise
         if isinstance(receipt, dict):
@@ -667,12 +757,23 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             elif receipt.get("status") == "terminal":
                 for iid in input_ids:
                     self._discard_input(self._unacked_inputs, session_id, iid)
+            if retain_cancelled:
+                self._retain_cancelled_queued(
+                    session_id, receipt, input_texts, admission_texts, aid_to_input,
+                    link=link, stop_event=stop_event,
+                )
 
     async def cancel(self, session_id, **kwargs):
-        session_id = self._aliases.get(session_id, session_id)
-        if session_id not in self._snapshots:
-            raise GatewayClientError("not_found")
-        await self._cancel_session_work(session_id)
+        session_id = self._held_session(session_id)
+        if session_id in self._cancelling:
+            return
+        done = self._cancelling[session_id] = asyncio.Event()
+        try:
+            await self._cancel_session_work(session_id, retain_cancelled=True, stop_event=done)
+        finally:
+            if self._cancelling.get(session_id) is done:
+                self._cancelling.pop(session_id)
+            done.set()
 
     async def close_session(self, session_id, **kwargs):
         """``session/close``: the editor is done with this thread but keeps running. Cancel our work in it
@@ -698,6 +799,9 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                     self._lost[admission_id] = GatewayClientError("session_closed")
                 snapshot = self._snapshots.pop(session_id, None)
                 self._closed_sessions.add(session_id)
+                self._cancelled_queued.pop(session_id, None)
+                if stop := self._cancelling.pop(session_id, None):
+                    stop.set()
                 self._changed.notify_all()
             if snapshot is None:
                 return CloseSessionResponse()
@@ -952,6 +1056,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     async def _submit_prompt(self, session_id, retry_key, input_id, staged, submit):
         self._enter_submitting(session_id)
         self._inflight_inputs.setdefault(session_id, set()).add(input_id)
+        self._input_texts[(session_id, input_id)] = submit["text"]
         try:
             # Inside the try: a failed reconnect is as ambiguous for a retained identity as a lost ack.
             client = await self._client()
@@ -970,6 +1075,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             self._pending_cancel_inputs.discard(input_id)
             raise
         finally:
+            self._input_texts.pop((session_id, input_id), None)
             self._discard_input(self._inflight_inputs, session_id, input_id)
             await self._exit_submitting(session_id)
         self._discard_input(self._unacked_inputs, session_id, input_id)
@@ -977,8 +1083,10 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     async def prompt(self, prompt, session_id, **kwargs):
         held_id, session_id = session_id, self._aliases.get(session_id, session_id)
+        await self._wait_for_cancel(session_id)
         if session_id not in self._snapshots:
             raise GatewayClientError("not_found")
+        await self._reject_if_closed(session_id)
         if self._has_unknown(session_id) and await self._refresh_unknown_for_prompt(session_id):
             return PromptResponse(stop_reason='cancelled')
         if self._has_unknown(session_id):
@@ -991,11 +1099,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         prepared = await self._prepare_submit(session_id, prompt)
         if prepared is None:
             return PromptResponse(stop_reason='cancelled')
-        retry_key, input_id, staged = prepared
-        text, attachments = staged
-        answered, text = await self._run_slash(held_id, session_id, text) if not attachments else (False, text)
-        if answered:
-            return PromptResponse(stop_reason='end_turn')
+        retry_key, input_id, (text, attachments) = prepared
+        retry = input_id in self._retried_inputs
+        self._retried_inputs.discard(input_id)
+        if not retry:
+            answered, text = await self._resolve_prompt_text(held_id, session_id, text, attachments)
+            if answered:
+                return PromptResponse(stop_reason='end_turn')
         # ... and every prepared control's (a slash keeps its own key: apply retires the rest).
         self._mutations.retire(session_id)
         submit = {'text': text}
@@ -1003,7 +1113,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             submit['attachments'] = attachments
         await self._reject_if_closed(session_id)
         client, link, resumes, receipt = await self._submit_prompt(
-            session_id, retry_key, input_id, staged, submit,
+            session_id, retry_key, input_id, (text, attachments), submit,
         )
         if isinstance(receipt, dict) and receipt.get("status") == "terminal" and not receipt.get("admission_id"):
             # Cancelled before admission via server-side input_id tombstone.
@@ -1017,7 +1127,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         while len(self._input_admissions) > 256:
             self._input_admissions.pop(next(iter(self._input_admissions)))
         await self._reject_if_closed(session_id, admission_id)
-        self._inflight[(session_id, admission_id)] = None
+        self._inflight[(session_id, admission_id)] = text
         try:
             await self._after_ack(session_id, admission_id, link, resumes)
             if input_id in self._pending_cancel_inputs:
@@ -1079,6 +1189,20 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             raise GatewayClientError(self._unknown_recovery(session_id, admission_id))
         return admission_id
 
+    async def _resolve_prompt_text(self, held_id, session_id, text, attachments):
+        if attachments:
+            return False, text
+        command = _slash_command(text)
+        if command is not None:
+            answered, text = await self._run_slash(held_id, session_id, text)
+            if answered:
+                return True, None
+        if command in (None, 'steer') and text.strip() and (interrupted := self._cancelled_queued.pop(session_id, None)):
+            # Re-sending the exact cancelled prompt verbatim already carries its text.
+            if interrupted.strip() != text.strip():
+                text = _attach_interrupted_prompt(interrupted, text)
+        return False, text
+
     async def _run_slash(self, held_id, session_id, text):
         """Run a slash command's local half: ``(answered, text to submit)``; answered ends the prompt."""
         command = _slash_command(text)
@@ -1110,6 +1234,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         if retained is not None and retained[0] == retry_key:
             # The retry resends what the owner may already hold: the staged content and input_id are
             # reused, never prepared (a remote image fetched) a second time.
+            self._retried_inputs.add(retained[1])
             return retained
         # The editor's Stop during staging (a remote image download) cancels this staging call
         # independently of any concurrent in-flight submit, and the prompt ends without being sent.

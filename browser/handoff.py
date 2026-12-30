@@ -3,16 +3,19 @@
 Security invariants:
 - Capability tokens are 256-bit random URL-safe strings; ONLY their SHA-256 hex digest is stored
   in memory, never persisted to disk, never logged, and never returned in model-facing tool output.
-- While a handoff lease is active for a ``task_id``, agent ``browser_exec`` calls on that task fail
-  closed so the agent cannot race or observe human input while the user is typing credentials.
+- While a handoff lease is active for a ``task_id``, agent browser tools (``browser_exec``,
+  ``browser_cdp``, ``browser_dialog``, ``browser_vault``) fail closed on that task so the agent
+  cannot race or observe human input while the user is typing credentials.
 - Any secret submitted through the blind-secret endpoint is registered immediately with
-  ``agent.redact.register_vault_redaction_value`` before being written into the live CDP page, so
-  no later browser snapshot, log line, or tool return can echo the secret back to the model.
-- Completed handoffs immediately revoke the takeover token's write/control capability (with an
-  optional bounded reopen view only if explicitly created, never re-enabling an expired token).
+  ``agent.redact.register_vault_redaction_value`` inside the handoff session's exact profile home
+  before being written into the live CDP page, so no later browser snapshot, log line, or tool
+  return can echo the secret back to the model.
+- Completed handoffs immediately revoke write/control capability and serve at most a single frozen
+  snapshot captured at completion time for a hard bounded TTL (never a live camera on the tab).
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -24,11 +27,14 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
+from hermes_constants import get_hermes_home
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_HANDOFF_TIMEOUT_S = 600.0
 MIN_HANDOFF_TIMEOUT_S = 30.0
 MAX_HANDOFF_TIMEOUT_S = 1800.0
+COMPLETED_VIEW_TTL_S = 600.0
 SECURITY_DISCLOSURE = (
     "You will sign in or act inside the agent's browser session. "
     "Some sites may show a new-device alert. Passwords, codes, and cards typed here "
@@ -52,6 +58,18 @@ def _site_label(url: str, fallback: str = "") -> str:
     return "browser"
 
 
+@contextlib.contextmanager
+def _scoped_profile_home(profile_home: str):
+    """Temporarily bind the profile scope to the handoff session's owning profile."""
+    if not profile_home:
+        yield
+        return
+    from agent.runtime_scope import bind_profile_scope  # health: allow PLC0415 -- optional runtime scope binding
+
+    with bind_profile_scope(profile_home):
+        yield
+
+
 @dataclass
 class HandoffSession:
     """In-memory state for one human browser handoff."""
@@ -66,10 +84,13 @@ class HandoffSession:
     mode: str  # "takeover" | "secret"
     created_at: float
     expires_at: float
+    profile_home: str = ""
     status: str = "active"  # "active" | "completed" | "cancelled" | "expired"
     fields_filled: list[str] = field(default_factory=list)
     saved_to_vault: bool = False
     completed_by: str = ""
+    completed_snapshot: Optional[dict[str, str]] = field(default=None, repr=False)
+    completed_view_expires_at: float = 0.0
     _done_event: threading.Event = field(default_factory=threading.Event, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _on_settle: list[Callable[[HandoffSession], None]] = field(default_factory=list, repr=False)
@@ -82,7 +103,7 @@ class HandoffSession:
         if already:
             try:
                 cb(self)
-            except Exception:
+            except Exception:  # health: allow BLE001 -- settle observers must not break handoff completion
                 logger.debug("handoff settle callback error", exc_info=True)
 
     def is_active(self, *, now: Optional[float] = None) -> bool:
@@ -100,29 +121,61 @@ class HandoffSession:
         for cb in cbs:
             try:
                 cb(self)
-            except Exception:
+            except Exception:  # health: allow BLE001 -- expire observers must not break timeout path
                 logger.debug("handoff expire callback error", exc_info=True)
         return False
 
-    def complete(self, *, completed_by: str = "human") -> bool:
-        return self._settle("completed", completed_by=completed_by)
+    def can_view_completed(self, *, now: Optional[float] = None) -> bool:
+        """True only while a completed handoff is inside its hard read-only grace TTL."""
+        t = time.monotonic() if now is None else now
+        with self._lock:
+            if self.status != "completed":
+                return False
+            if t >= self.completed_view_expires_at:
+                self.completed_snapshot = None
+                return False
+            return True
+
+    def complete(
+        self,
+        *,
+        completed_by: str = "human",
+        snapshot: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        frozen: Optional[dict[str, str]] = None
+        if isinstance(snapshot, dict) and snapshot.get("ok"):
+            frozen = {
+                "url": str(snapshot.get("url") or ""),
+                "title": str(snapshot.get("title") or ""),
+                "jpeg_b64": str(snapshot.get("jpeg_b64") or ""),
+            }
+        return self._settle("completed", completed_by=completed_by, snapshot=frozen)
 
     def cancel(self, *, reason: str = "cancelled") -> bool:
         return self._settle("cancelled", completed_by=reason)
 
-    def _settle(self, new_status: str, *, completed_by: str = "") -> bool:
+    def _settle(
+        self,
+        new_status: str,
+        *,
+        completed_by: str = "",
+        snapshot: Optional[dict[str, str]] = None,
+    ) -> bool:
         with self._lock:
             if self.status != "active":
                 return False
             self.status = new_status
             self.completed_by = completed_by
+            if new_status == "completed":
+                self.completed_snapshot = snapshot
+                self.completed_view_expires_at = time.monotonic() + COMPLETED_VIEW_TTL_S
             self._done_event.set()
             cbs = list(self._on_settle)
             self._on_settle.clear()
         for cb in cbs:
             try:
                 cb(self)
-            except Exception:
+            except Exception:  # health: allow BLE001 -- settle observers must not break handoff completion
                 logger.debug("handoff settle callback error", exc_info=True)
         return True
 
@@ -188,6 +241,7 @@ class HandoffRegistry:
         mode: str = "takeover",
         session_id: str = "",
         owner_user_id: str = "",
+        profile_home: str = "",
         timeout_s: float = DEFAULT_HANDOFF_TIMEOUT_S,
     ) -> tuple[HandoffSession, str]:
         """Create a new active handoff lease; returns ``(session, raw_token)``.
@@ -201,6 +255,7 @@ class HandoffRegistry:
         token_hash = _hash_token(raw_token)
         handoff_id = f"ho_{secrets.token_hex(6)}"
         now = time.monotonic()
+        effective_home = (profile_home or "").strip() or str(get_hermes_home())
 
         sess = HandoffSession(
             handoff_id=handoff_id,
@@ -213,6 +268,7 @@ class HandoffRegistry:
             mode=clean_mode,
             created_at=now,
             expires_at=now + clamped_timeout,
+            profile_home=effective_home,
         )
 
         prev: Optional[HandoffSession] = None
@@ -233,11 +289,13 @@ class HandoffRegistry:
                 self._active_by_task.pop(sess.task_id, None)
 
     def _prune_locked(self, now: float) -> None:
-        # Retain settled summaries briefly (10 min) so the UI can show "Done", then drop.
-        cutoff = now - 600.0
+        cutoff = now - COMPLETED_VIEW_TTL_S
         stale_ids = [
             hid for hid, s in self._by_id.items()
-            if s.status != "active" and s.created_at < cutoff
+            if s.status != "active" and (
+                (s.status == "completed" and now >= s.completed_view_expires_at)
+                or (s.status != "completed" and s.created_at < cutoff)
+            )
         ]
         for hid in stale_ids:
             s = self._by_id.pop(hid, None)
@@ -287,6 +345,20 @@ class HandoffRegistry:
 
 
 HANDOFF_REGISTRY = HandoffRegistry()
+
+
+def active_handoff_refusal(task_id: Optional[str]) -> Optional[str]:
+    """Return a refusal string while a human ``browser_handoff`` lease owns ``task_id``, else None.
+
+    Shared by ``browser_exec``, ``browser_cdp``, ``browser_dialog``, and ``browser_vault`` so no
+    sibling browser tool can observe or race the tab while the user is entering credentials.
+    """
+    if HANDOFF_REGISTRY.active_for_task(task_id or "default") is not None:
+        return (
+            "A human browser_handoff session is currently active on this tab. "
+            "Wait until the user taps 'I\\'m done' before running browser tools."
+        )
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +443,37 @@ _BLIND_FILL_JS_TEMPLATE = r"""
 """
 
 
+def _save_login_to_profile_vault(supervisor: Any, payload: dict[str, str]) -> tuple[bool, str]:
+    """Save a filled login to the owning profile's encrypted VaultStore."""
+    identifier = (payload.get("identifier") or "").strip()
+    password = payload.get("password") or ""
+    if not identifier or not password:
+        return False, "Saving to Vault requires both an email/username and a password."
+    try:
+        state = supervisor.get_page_state(timeout=3.0)
+        url = str(state.get("url") or "")
+        from agent.vault_store import VaultStore, normalize_origin
+        origin = normalize_origin(url)
+        if not origin:
+            return False, "Could not determine page origin for Vault save."
+        id_type = "email" if "@" in identifier else "username"
+        store = VaultStore()
+        store.add_item(
+            kind="login",
+            label=_site_label(url),
+            secret={
+                "identifier_type": id_type,
+                "identifier": identifier,
+                "password": password,
+            },
+            origin=origin,
+        )
+        return True, ""
+    except Exception:  # health: allow BLE001 -- vault errors must never echo credential payloads
+        logger.debug("blind handoff save_to_vault failed", exc_info=True)
+        return False, "Could not save login to Vault (check Vault unlock/configuration)."
+
+
 def inject_blind_secrets_into_supervisor(
     supervisor: Any,
     *,
@@ -381,67 +484,64 @@ def inject_blind_secrets_into_supervisor(
     card_exp: str = "",
     card_cvc: str = "",
     save_to_vault: bool = False,
+    profile_home: str = "",
 ) -> dict[str, Any]:
     """Inject user-supplied secrets directly into the active CDP tab without model exposure.
 
-    Every secret value is registered with ``register_vault_redaction_value`` BEFORE injection so
-    no subsequent browser read/log can reveal it to the agent.
+    Every secret value is registered with ``register_vault_redaction_value`` inside
+    ``profile_home`` BEFORE injection so no subsequent browser read/log can reveal it.
     """
     from agent.redact import register_vault_redaction_value
 
     payload: dict[str, str] = {}
-    for key, val in (
-        ("identifier", identifier),
-        ("password", password),
-        ("code", code),
-        ("card_number", card_number),
-        ("card_exp", card_exp),
-        ("card_cvc", card_cvc),
-    ):
-        cleaned = (val or "").strip() if key != "password" else (val or "")
-        if cleaned:
-            payload[key] = cleaned
-            if key != "identifier":
-                register_vault_redaction_value(cleaned)
+    with _scoped_profile_home(profile_home):
+        for key, val in (
+            ("identifier", identifier),
+            ("password", password),
+            ("code", code),
+            ("card_number", card_number),
+            ("card_exp", card_exp),
+            ("card_cvc", card_cvc),
+        ):
+            cleaned = (val or "").strip() if key != "password" else (val or "")
+            if cleaned:
+                payload[key] = cleaned
+                if key != "identifier":
+                    register_vault_redaction_value(cleaned)
 
-    if not payload:
-        return {"ok": False, "error": "no_fields_provided", "filled_fields": [], "saved_to_vault": False}
+        if not payload:
+            return {
+                "ok": False,
+                "error": "no_fields_provided",
+                "filled_fields": [],
+                "saved_to_vault": False,
+                "save_error": "",
+            }
 
-    js = _BLIND_FILL_JS_TEMPLATE.replace("__PAYLOAD__", json.dumps(payload))
-    try:
-        res = supervisor.evaluate_runtime(js, return_by_value=True, timeout=6.0)
-    except Exception:  # health: allow BLE001 -- secret-bearing CDP boundary must never echo payload or traceback
-        return {"ok": False, "error": "cdp_fill_failed", "filled_fields": [], "saved_to_vault": False}
-
-    val = res.get("result") if isinstance(res, dict) and res.get("ok") else None
-    filled = list(val.get("filled", [])) if isinstance(val, dict) else []
-
-    saved = False
-    if save_to_vault and payload.get("password"):
+        js = _BLIND_FILL_JS_TEMPLATE.replace("__PAYLOAD__", json.dumps(payload))
         try:
-            state = supervisor.get_page_state(timeout=3.0)
-            url = state.get("url") or ""
-            from agent.vault_store import VaultStore, normalize_origin
-            origin = normalize_origin(url)
-            if origin:
-                store = VaultStore()
-                label = _site_label(url)
-                secret_entry: dict[str, str] = {"password": payload["password"]}
-                if payload.get("identifier"):
-                    secret_entry["identifier"] = payload["identifier"]
-                store.add_item(
-                    kind="login",
-                    label=label,
-                    secret=secret_entry,
-                    origin=origin,
-                )
-                saved = True
-        except Exception:
-            logger.debug("blind handoff save_to_vault skipped", exc_info=True)
+            res = supervisor.evaluate_runtime(js, return_by_value=True, timeout=6.0)
+        except Exception:  # health: allow BLE001 -- secret-bearing CDP boundary must never echo payload or traceback
+            return {
+                "ok": False,
+                "error": "cdp_fill_failed",
+                "filled_fields": [],
+                "saved_to_vault": False,
+                "save_error": "",
+            }
+
+        val = res.get("result") if isinstance(res, dict) and res.get("ok") else None
+        filled = list(val.get("filled", [])) if isinstance(val, dict) else []
+
+        saved = False
+        save_error = ""
+        if save_to_vault and payload.get("password"):
+            saved, save_error = _save_login_to_profile_vault(supervisor, payload)
 
     return {
         "ok": bool(filled),
         "filled_fields": filled,
         "saved_to_vault": saved,
+        "save_error": save_error,
         "error": "" if filled else "no_matching_inputs_found",
     }

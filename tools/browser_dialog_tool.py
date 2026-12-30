@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
+from browser.handoff import active_handoff_refusal
 from browser.supervisor import SUPERVISOR_REGISTRY
 from tools.registry import registry
 
@@ -71,6 +72,8 @@ def browser_dialog(
     task_id: Optional[str] = None,
 ) -> str:
     """Respond to a pending dialog on the active task's CDP supervisor."""
+    if handoff_block := active_handoff_refusal(task_id):
+        return json.dumps({"success": False, "error": handoff_block})
     supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
     if supervisor is None:
         return json.dumps({

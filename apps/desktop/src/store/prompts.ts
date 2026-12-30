@@ -940,9 +940,10 @@ export function sessionAwaitingInput(sessionId: string | null) {
       vaultUnlock.$all,
       vaultSave.$all,
       vaultCode.$all,
+      browserHandoff.$all,
       $deviceConsentSessions
     ],
-    (clarify, approvals, sudos, secrets, vaults, saves, codes, consents) => {
+    (clarify, approvals, sudos, secrets, vaults, saves, codes, handoffs, consents) => {
       const key = keyFor(sessionId)
 
       return Boolean(
@@ -953,6 +954,7 @@ export function sessionAwaitingInput(sessionId: string | null) {
         vaults[key] ||
         saves[key] ||
         codes[key] ||
+        handoffs[key] ||
         consents.has(key)
       )
     }
@@ -974,6 +976,7 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     vaultUnlock.reset()
     vaultSave.reset()
     vaultCode.reset()
+    browserHandoff.reset()
     dropDeviceConsents()
 
     return
@@ -985,5 +988,6 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
   vaultUnlock.clear(sessionId)
   vaultSave.clear(sessionId)
   vaultCode.clear(sessionId)
+  browserHandoff.clear(sessionId)
   dropDeviceConsents(sessionId)
 }

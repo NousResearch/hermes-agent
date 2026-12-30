@@ -35,6 +35,8 @@ import re
 import secrets
 import logging
 import time
+
+from browser.handoff import active_handoff_refusal
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -1364,6 +1366,8 @@ def _handle_vault(args: dict[str, Any], **kwargs) -> str:
     if target != "browser":
         return json.dumps({"success": False, "error_type": "invalid_target",
                            "error": "target must be 'browser' or 'preview'."})
+    if handoff_block := active_handoff_refusal(tid):
+        return json.dumps({"success": False, "error": handoff_block})
     return _fenced_page_op(tid, page_ops[action])
 
 

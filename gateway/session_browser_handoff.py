@@ -95,6 +95,11 @@ def _local_viewer_handoff_scope(turn: Any, agent: Any):
             )
             if not sess.is_active():
                 return
+            if res is None:
+                # No viewer accepted or rendered the card (disconnected / -32601 / NOT_SHOWN):
+                # fail fast instead of hanging the turn for up to timeout_s.
+                sess.cancel(reason="surface_unavailable")
+                return
             if isinstance(res, dict):
                 val = str(res.get("value") or "").strip().lower()
                 if val in ("done", "completed", "ok"):
@@ -104,13 +109,16 @@ def _local_viewer_handoff_scope(turn: Any, agent: Any):
 
         from agent.memory_provider import spawn_context_thread
 
-        spawn_context_thread(_viewer_waiter, name=f"handoff-viewer-{sess.handoff_id}", daemon=True)
+        spawn_context_thread(_viewer_waiter, name=f"handoff-viewer-{sess.handoff_id}", daemon=True).start()
 
         with human_wait_window(ctx.session_key or None):
-            return sess.wait(
+            status = sess.wait(
                 cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)),
                 heartbeat=activity_heartbeat("waiting for browser handoff"),
             )
+        if status == "cancelled" and sess.completed_by == "surface_unavailable":
+            raise HandoffPromptUnavailable
+        return status
 
     prev = get_handoff_prompt_callback()
     set_handoff_prompt_callback(prompt)

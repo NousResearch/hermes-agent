@@ -263,7 +263,7 @@ def test_telegram_3_state_handoff_card_uses_mini_app_button_and_enforces_author_
             owner_user_id="42",
         )
         res = await adapter.send_browser_handoff_prompt(
-            "1001",
+            "42",
             handoff_session=sess,
             takeover_url="https://hermes.example.ts.net/api/browser-handoff/tok123",
             is_https=True,
@@ -280,6 +280,30 @@ def test_telegram_3_state_handoff_card_uses_mini_app_button_and_enforces_author_
         assert buttons[0].web_app.url == "https://hermes.example.ts.net/api/browser-handoff/tok123"
         assert buttons[1].text == "I'm done"
         assert buttons[1].callback_data == f"{HANDOFF_DONE_PREFIX}{sess.handoff_id}"
+
+        # Group/channel chats must fail closed so other members cannot tap Take over.
+        grp_res = await adapter.send_browser_handoff_prompt(
+            "-100999",
+            handoff_session=sess,
+            takeover_url="https://hermes.example.ts.net/api/browser-handoff/tok123",
+            is_https=True,
+            user_id="42",
+            timeout_s=300,
+        )
+        assert grp_res.success is False
+
+        # HTTP-only fallback must NEVER paste the raw capability token into Telegram history.
+        sess_http, _ = HANDOFF_REGISTRY.create(task_id="task-tg-http", reason="Sign in", site="github.com")
+        http_res = await adapter.send_browser_handoff_prompt(
+            "42",
+            handoff_session=sess_http,
+            takeover_url="http://127.0.0.1:9120/api/browser-handoff/SECRET_RAW_TOK",
+            is_https=False,
+            user_id="42",
+            timeout_s=300,
+        )
+        assert http_res.success is True
+        assert "SECRET_RAW_TOK" not in adapter.sent[-1][1]
 
         # Another user tapping "I'm done" is refused.
         other_query = SimpleNamespace(
@@ -353,8 +377,112 @@ def test_handoff_supervision_mixin_rejects_invalid_events():
 
     d = _Dummy()
     assert d.dispatch_handoff_mouse("bogus", 0, 0)["error"] == "invalid_mouse_event"
+    assert d.dispatch_handoff_mouse("mousePressed", float("nan"), 0)["error"] == "invalid_mouse_coords"
     assert d.dispatch_handoff_key("bogus")["error"] == "invalid_key_event"
     assert d.dispatch_handoff_nav("rm -rf")["error"] == "invalid_nav_action"
     assert d.dispatch_handoff_text("")["error"] == "empty_text"
     assert d.get_page_state()["error"] == "no_active_page"
+
+
+def test_sibling_browser_tools_fail_closed_during_active_handoff():
+    from tools.browser_cdp_tool import browser_cdp
+    from tools.browser_dialog_tool import browser_dialog
+    from tools.browser_vault_tool import _handle_vault
+
+    sess, _tok = HANDOFF_REGISTRY.create(task_id="task-sib", reason="Sign in", site="github.com")
+    cdp_res = json.loads(browser_cdp("Runtime.evaluate", {"expression": "1"}, task_id="task-sib"))
+    dlg_res = json.loads(browser_dialog("accept", task_id="task-sib"))
+    vlt_res = json.loads(_handle_vault({"action": "fill", "handle": "h1"}, task_id="task-sib"))
+    assert "browser_handoff" in cdp_res["error"]
+    assert "browser_handoff" in dlg_res["error"]
+    assert "browser_handoff" in vlt_res["error"]
+    sess.complete()
+
+
+def test_save_to_vault_succeeds_under_profile_scope(tmp_path):
+    from agent.vault_store import VaultStore
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    profile_dir = tmp_path / "profile-a"
+    profile_dir.mkdir()
+    sup = _FakeSupervisor(url="https://github.com/login", title="Sign in")
+
+    res = inject_blind_secrets_into_supervisor(
+        sup,
+        identifier="andrew@example.com",
+        password="VaultSavedPassword!42",
+        save_to_vault=True,
+        profile_home=str(profile_dir),
+    )
+    assert res["ok"] is True
+    assert res["saved_to_vault"] is True
+    assert res["save_error"] == ""
+
+    tok = set_hermes_home_override(profile_dir)
+    try:
+        items = VaultStore().list_items()
+        assert len(items) == 1
+        assert items[0].origin == "https://github.com"
+        assert items[0].identifier == "andrew@example.com"
+        assert items[0].identifier_type == "email"
+    finally:
+        reset_hermes_home_override(tok)
+
+
+def test_completed_handoff_serves_frozen_snapshot_with_ttl_and_csp_and_rejects_bad_input(monkeypatch):
+    app = FastAPI()
+    app.include_router(handoff_router)
+    client = TestClient(app)
+
+    sup = _FakeSupervisor(url="https://github.com/org/repo/settings/hooks", title="Webhooks")
+    sess, raw_tok = HANDOFF_REGISTRY.create(task_id="task-freeze", reason="Confirm 2FA", site="github.com")
+    monkeypatch.setattr("hermes_cli.web_routers.browser_handoff._get_supervisor_for", lambda _s: sup)
+
+    # Active page carries strict CSP + frame-ancestors headers.
+    active_page = client.get(f"/api/browser-handoff/{raw_tok}")
+    assert active_page.status_code == 200
+    assert "frame-ancestors" in active_page.headers.get("content-security-policy", "")
+
+    # Non-numeric /input returns clean 400 (never unhandled 500).
+    bad = client.post(
+        f"/api/browser-handoff/{raw_tok}/input",
+        json={"type": "mouse", "event_type": "mousePressed", "x": "not-a-number", "y": 10},
+    )
+    assert bad.status_code == 400
+    assert bad.json()["error"] == "invalid_numeric_field"
+
+    # Complete captures ONE frozen snapshot; subsequent live navigation must NOT appear on reopen.
+    assert client.post(f"/api/browser-handoff/{raw_tok}/done").status_code == 200
+    sup.url = "https://private-admin.internal/secrets"
+    done_page = client.get(f"/api/browser-handoff/{raw_tok}")
+    assert done_page.status_code == 200
+    assert "github.com/org/repo/settings/hooks" in done_page.text
+    assert "private-admin.internal" not in done_page.text
+
+    # Once completed-view TTL expires, GET returns 410 Gone.
+    sess.completed_view_expires_at = time.monotonic() - 1.0
+    assert client.get(f"/api/browser-handoff/{raw_tok}").status_code == 410
+
+
+def test_local_viewer_handoff_scope_fails_fast_when_no_viewer_accepts(monkeypatch):
+    from gateway.session_browser_handoff import _local_viewer_handoff_scope
+    from tools.browser_handoff_tool import HandoffPromptUnavailable, get_handoff_prompt_callback
+
+    monkeypatch.setattr("gateway.session_server_requests.ask_viewer_result", lambda *a, **kw: None)
+    fake_live = SimpleNamespace(event_stream=object())
+    fake_auth = SimpleNamespace(sessions={"sid-1": fake_live})
+    fake_turn = SimpleNamespace(
+        _approval_owner=(fake_auth, "sid-1", 1),
+        _ctx=SimpleNamespace(session_key="sk-1"),
+    )
+    fake_agent = SimpleNamespace(_interrupt_requested=False)
+
+    sess, raw_tok = HANDOFF_REGISTRY.create(task_id="task-noviewer", reason="Login", site="github.com")
+    with _local_viewer_handoff_scope(fake_turn, fake_agent):
+        cb = get_handoff_prompt_callback()
+        assert cb is not None
+        with pytest.raises(HandoffPromptUnavailable):
+            cb(sess, raw_tok, "http://127.0.0.1:9120/api/browser-handoff/x", False)
+    assert sess.status == "cancelled"
+
 

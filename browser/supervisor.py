@@ -24,6 +24,7 @@ from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
     DialogSupervisionMixin, PendingDialog,
 )
+from browser.handoff import HANDOFF_REGISTRY
 from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
 from browser.supervisor_handoff import HandoffSupervisionMixin
 
@@ -164,6 +165,10 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, HandoffSupervisi
     def stop(self, timeout: float = 5.0) -> None:
         """Cancel the supervisor task and join the thread."""
         self._stop_requested = True
+        try:
+            HANDOFF_REGISTRY.cancel_task(self.task_id, reason="browser_closed")
+        except Exception:  # health: allow BLE001 -- shutdown must proceed even if handoff cancel fails
+            logger.debug("handoff cancel on supervisor stop failed", exc_info=True)
         loop = self._loop
         if loop is not None and loop.is_running():
             # Close the WebSocket from inside the loop so ``async for raw in self._ws``

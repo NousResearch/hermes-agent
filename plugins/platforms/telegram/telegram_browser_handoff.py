@@ -44,7 +44,7 @@ class _TelegramHandoffCard:
     loop: asyncio.AbstractEventLoop
 
 
-def _build_action_needed_text(sess: HandoffSession, *, is_https: bool, takeover_url: str) -> str:
+def _build_action_needed_text(sess: HandoffSession, *, is_https: bool) -> str:
     s = sess.public_summary()
     site = html.escape(s["site"])
     reason = html.escape(s["reason"])
@@ -58,10 +58,11 @@ def _build_action_needed_text(sess: HandoffSession, *, is_https: bool, takeover_
         f"<i>{disclosure}</i>",
     ]
     if not is_https:
+        # Never post a raw capability token into Telegram message history.
         lines.append("")
         lines.append(
-            f"<i>Tip: set <code>webapp.public_url</code> to an HTTPS URL (e.g. Tailscale Serve) "
-            f"for in-chat Telegram Mini App takeover. Local link: <code>{html.escape(takeover_url)}</code></i>"
+            "<i>In-chat Mini App takeover requires an HTTPS <code>webapp.public_url</code> "
+            "(e.g. Tailscale Serve). Open Hermes Desktop/Webapp to take over, then tap I'm done.</i>"
         )
     return "\n".join(lines)
 
@@ -123,7 +124,15 @@ class TelegramBrowserHandoffMixin:
     ) -> SendResult:
         from telegram.constants import ParseMode
 
-        text = _build_action_needed_text(handoff_session, is_https=is_https, takeover_url=takeover_url)
+        # Fail closed in group/supergroup chats: an inline WebAppInfo button in a shared room
+        # would be tappable by any group member, not just the turn's owner.
+        if not user_id or str(chat_id) != str(user_id):
+            return SendResult(
+                success=False,
+                error="Browser handoff Mini App cards are restricted to private direct messages.",
+            )
+
+        text = _build_action_needed_text(handoff_session, is_https=is_https)
         markup = _build_action_keyboard(handoff_session.handoff_id, takeover_url=takeover_url, is_https=is_https)
         pending: dict[str, str] = {}
 
@@ -160,11 +169,11 @@ class TelegramBrowserHandoffMixin:
 
     def _schedule_card_done_edit(self, handoff_id: str) -> None:
         card = self._handoff_cards().pop(handoff_id, None)
-        if card is None:
+        if card is None or card.loop.is_closed():
             return
         try:
             asyncio.run_coroutine_threadsafe(self._mark_handoff_card_done(card), card.loop)
-        except Exception:
+        except Exception:  # health: allow BLE001 -- loop teardown must not break handoff settle
             logger.debug("[%s] could not schedule handoff card edit", getattr(self, "name", "Telegram"), exc_info=True)
 
     async def _mark_handoff_card_done(self, card: _TelegramHandoffCard) -> None:

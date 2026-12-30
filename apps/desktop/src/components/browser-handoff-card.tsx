@@ -110,7 +110,7 @@ export function BrowserHandoffDialog({ sessionId }: { sessionId: string | null }
               </DialogHeader>
               <iframe
                 className="h-[70vh] w-full border-0 bg-background"
-                sandbox="allow-scripts allow-forms allow-same-origin"
+                sandbox=""
                 src={completedChip.takeoverUrl}
                 title={`Completed browser handoff for ${completedChip.site}`}
               />

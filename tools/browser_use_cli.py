@@ -16,7 +16,7 @@ import json
 import logging
 import os
 
-from browser.handoff import HANDOFF_REGISTRY
+from browser.handoff import active_handoff_refusal as _active_handoff_refusal
 import re
 import signal
 import subprocess
@@ -1121,16 +1121,6 @@ def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
         # Hashed: the harness puts part of any owner that is not plain hex into the tab's title, where the page
         # can read it.
         env["BH_OWNER"] = hashlib.sha256(conversation.encode()).hexdigest()[:20]
-
-
-def _active_handoff_refusal(task_id: Optional[str]) -> Optional[str]:
-    """Fail closed while a human browser_handoff lease owns this tab."""
-    if HANDOFF_REGISTRY.active_for_task(task_id or "default") is not None:
-        return (
-            "A human browser_handoff session is currently active on this tab. "
-            "Wait until the user taps 'I\\'m done' before running browser_exec."
-        )
-    return None
 
 
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,

@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import html
 import json
+import re
 
 from browser.handoff import SECURITY_DISCLOSURE, HandoffSession
+
+_SAFE_B64_RE = re.compile(r"^[A-Za-z0-9+/=\s]+$")
 
 _PAGE_CSS = """
   :root {
@@ -282,11 +285,13 @@ def render_expired_page(status: str = "ended") -> str:
 
 
 def render_completed_readonly_page(site: str, frame: dict) -> str:
+    raw_b64 = str(frame.get("jpeg_b64") or "")
+    safe_b64 = raw_b64 if raw_b64 and _SAFE_B64_RE.fullmatch(raw_b64) else ""
     img_html = (
-        f'<img src="data:image/jpeg;base64,{frame["jpeg_b64"]}" '
+        f'<img src="data:image/jpeg;base64,{safe_b64}" '
         'style="max-width:100%;border-radius:10px;border:1px solid #2a3342;margin-top:12px" '
         'alt="Completed browser state" />'
-        if frame.get("ok") and frame.get("jpeg_b64")
+        if safe_b64
         else ""
     )
     cur_url = html.escape(str(frame.get("url") or site))

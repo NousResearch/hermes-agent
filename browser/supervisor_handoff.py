@@ -6,8 +6,8 @@ Chromium tab the agent was just using — no duplicate browser, no conflicting C
 """
 from __future__ import annotations
 
-import base64
 import logging
+import math
 from typing import Any, Optional, TYPE_CHECKING
 
 logger = logging.getLogger(__name__)
@@ -114,7 +114,6 @@ class HandoffSupervisionMixin:
             return {
                 "ok": True,
                 "jpeg_b64": data_b64,
-                "jpeg_bytes": base64.b64decode(data_b64),
                 "url": str(val.get("url") or ""),
                 "title": str(val.get("title") or ""),
                 "width": int(val.get("width") or 1280),
@@ -143,6 +142,8 @@ class HandoffSupervisionMixin:
         """Forward a human pointer / touch / wheel event directly to CDP."""
         if event_type not in _ALLOWED_MOUSE_EVENTS:
             return {"ok": False, "error": "invalid_mouse_event"}
+        if not all(math.isfinite(float(v)) for v in (x, y, delta_x, delta_y)):
+            return {"ok": False, "error": "invalid_mouse_coords"}
         btn = button if button in _ALLOWED_MOUSE_BUTTONS else "left"
         sid = self.current_page_session()
         if not sid:

@@ -6,6 +6,10 @@
   autoPatchelfHook,
   patchelf,
   fetchpatch,
+  libx11,
+  libxi,
+  libxkbcommon,
+  libxtst,
 }:
 # The thin translation layer: pm/lock.json -> one fetched, unpacked
 # derivation per package for this nix system. Nothing here knows versions,
@@ -108,7 +112,18 @@ let
       # autoPatchelfHook rewrites the interpreter and RPATH at build time and
       # every consumer runs them on a plain NixOS host. ripgrep ships musl-
       # static and is left untouched.
-      buildInputs = [ stdenv.cc.cc.lib ];
+      buildInputs = [
+        stdenv.cc.cc.lib
+      ]
+      # cua-driver links X11 libraries beyond the common glibc +
+      # libstdc++ set, and autoPatchelfHook resolves DT_NEEDED entries
+      # from buildInputs, so they must be present at patch time.
+      ++ lib.optionals (stdenv.hostPlatform.isLinux && name == "cua-driver") [
+        libx11
+        libxi
+        libxkbcommon
+        libxtst
+      ];
       # Keep the RPATH written below byte for byte; the fixup shrinker cannot
       # tell that $ORIGIN/../lib is load-bearing.
       dontPatchELF = originRpath name;

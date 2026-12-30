@@ -536,11 +536,13 @@ def site_copy(code: str, **fields: Any) -> str:
 
 
 def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, reset_seconds: Optional[float] = None,
-                   error: Any = None) -> str:
+                   error: Any = None, account_wide: bool = False) -> str:
     """Chat copy once retries + fallback are exhausted (``max_retries_exhausted_result``). A rate
     limit whose reset window is known names it: an 8.6h plan quota is not "wait a minute" (#89401).
     A stream cut by ``agent.stream_max_lifetime`` names the setting: the provider was responding,
-    so neither waiting nor a backup provider helps."""
+    so neither waiting nor a backup provider helps. ``account_wide`` is positive proof that the
+    spent window covers the whole credential (``account_window_spent``): no model on it will be
+    served, so the copy stops advertising ``/model`` as a way out."""
     if isinstance(error, StreamLifetimeExceeded):
         return (f"The response was still streaming when agent.stream_max_lifetime ({error.cap:g}s) cut it, "
                 f"on all {attempts} attempts. Raise agent.stream_max_lifetime, or set it to 0 to turn the "
@@ -549,10 +551,13 @@ def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, rese
     lead = (_EXHAUSTED_FIRST_ATTEMPT_LEADS if first_attempt else _EXHAUSTED_LEADS).get(
         reason, _EXHAUSTED_DEFAULT_LEAD).format(label=label, attempts=attempts)
     # The free-tier cutoff (one attempt) fires on any cooldown over a minute, so it always names the reset.
+    switch = "" if account_wide else ", or switch models with /model"
     if reset_seconds is not None and (reset_seconds >= 120 or first_attempt and reset_seconds > 0):
         from agent.retry_utils import format_reset_window
         situation = (f"its usage limit resets in {format_reset_window(reset_seconds)}. "
-                     "Send /retry after that, or switch models with /model.")
+                     f"Send /retry after that{switch}.")
+    elif account_wide:
+        situation = "it looks temporarily unavailable. Send /retry after the limit resets."
     else:
         situation = f"it looks temporarily unavailable. {_NEXT_STEPS_RETRY}"
     return (

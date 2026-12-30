@@ -38,6 +38,7 @@ from agent.message_sanitization import (
 from agent.transports.chat_completions import failed_finish_reason
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
+from agent.credential_pool_model_cooldowns import account_window_spent
 from agent.turn_failure_copy import (
     _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
     provider_label_for, site_copy, stamp_failure,
@@ -881,27 +882,67 @@ def _with_delivered_partial(final_response: str, error_summary: str, delivered: 
     return f"{_delivered}\n\n{final_response}", True
 
 
-def limit_reset_epoch(agent: Any, api_error: Exception) -> Optional[float]:
-    """Epoch seconds when the provider says its limit lifts (Retry-After header, ``resets_at`` /
-    ``retry_after`` body fields, "try again in N" text) — the same datum the backoff honours."""
-    from agent.credential_pool import _parse_absolute_timestamp
+_COPY_RESET_UNSET = object()
 
-    try:
-        return _parse_absolute_timestamp(agent._extract_api_error_context(api_error).get("reset_at"))
-    except Exception:  # advisory only — never break the error path
+
+def _valid_reset_at(value: Any) -> Optional[float]:
+    """A reset instant that can be rendered: finite and inside the platform's clock range."""
+    return float(value) if isinstance(value, (int, float)) and math.isfinite(value) and 0 < value < 2**32 else None
+
+
+def _unified_plan_reset_at(api_error: Any) -> Optional[float]:
+    """The Anthropic unified plan-window reset (epoch s) when the header names a usable instant."""
+    from agent.credential_pool import _parse_absolute_timestamp
+    from agent.retry_utils import retry_error_source
+
+    headers = getattr(getattr(retry_error_source(api_error), "response", None), "headers", None)
+    if not headers:
         return None
+    value = _valid_reset_at(_parse_absolute_timestamp(headers.get("anthropic-ratelimit-unified-reset")))
+    return value if value is not None and value > time.time() else None
 
 
 # Responses for other failures can still carry rate-limit headers; a reset time only explains a limit.
 _LIMIT_REASONS = frozenset({FailoverReason.rate_limit, FailoverReason.upstream_rate_limit, FailoverReason.billing})
 
 
-def _stamp_limit_reset(result: dict[str, Any], agent: Any, api_error: Exception, classified: Any) -> None:
+def limit_reset_epoch(agent: Any, api_error: Exception) -> Optional[float]:
+    from agent.credential_pool import _parse_absolute_timestamp
+    try:
+        return _valid_reset_at(_parse_absolute_timestamp(agent._extract_api_error_context(api_error).get("reset_at")))
+    except Exception:  # health: allow BLE001 -- advisory: extractor errors must not break the error path
+        return None
+
+
+def _account_wide_plan_window(api_error: Any, classified: Any, base_url: Any) -> bool:
+    """Rate limit with a spent account-wide Claude plan window on an anthropic.com endpoint; shared by the copy and stamp."""
+    from agent.agent_runtime_helpers import extract_api_error_context
+    return (account_window_spent(extract_api_error_context(api_error))
+            and classified.reason == FailoverReason.rate_limit
+            and base_url_host_matches(str(base_url or ""), "anthropic.com"))
+
+
+def _stamp_limit_reset(result: dict[str, Any], agent: Any, api_error: Exception, classified: Any,
+                       base_url: Any = None, copy_reset_at: Any = _COPY_RESET_UNSET) -> None:
     """``failure_resets_at`` for structured clients (Desktop card: "Limit resets at HH:mm") and the
     same sentence appended to the chat text every plain surface (CLI/TUI/gateway) renders (#98852)."""
     if classified.reason not in _LIMIT_REASONS:
         return
-    resets_at = limit_reset_epoch(agent, api_error)
+    if _account_wide_plan_window(api_error, classified, base_url):
+        # Account-wide: only the unified reset names the wait; the exhausted path hands its deadline over.
+        resets_at = (_unified_plan_reset_at(api_error) if copy_reset_at is _COPY_RESET_UNSET
+                     else _valid_reset_at(copy_reset_at))
+    elif copy_reset_at is not _COPY_RESET_UNSET and copy_reset_at is not None:
+        # The exhausted copy rendered from this value; stamp the same datum so the two agree.
+        resets_at = _valid_reset_at(copy_reset_at)
+    else:
+        from agent.credential_pool import _parse_absolute_timestamp
+        try:
+            resets_at = _valid_reset_at(_parse_absolute_timestamp(
+                agent._extract_api_error_context(api_error).get("reset_at")))
+        except Exception:  # advisory only — never break the error path
+            logger.exception("limit reset stamp skipped")
+            resets_at = None
     if resets_at is None:
         return
     result["failure_resets_at"] = resets_at
@@ -1229,7 +1270,7 @@ def nonretryable_client_error_result(
     })
     if _keep_partial:
         result["partial"] = True
-    _stamp_limit_reset(result, agent, api_error, classified)
+    _stamp_limit_reset(result, agent, api_error, classified, base_url=base_url)
     if _welcome_hint and (_kind := _welcome_surface_kind(classified)):
         # The card form: the desktop renders the sign-in as a button, so no "To sign in" tail.
         _stamp_free_tier(result, _kind,
@@ -1264,6 +1305,8 @@ def max_retries_exhausted_result(
     _final_summary = agent._summarize_api_error(api_error)
     _billing_guidance = ""
     _is_billing = classified.reason == FailoverReason.billing
+    _account_wide = _account_wide_plan_window(api_error, classified, base_url)
+    _deadline = _unified_plan_reset_at(api_error) if _account_wide else classified.error_context.get("reset_at")
     if _is_billing:
         if classified.billing_unverified:
             # Ambiguous body — hedge the terminal line.
@@ -1282,7 +1325,7 @@ def max_retries_exhausted_result(
             _billing_guidance = _billing_or_entitlement_message(**_billing_kw, oauth=auth_kind(provider, agent) == "oauth")
             _print_billing_or_entitlement_guidance(agent, **_billing_kw)
     elif is_rate_limited:
-        _reset = reset_hint(api_error)
+        _reset = reset_hint(api_error, _deadline) if _account_wide else (reset_hint(api_error, _deadline) or reset_hint(api_error))
         agent._emit_diagnostic_status(TerminalFailureText(
             f"❌ Rate limited after {attempts} {'attempt' if attempts == 1 else 'retries'} — {_final_summary}"
             f"{f' (resets in {_reset})' if _reset else ''}"
@@ -1327,6 +1370,7 @@ def max_retries_exhausted_result(
     _billing_block = None
     _billing_unverified = False
     _free_tier_kind = ""
+    _copy_reset_at: Any = _COPY_RESET_UNSET
     if _is_billing:
         _billing_unverified = classified.billing_unverified
         _final_response = _billing_terminal_label(_final_summary, _billing_unverified)
@@ -1339,10 +1383,12 @@ def max_retries_exhausted_result(
     else:
         # Every surface reads final_response (the 💡 lines above are CLI-only), so the chat
         # text carries the plain what-happened + next step itself.
-        _reset_at = classified.error_context.get("reset_at")
+        _reset_at = _deadline if _deadline is not None and _deadline > time.time() else None
+        _copy_reset_at = _reset_at
         _final_response = exhausted_copy(
             classified.reason.value, label=provider_label_for(provider), attempts=attempts, error=api_error,
             summary=_final_summary, reset_seconds=_reset_at - time.time() if _reset_at else None,
+            account_wide=_account_wide,
         )
         if _welcome_hint:
             _final_response = _welcome_tier_guidance(classified, model=model, in_chat=True)
@@ -1382,7 +1428,8 @@ def max_retries_exhausted_result(
         result["partial"] = True
     # A used-up free allowance is several limits at once: the soonest reset is no promise.
     if _free_tier_kind != "rate_limited":
-        _stamp_limit_reset(result, agent, api_error, classified)
+        _stamp_limit_reset(result, agent, api_error, classified, base_url=base_url,
+                           copy_reset_at=_copy_reset_at)
     if _free_tier_kind:
         _stamp_free_tier(result, _free_tier_kind, (
             _welcome_tier_guidance(classified, model=model, in_chat=True, door=False)
@@ -1457,18 +1504,14 @@ _ZAI_POLICY_NOTES = {
 }
 
 
-def reset_hint(api_error: Exception) -> str:
-    """``"~13m"`` until the ``reset_at`` parsed from *api_error* (epoch s/ms or ISO-8601), else ``""``.
-
-    A bare "Rate limited. Waiting 60s" hides the one fact that decides whether to wait or switch
-    models (#26889): a per-minute throttle and a 13-minute plan window look identical without it."""
+def reset_hint(api_error: Exception, reset_at: Any = _COPY_RESET_UNSET) -> str:
+    """``"~13m"`` until *reset_at* (default: the error's ``reset_at``), else ``""`` (#26889)."""
     from agent.agent_runtime_helpers import extract_api_error_context
     from agent.credential_pool import _parse_absolute_timestamp
     from agent.usage_pricing import format_duration_compact
-    reset_at = extract_api_error_context(api_error).get("reset_at")
-    if reset_at is None:
-        return ""
-    remaining = (_parse_absolute_timestamp(reset_at) or 0.0) - time.time()
+    if reset_at is _COPY_RESET_UNSET:
+        reset_at = extract_api_error_context(api_error).get("reset_at")
+    remaining = (_valid_reset_at(_parse_absolute_timestamp(reset_at)) or 0.0) - time.time()
     return f"~{format_duration_compact(remaining)}" if remaining >= 1 else ""
 
 

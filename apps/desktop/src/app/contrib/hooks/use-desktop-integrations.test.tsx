@@ -9,12 +9,7 @@ import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
-import {
-  adoptNewSessionDraft,
-  clearSessionDraft,
-  stashSessionDraft,
-  takeSessionDraft
-} from '@/store/composer'
+import { adoptNewSessionDraft, clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -388,28 +383,6 @@ describe('useDesktopIntegrations', () => {
 
       // sessionRoute('remembered-session') = '/remembered-session'
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
-    })
-
-    it('opens again on the new chat left with an unsent message, also one typed while the gateway was away', () => {
-      const sessions = [session({ id: 'prior', profile: 'default' })]
-      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/prior')
-      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'prior')
-
-      // The gateway never answered: the user typed in the new chat and could not send.
-      const offline = render({ profileReady: false })
-      act(() => void window.dispatchEvent(new Event('pointerdown')))
-      stashSessionDraft(null, 'unsent text', [])
-      offline.unmount()
-
-      const reopened = render({ profileReady: true, sessions })
-      expect(navigate).not.toHaveBeenCalled()
-      expect(takeSessionDraft(null).text).toBe('unsent text')
-      reopened.unmount()
-
-      // Nothing unsent left there: the last chat reopens as before.
-      clearSessionDraft(null)
-      render({ profileReady: true, sessions })
-      expect(navigate).toHaveBeenCalledWith('/prior', { replace: true })
     })
 
     it('skips cold-start remembered-session restore on main Webapp when the hash targets an explicit new-chat draft owner', () => {

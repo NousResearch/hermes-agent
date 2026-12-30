@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { clearSessionDraft, stashSessionDraft } from '@/store/composer'
+import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { setConnectionsRegistry } from '@/store/connections'
 import { launchKeepsNewChat } from '@/store/left-on-new-chat'
@@ -13,6 +13,8 @@ import {
   pinLegacyNewChatProfile,
   pinNewChatRoute
 } from '@/store/profile'
+
+import { makeSessionInfo } from '../../../test/session-info'
 
 import { useKeptNewChat } from './use-kept-new-chat'
 import { useRememberedNavigation } from './use-remembered-navigation'
@@ -128,4 +130,41 @@ it('a chat opened in its own window leaves the unsent new chat of the main windo
 
   shown.mainWindow = true
   expect(launchKeepsNewChat()).toBe(true)
+})
+
+it('opens again on the new chat left with an unsent message, also one typed while the gateway was away', () => {
+  const navigate = vi.fn()
+
+  const open = (profileReady: boolean) =>
+    renderHook(() =>
+      useRememberedNavigation({
+        activeProfile: 'default',
+        locationPathname: '/',
+        navigate,
+        profileReady,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions: [makeSessionInfo({ id: 'prior', profile: 'default' })]
+      })
+    )
+
+  window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/prior')
+  window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'prior')
+
+  // The gateway never answered: the user typed in the new chat and could not send.
+  const offline = open(false)
+  act(() => void window.dispatchEvent(new Event('pointerdown')))
+  stashSessionDraft(null, 'unsent text', [])
+  offline.unmount()
+
+  const reopened = open(true)
+  expect(navigate).not.toHaveBeenCalled()
+  expect(takeSessionDraft(null).text).toBe('unsent text')
+  reopened.unmount()
+
+  // Nothing unsent left there: the last chat reopens as before.
+  clearSessionDraft(null)
+  open(true)
+  expect(navigate).toHaveBeenCalledWith('/prior', { replace: true })
 })

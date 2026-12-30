@@ -30,6 +30,7 @@ import re
 import sys
 import tempfile
 import time
+from typing import Any
 
 ARM, TASK_KEY, MODEL, REP = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 
@@ -96,6 +97,7 @@ from run_agent import AIAgent
 # Nous-subscription path on boxes without an OpenRouter key. Credentials are
 # resolved through the product's own auth state, never printed.
 _or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+_agent_auth: dict[str, Any]
 if _or_key:
     _agent_auth = dict(
         base_url="https://openrouter.ai/api/v1",

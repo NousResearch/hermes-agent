@@ -29,6 +29,15 @@ class ProcessTerminationMixin:
         except Exception:
             return False
 
+    @staticmethod
+    def _ignores_sigterm(pid: int) -> bool:
+        """True if ``pid`` has SIGTERM set to ignore. Read from /proc, so False off Linux."""
+        with suppress(OSError), open(f"/proc/{pid}/status", encoding="utf-8") as status:
+            for line in status:
+                if line.startswith("SigIgn:"):
+                    return bool(int(line.split()[1], 16) >> (signal.SIGTERM - 1) & 1)
+        return False
+
     @classmethod
     def _terminate_host_pid(cls, pid: int, expected_start: Optional[int] = None) -> None:
         """Terminate a host-visible PID and its descendants.
@@ -37,7 +46,8 @@ class ProcessTerminationMixin:
         it — a leaked orphan beats tree-killing someone's browser. POSIX: snapshot descendants,
         SIGTERM the parent alone so it can perform an orderly shutdown, then clean up snapshot
         descendants that survive its grace window. Survivors are SIGKILLed after a second
-        ``terminal.daemon_term_grace_seconds`` window. Windows:
+        ``terminal.daemon_term_grace_seconds`` window. A parent that ignores SIGTERM has no
+        orderly shutdown to wait for: it is frozen instead of getting the first window. Windows:
         ``taskkill /T /F`` (psutil's stale PPID links miss orphans there); ``os.kill``
         is the fallback."""
         from terminal_backends.process_registry import _IS_WINDOWS
@@ -74,6 +84,15 @@ class ProcessTerminationMixin:
         except (OSError, PermissionError):
             _sigterm_quietly()
             return
+        grace = cls._daemon_term_grace_seconds()
+        # The interactive ``bash -lic`` wrapper ignores SIGTERM. Left running, it starts the
+        # next command of ``a; b`` as soon as ``a`` is terminated. Stopped, it runs nothing more,
+        # yet stays the tree's root (no early exit notice) until the SIGKILL below.
+        frozen = grace > 0 and cls._ignores_sigterm(pid)
+        if frozen:
+            with suppress(*gone):
+                parent.suspend()
+
         # Snapshot before signalling: once the parent exits, psutil can no longer
         # reliably find children that it failed to reap.
         try:
@@ -87,8 +106,6 @@ class ProcessTerminationMixin:
         with suppress(gone):
             parent.terminate()
 
-        grace = cls._daemon_term_grace_seconds()
-
         def _wait_for_exit(targets) -> None:
             if grace <= 0:
                 return
@@ -97,7 +114,8 @@ class ProcessTerminationMixin:
                 time.sleep(0.05)
 
         # Preserve descendants during the parent's configured shutdown window.
-        _wait_for_exit([parent])
+        if not frozen:
+            _wait_for_exit([parent])
 
         # The snapshot is an anti-orphan guarantee: only descendants still alive
         # after the parent had its chance are asked to terminate themselves.
@@ -119,10 +137,10 @@ class ProcessTerminationMixin:
         # deterministic.
         if grace <= 0:
             return
-        _wait_for_exit(targets)
-        # A parent that ignored SIGTERM (the interactive ``bash -lic`` wrapper does) keeps
-        # running its script through both grace windows and can spawn children the first
-        # snapshot never saw. Re-snapshot while it is still alive: once it is SIGKILLed
+        _wait_for_exit(remaining if frozen else targets)
+        # A parent that outlived SIGTERM (a shell with a non-exiting trap, or any ignoring one
+        # off Linux) keeps running its script through both grace windows and can spawn children
+        # the first snapshot never saw. Re-snapshot while it is still alive: once it is SIGKILLed
         # they reparent to init and nothing can find them again.
         with suppress(gone):
             if cls._proc_alive(parent):

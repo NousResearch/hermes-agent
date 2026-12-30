@@ -220,7 +220,8 @@ it.each([
   { keys: ['no\x1b[13u'], answers: [['deny']] }, // text and Enter in one read
   { keys: ['no', '\r'], req: BATCH, answers: [['deny']] },
   { keys: ['\r'], answers: [['once']] }, // nothing typed: Enter confirms the highlighted row, as before
-  { keys: ['no', UP, UP, UP, '\r'], answers: [['once']] }, // moved back on purpose
+  { keys: ['no', UP, '\r'], answers: [['always']] }, // one row above Deny, picked on purpose
+  { keys: ['no\r'], answers: [['deny']] }, // the same with a plain Enter, which Ink releases once input is quiet
   { keys: ['lo', '\r'], age: EARLY, answers: [] } // the end of a message the card interrupted
 ])('text typed at a required approval never lets Enter allow it: $keys', async ({ age = LATER, answers, keys, req = COMMAND }) => {
   const onChoice = vi.fn()
@@ -248,7 +249,7 @@ it.each([
       await settle()
     }
 
-    expect(onChoice.mock.calls).toEqual(answers)
+    await vi.waitFor(() => expect(onChoice.mock.calls).toEqual(answers), 2000)
   } finally {
     clock.mockRestore()
     instance.unmount()

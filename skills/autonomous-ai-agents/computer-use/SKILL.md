@@ -1,7 +1,7 @@
 ---
 name: computer-use
 description: "Drive desktop apps using screenshots and UI controls."
-version: 2.2.0
+version: 2.3.0
 author: Francesco Bonacci (f-trycua), Hermes Agent
 license: MIT
 platforms: [macos, windows, linux]
@@ -41,6 +41,7 @@ Each cell returns an updated screenshot, window list and target. To switch, use 
 {"action":"run_steps","delivery_mode":"foreground","capture_after":true,"steps":[{"action":"click","coordinate":[80,210]},{"action":"key","keys":"ctrl+a"},{"action":"type","text":"Notes"}]}
 ```
 
+- Also single actions: `zoom` (closer crop for small text), `invoke_menu` (menu item by exact name), `clipboard_read` and `clipboard_write`. Arguments and rules are in `references/individual.md`.
 - Individual controls: when neither grouped action is available, or for a specific control not covered above, see `references/individual.md`. Individual inputs default to background. Never retry an uncertain action without observing first.
 
 ## Procedure

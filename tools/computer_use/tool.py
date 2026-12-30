@@ -31,6 +31,7 @@ from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
+from tools.computer_use.driver_actions import ACTIONS as _DRIVER_ACTIONS
 from tools.computer_use.notebook import Dialog, Notebook, binding, established, lookup
 
 if TYPE_CHECKING:
@@ -698,7 +699,7 @@ def _scroll_xy(args: dict[str, Any]) -> dict[str, Any]:
 
 def _do_click(backend, action, args, button=None, count=1, **delivery):
     return backend.click(element=args.get("element"), **_xy(args), button=button or args.get("button") or "left",
-                         click_count=count, modifiers=args.get("modifiers"), **delivery)
+                         click_count=count, modifiers=args.get("modifiers"), **delivery, **({"from_zoom": True} if args.get("from_zoom") else {}))
 
 def _do_drag(backend, action, args, **delivery):
     src, dst = args.get("from_coordinate"), args.get("to_coordinate")
@@ -1209,9 +1210,6 @@ def _do_program(backend, action, args, fence, session_id):
     return _execute_plan(backend, args, target, steps, state, output, fence, session_id)
 
 
-def _do_listing(backend, action, args, key, **_):
-    return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
-
 def _do_host_call(backend, action, args, fence, session_id):
     """In-process hosts only (``tab_switch``): run a callable inside this tool's lease, lock and fence. JSON tool
     arguments cannot carry a callable, so for a model this is an unknown action."""
@@ -1359,7 +1357,7 @@ def _summarize_gesture(action: str, args: dict[str, Any]) -> str:
 
 def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
     where = (f" element #{args['element']}" if args.get("element") is not None
-             else f" at {tuple(args['coordinate'])}" if args.get("coordinate") else "")
+             else f" at {tuple(args['coordinate'])}{' in the zoomed image' * bool(args.get('from_zoom'))}" if args.get("coordinate") else "")
     if not where and args.get("bound_label"):
         where = f" named control {args['bound_label']!r} in window {args.get('window_id')}"
     return f"{action}{where}{_summarize_gesture(action, args)}{fg}"
@@ -1398,12 +1396,10 @@ _ACTIONS: dict[str, _ActionSpec] = {
     "host_call": _ActionSpec(_do_host_call),
     "capture": _ActionSpec(_do_capture),
     "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
-    "list_apps": _ActionSpec(partial(_do_listing, key="apps")),
-    "list_windows": _ActionSpec(partial(_do_listing, key="windows")),
+    **{name: _ActionSpec(**spec) for name, spec in _DRIVER_ACTIONS.items()},
 }
-# Native input actions deliver to the backend's sticky target; `app=`, `pid=` and `window_id=` are NOT targeting
-# parameters (guards in _dispatch).
-_INPUT_ACTIONS = frozenset(a for a, s in _ACTIONS.items() if s.input)
+# What a run_steps batch may hold: pointer and keyboard input. A menu item can open a dialog the later steps never saw.
+_INPUT_ACTIONS = frozenset(a for a, s in _ACTIONS.items() if s.input and a != "invoke_menu")
 
 # Unknown actions are never aliased (no repairing bad model output), but the nearest real action is named as guidance.
 _ACTION_SUGGESTIONS = {
@@ -1422,14 +1418,14 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
                                                                  if (hint := _ACTION_SUGGESTIONS.get(str(action))) else "")})
     # app= guard: input goes to the sticky target from the last capture/focus_app and the backend drops app=
     # silently — refuse a clear mismatch rather than type into the wrong window while reporting ok:true.
-    if (spec.input and isinstance(requested_app := args.get("app"), str) and requested_app.strip()
+    if ((targeted := spec.input or action == "zoom") and isinstance(requested_app := args.get("app"), str) and requested_app.strip()
             and (mismatch := _input_target_mismatch(backend, requested_app)) is not None):
         return json.dumps({"ok": False, "action": action, "code": "input_target_mismatch", "error": (
             f"{action} would go to the current target {mismatch!r}, not {requested_app.strip()!r} "
             "— input actions always hit the sticky target from the last capture/focus_app. "
             f"Call capture(app={requested_app.strip()!r}) or focus_app first, then retry.")})
     # pid= / window_id= are dropped by the backend the same way: refuse ids that name another window.
-    if spec.input and (refusal := _input_target_id_refusal(backend, action, args)) is not None:
+    if targeted and (refusal := _input_target_id_refusal(backend, action, args)) is not None:
         return refusal
     book = getattr(backend, "notebook", None)
     page = target = None
@@ -1472,9 +1468,9 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
     if res.effect == "unverifiable":
         return {"decision": "verify_fresh_state", "hint": ("Input was delivered but not confirmed. Re-capture and check the "
                 "result BEFORE any retry — do not repeat the input on an escalation recommendation alone.")}
-    if res.code == "stale_element":  # refused before any input: the capture no longer describes the window
+    if res.code in ("stale_element", "zoom_context_missing", "menu_path_unavailable"):  # refused before any input
         return {"decision": "verify_fresh_state", "hint": (
-            "No input was sent: the element changed since the capture. Capture again and act on the new index; "
+            "No input was sent: the target is not there as described. Capture again and act on what it shows; "
             "do not retry at the old coordinates or with another delivery mode.")}
     meta = res.meta if isinstance(res.meta, dict) else {}
     # Refused before input because of what is at the target point, so the ladder's coordinate retry would click

@@ -505,8 +505,9 @@ magic-byte sniffing.
 
 Hermes applies multi-layer guardrails:
 
-- Destructive actions (click, type, drag, scroll, key, focus_app)
-  require approval through the same gate as dangerous shell commands —
+- Destructive actions (click, type, drag, scroll, key, focus_app,
+  invoke_menu) and the clipboard (reading it too, since it can hold a
+  password you copied) require approval through the same gate as dangerous shell commands —
   interactively via the CLI dialog or the messaging-platform approval
   buttons. Once/session/always grants are keyed
   `cua:<action>:<background|foreground>` and live in the shared

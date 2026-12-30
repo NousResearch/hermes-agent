@@ -178,6 +178,15 @@ export async function deleteSelection(input: PreviewInputHandle): Promise<void> 
   await pressControlKey(input, 'Delete')
 }
 
+/** Platform undo chord: Cmd+Z on macOS, Ctrl+Z elsewhere. No `char` phase. */
+export async function undoChord(input: PreviewInputHandle): Promise<void> {
+  const chord = isMacPlatform() ? ['meta'] : ['control']
+
+  input.send({ keyCode: 'z', modifiers: chord, type: 'keyDown' })
+  input.send({ keyCode: 'z', modifiers: chord, type: 'keyUp' })
+  await wait(KEY_MS)
+}
+
 /** Empty the focused field deterministically: park the caret at the tail, then
  *  Backspace `count` characters. Independent of any active selection, so it
  *  still works when a re-render has just thrown a whole-field selection away —

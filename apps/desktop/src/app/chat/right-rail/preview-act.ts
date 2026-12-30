@@ -43,6 +43,7 @@ import {
   pressKey,
   selectAll,
   typeText,
+  undoChord,
   wheelBy
 } from './preview-drive'
 import { activePreviewInput, type PreviewInputHandle } from './preview-input'
@@ -87,6 +88,22 @@ const ACT_TIMEOUT_MS = 8_000
  *  pointer there, then send real input. Actions with no single target (scroll,
  *  elements) are absent and skip it. */
 const DRIVEN: readonly string[] = ['click', 'hover', 'press', 'type']
+
+const UNDO_LIMIT = 8
+
+type LastEdit = {
+  after: string
+  cell: boolean
+  previous: string
+  ref?: string
+  scripted: boolean
+  secret: boolean
+  selector?: string
+  url: string
+}
+
+const lastEdits = new Map<string, LastEdit>()
+let activeEditTab = ''
 
 /** Verbs that put the mouse button down, and so are the only ones the pointerdown
  *  witness can speak to. `press` and `hover` never click, so demanding a witness
@@ -625,7 +642,7 @@ async function setFocusedField(
   input: PreviewInputHandle,
   text: string,
   signal?: AbortSignal
-): Promise<{ error?: string; typed: number }> {
+): Promise<{ error?: string; scripted?: boolean; typed: number }> {
   const cleared = await replaceExisting(run, input, text, signal)
 
   // Real keystrokes cleared it and typed fine — no fallback needed.
@@ -641,7 +658,7 @@ async function setFocusedField(
     return { error: cleared.error, typed: 0 }
   }
 
-  return trip.result.success ? { typed: 0 } : { error: cleared.error, typed: 0 }
+  return trip.result.success ? { scripted: true, typed: 0 } : { error: cleared.error, typed: 0 }
 }
 
 /** The outcome of one round trip into the page. `silent` is its own case on
@@ -963,6 +980,251 @@ async function aimTypedTarget(
   return { skipFieldEdit: opened.skipFieldEdit === true, typed: opened.typed ?? 0 }
 }
 
+function buildAimedValueScript(): string {
+  return `(function () {
+${preamble()}
+  var el = holder.aimed;
+  if (!el) { return JSON.stringify({ success: false }); }
+  var secret = !!(el.closest && el.closest('[data-secret]')) ||
+    ((el.getAttribute('type') || '').toLowerCase() === 'password');
+  var value = '';
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') { value = String(el.value || ''); }
+  else { value = el.textContent || ''; }
+  return JSON.stringify({
+    secret: secret,
+    success: true,
+    url: docLocation(),
+    value: secret ? '' : value
+  });
+  function docLocation() {
+    try { return document.location ? document.location.href : ''; } catch (e) { return ''; }
+  }
+})()`
+}
+
+async function readAimedValue(
+  run: PreviewScriptRunner
+): Promise<{ ok: false } | { ok: true; secret: boolean; url: string; value: string }> {
+  const trip = await runJson(run, buildAimedValueScript())
+
+  if (trip.kind !== 'answered' || !trip.result.success) {
+    return { ok: false }
+  }
+
+  const result = trip.result as { secret?: boolean; url?: string; value?: string }
+
+  return {
+    ok: true,
+    secret: result.secret === true,
+    url: String(result.url || ''),
+    value: String(result.value || '')
+  }
+}
+
+async function driveUndo(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  takeFocus: () => void
+): Promise<PreviewActResult> {
+  const last = lastEdits.get(activeEditTab)
+
+  if (!last) {
+    return { error: 'Nothing to undo: drive_preview has not edited a field on this page.', success: false }
+  }
+
+  const locate = await runJson(
+    run,
+    buildLocateScript({ kind: 'locate', ref: last.ref, selector: last.selector }, false)
+  )
+
+  if (locate.kind !== 'answered' || !locate.result.success) {
+    lastEdits.delete(activeEditTab)
+
+    return {
+      error: 'The edited element is gone, so nothing was undone. The page may have navigated or re-rendered it away.',
+      success: false
+    }
+  }
+
+  const current = await readAimedValue(run)
+
+  if (!current.ok || current.url !== last.url) {
+    lastEdits.delete(activeEditTab)
+
+    return { error: 'The page navigated after the last edit, so nothing was undone.', success: false }
+  }
+
+  if (last.secret || current.secret) {
+    return {
+      error: 'Undo is not available for a secret field, because its value is not recorded. Nothing was sent.',
+      success: false
+    }
+  }
+
+  if (current.value !== last.after) {
+    return {
+      error: 'The field changed after the last edit, so undo was not sent. That would remove a later change.',
+      success: false
+    }
+  }
+
+  if (!locate.result.point) {
+    return { error: 'Could not work out where the edited element is on screen.', success: false }
+  }
+
+  await glideTo(input, locate.result.point)
+  takeFocus()
+  await clickAt(input)
+
+  const focusError = await undoFocusError(run, input, last.cell)
+
+  if (focusError) {
+    return { error: focusError, success: false }
+  }
+
+  if (last.scripted) {
+    return {
+      error:
+        'The last edit was written by script because real keys could not clear the field, so undo may not restore it. Nothing was sent.',
+      success: false
+    }
+  }
+
+  return restoreWithUndo(run, input, last)
+}
+
+async function undoFocusError(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  cell: boolean
+): Promise<string | null> {
+  if (cell) {
+    return focusCellForUndo(run, input)
+  }
+
+  const elsewhere = await focusedElsewhere(run)
+
+  return elsewhere ? `target is not focused (${elsewhere}); nothing undone` : null
+}
+
+/** Focus the edited cell for undo without the Delete fallback, which would
+ *  change the cell before the undo chord is sent. */
+async function focusCellForUndo(run: PreviewScriptRunner, input: PreviewInputHandle): Promise<string | null> {
+  let focus = await readCellFocus(run)
+
+  if (focus.editorOpen || cellOwnsFocus(focus)) {
+    if (focus.editorOpen) {
+      return null
+    }
+
+    await pressKey(input, 'F2')
+    focus = await readCellFocus(run)
+
+    if (focus.editorOpen || cellOwnsFocus(focus)) {
+      return null
+    }
+  }
+
+  return `grid cell is not focused (${focus.tag}); nothing undone`
+}
+
+function undoStep(value: string, last: LastEdit): 'done' | 'partial' | 'unexpected' {
+  if (value === last.previous) {
+    return 'done'
+  }
+
+  // A prefix of the value we left, or of the value we are restoring, is this
+  // edit coming apart one step at a time. Anything else is an older edit or
+  // someone else's change, and another undo would go past our own.
+  if (last.after.startsWith(value) || last.previous.startsWith(value)) {
+    return 'partial'
+  }
+
+  return 'unexpected'
+}
+
+async function restoreWithUndo(
+  run: PreviewScriptRunner,
+  input: PreviewInputHandle,
+  last: LastEdit
+): Promise<PreviewActResult> {
+  let undos = 0
+  let latest = await readAimedValue(run)
+
+  while (undos < UNDO_LIMIT) {
+    const before = latest.ok ? latest.value : ''
+
+    await undoChord(input)
+    undos += 1
+    latest = await readAimedValue(run)
+
+    if (!latest.ok) {
+      return { error: 'Undo was sent, but the field could not be read back.', success: false }
+    }
+
+    const step = undoStep(latest.value, last)
+
+    if (step === 'done') {
+      lastEdits.delete(activeEditTab)
+
+      return {
+        acted: 'undid the last edit',
+        note:
+          undos === 1
+            ? 'One undo restored the previous value.'
+            : `${undos} undos were needed to restore the previous value.`,
+        success: true
+      }
+    }
+
+    if (step === 'unexpected') {
+      return {
+        error: 'Undo produced a value that is not part of the last edit, so it stopped before undoing an older change.',
+        success: false
+      }
+    }
+
+    if (latest.value === before) {
+      break
+    }
+  }
+
+  const gridNote = last.cell
+    ? ' This grid did not restore the previous cell value; grids only undo when the grid itself supports undo.'
+    : ''
+
+  return {
+    error: `Undo did not restore the previous value after ${undos} ${undos === 1 ? 'undo' : 'undos'}.` + gridNote,
+    success: false
+  }
+}
+
+async function rememberEdit(
+  run: PreviewScriptRunner,
+  action: PreviewActAction,
+  cell: boolean,
+  snapshot: Awaited<ReturnType<typeof readAimedValue>>,
+  scripted: boolean
+): Promise<void> {
+  if (!snapshot.ok) {
+    return
+  }
+
+  const after = await readAimedValue(run)
+  const secret = snapshot.secret || (after.ok && after.secret)
+
+  lastEdits.set(activeEditTab, {
+    after: secret || !after.ok ? '' : after.value,
+    cell,
+    previous: secret ? '' : snapshot.value,
+    ref: action.ref,
+    scripted,
+    secret,
+    selector: action.selector,
+    url: snapshot.url
+  })
+}
+
 /** Click the located field or cell, then replace its value with trusted keys. */
 async function driveType(
   run: PreviewScriptRunner,
@@ -993,6 +1255,8 @@ async function driveType(
     return stoppedType(signal, 0, text.length)
   }
 
+  // Record the value before a cell fallback can clear it.
+  const snapshot = await readAimedValue(run)
   const aimed = await aimTypedTarget(run, input, text, cell, signal)
 
   if (aimed.error) {
@@ -1027,6 +1291,8 @@ async function driveType(
 
     enterSent = finished.enterSent
   }
+
+  await rememberEdit(run, action, cell, snapshot, outcome.scripted === true)
 
   if (action.submit && !enterSent) {
     await pressKey(input, 'Enter')
@@ -1218,6 +1484,7 @@ export async function actOnActivePreview(
     }
 
     handle[nav]()
+    lastEdits.delete(activePreviewTabFor(owner)?.id || '')
 
     // Navigation is fire-and-forget through the webview; the new document has
     // its own refs, so the agent has to re-inventory either way.
@@ -1231,6 +1498,7 @@ export async function actOnActivePreview(
   }
 
   const tabId = activePreviewTabFor(owner)?.id
+  activeEditTab = tabId || ''
   const mayAct = tabId ? previewAccess(owner, tabId) : () => true
 
   // Asked before every script and input event: the page was looked up once, and
@@ -1312,6 +1580,14 @@ async function actWithChannels(
     }
 
     return trip.kind === 'answered' ? trip.result : { acted: typed.kind, note: NAVIGATED, success: true }
+  }
+
+  if (typed.kind === 'undo') {
+    if (!input) {
+      return { error: 'Undo needs a live page that can receive real key input.', success: false }
+    }
+
+    return driveUndo(run, input, takeFocus)
   }
 
   if (input && DRIVEN.indexOf(typed.kind) !== -1) {

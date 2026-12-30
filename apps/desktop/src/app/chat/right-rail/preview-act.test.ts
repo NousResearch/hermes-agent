@@ -1014,6 +1014,7 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     const send = vi.fn()
     const tabId = openBrowserTab()
     let selected = false
+    let undoValue: string | null = null
 
     const activeEditable = () => {
       const el = document.activeElement as HTMLElement | null
@@ -1041,6 +1042,7 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     }
 
     const typeChar = (el: HTMLElement, key: string) => {
+      undoValue = undoValue ?? readValue(el)
       const cellOnly = (el.tagName === 'TD' || el.getAttribute('role') === 'gridcell') && !el.isContentEditable
       const replace = selected || (cellOnly && readValue(el) !== '' && !el.dataset.typed)
 
@@ -1062,27 +1064,37 @@ describe('actOnActivePreview (drive_preview tool)', () => {
         return
       }
 
-      if (e.type === 'keyDown' && e.keyCode === 'a' && !!e.modifiers?.length) {
-        selected = selectWorks && readValue(el).length > 0
+      if (e.type === 'keyDown' && e.modifiers?.length) {
+        applyChord(el, e.keyCode)
 
         return
       }
 
-      if (e.type === 'keyDown' && e.keyCode === 'Delete' && (selected || el.tagName === 'TD' || el.getAttribute('role') === 'gridcell')) {
+      applyEditKey(el, e)
+    }
+
+    const applyChord = (el: HTMLElement, keyCode?: string) => {
+      if (keyCode === 'z' && undoValue !== null) {
+        writeValue(el, undoValue)
+        undoValue = null
+
+        return
+      }
+
+      selected = keyCode === 'a' ? selectWorks && readValue(el).length > 0 : false
+    }
+
+    const applyEditKey = (el: HTMLElement, e: { keyCode?: string; type: string }) => {
+      const cell = el.tagName === 'TD' || el.getAttribute('role') === 'gridcell'
+
+      if (e.type === 'keyDown' && e.keyCode === 'Delete' && (selected || cell)) {
+        undoValue = undoValue ?? readValue(el)
         writeValue(el, '')
         selected = false
-
-        return
-      }
-
-      if (e.type === 'keyDown' && e.keyCode === 'Backspace') {
+      } else if (e.type === 'keyDown' && e.keyCode === 'Backspace') {
         writeValue(el, selected ? '' : readValue(el).slice(0, -1))
         selected = false
-
-        return
-      }
-
-      if (e.type === 'char' && e.keyCode) {
+      } else if (e.type === 'char' && e.keyCode) {
         typeChar(el, e.keyCode)
       }
     }
@@ -1471,6 +1483,189 @@ describe('actOnActivePreview (drive_preview tool)', () => {
       expect(result.error).toMatch(/interrupt/i)
       expect(charKeys(page.send)).toEqual([])
       expect(cellText('b')).toBe('22')
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('refuses undo when nothing was edited', async () => {
+    const send = withDrivenPane()
+    const result = await actOnActivePreview({ kind: 'undo' })
+
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/nothing to undo/i)
+    expect(keyDowns(send)).toEqual([])
+  })
+
+  it.each([
+    ['input', '<input id="price" value="9.99" />', '#price', '12', '9.99'],
+    ['textarea', '<textarea id="note">old note</textarea>', '#note', 'new note', 'old note'],
+    ['contenteditable', '<div id="body" contenteditable="true">keep me</div>', '#body', 'new', 'keep me']
+  ])('undo restores the previous %s value after a type', async (_kind, html, selector, next, previous) => {
+    const page = withLivePage(html)
+
+    try {
+      expect((await actOnActivePreview({ kind: 'type', selector, text: next })).success).toBe(true)
+      const undone = await actOnActivePreview({ kind: 'undo' })
+      const el = document.querySelector(selector) as HTMLInputElement
+
+      expect(undone.success).toBe(true)
+      expect(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.value : el.textContent).toBe(previous)
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('refuses undo when the field changed after the last edit', async () => {
+    const page = withLivePage('<input id="price" value="9.99" />')
+
+    try {
+      expect((await actOnActivePreview({ kind: 'type', selector: '#price', text: '12' })).success).toBe(true)
+      ;(document.getElementById('price') as HTMLInputElement).value = 'someone-else'
+      const undone = await actOnActivePreview({ kind: 'undo' })
+
+      expect(undone.success).toBe(false)
+      expect(undone.error).toMatch(/later|changed after/i)
+      expect((document.getElementById('price') as HTMLInputElement).value).toBe('someone-else')
+      expect(page.send.mock.calls.some(([event]) => event.type === 'keyDown' && event.keyCode === 'z')).toBe(false)
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('stops undo when a step lands on a value that is not part of the last edit', async () => {
+    const page = withLivePage('<input id="price" value="9.99" />')
+    const inner = page.send.getMockImplementation()!
+
+    page.send.mockImplementation((event: { keyCode?: string; modifiers?: string[]; type: string }) => {
+      if (event.type === 'keyDown' && event.keyCode === 'z' && event.modifiers?.length) {
+        ;(document.getElementById('price') as HTMLInputElement).value = 'older-edit'
+
+        return
+      }
+
+      inner(event)
+    })
+
+    try {
+      expect((await actOnActivePreview({ kind: 'type', selector: '#price', text: '12' })).success).toBe(true)
+      const undone = await actOnActivePreview({ kind: 'undo' })
+
+      expect(undone.success).toBe(false)
+      expect(undone.error).toMatch(/not part of the last edit/i)
+      expect(page.send.mock.calls.filter(([event]) => event.type === 'keyDown' && event.keyCode === 'z')).toHaveLength(1)
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('refuses undo on a secret field and never returns its value', async () => {
+    const page = withLivePage('<input id="pw" type="password" value="Made-Up-Secret-123" />')
+
+    try {
+      const typed = await actOnActivePreview({ kind: 'type', selector: '#pw', text: 'Made-Up-Secret-456' })
+      const undone = await actOnActivePreview({ kind: 'undo' })
+      const blob = JSON.stringify({ typed, undone })
+
+      expect(typed.success).toBe(true)
+      expect(undone.success).toBe(false)
+      expect(undone.error).toMatch(/secret/i)
+      expect(blob).not.toContain('Made-Up-Secret')
+      expect(page.send.mock.calls.some(([event]) => event.type === 'keyDown' && event.keyCode === 'z')).toBe(false)
+    } finally {
+      page.restore()
+    }
+  })
+
+  it('sends Command+Z on macOS and Control+Z elsewhere for undo', async () => {
+    const pin = (platform: string, userAgent: string) => {
+      Object.defineProperty(window.navigator, 'platform', { configurable: true, value: platform })
+      Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: userAgent })
+    }
+
+    try {
+      pin('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')
+      const macPage = withLivePage('<input id="price" value="1" />')
+      await actOnActivePreview({ kind: 'type', selector: '#price', text: '2' })
+      await actOnActivePreview({ kind: 'undo' })
+      expect(
+        macPage.send.mock.calls.map(([event]) => event).find(event => event.type === 'keyDown' && event.keyCode === 'z')
+      ).toMatchObject({ modifiers: ['meta'] })
+      macPage.restore()
+
+      pin('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)')
+      const winPage = withLivePage('<input id="price" value="1" />')
+      await actOnActivePreview({ kind: 'type', selector: '#price', text: '2' })
+      await actOnActivePreview({ kind: 'undo' })
+      expect(
+        winPage.send.mock.calls.map(([event]) => event).find(event => event.type === 'keyDown' && event.keyCode === 'z')
+      ).toMatchObject({ modifiers: ['control'] })
+      winPage.restore()
+    } finally {
+      delete (window.navigator as { platform?: string }).platform
+      Object.defineProperty(window.navigator, 'userAgent', {
+        configurable: true,
+        value: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) jsdom/vitest'
+      })
+    }
+  })
+
+  it('reports a grid that does not undo, and restores one that does', async () => {
+    const page = withLivePage(
+      '<table><tr><td id="qty" role="gridcell" aria-label="Qty" tabindex="0">12</td></tr></table>'
+    )
+
+    try {
+      expect((await actOnActivePreview({ kind: 'type', selector: '#qty', text: '15' })).success).toBe(true)
+      const undone = await actOnActivePreview({ kind: 'undo' })
+
+      expect(undone.success).toBe(true)
+      expect(document.getElementById('qty')!.textContent).toBe('12')
+    } finally {
+      page.restore()
+    }
+
+    const frozen = withLivePage(
+      '<table><tr><td id="qty" role="gridcell" aria-label="Qty" tabindex="0">12</td></tr></table>'
+    )
+    frozen.send.mockImplementation((e: { type: string; keyCode?: string }) => {
+      if (e.type === 'mouseDown') {
+        document.getElementById('qty')!.focus()
+        ;(window as unknown as { __hermesHit?: { tag: string; trusted: boolean } }).__hermesHit = {
+          tag: 'TD',
+          trusted: true
+        }
+      }
+
+      if (e.type === 'char' && e.keyCode) {
+        document.getElementById('qty')!.textContent = e.keyCode
+      }
+    })
+
+    try {
+      await actOnActivePreview({ kind: 'type', selector: '#qty', text: '9' })
+      const refused = await actOnActivePreview({ kind: 'undo' })
+
+      expect(refused.success).toBe(false)
+      expect(refused.error).toMatch(/grid|did not restore/i)
+    } finally {
+      frozen.restore()
+    }
+  })
+
+  it('refuses undo after the page navigates away from the last edit', async () => {
+    const page = withLivePage('<input id="price" value="1" />')
+    const nav = vi.fn()
+
+    cleanups.push(registerPreviewNav($rightRailActiveTabId.get()!, { back: nav, forward: nav, reload: nav }))
+
+    try {
+      expect((await actOnActivePreview({ kind: 'type', selector: '#price', text: '2' })).success).toBe(true)
+      await actOnActivePreview({ kind: 'reload' })
+      const result = await actOnActivePreview({ kind: 'undo' })
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/nothing to undo|navigated/i)
     } finally {
       page.restore()
     }

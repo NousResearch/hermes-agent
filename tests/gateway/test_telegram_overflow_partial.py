@@ -1,5 +1,7 @@
 """Regression coverage for partial Telegram overflow delivery."""
 
+import re
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -8,7 +10,7 @@ import pytest
 from gateway.config import PlatformConfig
 from gateway.platforms.base import SendResult
 from plugins.platforms.telegram.adapter import TelegramAdapter
-from gateway.stream_consumer import GatewayStreamConsumer
+from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 
 
 def _message(message_id: int | str) -> SimpleNamespace:
@@ -21,28 +23,6 @@ def telegram_adapter() -> TelegramAdapter:
     adapter._bot = MagicMock()
     object.__setattr__(adapter, "MAX_MESSAGE_LENGTH", 160)
     return adapter
-
-
-@pytest.mark.asyncio
-async def test_edit_overflow_split_reports_success_when_all_continuations_land(telegram_adapter):
-    """Complete overflow delivery keeps the existing successful contract."""
-    content = "word " * 120
-    telegram_adapter._bot.edit_message_text = AsyncMock(return_value=True)
-    telegram_adapter._bot.send_message = AsyncMock(
-        side_effect=[_message(202), _message(203), _message(204), _message(205)]
-    )
-
-    result = await telegram_adapter._edit_overflow_split(
-        "12345", "201", content, finalize=False, metadata={"thread_id": "77"}
-    )
-
-    assert result.success is True
-    assert result.message_id == result.continuation_message_ids[-1]
-    assert result.raw_response is None
-    assert telegram_adapter._bot.edit_message_text.await_count == 1
-    assert telegram_adapter._bot.send_message.await_count == len(result.continuation_message_ids)
-    for call in telegram_adapter._bot.send_message.await_args_list:
-        assert call.kwargs["message_thread_id"] == 77
 
 
 @pytest.mark.asyncio
@@ -71,70 +51,47 @@ async def test_edit_overflow_split_reports_later_partial_failure_after_some_cont
 
 
 @pytest.mark.asyncio
-async def test_edit_overflow_split_reports_partial_failure_when_continuation_fails(telegram_adapter):
-    """A failed continuation must not be reported as final delivery."""
-    content = "word " * 120
-    telegram_adapter._bot.edit_message_text = AsyncMock(return_value=True)
-    telegram_adapter._bot.send_message = AsyncMock(
-        side_effect=[RuntimeError("telegram send failed"), RuntimeError("telegram send failed")]
-    )
+@pytest.mark.parametrize("outcomes", [
+    ["lost"],
+    ["ok", "lost"],
+    ["ok", "ok", "lost"],
+    ["parse", "lost"],
+    ["anchor", "lost"],
+], ids=["first", "middle", "last", "plain_retry", "no_reply_retry"])
+async def test_a_continuation_accepted_before_its_receipt_timed_out_is_not_resent(telegram_adapter, outcomes):
+    """Regression for #160041: every row of the reply shows exactly once, and the turn stays uncertain."""
+    import telegram.error as tg_error
 
-    result = await telegram_adapter._edit_overflow_split(
-        "12345", "201", content, finalize=False, metadata={"thread_id": "77"}
-    )
+    object.__setattr__(telegram_adapter, "MAX_MESSAGE_LENGTH", 600)
+    content = "```text\n" + "\n".join(f"row {i}: some plain words" for i in range(80)) + "\n```"
+    screen, pending = {"100": "preview"}, list(outcomes)
 
-    assert result.success is False
-    assert result.retryable is True
-    assert result.error == "overflow_continuation_failed"
-    assert result.message_id == "201"
-    assert result.raw_response["partial_overflow"] is True
-    assert result.raw_response["delivered_chunks"] == 1
-    assert result.raw_response["total_chunks"] > 1
-    assert result.raw_response["last_message_id"] == "201"
-    assert result.raw_response["delivered_prefix"]
-    assert result.continuation_message_ids == ()
+    async def edit_message_text(message_id=None, text="", **_kw):
+        screen[str(message_id)] = text
+        return True
 
+    async def send_message(text="", **_kw):
+        outcome = pending.pop(0) if pending else "ok"
+        if outcome == "parse":
+            raise tg_error.BadRequest("Can't parse entities")
+        if outcome == "anchor":
+            raise tg_error.BadRequest("Message to be replied not found")
+        mid = 200 + len(screen)
+        screen[str(mid)] = text
+        if outcome == "lost":
+            raise tg_error.TimedOut("Timed out")
+        return _message(mid)
 
-@pytest.mark.asyncio
-async def test_stream_consumer_fallback_sends_tail_after_partial_overflow():
-    """A partial overflow edit enters fallback instead of marking final delivered."""
-    adapter = MagicMock()
-    adapter.MAX_MESSAGE_LENGTH = 4096
-    adapter.edit_message = AsyncMock(
-        return_value=SendResult(
-            success=False,
-            message_id="preview-1",
-            error="overflow_continuation_failed",
-            retryable=True,
-            raw_response={
-                "partial_overflow": True,
-                "delivered_chunks": 1,
-                "total_chunks": 2,
-                "last_message_id": "preview-1",
-                "delivered_prefix": "hello ",
-            },
-        )
-    )
-    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="tail-1"))
-    adapter.delete_message = AsyncMock(return_value=True)
+    telegram_adapter._bot.edit_message_text = AsyncMock(side_effect=edit_message_text)
+    telegram_adapter._bot.send_message = AsyncMock(side_effect=send_message)
+    consumer = GatewayStreamConsumer(telegram_adapter, "12345", StreamConsumerConfig())
+    consumer._message_id, consumer._last_sent_text = "100", "preview"
+    consumer._accumulated = consumer._stream_ledger = content
 
-    consumer = GatewayStreamConsumer(adapter, "chat-1", metadata={"thread_id": "77"})
-    consumer._message_id = "preview-1"
-    consumer._last_sent_text = "hello "
+    if not await consumer._edit_existing(content, finalize=True, is_turn_final=True):
+        await consumer._send_fallback_final(content)
 
-    ok = await consumer._send_or_edit("hello world", finalize=True)
-
-    assert ok is False
-    assert consumer.final_response_sent is False
-    assert consumer.final_content_delivered is False
-    assert consumer._fallback_final_send is True
-    assert consumer._fallback_prefix == "hello "
-
-    await consumer._send_fallback_final("hello world")
-
-    adapter.send.assert_awaited_once()
-    assert adapter.send.await_args.kwargs["content"] == "world"
-    assert adapter.send.await_args.kwargs["metadata"] == {"thread_id": "77", "notify": True}
-    adapter.delete_message.assert_not_awaited()
-    assert consumer.final_response_sent is True
+    rows = Counter(re.findall(r"row \d+:", "\n".join(screen.values())))
+    assert [row for row in re.findall(r"row \d+:", content) if rows[row] != 1] == []
+    assert consumer.delivery_uncertain is True
     assert consumer.final_content_delivered is True

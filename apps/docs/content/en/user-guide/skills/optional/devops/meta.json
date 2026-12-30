@@ -1,0 +1,12 @@
+{
+  "title": "devops",
+  "pages": [
+    "devops-actual-setup",
+    "devops-docker-management",
+    "devops-hermes-s6-container-supervision",
+    "devops-inference-sh-cli",
+    "devops-pinggy-tunnel",
+    "devops-setup-wizard-generator",
+    "devops-watchers"
+  ]
+}

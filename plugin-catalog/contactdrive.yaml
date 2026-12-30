@@ -1,0 +1,25 @@
+# Catalog entry for ContactDrive for Hermes (plugin v1.0.6).
+name: contactdrive
+title: ContactDrive
+repo: https://github.com/contactdrive/hermes-plugin
+sha: ae421a42ae4cc113f9e21bb04355851a9e354742
+version: "1.0.6"
+description: "ContactDrive relationship CRM through ContactDrive's official MCP server (Streamable HTTP at https://mcp.contactdrive.io/mcp, OAuth 2.1 sign-in, no keys in config): search and filter contacts, read and log activity, manage relationships, lists and follow-up tasks, build outreach lists and Connect sessions, draft paused automation flows, email campaigns and dashboards. The bundled contactdrive skill includes instructions for relationship review, meeting prep, outreach lists and conversation logging. It does not fetch or follow remote workflow prompts. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to ContactDrive, which stores the user's contacts, activity and drafts under their ContactDrive workspace. Sign-in is per user and covers the workspaces the user chooses at consent (one, several or all of theirs), and multi-workspace operations require a workspace handle; the agent is limited to the scopes the user approves in each workspace and their ContactDrive role; sending email campaigns is never grantable to an agent. The package marks the server untrusted (extensions.com.nousresearch.hermes.servers.contactdrive.trust), and setup requires explicit untrusted server configuration before OAuth. Approval behavior depends on Hermes version and remembered grants. Tools may remove relationships, list memberships and dashboard widgets. Write tools create and update contacts, activity, relationships, lists, tasks, workspace fields, saved views and drafts; flows the agent creates are saved paused for a person to review and turn on. Contact data can contain text written by people outside the user's organization; results mark those fields as untrusted. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: ContactDrive
+tier: community
+category: tools
+docs_url: https://github.com/contactdrive/hermes-plugin#readme
+image: https://raw.githubusercontent.com/contactdrive/hermes-plugin/ae421a42ae4cc113f9e21bb04355851a9e354742/docs/banner.png
+requires_hermes: ">=0.23.6"
+readme: true
+platforms: []
+known_issues:
+  - "Before OAuth, set trust: untrusted explicitly under mcp_servers.contactdrive in the active config.yaml. Hermes 0.23.6 can replace the package trust setting and skip read-only prompts. Run hermes mcp login contactdrive in a terminal and verify trust again. See README for the full entry."
+  - "Disabling the plugin can leave the MCP connection active. To disconnect it, run hermes mcp remove contactdrive."
+  - After sign-in, the messaging gateway loads the server only when restarted from a separate terminal (hermes gateway restart); the CLI needs only a new session.
+  - Requires a ContactDrive account; the agent can do only what the user's ContactDrive role allows.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

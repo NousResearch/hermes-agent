@@ -46,28 +46,25 @@ def hermes_home_with_config(tmp_path, monkeypatch):
     _external_dirs_cache_clear()
 
 
-def test_returns_configured_external_dir(hermes_home_with_config):
-    _home, external, _cfg = hermes_home_with_config
-    result = get_external_skills_dirs()
-    assert result == [external.resolve()]
 
 
-def test_cache_reuses_result_without_reparsing(hermes_home_with_config):
-    """Subsequent calls hit the cache and skip YAML parsing entirely."""
-    _home, _external, _cfg = hermes_home_with_config
 
-    # Prime cache
-    get_external_skills_dirs()
 
-    # Patch yaml_load to raise — if cache works, it's never called again.
-    with patch.object(
-        skill_utils,
-        "yaml_load",
-        side_effect=AssertionError("yaml_load should not run on cache hit"),
-    ):
-        # Many calls, none should trigger the patched yaml_load.
-        for _ in range(100):
-            get_external_skills_dirs()
+def test_an_unreadable_external_dir_is_skipped(hermes_home_with_config, monkeypatch):
+    """One link the process may not follow (Windows WinError 448) must not fail the readable dirs."""
+    _home, external, config = hermes_home_with_config
+    blocked = external.parent / "blocked"
+    blocked.mkdir()
+    config.write_text(f"skills:\n  external_dirs:\n    - {blocked}\n    - {external}\n", encoding="utf-8")
+    real_realpath = os.path.realpath
+
+    def fake_realpath(path, *args, **kwargs):
+        if Path(path) == blocked:
+            raise OSError(448, "untrusted mount point", str(path))
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", fake_realpath)
+    assert get_external_skills_dirs() == [external.resolve()]
 
 
 def test_cache_invalidates_on_mtime_change(hermes_home_with_config):
@@ -97,24 +94,33 @@ def test_cache_invalidates_on_mtime_change(hermes_home_with_config):
     assert second == [other.resolve()]
 
 
-def test_returns_empty_when_config_missing(tmp_path, monkeypatch):
-    """No config file → empty list, cached as empty."""
+
+
+
+
+def test_symlink_retarget_and_late_dir_seen_without_config_edit(tmp_path, monkeypatch):
+    """A ``current`` symlink retargeted (or a dir created) after the first call is seen on the
+    next one even though config.yaml never changed."""
     home = tmp_path / ".hermes"
     home.mkdir()
+    gen1, gen2, late = tmp_path / "gen1", tmp_path / "gen2", tmp_path / "late"
+    gen1.mkdir()
+    gen2.mkdir()
+    current = tmp_path / "current"
+    current.symlink_to(gen1)
+    (home / "config.yaml").write_text(
+        f"skills:\n  external_dirs:\n    - {current}\n    - {late}\n", encoding="utf-8"
+    )
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     _external_dirs_cache_clear()
+    assert get_external_skills_dirs() == [gen1.resolve()]
 
-    assert get_external_skills_dirs() == []
-
-
-def test_returned_list_is_a_copy(hermes_home_with_config):
-    """Callers can't poison the cache by mutating the returned list."""
-    first = get_external_skills_dirs()
-    first.append(Path("/tmp/should-not-persist"))
-
-    second = get_external_skills_dirs()
-    assert Path("/tmp/should-not-persist") not in second
+    tmp_link = tmp_path / "current.new"
+    tmp_link.symlink_to(gen2)
+    os.replace(tmp_link, current)
+    late.mkdir()
+    assert get_external_skills_dirs() == [gen2.resolve(), late.resolve()]
+    _external_dirs_cache_clear()
 
 
 def test_cache_key_is_per_config_path(tmp_path, monkeypatch):

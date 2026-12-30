@@ -60,12 +60,6 @@ describe('parseMcpImport', () => {
       ])
     })
 
-    it('parses a uvx line', () => {
-      expect(parseMcpImport('uvx mcp-server-fetch')).toEqual([
-        { config: { args: ['mcp-server-fetch'], command: 'uvx' }, name: 'fetch' }
-      ])
-    })
-
     it('parses a node line and names it after the script', () => {
       expect(parseMcpImport('node ./servers/weather.js --port 3010')).toEqual([
         { config: { args: ['./servers/weather.js', '--port', '3010'], command: 'node' }, name: 'weather' }

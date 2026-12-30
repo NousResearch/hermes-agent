@@ -12,12 +12,12 @@ through ``_gateway_config_home()`` like the reads do.
 from __future__ import annotations
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 import gateway.run as gateway_run
 from gateway.config import GatewayConfig
 from gateway.run import GatewayRunner, _profile_runtime_scope
-from tools import write_approval as wa
+from approval import write_approval as wa
 
 
 class _Runner(GatewayRunner):

@@ -76,7 +76,7 @@ afterEach(() => {
   $connectionsRegistry.set(null)
   $activeConnectionId.set('local')
   $pendingConnectionId.set(null)
-  $findInPage.set({ active: false, query: '', matchOrdinal: 0, matchCount: 0 })
+  $findInPage.set({ active: false, query: '', matchOrdinal: 0, matchCount: 0, focusRequest: 0 })
 })
 
 describe('ConnectionSwitcher', () => {
@@ -85,6 +85,30 @@ describe('ConnectionSwitcher', () => {
     render(<ConnectionSwitcher onConnect={onConnect} />)
 
     expect(screen.queryByRole('group', { name: 'Registered gateways' })).toBeNull()
+  })
+
+  it('leaves a tool-only SSH machine out of the gateway switcher', () => {
+    $connectionsRegistry.set(
+      registry([
+        connection('local', 'This device', 'local'),
+        connection('homelab', 'Homelab'),
+        {
+          ...connection('hass', 'Home Assistant', 'remote'),
+          kind: 'ssh',
+          host: 'hass.lan',
+          agentExec: true,
+          agentToolsOnly: true,
+          tokenPreview: null,
+          tokenSet: false
+        } as never
+      ])
+    )
+    render(<ConnectionSwitcher onConnect={onConnect} />)
+
+    const trigger = screen.getByRole('button', { name: 'Registered gateways: This device' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    expect(screen.queryByRole('menuitemradio', { name: 'Home Assistant' })).toBeNull()
+    expect(screen.getByRole('menuitemradio', { name: 'Homelab' })).toBeTruthy()
   })
 
   it('shows a named source selector instead of profile-like gateway glyphs', () => {
@@ -185,7 +209,7 @@ describe('ConnectionSwitcher', () => {
     fireEvent.keyDown(search, { key: 'ArrowDown' })
     expect(globalThis.document.activeElement).toBe(result)
 
-    $findInPage.set({ active: true, query: '', matchOrdinal: 0, matchCount: 0 })
+    $findInPage.set({ active: true, query: '', matchOrdinal: 0, matchCount: 0, focusRequest: 0 })
     result.focus()
     fireEvent.keyDown(result, { key: 'f', metaKey: true })
     expect(globalThis.document.activeElement).toBe(search)

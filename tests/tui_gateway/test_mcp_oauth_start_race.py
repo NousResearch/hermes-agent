@@ -86,6 +86,52 @@ def test_a_receiver_bind_failure_releases_the_reserved_slot(monkeypatch):
     assert out["session_id"] in sessions._sessions
 
 
+def test_a_worker_start_failure_releases_the_reserved_slot_and_shuts_down_listener(monkeypatch):
+    monkeypatch.setattr(sessions, "_sessions", {})
+    home = "/tmp/oauth-race-home"
+    monkeypatch.setenv("HERMES_HOME", home)
+
+    class _Listener:
+        def __init__(self):
+            self.calls = []
+
+        def shutdown(self):
+            self.calls.append("shutdown")
+
+        def server_close(self):
+            self.calls.append("server_close")
+
+    listener = _Listener()
+    monkeypatch.setattr(sessions, "choose_callback_receiver", lambda *_a, **_k: listener)
+
+    class _FailingThread:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading, "Thread", _FailingThread)
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        sessions.start_flow(home, "reports", {"url": "https://mcp.example"})
+    assert sessions._sessions == {}
+    assert listener.calls == ["shutdown", "server_close"]
+
+
+def test_ttl_gc_keeps_a_flow_whose_worker_is_still_running(monkeypatch):
+    monkeypatch.setattr(sessions, "_sessions", {})
+    monkeypatch.setattr(sessions, "run_worker", _fake_worker)
+    monkeypatch.setattr(sessions, "choose_callback_receiver", lambda *_a, **_k: None)
+    home = "/tmp/oauth-race-home"
+    monkeypatch.setenv("HERMES_HOME", home)
+
+    active = sessions.start_flow(home, "reports", {"url": "https://mcp.example"})
+    sessions._sessions[active["session_id"]]["created_at"] = (
+        time.time() - sessions._SESSION_TTL_SECONDS - 1)
+    sessions.start_flow(home, "other", {"url": "https://mcp.example"})
+    assert active["session_id"] in sessions._sessions
+
+
 def _rpc_oauth_start_e2e(tmp_path, monkeypatch, calls):
     """Drive the real ``mcp.servers.oauth.start`` handler concurrently. ``calls`` is a list of
     ``params`` dicts; only the worker and the loopback bind are stubbed."""

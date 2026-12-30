@@ -1,6 +1,6 @@
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { translateNow } from '@/i18n/runtime'
-import { cachedDeclaredEffortLevels } from '@/lib/model-options'
+import { cachedModelCapabilities } from '@/lib/model-options'
 import { stepReasoningEffort } from '@/lib/reasoning-step'
 import type { GatewayRequester } from '@/lib/yolo-session'
 import { $activeConnectionId } from '@/store/connections'
@@ -24,8 +24,9 @@ interface SteppedChat {
 function step(direction: 1 | -1, chat: SteppedChat): void {
   const { effort, model, ownerConnectionId, primary, profile, provider, request, sessionId } = chat
   // The same owner key the composer's reasoning menu reads, never another profile's catalog.
-  const levels = cachedDeclaredEffortLevels({ ownerConnectionId, profile, sessionId }, provider, model)
-  const next = stepReasoningEffort(effort, direction, $defaultReasoningEffort.get() || undefined, levels)
+  const caps = cachedModelCapabilities({ ownerConnectionId, profile, sessionId }, provider, model)
+  const fallback = caps?.configured_effort || $defaultReasoningEffort.get() || undefined
+  const next = stepReasoningEffort(effort, direction, fallback, caps?.reasoning_efforts ?? undefined)
 
   if (next === effort.trim().toLowerCase()) {
     return

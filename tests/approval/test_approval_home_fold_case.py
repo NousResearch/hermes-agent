@@ -80,10 +80,14 @@ class TestHomePrefixCaseFold:
         ("*/c/users/casefoldprobe/my secrets*", r"> /c/users/casefoldprobe/my\ secrets/a echo x"),
         ("*> c:/users/casefoldprobe/secrets*", "echo x >| c:/users/casefoldprobe/secrets/a"),
         ("cd * && type *c:/users/casefoldprobe/secrets*", "cd /tmp && type${IFS}c:/users/casefoldprobe/secrets/a"),
+        ("*~/appdata/*", r"type C:\Users\CaseFoldProbe\AppData\Local\HERMES\config.yaml"),
+        ("cp ~/* c:/users/casefoldprobe/secrets*",
+         r"cp C:\Users\CaseFoldProbe\a c:\users\casefoldprobe\secrets\b"),
     ])
     def test_a_deny_rule_reads_every_spelling_with_the_home_as_written(self, monkeypatch, rule, command):
         monkeypatch.setenv("HOME", _PROFILE)
         monkeypatch.setenv("USERPROFILE", _PROFILE)
+        monkeypatch.setenv("HERMES_HOME", _PROFILE + r"\AppData\Local\hermes")
         monkeypatch.setattr(floors._ctx, "_get_approval_config", lambda: {"deny": [rule]})
         assert floors._match_user_deny_rule(command) == rule
 

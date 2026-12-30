@@ -20,7 +20,7 @@ from utils import unlink_files_older_than
 from approval.detection.deny_projection import _deny_projection_variants
 from approval.detection.git_discard import (
     CHECKOUT_DESCRIPTION, FORCE_PUSH_DESCRIPTIONS, MIRROR_DESCRIPTION, SWITCH_DESCRIPTION, git_discard_findings)
-from approval.detection.home_fold import homes_as_written
+from approval.detection.home_fold import home_fold_mode
 from approval.detection.patterns import (
     _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _command_detection_variants,
     detect_content_rule_keys)
@@ -71,14 +71,13 @@ def _match_user_deny_rule(command: str) -> str | None:
     # Code a read did not inspect (eval nested past the limit, a spent budget) refuses, not "no rule matched".
     capped: list[str] = []
     try:
-        pattern = _first_matching_glob(command, globs, capped)
-        # On Windows a home in any case is folded to `~`, and a rule that spells out a folder below it would no
-        # longer match a command in another case than the profile's. Read the command again as it was written.
-        if pattern is None and facts.os_family() == "win32":
-            with homes_as_written():
+        # On Windows the path rules fold a home in any case to `~`, which would hide a folder below it from a rule
+        # that spells it out. The deny rules fold only the profile's own case, then read the command as written.
+        for mode in ("exact case", "off") if facts.os_family() == "win32" else ("any case",):
+            with home_fold_mode(mode):
                 pattern = _first_matching_glob(command, globs, capped)
-        if pattern is not None:
-            return pattern
+            if pattern is not None:
+                return pattern
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
         return _PARSER_LIMIT_DESCRIPTION
     return _PARSER_LIMIT_DESCRIPTION if capped else None

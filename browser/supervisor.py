@@ -25,6 +25,7 @@ from browser.supervisor_dialogs import (
     DialogSupervisionMixin, PendingDialog,
 )
 from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
+from browser.supervisor_handoff import HandoffSupervisionMixin
 
 # ``websockets`` costs ~22 ms at import and is only needed once a supervisor connects.
 if TYPE_CHECKING:
@@ -98,7 +99,7 @@ class SupervisorSnapshot:
         return out
 
 
-class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
+class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, HandoffSupervisionMixin):
     """One supervisor per (task_id, cdp_url) pair. ``start()`` spawns a daemon thread
     running its own asyncio loop, connects, attaches to the first page target, enables
     domains and auto-attach. ``snapshot()`` / ``respond_to_dialog()`` / ``evaluate_runtime()``

@@ -588,6 +588,7 @@ async def auth_middleware(request: Request, call_next):
         and path.startswith("/api/")
         and path not in _PUBLIC_API_PATHS
         and not path.startswith("/api/mcp/oauth/callback/")
+        and not path.startswith("/api/browser-handoff/")
         and not _has_valid_session_token(request)
         and not _has_valid_query_token(request, path)
     ):
@@ -941,6 +942,7 @@ from hermes_cli.web_routers import (
     webapp_relay_proxy as _webapp_relay_proxy_routes,
     peer as _peer_routes,
     room_link as _room_link_routes,
+    browser_handoff as _browser_handoff_routes,
 )
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
@@ -992,6 +994,7 @@ app.include_router(_webapp_routes.router)
 app.include_router(_webapp_relay_proxy_routes.router)
 app.include_router(_peer_routes.router)
 app.include_router(_room_link_routes.router)
+app.include_router(_browser_handoff_routes.router)
 app.include_router(_shared_metrics_routes.router)
 app.include_router(_delegation_routes.router)
 app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])

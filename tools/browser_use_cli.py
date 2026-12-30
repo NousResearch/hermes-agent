@@ -15,6 +15,8 @@ import importlib.util
 import json
 import logging
 import os
+
+from browser.handoff import HANDOFF_REGISTRY
 import re
 import signal
 import subprocess
@@ -1121,6 +1123,16 @@ def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
         env["BH_OWNER"] = hashlib.sha256(conversation.encode()).hexdigest()[:20]
 
 
+def _active_handoff_refusal(task_id: Optional[str]) -> Optional[str]:
+    """Fail closed while a human browser_handoff lease owns this tab."""
+    if HANDOFF_REGISTRY.active_for_task(task_id or "default") is not None:
+        return (
+            "A human browser_handoff session is currently active on this tab. "
+            "Wait until the user taps 'I\\'m done' before running browser_exec."
+        )
+    return None
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False, conversation: Optional[str] = None):
     """Run Python code through the browser-use CLI, and return its output. ``conversation`` (default
@@ -1128,7 +1140,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
-    if refusal := hosted_tool_refusal("browser_exec") or _no_code_error(code):
+    if refusal := hosted_tool_refusal("browser_exec") or _no_code_error(code) or _active_handoff_refusal(task_id):
         return tool_error(refusal)
 
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second

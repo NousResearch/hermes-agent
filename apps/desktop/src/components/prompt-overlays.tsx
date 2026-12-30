@@ -3,6 +3,7 @@
 import { useStore } from '@nanostores/react'
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
 
+import { BrowserHandoffDialog } from '@/components/browser-handoff-card'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -628,6 +629,7 @@ function PromptDialogs({ sessionId }: { sessionId: string | null }) {
       <VaultUnlockDialog sessionId={sessionId} />
       <VaultSaveLoginDialog sessionId={sessionId} />
       <VaultCodeDialog sessionId={sessionId} />
+      <BrowserHandoffDialog sessionId={sessionId} />
     </>
   )
 }

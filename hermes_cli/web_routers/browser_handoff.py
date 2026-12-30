@@ -1,0 +1,239 @@
+"""Token-authenticated Live Browser Takeover + Model-Blind Secret Fill HTTP/WS endpoints.
+
+Routes under ``/api/browser-handoff/{token}...`` are authenticated by the 256-bit capability token
+itself (verified via constant-time SHA-256 digest lookup in ``HANDOFF_REGISTRY``), allowing
+zero-friction opening inside Telegram Mini Apps, iOS/Android mobile browsers, and Hermes Desktop
+while remaining fail-closed against unauthorized callers and automatically revoking on "I'm done".
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse
+
+from browser.handoff import (
+    HANDOFF_REGISTRY,
+    HandoffSession,
+    inject_blind_secrets_into_supervisor,
+)
+from hermes_cli.web_routers.browser_handoff_ui import (
+    render_completed_readonly_page,
+    render_expired_page,
+    render_handoff_page,
+)
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+_NO_STORE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _get_supervisor_for(sess: HandoffSession) -> Any:
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    return SUPERVISOR_REGISTRY.get(sess.task_id)
+
+
+@router.get("/api/browser-handoff/{token}", response_class=HTMLResponse)
+async def get_handoff_page(token: str):
+    sess = HANDOFF_REGISTRY.verify_token(token, require_active=False)
+    if sess is None:
+        return HTMLResponse("Invalid or expired handoff link.", status_code=403, headers=_NO_STORE_HEADERS)
+    if not sess.is_active():
+        if sess.status == "completed":
+            sup = _get_supervisor_for(sess)
+            frame = await asyncio.to_thread(sup.capture_handoff_frame) if sup is not None else {}
+            return HTMLResponse(
+                content=render_completed_readonly_page(sess.site, frame),
+                status_code=200,
+                headers=_NO_STORE_HEADERS,
+            )
+        return HTMLResponse(content=render_expired_page(sess.status), status_code=410, headers=_NO_STORE_HEADERS)
+    return HTMLResponse(content=render_handoff_page(sess, token), headers=_NO_STORE_HEADERS)
+
+
+@router.get("/api/browser-handoff/{token}/state")
+async def get_handoff_state(token: str):
+    sess = HANDOFF_REGISTRY.verify_token(token, require_active=False)
+    if sess is None:
+        return JSONResponse({"error": "invalid_token"}, status_code=403, headers=_NO_STORE_HEADERS)
+    sess.is_active()
+    return JSONResponse(sess.public_summary(), headers=_NO_STORE_HEADERS)
+
+
+@router.get("/api/browser-handoff/{token}/frame")
+async def get_handoff_frame(token: str):
+    sess = HANDOFF_REGISTRY.verify_token(token, require_active=True)
+    if sess is None:
+        return JSONResponse({"error": "handoff_ended"}, status_code=410, headers=_NO_STORE_HEADERS)
+    sup = _get_supervisor_for(sess)
+    if sup is None:
+        return JSONResponse({"error": "browser_unavailable"}, status_code=503, headers=_NO_STORE_HEADERS)
+    frame = await asyncio.to_thread(sup.capture_handoff_frame)
+    if not frame.get("ok"):
+        return JSONResponse({"error": frame.get("error", "capture_failed")}, status_code=503, headers=_NO_STORE_HEADERS)
+    return JSONResponse(
+        {
+            "jpeg_b64": frame["jpeg_b64"],
+            "url": frame["url"],
+            "title": frame["title"],
+            "width": frame["width"],
+            "height": frame["height"],
+        },
+        headers=_NO_STORE_HEADERS,
+    )
+
+
+def _apply_input_payload(sup: Any, msg: dict[str, Any]) -> dict[str, Any]:
+    kind = str(msg.get("type") or "")
+    if kind == "mouse":
+        return sup.dispatch_handoff_mouse(
+            str(msg.get("event_type") or ""),
+            float(msg.get("x") or 0),
+            float(msg.get("y") or 0),
+            button=str(msg.get("button") or "left"),
+            click_count=int(msg.get("click_count") or 1),
+            delta_x=float(msg.get("delta_x") or 0),
+            delta_y=float(msg.get("delta_y") or 0),
+            modifiers=int(msg.get("modifiers") or 0),
+        )
+    if kind == "key":
+        return sup.dispatch_handoff_key(
+            str(msg.get("event_type") or ""),
+            key=str(msg.get("key") or ""),
+            code=str(msg.get("code") or ""),
+            text=str(msg.get("text") or ""),
+            windows_virtual_key_code=int(msg.get("key_code") or 0),
+            modifiers=int(msg.get("modifiers") or 0),
+        )
+    if kind == "text":
+        return sup.dispatch_handoff_text(str(msg.get("text") or ""))
+    if kind == "nav":
+        return sup.dispatch_handoff_nav(str(msg.get("action") or ""))
+    return {"ok": False, "error": "unknown_input_type"}
+
+
+@router.post("/api/browser-handoff/{token}/input")
+async def post_handoff_input(token: str, request: Request):
+    sess = HANDOFF_REGISTRY.verify_token(token, require_active=True)
+    if sess is None:
+        return JSONResponse({"error": "handoff_ended"}, status_code=410, headers=_NO_STORE_HEADERS)
+    sup = _get_supervisor_for(sess)
+    if sup is None:
+        return JSONResponse({"error": "browser_unavailable"}, status_code=503, headers=_NO_STORE_HEADERS)
+    try:
+        payload = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse({"error": "invalid_json"}, status_code=400, headers=_NO_STORE_HEADERS)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid_payload"}, status_code=400, headers=_NO_STORE_HEADERS)
+    res = await asyncio.to_thread(_apply_input_payload, sup, payload)
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400, headers=_NO_STORE_HEADERS)
+
+
+@router.post("/api/browser-handoff/{token}/secret")
+async def post_handoff_secret(token: str, request: Request):
+    """Model-blind secret injection: registers values for redaction, writes directly to CDP."""
+    sess = HANDOFF_REGISTRY.verify_token(token, require_active=True)
+    if sess is None:
+        return JSONResponse({"error": "handoff_ended"}, status_code=410, headers=_NO_STORE_HEADERS)
+    sup = _get_supervisor_for(sess)
+    if sup is None:
+        return JSONResponse({"error": "browser_unavailable"}, status_code=503, headers=_NO_STORE_HEADERS)
+    try:
+        payload = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse({"error": "invalid_json"}, status_code=400, headers=_NO_STORE_HEADERS)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid_payload"}, status_code=400, headers=_NO_STORE_HEADERS)
+
+    res = await asyncio.to_thread(
+        inject_blind_secrets_into_supervisor,
+        sup,
+        identifier=str(payload.get("identifier") or ""),
+        password=str(payload.get("password") or ""),
+        code=str(payload.get("code") or ""),
+        card_number=str(payload.get("card_number") or ""),
+        card_exp=str(payload.get("card_exp") or ""),
+        card_cvc=str(payload.get("card_cvc") or ""),
+        save_to_vault=bool(payload.get("save_to_vault", False)),
+    )
+    if res.get("ok"):
+        sess.record_blind_fill(res.get("filled_fields", []), saved_to_vault=bool(res.get("saved_to_vault")))
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400, headers=_NO_STORE_HEADERS)
+
+
+@router.post("/api/browser-handoff/{token}/done")
+async def post_handoff_done(token: str):
+    sess = HANDOFF_REGISTRY.verify_token(token, require_active=False)
+    if sess is None:
+        return JSONResponse({"error": "invalid_token"}, status_code=403, headers=_NO_STORE_HEADERS)
+    changed = sess.complete(completed_by="webapp")
+    return JSONResponse({"ok": True, "completed": changed, "status": sess.status}, headers=_NO_STORE_HEADERS)
+
+
+@router.websocket("/api/browser-handoff/{token}/ws")
+async def ws_handoff_stream(websocket: WebSocket, token: str):
+    """Bidirectional live JPEG frame stream + human pointer/keyboard dispatch."""
+    sess = HANDOFF_REGISTRY.verify_token(token, require_active=True)
+    if sess is None:
+        await websocket.close(code=4403)
+        return
+    sup = _get_supervisor_for(sess)
+    if sup is None:
+        await websocket.close(code=4503)
+        return
+    await websocket.accept()
+
+    async def _send_frames() -> None:
+        while sess.is_active():
+            frame = await asyncio.to_thread(sup.capture_handoff_frame)
+            if frame.get("ok"):
+                await websocket.send_json({
+                    "type": "frame",
+                    "jpeg_b64": frame["jpeg_b64"],
+                    "url": frame["url"],
+                    "title": frame["title"],
+                    "width": frame["width"],
+                    "height": frame["height"],
+                })
+            await asyncio.sleep(0.25)
+        try:
+            await websocket.send_json({"type": "ended", "status": sess.status})
+        except (RuntimeError, WebSocketDisconnect):
+            logger.debug("handoff ws ended notice skipped on closed socket")
+
+    async def _recv_inputs() -> None:
+        while sess.is_active():
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                await asyncio.to_thread(_apply_input_payload, sup, msg)
+
+    sender = asyncio.create_task(_send_frames())
+    receiver = asyncio.create_task(_recv_inputs())
+    try:
+        done, pending = await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        for task in done:
+            _ = task.exception() if not task.cancelled() else None
+    except WebSocketDisconnect:
+        sender.cancel()
+        receiver.cancel()
+    finally:
+        try:
+            await websocket.close()
+        except RuntimeError:
+            logger.debug("handoff ws already closed")

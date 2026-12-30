@@ -89,6 +89,7 @@ _TOOL_MODULES: tuple[str, ...] = (
     "tools.annotate_preview_tool",
     "tools.browser_cdp_tool",
     "tools.browser_dialog_tool",
+    "tools.browser_handoff_tool",
     "tools.browser_use_cli",
     "tools.browser_vault_tool",
     "tools.clarify_tool",

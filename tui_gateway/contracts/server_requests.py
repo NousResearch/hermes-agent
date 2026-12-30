@@ -336,6 +336,21 @@ server_request("vault.code", params=VaultCodeRequestParams, result=ValueResult,
                doc="A one-time / 2FA code the user reads from their device.")
 
 
+class BrowserHandoffRequestParams(ServerRequestParams):
+    handoff_id: str
+    site: str
+    reason: str
+    mode: str = "takeover"
+    takeover_url: str
+    is_https: bool = False
+    security_note: str = ""
+    timeout_s: int = 600
+
+
+server_request("browser.handoff", params=BrowserHandoffRequestParams, result=ValueResult,
+               doc="Hand live browser control (and blind secret fill) to the user until they return control.")
+
+
 # ── desktop GUI bridges ───────────────────────────────────────────────────────────────────────
 
 

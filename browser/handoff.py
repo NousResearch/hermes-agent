@@ -1,0 +1,447 @@
+"""Secure single-holder browser human-handoff lease registry and blind-secret fill helpers.
+
+Security invariants:
+- Capability tokens are 256-bit random URL-safe strings; ONLY their SHA-256 hex digest is stored
+  in memory, never persisted to disk, never logged, and never returned in model-facing tool output.
+- While a handoff lease is active for a ``task_id``, agent ``browser_exec`` calls on that task fail
+  closed so the agent cannot race or observe human input while the user is typing credentials.
+- Any secret submitted through the blind-secret endpoint is registered immediately with
+  ``agent.redact.register_vault_redaction_value`` before being written into the live CDP page, so
+  no later browser snapshot, log line, or tool return can echo the secret back to the model.
+- Completed handoffs immediately revoke the takeover token's write/control capability (with an
+  optional bounded reopen view only if explicitly created, never re-enabling an expired token).
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_HANDOFF_TIMEOUT_S = 600.0
+MIN_HANDOFF_TIMEOUT_S = 30.0
+MAX_HANDOFF_TIMEOUT_S = 1800.0
+SECURITY_DISCLOSURE = (
+    "You will sign in or act inside the agent's browser session. "
+    "Some sites may show a new-device alert. Passwords, codes, and cards typed here "
+    "never enter chat history or model context."
+)
+
+
+def _hash_token(raw_token: str) -> str:
+    return hashlib.sha256((raw_token or "").encode("utf-8")).hexdigest()
+
+
+def _site_label(url: str, fallback: str = "") -> str:
+    if fallback and fallback.strip():
+        return fallback.strip()[:120]
+    try:
+        parsed = urlparse(url or "")
+        if parsed.netloc:
+            return parsed.netloc[:120]
+    except ValueError:
+        logger.debug("handoff _site_label could not parse url")
+    return "browser"
+
+
+@dataclass
+class HandoffSession:
+    """In-memory state for one human browser handoff."""
+
+    handoff_id: str
+    token_hash: str
+    task_id: str
+    session_id: str
+    owner_user_id: str
+    site: str
+    reason: str
+    mode: str  # "takeover" | "secret"
+    created_at: float
+    expires_at: float
+    status: str = "active"  # "active" | "completed" | "cancelled" | "expired"
+    fields_filled: list[str] = field(default_factory=list)
+    saved_to_vault: bool = False
+    completed_by: str = ""
+    _done_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _on_settle: list[Callable[[HandoffSession], None]] = field(default_factory=list, repr=False)
+
+    def add_settle_callback(self, cb: Callable[[HandoffSession], None]) -> None:
+        with self._lock:
+            already = self.status != "active"
+            if not already:
+                self._on_settle.append(cb)
+        if already:
+            try:
+                cb(self)
+            except Exception:
+                logger.debug("handoff settle callback error", exc_info=True)
+
+    def is_active(self, *, now: Optional[float] = None) -> bool:
+        t = time.monotonic() if now is None else now
+        with self._lock:
+            if self.status != "active":
+                return False
+            if t >= self.expires_at:
+                self.status = "expired"
+                self._done_event.set()
+                cbs = list(self._on_settle)
+                self._on_settle.clear()
+            else:
+                return True
+        for cb in cbs:
+            try:
+                cb(self)
+            except Exception:
+                logger.debug("handoff expire callback error", exc_info=True)
+        return False
+
+    def complete(self, *, completed_by: str = "human") -> bool:
+        return self._settle("completed", completed_by=completed_by)
+
+    def cancel(self, *, reason: str = "cancelled") -> bool:
+        return self._settle("cancelled", completed_by=reason)
+
+    def _settle(self, new_status: str, *, completed_by: str = "") -> bool:
+        with self._lock:
+            if self.status != "active":
+                return False
+            self.status = new_status
+            self.completed_by = completed_by
+            self._done_event.set()
+            cbs = list(self._on_settle)
+            self._on_settle.clear()
+        for cb in cbs:
+            try:
+                cb(self)
+            except Exception:
+                logger.debug("handoff settle callback error", exc_info=True)
+        return True
+
+    def record_blind_fill(self, filled_fields: list[str], *, saved_to_vault: bool = False) -> None:
+        with self._lock:
+            for name in filled_fields:
+                if name not in self.fields_filled:
+                    self.fields_filled.append(name)
+            if saved_to_vault:
+                self.saved_to_vault = True
+
+    def wait(
+        self,
+        *,
+        cancelled: Callable[[], bool],
+        heartbeat: Optional[Callable[[], None]] = None,
+    ) -> str:
+        """Block the agent thread until human taps 'I'm done', turn cancels, or TTL expires."""
+        while not self._done_event.wait(min(1.0, max(0.0, self.expires_at - time.monotonic()))):
+            if cancelled():
+                self.cancel(reason="turn_interrupted")
+                break
+            if time.monotonic() >= self.expires_at:
+                self.is_active()
+                break
+            if heartbeat is not None:
+                heartbeat()
+        with self._lock:
+            return self.status
+
+    def public_summary(self) -> dict[str, Any]:
+        """Safe metadata for UI / model — NEVER contains raw tokens or secret values."""
+        with self._lock:
+            remaining = max(0, int(self.expires_at - time.monotonic())) if self.status == "active" else 0
+            return {
+                "handoff_id": self.handoff_id,
+                "site": self.site,
+                "reason": self.reason,
+                "mode": self.mode,
+                "status": self.status,
+                "remaining_seconds": remaining,
+                "fields_filled": list(self.fields_filled),
+                "saved_to_vault": self.saved_to_vault,
+                "security_note": SECURITY_DISCLOSURE,
+            }
+
+
+class HandoffRegistry:
+    """Thread-safe process-wide registry of active browser human-handoff leases."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._by_id: dict[str, HandoffSession] = {}
+        self._by_token_hash: dict[str, HandoffSession] = {}
+        self._active_by_task: dict[str, HandoffSession] = {}
+
+    def create(
+        self,
+        *,
+        task_id: str,
+        reason: str,
+        site: str = "",
+        mode: str = "takeover",
+        session_id: str = "",
+        owner_user_id: str = "",
+        timeout_s: float = DEFAULT_HANDOFF_TIMEOUT_S,
+    ) -> tuple[HandoffSession, str]:
+        """Create a new active handoff lease; returns ``(session, raw_token)``.
+
+        Cancels any stale/previous active handoff on the same ``task_id`` so there is strictly
+        one active human holder per browser task at a time.
+        """
+        clamped_timeout = max(MIN_HANDOFF_TIMEOUT_S, min(MAX_HANDOFF_TIMEOUT_S, float(timeout_s)))
+        clean_mode = mode if mode in ("takeover", "secret") else "takeover"
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = _hash_token(raw_token)
+        handoff_id = f"ho_{secrets.token_hex(6)}"
+        now = time.monotonic()
+
+        sess = HandoffSession(
+            handoff_id=handoff_id,
+            token_hash=token_hash,
+            task_id=task_id or "default",
+            session_id=session_id or "",
+            owner_user_id=str(owner_user_id or ""),
+            site=_site_label(site, fallback=site),
+            reason=(reason or "Complete sign-in or confirmation in the browser.").strip()[:500],
+            mode=clean_mode,
+            created_at=now,
+            expires_at=now + clamped_timeout,
+        )
+
+        prev: Optional[HandoffSession] = None
+        with self._lock:
+            self._prune_locked(now)
+            prev = self._active_by_task.get(sess.task_id)
+            self._by_id[handoff_id] = sess
+            self._by_token_hash[token_hash] = sess
+            self._active_by_task[sess.task_id] = sess
+        if prev is not None and prev is not sess:
+            prev.cancel(reason="superseded")
+        sess.add_settle_callback(self._on_session_settled)
+        return sess, raw_token
+
+    def _on_session_settled(self, sess: HandoffSession) -> None:
+        with self._lock:
+            if self._active_by_task.get(sess.task_id) is sess:
+                self._active_by_task.pop(sess.task_id, None)
+
+    def _prune_locked(self, now: float) -> None:
+        # Retain settled summaries briefly (10 min) so the UI can show "Done", then drop.
+        cutoff = now - 600.0
+        stale_ids = [
+            hid for hid, s in self._by_id.items()
+            if s.status != "active" and s.created_at < cutoff
+        ]
+        for hid in stale_ids:
+            s = self._by_id.pop(hid, None)
+            if s is not None:
+                self._by_token_hash.pop(s.token_hash, None)
+
+    def get_by_id(self, handoff_id: str) -> Optional[HandoffSession]:
+        with self._lock:
+            return self._by_id.get(handoff_id)
+
+    def verify_token(self, raw_token: str, *, require_active: bool = True) -> Optional[HandoffSession]:
+        """Look up a handoff session by capability token using constant-time digest check."""
+        if not raw_token or len(raw_token) < 16 or len(raw_token) > 256:
+            return None
+        digest = _hash_token(raw_token)
+        with self._lock:
+            sess = self._by_token_hash.get(digest)
+        if sess is None or not hmac.compare_digest(sess.token_hash, digest):
+            return None
+        if require_active and not sess.is_active():
+            return None
+        return sess
+
+    def active_for_task(self, task_id: str) -> Optional[HandoffSession]:
+        """Return the active handoff lease locking ``task_id``, or None."""
+        with self._lock:
+            sess = self._active_by_task.get(task_id or "default")
+        if sess is None:
+            return None
+        if not sess.is_active():
+            return None
+        return sess
+
+    def cancel_task(self, task_id: str, *, reason: str = "browser_closed") -> None:
+        sess = self.active_for_task(task_id)
+        if sess is not None:
+            sess.cancel(reason=reason)
+
+    def clear_all(self) -> None:
+        with self._lock:
+            sessions = list(self._by_id.values())
+            self._by_id.clear()
+            self._by_token_hash.clear()
+            self._active_by_task.clear()
+        for s in sessions:
+            s.cancel(reason="reset")
+
+
+HANDOFF_REGISTRY = HandoffRegistry()
+
+
+# ---------------------------------------------------------------------------
+# Model-blind secret injection into the active CDP page (never echoes secrets)
+# ---------------------------------------------------------------------------
+
+_BLIND_FILL_JS_TEMPLATE = r"""
+(() => {
+  const payload = __PAYLOAD__;
+  const filled = [];
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const setNative = (el, value) => {
+    const proto = el instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    el.focus();
+    if (desc && typeof desc.set === 'function') {
+      desc.set.call(el, value);
+    } else {
+      el.value = value;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const inputs = Array.from(document.querySelectorAll('input, textarea')).filter(isVisible);
+  const metaText = (el) => [
+    el.type, el.name, el.id, el.autocomplete, el.placeholder,
+    el.getAttribute('aria-label') || ''
+  ].join(' ').toLowerCase();
+
+  if (payload.identifier) {
+    const el = inputs.find((i) => {
+      const t = (i.type || 'text').toLowerCase();
+      if (!['email', 'text', 'tel'].includes(t)) return false;
+      const m = metaText(i);
+      return /email|user|login|account|identifier|phone/.test(m);
+    }) || inputs.find((i) => ['email', 'text'].includes((i.type || 'text').toLowerCase()));
+    if (el) { setNative(el, payload.identifier); filled.push('identifier'); }
+  }
+  if (payload.password) {
+    const el = inputs.find((i) => (i.type || '').toLowerCase() === 'password');
+    if (el) { setNative(el, payload.password); filled.push('password'); }
+  }
+  if (payload.code) {
+    const codeStr = String(payload.code).trim();
+    const otpBoxes = inputs.filter((i) => {
+      const ml = parseInt(i.getAttribute('maxlength') || '0', 10);
+      return ml === 1 && ['text', 'tel', 'number', 'password'].includes((i.type || 'text').toLowerCase());
+    });
+    if (otpBoxes.length >= codeStr.length && codeStr.length >= 4) {
+      for (let idx = 0; idx < codeStr.length; idx++) {
+        setNative(otpBoxes[idx], codeStr[idx]);
+      }
+      filled.push('code');
+    } else {
+      const el = inputs.find((i) => /one-time-code|otp|code|totp|token|verify|2fa|mfa/.test(metaText(i)))
+        || inputs.find((i) => ['tel', 'number', 'text'].includes((i.type || 'text').toLowerCase()));
+      if (el) { setNative(el, codeStr); filled.push('code'); }
+    }
+  }
+  if (payload.card_number) {
+    const el = inputs.find((i) => /cc-number|card.?num|cardnumber/.test(metaText(i)));
+    if (el) { setNative(el, payload.card_number); filled.push('card_number'); }
+  }
+  if (payload.card_exp) {
+    const el = inputs.find((i) => /cc-exp|expir|mm.?yy/.test(metaText(i)));
+    if (el) { setNative(el, payload.card_exp); filled.push('card_exp'); }
+  }
+  if (payload.card_cvc) {
+    const el = inputs.find((i) => /cc-csc|cvc|cvv|security.?code/.test(metaText(i)));
+    if (el) { setNative(el, payload.card_cvc); filled.push('card_cvc'); }
+  }
+  return { filled };
+})()
+"""
+
+
+def inject_blind_secrets_into_supervisor(
+    supervisor: Any,
+    *,
+    identifier: str = "",
+    password: str = "",
+    code: str = "",
+    card_number: str = "",
+    card_exp: str = "",
+    card_cvc: str = "",
+    save_to_vault: bool = False,
+) -> dict[str, Any]:
+    """Inject user-supplied secrets directly into the active CDP tab without model exposure.
+
+    Every secret value is registered with ``register_vault_redaction_value`` BEFORE injection so
+    no subsequent browser read/log can reveal it to the agent.
+    """
+    from agent.redact import register_vault_redaction_value
+
+    payload: dict[str, str] = {}
+    for key, val in (
+        ("identifier", identifier),
+        ("password", password),
+        ("code", code),
+        ("card_number", card_number),
+        ("card_exp", card_exp),
+        ("card_cvc", card_cvc),
+    ):
+        cleaned = (val or "").strip() if key != "password" else (val or "")
+        if cleaned:
+            payload[key] = cleaned
+            if key != "identifier":
+                register_vault_redaction_value(cleaned)
+
+    if not payload:
+        return {"ok": False, "error": "no_fields_provided", "filled_fields": [], "saved_to_vault": False}
+
+    js = _BLIND_FILL_JS_TEMPLATE.replace("__PAYLOAD__", json.dumps(payload))
+    try:
+        res = supervisor.evaluate_runtime(js, return_by_value=True, timeout=6.0)
+    except Exception:  # health: allow BLE001 -- secret-bearing CDP boundary must never echo payload or traceback
+        return {"ok": False, "error": "cdp_fill_failed", "filled_fields": [], "saved_to_vault": False}
+
+    val = res.get("result") if isinstance(res, dict) and res.get("ok") else None
+    filled = list(val.get("filled", [])) if isinstance(val, dict) else []
+
+    saved = False
+    if save_to_vault and payload.get("password"):
+        try:
+            state = supervisor.get_page_state(timeout=3.0)
+            url = state.get("url") or ""
+            from agent.vault_store import VaultStore, normalize_origin
+            origin = normalize_origin(url)
+            if origin:
+                store = VaultStore()
+                label = _site_label(url)
+                secret_entry: dict[str, str] = {"password": payload["password"]}
+                if payload.get("identifier"):
+                    secret_entry["identifier"] = payload["identifier"]
+                store.add_item(
+                    kind="login",
+                    label=label,
+                    secret=secret_entry,
+                    origin=origin,
+                )
+                saved = True
+        except Exception:
+            logger.debug("blind handoff save_to_vault skipped", exc_info=True)
+
+    return {
+        "ok": bool(filled),
+        "filled_fields": filled,
+        "saved_to_vault": saved,
+        "error": "" if filled else "no_matching_inputs_found",
+    }

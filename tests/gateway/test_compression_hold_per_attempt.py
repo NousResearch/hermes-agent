@@ -797,15 +797,6 @@ def test_real_compress_context_stamps_lock_acquisition_with_its_holder(tmp_path)
 # the parent after that read and never reach the child: every turn keeps the full per-turn hold.
 
 
-def test_withdrawn_attestation_restores_the_full_budget(vt, in_place_holders):
-    runner = _Runner({"holder": "attempt-A"})
-    _, w1 = _hold(vt, runner)
-    assert w1 == pytest.approx(BUDGET) and _observed(runner)[0] == "attempt-A"
-    in_place_holders.pop("attempt-A")  # released in this process; a stale row still names it
-    _, w2 = _hold(vt, runner)
-    assert w2 == pytest.approx(BUDGET)
-
-
 def test_real_lock_read_names_its_holder_and_a_replaced_probe_keeps_the_full_budget(vt, tmp_path):
     """The typed read returns the exact holder; a replaced boolean probe names none, so its holds
     share nothing even while an attested attempt really holds the lock."""

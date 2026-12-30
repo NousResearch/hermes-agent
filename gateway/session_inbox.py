@@ -80,7 +80,9 @@ def _item(store, session_id):
     return _item_from_record(record, unread_when_active=bool(summary is not None and summary.unread))
 
 
-def _list(store, limit):
+def list_inbox(store, limit):
+    """The newest *limit* inbox items and the unread badge over the listing window (core shared by
+    every surface: the JSON-RPC handlers, the API server's REST routes)."""
     # One bounded query returns the newest LIST_MAX live marked ids (the partial index
     # ``idx_sessions_model_config_key_live`` makes it a walk over the marked rows, not a scan of every
     # session, and a compressed root never appears: its continuation child carries the marker). A single
@@ -106,10 +108,11 @@ async def list_items(connection, ref, params):
     limit = params.get('limit', LIST_LIMIT)
     if type(limit) is not int or not 1 <= limit <= LIST_MAX:
         raise AuthorityRefusal('invalid_params', field='limit', detail=f'must be an integer 1..{LIST_MAX}')
-    return await asyncio.to_thread(_list, authority_persistence(connection.authority), limit)
+    return await asyncio.to_thread(list_inbox, authority_persistence(connection.authority), limit)
 
 
-def _mark(store, session_id, read):
+def mark_inbox_read(store, session_id, read):
+    """Mark one inbox item read/unread in *store*, refusing a row that is not an inbox item."""
     if _item(store, session_id) is None:
         raise AuthorityRefusal('not_found')
     store.sessions.set_read(session_id, read)
@@ -122,7 +125,7 @@ async def mark_read(connection, ref, params):
     read = params.get('read', True)
     if not isinstance(params.get('session_id'), str) or type(read) is not bool:
         raise AuthorityRefusal('invalid_params')
-    return await asyncio.to_thread(_mark, authority_persistence(connection.authority), params['session_id'], read)
+    return await asyncio.to_thread(mark_inbox_read, authority_persistence(connection.authority), params['session_id'], read)
 
 
 def _continuable(store, session_id):

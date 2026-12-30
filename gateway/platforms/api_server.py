@@ -78,7 +78,9 @@ _CAPABILITY_ENDPOINTS = (
     ("session_fork", ("POST", "/api/sessions/{session_id}/fork")),
     ("session_chat", ("POST", "/api/sessions/{session_id}/chat")),
     ("session_chat_stream", ("POST", "/api/sessions/{session_id}/chat/stream")),
-    ("session_model_lock", ("POST", "/api/sessions/{session_id}/model")))
+    ("session_model_lock", ("POST", "/api/sessions/{session_id}/model")),
+    ("inbox", ("GET", "/api/inbox")),
+    ("inbox_read", ("POST", "/api/inbox/{session_id}/read")))
 
 
 def _approval_event_choices(*, smart_denied: bool, allow_session: bool, allow_permanent: bool) -> list[str]:
@@ -1521,6 +1523,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("POST", "/api/sessions/{session_id}/chat", self._handle_session_chat),
             ("POST", "/api/sessions/{session_id}/chat/stream", self._handle_session_chat_stream),
             ("POST", "/api/sessions/{session_id}/model", self._handle_session_model_lock),
+            ("GET", "/api/inbox", self._handle_list_inbox),
+            ("POST", "/api/inbox/{session_id}/read", self._handle_mark_inbox_read),
             ("POST", "/v1/chat/completions", self._handle_chat_completions),
             ("POST", "/v1/responses", self._handle_responses),
             ("GET", "/v1/responses/{response_id}", self._handle_get_response),
@@ -2496,6 +2500,58 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return web.json_response({
             "object": "list", "data": [self._session_response(s) for s in sessions],
             "limit": limit, "offset": offset, "has_more": windowed >= limit})
+
+    @_require_auth
+    async def _handle_list_inbox(self, request: web.Request) -> web.Response:
+        """GET /api/inbox — the Inbox of cron runs filed with ``deliver: inbox``, for REST clients.
+
+        Same items, read state and badge as the Desktop's ``inbox.list`` (``gateway/session_inbox.py``):
+        read state is the session's own ``last_read_at`` watermark, shared by every surface.
+        """
+        from gateway.session_inbox import LIST_LIMIT, LIST_MAX, list_inbox
+        raw_limit = request.query.get("limit")
+        if raw_limit is None:
+            limit = LIST_LIMIT
+        else:
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                limit = 0
+        if not 1 <= limit <= LIST_MAX:
+            return _error_response(f"'limit' must be an integer 1..{LIST_MAX}", 400, code="invalid_params")
+        store = self._store_beside(await self._ensure_store_async())
+        if store is None:
+            return self._session_db_unavailable()
+        payload = await _api_drain.drain_gate(self).to_thread(list_inbox, store, limit)
+        return web.json_response(payload)
+
+    @_require_auth
+    async def _handle_mark_inbox_read(self, request: web.Request) -> web.Response:
+        """POST /api/inbox/{session_id}/read — mark an Inbox item read (``{"read": true}``, the
+        default) or unread (``{"read": false}``); the same write as the Desktop's ``inbox.read``."""
+        from persistence.core.errors import AuthorityRefusal
+        from gateway.session_inbox import mark_inbox_read
+        session_id = request.match_info["session_id"]
+        body, err = await self._read_json_body(request)
+        if err:
+            return err
+        unknown = sorted(set(body) - {"read"})
+        if unknown:
+            return _error_response(
+                f"Unsupported inbox fields: {', '.join(unknown)}", 400, code="invalid_params")
+        read = body.get("read", True)
+        if not isinstance(read, bool):
+            return _error_response("'read' must be a boolean", 400, code="invalid_params")
+        store = self._store_beside(await self._ensure_store_async())
+        if store is None:
+            return self._session_db_unavailable()
+        try:
+            payload = await _api_drain.drain_gate(self).to_thread(mark_inbox_read, store, session_id, read)
+        except AuthorityRefusal as exc:
+            if exc.reason == "not_found":
+                return _error_response(f"Inbox item not found: {session_id}", 404, code="inbox_item_not_found")
+            raise
+        return web.json_response(payload)
 
     @_require_auth
     async def _handle_create_session(self, request: web.Request) -> web.Response:

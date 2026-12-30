@@ -39,7 +39,7 @@ def test_inbox_list_runs_constant_number_of_queries_for_many_items(tmp_path):
         with holder._read_ctx() as conn:
             conn.set_trace_callback(sqls.append)
             try:
-                res = session_inbox._list(store, 30)
+                res = session_inbox.list_inbox(store, 30)
             finally:
                 conn.set_trace_callback(None)
 
@@ -86,7 +86,7 @@ def test_inbox_list_batch_matches_single_item_fields(tmp_path):
         expected_all.sort(key=lambda x: x["delivered_at"], reverse=True)
         expected = {"items": expected_all[:20], "unread_count": sum(x["unread"] for x in expected_all)}
 
-        got = session_inbox._list(store, 20)
+        got = session_inbox.list_inbox(store, 20)
         assert got == expected
 
         # Empty input & missing IDs

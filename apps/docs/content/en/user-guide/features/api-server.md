@@ -798,6 +798,15 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 
 `/v1/capabilities` advertises the full surface via `session_*` feature flags and `endpoints.session_*` entries so external UIs can detect support and fall back safely. Inline images are supported in `chat` and `chat/stream` payloads (multimodal-aware path).
 
+### Inbox API
+
+The Inbox - cron runs filed with `deliver: inbox`, the same list the Desktop shows and the same `last_read_at` watermark every surface shares - is served over REST for clients without the Desktop's JSON-RPC socket:
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/inbox` | Newest Inbox items (`limit` 1..200, default 50) plus `unread_count` over the listing window. Each item: `session_id`, `job_id`, `job_name`, `delivered_at`, `preview`, `unread`, `running` |
+| `POST` | `/api/inbox/{session_id}/read` | Mark an Inbox item read (`{"read": true}`, the default) or unread (`{"read": false}`); `404` when the id is not an Inbox item |
+
 ```bash
 # fork a session and run one turn
 curl -X POST http://localhost:8642/api/sessions/$ID/fork \

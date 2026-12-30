@@ -170,6 +170,49 @@ class TestUnverifiedDeliveryVisibility:
 
 
 class TestCronDoctor:
+    def test_missed_slots_survive_pause_and_expire_by_booking_time(self, tmp_cron_dir, monkeypatch, capsys):
+        from cron import executions
+
+        monkeypatch.setattr(executions, "EXECUTIONS_FILE", tmp_cron_dir / "cron" / "executions.db")
+        job = create_job(prompt="Board sweep", schedule="every 30m")
+        now = datetime(2026, 12, 16, 12, tzinfo=UTC)
+        first = (now - timedelta(days=3)).isoformat()
+        for age, count in [(25, 45), (23, 97), (1, 2)]:
+            stamp = now - timedelta(hours=age)
+            monkeypatch.setattr(executions, "_hermes_now", lambda at=stamp: at)
+            executions.record_missed_occurrences(job["id"], count=count, first_instant=first, detail="collapsed")
+        monkeypatch.setattr(executions, "_hermes_now", lambda: now)
+        jobs = load_jobs()
+        jobs[0]["last_dispatch"] = {"kind": "on_time", "dispatched_at": first}
+        save_jobs(jobs)
+        assert cron_command(Namespace(cron_command="doctor")) == 1
+        assert "99 missed slots" in capsys.readouterr().out
+        pause_job(job["id"])
+
+        assert cron_command(Namespace(cron_command="doctor")) == 1
+        out = capsys.readouterr().out
+        assert job["id"] in out and "paused" in out
+        assert "99 missed slots" in out and "2 records" in out
+        assert "overdue" not in out and "no next_run_at" not in out
+        assert cron_command(Namespace(cron_command="incidents")) == 0
+        out = capsys.readouterr().out
+        assert job["id"] in out and "99 missed slots" in out
+        assert "No cron failure incidents" not in out
+        assert cron_command(Namespace(cron_command="incidents", state="closed")) == 0
+        assert "missed slots" not in capsys.readouterr().out
+
+        monkeypatch.setattr(executions, "_hermes_now", lambda: now + timedelta(days=1))
+        assert cron_command(Namespace(cron_command="doctor")) == 0
+        assert "1 paused" in capsys.readouterr().out
+
+    def test_doctor_does_not_report_unreadable_history_as_healthy(self, tmp_cron_dir, monkeypatch, capsys):
+        ledger = tmp_cron_dir / "executions.db"
+        ledger.write_bytes(b"not a sqlite database")
+        monkeypatch.setattr("cron.executions.EXECUTIONS_FILE", ledger)
+        assert cron_command(Namespace(cron_command="doctor")) == 1
+        assert "Could not check missed cron slots" in capsys.readouterr().out
+        assert ledger.read_bytes() == b"not a sqlite database"
+
     def test_doctor_reports_cron_health_issues(self, tmp_cron_dir, capsys):
         job = create_job(prompt="Daily digest", schedule="every 1h", script="missing.py")
         jobs = load_jobs()

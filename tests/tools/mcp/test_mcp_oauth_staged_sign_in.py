@@ -224,6 +224,15 @@ def test_failed_sign_in_does_not_call_a_declined_one_in_use(hermes_home, servers
     assert ("hermes mcp login srv --flow device`" if device else "hermes mcp login srv`") in printed
     assert storage.has_cached_tokens()
 
+    servers[1].config.serve_metadata, servers[1].config.dcr_status = False, 404  # now Hermes cannot register
+    client = json.loads(storage._client_info_path().read_text(encoding="utf-8"))
+    storage._client_info_path().write_text(json.dumps({**client, "issuer": "https://elsewhere.example"}), encoding="utf-8")
+    assert mcp_command(argparse.Namespace(mcp_action=action.partition("_")[0], name=None if every else "srv",
+                                          flow=None, all=every)) == 1
+    printed = capsys.readouterr().out
+    assert "client registration" in printed and "Hermes does not refresh it until" in printed
+    assert ("To replace it, run" in printed) is device  # the same browser login would fail again
+
 
 def test_a_changed_client_id_leaves_no_previous_sign_in_to_offer(hermes_home, servers, monkeypatch, capsys) -> None:
     """The next connection discards tokens of a client the config no longer names, so none is offered."""

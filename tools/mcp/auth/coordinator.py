@@ -541,12 +541,19 @@ else:
 
 
 class SignInServerPublishesNothing(_SDKOAuthFlowError):
-    """*server* answered, and none of its well-known URLs has metadata Hermes can use."""
+    """*servers* answered without metadata Hermes can use; none when it only lacks what a new login needs."""
 
-    def __init__(self, message: str, server: str) -> None:
+    def __init__(self, message: str, servers: list[str] | None = None) -> None:
         super().__init__(message)
-        self.consequence = (f"The sign-in server {server} does not publish its details in a form Hermes can use. The stored "
-                            "sign-in is kept and not refreshed; the server's operator has to publish them.")
+        self.servers = servers or []
+
+    def advice(self, own: list[str]) -> str:
+        """What this means for a stored sign-in at *own*, the names of its server."""
+        if {url.rstrip("/") for url in self.servers} & {url.rstrip("/") for url in own}:
+            return (f"The sign-in server {own[0]} does not publish its details in a form Hermes can use. The stored "
+                    "sign-in is kept and not refreshed; the server's operator has to publish them.")
+        kept = f"The stored sign-in is kept; Hermes refreshes it once the details of {own[0]} are confirmed."
+        return kept + (f" A new sign-in has to wait until {' or '.join(self.servers)} publishes its details." if self.servers else "")
 
 
 def _config_fingerprint(oauth_config: Optional[dict]) -> str:
@@ -659,7 +666,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         try:
             found = await self._prefetch_oauth_metadata()
         except SignInServerPublishesNothing as exc:
-            self._hermes_unpublished = exc.consequence
+            self._hermes_unpublished = exc.advice(self._hermes_storage().sign_in_servers())
         except Exception as exc:  # health: allow BLE001 -- any failed discovery is reported as the outage below
             self._log_nonfatal("metadata discovery before a refresh", exc)
         await self._hermes_apply_discovery(found)
@@ -1426,7 +1433,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         served_from, previous, names_another = None, self.context.auth_server_url, False
         unanswered: list[str] = []  # what was asked for in vain: no answer, or one that says to try later
         # Who the stored grant belongs to: another server's document is no replacement, whatever the host says now.
-        owner = str(storage.loaded_issuer or replacing[0].issuer).rstrip("/") if storage is not None and replacing else ""
+        owner = storage.sign_in_servers()[0].rstrip("/") if storage is not None and replacing else ""
 
         async def _send(client, url: str, label: str):
             try:
@@ -1523,7 +1530,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 )
                 asm = await _first_valid(asm_urls, "ASM", _parse_asm)
             if replacing and not asm and self.context.auth_server_url and "ASM" not in unanswered:
-                raise SignInServerPublishesNothing("No usable OAuth authorization server metadata", self.context.auth_server_url)
+                raise SignInServerPublishesNothing("No usable OAuth authorization server metadata", [self.context.auth_server_url])
             if (replacing and not self.context.auth_server_url and not names_another
                     and not (asm and served_by_advertised_server(str(asm.issuer), str(served_from)))):
                 asm, served_from = await _confirmed_by_issuer(asm, served_from)

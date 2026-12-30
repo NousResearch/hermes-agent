@@ -19,7 +19,7 @@ import time
 import webbrowser
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from functools import partialmethod
+from functools import partial, partialmethod
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generator
@@ -1126,6 +1126,7 @@ async def _discover(client, provider):
         extract_resource_metadata_from_www_auth,
         handle_protected_resource_response,
     )
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- coordinator imports flows
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     context = provider.context
     response = await client.get(context.server_url)
@@ -1172,7 +1173,9 @@ async def _discover(client, provider):
         return
     if len(failures) == 1:
         raise failures[0][1]
-    raise RuntimeError(
+    silent = [exc for _url, exc in failures if isinstance(exc, SignInServerPublishesNothing)]
+    error = partial(SignInServerPublishesNothing, servers=[url for exc in silent for url in exc.servers])
+    raise (error if len(silent) == len(failures) else RuntimeError)(
         "No advertised authorization server supports device login: "
         + "; ".join(f"{url}: {exc}" for url, exc in failures)
     )
@@ -1215,7 +1218,7 @@ async def _named_issuer_metadata(client, server_url, metadata, document_url, *, 
             # Device login never opens it, but it would be saved, and a browser sign-in can start from saved metadata.
             metadata = metadata.model_copy(update={"authorization_endpoint": None})
         return metadata, None, document_url
-    httpx, reason, answered = sdk_httpx(), "No OAuth authorization server metadata found", True
+    httpx, reason, answered, servers = sdk_httpx(), "No OAuth authorization server metadata found", True, [named]
     for url in build_oauth_authorization_server_metadata_discovery_urls(named, server_url):
         try:
             response, definite = await fetch_server_metadata(client, url)
@@ -1227,6 +1230,7 @@ async def _named_issuer_metadata(client, server_url, metadata, document_url, *, 
             continue
         try:
             own = _device_metadata_from(response, named)
+            servers.clear()  # it publishes what a refresh needs
             if not owner:
                 _require_device_login(own)
             return own, named, response.url
@@ -1235,7 +1239,7 @@ async def _named_issuer_metadata(client, server_url, metadata, document_url, *, 
         except ValueError:  # a validation error quotes the whole document
             reason = "OAuth metadata has invalid fields"
     failure = f"{mismatch} with endpoints on another host, and that issuer's own metadata could not be used: {reason}"
-    raise SignInServerPublishesNothing(failure, named) if answered else OAuthFlowError(failure)
+    raise SignInServerPublishesNothing(failure, servers) if answered else OAuthFlowError(failure)
 
 
 def _device_metadata_from(response, auth_server_url):
@@ -1254,11 +1258,12 @@ def _device_metadata_from(response, auth_server_url):
 
 
 def _require_device_login(metadata) -> None:
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- coordinator imports flows
     if not metadata.device_authorization_endpoint:
-        raise RuntimeError("Server does not advertise device authorization; use --flow browser if supported")
+        raise SignInServerPublishesNothing("Server does not advertise device authorization; use --flow browser if supported")
     grants = metadata.grant_types_supported
     if grants is not None and DEVICE_GRANT not in grants:
-        raise RuntimeError("Server does not advertise the device_code grant")
+        raise SignInServerPublishesNothing("Server does not advertise the device_code grant")
 
 
 async def _device_metadata(client, server_url, auth_server_url):
@@ -1266,18 +1271,23 @@ async def _device_metadata(client, server_url, auth_server_url):
     read, and *url* is where the document was read."""
     from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import SignInServerPublishesNothing, fetch_server_metadata  # health: allow PLC0415 -- coordinator imports flows
+    asked = [auth_server_url] if auth_server_url else []
     for url in build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url):
-        response, _definite = await fetch_server_metadata(client, url)
+        response, definite = await fetch_server_metadata(client, url)
         if response.status_code == 404:
             continue
-        metadata, server, url = _device_metadata_from(response, auth_server_url), auth_server_url, response.url
+        try:
+            metadata, server, url = _device_metadata_from(response, auth_server_url), auth_server_url, response.url
+        except (RuntimeError, ValueError) as exc:
+            if not definite:
+                raise
+            reason = "OAuth metadata has invalid fields" if isinstance(exc, ValueError) else str(exc)
+            raise SignInServerPublishesNothing(reason, asked) from None
         if not auth_server_url:
             metadata, server, url = await _named_issuer_metadata(client, server_url, metadata, url)
         _require_device_login(metadata)
         return metadata, server, url
-    if auth_server_url:
-        raise SignInServerPublishesNothing("No OAuth authorization server metadata found", auth_server_url)
-    raise RuntimeError("No OAuth authorization server metadata found")
+    raise SignInServerPublishesNothing("No OAuth authorization server metadata found", asked)
 
 
 def _payload(response, label):

@@ -274,11 +274,12 @@ def parse_context_references(message: str, *, plugins: bool = True) -> list[Cont
 
 def preprocess_context_references(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
-    allowed_root: str | Path | None = None,
+    allowed_root: str | Path | None = None, compression_threshold: int | None = None,
 ) -> ContextReferenceResult:
     """Sync wrapper; safe both without a loop (CLI) and inside a running loop (gateway)."""
     coro = preprocess_context_references_async(
-        message, cwd=cwd, context_length=context_length, url_fetcher=url_fetcher, allowed_root=allowed_root
+        message, cwd=cwd, context_length=context_length, url_fetcher=url_fetcher, allowed_root=allowed_root,
+        compression_threshold=compression_threshold,
     )
     try:
         asyncio.get_running_loop()
@@ -313,6 +314,7 @@ def render_reference_chips(message: str, refs: list[ContextReference]) -> str:
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
     allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
+    compression_threshold: int | None = None,
 ) -> ContextReferenceResult:
     """``own_home``: the turn is confined to this profile home; another profile's files are refused."""
     refs = parse_context_references(message, plugins=plugins)
@@ -351,6 +353,18 @@ async def preprocess_context_references_async(
         warnings.append(f"@ context injection refused: {injected_tokens} tokens exceeds the 50% hard limit ({hard_limit}).")
         result.blocked = True
         return result
+    # Only the authored turn is known here. History and request overhead are priced at preflight.
+    # Keep the existing hard read/admission guards, including for mixed reference kinds.
+    if compression_threshold and compression_threshold > 0 and any(ref.kind == "file" for ref in refs):
+        from agent.compaction.attachments import fit_new_file_blocks
+        refs_with_blocks = [ref for ref, (_, block) in zip(refs, expanded) if block]
+        budget = compression_threshold - estimate_tokens_rough(message + "\n\n--- Attached Context ---\n\n")
+        if injected_tokens >= budget:
+            if not fit_new_file_blocks(blocks, refs_with_blocks, injected_tokens - budget + 1):
+                warnings.append("Cannot save a readable @file snapshot. Attach a smaller line range or retry.")
+                result.blocked = True
+                return result
+            result.injected_tokens = injected_tokens = sum(estimate_tokens_rough(block) for block in blocks)
     if injected_tokens > soft_limit:
         warnings.append(f"@ context injection warning: {injected_tokens} tokens exceeds the 25% soft limit ({soft_limit}).")
 

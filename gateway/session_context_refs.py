@@ -16,14 +16,16 @@ from gateway.config import Platform
 logger = logging.getLogger(__name__)
 
 
-async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None):
+async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None, config=None):
     """``(text, refusal)``: the expanded text, or the refusal when the injection was refused. A failed
     expansion leaves the text as typed. ``own_home`` refuses other profiles' files."""
     from agent.i18n import t
     try:
+        from agent.compaction.policy import CompactionPolicy
         from agent.context_references import preprocess_context_references_async
+        policy = CompactionPolicy.from_config(config, stated=context_length) if "@file:" in text else None
         expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length, allowed_root=cwd,
-                         own_home=own_home)
+                         own_home=own_home, compression_threshold=policy.threshold if policy and policy.enabled else None)
         result = await (expand(text) if plugins else expand(text, plugins=False))
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
@@ -51,16 +53,21 @@ async def inbound_references(runner, source, session_key, text):
     A turn confined to its own profile (the ``session_search`` rule) cannot attach another profile's
     files (#157590). A local session's policy is not bound yet here, so its frozen one is judged."""
     try:
-        from gateway.session_policy import policy_for_source
+        from gateway.run import _load_gateway_config
+        from gateway.session_policy import LocalSessionPolicy, policy_for_source
         from hermes_constants import get_hermes_home
         from tools.session_search_tool import _cross_profile_reads_confined
         cwd = _inbound_cwd(runner, source)
-        own_home = get_hermes_home() if _cross_profile_reads_confined(policy_for_source(runner, source)) else None
+        session = policy_for_source(runner, source)
+        own_home = get_hermes_home() if _cross_profile_reads_confined(session) else None
+        config = None
+        if "@file:" in text:
+            config = session.config(secrets=False) if isinstance(session, LocalSessionPolicy) else _load_gateway_config()
         context_length = await runner._inbound_model_context_length(source, session_key)
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
-    return await expand_references(text, cwd=cwd, context_length=context_length, own_home=own_home)
+    return await expand_references(text, cwd=cwd, context_length=context_length, own_home=own_home, config=config)
 
 
 async def authored_reference_context(runner, event, source, session_key, message_text):
@@ -103,7 +110,8 @@ async def managed_turn_text(authority, row, policy):
     try:
         from agent.model_metadata import get_model_context_length_async
         own_home = _managed_own_home(authority, policy)
-        model_config = policy.config(authority).get('model') or {}
+        config = policy.config(authority)
+        model_config = config.get('model') or {}
         pinned = model_config.get('context_length') if isinstance(model_config, dict) else None
         with suppress(TypeError, ValueError):
             pinned = int(pinned) if pinned is not None else None
@@ -114,7 +122,7 @@ async def managed_turn_text(authority, row, policy):
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
     return await expand_references(text, cwd=policy.cwd, context_length=context_length,
-                                   plugins=not policy.ignore_user_config, own_home=own_home)
+                                   plugins=not policy.ignore_user_config, own_home=own_home, config=config)
 
 
 def _managed_own_home(authority, policy):

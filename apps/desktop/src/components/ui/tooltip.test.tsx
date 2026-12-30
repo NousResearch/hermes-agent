@@ -139,6 +139,49 @@ describe('portaled tooltip content activation', () => {
     expect(onRow).not.toHaveBeenCalled()
   })
 
+  it('lets native document and window listeners see presses and releases on a hoverable tip', () => {
+    const onRow = vi.fn()
+    const onWindowMouseUp = vi.fn()
+    const onWindowPointerUp = vi.fn()
+    const onDocPointerDown = vi.fn()
+
+    window.addEventListener('mouseup', onWindowMouseUp)
+    window.addEventListener('pointerup', onWindowPointerUp)
+    window.document.addEventListener('pointerdown', onDocPointerDown)
+
+    try {
+      const { tip } = setup({ onAction: vi.fn(), onRow })
+
+      fireEvent.pointerDown(tip)
+      fireEvent.pointerUp(tip)
+      fireEvent.mouseUp(tip)
+
+      expect(onRow).not.toHaveBeenCalled()
+      expect(onDocPointerDown).toHaveBeenCalledTimes(1)
+      expect(onWindowPointerUp).toHaveBeenCalledTimes(1)
+      expect(onWindowMouseUp).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('mouseup', onWindowMouseUp)
+      window.removeEventListener('pointerup', onWindowPointerUp)
+      window.document.removeEventListener('pointerdown', onDocPointerDown)
+    }
+  })
+
+  it('does not leave middle-click armed when a press on the row releases on the tip and a later press starts outside', () => {
+    const onRow = vi.fn()
+    const { row, tip } = setup({ onAction: vi.fn(), onRow })
+
+    // Press on row, release over tip (skips row pointerup).
+    fireEvent.pointerDown(row, { button: 1 })
+    fireEvent.pointerUp(tip, { button: 1 })
+    expect(onRow).not.toHaveBeenCalled()
+
+    // Later press on document body (empty space), release over row -> must NOT fire.
+    fireEvent.pointerDown(window.document.body, { button: 1 })
+    fireEvent.pointerUp(row, { button: 1 })
+    expect(onRow).not.toHaveBeenCalled()
+  })
+
   it('still runs a control inside the tip, exactly once', () => {
     const onAction = vi.fn()
     const onRow = vi.fn()

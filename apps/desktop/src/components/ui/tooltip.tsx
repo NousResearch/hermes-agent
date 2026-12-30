@@ -164,10 +164,14 @@ interface TooltipContentProps extends React.ComponentProps<typeof TooltipPrimiti
  *  The tip is not a second hit area for the row (controls INSIDE it keep their
  *  own handlers — they run before the event reaches this boundary), and a
  *  middle click must land both its press and its release on the row itself. */
+// Stop ONLY React synthetic propagation so portaled tip events never bubble up
+// the React fiber tree into a parent row, while the native event still reaches
+// document/window bubble listeners (drag releases, grab-scroll, popover outside
+// dismissal, and mouse Back).
 function composeTipHandler<E extends React.SyntheticEvent>(handler?: (event: E) => void) {
   return (event: E) => {
     handler?.(event)
-    event.stopPropagation()
+    event.isPropagationStopped = () => true
   }
 }
 

@@ -663,6 +663,8 @@ DANGEROUS_PATTERNS = [
     (r'\bTRUNCATE\s+(TABLE)?\s*\w', "SQL TRUNCATE"),
     (rf'>\s*{_SYSTEM_CONFIG_PATH}', "overwrite system config"),
     (r'\bsystemctl\s+(-[^\s]+\s+)*(stop|restart|disable|mask)\b', "stop/restart system service"),
+    # `crontab -r` deletes the user's whole table and keeps no copy. `-u NAME` may come first, also attached (`-uroot`).
+    (r'\bcrontab(?:[ \t]++-(?:[ins]*u\s*+\S++|[a-qstv-z]++(?=\s))){0,8}+[ \t]++-[a-qs-z]*+r', "delete the whole crontab (crontab -r)"),
     (r'\bkill\s+-9\s+-1\b', "kill all processes"),
     (r'\bpkill\s+-9\b', "force kill processes"),
     # killall with SIGKILL (-9 / -KILL / -s KILL / -SIGKILL) and `killall -r <regex>` broad sweeps

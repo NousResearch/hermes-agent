@@ -789,3 +789,28 @@ def test_stale_inference_provider_env_is_not_a_startup_pin():
         },
     )
     assert (cli.model, cli.requested_provider) == ("gpt-4o", "openai-api")
+
+
+def test_config_pinned_legacy_custom_providers_entry_survives_hf_default():
+    # #179812: bare ``model.provider: custom`` backed by a legacy ``custom_providers:`` entry
+    # named ``custom`` keeps ``hf:`` in the model id instead of rerouting startup to huggingface.
+    cli = _make_cli(
+        env_overrides={"CUSTOM_BASE_URL": ""},
+        config_overrides={
+            "model": {"default": "hf:zai-org/GLM-5.3-Flash", "provider": "custom"},
+            "custom_providers": [{"name": "custom", "base_url": "http://127.0.0.1:9/v1"}],
+        },
+    )
+    assert (cli.model, cli.requested_provider) == ("hf:zai-org/GLM-5.3-Flash", "custom")
+
+
+def test_config_pinned_builtin_alias_named_user_provider_survives_builtin_prefix():
+    # #179812: ``providers.glm`` with a ``zai:`` default stays on ``glm`` instead of splitting
+    # the ``zai:`` prefix and routing to built-in ``zai``.
+    cli = _make_cli(
+        config_overrides={
+            "model": {"default": "zai:glm-4.5", "provider": "glm"},
+            "providers": {"glm": {"base_url": "http://127.0.0.1:9/v1"}},
+        },
+    )
+    assert (cli.model, cli.requested_provider) == ("zai:glm-4.5", "glm")

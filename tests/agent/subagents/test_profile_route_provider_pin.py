@@ -74,3 +74,27 @@ def test_profile_route_keeps_prefix_for_builtin_alias_named_user_provider(monkey
     creds = routes._profile_route(home).creds
     assert (creds["model"], creds["provider"], creds["base_url"]) == (
         "zai:glm-4.5", "glm", "http://127.0.0.1:9/v1")
+
+
+def test_profile_model_request_reads_bare_custom_base_url_from_caller_cfg(monkeypatch):
+    """``_profile_model_request(cfg)`` uses ``cfg``'s own ``model.base_url`` rather than leaking
+    the active profile's disk config."""
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    with_url = routes._profile_model_request({
+        "model": {"default": "hf:zai-org/GLM-5.3-Flash", "provider": "custom",
+                  "base_url": "http://127.0.0.1:9/v1"}})
+    assert (with_url["target_model"], with_url["requested"]) == ("hf:zai-org/GLM-5.3-Flash", None)
+
+
+def test_profile_route_refuses_disabled_alias_named_provider_instead_of_routing_to_builtin(monkeypatch):
+    """A disabled ``providers.glm`` block must still fail closed rather than silently routing to
+    built-in ``zai`` when ``ZAI_API_KEY`` is set."""
+    monkeypatch.setenv("ZAI_API_KEY", "sk-zai-test-key-1234567890")
+    monkeypatch.delenv("HERMES_INFERENCE_PROVIDER", raising=False)
+    home = Path(get_hermes_home()) / "profiles" / "disabled-glm"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "model:\n  default: zai:glm-4.5\n  provider: glm\n"
+        "providers:\n  glm:\n    base_url: http://127.0.0.1:9/v1\n    enabled: false\n")
+    with pytest.raises(routes.DelegationRouteError, match="disabled in config"):
+        routes._profile_route(home)

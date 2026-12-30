@@ -11,7 +11,7 @@ import logging
 import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
+from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider, provider_identity
 from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
                                      entry_declares_credential, entry_scoped_pool)
 from agent.secret_scope import get_secret_str
@@ -185,7 +185,7 @@ def _warn_model_key_withheld(model_cfg: dict[str, Any], base_url: str, api_key: 
 
 
 def _entry_url(entry: dict[str, Any]) -> str:
-    return entry.get("api") or entry.get("url") or entry.get("base_url") or ""
+    return next((_clean(entry.get(k)) for k in ("api", "url", "base_url") if _clean(entry.get(k))), "")
 
 
 # ── field lifting shared by ``providers:`` and legacy ``custom_providers:`` entries ────────
@@ -406,7 +406,7 @@ def startup_pin_keeps_prefix(
     legacy ``custom_providers:`` entry named ``custom`` satisfies a bare ``custom`` pin and a
     ``providers:`` entry named after a built-in alias (e.g. ``providers.glm``) compares as its
     config entry rather than the built-in."""
-    from hermes_cli.providers import provider_identity
+    from hermes_cli.config import is_provider_enabled
     pin_raw = _clean(pinned_provider)
     if not qualified_provider or not pin_raw:
         return False
@@ -415,11 +415,19 @@ def startup_pin_keeps_prefix(
     pin_id = provider_identity(pin_raw)
     if pin_id == "auto":
         return False
+    if isinstance(user_providers, dict):
+        block = user_providers.get(pin_raw)
+        if isinstance(block, dict) and not is_provider_enabled(block):
+            # Mirror _raise_if_provider_disabled: keep the prefix so runtime refuses the disabled
+            # pin instead of rewriting requested_provider to the built-in and bypassing enabled: false.
+            return True
+    bypass = _rp()._ENTRY_BYPASSING_NAMES
     config = {"providers": user_providers or {}, "custom_providers": custom_providers or []}
-    pin_path = named_custom_provider_config_path(pin_raw, config)
+    pin_path = None if pin_raw.lower() in bypass else named_custom_provider_config_path(pin_raw, config)
     if pin_raw.lower() == "custom" and not (has_custom_endpoint or pin_path):
         return False
-    qual_path = named_custom_provider_config_path(qualified_provider, config)
+    qual_path = (None if qualified_provider.strip().lower() in bypass
+                 else named_custom_provider_config_path(qualified_provider, config))
     pin_route = ("entry", pin_path) if pin_path else ("builtin", pin_id)
     qual_route = ("entry", qual_path) if qual_path else ("builtin", provider_identity(qualified_provider))
     return pin_route != qual_route

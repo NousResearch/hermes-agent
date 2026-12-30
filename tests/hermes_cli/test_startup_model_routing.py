@@ -344,11 +344,48 @@ def test_builtin_alias_named_user_provider_pin_keeps_builtin_prefix(monkeypatch)
     assert (route.model, route.provider) == ("zai:glm-4.5", "")
 
 
-def test_disabled_or_url_less_alias_named_entry_still_matches_builtin(monkeypatch):
-    """A disabled or tuning-only (no ``base_url``) ``providers.glm`` entry does not claim the
+def test_url_less_or_whitespace_alias_named_entry_still_matches_builtin(monkeypatch):
+    """A tuning-only or whitespace-only ``base_url`` ``providers.glm`` entry does not claim the
     route at runtime, so the ``zai:`` prefix still splits for the built-in."""
     monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
-    for entry in ({"base_url": "http://127.0.0.1:9/v1", "enabled": False}, {"extra_body": {"x": 1}}):
+    for entry in ({"extra_body": {"x": 1}}, {"base_url": "   "}):
         route = model_switch.resolve_startup_model_route(
             "zai:glm-4.5", pinned_provider="glm", user_providers={"glm": entry})
         assert (route.model, route.provider) == ("glm-4.5", "zai")
+
+
+def test_disabled_alias_named_entry_keeps_prefix_so_runtime_refuses(monkeypatch):
+    """``providers.glm.enabled: false`` is refused by runtime; startup must not rewrite the pin
+    to built-in ``zai`` and silently bypass ``enabled: false``."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "zai:glm-4.5", pinned_provider="glm",
+        user_providers={"glm": {"base_url": "http://127.0.0.1:9/v1", "enabled": False}})
+    assert (route.model, route.provider) == ("zai:glm-4.5", "")
+
+
+def test_bare_custom_pin_edge_cases(monkeypatch):
+    """Display-named ``custom`` holds the pin; whitespace-only ``base_url`` or an unrelated
+    ``custom_providers`` entry does not."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    held = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom",
+        user_providers={"myproxy": {"name": "custom", "base_url": "http://127.0.0.1:9/v1"}})
+    assert (held.model, held.provider) == ("hf:zai-org/GLM-5.3-Flash", "")
+    for kwargs in (
+        {"user_providers": {"custom": {"base_url": "   "}}},
+        {"custom_providers": [{"name": "other", "base_url": "http://127.0.0.1:9/v1"}]},
+    ):
+        route = model_switch.resolve_startup_model_route(
+            "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom", **kwargs)
+        assert (route.model, route.provider) == ("zai-org/GLM-5.3-Flash", "huggingface")
+
+
+def test_entry_bypassing_provider_ignores_same_named_providers_block(monkeypatch):
+    """Names handled by runtime shortcuts (``google-vertex``) never use ``providers:`` blocks."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "vertex:gemini-2.5-pro", pinned_provider="google-vertex",
+        user_providers={"google-vertex": {"base_url": "http://127.0.0.1:9/v1"}})
+    assert (route.model, route.provider) == ("gemini-2.5-pro", "vertex")

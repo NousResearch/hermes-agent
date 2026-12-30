@@ -392,8 +392,8 @@ def resolve_startup_model_route(
                       for entry in (custom_providers or []) if isinstance(entry, dict) and _clean(entry.get("name")))
     qualified_provider, qualified_model = parse_model_input(raw, "", custom_ids=custom_ids)
     if startup_pin_keeps_prefix(
-        pinned_provider, qualified_provider, raw, user_providers=user_providers,
-        custom_providers=custom_providers, has_custom_endpoint=bool(_custom_endpoint_source())):
+        pinned_provider, qualified_provider, raw, user_providers=user_providers, custom_providers=custom_providers,
+        has_custom_endpoint=_clean(pinned_provider).lower() == "custom" and bool(_custom_endpoint_source(alias_config))):
         return StartupModelRoute(model=raw)
     if qualified_provider:
         return StartupModelRoute(model=qualified_model, provider=qualified_provider)
@@ -1583,7 +1583,7 @@ def _fell_back_to_openrouter_default(st: _Switch) -> bool:
             and not base_url_host_matches(st.current_base_url, "openrouter.ai"))
 
 
-def _custom_endpoint_source() -> str:
+def _custom_endpoint_source(config: Optional[dict] = None) -> str:
     """The endpoint the credential ladder prefers over its OpenRouter rung for bare ``custom``:
     ``CUSTOM_BASE_URL``, else the config's ``model.base_url`` when that config backs bare custom.
     Non-empty means a resolved URL matching the mirror came from a configured custom endpoint (two
@@ -1595,7 +1595,8 @@ def _custom_endpoint_source() -> str:
             return env_url
         from hermes_cli.runtime_provider import (
             _config_base_url_trustworthy_for_bare_custom, _get_model_config)
-        model_cfg = _get_model_config() or {}
+        raw_model = config.get("model") if isinstance(config, dict) else _get_model_config()
+        model_cfg = raw_model if isinstance(raw_model, dict) else {}
         base = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
         provider = model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else ""
         base = (base or "").strip()

@@ -11,6 +11,9 @@ import secrets
 import threading
 import time
 from typing import Any, Dict, Optional
+import urllib.error
+from urllib.parse import quote
+import urllib.request
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -361,8 +364,41 @@ async def cancel_mcp_oauth_flow(flow_id: str, request: Request, profile: Optiona
     return {"ok": True, "status": flow.snapshot()["status"]}
 
 
+async def _callback_from_gateway(request: Request, state: Optional[str]) -> Optional[HTMLResponse]:
+    """The gateway's own answer to a redirect this process has no flow for, or None.
+
+    ``hermes serve`` and ``hermes dashboard`` are the public address, but a chat card's sign-in runs in the
+    gateway process. Only this home's gateway is asked, at the address it published itself, and it checks
+    the ``state`` as for any redirect. urllib, because it logs no URL: this one carries the code."""
+    if not state or getattr(request.app.state, "gateway_runner", None) is not None:
+        return None
+    from hermes_cli.gateway_runtime import discover_gateway_endpoint
+    from hermes_constants import get_process_hermes_home
+
+    def _ask() -> Optional[tuple[int, bytes]]:
+        found = discover_gateway_endpoint(get_process_hermes_home(), timeout=1.5)
+        if found.endpoint is None:
+            return None
+        path = f"/api/mcp/oauth/callback/{quote(request.path_params['server_name'], safe='')}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(f"{found.endpoint.api_origin}{path}?{request.url.query}", timeout=10) as reply:
+                return reply.status, reply.read()
+        except urllib.error.HTTPError as refused:
+            with refused:
+                return refused.code, refused.read()
+        except OSError:
+            return None
+
+    answer = await asyncio.to_thread(_ask)
+    if answer is None:
+        return None
+    return HTMLResponse(answer[1], status_code=answer[0], headers=CALLBACK_SECURITY_HEADERS)
+
+
 @router.get("/api/mcp/oauth/callback/{server_name:path}")
 async def mcp_oauth_callback(
+    request: Request,
     server_name: str,
     code: Optional[str] = None,
     state: Optional[str] = None,
@@ -380,6 +416,9 @@ async def mcp_oauth_callback(
         from tui_gateway.mcp_oauth_sessions import pending_flow_by_state  # health: allow PLC0415 -- as the other MCP routes
         flow = pending_flow_by_state(server_name, state)
     if flow is None:
+        answered = await _callback_from_gateway(request, state)
+        if answered is not None:
+            return answered
         return HTMLResponse(
             render_oauth_callback_page(
                 heading="Sign-in link expired.",

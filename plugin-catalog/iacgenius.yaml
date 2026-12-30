@@ -1,0 +1,49 @@
+name: iacgenius
+repo: https://github.com/RajaRenga/iacgenius-ce
+subdir: profiles/iacgenius/plugins/iacgenius
+sha: 2ba70a01e8143f620fbe1eb4add5ad49703b511f
+version: "0.3.0"
+title: IaCGenius — validated Terraform/OpenTofu missions
+description: >-
+  IaCGenius runs deterministic Terraform/OpenTofu missions on Hermes: a decision ledger asks the costly or
+  irreversible questions before spend, freezes the agreed scope as one build-sheet hash, grounds
+  every argument on the pinned binary provider schema, runs terraform validate / tflint / checkov /
+  secret scan as evidence, repairs within a bounded budget, and delivers a reviewable PR whose body
+  is the ledger. An IaC Board dashboard tab shows each mission's evidence and next step. The model
+  proposes; the toolchain decides. Disclosure — runs its bundled engine from the plugin's own folder as an
+  isolated Python subprocess, or talks to a local Unix socket when the full edition configured a desk
+  service for this profile (that service cannot confirm, approve or deliver); keeps state and missions in the
+  active profile's plugin data folder; validation runs terraform/tofu, tflint and checkov on a private copy
+  of the mission's files under a secret-free environment, downloads providers from the public registry
+  into a shared cache, and allows only listed HashiCorp providers, the agreed AWS provider version and
+  local modules; while enabled it refuses terraform/tofu apply and cloud write commands in every
+  terminal call of every session, not only IaCGenius missions; validate, confirm, approve and deliver
+  each raise Hermes's approval prompt so a person must grant them (never model-self-approved);
+  evidence and approval are bound to one snapshot digest, and delivery sends exactly those files;
+  GitHub delivery uses IACG_GITHUB_TOKEN read through Hermes's secret scope only after the gates and a
+  human approval, then confirms the PR and reads every file back; holds no cloud credentials and never
+  changes cloud state; the board page renders in a sandboxed iframe (scripts allowed, no same-origin
+  access); no telemetry, no self-update.
+maintainer: RajaRenga
+tier: community
+category: tools
+docs_url: https://github.com/RajaRenga/iacgenius-ce/tree/2ba70a01e8143f620fbe1eb4add5ad49703b511f/profiles/iacgenius/plugins/iacgenius#readme
+image: https://raw.githubusercontent.com/RajaRenga/iacgenius-ce/2ba70a01e8143f620fbe1eb4add5ad49703b511f/docs/media/marketplace-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/RajaRenga/iacgenius-ce/2ba70a01e8143f620fbe1eb4add5ad49703b511f/docs/media/screens/01-board.png
+requires_hermes: ">=0.23.1"
+platforms: [linux]
+known_issues:
+  - "Needs terraform (or tofu), tflint and checkov on the PATH; a missing tool is reported as NOT_RUN."
+  - "Validation needs a person to approve it, so it does not run unattended."
+  - "Remote Terraform modules and providers outside the listed HashiCorp ones are refused."
+  - "Replaces iacg-desk and iacg-board: remove those two before installing."
+capabilities:
+  provides_tools:
+    - iacg_mission
+    - iacg_templates
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

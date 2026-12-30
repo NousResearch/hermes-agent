@@ -59,6 +59,9 @@ afterEach(() => {
   $layoutTree.set(null)
   $currentCwd.set('')
   vi.unstubAllGlobals()
+  // Test files share one page: a stub left here cannot be replaced by the next file.
+  Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect')
+  Reflect.deleteProperty(Range.prototype, 'getClientRects')
 })
 
 async function pressComposerChord() {

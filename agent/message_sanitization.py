@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterable, NamedTuple
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, hidden_interrupt_placeholder_row
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from agent.vision_message_prep import _provider_model_key, _reset_computer_use_dedup
-from session_rules.turns import _tc_field, coalesce_tool_call_id
+from session_rules.turns import _merge_consecutive_assistants, _tc_field, coalesce_tool_call_id
 from session_rules.turns import _IMAGE_PART_TYPES
 from persistence.workers.vocabulary import REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY
 
@@ -286,6 +286,17 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
         tool_name, raw_stripped[:_FULL_ARGS_LOG_BOUND],
     )
     return "{}"
+
+
+def merge_codex_interims_for_chat(agent: Any, api_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """History keeps Codex interim turns apart for replay, but strict Chat Completions endpoints reject two
+    assistant rows in a row. Call after the thinking-only drop, which reads ``codex_reasoning_items``."""
+    if agent.api_mode != "chat_completions":
+        return api_messages
+    for m in api_messages:
+        for key in ("codex_reasoning_items", "codex_message_items", "finish_reason"):
+            m.pop(key, None)
+    return _merge_consecutive_assistants(api_messages)[0]
 
 
 def close_interrupted_tool_sequence(messages: list, final_response: Any = None, *, stopped: bool = False) -> bool:

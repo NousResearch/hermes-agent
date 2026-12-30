@@ -297,6 +297,21 @@ async def test_rich_block_media_with_a_refused_size_is_not_fetched(local_adapter
     assert note in event.text
 
 
+@pytest.mark.asyncio
+async def test_rich_block_photo_without_a_size_is_fetched_like_a_sent_photo(local_adapter, tmp_path, monkeypatch):
+    monkeypatch.setattr("gateway.platforms.base.IMAGE_CACHE_DIR", tmp_path / "image_cache")
+    stored = tmp_path / "file_8.png"
+    stored.write_bytes(b"\x89PNG\r\n\x1a\n" + PAYLOAD)
+    photo = {"type": "photo", "photo": [{"file_id": "p1"}]}
+    msg, event = SimpleNamespace(rich_message={"blocks": [photo]}), MessageEvent(text="look")
+    local_adapter._bot = MagicMock(get_file=AsyncMock(return_value=_local_file_obj(stored)))
+
+    await attach_rich_media(local_adapter, msg, event)
+
+    assert Path(event.media_urls[0]).read_bytes() == stored.read_bytes()
+    assert event.message_type == MessageType.PHOTO
+
+
 def _rich_video(size):
     video = {"file_id": "v1", "file_size": size}
     return SimpleNamespace(rich_message=None, api_kwargs={"rich_message": {"blocks": [{"type": "video", "video": video}]}})

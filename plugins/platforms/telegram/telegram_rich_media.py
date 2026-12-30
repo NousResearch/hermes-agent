@@ -106,7 +106,8 @@ async def attach_rich_media(adapter: Any, msg: Any, event: Any) -> None:
             event.text = adapter._append_observed_note(
                 event.text, f"[The user sent an attachment larger than {max_bytes // (1024 * 1024)} MB; it was not downloaded.]")
             continue
-        if note := size_refusal("attachment", adapter._int_or_zero(media.get("file_size")), max_bytes):
+        # A photo needs no declared size, as on the top-level path: Telegram keeps photos small.
+        if kind != "image" and (note := size_refusal("attachment", adapter._int_or_zero(media.get("file_size")), max_bytes)):
             event.text = adapter._append_observed_note(event.text, note)
             continue
         source = rich_media_source(bot, file_id, media)

@@ -37,8 +37,7 @@ from agent.completion_notices.rendering import (
     HEARTBEAT_OUTPUT_CHARS, format_process_notification, is_child_process_notification, should_surface_notification)
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
-from terminal_backends.process_registry_output_log import (
-    ProcessOutputLogMixin, ensure_output_log, open_output_log, record_exit_command, should_keep_on_restart, worker_output_log)
+from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, ensure_output_log, open_output_log, record_exit_command, worker_output_log
 from terminal_backends.process_owner import conversation_home, started_in_profile
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
@@ -701,7 +700,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return tempfile.gettempdir()
 
     def _scope_argv(self, session: ProcessSession, safe_command: str, unit_suffix: str, label: str) -> list[str]:
-        """Login-shell argv wrapped in a transient systemd scope on a supervised gateway (#70716)."""
+        """Login-shell argv for *safe_command* (parity with LocalEnvironment: rc files
+        sourced, user tools on PATH), wrapped in a transient systemd scope when we are
+        the supervised gateway (own cgroup: an OOM kills only the worker, not the
+        gateway and its messaging control plane)."""
         argv = [*agent_job_prefix(safe_command), _find_shell(), "-lic", f"set +m; {safe_command}"]
         # This applies to both pipe mode and the PTY path above. See #70716.
         in_supervised_gateway = _IS_LINUX and _is_supervised_gateway_process()
@@ -798,12 +800,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                             "to avoid duplicate command execution"
                         ) from e
                     session.systemd_unit = ""
-        # Worker scopes get a log so they survive process exit on planned restart without SIGPIPE (#178927).
         if log is None and _IS_LINUX and _is_supervised_gateway_process() and _systemd_run_user_scope_available():
-            log = ensure_output_log(session.id)
-        unit_suffix = f"{session.id}-pipe-fallback" if pty_scope_attempted else session.id
-        spawn_argv = self._scope_argv(session, record_exit_command(log, safe_command) if log else safe_command, unit_suffix, "Local")
+            log = ensure_output_log(session.id)  # a scoped job outlives a gateway restart; its pipe would not (#178927)
         _popen_kwargs = {"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}
+        unit_suffix = f"{session.id}-pipe-fallback" if pty_scope_attempted else session.id
+        spawn_argv = self._scope_argv(session, record_exit_command(log, safe_command) if log else safe_command,
+                                      unit_suffix, "Local")
         spawn_env = self._spawn_env(env_vars)
         if session.systemd_unit:
             spawn_env = systemd_user_bus_env(spawn_env)
@@ -1640,10 +1642,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         session = self.get(session_id)
         if session is None:
             return _not_found(session_id)
+        if self._left_for_successor(session, source):
+            return {"status": "left_running", "session_id": session.id}
         if session.exited:
             # A double-forked descendant may still be alive in the systemd scope even
             # though the main process exited — stop the scope to reap survivors.
-            # See #70716.
             # If the worker was spawned in its own systemd scope (#70716), stop the entire unit to reap any
             # double-forked descendants that were reparented inside the scope and survived the PID signal
             # above (reviewer gap #2). ``systemctl --user stop`` sends SIGTERM to every process in the
@@ -2022,7 +2025,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 s for s in (*self._running.values(), *self._finished.values())
                 if (task_id is None or (s.owner_task_id == task_id and started_in_profile(s, home))) and sandbox_visible(s.sandbox_key)
                 and s.id not in exclude_ids and (not s.exited or s._scope_stop_pending)
-                and not (lifecycle and s.persist_on_release) and not should_keep_on_restart(s, source)
+                and not (lifecycle and s.persist_on_release)
             ]
         results = [self.kill_process(s.id, source=source, consume_output=consume_output) for s in targets]
         return sum(

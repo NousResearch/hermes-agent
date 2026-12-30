@@ -49,17 +49,6 @@ def worker_output_log(session_id: str) -> Optional[Path]:
     return ensure_output_log(session_id) if is_worker_process() else None
 
 
-def is_worker_scope(unit: str) -> bool:
-    """True for a transient worker scope (``hermes-worker-*.scope``), excluding foreground scopes."""
-    return bool(unit) and unit.startswith("hermes-worker-") and unit.endswith(".scope")
-
-
-def should_keep_on_restart(session, source: str) -> bool:
-    """True when ``gateway_restart`` should leave a live persisted or worker-scoped job running (#178927)."""
-    return (source == "gateway_restart" and not session.exited and not session._scope_stop_pending
-            and (session.persist_on_release or is_worker_scope(session.systemd_unit)))
-
-
 def adoptable_log(path) -> str:
     """A checkpointed log path, only when it names this profile's output directory."""
     log = Path(str(path or ""))

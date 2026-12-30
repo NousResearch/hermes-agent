@@ -36,7 +36,7 @@ class TestAgentCloseMethod:
 
     def test_close_calls_cleanup_functions(self):
         """close() should release every session-owned execution backend."""
-        from unittest.mock import call, patch
+        from unittest.mock import patch
 
         with patch("run_agent.AIAgent.__init__", return_value=None):
             from run_agent import AIAgent
@@ -51,22 +51,16 @@ class TestAgentCloseMethod:
                  patch("agent.client_lifecycle.cleanup_vm") as mock_cleanup_vm, \
                  patch("agent.client_lifecycle.cleanup_browser") as mock_cleanup_browser, \
                  patch("tools.computer_use.tool.release_computer_use_session") as mock_cleanup_cua:
-                from types import SimpleNamespace
-                mock_registry._lock = threading.Lock()
-                mock_registry._running = {
-                    "owned": SimpleNamespace(id="owned", owner_task_id="sa-owned", exited=False, persist_on_release=False, systemd_unit=""),
-                    "foreign": SimpleNamespace(id="foreign", owner_task_id="parent", exited=False, persist_on_release=False, systemd_unit=""),
-                    "finished": SimpleNamespace(id="finished", owner_task_id="sa-owned", exited=True, persist_on_release=False, systemd_unit=""),
-                    "fg_scoped": SimpleNamespace(id="fg_scoped", owner_task_id="sa-owned", exited=False, persist_on_release=False, systemd_unit="hermes-fg-123-abc.scope"),
-                }
-                agent._keep_scoped_processes_on_close = True
+                mock_registry.list_sessions.return_value = [
+                    {"session_id": "owned", "owner_task_id": "sa-owned", "status": "running"},
+                    {"session_id": "foreign", "owner_task_id": "parent", "status": "running"},
+                    {"session_id": "finished", "owner_task_id": "sa-owned", "status": "exited"},
+                ]
                 agent.close()
 
-                assert mock_registry.kill_process.call_args_list == [
-                    call("owned", source="agent_close", consume_output=True),
-                    call("fg_scoped", source="agent_close", consume_output=True),
-                ]
-                mock_registry.list_sessions.assert_not_called()
+                mock_registry.kill_process.assert_called_once_with(
+                    "owned", source="agent_close", consume_output=True,
+                )
                 mock_registry.kill_all.assert_not_called()
                 mock_cleanup_vm.assert_called_once_with("test-close-cleanup")
                 mock_cleanup_browser.assert_called_once_with("test-close-cleanup")

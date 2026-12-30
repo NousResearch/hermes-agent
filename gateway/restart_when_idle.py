@@ -10,8 +10,10 @@ whole wait, then lost them.
 Now the restart is "restart when idle": nothing is refused while work is in flight, the restart
 happens at the first moment no work is (background delegations, notify-watched background
 processes and queued completion notices count, since each delivers a new turn later), and the cap
-only means "warn and name what is still running". Only an explicit force (``pause-for-update`` with
-``{"force": true}``) stops live work; SIGTERM keeps its immediate-stop meaning.
+only means "warn and name what is still running". A background process nobody is notified about does
+not hold the restart: in its own systemd scope it runs on and the next gateway adopts it. Only an
+explicit force (``pause-for-update`` with ``{"force": true}``) stops live work; SIGTERM keeps its
+immediate-stop meaning.
 """
 from __future__ import annotations
 
@@ -347,6 +349,8 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
                 raise RuntimeError("detached restart helper could not be started")
         await asyncio.sleep(0.05)
         in_stop.append(True)
+        from terminal_backends.process_registry import process_registry
+        process_registry.successor_adopts_scopes = not runner._restart_force_event.is_set()
         await runner.stop(restart=True, detached_restart=detached, service_restart=via_service)
 
     from contextvars import Context

@@ -67,6 +67,7 @@ from tools.results import (
     maybe_persist_tool_result,
     enforce_turn_budget,
     extract_persisted_path,
+    mask_exception_text,
 )
 from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
@@ -1439,7 +1440,7 @@ class _ConcurrentBatch:
             logger.info("tool %s cancelled (%.2fs)", ref.name, duration)
             return _ToolOutcome(ref, result, duration, True, False)
         except Exception as tool_error:
-            result = f"Error executing tool '{ref.name}': {tool_error}"
+            result = mask_exception_text(f"Error executing tool '{ref.name}': {tool_error}")
             logger.error("_invoke_tool raised for %s: %s", ref.name, tool_error, exc_info=True)
         duration = time.time() - start
         if not blocked and not dispatched:
@@ -1725,7 +1726,7 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
         return _SequentialDispatch(
             execute=execute,
             spinner=_start_quiet_tool_spinner(agent, function_name, function_args, gate=route is not ToolRoute.CONTEXT_ENGINE),
-            error_result=lambda e: json.dumps({"error": f"{kind} tool '{function_name}' failed: {e}"}),
+            error_result=lambda e: json.dumps({"error": mask_exception_text(f"{kind} tool '{function_name}' failed: {e}")}),
             error_log=f"{owner}.handle_tool_call raised for %s: %s",
         )
 
@@ -1757,7 +1758,7 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
         execute=_execute,
         spinner=_start_quiet_tool_spinner(agent, function_name, function_args) if agent.quiet_mode else None,
         middleware_trace_arg=middleware_trace,
-        error_result=lambda e: f"Error executing tool '{function_name}': {e}",
+        error_result=lambda e: mask_exception_text(f"Error executing tool '{function_name}': {e}"),
         error_log="handle_function_call raised for %s: %s",
         handles_keyboard_interrupt=True,
         finish_spinner=bool(agent.quiet_mode),

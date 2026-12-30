@@ -16,6 +16,7 @@ from typing import Any
 from agent.message_metadata import append_message
 from agent.turn_failure_copy import short_detail, site_copy
 from session_rules.tool_call_names import tool_call_name
+from tools.results import mask_exception_text
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -164,7 +165,7 @@ def handle_outer_loop_error(
                         "role": "tool",
                         "name": tool_call_name(tc),
                         "tool_call_id": tc["id"],
-                        "content": f"Error executing tool: {error_msg}",
+                        "content": mask_exception_text(f"Error executing tool: {error_msg}"),
                     })
         break
 

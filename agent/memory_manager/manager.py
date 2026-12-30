@@ -33,6 +33,7 @@ from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
 from agent.hook_output_spill import get_spill_config
 from tools.registry import tool_error
+from tools.results import mask_exception_text
 
 logger = logging.getLogger(__name__)
 
@@ -793,7 +794,7 @@ class MemoryManager:
         except Exception as e:
             logger.error("Memory provider '%s' handle_tool_call(%s) failed: %s", provider.name, tool_name, e)
             record_provider_memory_call(provider.name, tool_name, args, raised=True)
-            return tool_error(f"Memory tool '{tool_name}' failed: {e}")
+            return tool_error(mask_exception_text(f"Memory tool '{tool_name}' failed: {e}"))
         record_provider_memory_call(provider.name, tool_name, args, result)
         return result
 

@@ -681,7 +681,10 @@ def transcribe_audio_local_fallback(file_path: str, model: Optional[str] = None)
         return error
     stt_config = _load_stt_config()
     local_model = model or (stt_config.get("local") or {}).get("model", DEFAULT_LOCAL_MODEL)
-    if tinyasr.covers(stt_config) and tinyasr.engine_path() is not None:
+    # A Whisper size asked for runs on Whisper where it is installed; TinyASR still answers where it is not.
+    whisper_first = (_normalize_local_model(local_model) != TINYASR_MODEL
+                     and (_HAS_FASTER_WHISPER or _has_local_command()))
+    if not whisper_first and tinyasr.covers(stt_config) and tinyasr.engine_path() is not None:
         result = tinyasr.transcribe(file_path, stt_config, download=False)
         if result["success"]:
             return result

@@ -1041,6 +1041,12 @@ def _configure_provider(provider: dict, config: dict, *, force_fresh: bool = Tru
     # Shared with the GUI provider-select endpoint (apply_provider_selection): one source of truth for config writes.
     _write_provider_config(provider, config, managed_feature=managed_feature)
 
+    if provider.get("post_setup") == "local_stt":  # the model picked here decides which engine to install
+        from hermes_cli.tools_config_post_setup import _post_setup_local_stt
+        _finish_provider_selection(provider, config, managed_feature)
+        _post_setup_local_stt(config["stt"])
+        return
+
     if not env_vars:
         if provider.get("post_setup"):
             _run_post_setup(provider["post_setup"])

@@ -91,6 +91,19 @@ def test_a_short_clip_is_judged_among_the_languages_the_user_speaks(engine):
     assert json.loads(tinyasr._learned_path().read_text(encoding="utf-8")) == ["ru"]
 
 
+def test_a_plugin_asking_for_a_whisper_size_gets_whisper_where_it_is_installed(engine, monkeypatch):
+    from speech.transcription import transcriber as tr
+
+    engine["texts"] = {"en": "from tinyasr"}
+    monkeypatch.setattr(tinyasr, "engine_path", lambda: "hermes-asr")
+    monkeypatch.setattr(tr, "_has_local_command", lambda: False)
+    monkeypatch.setattr(tr, "_transcribe_local", lambda _path, model: {"success": True, "transcript": model})
+    for installed, model, heard in ((True, "large-v3", "large-v3"), (False, "large-v3", "from tinyasr"),
+                                    (True, None, "from tinyasr")):
+        monkeypatch.setattr(tr, "_HAS_FASTER_WHISPER", installed)
+        assert tr.transcribe_audio_local_fallback(engine["clip"], model)["transcript"] == heard
+
+
 def test_an_empty_transcript_is_retried_in_the_users_language_unless_they_set_one(engine):
     engine["heard"], engine["texts"] = {"language": "ja", "p": 0.99, "speech": 8.0}, {"de": "guten Tag"}
     assert tinyasr.transcribe(engine["clip"], {"language": "en"})["transcript"] == "guten Tag"

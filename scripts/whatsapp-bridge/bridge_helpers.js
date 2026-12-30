@@ -32,6 +32,12 @@ const MESSAGE_WRAPPERS = [
   'lottieStickerMessage', 'pollCreationMessageV4',
 ];
 
+// messageAssociation types whose child someone sent: album items, HD and HEVC copies, motion photos.
+// The others (an event's cover, a poll's picture, a sticker's note) only belong to another message.
+const SENT_CHILD_ASSOCIATIONS = new Set([1, 5, 10, 12, 19]);
+
+const associationType = (layer) => layer?.messageContextInfo?.messageAssociation?.associationType;
+
 // The message and every layer inside its wrappers, outermost first. They nest; a decoded
 // wrapper with nothing inside holds null and stays as it came.
 function messageLayers(content) {
@@ -40,7 +46,12 @@ function messageLayers(content) {
     const outer = layers.at(-1);
     const wrapper = MESSAGE_WRAPPERS.find((key) => outer?.[key]?.message);
     if (!wrapper) break;
-    layers.push(outer[wrapper].message);
+    const inner = outer[wrapper].message;
+    if (wrapper === 'associatedChildMessage') {
+      const type = [...layers, inner].map(associationType).find(Boolean);
+      if (type && !SENT_CHILD_ASSOCIATIONS.has(type)) break;
+    }
+    layers.push(inner);
   }
   return layers;
 }

@@ -19,11 +19,12 @@ for (const prompt of JSON.parse(readFileSync(0, 'utf8')))
 interface Setup {
   attached?: string
   canonical?: boolean
+  dashboard?: boolean
   hangs?: boolean
 }
 
 // The hook over a fresh home, with a gateway that saves like the real one, refuses `secret`, is down, or hangs.
-async function compose({ attached = '', canonical = true, hangs = false }: Setup = {}) {
+async function compose({ attached = '', canonical = true, dashboard = false, hangs = false }: Setup = {}) {
   const home = mkdtempSync(join(tmpdir(), 'hermes-history-'))
   const scripts = join(home, 'ui-tui', 'scripts')
   mkdirSync(scripts, { recursive: true })
@@ -31,6 +32,7 @@ async function compose({ attached = '', canonical = true, hangs = false }: Setup
   vi.stubEnv('HERMES_HOME', home)
   vi.stubEnv('HERMES_PYTHON', process.execPath)
   vi.stubEnv('HERMES_PYTHON_SRC_ROOT', home)
+  vi.stubEnv('HERMES_TUI_DASHBOARD', dashboard ? '1' : '')
   vi.stubEnv('HERMES_TUI_GATEWAY_URL', attached)
   vi.resetModules() // the home is read at import
   onTestFinished(() => {
@@ -112,6 +114,15 @@ it('quits at once when nothing is left to save', async () => {
   const { quit } = await compose({ canonical: false })
 
   expect(await quit()).toBe(false)
+})
+
+it('has the dashboard check the prompts of its own chat', async () => {
+  const { asked, push, quit, written } = await compose({ attached: 'ws://127.0.0.1:9123/api/ws', dashboard: true })
+
+  push(secret)
+  await quit()
+  expect(asked).toEqual([secret])
+  expect(written()).toBeNull()
 })
 
 it('sends no draft to a gateway that may be another machine', async () => {

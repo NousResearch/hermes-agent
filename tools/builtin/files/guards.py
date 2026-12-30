@@ -27,10 +27,10 @@ from approval import preapproved
 from agent.file_safety import (
     deny_key, deny_path_under, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path,
     write_approval_key)
-from agent.skill_utils import get_all_skills_dirs, get_skill_create_dir
+from agent.skill_utils import get_external_skills_dirs, get_skill_create_dir
 from approval.write_approval import MEMORY, SKILLS, write_approval_enabled
 from agent.redact import redact_approval_display
-from hermes_constants import get_hermes_home, named_profile_home
+from hermes_constants import get_hermes_home, get_skills_dir, named_profile_home
 from tools.builtin.files import state as file_state
 from tools.builtin.files.binary import (
     has_binary_extension,
@@ -157,8 +157,8 @@ def _write_approval_store(candidates: tuple[str, ...]) -> str | None:
     # them. Never on a relative spelling, which realpath would place in the PROCESS directory, not the task's.
     paths = {*candidates, *(os.path.realpath(c) for c in candidates if os.path.isabs(c))}
     if SKILLS in gated:
-        # skill_manage puts a new skill in create_dir, which the listing leaves out until it exists.
-        roots = [*get_all_skills_dirs(), *filter(None, [get_skill_create_dir()])]
+        # A configured directory counts before it exists: the first skill written there creates it.
+        roots = [get_skills_dir(), *filter(None, [get_skill_create_dir()]), *get_external_skills_dirs(include_missing=True)]
         if any(deny_path_under(path, os.path.realpath(root)) for root in roots for path in paths):
             return SKILLS
     if MEMORY in gated:

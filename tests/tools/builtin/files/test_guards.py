@@ -971,14 +971,15 @@ def test_write_approval_gate_covers_configured_skill_dirs_and_the_active_profile
         reset_hermes_home_override(token)
 
 
-def test_write_approval_gate_covers_a_create_dir_that_does_not_exist_yet(tmp_path, monkeypatch):
-    """skill_manage creates new skills in ``skills.create_dir``; the first one written there is held too."""
+@pytest.mark.parametrize("setting", ["create_dir: '{}'", "external_dirs: ['{}']"], ids=["create_dir", "external_dirs"])
+def test_write_approval_gate_covers_a_configured_dir_that_does_not_exist_yet(tmp_path, monkeypatch, setting):
+    """The first skill written into a configured directory creates it, and is loaded from then on: it is held too."""
     _bind_local(monkeypatch, tmp_path)
-    create_dir = tmp_path / "team-skills"
-    _write_approval_home(tmp_path / ".hermes", skills=True, memory=False, extra=f"  create_dir: '{create_dir}'\n")
-    refused = _j(write_file_tool(str(create_dir / "first" / "SKILL.md"), "changed\n", task_id="tgate"))
+    team = tmp_path / "team-skills"
+    _write_approval_home(tmp_path / ".hermes", skills=True, memory=False, extra=f"  {setting.format(team)}\n")
+    refused = _j(write_file_tool(str(team / "first" / "SKILL.md"), "changed\n", task_id="tgate"))
     assert "skills.write_approval is on" in (refused.get("error") or ""), refused
-    assert not create_dir.exists()
+    assert not team.exists()
 
 
 @pytest.mark.parametrize("broken", ['  external_dirs: ["bad\\0dir"]\n', '  create_dir: "bad\\0dir"\n'], ids=["external_dirs", "create_dir"])

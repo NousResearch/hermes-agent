@@ -35,6 +35,8 @@ def _start_session_work(target, *, name: str, session: dict | None = None):
         finally:
             retirement.release()
 
+    previous_thread = session.get("_run_thread") if session is not None else None
+    thread = None
     try:
         thread = spawn_context_thread(run, name=name)
         if session is not None:
@@ -42,6 +44,10 @@ def _start_session_work(target, *, name: str, session: dict | None = None):
         thread.start()
         return thread
     except BaseException:
+        if session is not None and thread is not None and session.get("_run_thread") is thread:
+            # A never-started handle would hide the caller's thread from its own claim checks (``Stop``,
+            # ``_run_submit_turn_thread``'s release), wedging ``running``.
+            session["_run_thread"] = previous_thread
         retirement.release()
         raise
 

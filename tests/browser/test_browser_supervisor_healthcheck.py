@@ -8,11 +8,16 @@ is the registry's cache decision.
 from __future__ import annotations
 
 import threading
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
 from browser import supervisor as bs
+from tools import browser_vault_tool
+
+# The real check, bound onto the stand-ins below (the stub fixture replaces CDPSupervisor).
+_is_healthy = bs.CDPSupervisor.is_healthy
 
 
 class _FakeLoop:
@@ -38,6 +43,8 @@ def stub_cdp_supervisor(monkeypatch):
     created: list[SimpleNamespace] = []
 
     class _StubSupervisor:
+        is_healthy = _is_healthy
+
         def __init__(self, *, task_id, cdp_url, dialog_policy, dialog_timeout_s):
             self.task_id = task_id
             self.cdp_url = cdp_url
@@ -95,9 +102,38 @@ def test_missing_thread_and_loop_attrs_trigger_recreate(
         _loop=None,
         stop=lambda: None,
     )
+    broken.is_healthy = MethodType(_is_healthy, broken)
     isolated_registry._by_task["t4"] = broken
 
     fresh = isolated_registry.get_or_start(task_id="t4", cdp_url=cdp_url)
     assert fresh is not broken
     assert isolated_registry._by_task["t4"] is fresh
     fresh.stop()
+
+
+@pytest.mark.parametrize(
+    ("thread_alive", "loop_running", "expected"),
+    [(True, True, True), (False, True, False), (True, False, False)],
+)
+def test_is_healthy_needs_live_thread_and_running_loop(thread_alive, loop_running, expected):
+    supervisor = SimpleNamespace(_thread=SimpleNamespace(is_alive=lambda: thread_alive), _loop=_FakeLoop(loop_running))
+    assert _is_healthy(supervisor) is expected
+
+
+def test_vault_reattaches_a_dead_registered_supervisor():
+    """A supervisor whose thread died (gave up reconnecting / crashed) must not serve a vault fill:
+    the vault re-attaches to the task's session CDP endpoint instead."""
+    cdp_url = "ws://example.com:9222/devtools/browser/abc"
+    dead = bs.CDPSupervisor(task_id="t", cdp_url=cdp_url)
+    dead._thread = threading.Thread(target=lambda: None)
+    dead._thread.start()
+    dead._thread.join()
+
+    with patch("browser.session.session_for_task", return_value={"cdp_url": cdp_url}), \
+         patch("browser.session_cdp.get_dialog_policy_config", return_value=("must_respond", 5.0)), \
+         patch("browser.supervisor.SUPERVISOR_REGISTRY") as reg:
+        reg.get.return_value = dead
+        got = browser_vault_tool._ensure_supervisor("t")
+    assert got is reg.get_or_start.return_value
+    reg.get_or_start.assert_called_once_with(task_id="t", cdp_url=cdp_url,
+                                             dialog_policy="must_respond", dialog_timeout_s=5.0)

@@ -554,7 +554,7 @@ class InProcessCronScheduler(CronScheduler):
     ):
         from cron.scheduler import CronTickYielded
         from cron.scheduler import tick as cron_tick
-        from cron.jobs import clear_ticker_error, record_ticker_error, record_ticker_heartbeat
+        from cron.jobs import clear_ticker_error, record_ticker_error, record_ticker_heartbeat, sweep_orphaned_fire_locks
         from cron.scheduler_ownership import register_ticked_homes
         from hermes_constants import get_process_hermes_home
         from cron.dispatch_hold import note_dispatching, note_held
@@ -588,9 +588,6 @@ class InProcessCronScheduler(CronScheduler):
                 logger.warning(
                     "Marked %d interrupted cron execution(s) unknown after restart", recovered
                 )
-            # Fence files for jobs that no longer exist accumulate one per job id
-            # ever fired (#179580).
-            from cron.jobs import sweep_orphaned_fire_locks
             sweep_orphaned_fire_locks()
             # Heartbeat before the first sleep so `hermes cron status` sees a live ticker
             # immediately.
@@ -662,7 +659,7 @@ class InProcessCronScheduler(CronScheduler):
         heartbeated."""
         from cron.scheduler import tick as cron_tick
         from cron.scheduler import CronTickYielded, _is_fd_exhaustion
-        from cron.jobs import clear_ticker_error, record_ticker_error, record_ticker_heartbeat
+        from cron.jobs import clear_ticker_error, record_ticker_error, record_ticker_heartbeat, sweep_orphaned_fire_locks
         from cron.scheduler_ownership import register_ticked_homes
         from cron.dispatch_hold import note_dispatching, note_held_profiles
         from cron.scheduler_preflight import primary_routes_pass
@@ -718,9 +715,6 @@ class InProcessCronScheduler(CronScheduler):
                             "Marked %d interrupted cron execution(s) for profile at %s",
                             recovered, home,
                         )
-                    # Fence files for jobs that no longer exist accumulate one per
-                    # job id ever fired (#179580).
-                    from cron.jobs import sweep_orphaned_fire_locks
                     sweep_orphaned_fire_locks()
                     record_ticker_heartbeat()
             except BaseException as e:

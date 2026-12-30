@@ -213,6 +213,16 @@ def _over_limit(new_total: int, limit: int) -> str:
     return f"would put memory at {new_total:,}/{limit:,} chars: free at least {new_total - limit:,} chars"
 
 
+def _nonneg_limit(value: int, name: str) -> int:
+    """Zero is the ONLY unlimited sentinel. A negative limit is a config error, not a
+    second sentinel: clamp it to 0 and warn, so the budget checks and the drift guard
+    can never disagree about what "unlimited" means."""
+    if value < 0:
+        logger.warning("%s=%d is invalid (negative); treating it as 0 (unlimited).", name, value)
+        return 0
+    return value
+
+
 # Patch content cannot be empty, and 'remove' would drop the sibling facts in the entry.
 PATCH_DROP_HINT = "To drop text inside an entry, patch a longer span that contains it; 'remove' deletes the whole entry."
 
@@ -377,7 +387,8 @@ class MemoryStore:
                  memory_enabled: bool = True, user_profile_enabled: bool = True):
         self.memory_entries: list[str] = []
         self.user_entries: list[str] = []
-        self.memory_char_limit, self.user_char_limit = memory_char_limit, user_char_limit
+        self.memory_char_limit = _nonneg_limit(memory_char_limit, "memory_char_limit")
+        self.user_char_limit = _nonneg_limit(user_char_limit, "user_char_limit")
         self.memory_enabled, self.user_profile_enabled = memory_enabled, user_profile_enabled
         self._system_prompt_snapshot: dict[str, str] = {"memory": "", "user": ""}
         self._consolidation_failures = 0  # per turn; reset by reset_consolidation_failures()
@@ -427,7 +438,8 @@ class MemoryStore:
             # External writers (MCP bridges, hand edits) can exceed the cap; the limit only fires on
             # add/replace, so the oversized block would silently ride in the prompt while every later
             # add is refused with no visible cause (#10877). Warn; never truncate a user's memories.
-            if (count := self._char_count(target)) > (limit := self._char_limit(target)):
+            # limit == 0 means "unlimited": nothing can exceed it, so there is nothing to warn about.
+            if (limit := self._char_limit(target)) > 0 and (count := self._char_count(target)) > limit:
                 logger.warning("%s exceeds its char limit on load: %d/%d chars. Entries stay loaded; "
                                "further additions are blocked until it is back under the limit.",
                                path.name, count, limit)
@@ -513,11 +525,14 @@ class MemoryStore:
         return self.user_char_limit if target == "user" else self.memory_char_limit
 
     def _usage(self, target: str) -> str:
-        return f"{self._char_count(target):,}/{self._char_limit(target):,}"
+        limit = self._char_limit(target)
+        return f"{self._char_count(target):,}/{f'{limit:,}' if limit > 0 else 'unlimited'}"
 
     def _usage_pct(self, target: str, current: int) -> str:
         limit = self._char_limit(target)
-        return f"{min(100, int((current / limit) * 100)) if limit > 0 else 0}% — {current:,}/{limit:,} chars"
+        if limit == 0:
+            return f"unlimited — {current:,} chars"
+        return f"{min(100, int((current / limit) * 100))}% — {current:,}/{limit:,} chars"
 
     def _failure_with_entries(self, target: str, message: str) -> dict[str, Any]:
         """Over-budget consolidation failure carrying the live entries so the model can consolidate."""
@@ -560,7 +575,12 @@ class MemoryStore:
         returns is passed through verbatim and nothing is persisted: error dicts, or the
         success payload of a read-only closure (``resolve_entry``, ``resolve_batch_entries``).
         *dropped* is filled by the closure with entries a remove named in FULL: once every oversized
-        entry is among them, the same write may add text."""
+        entry is among them, the same write may add text.
+        A limit of 0 means "unlimited": no write is ever refused on size (nothing is
+        over budget, nothing is oversized), but the destructive-edit safeguard then
+        covers EVERY entry a write drops or rewrites — with no size signal left to mark
+        which entries may hold externally appended text, the snapshot and the final
+        disk-change check guard them unconditionally."""
         if not host_feature_enabled("builtin_memory"):
             return {"success": False, "error": "Memory is not available to a hosted agent."}
         path = self._path_for(target)
@@ -568,13 +588,16 @@ class MemoryStore:
             raw, read_ok = self._read_raw_checked(path)
             if not read_ok:
                 return _read_failed_error(path)
+            limit = self._char_limit(target)
             oversized = not skip_drift and self._has_oversized_entry(target, raw)
+            # Safeguard scope: oversized entries under a finite limit, or — at limit == 0,
+            # where no size signal exists — any non-empty file a write may drop text from.
+            safeguarded = not skip_drift and (oversized or (limit == 0 and bool(raw.strip())))
             before = list(dict.fromkeys(self._parse_entries(raw)))
             self._set_entries(target, before)
             FAILURE_CLASS.set("other")  # read below: only this closure's refusal counts
-            limit = self._char_limit(target)
             result = mutate(self._entries_for(target), limit)
-            blocked = oversized and not {e for e in before if len(e) > limit} <= set(dropped)
+            blocked = limit > 0 and oversized and not {e for e in before if len(e) > limit} <= set(dropped)
             if isinstance(result, dict):
                 # Over budget beside an oversized entry: that entry is the obstacle, so report
                 # the drift (with its snapshot) rather than a budget the model cannot meet.
@@ -587,8 +610,10 @@ class MemoryStore:
             # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
             # back under a lowered limit, so a write that only deletes entries proceeds; one that
             # drops an oversized entry keeps the snapshot first, as it may hold appended text.
+            # At limit == 0 the refusal branch is dead (blocked is always False) but the
+            # snapshot + disk-change check below guard EVERY dropped entry unconditionally.
             bak = None
-            if oversized:
+            if safeguarded:
                 if blocked and not set(result[0]) <= set(before):
                     return _drift_error(path, self._drift_backup(target, raw))
                 if any(len(e) > limit for e in before if e not in result[0]):
@@ -625,7 +650,8 @@ class MemoryStore:
         def _add(entries, limit):
             if content in entries:
                 return self._success_response(target, "Entry already exists (no duplicate added).", unchanged=True)
-            if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
+            # limit == 0 means "unlimited" — no budget refusal against a zero ceiling.
+            if limit > 0 and len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
             return entries + [content], "Entry added."
         # Append-only: skip the drift guard (appending never clobbers foreign
@@ -673,7 +699,7 @@ class MemoryStore:
             patched = entries[:idx] + [after] + entries[idx + 1:]
             patched = _final_entries(patched)
             new_total = len(ENTRY_DELIMITER.join(patched))
-            if new_total > limit:
+            if limit > 0 and new_total > limit:  # limit == 0 means "unlimited" (see add())
                 return self._failure_with_entries(target, _oversized_entry_message(target, entries, patched, limit) or (
                     f"Patch would put memory at {new_total:,}/{limit:,} chars. Shorten the new "
                     f"text, or 'remove' other stale or less important entries to make room "
@@ -745,7 +771,7 @@ class MemoryStore:
                 return replaced, "Entry removed.", {"removed_entry": entries[idx]}
             replaced = _final_entries(replaced)
             new_total = len(ENTRY_DELIMITER.join(replaced))
-            if new_total > limit:
+            if limit > 0 and new_total > limit:  # limit == 0 means "unlimited" (see add())
                 return self._failure_with_entries(target, _oversized_entry_message(target, entries, replaced, limit) or (
                     f"Replacement {_over_limit(new_total, limit)}. Shorten the new content, or retry as ONE "
                     f"'operations' batch with this replace plus removes/shortenings of other stale entries "
@@ -902,7 +928,7 @@ class MemoryStore:
             # legacy remove/add it is not refused for excess left by a lowered cap.
             grows = not (all(op.get("action") == "remove" for op in ops)
                          or (len(ops) == 1 and working == entries))
-            if grows and new_total > limit:
+            if limit > 0 and grows and new_total > limit:  # limit == 0 means "unlimited" (see add())
                 if len(ops) == 1 and ops[0].get("action") == "add":  # the advertised single add
                     return self._add_overflow(target, content, limit)
                 return self._batch_failure(target, _oversized_entry_message(target, entries, working, limit) or (
@@ -1003,8 +1029,11 @@ class MemoryStore:
         written before the limit was lowered. Layout differences (blank lines around ``§``,
         empty entries, padding) are NOT drift: parsing only strips whitespace, so the flush
         loses nothing but whitespace, and refusing there blocked every replace/remove on a
-        hand-formatted file for good (#107270)."""
-        return max(map(len, self._parse_entries(raw)), default=0) > self._char_limit(target)
+        hand-formatted file for good (#107270). At limit == 0 (unlimited) NO entry can be
+        oversized — the size signal is gone — so ``_mutate`` never refuses on size and
+        instead safeguards every entry a write drops (snapshot + disk-change check)."""
+        limit = self._char_limit(target)
+        return limit > 0 and max(map(len, self._parse_entries(raw)), default=0) > limit
 
     def _drift_backup(self, target: str, raw: str) -> str:
         """``.bak.<ts>[.<n>]`` snapshot of *raw* before a drift refusal or a delete that drops an

@@ -113,6 +113,19 @@ def test_mask_refusal_is_not_already_applied_when_another_server_has_the_target(
     assert "hidden" in result["error"]
 
 
+@pytest.mark.parametrize("mode", ["replace", "patch"])
+@pytest.mark.parametrize("old", ["git diff main...feature", "***Important***"])
+def test_replaying_an_edit_that_removed_mask_like_text_is_a_noop(tmp_path, mode, old):
+    target = tmp_path / "notes.md"
+    target.write_text("head\n" + old + "\ntail\n", encoding="utf-8")
+    new = "## Release notes"
+    assert not _patch(target, old, new, mode).get("error")
+    landed = target.read_bytes()
+    replay = _patch(target, old, new, mode)
+    assert not replay.get("error"), replay
+    assert target.read_bytes() == landed == b"head\n## Release notes\ntail\n"
+
+
 def test_a_spread_is_not_taken_for_a_mask():
     before, after = "const rows = renderRows( ...items );", "const result = renderRows(...items);"
     assert fuzzy_find_and_replace(before, "const rows = renderRows(...items);", after)[:2] == (after, 1)

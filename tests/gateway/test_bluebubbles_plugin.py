@@ -135,6 +135,109 @@ class TestBlueBubblesWebhookParsing:
         assert record == payload["data"][0]
 
 
+class TestBlueBubblesDeliveryConfirmation:
+    chat = "iMessage;-;sender@example.test"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("final", [{"isDelivered": True}, {"dateDelivered": 1728000123}])
+    async def test_waits_for_the_submitted_message_only(self, monkeypatch, final):
+        adapter = _make_adapter(monkeypatch, confirm_delivery=True)
+        post = AsyncMock(return_value={"data": {"guid": "new", "isDelivered": False}})
+        get = AsyncMock(return_value={"data": {"guid": "new", "isFromMe": True, "chats": [{"guid": self.chat}],
+                                             "error": 0, **final}})
+        monkeypatch.setattr(adapter, "_api_post", post)
+        monkeypatch.setattr(adapter, "_api_get", get)
+        result = await adapter._send_with_retry(self.chat, "OK")
+        assert result.success and result.message_id == "new"
+        get.assert_awaited_once_with("/api/v1/message/new?with=chat")
+        post.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", [
+        {"guid": "old"}, {"isFromMe": False}, {"chats": [{"guid": "iMessage;-;other"}]},
+        {"isDelivered": "false", "dateDelivered": 0}, {"error": 4}, {"error": "22"},
+    ])
+    async def test_mismatched_or_negative_receipt_cannot_ack_or_resend(self, monkeypatch, change):
+        adapter = _make_adapter(monkeypatch, confirm_delivery=True)
+        post = AsyncMock(return_value={"data": {"guid": "new"}})
+        row = {"guid": "new", "chats": [{"guid": self.chat}], "text": "OK",
+               "isFromMe": True, "isDelivered": True, **change}
+        get = AsyncMock(side_effect=[{"data": row}, httpx.ReadTimeout("private diagnostic")])
+        monkeypatch.setattr(adapter, "_api_post", post)
+        monkeypatch.setattr(adapter, "_api_get", get)
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+        result = await adapter._send_with_retry(self.chat, "OK")
+        assert not result.success and "private diagnostic" not in result.error
+        post.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("response", [
+        {"status": 200}, {"data": {"guid": "../other", "isDelivered": True}},
+        {"data": {"guid": "new", "tempGuid": "other", "isDelivered": True}},
+        httpx.ReadTimeout("private diagnostic"),
+    ])
+    async def test_untraceable_send_stops_without_searching_by_text(self, monkeypatch, response):
+        adapter = _make_adapter(monkeypatch, confirm_delivery=True)
+        post = AsyncMock(side_effect=[response])
+        get = AsyncMock()
+        monkeypatch.setattr(adapter, "_api_post", post)
+        monkeypatch.setattr(adapter, "_api_get", get)
+        result = await adapter._send_with_retry(self.chat, "OK")
+        assert not result.success and "private diagnostic" not in result.error
+        post.assert_awaited_once()
+        get.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_failed_later_bubble_is_not_a_receipt_for_the_entire_reply(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch, confirm_delivery=True)
+        post = AsyncMock(side_effect=[{"data": {"guid": "first", "isDelivered": True}},
+                                     {"data": {"guid": "second"}}])
+        monkeypatch.setattr(adapter, "_api_post", post)
+        monkeypatch.setattr(adapter, "_api_get", AsyncMock(side_effect=httpx.ReadTimeout("")))
+        result = await adapter._send_with_retry(self.chat, "one\n\ntwo\n\nthree")
+        assert not result.success and result.raw_response.get("partial_overflow")
+        assert result.raw_response.get("permanent")
+        assert [call.args[1]["message"] for call in post.await_args_list] == ["one", "two"]
+
+    @pytest.mark.asyncio
+    async def test_pending_lookups_are_bounded_and_do_not_post_again(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch, confirm_delivery=True)
+        post = AsyncMock(return_value={"data": {"guid": "new"}})
+        get = AsyncMock(return_value={"data": {"guid": "new", "isFromMe": True,
+                                             "chats": [{"guid": self.chat}], "isDelivered": False}})
+        monkeypatch.setattr(adapter, "_api_post", post)
+        monkeypatch.setattr(adapter, "_api_get", get)
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+        result = await adapter._send_with_retry(self.chat, "later")
+        assert not result.success and result.error
+        assert 1 < get.await_count <= 12
+        post.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_http_error_with_message_row_does_not_immediately_retry(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch, confirm_delivery=True)
+        requests = []
+
+        def server(request):
+            requests.append(request.method)
+            return httpx.Response(500, json={"data": {"guid": "pending", "error": 22, "isDelivered": False}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+            adapter.client = client
+            result = await adapter._send_with_retry(self.chat, "later")
+        assert not result.success and not result.raw_response.get("permanent")
+        assert requests == ["POST"]
+
+    @pytest.mark.asyncio
+    async def test_default_still_accepts_pending_reply(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        get = AsyncMock()
+        monkeypatch.setattr(adapter, "_api_get", get)
+        monkeypatch.setattr(adapter, "_api_post", AsyncMock(return_value={"data": {"guid": "new", "isDelivered": False}}))
+        assert (await adapter.send(self.chat, "OK")).success
+        get.assert_not_awaited()
+
+
 class TestBlueBubblesGuidResolution:
 
 

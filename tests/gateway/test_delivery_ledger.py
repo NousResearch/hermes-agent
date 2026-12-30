@@ -428,6 +428,59 @@ class TestGatewayRedeliverySweep:
             assert "a past report" in pointer
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", [
+        "delivered", "missing", "wrong-chat", "crash", "error-22", "contradiction", "missing-flag", "newer-delivery",
+    ])
+    async def test_bluebubbles_recovery_checks_the_original_message_before_replay(self, monkeypatch, outcome):
+        import httpx
+
+        from gateway.config import Platform, PlatformConfig
+        from plugins.platforms.bluebubbles.adapter import BlueBubblesAdapter
+
+        chat = "iMessage;-;sender@example.test"
+        config = PlatformConfig(enabled=True, extra={"confirm_delivery": True})
+        original = BlueBubblesAdapter(config)
+        _record(platform="bluebubbles", chat_id=chat)
+        dl.mark_attempting("ob-1")
+        if outcome != "crash":
+            ack = {"guid": "original"}
+            if outcome == "newer-delivery":
+                ack.update(error=22, isDelivered=False)
+            monkeypatch.setattr(original, "_api_post", AsyncMock(return_value={"data": ack}))
+            monkeypatch.setattr(original, "_api_get", AsyncMock(side_effect=httpx.ReadTimeout("lost response")))
+            result = await original.send(chat, "the final answer")
+            assert not result.success
+            dl.mark_refused("ob-1", result, result.error)
+        _orphan("ob-1")
+
+        restarted = BlueBubblesAdapter(config)
+        runner = self._runner()
+        runner.adapters = {Platform.BLUEBUBBLES: restarted}
+        receipt = {"guid": "original", "isFromMe": True, "isDelivered": outcome != "error-22",
+                   "error": 22 if outcome in {"error-22", "contradiction", "missing-flag"} else 0,
+                   "chats": [{"guid": "iMessage;-;other" if outcome == "wrong-chat" else chat}]}
+        if outcome == "missing-flag":
+            del receipt["isDelivered"]
+        get = AsyncMock(return_value={"data": None if outcome == "missing" else receipt})
+        post = AsyncMock(return_value={"data": {"guid": "new", "isDelivered": True}})
+        monkeypatch.setattr(restarted, "_api_get", get)
+        monkeypatch.setattr(restarted, "_api_post", post)
+
+        await runner._redeliver_pending_obligations()
+        if outcome == "error-22":
+            post.assert_awaited_once()
+            assert post.await_args.args[1]["message"] == "the final answer"
+        else:
+            post.assert_not_awaited()
+        if outcome != "crash":
+            get.assert_awaited_once_with("/api/v1/message/original?with=chat")
+        assert (_row("ob-1")["state"] == "delivered") == (outcome in {"delivered", "error-22", "newer-delivery"})
+        _orphan("ob-1")
+        await runner._redeliver_pending_obligations()
+        assert post.await_count == int(outcome == "error-22")
+
+
+    @pytest.mark.asyncio
     async def test_pending_redelivers_plain_and_clears_resume(self):
         _record()  # pending
         _orphan("ob-1")

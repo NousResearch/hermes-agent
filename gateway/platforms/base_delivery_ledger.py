@@ -53,6 +53,16 @@ async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_c
                                 is_ephemeral_response=is_ephemeral_response)
 
 
+async def send_claimed_reply(adapter: Any, row: dict, content: str, metadata: Optional[dict]) -> Any:
+    """Let a transport check an earlier attempt before a marked replay. None requests normal recovery."""
+    reconcile = getattr(type(adapter), "reconcile_delivery", None)
+    if row.get("needs_marker") and reconcile is not None:
+        result = await reconcile(adapter, row["chat_id"], row["content"], row.get("last_error") or "")
+        if result is not None:
+            return result
+    return await adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata)
+
+
 async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str, error: str) -> bool:
     """``BasePlatformAdapter.ledger_attempted_final``: ledger ``text`` on the CURRENT transport as a failed
     row instead of sending it again, so the timed redelivery sends it once more with the duplicate marker

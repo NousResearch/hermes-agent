@@ -8,6 +8,7 @@ its gateway session_key, or is that session_key's compression continuation.
 import json
 import os
 import shlex
+import shutil
 import sys
 from unittest.mock import MagicMock
 
@@ -473,3 +474,72 @@ def test_internal_callers_and_plain_lists_still_see_every_profile(reg, monkeypat
             assert _call(monkeypatch, "poll", "main", "main", session_id=sess.id)["status"] == "running"
     finally:
         reg.kill_process(sess.id)
+
+
+def _reread(monkeypatch, session_id):
+    """What ``main`` of the active profile gets for a finished process after a gateway restart."""
+    from gateway.session_context import scoped_current_session_id
+
+    _install(monkeypatch, ProcessRegistry())
+    with scoped_current_session_id("main"):
+        listed = [p["session_id"] for p in _call(monkeypatch, "list", "main", "main")["processes"]]
+        return _call(monkeypatch, "poll", "main", "main", session_id=session_id)["status"], listed
+
+
+@pytest.mark.parametrize("ended_by", ["shutdown_sweep", "routed_subagent"])
+def test_saved_result_stays_with_the_profile_that_started_the_process(reg, monkeypatch, two_profiles, ended_by):
+    """The result is saved by whoever ends the process: a sweep over all profiles, or the reader of a job
+    a subagent routed to another profile started. After a restart only the owner reads it."""
+    from agent.subagents.routes import delegated_profile_scope
+    from gateway.session_context import scoped_current_session_id
+
+    with two_profiles("bob") as bob:
+        pass
+    with two_profiles("alice"), scoped_current_session_id("main"):
+        if ended_by == "shutdown_sweep":
+            sess = reg.spawn_local(_WAITS, task_id="main", session_key="main")
+        else:
+            with delegated_profile_scope(bob):
+                sess = reg.spawn_local("true", task_id="main", session_key="main")
+                reg.wait(sess.id, timeout=30)
+                assert _reread(monkeypatch, sess.id) == ("exited", [sess.id])  # the subagent itself
+    with two_profiles("bob"):
+        reg.kill_all(source="gateway_shutdown")
+        assert _reread(monkeypatch, sess.id) == ("not_found", [])
+    with two_profiles("alice") as alice:
+        assert _reread(monkeypatch, sess.id) == ("exited", [sess.id])
+        shutil.copytree(alice, alice.with_name("copy"))  # the home moves to another disk: a new directory id
+        alice.rename(alice.with_name("before"))
+        alice.with_name("copy").rename(alice)
+        assert _reread(monkeypatch, sess.id) == ("exited", [sess.id])
+
+
+@pytest.mark.parametrize("old_name_reused", [False, True])
+def test_result_of_a_renamed_profile_is_not_saved_in_another_ones_logs(reg, monkeypatch, two_profiles,
+                                                                       old_name_reused):
+    from gateway.session_context import scoped_current_session_id
+
+    with two_profiles("alice") as alice, scoped_current_session_id("main"):
+        sess = reg.spawn_local(_WAITS, task_id="main", session_key="main")
+    alice.rename(alice.with_name("renamed"))
+    if old_name_reused:
+        with two_profiles("alice"):
+            pass
+    with two_profiles("bob"):
+        assert reg.kill_all(source="gateway_shutdown") == 1
+    for name in ("bob", *(["alice"] if old_name_reused else [])):
+        with two_profiles(name) as home:
+            assert not list(home.glob("logs/process-results/*"))
+            assert _reread(monkeypatch, sess.id) == ("not_found", [])
+
+
+def test_saving_a_result_from_another_profile_prunes_where_it_wrote(reg, monkeypatch, two_profiles):
+    with two_profiles("alice") as alice:
+        jobs = [reg.spawn_local("true", task_id="main", session_key="main") for _ in range(2)]
+        for sess in jobs:
+            reg.wait(sess.id, timeout=30)
+    assert len(list(alice.glob("logs/process-results/*"))) == 2
+    monkeypatch.setattr(results, "MAX_RETAINED_RESULTS", 1)
+    with two_profiles("bob"):
+        results.save_completed_result(jobs[0])
+    assert [path.stem for path in alice.glob("logs/process-results/*")] == [jobs[0].id]

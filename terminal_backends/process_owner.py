@@ -13,47 +13,82 @@ from __future__ import annotations
 
 import os
 from contextvars import ContextVar, Token
+from pathlib import Path
 from typing import Any
 
-from hermes_constants import hermes_home_key
+from hermes_constants import get_hermes_home, hermes_home_key
 
 _CONVERSATION_HOME: ContextVar[str] = ContextVar("hermes_process_conversation_home", default="")
+
+
+def _directory_id(home: str) -> str:
+    """``<device>:<inode>``, or "" where there is none to compare: the home is gone (renamed under work
+    that outlives it), or this filesystem numbers no directories (inode 0). Only the path can tell then."""
+    try:
+        found = os.stat(home)
+    except OSError:
+        return ""
+    return f"{found.st_dev}:{found.st_ino}" if found.st_ino else ""
+
+
+def _same_inode(left: str, right: str) -> bool:
+    """Whether two ids of one path are one directory; a remount renumbers the device only."""
+    return left.rpartition(":")[2] == right.rpartition(":")[2]
+
+
+def profile_record(home: str | Path | None = None) -> str:
+    """The record of the profile at ``home`` (default: the active one)."""
+    key = hermes_home_key(home)
+    return f"{_directory_id(key)}|{key}"
 
 
 def conversation_home() -> str:
     """The active profile's record, except where it is pinned: in a subagent routed to another profile
     (its processes are the delegating conversation's, which shares its session key, takes handoffs and
     outlives it) and in a background subagent (it outlives a rename of the profile that started it)."""
-    if pinned := _CONVERSATION_HOME.get():
-        return pinned
-    key, directory = hermes_home_key(), ""
-    try:
-        found = os.stat(key)
-        if found.st_ino:  # 0: this filesystem numbers no directories, so only the path can tell
-            directory = f"{found.st_dev}:{found.st_ino}"
-    except OSError:
-        pass  # the home is gone (renamed under work that outlives it): judged by its path
-    return f"{directory}|{key}"
+    return _CONVERSATION_HOME.get() or profile_record()
 
 
-def pin_conversation_home() -> Token:
-    """Keep the current :func:`conversation_home` while a profile route rebinds the home, or while
-    the profile's name may go to another directory."""
-    return _CONVERSATION_HOME.set(conversation_home())
+def pin_conversation_home(record: str = "") -> Token:
+    """Keep ``record`` (default: the current :func:`conversation_home`) while a profile route rebinds
+    the home, or while the profile's name may go to another directory."""
+    return _CONVERSATION_HOME.set(record or conversation_home())
 
 
 def unpin_conversation_home(token: Token) -> None:
     _CONVERSATION_HOME.reset(token)
 
 
+def record_directory(record: str) -> Path | None:
+    """The home ``record`` names, where that profile's files go; None once the directory is gone or
+    another one has its name. The active home when nothing was recorded."""
+    directory, _, home = record.partition("|")
+    if not home:
+        return get_hermes_home()
+    return Path(home) if not directory or _same_inode(directory, _directory_id(home)) else None
+
+
 def started_in_this_profile(session: Any) -> bool:
-    """False for a process another profile's conversation started. A process that recorded no profile
-    (checkpointed by an older release, or an older in-memory object after an in-place update) is judged
-    by its ids alone, and so is one whose recorded home is gone: a renamed profile keeps its jobs."""
-    theirs, _, home = getattr(session, "owner_home", "").partition("|")
-    mine, _, here = conversation_home().partition("|")
-    if home == here:  # unless another directory has the name now; a remount renumbers the device only
-        same = not (theirs and mine) or theirs.rpartition(":")[2] == mine.rpartition(":")[2]
+    """:func:`started_in_profile` for the calling conversation's profile."""
+    return started_in_profile(session, conversation_home())
+
+
+def started_in_profile(session: Any, record: str) -> bool:
+    """False for a process a conversation of a profile other than ``record`` started."""
+    return same_profile(getattr(session, "owner_home", ""), record)
+
+
+def same_profile(owner: str, record: str) -> bool:
+    """Whether what ``owner`` started counts as ``record``'s. A process that recorded no profile
+    (checkpointed by an older release, or an older in-memory object after an in-place update) is judged by
+    its ids alone, and so is one whose recorded home is gone (a renamed profile keeps its jobs) and every
+    process when the caller has no ``record``."""
+    if not record:
+        return True
+    theirs, _, home = owner.partition("|")
+    mine, _, here = record.partition("|")
+    if home == here:  # unless another directory has the name now
+        same = not (theirs and mine) or _same_inode(theirs, mine)
     else:
         same = bool(theirs) and theirs == mine  # one directory under a new name
     return same or not os.path.isdir(home)  # "" is no directory either

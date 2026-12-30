@@ -235,10 +235,23 @@ After the fix agent completes, re-run Steps 1-6 (full verification cycle).
 If verification passed:
 
 ```bash
-git add -A && git commit -m "[verified] <description>"
+git add -- <files> && git commit -m "[verified] <description>" -- <files>
 ```
 
-The `[verified]` prefix indicates an independent reviewer approved this change.
+`<files>` is every file this change is about, new ones included, and nothing else. Naming
+them on `git commit` too leaves work someone else already staged out of the commit and still
+staged. Leave paths you already removed with `git rm` or `git mv` out of `git add`, but keep
+them on `git commit`. Never use `git add -A` or `git add .`. If one of the files also holds
+edits that are not part of this change, stop and ask the user.
+
+If `git status` shows a merge, cherry-pick or rebase in progress, Git refuses named files on
+`git commit`. Stage the resolved files by name, check that `git diff --cached --name-only`
+lists only what belongs to it (a merge also brings in the other branch's files), then finish
+it with `git -c core.editor=true merge --continue` (or `cherry-pick` / `rebase`). If anything
+else is staged, stop and ask the user.
+
+The `[verified]` prefix means an independent reviewer (Step 5) approved this exact diff. Leave
+it off when Step 5 was skipped or the files changed after the approval.
 
 ## Reference: Common Patterns to Flag
 

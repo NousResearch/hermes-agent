@@ -95,7 +95,7 @@ delegate_task(
     3. Write minimal implementation
     4. Run: pytest tests/models/test_user.py -v (verify PASS)
     5. Run: pytest tests/ -q (verify no regressions)
-    6. Commit: git add -A && git commit -m "feat: add User model with password hashing"
+    6. Commit only your files: git add -- src/models/user.py tests/models/test_user.py && git commit -m "feat: add User model with password hashing" -- src/models/user.py tests/models/test_user.py
 
     PROJECT CONTEXT:
     - Python 3.11, Flask app in src/app.py
@@ -201,9 +201,11 @@ pytest tests/ -q
 # Review all changes
 git diff --stat
 
-# Final commit if needed
-git add -A && git commit -m "feat: complete [feature name] implementation"
+# Final commit if needed: only files these tasks changed, new ones included
+git add -- <files> && git commit -m "feat: complete [feature name] implementation" -- <files>
 ```
+
+During a merge, cherry-pick or rebase, stage the resolved files by name and finish with `git -c core.editor=true merge --continue` (or `cherry-pick` / `rebase`) instead: Git refuses named files on `git commit` there.
 
 ## Task Granularity
 

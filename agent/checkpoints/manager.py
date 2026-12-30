@@ -221,16 +221,16 @@ def _tree_has(candidate: str, tree_paths: set[str]) -> bool:
 def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out: str) -> str:
     """A selection from a subfolder chat, as the checkpoint's root-relative name: one that exists
     there as printed by ``/rollback diff`` wins, else the cwd-relative reading (POSIX separators)."""
+    if file_path.startswith(":"):
+        return file_path  # git pathspec magic: verbatim, never separator-rewritten
     raw = file_path.replace("\\", "/")  # git lists and takes POSIX names on every platform
     if cwd_dir == abs_dir:
         return raw  # the project root itself: git's own reading
-    tree_paths = {record.split("\t", 1)[1] for record in ls_tree_out.split("\x00") if "\t" in record}
-    if raw.startswith(":"):
-        return raw  # pathspec magic: root-relative, as git reads it
     rel = Path(os.path.relpath(cwd_dir, abs_dir)).as_posix()
+    if file_path == "." or file_path.startswith("./"):
+        return (PurePosixPath(rel) / raw).as_posix()  # explicitly cwd-relative
+    tree_paths = {record.split("\t", 1)[1] for record in ls_tree_out.split("\x00") if "\t" in record}
     text = PurePosixPath(raw).as_posix()
-    if text == ".":
-        return rel  # the chat's own folder, never the project root
     if _tree_has(text, tree_paths):
         return text
     from_cwd = (PurePosixPath(rel) / text).as_posix()

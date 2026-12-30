@@ -4,6 +4,7 @@ Creation files a snapshot under the nearest project root (``CheckpointManager.ge
 marker walk); the reads looked up the bare chat cwd, so the (existing) checkpoint was reported as missing.
 """
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -135,6 +136,35 @@ class TestSubfolderCwdReadsTheProject:
 
         assert result["success"] is True, result
         assert memo.read_text(encoding="utf-8") == "original\n"
+
+    def test_a_leading_dot_slash_keeps_the_selection_in_the_chat_folder(self, mgr, project):
+        root, sub, memo = project
+        (root / "note.txt").write_text("root original\n", encoding="utf-8")
+        (sub / "note.txt").write_text("sub original\n", encoding="utf-8")
+        _take_before_write(mgr, memo)
+        (root / "note.txt").write_text("root edited\n", encoding="utf-8")
+        (sub / "note.txt").write_text("sub edited\n", encoding="utf-8")
+
+        result = mgr.restore(str(sub), mgr.list_checkpoints(str(sub))[0]["hash"],
+                             file_path="./note.txt")
+
+        assert result["success"] is True, result
+        assert (sub / "note.txt").read_text(encoding="utf-8") == "sub original\n"
+        assert (root / "note.txt").read_text(encoding="utf-8") == "root edited\n"
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX allows a literal backslash in a file name")
+    def test_a_pathspec_magic_selection_is_never_rewritten(self, mgr, project):
+        root, sub, memo = project
+        literal = root / "notes\\v1.txt"
+        literal.write_text("literal name\n", encoding="utf-8")
+        _take_before_write(mgr, memo)
+        literal.write_text("edited\n", encoding="utf-8")
+
+        result = mgr.restore(str(sub), mgr.list_checkpoints(str(sub))[0]["hash"],
+                             file_path=":(literal)notes\\v1.txt")
+
+        assert result["success"] is True, result
+        assert literal.read_text(encoding="utf-8") == "literal name\n"
 
     def test_a_subfolder_cwd_does_not_see_another_project(self, mgr, project, tmp_path):
         _root, sub, memo = project

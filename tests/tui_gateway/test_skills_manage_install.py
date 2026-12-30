@@ -98,7 +98,8 @@ def test_install_failure_is_an_error_not_success(monkeypatch):
         [
             "Fetching: clawhub/org/evil",
             "Running security scan...",
-            "Not installed: the security scan found 2 high-risk pattern(s) in "
+            "\n".join(f"finding {n}" for n in range(20)),
+            "[bold red]Not installed:[/] the security scan found 2 high-risk pattern(s) in "
             "'org/evil' (listed above).",
         ],
     )
@@ -107,9 +108,11 @@ def test_install_failure_is_an_error_not_success(monkeypatch):
 
     assert "error" in out
     assert out["error"]["code"] == 5031
-    assert "security scan found" in out["error"]["message"]
+    assert out["error"]["message"] == (
+        "Not installed: the security scan found 2 high-risk pattern(s) in 'org/evil' (listed above).")
     assert out["error"]["data"]["installed"] is False
-    assert "Not installed: the security scan found" in out["error"]["data"]["log"]
+    assert out["error"]["data"]["log"].splitlines() == [
+        *(f"finding {n}" for n in range(9, 20)), out["error"]["message"]]
 
 
 def test_install_declined_is_still_not_reported_as_installed(monkeypatch):

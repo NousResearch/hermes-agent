@@ -25,6 +25,8 @@ export function SkillsHub({ gw, maxWidth, onClose, t }: SkillsHubProps) {
   const [info, setInfo] = useState<null | SkillInfo>(null)
   const [installing, setInstalling] = useState(false)
   const [err, setErr] = useState('')
+  // The installer's text. Not part of `info`: a slower inspect reply must not replace it.
+  const [report, setReport] = useState('')
   const [loading, setLoading] = useState(true)
 
   const { stdout } = useStdout()
@@ -54,6 +56,7 @@ export function SkillsHub({ gw, maxWidth, onClose, t }: SkillsHubProps) {
       setStage('skill')
       setInfo(null)
       setErr('')
+      setReport('')
 
       return
     }
@@ -73,6 +76,7 @@ export function SkillsHub({ gw, maxWidth, onClose, t }: SkillsHubProps) {
   const inspect = (name: string) => {
     setInfo(null)
     setErr('')
+    setReport('')
 
     gw.request<{ info?: SkillInfo }>('skills.manage', { action: 'inspect', query: name })
       .then(r => setInfo(r?.info ?? { name }))
@@ -82,9 +86,14 @@ export function SkillsHub({ gw, maxWidth, onClose, t }: SkillsHubProps) {
   const install = (name: string) => {
     setInstalling(true)
     setErr('')
+    setReport('')
 
-    gw.request<{ installed?: boolean; name?: string }>('skills.manage', { action: 'install', query: name })
-      .then(() => onClose())
+    // The name is looked up again and may answer from a hub, so the installer's report is shown, not dropped.
+    gw.request<{ installed?: boolean; log?: null | string; name?: string }>('skills.manage', {
+      action: 'install',
+      query: name
+    })
+      .then(r => (r?.log ? setReport(r.log) : onClose()))
       .catch((e: unknown) => setErr(rpcErrorMessage(e)))
       .finally(() => setInstalling(false))
   }
@@ -99,6 +108,7 @@ export function SkillsHub({ gw, maxWidth, onClose, t }: SkillsHubProps) {
         setStage('skill')
         setInfo(null)
         setErr('')
+        setReport('')
 
         return
       }
@@ -282,11 +292,21 @@ export function SkillsHub({ gw, maxWidth, onClose, t }: SkillsHubProps) {
       {info?.path ? <Text color={t.color.muted}>{T.pathLine(info.path)}</Text> : null}
       {!info && !err ? <Text color={t.color.muted}>{T.loadingOne}</Text> : null}
       {err ? <Text color={t.color.label}>{L.errorLine(err)}</Text> : null}
+      <InstallReport t={t} text={report} />
       {installing ? <Text color={t.color.accent}>{T.installing}</Text> : null}
 
       <OverlayHint t={t}>{T.hintActions}</OverlayHint>
     </Box>
   )
+}
+
+function InstallReport({ t, text }: InstallReportProps) {
+  return text ? <Text color={t.color.text}>{text}</Text> : null
+}
+
+interface InstallReportProps {
+  t: Theme
+  text: string
 }
 
 interface SkillInfo {

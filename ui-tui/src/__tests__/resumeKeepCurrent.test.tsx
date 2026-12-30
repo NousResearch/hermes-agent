@@ -214,6 +214,7 @@ it.each([false, true])('busy is read at adoption: canonical=%s, turn starts whil
 
     f.holdResumes()
     const pending = f.lifecycle().resumeById('a')
+    await vi.waitFor(() => expect(calls(f.request, 'session.resume')).toHaveLength(2))
 
     // The row was picked while idle; the turn starts before session.resume answers.
     patchUiState({ busy: true })
@@ -237,6 +238,7 @@ it.each([false, true])('busy is read at adoption: canonical=%s, turn ends while 
 
     f.holdResumes()
     const pending = f.lifecycle().resumeById('a')
+    await vi.waitFor(() => expect(calls(f.request, 'session.resume')).toHaveLength(2))
 
     // The row was picked mid-turn; the turn finished before session.resume answers: close as usual.
     patchUiState({ busy: false })

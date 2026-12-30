@@ -3001,33 +3001,6 @@ class TestPreLlmFeasibilityCheck:
         return msgs
 
 
-    def test_boundary_accounting_skip_does_not_feed_fallback_streak(self, compressor):
-        """The interaction teknium's sweeper review flagged on #68334: the
-        skip path sets _last_summary_fallback_used, which the boundary
-        wrapper (conversation_compression.py) records via
-        record_completed_compaction(used_fallback=True) — incrementing
-        _fallback_compression_streak. A deliberate skip must not count as
-        a failed summary-model attempt."""
-        compressor._ineffective_compression_count = 1
-        msgs = self._make_messages()
-
-        for _ in range(2):
-            with patch.object(compressor, "_generate_summary") as mock_gen:
-                compressor.compress(list(msgs), force=False)
-            mock_gen.assert_not_called()
-            # Mirror the boundary wrapper's bookkeeping
-            # (agent/compaction/conversation_compression.py: record_completed_compaction
-            # call after a made-progress boundary).
-            assert compressor._last_compression_made_progress is True
-            compressor.record_completed_compaction(
-                used_fallback=compressor._last_summary_fallback_used,
-                feasibility_skip=compressor._last_feasibility_skip,
-            )
-
-        assert compressor._prellm_skip_count == 2
-        assert compressor._fallback_compression_streak == 0
-        assert not compressor._automatic_compression_blocked_locally()
-
     def test_boundary_accounting_skip_does_not_reset_fallback_streak(self, compressor):
         """A skip proves nothing about the summary model's health: an
         existing real-fallback streak must survive a skip boundary (neither

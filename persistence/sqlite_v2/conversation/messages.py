@@ -36,7 +36,7 @@ from .._lineage import MAX_DEPTH
 from . import _messages_edits as edits
 from . import _messages_reads as reads
 from ._messages_append import append_batch
-from ._messages_display import display_set, replay_filters
+from ._messages_display import display_set, model_only, replay_filters
 from ._messages_rows import SEQ_MAX, Row, display_index, load_ids, load_page, on_display
 from ._messages_transcript import TranscriptVerbs
 from ._messages_wire import conversation, message_record, openai_messages
@@ -460,6 +460,10 @@ class SQLiteV2MessageRepository(TranscriptVerbs):
                 if row.role != role or (require_text and not (isinstance(content, str) and content.strip())):
                     continue
                 if skipped == offset:
+                    if model_only(row):
+                        original = reads.carried_original(conn, str(session_id), row.seq, row.id)
+                        if original is not None:
+                            return MessageId(original)
                     return MessageId(row.id)
                 skipped += 1
         return None

@@ -759,6 +759,16 @@ def test_the_moved_source_is_deleted_through_the_delete_engine(db: Path):
     assert _repair(db).delete_moved_session("gone") is False
 
 
+def test_deleting_a_moved_source_detaches_its_children_without_deleting_them(db: Path):
+    require_implemented("housekeeping.delete_engine")
+    _seed(db, "parent", key="agent:work:telegram:dm:1")
+    _seed(db, "child", key="agent:work:telegram:dm:2", parent="parent")
+    _raw(db, "UPDATE links SET kind = 'delegation' WHERE session_id = 'child'")
+    assert _repair(db).delete_moved_session("parent") is True
+    assert _raw(db, "SELECT id FROM sessions ORDER BY id") == [("child",)]
+    assert _raw(db, "SELECT session_id, kind, from_session_id FROM links") == [("child", "delegation", None)]
+
+
 # ------------------------------------------------------------------ G1: statement budgets
 
 @pytest.fixture

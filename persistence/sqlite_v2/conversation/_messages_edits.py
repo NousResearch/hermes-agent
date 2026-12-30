@@ -92,8 +92,7 @@ def set_user_content(holder: Any, raw_id: str, message_id: int, content: Any,
     def write(conn: Any) -> bool:
         session_id = _resolved(conn, raw_id)
         row = _row(conn, holder, session_id, message_id) if session_id else None
-        if (session_id is None or row is None or row.role != "user"
-                or row.visibility is not RowVisibility.ACTIVE):
+        if row is None or row.role != "user" or row.visibility is not RowVisibility.ACTIVE:
             return False
         audience = "display" if display_metadata is None and row.cells.get("api_content") is not None else "all"
         parts = [_content_part(content, audience)]
@@ -185,7 +184,7 @@ def merge_display_metadata(holder: Any, raw_id: str, message_id: Any, *, display
     def write(conn: Any) -> bool:
         session_id = _resolved(conn, raw_id)
         row = _row(conn, holder, session_id, message_id) if session_id else None
-        if session_id is None or row is None or row.visibility is not RowVisibility.ACTIVE:
+        if row is None or row.visibility is not RowVisibility.ACTIVE:
             return False
         parts = []
         if display_metadata:
@@ -297,7 +296,7 @@ def deactivate(holder: Any, raw_id: str, message_id: int) -> bool:
     def write(conn: Any) -> bool:
         session_id = _resolved(conn, raw_id)
         row = _row(conn, holder, session_id, message_id) if session_id else None
-        if session_id is None or row is None:
+        if row is None:
             return False
         if row.visibility is RowVisibility.ACTIVE:
             append_edit(conn, session_id, row.seq, "deactivate")

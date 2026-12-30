@@ -797,30 +797,24 @@ def turn_typed(payload) -> tuple:
 _SPACE = re.compile(r"[ \t\n\r]*")
 _INSIGNIFICANT = re.compile(r'("(?:[^"\\]|\\.)*")|[ \t\n\r]+', re.DOTALL)
 _DECODER = json.JSONDecoder()
-_scanstring = json.decoder.scanstring  # ty: ignore[missing-attribute]  # typeshed omits it
-
-
-def _past_space(text: str, at: int) -> int:
-    """The first position at or after ``at`` that holds no JSON whitespace."""
-    return _SPACE.match(text, at).end()  # ty: ignore[missing-union-attribute]  # ``*`` always matches
 
 
 def _members_text(text: str) -> dict:
     """``{key: the text of its value}`` of the top object of the JSON ``text`` (the last of a duplicated member)."""
     out: dict = {}
-    at = _past_space(text, 0)
+    at = _SPACE.match(text).end()
     if text[at:at + 1] != "{":
         return out
-    at = _past_space(text, at + 1)
+    at = _SPACE.match(text, at + 1).end()
     while text[at:at + 1] == '"':
-        key, at = _scanstring(text, at + 1)
-        at = _past_space(text, _past_space(text, at) + 1)     # past the colon
+        key, at = json.decoder.scanstring(text, at + 1)
+        at = _SPACE.match(text, _SPACE.match(text, at).end() + 1).end()     # past the colon
         end = _DECODER.raw_decode(text, at)[1]
         out[key] = text[at:end]
-        at = _past_space(text, end)
+        at = _SPACE.match(text, end).end()
         if text[at:at + 1] != ",":
             break
-        at = _past_space(text, at + 1)
+        at = _SPACE.match(text, at + 1).end()
     return out
 
 

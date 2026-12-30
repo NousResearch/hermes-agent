@@ -20,6 +20,7 @@ from persistence import RowVisibility
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
 from persistence.conversation.search import SearchSort
 from persistence.conversation.sessions import NewSession
+from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 TS = 1727000000.0
 UID, OTHER = "a" * 32, "b" * 32

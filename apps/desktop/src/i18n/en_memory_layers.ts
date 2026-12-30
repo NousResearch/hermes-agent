@@ -47,7 +47,8 @@ export const enMemoryLayers: MemoryLayersTranslations = {
     after: 'After',
     stale: 'Out of date',
     unpinned: 'Cannot verify',
-    staleWhy: 'The entry changed after this was proposed, so it cannot be applied as written. Discard it, then ask Hermes again.',
+    staleWhy:
+      'The entry changed after this was proposed, so it cannot be applied as written. Discard it, then ask Hermes again.',
     unpinnedWhy: 'Hermes cannot find the entry this change was based on. Discard it, then ask Hermes again.',
     approve: 'Approve',
     discard: 'Discard',

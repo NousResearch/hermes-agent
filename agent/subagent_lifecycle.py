@@ -54,7 +54,6 @@ class SubagentLaunchRequest:
     role: str = "leaf"
     model: Optional[str] = None
     provider: Optional[str] = None
-    reasoning_effort: Optional[str] = None
     allowed_toolsets: Optional[tuple[str, ...]] = None
     blocked_tools: tuple[str, ...] = ()
     working_directory: Optional[str] = None
@@ -62,6 +61,7 @@ class SubagentLaunchRequest:
     correlation_id: Optional[str] = None
     metadata: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     timeout_seconds: Optional[float] = None
+    reasoning_effort: Optional[str] = None  # last: plugins may pass the fields above by position
 
 
 @dataclasses.dataclass(frozen=True)

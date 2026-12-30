@@ -106,6 +106,7 @@ def test_a_launch_sets_and_reports_the_childs_reasoning_effort(lifecycle, monkey
     handle = lifecycle.launch(SubagentLaunchRequest(goal="x", reasoning_effort="none"))
     assert handle.reasoning_effort == "none"
     assert lifecycle.status(handle).state is not SubagentState.UNKNOWN  # the new field passes handle validation
+    assert SubagentLaunchRequest("x", None, "leaf", None, None, ("file",)).allowed_toolsets == ("file",)
     with pytest.raises(SubagentLifecycleError, match="reasoning_effort"):
         lifecycle.launch(SubagentLaunchRequest(goal="x", reasoning_effort="extreme"))
 

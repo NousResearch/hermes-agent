@@ -33,6 +33,7 @@ from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY,
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.compaction.modes.prepared import PreparedCompaction
 from hermes_cli.cli_session_mixin import CLISessionMixin
+from session_rules.turns import durable_content
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -364,16 +365,39 @@ def test_prune_and_blank_echo_drop_do_not_invalidate_the_candidate():
     assert [c["worker"] for c in cc.calls] == [True], "the candidate must still splice"
 
 
-def test_identity_survives_a_session_db_round_trip_and_catches_a_rewind(tmp_path):
+@pytest.mark.parametrize("part", [
+    {"type": "image_url", "image_url": {"url": "https://example.org/a.png", "detail": "high"}},
+    {"type": "input_image", "detail": "low"},
+    {"type": "image"},
+    {"type": "input_audio"},
+    {"type": "audio"},
+    {"type": "text", "text": "split \ud800 character"},
+])
+def test_identity_survives_a_session_db_round_trip_and_catches_a_rewind(tmp_path, part):
     msgs = _messages(20)
+    before, after = {"type": "text", "text": "before"}, {"type": "text", "text": "after"}
+    msgs[7]["content"] = [before, part, after]
     db = storage_handle(tmp_path)
     seed_session(db, "S1", "cli")
     for m in msgs[1:]:
-        seed_messages(db, "S1", {"role": m["role"], "content": m["content"]})
+        seed_messages(db, "S1", {"role": m["role"], "content": durable_content(m["content"])})
     replayed = [msgs[0]] + conversation(db, "S1")
     window = pc._Window("S1", 4, 15, pc.prefix_identities(replayed, 15))
     assert pc._mismatch(window, msgs, "S1", 4) is None, "the live dicts before their first persist"
     assert pc._mismatch(window, replayed, "S1", 4) is None
+    changes = [
+        [part, before, after],
+        [before, after],
+        [before, part, dict(after, text="edited")],
+        [before, part, after, {"type": "input_text", "text": "one more instruction"}],
+    ]
+    if part["type"] == "image_url":
+        changes.append([before, dict(part, image_url=dict(part["image_url"], detail="low")), after])
+    for changed in changes:
+        edited = list(replayed)
+        edited[7] = dict(replayed[7], content=changed)
+        miss = pc._mismatch(window, edited, "S1", 4)
+        assert miss is not None and miss.code == "text_changed", changed
     rewound = copy.deepcopy(replayed)
     rewound[6]["message_uid"] = "a-new-row"
     assert "different message" in pc._mismatch(window, rewound, "S1", 4)

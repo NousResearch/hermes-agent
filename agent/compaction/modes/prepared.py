@@ -226,15 +226,21 @@ def _message_identity(msg: Any) -> _Identity:
     and result bodies are left out: the no-LLM prune rewrites them in place."""
     if not isinstance(msg, dict):
         return "?", None, ""
-    from session_rules.turns import sanitize_context, flatten_message_text, message_uid_or_none
+    from agent.message_sanitization import _sanitize_surrogates
+    from session_rules.turns import _text_from_part, durable_content, flatten_message_text, message_uid_or_none, sanitize_context
 
     role = str(msg.get("role") or "")
     uid = message_uid_or_none(msg)
     if role == "tool":
         return f"tool\x1f{msg.get('tool_call_id') or ''}", uid, ""
-    # Normalised the way a SessionDB round trip normalises it.
-    text = sanitize_context(flatten_message_text(msg.get("content"))).strip()
-    digest = hashlib.blake2b(text.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
+    content = msg.get("content")
+    if isinstance(content, list):
+        # Caller-supplied history may still use input_text or bare strings. Keep those words
+        # alongside the media markers the store writes in place.
+        content = [{"type": "text", "text": words} if (words := _text_from_part(part)) else part
+                   for part in content]
+    text = sanitize_context(flatten_message_text(durable_content(content))).strip()
+    digest = hashlib.blake2b(_sanitize_surrogates(text).encode("utf-8"), digest_size=8).hexdigest()
     parts = [role]
     for tc in msg.get("tool_calls") or []:
         if isinstance(tc, dict):

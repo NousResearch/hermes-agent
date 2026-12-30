@@ -192,7 +192,10 @@ def _is_pruned_skill_path(skill_path: str | None) -> bool:
     would plant host state such as a skill's ``.git/config``. The last component counts (a regular
     ``.git`` file is a gitdir pointer) and names compare by Unicode casefold, so ``.GIT`` on a
     case-insensitive host is caught. Cache and attachment mappings (no *skill_path*) keep every name."""
-    return skill_path is not None and any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in skill_path.split("/"))
+    return skill_path is not None and any(
+        part.casefold() in _EXCLUDED_SKILL_NAMES
+        for part in skill_path.replace("\\", "/").split("/")
+    )
 
 
 def _resolve_host_path_str(host_path: str) -> str:
@@ -505,8 +508,17 @@ class FileSyncManager:
                 return
 
             with tempfile.TemporaryDirectory(prefix=_sync_back_temp_prefix()) as staging:
-                with tarfile.open(tar_path) as tar:
-                    tar.extractall(staging, members=_extractable_members(tar), filter="data")
+                # Plain uncompressed tar only (mode="r:"): all backends run ``tar cf``, so
+                # transparent gzip/bz2/xz decompression would let a small archive expand past max_bytes.
+                with tarfile.open(tar_path, mode="r:") as tar:
+                    members = _extractable_members(tar)
+                    extracted_size = sum(m.size for m in members if m.isfile())
+                    if extracted_size > max_bytes:
+                        logger.warning(
+                            "sync_back: remote tar expands to %d bytes (cap %d, override with terminal.%s) — skipping extraction",
+                            extracted_size, max_bytes, _SYNC_BACK_MAX_BYTES_KEY)
+                        return
+                    tar.extractall(staging, members=members, filter="data")
 
                 upload_only = self._upload_only_host_paths | _credential_host_paths()
                 # Directories holding a mapped, writable host file: the only places a write may land.

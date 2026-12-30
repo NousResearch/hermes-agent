@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import time
+from collections import Counter
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
@@ -106,6 +107,37 @@ def _mask_credentials_once(text: str) -> str:
     return _ENV_PAIR_RE.sub(
         lambda m: f"{m[1]}={m[2]}{_mask_token_nonreusable(m[3])}{m[2]}"
         if not _SETTING_NAME_RE.fullmatch(m[1]) and _should_redact_assignment(m[1], m[3], check_keyword=True) else m[0], masked)
+
+
+_MASK_RE = re.compile(r"«redacted(?::\*{3}|[^»\s]*»)|\[REDACTED PRIVATE KEY\]|(?<!\*)\*{3}(?!\*)|[\w-]{6}\.\.\.[\w-]{4}")
+_MASK_LABEL_RE = re.compile(r"[\w.%-]*\W{0,3}$")
+
+
+def _masks(text: str) -> Counter[str]:
+    """The masks in *text*. A bare ``***`` is also ordinary text, so it counts with the name before it (``user:***``)."""
+    masks: Counter[str] = Counter()
+    for match in _MASK_RE.finditer(text):
+        label = _MASK_LABEL_RE.search(text[max(0, match.start() - 40):match.start()]) if match[0] == "***" else None
+        masks[(label[0] if label else "") + match[0]] += 1
+    return masks
+
+
+def _hidden_masks(entry: str) -> set[str]:
+    """The masks the model sees in *entry* that stand for a real value in it."""
+    shown = mask_credentials(entry)
+    return set() if shown == entry else set(_masks(shown) - _masks(entry))
+
+
+def _mask_error(new: str, old: str, hidden: set[str]) -> Optional[str]:
+    """Why *new* cannot be saved in place of *old* ("" for an add): it holds a mask that the model was shown instead of a
+    real value. A mask the user wrote, or one already saved in *old*, is ordinary text."""
+    from agent.redact import _redact_enabled  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
+    copied = next((m for m in _masks(new) - _masks(old) if m in hidden or m.startswith("«redacted")), None)
+    if copied is None or not _redact_enabled():
+        return None
+    return (f"The new text contains '{copied}', which stands for a hidden credential and is not its real value, so nothing "
+            "was changed. To keep the saved credential, patch a smaller span that leaves it out. To store another one, "
+            "write its real value; otherwise leave it out of the text.")
 
 
 def mask_memory_reply(result: str) -> str:
@@ -324,15 +356,16 @@ def _span_occurrences(text: str, span: str) -> int:
     return sum(text.startswith(span, i) for i in range(len(text) - len(span) + 1))
 
 
-def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool) -> tuple[Optional[str], str, str]:
+def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool,
+                 hidden: set[str]) -> tuple[Optional[str], str, str]:
     """``(patched entry, "", "none")``, or ``(None, error, failure class)`` when the span occurs more
-    than once in the entry, the edit changes nothing, or the patched entry fails the threat scan.
+    than once in the entry, the edit changes nothing, it would save a mask, or the patched entry fails the threat scan.
     Single and batch patches both go through here, so they share one rule."""
     if (count := _span_occurrences(entry, old_text)) > 1:
         return None, _repeated_span_message(old_text, count), "ambiguous"
     if not count and old_text in mask_credentials(entry):
-        return None, ("old_text covers a credential that is hidden here. Patch a span without it, or remove the "
-                      "entry and add it again."), "no_match"
+        return None, ("old_text covers a credential that is hidden here, so nothing was changed. "
+                      "Patch a smaller span that leaves it out."), "no_match"
     if not count:
         return None, ("No exact match for old_text in the selected entry. Copy the exact span from the "
                       "current entry, including spaces, line breaks and punctuation, then retry."), "no_match"
@@ -343,6 +376,8 @@ def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool) -
         patched = _disk_text(patched.strip())
     if patched == entry:
         return None, f"Patch is a no-op: '{old_text}' -> '{new_text}' leaves the entry unchanged.", "invalid_args"
+    if mask_error := _mask_error(patched, entry, hidden):
+        return None, mask_error, "invalid_args"
     if scan_error := _scan_memory_content(patched):
         return None, scan_error, "scan_blocked"
     return patched, "", "none"
@@ -442,6 +477,7 @@ class MemoryStore:
         self.memory_enabled, self.user_profile_enabled = memory_enabled, user_profile_enabled
         self._system_prompt_snapshot: dict[str, str] = {"memory": "", "user": ""}
         self._consolidation_failures = 0  # per turn; reset by reset_consolidation_failures()
+        self._hidden: set[str] = set()  # masks shown for real values, kept after their entry is gone: the model still has them
 
     # Per-turn counter of failed at-capacity consolidation attempts; reset at each turn boundary by
     # reset_consolidation_failures() (#42405).
@@ -567,6 +603,7 @@ class MemoryStore:
 
     def _set_entries(self, target: str, entries: list[str]):
         setattr(self, "user_entries" if target == "user" else "memory_entries", entries)
+        self._hidden.update(*map(_hidden_masks, entries))
 
     def _char_count(self, target: str) -> int:
         return len(ENTRY_DELIMITER.join(self._entries_for(target)))
@@ -687,6 +724,8 @@ class MemoryStore:
         def _add(entries, limit):
             if content in entries:
                 return self._success_response(target, "Entry already exists (no duplicate added).", unchanged=True)
+            if mask_error := _mask_error(content, "", self._hidden):
+                return _error(mask_error, "invalid_args")
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
             return entries + [content], "Entry added."
@@ -729,7 +768,8 @@ class MemoryStore:
             if isinstance(idx, dict):
                 return idx
             before = entries[idx]
-            after, message, failure_class = _patch_entry(before, old_text, new_text, singleton=True)
+            after, message, failure_class = _patch_entry(
+                before, old_text, new_text, singleton=True, hidden=self._hidden)
             if after is None:
                 return _error(message, failure_class)
             patched = entries[:idx] + [after] + entries[idx + 1:]
@@ -787,7 +827,7 @@ class MemoryStore:
                 working = list(entries)
                 message, _, failure, _ = self._apply_batch_op(
                     working, verb, content if verb == "patch" else content.strip(), old_text, "Memory",
-                    matched, singleton=True)
+                    matched, singleton=True, hidden=self._hidden)
                 if message:
                     return _error(message, failure)
                 if error := _separator_error(_final_entries(working)):
@@ -802,6 +842,8 @@ class MemoryStore:
             idx = self._locate(entries, old_text, "replace" if new_content else "remove", matched_entry)
             if isinstance(idx, dict):
                 return idx
+            if new_content is not None and (mask_error := _mask_error(new_content, entries[idx], self._hidden)):
+                return _error(mask_error, "invalid_args")
             replaced = entries[:idx] + ([] if new_content is None else [new_content]) + entries[idx + 1:]
             if new_content is None:
                 return replaced, "Entry removed.", {"removed_entry": entries[idx]}
@@ -818,7 +860,7 @@ class MemoryStore:
     @staticmethod
     def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
                         matched_entry: Optional[str] = None, *,
-                        singleton: bool) -> tuple[Optional[str], Any, str, Optional[str]]:
+                        singleton: bool, hidden: set[str]) -> tuple[Optional[str], Any, str, Optional[str]]:
         """Apply one batch op to *working*; return ``(error message, previous content, failure class,
         patched entry)`` — on a zero-match error the second value is that op's ``closest_entries``
         instead, and the fourth is the entry a patch produced (None for every other op).
@@ -830,6 +872,8 @@ class MemoryStore:
             if not content:
                 return f"{pos}: content is required.", None, "missing_content", None
             if content not in working:  # idempotent -- skip duplicate, don't fail the batch
+                if mask_error := _mask_error(content, "", hidden):
+                    return f"{pos}: {mask_error}", None, "invalid_args", None
                 working.append(content)
             return None, None, "none", None
         if act not in ("replace", "remove", "patch"):
@@ -856,9 +900,12 @@ class MemoryStore:
                 return f"{pos}: {miss['error']}", miss.get("closest_entries"), "no_match", None
         previous_content = working[idx]
         if act != "patch":
+            if act == "replace" and (mask_error := _mask_error(content, previous_content, hidden)):
+                return f"{pos}: {mask_error}", None, "invalid_args", None
             working[idx:idx + 1] = [content] if act == "replace" else []
             return None, previous_content, "none", None
-        patched, message, failure_class = _patch_entry(previous_content, old_text, content, singleton=singleton)
+        patched, message, failure_class = _patch_entry(
+            previous_content, old_text, content, singleton=singleton, hidden=hidden)
         if patched is None:
             return f"{pos}: {message}", None, failure_class, None
         working[idx:idx + 1] = [patched]
@@ -936,7 +983,7 @@ class MemoryStore:
                     unchanged.append(i + 1)
                 msg, previous_content, failure_class, after = self._apply_batch_op(
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
-                    op.get("matched_entry"), singleton=len(ops) == 1)
+                    op.get("matched_entry"), singleton=len(ops) == 1, hidden=self._hidden)
                 if msg:  # a failed op's second value is its closest_entries (or None)
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
                 matched.append(previous_content)

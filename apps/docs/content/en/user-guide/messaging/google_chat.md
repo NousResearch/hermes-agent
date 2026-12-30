@@ -206,15 +206,27 @@ Send "hola" in the test DM. The bot posts a "Hermes is thinking…" marker, then
 edits that same message in place with the real response — no "message deleted"
 tombstones.
 
-### Native conversation sessions in 1:1 DMs
+### Separate conversations in a DM (Agentic features)
 
-To let users keep separate conversations with your Chat app, enable **Agentic features**
-in the Google Chat API configuration. In a session-enabled DM, Hermes uses the Chat
-session thread from the first message, keeps follow-ups in the same Hermes session,
-and replies in that Chat thread. Ordinary DMs and group spaces keep their existing
-conversation behavior. This does not enable native message streaming.
+By default a DM with the bot is one continuous conversation. If you turn on
+**Agentic features** in the Google Chat API **Configuration** page, Google shows
+each conversation in the DM as its own session, with a **Recent** list and a
+**New session** button. Hermes follows that automatically:
 
-See [Google's session setup guide](https://developers.google.com/workspace/chat/sessions).
+- Every session is a separate Hermes conversation from its first message, and
+  replies, working markers, questions, files and command output stay in it.
+- A cron job created inside a session delivers back into that session. A job sent
+  to the DM without a thread (for example through `GOOGLE_CHAT_HOME_CHANNEL`)
+  opens a new session. Replying there continues with the report in context when
+  the job is [attached to its session or mirroring is on](../features/cron.md).
+- `/sethome` inside a session makes that session the home.
+
+You can turn the feature on for a DM you already use. New sessions start fresh;
+the earlier conversation is still stored and can be picked up with `/resume`.
+Hermes notices the change on the next message, or within ten minutes if Google's
+event does not say.
+
+See [Google's session guide](https://developers.google.com/workspace/chat/sessions).
 
 ### Customizing the working-state marker
 
@@ -253,7 +265,8 @@ automatically split across multiple messages.
 
 Thread support: when a user replies inside a thread, Hermes detects the
 `thread.name` and posts its reply in the same thread, so each thread gets a
-separate Hermes session.
+separate Hermes session. In a DM this starts with the second message of a thread,
+unless [Agentic features](#separate-conversations-in-a-dm-agentic-features) are on.
 
 ### Clarify questions as interactive cards
 

@@ -1,12 +1,18 @@
 """Native Google Chat DM sessions use the thread from the first turn."""
 
 import asyncio
-from unittest.mock import AsyncMock
+import dataclasses
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from gateway.config import Platform, PlatformConfig
+from gateway.session import SessionSource, build_session_key
+from plugins.platforms.google_chat.threads import SessionSpaces
 from tests.gateway import test_google_chat as _google_chat
 from tests.gateway.test_google_chat import _FakeHttpError, _make_chat_envelope
+from tests.gateway.test_handoff_thread_session_key import _handoff_destination
 
 adapter = _google_chat.adapter
 
@@ -14,8 +20,6 @@ adapter = _google_chat.adapter
 @pytest.mark.asyncio
 @pytest.mark.parametrize("native_event", [True, False], ids=["chat-api", "workspace-add-on"])
 async def test_native_dm_sessions_isolate_first_messages_and_keep_followups(adapter, native_event):
-    from gateway.session import build_session_key
-
     adapter.handle_message = AsyncMock()
     a = "spaces/S/threads/A"
     b = "spaces/S/threads/B"
@@ -36,17 +40,6 @@ async def test_native_dm_sessions_isolate_first_messages_and_keep_followups(adap
     first, other, followup = map(build_session_key, sources)
     assert first != other
     assert first == followup
-
-@pytest.mark.asyncio
-async def test_native_dm_without_session_thread_does_not_use_shared_context(adapter):
-    payload = _make_chat_envelope()["chat"]["messagePayload"]
-    payload["space"]["sessionState"] = "THREAD"
-    payload["message"].pop("thread")
-    adapter.handle_message = AsyncMock()
-
-    await adapter.dispatch_http_event({"type": "MESSAGE", **payload})
-
-    adapter.handle_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -75,13 +68,14 @@ async def test_each_dm_session_finalizes_only_its_own_working_marker(adapter):
         f"{chat_id}/messages/B": "bravo",
     }
 
+
 @pytest.mark.asyncio
 async def test_missing_working_marker_recreates_reply_in_original_thread(adapter):
     from gateway.platforms.base import SendResult
 
     chat_id = "spaces/S"
     thread = f"{chat_id}/threads/A"
-    adapter._typing_messages[thread] = f"{chat_id}/messages/marker"
+    adapter._typing_messages[_google_chat._gc_mod._card_key(chat_id, thread)] = f"{chat_id}/messages/marker"
     adapter._patch_message = AsyncMock(side_effect=_FakeHttpError(404))
     adapter._create_message = AsyncMock(return_value=SendResult(success=True))
 
@@ -89,3 +83,94 @@ async def test_missing_working_marker_recreates_reply_in_original_thread(adapter
 
     assert result.success
     adapter._create_message.assert_awaited_once_with(chat_id, {"text": "answer", "thread": {"name": thread}})
+
+
+async def _thread_ids(adapter, *threads):
+    """The session thread each message of a DM is filed under, from events that do not state ``sessionState``."""
+    for thread in threads:
+        payload = _make_chat_envelope(msg_name=f"spaces/S/messages/{thread[-1]}{len(adapter.handle_message.await_args_list)}",
+                                      thread_name=thread)["chat"]["messagePayload"]
+        await adapter.dispatch_http_event({"type": "MESSAGE", **payload})
+    return [call.args[0].source.thread_id for call in adapter.handle_message.await_args_list]
+
+
+@pytest.mark.asyncio
+async def test_unstated_session_state_is_looked_up_once_and_again_after_it_expires(adapter):
+    a, b, c = (f"spaces/S/threads/{x}" for x in "ABC")
+    adapter._get_space = AsyncMock(return_value={"name": "spaces/S", "sessionState": "NOT_SUPPORTED"})
+    adapter._session_spaces = SessionSpaces(adapter._get_space)
+    assert await _thread_ids(adapter, a, b) == [None, None]
+    assert adapter._get_space.await_count == 1
+
+    # Agentic features are switched on in the console while the gateway runs.
+    adapter._get_space.return_value = {"name": "spaces/S", "sessionState": "THREAD"}
+    adapter._session_spaces._known["spaces/S"] = (False, 0.0)
+    assert await _thread_ids(adapter, c) == [None, None, c]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state, expected", [("THREAD", {"spaces/S/threads/1"}), ("NOT_SUPPORTED", {None})])
+async def test_a_delivery_without_a_thread_stays_in_the_one_session_it_opens(adapter, state, expected):
+    """A long cron report with an attachment is one session, not one per message."""
+    adapter._get_space = AsyncMock(return_value={"name": "spaces/S", "sessionState": state})
+    adapter._session_spaces = SessionSpaces(adapter._get_space)
+    bodies = []
+
+    async def post(sync_fn, **_kwargs):
+        body = adapter._chat_api.spaces().messages().create.call_args.kwargs["body"] if sync_fn() is not None else {}
+        bodies.append(body)
+        thread = body.get("thread") or {"name": f"spaces/S/threads/{len(bodies)}"}
+        return {"name": f"spaces/S/messages/{len(bodies)}", "thread": thread}
+
+    adapter._call_with_retry = post
+    await adapter.send("spaces/S", "row\n" * 2000, metadata={"job_id": "j"})
+    await adapter.send_image("spaces/S", "https://example.com/chart.png")
+    assert len(bodies) == 3
+    assert "thread" not in bodies[0]
+    assert {(body.get("thread") or {}).get("name") for body in bodies[1:]} == expected
+
+
+@pytest.mark.asyncio
+async def test_a_handoff_opens_a_session_that_its_reply_continues(adapter):
+    """The cron seed and the reply in the opened thread share one session key; no thread without sessions."""
+    from cron.scheduler_delivery import _THREAD_REPLY_CHAT_TYPE
+
+    adapter._get_space = AsyncMock(return_value={"name": "spaces/S", "sessionState": "THREAD"})
+    adapter._session_spaces = SessionSpaces(adapter._get_space)
+    opened = "spaces/S/threads/OPENED"
+    adapter._call_with_retry = AsyncMock(return_value={"name": "spaces/S/messages/1", "thread": {"name": opened}})
+    assert await adapter.create_handoff_thread("spaces/S", "Hermes — report") == opened
+
+    assert await _thread_ids(adapter, opened) == [opened]
+    reply = adapter.handle_message.await_args.args[0].source
+    seed = dataclasses.replace(reply, chat_type=_THREAD_REPLY_CHAT_TYPE["google_chat"], user_id="system:cron", user_id_alt=None)
+    assert build_session_key(seed) == build_session_key(reply)
+
+    adapter._session_spaces._known["spaces/S"] = (False, float("inf"))
+    assert await adapter.create_handoff_thread("spaces/S", "Hermes — report") is None
+
+
+@pytest.mark.asyncio
+async def test_a_send_without_the_gateway_stays_in_its_thread(monkeypatch):
+    """Chat drops ``thread.name`` unless the request also says it is a reply."""
+    thread = "spaces/S/threads/A"
+    credentials = MagicMock(token="t")
+    monkeypatch.setattr(_google_chat._gc_mod, "_load_sa_credentials_from", lambda _value: credentials)
+    _google_chat._install_fake_google_auth_transport(monkeypatch)
+    session = _google_chat._FakeAiohttpSession([_google_chat._FakeAiohttpResponse(200, {"name": "spaces/S/messages/M"})])
+    _google_chat._install_fake_aiohttp(monkeypatch, session)
+
+    result = await _google_chat._gc_mod._standalone_send(PlatformConfig(enabled=True), "spaces/S", "report", thread_id=thread)
+
+    assert result["success"]
+    url, request = session.calls[0]
+    assert url.endswith("?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD")
+    assert request["json"]["thread"] == {"name": thread}
+
+
+def test_a_cli_handoff_binds_the_session_its_reply_resolves_to():
+    opened = "spaces/S/threads/OPENED"
+    adapter = SimpleNamespace(create_handoff_thread=AsyncMock(return_value=opened), get_chat_info=AsyncMock(return_value={"type": "dm"}))
+    _dest, handoff_key = _handoff_destination(Platform("google_chat"), "spaces/S", opened, None, adapter)
+    assert handoff_key == build_session_key(SessionSource(
+        platform=Platform("google_chat"), chat_id="spaces/S", chat_type="dm", user_id="ana@example.com", thread_id=opened))

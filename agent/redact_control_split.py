@@ -8,9 +8,11 @@ Match on a shadow copy with that noise removed, then mask the corresponding span
 import re
 from bisect import bisect_left, bisect_right
 
-# Control / zero-width characters that can split a token body (``sk-abc\x1bdef``,
-# ``ghp_abc\n123``) and escape the contiguous prefix regexes.
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202f\u2060\ufeff]")
+# Control / invisible characters that can split a token body (``sk-abc\x1bdef``, ``ghp_abc\n123``) and
+# escape the contiguous prefix regexes: C0, DEL, line separators and every Unicode format (Cf) code point.
+_CONTROL_CHARS_RE = re.compile(
+    r"[\x00-\x1f\x7f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\u200b-\u200f\u2028-\u202f\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb"
+    r"\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0001\U000e0020-\U000e007f]")
 
 # A complete escape sequence, in the utils/text.py shapes: 7-/8-bit CSI, nF (``ESC ( B`` from
 # ``tput sgr0``), SS2/SS3 + one char (``ESC O A``), and the cursor escapes ``ESC 7/8/=/>/M``.

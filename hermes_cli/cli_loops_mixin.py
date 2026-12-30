@@ -69,6 +69,17 @@ def queued_text(text, source=None, *, literal=False):
     return SubmittedPrompt(text, submitted_at=getattr(origin, "submitted_at", None), literal=literal)
 
 
+def queue_slash_turn(cli, msg, *, in_place=True) -> None:
+    """Queue the agent turn a slash command asks for, with the images submitted on the same Enter (the
+    first queued turn takes them). ``in_place``: it runs where the command stood, before what waits behind."""
+    images, cli._slash_submit_images = getattr(cli, "_slash_submit_images", None), None
+    entry = (msg, list(images)) if images else msg
+    if in_place and not cli._pending_input.empty():
+        cli._mutate_pending_input(lambda items: [entry, *items])
+    else:
+        cli._pending_input.put(entry)
+
+
 class GoalReminder(AutomaticPrompt):
     """Only automatic queue entries are revocable; identical user text is still a user message."""
 
@@ -486,7 +497,7 @@ class CLILoopsMixin:
                 _cprint(f"  {t('cli.queue.gateway_refused', error=exc)}")
                 return
         else:
-            self._pending_input.put(payload)
+            queue_slash_turn(self, payload, in_place=False)
         key = "cli.queue.queued_next_turn" if self._agent_running else "cli.queue.queued"
         _cprint(f"  {t(key, preview=_preview(payload))}")
 
@@ -667,7 +678,7 @@ class CLILoopsMixin:
                 else:  # provably not taken (the turn is past its last tool call): runs as the next message
                     self._queue_enqueue(payload)
         else:
-            self._pending_input.put(queued_text(payload))
+            queue_slash_turn(self, queued_text(payload), in_place=False)
             _cprint(f"  {t('cli.steer.no_agent_queued', preview=_preview(payload))}")
 
     # ────────────────────────────────────────────────────────────────

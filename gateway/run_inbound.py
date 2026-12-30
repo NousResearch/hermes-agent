@@ -954,10 +954,10 @@ class GatewayInboundMixin(
         async def _execute():
             if command == "new":  # /reset is an alias; Cancel must leave held input intact.
                 self._hm_drop_held_input(event)
-            return await handler(event)
+            async with self._async_profile_scope_for_source(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin; a button press binds none
+                return await handler(event)
         return True, await self._maybe_confirm_destructive_slash(
-            event=event, command=command, title=f"/{command}", detail=detail, execute=_execute,
-        )
+            event=event, command=command, title=f"/{command}", detail=detail, execute=_execute)
 
     async def _hm_cmd_new(self, event, source, _quick_key):
         from gateway.session_ingress_burst import fence_held_burst

@@ -817,7 +817,7 @@ class GatewaySessionCommandsMixin:
         def committed():
             from agent.tool_guardrails import _reset_read_dedup_caches
             _reset_read_dedup_caches(session_id, session_id=session_id)
-            self.session_store._clear_dirty_transcript(session_id)
+            self.session_store._clear_dirty_transcript(session_id, session_entry.session_key)
             session_entry.last_prompt_tokens = 0  # transcript was truncated
             self._record_model_friction("retry", event.source, session_id)
         rewrite = retry_admission.RetryRewrite(store=store, rewrite=planned, source=event.source, on_commit=committed)

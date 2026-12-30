@@ -120,16 +120,39 @@ interface Paint {
   restored?: Map<ChatMessage, ChatMessage>
 }
 
-// Compaction can put another copy of a row elsewhere in the same window.
-// Don't supply an omitted call if the new window already shows its result.
-function overlapsAnotherReply(messages: ChatMessage[], clipped: ChatMessage, restored: ChatMessage) {
-  const rows = new Set(restored.parts.map(p => p.storedResultRowId).filter(id => id !== undefined))
-  return messages.some(
-    m =>
-      m !== clipped &&
-      (m.rowId === clipped.rowId ||
-        m.parts.some(p => p.storedResultRowId !== undefined && rows.has(p.storedResultRowId)))
-  )
+function ownsAnswer(message: ChatMessage, rowId: number) {
+  return message.rowId === rowId || message.parts.some(p => p.type === 'text' && p.sourceRowId === rowId)
+}
+
+function recover(previous: Paint, clipped: ChatMessage, rowId: number) {
+  const cached = previous.restored?.get(clipped)
+  if (cached) {
+    return cached
+  }
+  const matches = previous.messages.filter(m => ownsAnswer(m, rowId))
+  if (matches.length === 1 && matches[0].rowId === rowId) {
+    return restoreCommands(previous.restored?.get(matches[0]) ?? matches[0], clipped)
+  }
+}
+
+// Check all proposed restorations together: a shared result can be missing
+// from both raw pages. Suppress display without forgetting either batch.
+function displayUnshared(messages: ChatMessage[], restored: Map<ChatMessage, ChatMessage>) {
+  const counts = new Map<number, number>()
+  for (const message of messages) {
+    for (const { storedResultRowId: id } of (restored.get(message) ?? message).parts) {
+      if (id !== undefined) {
+        counts.set(id, (counts.get(id) ?? 0) + 1)
+      }
+    }
+  }
+  return messages.map(message => {
+    const candidate = restored.get(message)
+    if (candidate?.parts.every(p => p.storedResultRowId === undefined || counts.get(p.storedResultRowId) === 1)) {
+      return candidate
+    }
+    return message
+  })
 }
 
 function project(messages: ChatMessage[], scope: string | undefined, previous: Paint): Paint {
@@ -139,27 +162,18 @@ function project(messages: ChatMessage[], scope: string | undefined, previous: P
   }
 
   for (const [index, clipped] of messages.entries()) {
-    if (!clipped.parts.some(p => p.startsResultPage && p.unpairedStoredToolResult)) {
+    const { rowId } = clipped
+    if (rowId === undefined || !clipped.parts.some(p => p.startsResultPage && p.unpairedStoredToolResult)) {
       continue
     }
-
-    let restored = previous.restored?.get(clipped)
-    if (!restored) {
-      const matches = previous.messages.filter(m => m.rowId === clipped.rowId)
-      if (matches.length === 1) {
-        restored = restoreCommands(matches[0], clipped)
-      }
+    const restored = recover(previous, clipped, rowId)
+    if (restored && !messages.some((m, i) => i !== index && ownsAnswer(m, rowId))) {
+      paint.restored ??= new Map()
+      paint.restored.set(clipped, restored)
     }
-    if (!restored || overlapsAnotherReply(messages, clipped, restored)) {
-      continue
-    }
-
-    if (!paint.restored) {
-      paint.restored = new Map()
-      paint.messages = messages.slice()
-    }
-    paint.restored.set(clipped, restored)
-    paint.messages[index] = restored
+  }
+  if (paint.restored) {
+    paint.messages = displayUnshared(messages, paint.restored)
   }
   return paint
 }

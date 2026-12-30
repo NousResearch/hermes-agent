@@ -108,6 +108,69 @@ describe('useRuntimeMessageRepository', () => {
     ])
   })
 
+  function savedReplies(initial = toChatMessages(rows)) {
+    const { result, rerender } = renderHook((messages: ChatMessage[]) => useRuntimeMessageRepository(messages, 'one'), {
+      initialProps: initial
+    })
+    const commands = () =>
+      result.current.messages.flatMap(({ message }) =>
+        (message.content as readonly ChatMessage['parts'][number][]).filter(part => part.type === 'tool-call')
+      )
+    return { commands, rerender }
+  }
+
+  it('recovers commands and fresh output once another reply stops showing the same result', () => {
+    const { commands, rerender } = savedReplies()
+    const clipped = toChatMessages(rows.slice(3))
+    rerender(clipped)
+    expect(commands().map(part => part.args?.command)).toEqual(['echo a', 'echo b'])
+
+    const other = toChatMessages([rows[2], { ...rows[4], id: 98, content: 'Other reply' }])
+    for (const page of [clipped, structuredClone(clipped)]) {
+      rerender([...other, ...page])
+      expect(commands().map(part => part.result)).toEqual(['beta', 'alpha'])
+    }
+
+    const updated = { ...rows[3], content: 'new alpha preview', content_truncated: true }
+    rerender(toChatMessages([updated, ...rows.slice(4)]))
+    expect(commands()).toMatchObject([
+      { args: { command: 'echo a' }, result: 'new alpha preview', resultTruncated: true, resultRowId: 4 },
+      { args: { command: 'echo b' }, result: 'beta', resultTruncated: true, resultRowId: 3 }
+    ])
+  })
+
+  it('does not restore a shared result into two clipped replies', () => {
+    const { commands, rerender } = savedReplies()
+    const clipped = toChatMessages(rows.slice(3))
+    const other = [
+      { ...rows[3], id: 97, content: 'gamma' },
+      { ...rows[4], id: 98, content: 'Other reply' }
+    ]
+    rerender([...clipped, ...toChatMessages([{ ...rows[1], id: 96 }, rows[2], ...other])])
+    expect(commands().map(part => part.result)).toEqual(['alpha', 'gamma', 'beta'])
+
+    rerender([...clipped, ...toChatMessages(other)])
+    expect(commands().map(part => part.result)).toEqual(['alpha', 'gamma'])
+    rerender(clipped)
+    expect(commands().map(part => part.result)).toEqual(['alpha', 'beta'])
+  })
+
+  it('forgets a batch when another bubble also owns its answer text row', () => {
+    const copy = toChatMessages([{ ...rows[1], id: 11, content: 'Starting' }, ...rows.slice(2, 5)])
+    expect(copy[0].rowId).toBe(11)
+    expect(copy[0].parts.at(-1)).toMatchObject({ type: 'text', sourceRowId: 5 })
+    const { commands, rerender } = savedReplies()
+    const clipped = toChatMessages(rows.slice(3))
+    rerender([...copy, ...toChatMessages(rows)])
+    rerender(clipped)
+    expect(commands().map(part => part.result)).toEqual(['alpha'])
+
+    rerender(toChatMessages(rows))
+    rerender([...copy, ...clipped])
+    rerender(clipped)
+    expect(commands().map(part => part.result)).toEqual(['alpha'])
+  })
+
   it.each(['reasoning', 'earlier orphan', 'regenerated answer'])('keeps the paired batch with %s', scenario => {
     const reasoning = scenario === 'reasoning'
     const answer = { ...rows[4], reasoning: reasoning ? 'old reasoning' : undefined }

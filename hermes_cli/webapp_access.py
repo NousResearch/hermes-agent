@@ -20,7 +20,9 @@ file under the gateway home, which the gateway reads when it serves the Webapp; 
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import logging
 import os
 import socket
 import threading
@@ -28,13 +30,31 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
+logger = logging.getLogger(__name__)
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 # Web Access's portal client: its id, the Portal it lives on and the callback last registered on it.
 _REGISTRATION_PATH = Path("webapp") / "sign-in-registration.json"
+# Homes whose stale self-hosted registration already logged a warning on Hermes Cloud (hermes_home_key).
+_WARNED_CLOUD_REGISTRATIONS: set[str] = set()
+_WARNED_CLOUD_REGISTRATIONS_LOCK = threading.Lock()
+_WARNED_LOST_ADDRESSES: set[str] = set()  # lost_lan_note texts this process already logged
+#: Why Web Access does not register a client or edit ``webapp:`` on Hermes Cloud (``hosting.hosted_by_nous_cloud``).
+HERMES_CLOUD_REFUSAL = (
+    "This agent is run by Hermes Cloud, so Web Access does not register a client or change its config. "
+    "The Webapp OAuth client and config are provisioned by Hermes Cloud."
+)
 
 
 class WebappAccessError(RuntimeError):
     """Remote access cannot be set up as asked; ``str(exc)`` is the user-facing reason."""
+
+
+def _refuse_on_hermes_cloud() -> None:
+    """Refuse Web Access mutations on Hermes Cloud so the platform-provisioned client and config stay intact."""
+    from hermes_cli.hosting import hosted_by_nous_cloud
+
+    if hosted_by_nous_cloud():
+        raise WebappAccessError(HERMES_CLOUD_REFUSAL)
 
 
 def lan_address() -> Optional[str]:
@@ -83,9 +103,31 @@ def nous_signed_in() -> bool:
 
 
 def _registration(home: Path) -> dict:
-    """*home*'s registration record, or ``{}`` when there is none or it cannot be read."""
+    """*home*'s registration record, or ``{}`` when there is none, it cannot be read, or this agent
+    runs on Hermes Cloud (where the platform-provisioned OAuth client stays in effect)."""
+    from hermes_cli.hosting import hosted_by_nous_cloud
+    from hermes_constants import hermes_home_key
     from utils import read_json_or_empty
-    return read_json_or_empty(Path(home) / _REGISTRATION_PATH)
+
+    reg_path = Path(home) / _REGISTRATION_PATH
+    record = read_json_or_empty(reg_path)
+    if hosted_by_nous_cloud():
+        own = _registration_client(record)
+        if own is not None:
+            key = hermes_home_key(home)
+            with _WARNED_CLOUD_REGISTRATIONS_LOCK:
+                first = key not in _WARNED_CLOUD_REGISTRATIONS
+                if first:
+                    _WARNED_CLOUD_REGISTRATIONS.add(key)
+            if first:
+                logger.warning(
+                    "Ignoring self-hosted Webapp sign-in registration at %s (client_id=%s) on Hermes Cloud; "
+                    "using the platform-provisioned OAuth client instead.",
+                    reg_path,
+                    own[0],
+                )
+        return {}
+    return record
 
 
 def sign_in_client(home) -> Optional[tuple[str, str]]:
@@ -126,6 +168,61 @@ def registered_lan_origin(home: Path, port: int) -> Optional[str]:
     return f"http://{callback[0]}:{port}"
 
 
+def _holds_address(address: str) -> bool:
+    """Whether an interface of this machine has the IPv4 *address* now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.bind((address, 0))
+        except OSError:
+            return False
+    return True
+
+
+def lost_lan_origin(home: Path, bound_host: str, public_url: str) -> Optional[str]:
+    """``http://<address>:<port>`` Web Access registered Nous sign-in at, when *home*'s Webapp listens on
+    every interface but this machine no longer has that LAN address (the router gave it another): the
+    Portal then refuses sign-in at the new one with ``redirect_uri_mismatch``. None when nothing shows
+    that: no network now, a name or a public address (a router may forward it), or a container, whose
+    own addresses are never the ones other devices open."""
+    from gateway.webapp_listener import _is_wildcard
+    from hermes_constants import is_container
+
+    if public_url or not _is_wildcard(bound_host):
+        return None
+    record = _registration(home)
+    host, port = _registered_callback(record) or (None, None)
+    try:
+        private = host is not None and ipaddress.IPv4Address(host).is_private
+    except ValueError:
+        private = False
+    if not private or host is None or _registration_client(record) is None or is_container():
+        return None
+    if lan_address() in (None, host) or _holds_address(host):
+        return None
+    return f"http://{host}:{80 if port is None else port}"
+
+
+def lost_lan_note(home: Path, bound_host: str, public_url: str) -> Optional[str]:
+    """What to tell the user about :func:`lost_lan_origin`, or None."""
+    from hermes_cli.webapp_launcher import _profile_command
+
+    lost = lost_lan_origin(home, bound_host, public_url)
+    if lost is None:
+        return None
+    return (f"Nous sign-in is registered for {lost}, but this machine no longer has that address (it is now "
+            f"{lan_address()}), so signing in from other devices fails with redirect_uri_mismatch. Run "
+            f"{_profile_command(home, 'webapp register --lan')} to register the new address.")
+
+
+def warn_lost_lan_address(home: Path, bound_host: str, public_url: str) -> None:
+    """Log :func:`lost_lan_note` once per change of address: at the gateway's start and at a Nous sign-in,
+    since the router can move this machine while the gateway runs."""
+    note = lost_lan_note(home, bound_host, public_url)
+    if note is not None and note not in _WARNED_LOST_ADDRESSES:
+        _WARNED_LOST_ADDRESSES.add(note)
+        logger.warning("%s", note)
+
+
 def sign_in_address(home: Path, bound_host: str, port: int, public_url: str) -> tuple[Optional[str], Optional[str]]:
     """``(address, note)``: where a browser signs in to the gated Webapp bound to *bound_host*:*port*
     (None for its loopback address), and what to tell the user when Nous sign-in cannot finish there.
@@ -133,12 +230,12 @@ def sign_in_address(home: Path, bound_host: str, port: int, public_url: str) -> 
     *public_url* wins. A Webapp bound to one specific address opens that address, the only one it
     listens on besides loopback; a Web Access registration for another address cannot bring sign-in
     back there, so the note says so instead of opening that address. Every other bind keeps the
-    registered LAN address, as before."""
+    registered LAN address while this machine has it, and says so once it does not."""
     from gateway.webapp_listener import _public_url as read_public_url, bind_origin
 
     own = bind_origin(bound_host, port)
     if public_url or own is None:
-        return public_url or registered_lan_origin(home, port), None
+        return public_url or registered_lan_origin(home, port), lost_lan_note(home, bound_host, public_url)
     record = _registration(home)
     saved = read_public_url(record.get("callback")) or ""
     if _registration_client(record) and saved.lower().startswith("https://") and saved.endswith("/auth/callback"):
@@ -173,6 +270,7 @@ def _register_nous_sign_in(
     URI on every registration. The same callback for the same client and Portal is never posted
     twice (unless *name* is explicitly given to rename it), so a start with nothing changed asks
     the Portal nothing."""
+    _refuse_on_hermes_cloud()
     from agent.secret_scope import get_secret
     from hermes_cli.auth import AuthError, resolve_nous_access_token
     from hermes_cli.dashboard_register import (
@@ -247,6 +345,7 @@ def plan(mode: str, public_url: Optional[str] = None) -> tuple[str, Optional[int
     pin for :func:`serve`, and the sign-in callback for :func:`register`. Changes nothing but the port
     claim of a standalone profile that has none (:func:`_port_to_serve`), so Start runs it, in the
     config write scope, before any slow or lasting step. A refusal before that claim writes nothing."""
+    _refuse_on_hermes_cloud()
     if not nous_signed_in():
         raise WebappAccessError("Sign in to your Nous account under Providers first.")
     if mode == "lan":
@@ -463,18 +562,24 @@ def _write_config(*, enabled: bool, host: str = "", public_url: str = "", port: 
     own-URL mode and drops it for LAN, where the callback follows each request; stopping changes
     only ``enabled``, so the next start offers the same address. ``webapp.port`` is the user's; only a
     standalone profile that has none gets the free one :func:`plan` chose, once."""
-    from hermes_cli.config import load_config, save_config
+    _refuse_on_hermes_cloud()
+    from hermes_cli.config import is_managed, managed_error
+    from hermes_cli.config_store import ConfigStore
 
-    cfg = load_config()
-    raw_webapp = cfg.get("webapp")
-    webapp: dict[str, Any] = raw_webapp if isinstance(raw_webapp, dict) else {}
-    webapp.update(enabled=enabled, **({"host": host} if enabled else {}), **({"port": port} if port else {}))
-    if enabled and public_url:
-        webapp["public_url"] = public_url
-    elif enabled:
-        webapp.pop("public_url", None)
-    cfg["webapp"] = webapp
-    save_config(cfg)
+    if is_managed():
+        managed_error("save configuration")
+        return
+    sets: dict[str, Any] = {"webapp.enabled": enabled}
+    unsets: list[str] = []
+    if enabled:
+        sets["webapp.host"] = host
+        if public_url:
+            sets["webapp.public_url"] = public_url
+        else:
+            unsets.append("webapp.public_url")
+    if port:
+        sets["webapp.port"] = port
+    ConfigStore.active().patch_keys(set_keys=sets, unset_keys=unsets)
 
 
 def _gateway_state(home: Path) -> dict:
@@ -522,6 +627,7 @@ def access_status() -> dict:
         "gateway": _gateway_state(home),
         "lan_address": _shown_address(settings.host),
         "public_url": settings.public_url,
+        "lost_lan_origin": lost_lan_origin(home, settings.host, settings.public_url) if settings.enabled else None,
         "nous_signed_in": nous_signed_in(),
     }
 
@@ -797,6 +903,11 @@ def cmd_webapp_register(args) -> int:
     if is_managed():
         print("✗ `hermes webapp register` is not available in a managed/hosted install.\n"
               "  The Webapp OAuth client is provisioned by the hosting platform.")
+        return 1
+    try:
+        _refuse_on_hermes_cloud()
+    except WebappAccessError as exc:
+        print(f"✗ {exc}")
         return 1
     home = get_hermes_home()
     if (refusal := _deleted_profile_refusal(home)) is not None:

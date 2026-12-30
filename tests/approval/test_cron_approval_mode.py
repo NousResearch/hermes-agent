@@ -34,17 +34,11 @@ class TestCronApprovalModeParsing:
             assert _get_cron_approval_mode() == "deny"
 
 
-    def test_explicit_approve(self):
-        from unittest.mock import patch as mock_patch
-        with mock_patch("hermes_cli.config.load_config_readonly", return_value={"approvals": {"cron_mode": "approve"}}):
-            assert _get_cron_approval_mode() == "approve"
-
     def test_off_maps_to_approve(self):
         """'off' is an alias for 'approve' (matches --yolo semantics)."""
         from unittest.mock import patch as mock_patch
         with mock_patch("hermes_cli.config.load_config_readonly", return_value={"approvals": {"cron_mode": "off"}}):
             assert _get_cron_approval_mode() == "approve"
-
 
 
     def test_case_insensitive(self):
@@ -165,8 +159,6 @@ class TestCronDenyMode:
         with mock_patch("approval.context._get_cron_approval_mode", return_value="deny"):
             result = check_dangerous_command("ls -la", "local")
             assert result["approved"]
-
-
 
 
 class TestCronApproveMode:

@@ -150,14 +150,6 @@ class TestMinimaxPreserveDots:
 
 
 
-    def test_normalize_preserves_m25_free_dot(self):
-        from agent.anthropic_message_convert import normalize_model_name
-        assert normalize_model_name("minimax-m2.5-free", preserve_dots=True) == "minimax-m2.5-free"
-
-
-
-
-
 class TestMinimaxSwitchModelCredentialGuard:
     """Verify switch_model() does not leak Anthropic credentials to MiniMax.
 

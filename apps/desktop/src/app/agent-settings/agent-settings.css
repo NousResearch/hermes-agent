@@ -21,7 +21,7 @@
   /* The scroller reserves its scrollbar on both edges (scrollbar-gutter below): the stage gives that
      width back out of the paddings it hands over, as a stage that scrolls itself does, so the
      column lands on the same text edge as every other page (HADESK-379). */
-  --page-stage-scrollbar: var(--portal-scrollbar-size);
+  --page-stage-scrollbar: var(--portal-page-scrollbar-gutter);
 
   padding: 0;
 }
@@ -467,13 +467,14 @@
   font-family: var(--portal-font-body);
 }
 
+
 /* Hand the stage paddings to .agent-directory-scroll so bleeding PageCards are never clipped by
    the scroller's overflow box (matches .agent-management > .agent-page-scroll above). */
 :root[data-shell='portal']
   [data-page-surface]
   .management-panel.agent-directory.page-stage:has(> .agent-directory-scroll) {
   /* Its scroller reserves both scrollbar gutters too: give them back as the agent page does. */
-  --page-stage-scrollbar: var(--portal-scrollbar-size);
+  --page-stage-scrollbar: var(--portal-page-scrollbar-gutter);
 
   padding: 0;
 }
@@ -495,6 +496,37 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable both-edges;
+}
+
+/* Compact page overlays open under their 48px navigation row, which owns the top band; placed after
+   the desktop scroll rules so padding-block-start: 0 wins and leading scrollbar reservation drops
+   to match the 16px compact menu glyph edge. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-directory.page-stage:has(> .agent-directory-scroll),
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-management.page-stage:has(> .agent-page-scroll) {
+    --page-stage-scrollbar: 0px;
+  }
+
+  [data-page-surface] .management-panel.agent-directory,
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-directory.page-stage
+    > .agent-directory-scroll,
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-management.page-stage
+    > .agent-page-scroll {
+    padding-block-start: 0;
+  }
+
+  :root[data-shell='portal'] .agent-directory-scroll,
+  :root[data-shell='portal'] .agent-page-scroll {
+    scrollbar-gutter: auto;
+  }
 }
 
 .agent-directory-sections {
@@ -895,6 +927,22 @@
   padding-inline: 1.5rem;
 }
 
+.agent-sheet-header[data-has-extra] {
+  margin-block-end: 1.25rem;
+}
+
+.agent-sheet-search {
+  flex-shrink: 0;
+  margin-block-end: 1rem;
+}
+
+.agent-sheet-search-empty {
+  margin: 0;
+  padding: 1.25rem 1.5rem;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-ui-size);
+}
+
 .agent-sheet-title {
   color: var(--portal-text-primary);
   font-family: var(--portal-font-display);
@@ -916,6 +964,10 @@
 }
 
 .agent-sheet-card {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
   overflow: clip;
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
@@ -943,6 +995,8 @@
   gap: 0.75rem;
   padding: 0.75rem 1.5rem;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 2.375rem;
 }
 
 .agent-choice-option + .agent-choice-option {

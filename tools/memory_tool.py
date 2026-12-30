@@ -72,9 +72,10 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
         if result.get("success"):
             payload["operations"] = [op if entry is None else {**op, "matched_entry": entry}
                                      for op, entry in zip(payload["operations"], result["matched_entries"])]
-    elif payload.get("action") in _BG_DELETE_ACTIONS:
-        result = store.resolve_entry(target, payload.get("old_text") or "", payload["action"])
-        if result.get("success"):
+    elif payload.get("action") in (*_BG_DELETE_ACTIONS, "add"):
+        result = store.resolve_entry(target, payload.get("old_text") or "", payload["action"],
+                                     content=payload.get("content"))
+        if result.get("success") and payload["action"] != "add":
             payload["matched_entry"] = result["matched_entry"]
     else:
         return None
@@ -83,11 +84,15 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
 
 def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[str, Any]) -> Optional[str]:
     """JSON tool-result string when the write must NOT proceed (blocked or staged
-    for approval), None to proceed. Fails open if the gate module can't load."""
+    for approval), None to proceed. Refuses the write if the gate module can't load:
+    whether the user asked to approve memory writes is unknown then."""
     try:
         from approval import write_approval as wa
     except Exception:
-        return None
+        logger.error("approval.write_approval could not be loaded; refusing the memory write", exc_info=True)
+        FAILURE_CLASS.set("gate_refused")
+        return tool_error("Memory write refused: the write-approval module could not be loaded, so Hermes cannot tell "
+                          "whether this write needs approval. Nothing was saved.", success=False)
     decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail)
     if decision.allow:
         return None

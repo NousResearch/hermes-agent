@@ -40,15 +40,17 @@ result = agent.run_conversation(
 
 ## API 模式
 
-Hermes 支持三种 API 执行模式，通过 provider 选择、显式参数和 base URL 启发式规则来确定：
+Hermes 支持五种 API 执行模式，通过 provider 选择、显式参数和 base URL 启发式规则来确定：
 
 | API 模式 | 用途 | 客户端类型 |
 |----------|------|-----------|
 | `chat_completions` | 兼容 OpenAI 的端点（OpenRouter、自定义及大多数 provider） | `openai.OpenAI` |
 | `codex_responses` | OpenAI Codex / Responses API | `openai.OpenAI`（使用 Responses 格式） |
 | `anthropic_messages` | 原生 Anthropic Messages API | 通过适配器使用 `anthropic.Anthropic` |
+| `bedrock_converse` | AWS Bedrock Converse API | 通过 `agent/bedrock_adapter.py` 使用 `boto3` Bedrock runtime 客户端 |
+| `codex_app_server` | Codex app-server（基于 stdio 的 JSON-RPC） | `agent/transports/codex_app_server.py` |
 
-模式决定了消息的格式化方式、工具调用的结构、响应的解析方式，以及缓存/流式传输的工作方式。三种模式在 API 调用前后均收敛到相同的内部消息格式（OpenAI 风格的 `role`/`content`/`tool_calls` dict）。
+模式决定了消息的格式化方式、工具调用的结构、响应的解析方式，以及缓存/流式传输的工作方式。所有模式在 API 调用前后均收敛到相同的内部消息格式（OpenAI 风格的 `role`/`content`/`tool_calls` dict）。
 
 **模式解析顺序：**
 1. 显式 `api_mode` 构造函数参数（最高优先级）
@@ -64,7 +66,7 @@ agent loop 的每次迭代按以下顺序执行：
 run_conversation()
   1. 若未提供则生成 task_id
   2. 将用户消息追加到对话历史
-  3. 构建或复用已缓存的系统 prompt（prompt_builder.py）
+  3. 构建或复用已缓存的系统 prompt（system_prompt.py + prompt_builder.py）
   4. 检查是否需要预检压缩（上下文超过 50%）
   5. 从对话历史构建 API 消息
      - chat_completions：直接使用 OpenAI 格式
@@ -181,7 +183,7 @@ for each tool_call in response.tool_calls:
 
 agent 通过 `IterationBudget` 追踪迭代次数：
 
-- 默认：500 次迭代（可通过 `agent.max_turns` 配置）
+- 默认：不限制（`agent.max_turns: null`）；设为正整数即为上限
 - 每个 agent 拥有独立预算。子 agent 获得独立预算，来自 `delegation.max_iterations`，与 `agent.max_turns` 使用同一个 `resolve_turn_limit` 解析（默认不限；正整数为上限）——父 agent 与子 agent 的总迭代次数可超过父 agent 的上限
 - 达到 100% 时，agent 停止并返回已完成工作的摘要
 
@@ -225,7 +227,7 @@ agent 通过 `IterationBudget` 追踪迭代次数：
 | `run_agent.py` | AIAgent 类——完整的 agent loop |
 | `agent/prompt_builder.py` | 从内存、技能、上下文文件和个性组装系统 prompt |
 | `agent/context_engine.py` | ContextEngine ABC——可插拔的上下文管理 |
-| `agent/context_compressor.py` | 默认引擎——有损摘要算法 |
+| `agent/compaction/context_compressor.py` | 默认引擎——有损摘要算法 |
 | `agent/prompt_caching.py` | Anthropic prompt 缓存标记和缓存指标 |
 | `agent/auxiliary_client.py` | 用于辅助任务的辅助 LLM 客户端（视觉、摘要） |
 | `tools/schemas.py`, `tools/calls.py` | 工具 schema 集合，`handle_function_call()` 分发 |

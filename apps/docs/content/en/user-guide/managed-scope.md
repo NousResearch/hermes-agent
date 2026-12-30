@@ -25,7 +25,8 @@ rather than locking the whole config. The two are independent and can coexist.
 
 ## Where it lives
 
-Managed scope is read from a system-level directory, default `/etc/hermes`:
+Managed scope is read from a system-level directory, default `/etc/hermes` on
+Linux and macOS (native Windows has no default; see below):
 
 ```text
 /etc/hermes/
@@ -68,6 +69,23 @@ on macOS.
 export HERMES_MANAGED_DIR=/opt/org/hermes-policy
 ```
 
+On native Windows, Hermes does not probe a default directory. There `/etc/hermes`
+is rooted but has no drive, so it would resolve to `\etc\hermes` on the current
+drive (for example `C:\etc\hermes`), a folder that a standard account can
+ordinarily create under the usual root-folder permissions. Set
+`HERMES_MANAGED_DIR` to an absolute path in the environment of the
+administrator-controlled launcher or service that starts Hermes, pointing at a
+folder where only administrators can create, change or replace the folder, its
+files and its parent folders. Check that folder's permissions instead of relying
+on inherited defaults: on a typical install, folders created under
+`C:\ProgramData` inherit an entry that lets standard users add files.
+A deployment that relied on `C:\etc\hermes` being read implicitly should move its
+files to such a folder, or restrict the existing folder's permissions first, and
+then set the variable; an explicit `HERMES_MANAGED_DIR` is read as before,
+whichever folder it names. A machine-wide environment variable alone does not
+pin the value for interactive sessions, because a per-user variable of the same
+name takes precedence when Windows builds that user's environment.
+
 :::warning
 A user who can set `HERMES_MANAGED_DIR` can repoint managed scope at a directory
 they control, defeating it. In a real deployment this variable should be fixed
@@ -82,7 +100,7 @@ For the keys a managed layer specifies, the order is (highest wins):
 
 | Tier | config.yaml | .env |
 |---|---|---|
-| 1 | `/etc/hermes/config.yaml` (managed) | `/etc/hermes/.env` (managed) |
+| 1 | `<managed directory>/config.yaml` (managed) | `<managed directory>/.env` (managed) |
 | 2 | `~/.hermes/config.yaml` (user) | `~/.hermes/.env` (user) |
 | 3 | built-in defaults | pre-existing shell environment |
 
@@ -160,11 +178,23 @@ loudly and ignored — it never blocks startup, but the admin should check
 - **The managed `.env` is world-readable** (`0644`), so any local user can read
   secrets pushed through it. Use it for shared, non-sensitive values (an org API
   base URL, feature defaults) rather than high-sensitivity secrets.
+- **A remote config backend does not read the managed `config.yaml`.** A user's
+  own `~/.hermes/.env` can select it (`HERMES_CONFIG_BACKEND=remote`, see
+  [Remote config](./remote-config.md)). To keep a file deployment on the managed
+  `config.yaml`, pin `HERMES_CONFIG_BACKEND=file` in the managed `.env`, which
+  wins over the user's, also when `/reload`, `hermes send` or a running gateway
+  reads the user's file again.
 - **The agent's own tools are not hard-blocked from a managed *env* value.** A
   managed environment variable is applied at startup, but nothing stops the
   agent from setting a different value inside its own subprocess shell. v1 is a
   management-convenience boundary against a normal user, not an un-escapable
   sandbox.
+- **Variables the managed config names as credentials stay out of the agent's
+  commands.** A variable that the managed `config.yaml` uses as a credential
+  (`key_env`, a field such as `api_key: ${VAR}`, a remote MCP server header) is
+  not inherited by terminal commands or stdio MCP servers in any profile, the
+  same as one named by a profile's own `config.yaml`. A stdio MCP server still
+  gets a variable its own `env:` block names.
 
 The following are intentionally **out of scope for v1** and may come later:
 

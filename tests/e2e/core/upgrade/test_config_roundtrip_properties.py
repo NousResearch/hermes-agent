@@ -869,8 +869,9 @@ _P3_OPS: dict[str, tuple[Callable[[dict], None], set]] = {
     "save_config": (_op_save, {_P3_TARGET}),
     "tui_rpc": (_op_tui, {_P3_TARGET}),
     "dashboard_put": (_op_dashboard, {_P3_TARGET}),
-    # v35 → latest: delegation.max_iterations 50 is the old default the v36 step rewrites.
-    "migrate": (_op_migrate, {("_config_version",), ("delegation", "max_iterations")}),
+    # v35 → latest: delegation.max_iterations 50 is the old default the v36 step rewrites, and the
+    # v58 step pins voice.voice_chat_mode: chained on a home that never picked a voice engine.
+    "migrate": (_op_migrate, {("_config_version",), ("delegation", "max_iterations"), ("voice", "voice_chat_mode")}),
 }
 
 def _p3_case(seed: int) -> Case:
@@ -942,8 +943,9 @@ def test_p3_a_transient_error_on_any_single_read_never_clobbers(op_name, web_app
 
 
 def _truncate_mid_scalar(text: str) -> str:
+    """Cut right after an opening quote: unterminated whatever the scalar holds (``""`` included)."""
     idx = text.index('"', text.index("\n", 10))  # first double-quoted scalar after the header
-    return text[: idx + 5]
+    return text[: idx + 1]
 
 
 _PERSISTENT_FAULTS = {

@@ -16,10 +16,13 @@ banner and adopts the id it returns.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import logging
 import os
 import re
 import sys
+import threading
+import time
 import uuid
 
 from hermes_cli.gateway_client import GatewayClientError
@@ -37,6 +40,8 @@ _READS = frozenset({
     "get_session_model_config_value",
 })
 # Writes the gateway already performs itself (persistence, accounting, maintenance).
+# The CLI's GatewayAgent has only a compressor view; /compress runs on the gateway.
+# Summary-model probe deadlines are written by the gateway worker's store, never here.
 _GATEWAY_OWNED = frozenset({
     "create_session", "reopen_session", "append_messages_batch", "flush_token_counts",
     "update_session_model", "patch_session_model_config", "maybe_auto_archive",
@@ -74,21 +79,53 @@ class GatewaySessionStore:
         self._reader = None
         self.persistence = None  # the storage interface reader ``_reader`` reads through
         self._handles = None
-        self._create_parameters = None
+        self._reader_lock = threading.Lock()  # opened by ``reader_ready``'s worker or the first read elsewhere
+        self._reader_opening, self._reader_retry_at = False, 0.0
+        self._create_contract = None
 
     def __bool__(self):
         return not self.connection.final
 
     def close_reader(self):
         """Release this viewer's SQLite handles before offline maintenance; keep its RPC store."""
-        if self._handles is not None:
-            self._handles.close()
-            self._handles = self._reader = self.persistence = None
+        with self._reader_lock:
+            if self._handles is not None:
+                self._handles.close()
+                self._handles = self._reader = self.persistence = None
 
     # -- reads -----------------------------------------------------------------------------
     def _db(self):
         """The read-only reader, opened on first use. No state.db yet (the gateway creates it on its
         first start, after the CLI's startup maintenance probe) is retried on the next read."""
+        with self._reader_lock:
+            return self._open_reader()
+
+    def reader_ready(self, on_open):
+        """True once reads need not wait for the reader. Else open it on a worker thread and return at once
+        (the open imports the persistence layer, a few hundred ms); *on_open* runs there when it is open.
+        Call it again to retry: a failed open (no state.db yet) is tried at most every 1.5s."""
+        if self._reader is not None:
+            return True
+        if self._reader_opening or time.monotonic() < self._reader_retry_at:
+            return False
+        self._reader_opening = True
+
+        def _open():
+            try:
+                opened = self._db() is not None
+            except Exception as exc:  # health: allow BLE001 -- a later call retries, like a reader that is not there yet
+                logger.debug("read-only state.db open failed: %s", exc)
+                return
+            finally:
+                self._reader_retry_at = time.monotonic() + 1.5
+                self._reader_opening = False
+            if opened:
+                on_open()
+
+        threading.Thread(target=contextvars.copy_context().run, args=(_open,), name="session-reader-open", daemon=True).start()
+        return False
+
+    def _open_reader(self):
         if self._reader is None:
             from hermes_constants import get_hermes_home
             from persistence_assembly import open_persistence_reader, profile_scope, store_location
@@ -205,11 +242,10 @@ class GatewaySessionStore:
         return self._adopt(snapshot)
 
     def _create_params(self, launch, title, record_cwd):
-        from agent.session_source import CLI_FAMILY_SOURCES, create_surface, session_source_for
+        from agent.session_source import CLI_FAMILY_SOURCES
         params = _creation_policy(launch or {})
         params["cwd"] = _launch_cwd()
-        # Main's row label: ``cli``, ``oneshot`` for a finite -q/-Q run, or an explicit --source.
-        params["source"] = create_surface(session_source_for("cli"))
+        params["source"] = self._create_source()
         # Main's row stamp (run_agent._launch_cwd_for_session): this process's cwd (``-w`` never
         # chdirs, so the repo root), only for a CLI-family label on a local terminal backend.
         local = (os.getenv("TERMINAL_ENV") or "local").strip().lower() in ("", "local")
@@ -220,14 +256,36 @@ class GatewaySessionStore:
         params["request_id"] = uuid.uuid4().hex
         return params
 
-    def client_env(self):
-        """This shell's ``client_env`` when the gateway takes it (one ``runtime.describe`` per store)."""
-        from hermes_cli.gateway_chat import client_env_policy
-        if self._create_parameters is None:
+    def _session_create_contract(self):
+        """The owner's ``session.create`` contract (one ``runtime.describe`` per store)."""
+        if self._create_contract is None:
             described = self.call("runtime.describe")
             contract = described.get("session_create") if isinstance(described, dict) else None
-            self._create_parameters = list((contract or {}).get("parameters") or [])
-        return client_env_policy(self._create_parameters)
+            self._create_contract = contract if isinstance(contract, dict) else {}
+        return self._create_contract
+
+    def _create_source(self):
+        """Main's row label (``cli``, ``oneshot`` for a finite -q/-Q run, or an explicit --source), kept to
+        the sources the owner serves. A label this shell inherited from the session that spawned it
+        (a Kanban worker's ``kanban``, ``cron``, ``webui``) is not this run's, and the owner refuses it
+        with a bare ``invalid_params``: the run falls back to ``oneshot``/``cli`` (#143653). An explicit
+        --source the owner cannot serve gets the thin client's refusal (gateway_chat). An owner that
+        lists no sources is sent the label unchanged."""
+        from agent.session_source import ONESHOT_SOURCE, create_surface, session_source_for
+        from gateway.session_context import get_session_env
+        source = create_surface(session_source_for("cli"))
+        sources = self._session_create_contract().get("sources") or ()
+        if not sources or source in sources:
+            return source
+        if get_session_env("HERMES_SESSION_SOURCE_EXPLICIT", "") == "1":
+            raise GatewayClientError(f"Gateway does not support source {source!r}")
+        finite = get_session_env("HERMES_SINGLE_QUERY_SESSION", "") == "1"
+        return ONESHOT_SOURCE if finite and ONESHOT_SOURCE in sources else "cli"
+
+    def client_env(self):
+        """This shell's ``client_env`` when the gateway takes it."""
+        from hermes_cli.gateway_chat import client_env_policy
+        return client_env_policy(list(self._session_create_contract().get("parameters") or []))
 
     def branch(self, session_id, title=None):
         """``session.mutate branch``: the gateway forks the whole active transcript into a child it

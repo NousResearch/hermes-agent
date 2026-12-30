@@ -156,17 +156,18 @@ def _last_activity(path: str) -> float:
     nearest surviving parent directory was stamped by the unlink. The index is not a signal:
     the classifier's own ``git status`` may rewrite it. ``GIT_OPTIONAL_LOCKS=0`` keeps this probe from refreshing (and re-stamping) the index.
     """
-    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
+    from hermes_cli._subprocess_compat import workspace_git
     newest = 0.0
     wt = Path(path)
-    env = noninteractive_repo_git_env(path)
-    if env is None:
+    guarded = workspace_git(path)
+    if guarded is None:
         return time.time()  # unverifiable: treat as active
+    git, env = guarded
     env["GIT_OPTIONAL_LOCKS"] = "0"
     try:
-        git_dir = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=path, env=env, capture_output=True,
+        git_dir = subprocess.run([git, "rev-parse", "--absolute-git-dir"], cwd=path, env=env, capture_output=True,
                                  text=True, encoding="utf-8", errors="surrogateescape", timeout=10, stdin=subprocess.DEVNULL, check=False).stdout.strip()
-        status = subprocess.run(["git", "status", "--porcelain", "-z", "-uall", "--no-renames"], cwd=path, env=env,
+        status = subprocess.run([git, "status", "--porcelain", "-z", "-uall", "--no-renames"], cwd=path, env=env,
                                 capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
                                 timeout=60, stdin=subprocess.DEVNULL, check=False)
     except (OSError, subprocess.SubprocessError):
@@ -369,7 +370,7 @@ def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked
     from hermes_cli.worktree_archive import snapshot_worktree
     from hermes_cli.worktree_ops import _git, _git_quiet, release_lsp_clients
     from hermes_cli.worktree_retention import removal_blocker
-    from hermes_cli._subprocess_compat import noninteractive_git_env
+    from hermes_cli._subprocess_compat import workspace_git
     started = time.time()
     arc = snapshot_worktree(repo_root, path, reason=reason, max_untracked_mb=max_untracked_mb)
     blocked = removal_blocker(path, skipped=arc.meta.get("skipped_untracked"), gitlinks=True)
@@ -393,9 +394,10 @@ def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked
         heads = _fetch_remote_branch_heads(repo_root, timeout=10)
     else:
         heads = remote_heads_fn()
-    if _branch_published(repo_root, branch, heads):
+    git, env = workspace_git(repo_root) or (None, None)  # `branch -D` runs the repository's configured hooks
+    if env is None or _branch_published(repo_root, branch, heads):
         return arc.ref, branch, True, None
-    _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+    _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=env, executable=git)
     return arc.ref, None, True, None
 
 

@@ -139,12 +139,30 @@ def _sniff_binary(path: Path) -> bool:
         return b"\0" in fh.read(_SNIFF_BYTES)
 
 
-def _sizes(repo: Path, blobs: list[str]) -> dict[str, int]:
+def _local_blobs(repo: Path, blobs: list[str]) -> set[str]:
+    """The ``blobs`` this object store holds, asked without a lazy fetch from a partial clone's promisor
+    remote: ``rev-list --missing`` never fetches (nor does any git >= 2.44 under GIT_NO_LAZY_FETCH), and
+    ``--ignore-missing`` drops an absent id instead of failing."""
+    if not blobs:
+        return set()
+    proc = subprocess.run(["git", "rev-list", "--objects", "--no-walk", "--missing=print", "--ignore-missing",
+                           "--stdin"], cwd=repo, input="\n".join(blobs) + "\n", capture_output=True, text=True,
+                          encoding="utf-8", env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, timeout=300, check=False)
+    if proc.returncode != 0:
+        raise GitError(f"git rev-list --missing=print: {proc.stderr.strip()}")
+    listed = {line.split()[0] for line in proc.stdout.splitlines() if line and not line.startswith("?")}
+    return listed & set(blobs)
+
+
+def _sizes(repo: Path, blobs: list[str], *, fetch: bool = True) -> dict[str, int]:
+    """Stored (not checked-out) sizes. ``fetch=False`` is only for ids :func:`_local_blobs` returned:
+    cat-file asked for an object neither the store nor the remote can serve may spin without end."""
     if not blobs:
         return {}
+    env = None if fetch else {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
     proc = subprocess.run(["git", "cat-file", "--batch-check=%(objectname) %(objectsize)"], cwd=repo,
                           input="\n".join(blobs) + "\n", capture_output=True, text=True,
-                          encoding="utf-8", timeout=300, check=False)
+                          encoding="utf-8", env=env, timeout=300, check=False)
     if proc.returncode != 0:
         raise GitError(f"git cat-file --batch-check: {proc.stderr.strip()}")
     sizes: dict[str, int] = {}
@@ -190,12 +208,21 @@ def find_offenders(repo: Path, base: str, head: str | None, limit: int = MAX_BYT
     known = _tree_blobs(repo, base)
     changes = [c for c in _parse_raw(_git(repo, *args)) if c.blob not in known and c.path not in allowlist]
     binary = _binary_paths(repo, base, head)
-    sizes = _sizes(repo, sorted({c.blob for c in changes if c.blob}))
+    blobs = sorted({c.blob for c in changes if c.blob})
+    if head:
+        sizes = _sizes(repo, blobs)
+    else:
+        # The stored size, never the checkout's (CRLF, LFS and sparse checkouts differ). A clean path's id is
+        # its index blob, which a blobless partial clone may lack: never fetch it (serially, one round
+        # trip each), judge the bytes on disk instead, like an unstaged edit.
+        sizes = _sizes(repo, sorted(_local_blobs(repo, blobs)), fetch=False)
     offenders: list[Offender] = []
     for change in changes:
-        if change.blob is not None:
-            size = sizes.get(change.blob, 0)
-        else:  # working-tree content git has not hashed (an unstaged edit)
+        if change.blob in sizes:
+            size = sizes[change.blob]
+        elif head:
+            size = 0
+        else:  # an unstaged edit, or an index blob the partial clone never fetched
             disk = repo / change.path
             size = disk.stat().st_size if disk.is_file() and not disk.is_symlink() else 0
         is_binary = change.path in binary

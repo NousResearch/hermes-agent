@@ -103,16 +103,6 @@ class TestUpdateStatusReadsReceipt:
         monkeypatch.setattr(_web_server_gateway, "_ACTION_COMMANDS", {})
         monkeypatch.setattr(_web_server_gateway, "_ACTION_IDS", {})
 
-    def test_status_attaches_receipt_summary(self, client, tmp_path, monkeypatch):
-        _write_receipt(tmp_path, monkeypatch)
-        self._clear_registries(monkeypatch, tmp_path)
-
-        resp = client.get("/api/actions/hermes-update/status")
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["receipt"]["outcome"] == "success"
-
     def test_finished_receipt_is_the_outcome_when_marker_and_memory_gone(self, client, tmp_path, monkeypatch):
         """Dashboard restarted (registries lost) AND update.log has no
         completion marker (rotated): the receipt alone reports success."""

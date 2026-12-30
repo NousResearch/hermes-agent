@@ -21,6 +21,8 @@ from urllib.parse import unquote
 from agent import redact
 from agent import redact_secret_sources as _sources
 from agent import redact_vault_values as _vault
+from agent import secret_scope
+from hermes_cli.profile_env import load_env_file
 
 # ``scheme://authority`` (group 1) then the path: the authority ends at ``/``, ``?`` or
 # ``#`` (urlsplit's split, which reads a ``\`` as authority so ``…\@host`` counts as userinfo) and
@@ -72,12 +74,11 @@ def _env_items() -> list[tuple[str, str]]:
     Sources are concatenated, never merged by name: a managed ``.env`` the startup loader applied to
     ``os.environ`` holds a different value under the same name than the profile ``.env``, and
     ``get_secret`` can return either, so both are held."""
-    from agent.secret_scope import current_secret_scope, load_env_file, serves_routed_profile
     from hermes_constants import get_hermes_home
 
-    own = [] if serves_routed_profile() else list(os.environ.items())
+    own = [] if secret_scope.serves_routed_profile() else list(os.environ.items())
     return [*own, *load_env_file(Path(get_hermes_home()) / ".env").items(),
-            *(current_secret_scope() or {}).items()]
+            *(secret_scope.current_secret_scope() or {}).items()]
 
 
 class _HeldSecrets:

@@ -173,24 +173,49 @@ export function unregisterAppLocaleSource(source: AppLocaleSource): void {
 }
 
 /** Atomically swap one source's whole set of languages — one version bump,
- *  so a refresh never paints an intermediate "no languages" state. */
+ *  so a refresh never paints an intermediate "no languages" state, and none
+ *  when the set is what the source already holds: every agent switch re-syncs
+ *  the backend layer, and a bump re-renders every translated component. */
 export function replaceAppLocaleSource(
   source: AppLocaleSource,
   registrations: ReadonlyArray<{ id: string } & AppLocaleRegistration>
 ): void {
-  dropSource(source)
-
-  for (const { id: rawId, ...registration } of registrations) {
+  const next = registrations.flatMap(({ id: rawId, ...registration }) => {
     const id = normalizeLocaleId(rawId)
 
-    if (id) {
-      const list = entries.get(id) ?? []
-      list.push(makeEntry(id, registration, source))
-      entries.set(id, list)
-    }
+    return id ? [makeEntry(id, registration, source)] : []
+  })
+
+  if (holdsExactly(source, next)) {
+    return
+  }
+
+  dropSource(source)
+
+  for (const entry of next) {
+    entries.set(entry.id, [...(entries.get(entry.id) ?? []), entry])
   }
 
   bump()
+}
+
+// Packs are flat strings, so their JSON is their identity.
+const entryIdentity = ({ endonym, englishName, id, rtl, translations }: Entry) =>
+  JSON.stringify([id, endonym, englishName, rtl, translations])
+
+/** `source` holds exactly `next`, each entry still last (winning) for its id. */
+function holdsExactly(source: AppLocaleSource, next: Entry[]): boolean {
+  const held = [...entries.values()].flat().filter(entry => entry.source === source)
+
+  return (
+    held.length === next.length &&
+    next.every(entry => {
+      const list = entries.get(entry.id)
+      const winner = list?.[list.length - 1]
+
+      return winner?.source === source && entryIdentity(winner) === entryIdentity(entry)
+    })
+  )
 }
 
 function dropSource(source: AppLocaleSource): boolean {
@@ -275,4 +300,10 @@ export function resolveTranslations(locale: Locale, shell: ShellWording = curren
 export function resetAppLocaleRegistry(): void {
   entries.clear()
   bump()
+}
+
+/** The string trees every source registered for `locale`, in arrival order (last wins). For layers
+ *  that resolve their own slice of a pack, such as the redesigned shell's copy modules. */
+export function registeredTranslations(locale: string): Record<string, unknown>[] {
+  return (entries.get(normalizeLocaleId(locale)) ?? []).flatMap(entry => (entry.translations ? [entry.translations] : []))
 }

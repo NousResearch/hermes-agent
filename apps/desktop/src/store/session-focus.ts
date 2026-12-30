@@ -1,10 +1,23 @@
 import { atom, computed } from 'nanostores'
 
-import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
-import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
+import { findGroup, findGroupOfPane, type LayoutNode } from '@/components/pane-shell/tree/model'
+import {
+  $activeTreeGroup,
+  $collapsedTreeSides,
+  $dismissedPanes,
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  displayedPaneInGroup,
+  isPaneVisible,
+  noteActiveTreeGroup,
+  revealTreePane
+} from '@/components/pane-shell/tree/store'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 
-import { $selectedStoredSessionId } from './session'
+import { $selectedStoredSessionId, $sessions, lineageAliases } from './session'
+import { $portalShell } from './shell-variant'
 import { isRegisteredToolPanelPane } from './tool-panel-panes'
 // A chat surface: the primary's workspace or a session tile. Everything else a
 // zone can show — the sessions list, Files, Terminal, a preview tab — is chrome.
@@ -60,6 +73,35 @@ const rememberContentPane = () => {
 $activeTreeGroup.subscribe(rememberContentPane)
 $layoutTree.listen(rememberContentPane)
 
+/** The conversation in front, plugin workspaces (a group chat) included: the pane being worked in, or
+ *  the one worked in last while chrome has focus, as long as it is on screen. */
+export const $frontContentPane = computed(
+  [$activeTreeGroup, $layoutTree, $lastApprovalContentPane, $dismissedPanes, $hiddenTreePanes, $collapsedTreeSides],
+  (groupId, tree, remembered, dismissed, hidden): null | string => {
+    const active = tree && groupId ? findGroup(tree, groupId)?.active : undefined
+    const visible = (paneId?: null | string) => (paneId && isPaneVisible(paneId) ? paneId : undefined)
+
+    // A preview fronting the remembered pane's group covers it without leaving it.
+    const covered = (paneId: null | string) => {
+      if (!paneId || !tree || hidden.has(paneId) || dismissed.has(paneId)) {
+        return undefined
+      }
+
+      const front = findGroupOfPane(tree, paneId)?.active
+
+      return front && !isApprovalContentPane(front) && visible(front) ? paneId : undefined
+    }
+
+    return (
+      (isApprovalContentPane(active) && visible(active)) ||
+      visible(remembered) ||
+      covered(remembered) ||
+      visible(tree ? findGroupOfPane(tree, 'workspace')?.active : undefined) ||
+      null
+    )
+  }
+)
+
 export const $focusedTreePaneId = computed(
   [$activeTreeGroup, $layoutTree, $workspaceMode, $lastContentPane],
   (groupId, tree, workspaceMode, lastContentPane) => {
@@ -79,7 +121,9 @@ export const $focusedTreePaneId = computed(
 
     // Bot chats are tiles, never the primary selection. Sidebar roster focus
     // must not publish a null session and let the Bots home reclaim the chat.
-    if (workspaceMode === 'bots' && tree) {
+    // With no zone noted (a reload, or a chat-list click then a tab switch), the
+    // tab on screen in main's zone is the chat in front, not main's hidden one.
+    if ((workspaceMode === 'bots' || !groupId) && tree) {
       const mainActive = findGroupOfPane(tree, 'workspace')?.active
 
       if (mainActive?.startsWith(TILE_PANE_PREFIX)) {
@@ -107,3 +151,134 @@ export const $focusedSessionIsTile = computed($focusedTreePaneId, active =>
 export const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
   active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
 )
+
+/** Every chat surface on screen at once (HADESK-1349). The layout can show
+ *  several zones side by side, so more than one session's chat is visible: each
+ *  keeps its own preview tabs mounted. `primaryVisible` says the route's
+ *  primary chat is on screen; `null` in `sessionIds` is that primary when its
+ *  stored id is not known yet (a fresh draft's ownerless tabs). */
+export interface VisibleChatSessions {
+  primaryVisible: boolean
+  sessionIds: ReadonlyArray<null | string>
+}
+
+interface VisibleChatScan {
+  ids: (null | string)[]
+  primary: boolean
+}
+
+const collectVisibleChats = (node: LayoutNode, selected: null | string, found: VisibleChatScan): void => {
+  if (node.type === 'group') {
+    // A minimized zone is a strip: its tabs show nothing.
+    if (node.minimized) {
+      return
+    }
+
+    // What the zone actually PAINTS: a hidden active tool (Files) stands aside
+    // for the chat underneath instead of hiding that chat's preview.
+    const active = displayedPaneInGroup(node)
+
+    if (!active || !isChatPane(active)) {
+      return
+    }
+
+    if (active.startsWith(TILE_PANE_PREFIX)) {
+      found.ids.push(active.slice(TILE_PANE_PREFIX.length))
+    } else {
+      found.primary = true
+      found.ids.push(selected)
+    }
+
+    return
+  }
+
+  for (const child of node.children) {
+    collectVisibleChats(child, selected, found)
+  }
+}
+
+/** Chats whose previews must stay mounted: the focused chat always counts (a
+ *  preview stacked over it, and every caller before the layout exists — unit
+ *  stores, boot — must keep its old drawer), then every chat the layout shows
+ *  at once. A lone chat keeps exactly the previous drawer. */
+export const $visibleChatSessions = computed(
+  [
+    $layoutTree,
+    $hiddenTreePanes,
+    $routeCollapsedPanes,
+    $narrowViewport,
+    $workspaceMode,
+    $workspaceOwnerKey,
+    $selectedStoredSessionId,
+    $focusedStoredSessionId,
+    $focusedTreePaneId
+  ],
+  (tree, _hidden, _hiddenByRoute, _narrow, _mode, _owner, selected, focused, focusedPane): VisibleChatSessions => {
+    const found: VisibleChatScan = { ids: [], primary: false }
+
+    if (tree) {
+      collectVisibleChats(tree, selected, found)
+    }
+
+    return {
+      primaryVisible:
+        found.primary ||
+        focusedPane === 'workspace' ||
+        (found.ids.length === 0 && !focusedPane?.startsWith(TILE_PANE_PREFIX)),
+      sessionIds: [...new Set([...found.ids, focused])]
+    }
+  }
+)
+
+/** Front the workspace pane when `storedSessionId` names the chat MAIN already
+ *  holds (through any compression-lineage alias). False when main holds
+ *  another chat or nothing — the caller then owns the open.
+ *
+ *  The door for a Bot Mode roster click whose owner lost its tile: closing the
+ *  main tab promotes a neighbouring tile INTO the workspace pane (dropping its
+ *  tile, close-tab.ts), so the canonical Bot Chat lives in main with no tile
+ *  left. The route already points at that session, so navigating is a no-op.
+ *  Without this front, a zone parked on another bot's tile left the row click
+ *  looking dead (#125899).
+ *
+ *  Lives HERE with `portalMainCopyIsOpen` because both answer "is this chat
+ *  already on the one visible canvas?" — the question `session-states` asks
+ *  when opening a tile, without pulling its own module into the answer. */
+export function frontMainIfSelected(storedSessionId: string): boolean {
+  const aliases = lineageAliases(storedSessionId, $sessions.get())
+
+  if (!aliases.includes($selectedStoredSessionId.get() ?? '')) {
+    return false
+  }
+
+  revealTreePane('workspace')
+  noteActiveTreeGroup(null)
+
+  return true
+}
+
+/** Portal shares ONE visible canvas between the workspace chat and its tiles: opening a Bot Chat
+ *  that MAIN already shows would render the same transcript twice (two runtimes, two competing
+ *  streams). An unscoped anchored drop transfers the exact selected chat (`session-drag` vacates
+ *  main only after the destination tile exists), so that handoff stays exempt. Classic keeps a Bot
+ *  tab independent, so it never dedupes. */
+export function portalMainCopyIsOpen(
+  aliases: readonly string[],
+  existing: boolean,
+  transfer?: { anchor?: string; rememberedBot: boolean; storedSessionId: string }
+): boolean {
+  const selected = $selectedStoredSessionId.get() ?? ''
+
+  if (transfer?.rememberedBot && transfer.anchor && transfer.storedSessionId === selected) {
+    return false
+  }
+
+  const tree = $layoutTree.get()
+
+  return (
+    !existing &&
+    Boolean($portalShell.get()) &&
+    aliases.includes(selected) &&
+    Boolean(tree && findGroupOfPane(tree, 'workspace'))
+  )
+}

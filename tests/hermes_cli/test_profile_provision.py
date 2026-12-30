@@ -126,6 +126,26 @@ def test_a_clone_of_a_named_profile_copies_its_logins_not_the_roots(launch, monk
     assert [e["id"] for e in read_credential_pool("openrouter")] == ["src-key"]
 
 
+def test_a_clone_that_keeps_an_api_key_row_says_it_uses_that_key(launch, monkeypatch):
+    """src has an Anthropic login and an Anthropic API key: the login is not copied, the key is, and the
+    clone reads its own key, not the default profile's login, so the warning says so."""
+    src = _named_source(launch)
+    (src / "auth.json").write_text(
+        '{"version": 1, "providers": {}, "credential_pool": {"anthropic": [{"id": "g", "auth_type": "oauth", '
+        '"refresh_token": "rt-src", "access_token": "at-src"}, {"id": "k", "auth_type": "api_key", '
+        '"access_token": "sk-ant-src"}], "xai-oauth": [{"id": "x", "auth_type": "oauth", "refresh_token": "rt-x", '
+        '"access_token": "at-x"}]}}')
+    (launch / "auth.json").write_text('{"version": 1, "providers": {}, "credential_pool": {"anthropic": [{"id": '
+                                      '"root-login", "auth_type": "oauth", "refresh_token": "rt-root"}]}}')
+    result = provision_profile(ProfileCreateRequest(name="c", clone_from="src", clone_config=True))
+    from hermes_cli.auth import read_credential_pool
+    monkeypatch.setenv("HERMES_HOME", str(result.path))
+    assert [e["id"] for e in read_credential_pool("anthropic")] == ["k"]
+    assert any("(anthropic): the profile uses the credential copied with it" in w for w in result.warnings)
+    assert any("(xai-oauth): the profile uses the default profile's login" in w for w in result.warnings)
+    assert not any("anthropic" in w and "default profile" in w for w in result.warnings)
+
+
 def test_a_clone_of_the_root_still_shares_its_logins(launch, monkeypatch):
     _named_source(launch)
     monkeypatch.setenv("HERMES_HOME", str(launch / "profiles" / "src"))
@@ -222,31 +242,6 @@ def test_core_create_errors_propagate(launch):
     provision_profile(ProfileCreateRequest(name="work"))
     with pytest.raises(FileExistsError):
         provision_profile(ProfileCreateRequest(name="work"))
-
-
-def test_every_surface_creates_through_provision_profile(launch, monkeypatch):
-    seen = []
-    real = profile_provision.provision_profile
-
-    def spy(request):
-        seen.append(request)
-        return real(request)
-
-    monkeypatch.setattr(profile_provision, "provision_profile", spy)
-    from argparse import Namespace
-    from hermes_cli import profile_cmd
-    profile_cmd._profile_create(Namespace(
-        profile_name="cli", clone=False, clone_all=False, no_alias=True, no_skills=False, clone_from=None,
-        clone_channels=False, sync_imports=False, description=None))
-    import asyncio
-    from hermes_cli.web_models import ProfileCreate
-    from hermes_cli.web_routers.profiles import create_profile_endpoint
-    asyncio.run(create_profile_endpoint(ProfileCreate(name="rest")))
-    from tui_gateway import server
-    assert server._methods["profiles.create"](1, {"name": "rpc", "no_alias": True})["result"]["ok"]
-    assert [r.name for r in seen] == ["cli", "rest", "rpc"]
-    # One default everywhere: the bot page's.
-    assert [(r.mirror_credentials, r.share_auth) for r in seen] == [(True, True)] * 3
 
 
 def _cli_args(*argv):

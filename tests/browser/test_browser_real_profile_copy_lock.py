@@ -38,23 +38,24 @@ _SESSION = textwrap.dedent("""\
         with open(log, "a") as f:
             f.write(f"{event} {os.getpid()}\\n")
 
-    def snapshot(browser, _src=None):
+    def snapshot(browser, _src=None, choice=None, dst=None):
         note("enter")
         deadline = time.monotonic() + 2.0  # wait for a rival's copy to start, if it can
         while open(log).read().count("enter") < 2 and time.monotonic() < deadline:
             time.sleep(0.05)
         try:
-            return real_snapshot(browser, src)
+            return real_snapshot(browser, src, choice, dst)
         finally:
             note("exit")
 
     while not os.path.exists(gate):
         time.sleep(0.01)
-    with patch.object(browser_session_cloud, "use_real_profile", return_value=True), \\
+    with patch.object(browser_session_cloud, "browser_section", return_value={"use_real_profile": True}), \\
          patch.object(browser_lightpanda, "using_lightpanda_engine", return_value=False), \\
          patch.object(browser_session, "ensure_screen_for_headed_chromium", lambda: None), \\
          patch.object(bc, "detect_default_chromium", return_value="chrome"), \\
          patch.object(bc, "chromium_executable", return_value=chrome), \\
+         patch.object(bc, "real_profile_data_dir", return_value=src), \\
          patch.object(bc, "snapshot_real_profile", side_effect=snapshot):
         cdp, err = rp.real_profile_cdp()
         from browser.launcher import get_browser
@@ -108,12 +109,12 @@ def test_only_one_process_of_a_profile_copies_its_real_profile_at_a_time(tmp_pat
         else:
             assert _overlapped(events), f"another profile's copy waited on this one: {events}"
             assert results[0]["cdp"] != results[1]["cdp"]
-        copy = homes[0] / "browser-profile" / "chrome" / "Default" / "Cookies"
+        copy = homes[0] / "browser-profile" / "chrome@Default" / "Default" / "Cookies"
         with closing(sqlite3.connect(copy)) as conn:
             assert conn.execute("select value from marker").fetchone()[0] == "signed-in"
     finally:
         for session in sessions:
             session.kill()
         for home in set(homes):
-            for pid in pids(home / "browser-profile" / "chrome", "launches"):
+            for pid in pids(home / "browser-profile" / "chrome@Default", "launches"):
                 kill_fake(pid, chrome)

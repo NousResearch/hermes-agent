@@ -26,8 +26,10 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuRename: 'Renommer',
   menuAppearance: 'Apparence',
   noColor: 'Aucune couleur',
+  defaultIcon: 'Icône par défaut',
   menuAddFolder: 'Ajouter un dossier',
   menuSetActive: 'Définir comme actif',
+  menuClearActive: 'Ne plus définir comme actif',
   menuDelete: 'Supprimer',
   moveToProject: 'Déplacer vers un projet',
   movedTo: name => `Déplacée vers ${name}`,
@@ -57,6 +59,14 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'Impossible de créer le worktree',
   worktreeStaleBackend:
     'Mettez à jour le backend Hermes pour créer des worktrees depuis Desktop — votre backend est plus ancien que cette application (Paramètres → Mises à jour → Backend).',
+  lowDiskTitle: 'Espace disque insuffisant pour un nouveau worktree',
+  lowDiskBody: (free, need) =>
+    `Un nouveau worktree a besoin de ${need} libres sur ce disque et il ne reste que ${free}. Libérez de l’espace avec \`hermes worktree prune --emergency\`, ou mettez \`worktree_min_free_gb: 0\` dans config.yaml pour désactiver cette vérification.`,
+  lowDiskFree: 'Libre',
+  lowDiskNeeded: 'Nécessaire',
+  lowDiskRepo: 'Dépôt',
+  lowDiskCreateAnyway: 'Créer quand même',
+  lowDiskCreating: 'Création…',
   worktreeProjectLabel: 'Projet',
   worktreeProjectPlaceholder: 'Rechercher des projets…',
   worktreeProjectNone: 'Aucun projet avec un dossier',
@@ -82,5 +92,18 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   reorder: label => `Réorganiser ${label}`,
   toggle: (label, open) => `${open ? 'Afficher' : 'Masquer'} les sessions de ${label}`,
   showAllCount: count => `Afficher les ${count} sessions`,
-  back: 'Tous les projets'
+  back: 'Tous les projets',
+  shareAgents: 'Partager avec des agents…',
+  shareAgentsTitle: name => `Partager « ${name} »`,
+  shareAgentsHint: 'Choisissez les agents de cette machine qui peuvent voir ce projet.',
+  shareAgentsRequired: 'Gardez au moins un agent rattaché.',
+  shareAgentsSave: 'Enregistrer',
+  sharedWith: agents => `Partagé avec ${agents}`,
+  deleteSharedTitle: name => `Supprimer « ${name} » ?`,
+  deleteSharedBody:
+    'Ce projet est partagé avec plusieurs agents. Retirez-le uniquement de cet agent, ou supprimez-le pour tous les agents.',
+  removeFromAgent: agent => `Retirer de ${agent}`,
+  deleteForAllAgents: 'Supprimer pour tous les agents',
+  createShareAgents: 'Partager avec des agents',
+  createShareHint: 'Facultatif — les agents cochés voient aussi ce projet.'
 }

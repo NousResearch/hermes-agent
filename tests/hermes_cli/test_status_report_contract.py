@@ -111,3 +111,34 @@ def test_three_status_surfaces_report_the_same_common_fields():
     assert HOME in outputs["cli"] and HOME in outputs["tui"]
     assert "Agent Running: Yes" in outputs["cli"] and "Agent Running: Yes" in outputs["tui"]
     assert "Yes" in outputs["gateway"]
+
+
+def test_policy_usage_section_on_every_status_surface(monkeypatch):
+    """A provider whose ``account_usage_policy()`` opts into ``show_in_status`` gets the same pooled
+    allowance section on CLI, TUI and gateway /status; providers without a policy get none."""
+    from datetime import UTC, timedelta
+
+    import providers
+    from agent import account_usage
+    from providers.base import ProviderProfile
+
+    class Pooled(ProviderProfile):
+        def account_usage_policy(self):
+            return {"display_mode": "persistent", "show_in_status": True, "summary_label": "Pooled plan"}
+
+        def fetch_account_usage(self, *, base_url=None, api_key=None):
+            return account_usage.AccountUsageSnapshot(
+                PROVIDER, "test", datetime.now(UTC),
+                windows=(account_usage.AccountUsageWindow("Monthly", 25.4, datetime.now(UTC) + timedelta(days=3)),),
+                model_shares=(("model-x", 100.0),))
+
+    monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
+    monkeypatch.setattr(providers, "_ALIASES", dict(providers._ALIASES))
+    monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)
+    providers.register_provider(Pooled(name=PROVIDER))
+    with patch("hermes_constants.display_hermes_home", return_value=HOME), \
+         patch("approval.context._get_approval_mode", side_effect=RuntimeError("n/a")):
+        for render in (_render_cli, _render_tui, _render_gateway):
+            text = render()
+            assert "Pooled plan: 25.4% used (74.6% remaining)" in text, text
+            assert text.count("model-x: 100.0%") == 1

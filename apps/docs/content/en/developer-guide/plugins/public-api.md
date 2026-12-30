@@ -9,6 +9,13 @@ description: "The Hermes modules and names a plugin may import; hermes plugins v
 
 # Public plugin API
 
+:::caution[New Python plugins: import only `hermes_sdk`]
+Import Hermes code only from `hermes_sdk` and its public submodules (see the
+[Python SDK guide](./sdk-guide.md)). The `agent.*`, `hermes_cli.*`, `providers.*` and other module rows
+stay listed for existing `register(ctx)` plugins and for cases
+[outside the current SDK](./sdk-guide.md#outside-the-current-sdk).
+:::
+
 These are the Hermes modules and names a plugin may import. `hermes plugins validate` reads the same
 list (`hermes_cli/data/plugin_api.json`) and warns, without failing, on any other import of a Hermes
 module (catalog rule 9: public surfaces only). Imports of the standard library, third-party packages,
@@ -59,6 +66,21 @@ with a name allows that one name only.
 | `hermes_cli.plugin_provider_requests` | whole module | developer-guide / plugins docs |
 | `hermes_constants` | whole module | developer-guide / plugins docs |
 | `hermes_platform` | whole module | developer-guide / plugins docs |
+| `hermes_sdk` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.commands` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.context` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.gemini` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.hooks` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.memory` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.middleware` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.models` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.platform` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.providers` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.services` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.surface` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.terminal` | whole module | developer-guide / plugins docs |
+| `hermes_sdk.testing` | whole module | developer-guide / plugins docs |
+| `hermes_secret_port` | whole module | developer-guide / plugins docs |
 | `hermes_state` | `AsyncSessionDB` | developer-guide / plugins docs |
 | `hermes_state` | `DEFAULT_DB_PATH` | developer-guide / plugins docs |
 | `hermes_state` | `DeletedWalGenerationError` | developer-guide / plugins docs |
@@ -183,8 +205,11 @@ with a name allows that one name only.
 | `tools.skills_tool` | `skill_lookup_path_error` | plugins/index.md § Read the skill catalog |
 | `tools.skills_sync` | `dir_hash` | plugins/index.md § Read the skill catalog |
 | `tools.skill_usage` | `read_skill_name` | plugins/index.md § Read the skill catalog |
+| `hermes_cli.skill_catalog` | `SkillCatalogProvider` | skill-catalog-provider.md (experimental synchronous catalog and skill-local provenance) |
+| `tools.skill_usage` | `skill_file_lock` | skill-catalog-provider.md (experimental synchronous catalog and skill-local provenance) |
 | `gateway.session_context` | `get_session_env` | plugins/index.md § platform plugins: read session identity through the task-local context |
 | `agent.redact` | `redact_sensitive_text` | plugin-llm-access.md § From the plugin's frontend: a plugin RPC method (`force=True` where secrets must never leave) |
+| `hermes_cli.plugin_rpc` | `PluginClientRequestError` | developer-guide/plugins/index.md § Asking your desktop half (ctx.request_client) |
 | `hermes_cli.plugin_session` | `session_client` | user-guide/features/plugins.md § Plugin code inside the gateway: which client created the session |
 | `hermes_cli.plugin_session` | `turn_client` | user-guide/features/plugins.md § Plugin code inside the gateway: which client sent the turn and who is attached |
 | `hermes_cli.plugin_session` | `turn_origin` | user-guide/features/plugins.md § Plugin code inside the gateway: which client sent the turn and who is attached |
@@ -235,3 +260,4 @@ with a name allows that one name only.
 | `tools.schema_sanitizer` | `normalize_type_array` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
 | `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |
+| `agent.estop` | `check_paused` | plugins/index.md § Hold new work while Hermes is paused |

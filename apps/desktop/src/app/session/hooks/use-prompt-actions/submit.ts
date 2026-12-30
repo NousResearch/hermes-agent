@@ -1,6 +1,8 @@
 import { gatewayFailureKind, JsonRpcGatewayError, type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
+import { libraryChips, refuseLibraryChipsInQueue } from '@/app/chat/composer/hooks/library-chip-queue'
+import { libraryRevisionsCurrent } from '@/app/library/library-attach'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
@@ -859,6 +861,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       if (submitHasNothingToSend(blocked, visibleText, attachments)) {
         return false
+      }
+
+      // A Library file must still be the revision the user picked when it leaves. Checked here for
+      // every send, queue drains included (a row queued before queues refused Library chips): a
+      // send that starts now is rechecked, one the owner admits behind work would run past the
+      // check, so it is refused and the row or draft stays. Awaited only when a chip is present,
+      // so every other send still leaves in the Enter task.
+      if (libraryChips(attachments).length > 0) {
+        if (queueAdmission ? refuseLibraryChipsInQueue(attachments) : !(await libraryRevisionsCurrent(attachments))) {
+          return false
+        }
       }
 
       // Typing barge-in: a new send silences any in-flight spoken reply.

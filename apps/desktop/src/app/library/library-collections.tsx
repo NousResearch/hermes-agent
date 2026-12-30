@@ -1,9 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { memo, useEffect, useRef, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { PathText } from '@/components/ui/path-text'
 import { PixelIcon } from '@/components/ui/pixel-icon'
+import { Tip } from '@/components/ui/tooltip'
 import { useSeenOnce } from '@/hooks/use-seen-once'
 import { desktopFsCacheKey } from '@/lib/desktop-fs'
 import { ExternalLink, hostPathLabel, urlSlugTitleLabel, useLinkTitle } from '@/lib/external-link'
@@ -16,6 +18,7 @@ import { $widthClass } from '../redesign/breakpoints'
 import { PageCard } from '../redesign/page-section'
 
 import { chatOfItem, itemOwner } from './library-actions'
+import { canAttachLibraryItem } from './library-attach'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
 import { readImageOnce } from './library-image-reads'
 import { LibraryRowMenu } from './library-row-menu'
@@ -204,6 +207,8 @@ interface ItemTableProps {
   filter: ArtifactFilter
   onOpen: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
+  /** Attach a file row to the current unsent draft; absent = no attach action. */
+  onAttach?: (item: ArtifactRecord) => void
 }
 
 /** 1163:18155: type tag, name, location (path or URL), then the chat and its date. The name opens
@@ -214,15 +219,19 @@ interface ItemTableRowProps {
   /** Below 640 the location column is hidden: a menu column carries its actions. */
   compact: boolean
   copyPathLabel: string
+  attachLabel: string
   onOpen: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
+  onAttach?: (item: ArtifactRecord) => void
 }
 
 const ItemTableRow = memo(function ItemTableRow({
+  attachLabel,
   chat,
   compact,
   copyPathLabel,
   item,
+  onAttach,
   onOpen,
   onOpenChat
 }: ItemTableRowProps) {
@@ -265,6 +274,19 @@ const ItemTableRow = memo(function ItemTableRow({
           />
           {!link && <ShowItemInFolder chat={chat} item={item} />}
           <ItemFileActions chat={chat} item={item} />
+          {onAttach && canAttachLibraryItem(item) && (
+            <Tip label={attachLabel}>
+              <Button
+                aria-label={`${attachLabel}: ${item.label}`}
+                className="shrink-0"
+                onClick={() => onAttach(item)}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <PixelIcon name="attachment" />
+              </Button>
+            </Tip>
+          )}
         </div>
       </td>
       <td className="library-col-chat">
@@ -282,7 +304,7 @@ const ItemTableRow = memo(function ItemTableRow({
   )
 })
 
-export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTableProps) {
+export function ItemTable({ chats, filter, items, onAttach, onOpen, onOpenChat }: ItemTableProps) {
   const copy = useLibraryCopy()
   const compact = useStore($widthClass) === 'compact'
 
@@ -305,11 +327,13 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
         <tbody>
           {items.map(item => (
             <ItemTableRow
+              attachLabel={copy.attach.action}
               chat={chatOfItem(chats, item)}
               compact={compact}
               copyPathLabel={copy.copyPath}
               item={item}
               key={item.id}
+              onAttach={onAttach}
               onOpen={onOpen}
               onOpenChat={onOpenChat}
             />

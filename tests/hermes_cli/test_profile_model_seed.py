@@ -1,9 +1,11 @@
 """Fresh profiles retain the selected custom endpoint, without copying its neighbors."""
 
+import json
 from pathlib import Path
 
 import pytest
 
+from agent.runtime_scope import bind_profile_scope
 from hermes_cli.config import (
     DEFAULT_CONFIG,
     atomic_config_write,
@@ -321,3 +323,71 @@ def test_merge_endpoint_seed_tuning_seed_replaces_only_its_key():
         "custom": {"request_timeout_seconds": 5},
         "local": {"name": "custom", "base_url": URL + "x"},
     }
+
+
+KEY = "sk-or-fixture-key-1234"
+
+
+@pytest.fixture
+def add_with_model(tmp_path, monkeypatch):
+    """Run the real config command, then Add a bundled agent from that launch profile."""
+    from hermes_cli import agent_catalog, plugin_catalog, profiles
+    from hermes_cli.config import set_config_value
+    from hermes_cli.marketplace.install import install_agent
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(profiles, "_notify_multiplexer", lambda name: None)
+    monkeypatch.setattr(profiles, "_maybe_register_gateway_service", lambda name: None)
+    for module in (agent_catalog, plugin_catalog):
+        monkeypatch.setattr(module, "fetch_live_catalog", lambda **kwargs: None)
+    for name in ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    def _add(env: str = "", auth: dict | None = None, model: str = "example/model"):
+        (home / ".env").write_text(env)
+        if auth is not None:
+            (home / "auth.json").write_text(json.dumps({"version": 1, **auth}))
+        set_config_value("model", model)
+        assert read_user_config_raw(home / "config.yaml")["model"] == model
+        return install_agent("x-pulse", "pulse")
+
+    return _add
+
+
+def _route(home):
+    with bind_profile_scope(home, hydrate_secrets=False):
+        return runtime_provider.resolve_runtime_provider()
+
+
+@pytest.mark.parametrize("variable", ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"])
+def test_add_names_the_key_a_plain_text_model_needs(add_with_model, variable):
+    result = add_with_model(f"{variable}={KEY}\n")
+    assert _route(result.path.parent.parent)["api_key"] == KEY
+    assert result.warnings == [
+        f"The selected model needs {variable}. Set it for this agent before starting a chat."
+    ]
+    # Doing what the warning says is enough.
+    (result.path / ".env").write_text(f"{variable}={KEY}\n")
+    assert _route(result.path)["api_key"] == KEY
+
+
+def test_add_names_the_key_of_the_provider_the_launch_env_selects(add_with_model):
+    env = f"HERMES_INFERENCE_PROVIDER=deepseek\nDEEPSEEK_API_KEY={KEY}\nOPENROUTER_API_KEY=other-key\n"
+    [warning] = add_with_model(env).warnings
+    assert "DEEPSEEK_API_KEY" in warning
+
+
+def test_add_asks_nothing_when_a_plain_text_models_login_is_shared(add_with_model):
+    row = {"id": "one", "label": "one", "source": "manual", "auth_type": "api_key", "access_token": KEY}
+    result = add_with_model(auth={"credential_pool": {"openrouter": [row]}})
+    assert result.warnings == []
+    assert _route(result.path)["api_key"] == KEY
+
+
+def test_a_portal_login_answers_for_a_plain_text_model(add_with_model):
+    login = {"access_token": "fixture-token", "refresh_token": "fixture-refresh"}
+    result = add_with_model(auth={"active_provider": "nous", "providers": {"nous": login}})
+    assert result.warnings == []

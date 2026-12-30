@@ -68,7 +68,9 @@ def test_planning_and_the_prepared_pass_write_nothing_and_the_splice_archives_ea
     c.prepared_compaction = PreparedCompaction()
     c._generate_summary = lambda turns, **kw: c._with_summary_prefix("prepared")
     c.last_prompt_tokens = c.threshold_tokens - 1
-    agent = SimpleNamespace(context_compressor=c, compression_enabled=True, api_mode="chat_completions")
+    # platform / _delegate_depth / _persist_disabled: init defaults the real AIAgent always carries.
+    agent = SimpleNamespace(context_compressor=c, compression_enabled=True, api_mode="chat_completions",
+                            platform=None, _delegate_depth=0, _persist_disabled=False)
     with patch.object(pc._slots, "acquire", return_value=False):  # every summary slot busy: refused
         assert pc.maybe_prepare(agent, msgs, origin="tool-batch") is None
     assert _archived(home) == []

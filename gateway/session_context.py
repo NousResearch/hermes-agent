@@ -70,6 +70,10 @@ _SESSION_ASYNC_DELIVERY = ContextVar("HERMES_SESSION_ASYNC_DELIVERY", default=_U
 # or child-process export: a bound id alone cannot authorize detached delivery.
 _SESSION_HISTORY_DELIVERY = ContextVar("HERMES_SESSION_HISTORY_DELIVERY", default=_UNSET)
 
+# The surface committed with the executing admission, written by gateway/session_surface.py. It lives here
+# because building a child's environment reads it, also after an update has replaced the checkout.
+_surface_turn: ContextVar[dict[str, Any] | None] = ContextVar("surface_turn", default=None)
+
 # Cron auto-delivery vars, set per-job in run_job() so concurrent jobs don't clobber.
 _CRON_AUTO_DELIVER_PLATFORM = ContextVar("HERMES_CRON_AUTO_DELIVER_PLATFORM", default=_UNSET)
 _CRON_AUTO_DELIVER_CHAT_ID = ContextVar("HERMES_CRON_AUTO_DELIVER_CHAT_ID", default=_UNSET)
@@ -81,6 +85,13 @@ _VAR_MAP = {var.name: var for var in (
     *_SESSION_VARS, _CRON_AUTO_DELIVER_PLATFORM, _CRON_AUTO_DELIVER_CHAT_ID,
     _CRON_AUTO_DELIVER_THREAD_ID,
 )}
+
+
+def desktop_answers_turn() -> bool:
+    """Whether the executing admission came from the Desktop app: its window or its HUD. ``voice-live``
+    alone does not say so, the classic CLI submits it too; ``hud_origin`` does."""
+    committed = _surface_turn.get() or {}
+    return committed.get('surface') in {'desktop', 'hud'} or bool(committed.get('hud_origin'))
 
 
 def _runtime_cwd(func: str, *args: Any) -> None:

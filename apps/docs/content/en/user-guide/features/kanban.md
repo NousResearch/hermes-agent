@@ -488,7 +488,10 @@ prompt cache. `agent.disabled_toolsets` remains authoritative. Legacy top-level
 `toolsets: [kanban]` is honoured as a fallback only when no platform selection was
 saved; `all` alone is not a Kanban opt-in.
 
-Dispatcher-owned workers receive their task lifecycle tools automatically.
+Dispatcher-owned workers receive their task lifecycle tools automatically, also when the
+profile lists `kanban` under `agent.disabled_toolsets`: that entry removes the tools from its
+chats, not from a card's worker. Other entries, such as `terminal`, stay
+off in the worker.
 `delegate_task` children do not gain permission to mutate the board.
 
 ## How workers interact with the board

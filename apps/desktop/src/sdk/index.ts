@@ -1765,6 +1765,7 @@ export {
   useI18nConfigStatus,
   usePluginI18n
 } from '@/i18n'
+export { type FirstStrongDirection, firstStrongDirection } from '@/lib/bidi'
 /** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
 export { onBrowserZoomSettled } from '@/lib/browser-zoom'
 /** THE way to run a decorative rAF animation (avatars, shimmer, sprites):

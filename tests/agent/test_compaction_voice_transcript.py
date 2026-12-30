@@ -114,9 +114,11 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
     merged = merged_batch_display_metadata([{_KEY: "\n".join(line[:30])}, {_KEY: "\n".join(line[6:])}])[_KEY]
     assert merged == "\n".join(line)[-6000:].strip()
     assert "User: line 35" in _build_verbatim_user_section([{"role": "user", "content": "go", "display_metadata": {_KEY: merged}}])
-    # An oversized newest-but-one line is skipped, not a stop: the short older constraint still fits.
+    # An oversized newest-but-one line is skipped, not a stop: the short older constraint still fits. (An older
+    # row comes first: the oldest quoted message is the opening brief, whose per-message cap is larger.)
     spoken = "User: under 2000 dollars\nUser: " + "z" * 4500 + "\nUser: go"
-    block = _build_verbatim_user_section([{"role": "user", "content": "ok", "display_metadata": {_KEY: spoken}}])
+    block = _build_verbatim_user_section([{"role": "user", "content": "start"},
+                                          {"role": "user", "content": "ok", "display_metadata": {_KEY: spoken}}])
     assert "User: under 2000 dollars\n> User: go" in block
     # A single matching line is genuine repetition, not rolling overlap; an empty window resets matching.
     assert merged_batch_display_metadata([{_KEY: "User: first\nUser: yes"}, {_KEY: "User: yes\nUser: second"}])[_KEY] == (

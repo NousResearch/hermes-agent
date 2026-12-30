@@ -75,7 +75,6 @@ def _build(agent, **overrides):
         summarize_user_message_for_log=lambda s: s,
         set_session_context=lambda _sid: None,
         set_current_write_origin=lambda _o: None,
-        ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *a, **k: None),
     )
     kwargs.update(overrides)
     with patch("agent.auxiliary_client.set_runtime_main", lambda *a, **k: None):

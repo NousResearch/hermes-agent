@@ -13,7 +13,7 @@ import threading
 import time
 from contextlib import suppress
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
 from agent.display import redact_tool_args_for_display
 from agent.provider_error_resets import responses_reset_fields
@@ -267,6 +267,13 @@ def _measured_thread(turn) -> bool:
     return isinstance(usage, dict) and (usage.get("inputTokens") or 0) > 0
 
 
+@runtime_checkable
+class _DurableCompactionCounter(Protocol):
+    """An engine that stores its committed-compaction count on the bound session row (#146153)."""
+
+    def record_committed_compaction_count(self) -> None: ...
+
+
 def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | None = None, force: bool = False) -> bool:
     """Record a Codex-native compaction boundary: the app-server owns the compacted thread,
     so local transcript rows are NOT rewritten — only session event/usage counters."""
@@ -282,6 +289,9 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
     compressor = getattr(agent, "context_compressor", None)
     if compressor is not None:
         compressor.compression_count = getattr(compressor, "compression_count", 0) + 1
+        # No transcript commit follows (the app-server owns the thread): this boundary is the commit to count.
+        if isinstance(compressor, _DurableCompactionCounter):
+            compressor.record_committed_compaction_count()
         compressor.last_compression_rough_tokens = approx_tokens or 0
         # Codex owns this summary: a prior Hermes deterministic-fallback flag must not leak into it.
         record_boundary = getattr(type(compressor), "record_completed_compaction", None)
@@ -580,6 +590,10 @@ def _close_codex_session(agent) -> None:
     discard_pending_compaction_verdict(getattr(agent, "context_compressor", None))
 
 
+# ``turn_exit_reason`` of a turn the codex app-server interrupted on its own (not a user stop, not an error).
+CODEX_TURN_INTERRUPTED_EXIT = "codex_turn_interrupted"
+
+
 def _consume_user_interrupt(agent, active: bool = True) -> tuple[bool, Any]:
     """(user_interrupted, interrupt_message); clears the agent-level interrupt so a hard
     stop cannot poison the next turn (mirrors the conversation-loop finalizer)."""
@@ -628,10 +642,12 @@ def _store_codex_thread_id(agent, thread_id: str | None) -> None:
                   args=(session_id, {CODEX_THREAD_ID_MODEL_CONFIG_KEY: thread_id}))
 
 
-def _start_codex_thread(agent) -> str:
+def _start_codex_thread(agent, messages: list[dict[str, Any]] | None = None) -> str:
     """``ensure_started`` with the fail-closed resume policy: a stored thread that codex cannot hand back
     (unknown id, rollout locked by a killed app-server, different thread) is dropped from the session row,
-    the user is told once on the status rail, and a fresh thread starts on the same client."""
+    the user is told once on the status rail, and a fresh thread starts on the same client, seeded from
+    *messages*: turns finished since the session object was built are missing from the seed it holds."""
+    from agent.codex_runtime_history_seed import render_history_seed
     from agent.transports.codex_app_server_session import CodexThreadResumeError
     try:
         return agent._codex_session.ensure_started()
@@ -639,6 +655,8 @@ def _start_codex_thread(agent) -> str:
         logger.warning("%s; starting a new codex thread (session=%s)", exc.message, getattr(agent, "session_id", None))
         _store_codex_thread_id(agent, None)
         agent._emit_diagnostic_status(_CODEX_THREAD_RESUME_NOTICE)
+        if messages is not None:
+            agent._codex_session.history_seed = render_history_seed(messages) or None
         return agent._codex_session.ensure_started()
 
 
@@ -901,7 +919,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
                                   "without a truthful pre-compaction transcript boundary")
     _ensure_codex_session(agent, messages)
     try:
-        _start_codex_thread(agent)
+        _start_codex_thread(agent, messages)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
         turn = agent._codex_session.run_turn(
             user_input=user_message,
@@ -910,10 +928,12 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     except Exception as exc:
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)
+        # A failed thread start lands here, not in the session's own error formatter: same masking as there.
+        detail = redact_sensitive_text(str(exc), force=True, redact_url_credentials=True)
         return _turn_result(
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False,
-            error=str(exc) or type(exc).__name__,
-            final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
+            error=detail or type(exc).__name__,
+            final_response=f"Codex app-server turn failed: {detail}. Fall back to default runtime with `/model --runtime auto`.",
         )
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
@@ -934,10 +954,14 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         if retire:
             logger.warning("codex app-server session retired (turn error: %s)", turn.error)
             _close_codex_session(agent)
+    # A turn the server ended without a user interrupt or an error still names why it stopped: a missing
+    # reason reads as iteration-budget exhaustion to a parent (``child_run._unfailed_exit_reason``).
+    server_stop = turn.interrupted and turn.error is None and not interrupt[0]
     return _turn_result(
         interrupt, messages, api_calls=1, completed=not turn.interrupted and turn.error is None, error=turn.error,
         # We flushed the projected rows ourselves (agent_persisted); the gateway must skip its own DB write.
         agent_persisted=True, codex_thread_id=turn.thread_id, codex_turn_id=turn.turn_id, **reply, **usage_result,
+        **({"turn_exit_reason": CODEX_TURN_INTERRUPTED_EXIT} if server_stop else {}),
     )
 
 
@@ -1072,6 +1096,7 @@ class _CodexResponseAssembler:
         # back in stream order.
         self.output_indexes, self.output_sequences = [], []
         self.text_deltas, self.commentary_text_deltas = [], []
+        self.active_text_item_started = True
         # pending_function_calls: announced-but-unconfirmed function calls keyed by item id. announced_output_order:
         # first-observed (sequence, output_index) per announced item id so a later .done keeps its announced position.
         self.pending_function_calls: dict[str, dict[str, Any]] = {}
@@ -1091,6 +1116,8 @@ class _CodexResponseAssembler:
         self.active_message_phase = _message_phase(item) if item_type == "message" else None
         if item_type == "message" and self.active_message_phase not in ("commentary", "analysis"):
             self.saw_answer_item_added = True
+        if item_type == "message":
+            self.active_text_item_started = False
         if self.active_message_phase == "commentary":
             self.commentary_text_deltas = []
         # Record first-observed ordering for EVERY announced item; .done must reuse it or a mixed
@@ -1125,6 +1152,10 @@ class _CodexResponseAssembler:
         elif phase == "analysis":
             self._safe(self.on_reasoning_delta, "on_reasoning_delta", delta_text)
         else:
+            if not self.active_text_item_started:
+                if self.text_deltas:
+                    delta_text = f"\n\n{delta_text}"
+                self.active_text_item_started = True
             self.text_deltas.append(delta_text)
             if self.has_tool_calls:
                 return

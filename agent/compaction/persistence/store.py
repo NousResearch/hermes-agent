@@ -15,7 +15,7 @@ import logging
 import sys
 import time
 from collections import Counter
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Protocol, Sequence, runtime_checkable
 
 if TYPE_CHECKING:
     from persistence.conversation.messages import HeldMessage
@@ -114,7 +114,7 @@ def _capture_authoritative_cooldown_under_lease(
     except Exception as exc:
         logger.debug("authoritative compression cooldown capture failed: %s", exc)
         return False, None
-    authoritative = getattr(compressor, "_last_cooldown_refresh_was_authoritative", None)
+    authoritative = compressor._last_cooldown_refresh_was_authoritative
     if authoritative is not True:
         return authoritative, None
     values = vars(compressor)
@@ -491,18 +491,15 @@ _CHECKPOINT_REQUIRED_REMEDIATION = (
 
 def _active_memory_provider_label(agent: Any) -> str:
     """Human-readable active provider name, or an explicit none sentinel."""
-    memory_manager = getattr(agent, "_memory_manager", None)
-    if memory_manager is None:
+    from agent.memory_manager import MemoryManager
+    from agent.memory_provider import MemoryProvider
+    memory_manager = agent._memory_manager
+    if not isinstance(memory_manager, MemoryManager):
         return "no active provider"
-    providers = getattr(memory_manager, "providers", None)
     names: list[str] = []
-    if providers is not None:
-        try:
-            iterable = list(providers)
-        except TypeError:
-            iterable = []
-        for provider in iterable:
-            name = getattr(provider, "name", None)
+    for provider in memory_manager.providers:
+        if isinstance(provider, MemoryProvider):
+            name = provider.name
             if isinstance(name, str) and name.strip():
                 names.append(name.strip())
     return ", ".join(names) if names else "no active provider"
@@ -530,22 +527,22 @@ def _warn_checkpoint_required_without_capable_provider(agent: Any) -> None:
     refusing init or emitting the incapable-provider WARNING.
     """
     from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
-    if getattr(agent, "compression_checkpoint_required", False) is not True:
+    from agent.memory_manager import MemoryManager
+    if agent.compression_checkpoint_required is not True:
         return
-    memory_manager = getattr(agent, "_memory_manager", None)
-    if memory_manager is not None:
-        supports_checkpoint = getattr(memory_manager, "supports_pre_compress_checkpoint", None)
-        if callable(supports_checkpoint):
-            try:
-                if bool(supports_checkpoint(PRE_COMPRESS_CHECKPOINT_API_VERSION)):
-                    return
-            except Exception as exc:
-                logger.debug(
-                    "checkpoint-required capability probe failed; init continues: %s",
-                    exc,
-                    exc_info=True,
-                )
+    memory_manager = agent._memory_manager
+    if isinstance(memory_manager, MemoryManager):
+        try:
+            if bool(memory_manager.supports_pre_compress_checkpoint(PRE_COMPRESS_CHECKPOINT_API_VERSION)):
                 return
+        except Exception as exc:
+            logger.debug(
+                "checkpoint-required capability probe failed; init continues: %s",
+                exc,
+                exc_info=True,
+            )
+            return
+
     logger.warning(
         "compression.checkpoint_required is enabled but the active memory "
         "provider (%s) does not implement checkpoint API v%s. Compress will "
@@ -610,7 +607,7 @@ def _record_checkpoint_gate_suppression(agent: Any, authority: str) -> None:
     authority, so an operator sees which path was lost). The line names the availability
     trade: with every other reclamation path withheld, a checkpoint outage halts the session.
     """
-    agent._checkpoint_gate_suppression_count = getattr(agent, "_checkpoint_gate_suppression_count", 0) + 1
+    agent._checkpoint_gate_suppression_count = agent._checkpoint_gate_suppression_count + 1
     if authority in _checkpoint_gate_warned:
         return
     _checkpoint_gate_warned.add(authority)
@@ -620,6 +617,20 @@ def _record_checkpoint_gate_suppression(agent: Any, authority: str) -> None:
         "compaction fails closed and the session halts instead of compacting unarchived context.",
         authority,
     )
+
+
+@runtime_checkable
+class _ToolResultPruner(Protocol):
+    """The ``ContextEngine`` prune hook alone: the gate judges any engine-shaped object that occupies it."""
+
+    def prune_tool_results_only(self, messages: list[dict[str, Any]], *args: Any, **kwargs: Any) -> Any: ...
+
+
+@runtime_checkable
+class _ProactivePrunePredicate(Protocol):
+    """The built-in's own prune precondition (``ContextCompressor.would_proactively_prune``)."""
+
+    def would_proactively_prune(self, current_tokens: Optional[int] = None) -> bool: ...
 
 
 def _prune_would_have_run(compressor: Any, current_tokens: int) -> bool:
@@ -634,16 +645,17 @@ def _prune_would_have_run(compressor: Any, current_tokens: int) -> bool:
     from agent.context_engine import ContextEngine
     from hermes_cli.plugin_host import is_hosted_object
 
-    prune = getattr(compressor, "prune_tool_results_only", None)
+    if not isinstance(compressor, _ToolResultPruner):
+        return False
+    prune = compressor.prune_tool_results_only
     if not callable(prune) or getattr(prune, "__func__", None) is ContextEngine.prune_tool_results_only:
         return False
     if is_hosted_object(compressor):
         return False
-    predicate = getattr(compressor, "would_proactively_prune", None)
-    if not callable(predicate):
+    if not isinstance(compressor, _ProactivePrunePredicate):
         return True
     try:
-        return bool(predicate(current_tokens))
+        return bool(compressor.would_proactively_prune(current_tokens))
     except Exception:
         logger.debug("would_proactively_prune() failed; counting the withheld prune", exc_info=True)
         return True

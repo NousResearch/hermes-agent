@@ -15,6 +15,7 @@ import {
   setUnlistedSessionOwnerRows
 } from '@/store/session'
 import { $sessionTiles, saveTiles } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 import { isOpenDraftRow } from '@/store/sidebar-draft-rows'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -741,6 +742,8 @@ it('an unsent chat stays open while another agent is on screen', () => {
   const draft = row('draft', { message_count: 0, title: null, tool_call_count: 0 })
   const profile = $activeGatewayProfile.get()
 
+  // Classic keeps a strip per agent; the redesign's stays on screen.
+  $shellChoice.set(false)
   saveTiles([{ dir: 'center', storedSessionId: 'draft' }])
 
   try {
@@ -751,6 +754,7 @@ it('an unsent chat stays open while another agent is on screen', () => {
   } finally {
     $activeGatewayProfile.set(profile)
     saveTiles([])
+    $shellChoice.set(null)
   }
 
   expect(isOpenDraftRow(draft)).toBe(false)

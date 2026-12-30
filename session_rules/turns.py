@@ -20,6 +20,9 @@ from session_rules.prompt_commands import typed_prompt_command
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
+from session_rules.summary_markers import (
+    _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, after_marker, before_marker, live_text_start,
+)
 from session_rules.replay_blocks import (
     ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar,
 )
@@ -385,15 +388,6 @@ _BACKGROUND_PROCESS_NOTIFICATION_PREFIX = "[IMPORTANT: Background process "
 HOOK_WAKE_PREFIX = "[IMPORTANT: Shell hook wake."
 
 
-# Explicit end boundary: weak models otherwise read quoted headers as fresh
-# user input or replay an assistant-role summary as their own output.
-_SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---"
-
-# Merged-into-tail case: prior tail content is kept BEFORE the summary inside
-# these delimiters, so the summary prefix is not at content start.
-_MERGED_PRIOR_CONTEXT_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
-_MERGED_SUMMARY_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
-
 # Prefixes the copy of a still-running request that compaction re-states after the handoff boundary
 # (#100818): SUMMARY_PREFIX tells the model to do nothing when no user message follows the summary.
 # The copy is its own user row (flagged INFLIGHT_TASK_RESTATEMENT in display_metadata, so a human
@@ -560,9 +554,8 @@ def classify_summary_content(content: Any, paraphrased: bool = False) -> Optiona
     pass it only for rows known to be model output (a user may paste the marker)."""
     text = _content_text_for_contains(content).lstrip()
     # Merged summaries carry the handoff prefix after the delimiter; detect it there too.
-    if _MERGED_SUMMARY_DELIMITER in text:
-        after = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].lstrip()
-        return "merged" if _starts_with_summary_prefix(after, paraphrased) else None
+    if (after := after_marker(text, _MERGED_SUMMARY_DELIMITER)) is not None:
+        return "merged" if _starts_with_summary_prefix(after.lstrip(), paraphrased) else None
     return "standalone" if _starts_with_summary_prefix(text, paraphrased) else None
 
 
@@ -704,22 +697,19 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
     # A summary merged with the next assistant call must not orphan its results.
     carrier = _unwrapped("") if message.get("role") == "assistant" and message.get("tool_calls") else None
     if isinstance(content, str):
-        if _MERGED_SUMMARY_DELIMITER in content:
-            prior = content.split(_MERGED_SUMMARY_DELIMITER, 1)[0].strip()
+        if (prior := before_marker(content, _MERGED_SUMMARY_DELIMITER)) is not None:
+            prior = prior.strip()
             if prior.startswith(_MERGED_PRIOR_CONTEXT_HEADER):
                 prior = prior[len(_MERGED_PRIOR_CONTEXT_HEADER):].lstrip()
-        elif _SUMMARY_END_MARKER in content:
-            prior = content.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
         else:
-            prior = ""
+            prior = (after_marker(content, _SUMMARY_END_MARKER) or "").lstrip()
         return _unwrapped(prior) if prior else carrier
     if isinstance(content, list):
         prior_blocks: list[Any] = []
         found_delimiter = False
         for item in content:
             text = _part_text(item)
-            if isinstance(text, str) and _MERGED_SUMMARY_DELIMITER in text:
-                before = text.split(_MERGED_SUMMARY_DELIMITER, 1)[0]
+            if isinstance(text, str) and (before := before_marker(text, _MERGED_SUMMARY_DELIMITER)) is not None:
                 if before.strip():
                     prior_blocks.append(_with_part_text(item, before))
                 found_delimiter = True
@@ -729,8 +719,8 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
             # Legacy end-marker form: live content follows the marker inside/after one part.
             for index, item in enumerate(content):
                 text = _part_text(item)
-                if isinstance(text, str) and _SUMMARY_END_MARKER in text:
-                    remainder = text.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
+                if isinstance(text, str) and (after := after_marker(text, _SUMMARY_END_MARKER)) is not None:
+                    remainder = after.lstrip()
                     legacy_blocks = [_with_part_text(item, remainder)] if remainder else []
                     legacy_blocks += [later.copy() if isinstance(later, dict) else later for later in content[index + 1:]]
                     return _unwrapped(legacy_blocks) if legacy_blocks else carrier
@@ -775,22 +765,21 @@ SUMMARY_CARRIER_DURABLE_DISPLAY_METADATA_KEYS = ("reactions", "presentation")
 def _handoff_only_content(content: Any) -> Any:
     """Project summary-bearing content to the synthetic handoff alone; never keeps live media."""
     def _through_end_marker(text: str) -> str:
-        marker_idx = text.find(_SUMMARY_END_MARKER)
-        return text[: marker_idx + len(_SUMMARY_END_MARKER)] if marker_idx >= 0 else text
+        before = before_marker(text, _SUMMARY_END_MARKER)
+        return text if before is None else before + _SUMMARY_END_MARKER
 
     if isinstance(content, str):
-        if _MERGED_SUMMARY_DELIMITER in content:
-            content = content.split(_MERGED_SUMMARY_DELIMITER, 1)[1].lstrip()
-        return _through_end_marker(content)
+        after = after_marker(content, _MERGED_SUMMARY_DELIMITER)
+        return _through_end_marker(content if after is None else after.lstrip())
     if not isinstance(content, list):
         return content
     # Ordinary merge: summary suffix starts in the delimiter part; later parts may carry live media
     # — never retain.
     for item in content:
         text = _part_text(item)
-        if not isinstance(text, str) or _MERGED_SUMMARY_DELIMITER not in text:
+        if not isinstance(text, str) or (after := after_marker(text, _MERGED_SUMMARY_DELIMITER)) is None:
             continue
-        suffix = _through_end_marker(text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].lstrip())
+        suffix = _through_end_marker(after.lstrip())
         return [_with_part_text(item, suffix)] if suffix else []
 
     # Force-user-leading: keep parts through the end marker, truncated before the live ask.
@@ -799,8 +788,8 @@ def _handoff_only_content(content: Any) -> Any:
         text = _part_text(item)
         if not isinstance(text, str):
             continue
-        if _SUMMARY_END_MARKER in text:
-            projected.append(_with_part_text(item, text.split(_SUMMARY_END_MARKER, 1)[0] + _SUMMARY_END_MARKER))
+        if before_marker(text, _SUMMARY_END_MARKER) is not None:
+            projected.append(_with_part_text(item, _through_end_marker(text)))
             return projected
         projected.append(item.copy() if isinstance(item, dict) else item)
     return projected
@@ -918,15 +907,14 @@ _COMPACTION_INTERNAL_FIELDS = (
 
 
 def carrier_restates_inflight_request(message: Any) -> bool:
-    """A compaction carrier whose text after its LAST end marker is a framed in-flight request.
-
-    The last marker is the real handoff boundary: a merged-into-tail carrier can embed an older carrier
-    (marker + replay) in its prior context; a request quoted inside the summary does not count."""
+    """A compaction carrier whose text behind its own summary (``live_text_start``) is a framed in-flight request;
+    a request quoted inside the summary, or in an older carrier kept as prior context, does not count."""
     if not _is_context_summary_message(message):
         return False
-    _, boundary, remainder = _content_text_for_contains(message.get("content")).rpartition(_SUMMARY_END_MARKER)
-    rest = remainder.lstrip()
-    return bool(boundary and rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
+    text = _content_text_for_contains(message.get("content"))
+    start = live_text_start(text)
+    rest = "" if start is None else text[start:].lstrip()
+    return bool(rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
                 and rest.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).strip())
 
 

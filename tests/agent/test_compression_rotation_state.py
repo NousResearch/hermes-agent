@@ -24,6 +24,7 @@ import pytest
 
 from agent.compaction.context_compressor import ContextCompressor, _DB_PERSISTED_MARKER
 from agent.compaction.conversation_compression import CompressionCommitFence
+from agent.context_engine import ContextEngine
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from persistence.conversation.messages import ConversationRequest, TranscriptView
 from persistence_assembly import open_persistence, profile_scope
@@ -49,7 +50,8 @@ def _build_agent_with_db(db, session_id: str, platform: str = "telegram"):
             skip_memory=True,
         )
 
-    compressor = MagicMock()
+    # A context engine: the boundary hook is only offered to ContextEngine instances.
+    compressor = MagicMock(spec=ContextEngine)
     compressor.compress.return_value = [
         {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
         {"role": "user", "content": "tail"},

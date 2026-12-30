@@ -26,7 +26,8 @@ def _agent(*, context_length):
     )
     agent = SimpleNamespace(
         context_compressor=compressor, session_id="s1", model="m", max_compression_attempts=3,
-        _emit_status=MagicMock(), _compression_blocked_transient=None, _interrupt_requested=False,
+        _emit_status=MagicMock(), _compression_blocked_transient=None, _compression_skipped_due_to_lock=None,
+        _interrupt_requested=False, _last_compression_timed_out=None,
     )
     agent._compress_context = lambda msgs, system, **kw: (msgs, system)  # a pass that reclaims nothing
     return agent

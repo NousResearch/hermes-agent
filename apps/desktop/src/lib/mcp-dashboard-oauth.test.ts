@@ -148,6 +148,28 @@ describe('Desktop MCP client callback lifecycle', () => {
     expect(api).not.toHaveBeenCalled()
   })
 
+  // openExternal would reveal a file or start a mail draft for these.
+  it.each(['file:///tmp/reports', 'mailto:someone@example.test'])(
+    'opens nothing when the sign-in address is %s',
+    async address => {
+      const { rpc, bridge, openExternal } = harness()
+      setApiRequestConnection('remote-gateway')
+      rpc.mockImplementation(async (_connection, _profile, method) =>
+        method.endsWith('.start')
+          ? { ...started, auth_url: `${address}?state=expected&redirect_uri=${encodeURIComponent(redirectUri)}` }
+          : { ok: true, status: 'approved', tools }
+      )
+
+      await expect(completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} })).rejects.toThrow(
+        'invalid authorization URL'
+      )
+
+      expect(openExternal).not.toHaveBeenCalled()
+      expect(bridge.cancel).toHaveBeenCalledWith('listener-1')
+      expect(rpc.mock.calls.some(call => call[2].endsWith('.cancel'))).toBe(true)
+    }
+  )
+
   it('uses a local backend-owned pinned loopback callback without relaying to the native listener', async () => {
     const { bridge, openExternal, rpc } = harness()
     const pinnedRedirectUri = 'http://localhost:8765/callback'

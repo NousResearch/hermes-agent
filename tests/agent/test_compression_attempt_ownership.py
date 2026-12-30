@@ -25,6 +25,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.compaction.attempt import _attempt_slots
+
 from agent.compaction.conversation_compression import (
     _COMPRESSOR_ATTEMPT_GENERATION,
     _claim_compressor_attempt,
@@ -36,6 +38,13 @@ from agent.compaction.conversation_compression import (
 )
 
 
+class _BareEngine:
+    """A plain engine carrying only attempt-state fields; its attempt ownership is kept beside it."""
+
+    def __init__(self, **fields):
+        vars(self).update(fields)
+
+
 def _compressor(**overrides):
     """Bare compressor stand-in carrying only attempt-state fields."""
     base = {
@@ -45,7 +54,7 @@ def _compressor(**overrides):
         "_cooldown_persist_failed": False,
     }
     base.update(overrides)
-    return SimpleNamespace(**base)
+    return _BareEngine(**base)
 
 
 class TestCallerAttemptOwnership:
@@ -120,14 +129,15 @@ class TestCancelledCheckOwnership:
             compressor, primary_gen
         )
 
+        slots = _attempt_slots(compressor)
         assert cleared is False
-        assert compressor._compression_cancelled_check is fallback_check
+        assert slots is not None and slots._compression_cancelled_check is fallback_check
 
         # The owner can still clear its own callback afterwards.
         assert _clear_compression_cancelled_check_if_owner(
             compressor, fallback_gen
         ) is True
-        assert compressor._compression_cancelled_check is None
+        assert slots._compression_cancelled_check is None
 
 class TestMidRestoreClaimRace:
     """TOCTOU: a claim landing between entry check and write must void the restore."""

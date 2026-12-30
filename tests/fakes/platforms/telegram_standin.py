@@ -165,6 +165,10 @@ class TelegramStandin(StandinServer):
         self.chats: dict[str, dict[str, Any]] = {}
         # (chat_id, draft_id) -> latest draft preview text (sendMessageDraft: ephemeral, not a message)
         self.drafts: dict[tuple, str] = {}
+        # draft_id -> (chat, message_thread_id) of drafts sent with can_stop (they show a Stop button)
+        self.stoppable: dict[int, tuple[dict[str, Any], Any]] = {}
+        # ``allowed_updates`` of the last getUpdates/setWebhook; other update types are never created
+        self.allowed_updates: list[str] = []
 
     @property
     def api_base(self) -> str:
@@ -239,6 +243,7 @@ class TelegramStandin(StandinServer):
     async def _get_updates(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         if self._update_event is None:
             self._update_event = asyncio.Event()
+        self.allowed_updates = params.get("allowed_updates") or self.allowed_updates
         offset = int(params.get("offset") or 0)
         timeout = min(float(params.get("timeout") or 0), 2.0)
         deadline = time.monotonic() + timeout
@@ -291,6 +296,10 @@ class TelegramStandin(StandinServer):
     def _m_getMe(self, _p: dict[str, Any]) -> dict[str, Any]:
         return self._bot_user()
 
+    def _m_setWebhook(self, p: dict[str, Any]) -> bool:
+        self.allowed_updates = p.get("allowed_updates") or []
+        return True
+
     def _m_getMyCommands(self, _p: dict[str, Any]) -> list[Any]:
         return []
 
@@ -311,13 +320,19 @@ class TelegramStandin(StandinServer):
         text = _check_text(p)
         with self._lock:
             self.drafts[(str(p["chat_id"]), int(p["draft_id"]))] = text
+            self._note_stoppable(p)
         return True
+
+    def _note_stoppable(self, p: dict[str, Any]) -> None:
+        if p.get("can_stop"):
+            self.stoppable[int(p["draft_id"])] = (self._chat(p["chat_id"]), p.get("message_thread_id"))
 
     def _m_sendRichMessageDraft(self, p: dict[str, Any]) -> bool:
         if not int(p.get("draft_id") or 0):
             raise BotApiError("Bad Request: draft_id must be non-zero")
         with self._lock:
             self.drafts[(str(p["chat_id"]), int(p["draft_id"]))] = str(p.get("text") or p.get("content") or "")
+            self._note_stoppable(p)
         return True
 
     def _ok_true(self, _p: dict[str, Any]) -> bool:
@@ -412,6 +427,20 @@ class TelegramStandin(StandinServer):
                                                  "chat": chat, "from": self._bot_user(),
                                                  "text": vis.text if vis else ""}}}
         self._push(update)
+        return update
+
+    def tap_stop(self, draft_id: int) -> dict[str, Any]:
+        """A user taps the Stop button of draft ``draft_id`` (Bot API 10.3 ``MessageGenerationStopped``).
+
+        The server creates the update only for a bot whose ``allowed_updates`` names the type.
+        ``draft_id`` is a JSON string, as servers built before 2026-11-21 send it (documented: Integer)."""
+        chat, thread_id = self.stoppable[int(draft_id)]
+        stopped = {"chat": chat, "draft_id": str(draft_id)}
+        if thread_id:
+            stopped["message_thread_id"] = int(thread_id)
+        update = {"update_id": next(self._update_ids), "stopped_message_generation": stopped}
+        if "stopped_message_generation" in self.allowed_updates:
+            self._push(update)
         return update
 
     def redeliver(self, update: dict[str, Any]) -> None:

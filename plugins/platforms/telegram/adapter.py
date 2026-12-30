@@ -194,6 +194,7 @@ from plugins.platforms.telegram.telegram_audio_meta import (
 from plugins.platforms.telegram.telegram_dm_topic_send import dead_topic_may_reroute, dead_topic_retry_kwargs, private_chat, topic_gone
 from plugins.platforms.telegram.telegram_entities import (
     addressing_sources, addressing_text, expand_link_entities, expand_quote_link_entities, rich_message_filter, rich_message_text)
+from plugins.platforms.telegram.telegram_draft_stop import DraftStopMixin
 from plugins.platforms.telegram.telegram_held_inbound import TelegramHeldInboundMixin
 from plugins.platforms.telegram.telegram_ingress import TelegramContactMixin, venue_lines
 from plugins.platforms.telegram.telegram_replacement import TelegramReplacementMixin
@@ -410,7 +411,7 @@ class _PollingStallError(RuntimeError):
     """
 
 
-class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramReplacementMixin, TelegramTopicRoutingMixin, TelegramPendingProbeMixin, TelegramMediaFloodMixin, TelegramSendPathRecoveryMixin, TelegramVaultCodeMixin, TelegramFloodCooldownMixin, BasePlatformAdapter):
+class TelegramAdapter(DraftStopMixin, TelegramContactMixin, TelegramHeldInboundMixin, TelegramReplacementMixin, TelegramTopicRoutingMixin, TelegramPendingProbeMixin, TelegramMediaFloodMixin, TelegramSendPathRecoveryMixin, TelegramVaultCodeMixin, TelegramFloodCooldownMixin, BasePlatformAdapter):
     """Telegram bot adapter: users/groups, MarkdownV2 replies, forum topics, media."""
 
     # Bound for the per-(chat_id, status_key) status-message cache; FIFO half-trim on overflow.
@@ -513,11 +514,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # CJK stays on legacy MarkdownV2 by default (Desktop/macOS garble, #47653); opt-in for unaffected clients.
         self._allow_cjk_rich_messages: bool = self._coerce_bool_extra("allow_cjk_rich_messages", False)
         self._rich_drafts_enabled, self.DRAFT_STREAM_PREFIX_STABLE = self._coerce_bool_extra("rich_drafts", False), self._coerce_bool_extra("plain_drafts", False)
-        # Opt-in native Stop button while a draft is streaming (Bot API 10.3 can_stop / keep_on_stop
-        # on sendMessageDraft / sendRichMessageDraft). Default OFF: the Stop button changes the
-        # streaming UX, and the tap arrives as a stopped_message_generation update that the
-        # installed PTB keeps in Update.api_kwargs (no typed field yet).
-        self._rich_draft_stop: bool = self._coerce_bool_extra("rich_draft_stop", False)
+        self._init_draft_stop()
         self._rich_send_disabled = self._rich_draft_disabled = False  # latched after a capability failure
         # Transient sendChatAction failures recur on every keep-typing tick; back off per chat.
         self._telegram_typing_cooldown_until: dict[str, float] = {}
@@ -1164,18 +1161,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
         return {"disable_web_page_preview": True}
 
-    def _draft_stop_kwargs(self) -> dict[str, bool]:
-        """Bot API 10.3 Stop-button fields for draft sends (``rich_draft_stop`` opt-in).
-
-        Returns ``{}`` when disabled so draft payloads stay byte-identical to the pre-10.3
-        behaviour (upstream tests pin the current payloads). When enabled, the plain draft
-        transport switches to raw ``do_api_request`` because the installed PTB's typed
-        ``send_message_draft`` declares no ``can_stop`` field.
-        """
-        if not getattr(self, "_rich_draft_stop", False):
-            return {}
-        return {"can_stop": True, "keep_on_stop": True}
-
     # --- Bot API 10.1 Rich Messages (sendRichMessage): final/new-message replies opportunistically send
     # RAW agent markdown so tables, task lists, <details>, math render natively; legacy MarkdownV2 send()
     # is the fallback. Streaming edits stay on the MarkdownV2 edit path.
@@ -1474,7 +1459,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         payload: dict[str, Any] = {
             "chat_id": normalize_telegram_chat_id(chat_id), "draft_id": int(draft_id), "rich_message": self._rich_message_payload(content)}
         payload.update(self._thread_kwargs_for_draft(chat_id, metadata))
-        payload.update(self._draft_stop_kwargs())
+        payload.update(self._draft_stop_fields(chat_id, draft_id, metadata))
         try:
             return bool(await _await_with_thread_deadline(
                 self._bot.do_api_request("sendRichMessageDraft", api_kwargs=payload),
@@ -1681,7 +1666,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             # helper and abandon the partial updater (caller rebuilds).
             await _await_with_thread_deadline(
                 app.updater.start_polling(
-                    allowed_updates=Update.ALL_TYPES, drop_pending_updates=drop_pending_updates, error_callback=_generation_error_callback),
+                    allowed_updates=self._requested_updates(Update.ALL_TYPES), drop_pending_updates=drop_pending_updates, error_callback=_generation_error_callback),
                 timeout=_UPDATER_START_TIMEOUT,
                 on_abandon=((lambda app=app: _shutdown_abandoned_app(app)) if abandon_app_on_timeout else None))
         finally:
@@ -2593,13 +2578,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         admission = getattr(self, "_update_admission", None)
         if admission is None or admission.get() is None:
             self._updates_dispatched_total = getattr(self, "_updates_dispatched_total", 0) + 1
-        if getattr(self, "_rich_draft_stop", False):
-            # Bot API 10.3 native Stop tap on a streaming draft: no sender to authorize,
-            # consumed here and re-dispatched as a synthetic /stop (see handler).
-            stopped = self._stopped_message_generation_payload(update)
-            if stopped is not None:
-                await self._handle_stopped_message_generation(stopped)
-                return
+        if await self._handle_draft_stop(update):
+            return
         handler: Optional[Callable[[dict[str, Any], Any], Awaitable[None]]] = getattr(self, "_platform_event_handler", None)
         if handler is None:
             return
@@ -2622,58 +2602,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         except Exception:
             self._fail_update_preparation()
             logger.debug("[%s] gateway_platform_event dispatch error", self.name, exc_info=True)
-
-    @staticmethod
-    def _stopped_message_generation_payload(update) -> Optional[Any]:
-        """Bot API 10.3 ``stopped_message_generation`` payload (user tapped the draft Stop button).
-
-        The installed PTB has no typed field, so the raw dict lands in ``Update.api_kwargs``;
-        a future PTB may expose it as a native attribute. Returns ``None`` for every other
-        update type.
-        """
-        payload = getattr(update, "stopped_message_generation", None)
-        if payload is None:
-            api_kwargs = getattr(update, "api_kwargs", None)
-            getter = getattr(api_kwargs, "get", None)
-            if callable(getter):  # PTB exposes api_kwargs as a mappingproxy, not a dict
-                payload = getter("stopped_message_generation")
-        return payload
-
-    async def _handle_stopped_message_generation(self, payload: Any) -> None:
-        """A native Stop tap on a streaming draft interrupts the running turn.
-
-        The tap carries no sender to authorize, so it never reaches the platform-event
-        auth boundary; instead it is re-dispatched as a synthetic ``/stop`` through the
-        normal inbound path, where the standard busy-session command chain applies the
-        same runner verdict and authorization as a typed ``/stop``. Fail-closed: only
-        private-chat taps are honored — the payload carries no separate user identity,
-        so a group tap could come from any member and must not pass as the chat owner.
-        """
-        chat_id = chat_type = None
-        getter = getattr(payload, "get", None)
-        if callable(getter):  # raw JSON dict (PTB keeps the payload untyped in api_kwargs)
-            chat = getter("chat") or {}
-            chat_get = getattr(chat, "get", None)
-            chat_id = getter("chat_id") or (chat_get("id") if callable(chat_get) else None)
-            chat_type = chat_get("type") if callable(chat_get) else None
-        else:  # a future PTB may expose a typed StoppedMessageGeneration
-            chat = getattr(payload, "chat", None)
-            chat_id = getattr(payload, "chat_id", None) or getattr(chat, "id", None)
-            chat_type = getattr(chat, "type", None)
-        if chat_id is None:
-            logger.debug("[%s] stopped_message_generation without a chat id, ignoring", self.name)
-            return
-        if str(chat_type or "private") != "private":
-            logger.info("[%s] Stop button tap ignored outside private chats (chat=%s type=%s)",
-                        self.name, chat_id, chat_type)
-            return
-        source = self.build_source(chat_id=str(chat_id), chat_type="dm", user_id=str(chat_id))
-        event = MessageEvent(text="/stop", message_type=MessageType.COMMAND, source=source)
-        logger.info("[%s] Stop button pressed on draft (chat=%s) — dispatching /stop", self.name, chat_id)
-        try:
-            await self.handle_message(event)
-        except Exception:
-            logger.warning("[%s] Stop-button /stop dispatch failed (chat=%s)", self.name, chat_id, exc_info=True)
 
     def _source_for_platform_event_auth(self, update):
         """Route a supported update to its event-specific auth-source extractor (reactor / editor);
@@ -2967,7 +2895,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         webhook_path = urlparse(webhook_url).path or "/telegram"
         await self._app.updater.start_webhook(
             listen=webhook_host, port=webhook_port, url_path=webhook_path, webhook_url=webhook_url,
-            secret_token=webhook_secret, allowed_updates=Update.ALL_TYPES,
+            secret_token=webhook_secret, allowed_updates=self._requested_updates(Update.ALL_TYPES),
             drop_pending_updates=self._cold_boot_drop_pending(is_reconnect=is_reconnect),
             bootstrap_retries=1,  # one transient delete/set failure must not leave the webhook unset
        )

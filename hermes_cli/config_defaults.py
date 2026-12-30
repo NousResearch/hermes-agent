@@ -1539,7 +1539,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # since rich messages are hard to copy as plain text.
             "rich_messages": False,
             # rich_drafts (experimental): rich DM previews; off: Desktop/macOS overlays draft frames.
-            "rich_drafts": False, "plain_drafts": False,  # plain: raw previews that only grow
+            "rich_drafts": False, "plain_drafts": False, "rich_draft_stop": False,  # plain: raw previews that only grow; stop: Telegram's Stop button
             # CJK stays on legacy MarkdownV2 (Telegram Desktop/macOS garbles rich CJK, #47653);
             # set True on an unaffected client to get native rich tables for CJK.
             "allow_cjk_rich_messages": False,

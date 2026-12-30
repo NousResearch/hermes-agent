@@ -1890,9 +1890,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         ABSENT — every network-exposed direct adapter leaves it False."""
         return False
 
-    def supports_draft_streaming(
-        self, chat_type: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
-        chat_id: Optional[str] = None) -> bool:
+    def supports_draft_streaming(self, chat_type: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
+                                 chat_id: Optional[str] = None) -> bool:
         """Whether native streaming-draft updates (``send_draft``) work for this chat type;
         ``chat_id`` lets the relay adapter answer per negotiated capabilities. Consumers
         fall back to ``send`` + ``edit_message`` when False or ``send_draft`` raises."""
@@ -1909,13 +1908,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         (Telegram Rich Messages: 32,768 vs 4,096). ``None`` = use ``MAX_MESSAGE_LENGTH``."""
         return None
 
-    async def send_draft(self, chat_id: str, draft_id: int, content: str,
-                         metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        """Send or update an animated streaming-draft preview. Reuse one non-zero ``draft_id``
-        across a response so the platform animates (different responses need different ids). Drafts
-        have no message_id (no edit/reply/delete) — the final answer goes out as a regular ``send``.
-        Must be overridden by adapters returning True from :meth:`supports_draft_streaming`."""
+    async def send_draft(self, chat_id: str, draft_id: int, content: str, metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        """Send or update an animated streaming-draft preview. Reuse one non-zero ``draft_id`` across a response so the
+        platform animates (another response needs another id). Drafts have no message_id: the final answer is a regular
+        ``send``. Must be overridden by adapters returning True from :meth:`supports_draft_streaming`."""
         raise NotImplementedError(f"{type(self).__name__} does not implement send_draft")
+
+    def end_drafts(self, draft_ids: list[int]) -> None:
+        """The reply streamed into these drafts is complete, stopped or abandoned."""
 
     def format_tool_preview(self, preview: "ToolPreview") -> str:
         """Platform-native formatting of a compact tool preview; rich-text adapters may use

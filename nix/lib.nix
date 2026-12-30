@@ -191,6 +191,8 @@ let
             "locales"
             # Same for the bundled agents: symlink + HERMES_BUNDLED_AGENT_CATALOG.
             "agent-catalog"
+            # And the plugin catalog: symlink + HERMES_BUNDLED_PLUGIN_CATALOG.
+            "plugin-catalog"
           ];
         excludedFiles = [
           # JS root manifests

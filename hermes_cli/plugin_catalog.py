@@ -195,7 +195,12 @@ class PluginCatalogEntry:
 
 
 def get_catalog_dir() -> Path:
-    """The ``plugin-catalog/`` directory shipped with this checkout."""
+    """``HERMES_BUNDLED_PLUGIN_CATALOG`` (sealed packaging, e.g. Nix) if it is a directory, else the
+    ``plugin-catalog/`` beside the code."""
+    # health: allow HX002 -- a packager path like HERMES_BUNDLED_AGENT_CATALOG, not a setting
+    override = os.getenv("HERMES_BUNDLED_PLUGIN_CATALOG", "").strip()
+    if override and (packaged := Path(override).resolve()).is_dir():
+        return packaged
     return Path(project_root_str()) / "plugin-catalog"
 
 

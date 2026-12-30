@@ -898,6 +898,60 @@ def test_unusable_packaged_catalog_falls_back_to_the_source_one(
     assert list(catalog.load_in_tree_catalog()[0]) == ["news"]
 
 
+@pytest.fixture
+def packaged_with_plugin(packaged, tmp_path, monkeypatch):
+    """The sealed install of ``packaged``, holding one agent that needs a catalog plugin."""
+    import shutil
+
+    from hermes_cli import plugin_catalog
+
+    shipped = Path(__file__).resolve().parents[2]
+    store, other = packaged
+    (store / f"{other}.yaml").unlink()
+    # Bound by name there, so ``packaged`` does not reach it.
+    monkeypatch.setattr(
+        plugin_catalog, "project_root_str", lambda: str(tmp_path / "site-packages")
+    )
+    name = "game-development-studio"
+    shutil.copytree(
+        shipped / "agent-catalog/bundled" / name, store / "bundled" / name
+    )
+    shutil.copyfile(shipped / f"agent-catalog/{name}.yaml", store / f"{name}.yaml")
+    plugins = tmp_path / "store/plugin-catalog"
+    plugins.mkdir()
+    for plugin in ("meshy", "elevenlabs-music", "elevenlabs-sound-effects"):
+        shutil.copyfile(
+            shipped / f"plugin-catalog/{plugin}.yaml", plugins / f"{plugin}.yaml"
+        )
+    link = tmp_path / "package/share/plugin-catalog"
+    link.symlink_to(plugins, target_is_directory=True)
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGIN_CATALOG", str(link))
+    return name
+
+
+@pytest.mark.platforms("posix")
+def test_packaged_install_lists_an_agent_with_plugins_offline(
+    packaged_with_plugin, monkeypatch
+):
+    name = packaged_with_plugin
+    assert [r["name"] for r in catalog.catalog_entries_payload(live=False)] == [name]
+    monkeypatch.delenv("HERMES_BUNDLED_PLUGIN_CATALOG")
+    assert catalog.catalog_entries_payload(live=False) == []
+
+
+@pytest.mark.parametrize("value", ["", "  ", "missing", "news.yaml"])
+def test_unusable_packaged_plugin_catalog_falls_back_to_the_source_one(
+    tree, monkeypatch, value
+):
+    from hermes_cli import plugin_catalog
+
+    monkeypatch.setattr(plugin_catalog, "project_root_str", lambda: str(tree.parent))
+    if value.strip():
+        value = str(tree / value)
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGIN_CATALOG", value)
+    assert plugin_catalog.get_catalog_dir() == tree.parent / "plugin-catalog"
+
+
 def test_generated_services_keep_every_packaged_resource():
     from hermes_cli.gateway_bundled_env import BUNDLED_RESOURCE_ENV_VARS
     from scripts.build.inputs import RESOURCE_ENV

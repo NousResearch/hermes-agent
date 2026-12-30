@@ -14,6 +14,7 @@ RESOURCE_ENV = {
     "plugins": "HERMES_BUNDLED_PLUGINS",
     "locales": "HERMES_BUNDLED_LOCALES",
     "agent-catalog": "HERMES_BUNDLED_AGENT_CATALOG",
+    "plugin-catalog": "HERMES_BUNDLED_PLUGIN_CATALOG",
 }
 
 

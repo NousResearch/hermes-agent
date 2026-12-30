@@ -13,7 +13,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from hermes_constants import get_hermes_home
 from utils.path_containment import is_within
@@ -55,6 +55,11 @@ _PYTEST_SPELLINGS = (
     ["python", "-m", "pytest"], ["python3", "-m", "pytest"],
     ["uv", "run", "pytest"], ["poetry", "run", "pytest"], ["pipenv", "run", "pytest"],
 )
+_PYTEST_NO_RUN_OPTIONS = {"-h", "--help", "--version", "--collect-only", "--collectonly", "--co"}
+_PYTEST_SELECTION_OPTIONS = {
+    "--lf", "--last-failed", "--sw", "--stepwise", "--sw-skip", "--stepwise-skip",
+    "--ignore", "--ignore-glob", "--deselect",
+}
 _SCHEMA_DDL = (
     """
         CREATE TABLE IF NOT EXISTS meta (
@@ -418,6 +423,30 @@ def _looks_like_target(arg: str) -> bool:
     )
 
 
+def _pytest_scope(args: list[str]) -> Literal["full", "targeted"] | None:
+    # Explicit CLI options only; config and plugin selectors need runner metadata.
+    scope: Literal["full", "targeted"] = "full"
+    grouped_versions = 0
+    for arg in args:
+        if arg == "--":
+            break
+        option = arg.partition("=")[0]
+        if option in _PYTEST_NO_RUN_OPTIONS or option == "-V":
+            return None
+        # Native valueless shorts, stopping before the first option that takes a value.
+        if group := re.match(r"-([qvhVslx]*)(?:([ckmoprW])|\Z)", arg):
+            flags, valued_option = group.groups()
+            # Pytest 9.1 exits for bare -V or two version flags, not for a single grouped -V.
+            grouped_versions += flags.count("V")
+            if "h" in flags or grouped_versions >= 2:
+                return None
+            if valued_option in {"k", "m"}:
+                scope = "targeted"
+        if option in _PYTEST_SELECTION_OPTIONS:
+            scope = "targeted"
+    return scope
+
+
 def _is_under(token: str, base: str | Path | None) -> bool:
     """Whether absolute path ``token`` is ``base`` or lies beneath it (resolved)."""
     if not base:
@@ -583,7 +612,11 @@ def _classify_in_workspace(
     if match is not None and match[2] is not None:
         canonical, trailing_args, status = match
         kind = _kind_for_command(canonical)
-        scope = "targeted" if any(map(_looks_like_target, trailing_args)) else "full"
+        scope = _pytest_scope(trailing_args) if canonical == "pytest" else "full"
+        if scope is None:
+            return None
+        if any(map(_looks_like_target, trailing_args)):
+            scope = "targeted"
     else:
         if verify_commands or _find_ad_hoc_match(command, facts.get("root"), int(exit_code)) is None:
             return None
@@ -620,7 +653,8 @@ def record_terminal_result(
     if evidence is not None:
         return _insert_evidence(evidence)
     verify_commands = list(facts.get("verifyCommands") or [])
-    if _find_canonical_match(command, verify_commands, int(exit_code), attributed=False):
+    match = _find_canonical_match(command, verify_commands, int(exit_code), pipeline_status, attributed=False)
+    if match is not None and match[2] is None and (match[0] != "pytest" or _pytest_scope(match[1]) is not None):
         _UNATTRIBUTED_RUNS.pop(key, None)
         _UNATTRIBUTED_RUNS[key] = (command, _utc_now())
         while len(_UNATTRIBUTED_RUNS) > _MAX_UNATTRIBUTED_RUNS:

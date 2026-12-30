@@ -286,6 +286,11 @@ archived `HEAD`; otherwise the tree comes back detached at that commit.
 Archives older than `worktrees.archive_retention_days` are deleted by the
 sweep.
 
+Run from inside one of the trees (`cd .worktrees/lane-x`), `hermes worktree`,
+`/worktree` and `hermes -w` work on the main checkout's `.worktrees/`, as if you
+had run them from the repository root. A new tree still starts from the branch of
+the tree you are standing in, and that tree is always kept.
+
 ```yaml
 worktrees:
   archive_dirty: true          # false = never remove dirty/unpushed trees (the old behaviour)

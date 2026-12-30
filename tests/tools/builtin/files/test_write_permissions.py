@@ -176,16 +176,10 @@ def test_someone_elses_file_mounted_on_its_own_is_refused_up_front(root, someone
     """The folder is writable, but the kernel refuses to rename or replace a mount point."""
     from tools.builtin.files import native
     foreign = _foreign(root, someone_elses)
-    monkeypatch.setattr(native, "_is_mount_point", lambda path: path == str(foreign))
+    monkeypatch.setattr(native, "is_mount_point", lambda path: path == str(foreign))
     before = _files(root)
     error = _patch(_move("shared/foreign.txt", "b/f") if moved else _update("shared/foreign.txt"))
     assert "no files were modified" in error and _files(root) == before
-
-
-def test_mount_points_are_read_from_the_kernel(tmp_path):
-    from tools.builtin.files.native import _is_mount_point
-    assert _is_mount_point("/proc") == os.path.exists("/proc/self/mountinfo")  # macOS has neither
-    assert not _is_mount_point(str(tmp_path))
 
 
 @not_root

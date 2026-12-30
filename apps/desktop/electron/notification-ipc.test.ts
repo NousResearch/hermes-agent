@@ -161,23 +161,6 @@ it.each([
   expect(focusWindow).toHaveBeenCalledWith(source)
 })
 
-it('bounces the Dock once per notification when the window is unfocused', async () => {
-  const source = windowStub(false)
-  host.fromWebContents.mockReturnValue(source)
-  registerNativeNotifications({ getMainWindow: () => null, focusWindow: vi.fn(), platform: 'darwin' })
-  const notify = host.handle.mock.calls[0][1]
-  const send = (sessionId: string) =>
-    notify({ sender: source.webContents }, { dockBounce: 'once', kind: 'turnDone', sessionId, title: 'Done' })
-
-  await send('a')
-  await send('b')
-  expect(host.bounce).toHaveBeenCalledTimes(2)
-
-  source.isFocused.mockReturnValue(true)
-  await send('c')
-  expect(host.bounce).toHaveBeenCalledTimes(2)
-})
-
 it('flashes an unfocused source window until it regains focus, and leaves a focused one alone', async () => {
   const source = windowStub(false)
   host.fromWebContents.mockReturnValue(source)

@@ -283,15 +283,15 @@ def _enforce_worker_task_ownership(tid: str) -> None:
 
 
 def _enforce_worker_link_scope(kb, conn, child_id: str) -> None:
-    """A dispatcher-spawned worker may add a parent only to its own card or to a card its own
-    profile created (the same creator test as ``created_cards`` on completion).
+    """A dispatcher-spawned worker may add a parent only to its own card, to a card filed from
+    its own task, or to a card whose recorded creator is its profile (the same name test as
+    ``created_cards`` on completion).
 
     A link changes the CHILD: a ``ready`` child drops to ``todo`` until the parent is done, and it
     copies the parent's notify subscriptions. Unscoped, a worker could park an unrelated card
-    behind its own and receive that card's updates. Fan-out stays possible because the cards an
-    orchestrator worker files carry its profile as creator. Callers without an owned card (CLI,
-    chat orchestrators) are not restricted, except that a run which merely inherited the worker's
-    card may not change it. An unknown child is left to ``link_tasks`` to report.
+    behind its own and receive that card's updates. Callers without an owned card (CLI, chat
+    orchestrators) are not restricted, except that a run which merely inherited the worker's card
+    may not change it. An unknown child is left to ``link_tasks`` to report.
     """
     own_tid = owned_kanban_task()
     if not own_tid:
@@ -300,11 +300,17 @@ def _enforce_worker_link_scope(kb, conn, child_id: str) -> None:
     if child_id == own_tid:
         return
     child = kb.get_task(conn, child_id)
-    if child is not None and child.created_by != _persisted_identity():
-        raise _Reject(
-            f"worker is scoped to task {own_tid}; refusing to link under {child_id}, which this "
-            "profile did not create. Link your own card or cards you created, or use "
-            "kanban_comment to hand the dependency to whoever routes that card.")
+    if child is None or child.created_by == _persisted_identity():
+        return
+    # ``hermes kanban create`` records "user" or --created-by as creator, also when a worker runs
+    # it; the creating task in the ``created`` event still shows that the card is this worker's.
+    if any(e.kind == "created" and (e.payload or {}).get("creator_task_id") == own_tid
+           for e in kb.list_events(conn, child_id)):
+        return
+    raise _Reject(
+        f"worker is scoped to task {own_tid}; refusing to link under {child_id}, which this "
+        "profile did not create. Link your own card or cards you created, or use "
+        "kanban_comment to hand the dependency to whoever routes that card.")
 
 
 def _worker_guard(tool_name: str, args: dict) -> str:

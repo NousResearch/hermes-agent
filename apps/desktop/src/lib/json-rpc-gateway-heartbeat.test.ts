@@ -126,6 +126,96 @@ describe('JsonRpcGatewayClient heartbeat recovery', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     expect(client.connectionState).toBe('open')
     expect(socket.readyState).toBe(FakeSocket.OPEN)
-    expect(socket.sent).toEqual([])
+    // The one frame on the wire is the client.capabilities advertisement every gateway.ready triggers.
+    const methods = socket.sent.map(text => (JSON.parse(text) as { method: string }).method)
+
+    expect(methods).toEqual(['client.capabilities'])
+  })
+
+  // A hidden window's intensive wake-up throttling fires the 15 s heartbeat
+  // once a minute; the backend answers each ping at once, so the newest pong
+  // is ~60 s old at every tick. Only an UNANSWERED ping is peer silence.
+  it('keeps an answered socket open across throttled 60 s ticks and drops it once a ping goes unanswered', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', { OPEN: FakeSocket.OPEN })
+    const socket = new FakeSocket()
+
+    const client = new JsonRpcGatewayClient({
+      heartbeatDeadlineMs: 45,
+      heartbeatIntervalMs: 15,
+      socketFactory: () => socket as unknown as WebSocket
+    })
+
+    const connected = client.connect('ws://gateway.test/api/ws')
+    socket.emit('open')
+    await connected
+    socket.message({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { heartbeat: true } } })
+
+    const pings = () =>
+      socket.sent
+        .map(text => JSON.parse(text) as { id: string; method: string })
+        .filter(f => f.method === 'gateway.ping')
+
+    // One throttled tick: the clock moves 60 with only the last interval run.
+    const throttledTick = async () => {
+      vi.setSystemTime(Date.now() + 45)
+      await vi.advanceTimersByTimeAsync(15)
+    }
+
+    for (let i = 0; i < 5; i++) {
+      await throttledTick()
+      socket.message({ id: pings().at(-1)!.id, jsonrpc: '2.0', result: { ok: true } })
+    }
+
+    expect(pings()).toHaveLength(5)
+    expect(client.connectionState).toBe('open')
+
+    await throttledTick()
+    await throttledTick()
+    expect(client.connectionState).toBe('closed')
+  })
+
+  // Wiring receipt (#165247): the client must hand `workingSessionCount`
+  // down to the channel's stall probe and report `silenceMs` at the close
+  // edge. The channel's own stall tests build the channel directly, so ONLY
+  // this test reddens if the client option or the getter is dropped — the
+  // desktop/web paths would silently lose the stall probe.
+  it('feeds workingSessionCount into the stall probe and exposes silenceMs on the client', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', { OPEN: FakeSocket.OPEN })
+    const socket = new FakeSocket()
+
+    const client = new JsonRpcGatewayClient({
+      heartbeatDeadlineMs: 45_000,
+      heartbeatIntervalMs: 15,
+      socketFactory: () => socket as unknown as WebSocket,
+      workingSessionCount: () => 1
+    })
+
+    const connected = client.connect('ws://gateway.test/api/ws')
+
+    socket.emit('open')
+    await connected
+    socket.message({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: { type: 'gateway.ready', payload: { heartbeat: true } }
+    })
+
+    // A request the user is waiting on, unanswered.
+    void client.request('session.prompt.submit', {}, 0).catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(31)
+
+    // The stall probe went out as a real request (no `heartbeat-` id), and
+    // with one session in flight the unanswered probe must NOT drop the
+    // socket — the shared policy defers it behind the streak (#94769).
+    const probes = socket.sent.filter(text => text.includes('"gateway.ping"') && !text.includes('"heartbeat-'))
+
+    expect(probes).toHaveLength(1)
+    // Probe timeout (5 s) fires with one session in flight: one failure,
+    // busy → the shared policy defers; only the streak of 2 may drop it.
+    await vi.advanceTimersByTimeAsync(5_001)
+    expect(client.connectionState).toBe('open')
+    expect(client.silenceMs).toBeGreaterThanOrEqual(30)
   })
 })

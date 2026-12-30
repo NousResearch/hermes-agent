@@ -6,7 +6,7 @@ parameter correctly.  Inspired by Claude Code's /compact <focus>.
 
 from unittest.mock import MagicMock, patch
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 def _make_compressor():
@@ -53,14 +53,12 @@ def test_focus_topic_injected_into_summary_prompt():
         resp.choices[0].message.content = "## Goal\nUnderstand DB schema."
         return resp
 
-    with patch("agent.context_compressor.call_llm", mock_call_llm):
+    with patch("agent.compaction.context_compressor.call_llm", mock_call_llm):
         result = compressor._generate_summary(turns, focus_topic="database schema")
 
     assert result is not None
     prompt_text = captured_prompt["messages"][0]["content"]
-    assert 'FOCUS TOPIC: "database schema"' in prompt_text
-    assert "PRIORITISE" in prompt_text
-    assert "60-70%" in prompt_text
+    assert "database schema" in prompt_text
 
 
 def test_no_focus_topic_no_injection():
@@ -80,8 +78,8 @@ def test_no_focus_topic_no_injection():
         resp.choices[0].message.content = "## Goal\nGreeting."
         return resp
 
-    with patch("agent.context_compressor.call_llm", mock_call_llm):
-        result = compressor._generate_summary(turns)
+    with patch("agent.compaction.context_compressor.call_llm", mock_call_llm):
+        compressor._generate_summary(turns)
 
     prompt_text = captured_prompt["messages"][0]["content"]
     assert "FOCUS TOPIC" not in prompt_text

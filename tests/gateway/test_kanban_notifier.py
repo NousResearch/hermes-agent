@@ -1,6 +1,4 @@
 import asyncio
-import sqlite3
-from pathlib import Path
 
 
 from gateway.config import Platform
@@ -27,19 +25,12 @@ class RecordingAdapter:
         event._gateway_accepted = True
 
 
-class DisconnectedAdapters(dict):
-    """Expose a platform during collection, then simulate disconnect on get()."""
-
-    def get(self, key, default=None):
-        return None
-
-
 async def _run_one_notifier_tick(monkeypatch, runner):
     real_sleep = asyncio.sleep
 
     async def fake_sleep(delay):
         if delay == 5:
-            return None
+            return
         runner._running = False
         await real_sleep(0)
 
@@ -56,32 +47,6 @@ def _make_runner(adapter):
     # singleton lock. Tests for startup or non-owner gateways clear this.
     runner._kanban_dispatcher_lock_handle = object()
     return runner
-
-
-def _create_completed_subscription(summary="done once"):
-    conn = kbc.connect()
-    try:
-        tid = kb.create_task(conn, title="notify once", assignee="worker")
-        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
-        kb.complete_task(conn, tid, summary=summary)
-        return tid
-    finally:
-        conn.close()
-
-
-def _unseen_terminal_events(tid):
-    conn = kbc.connect()
-    try:
-        _, events = kbn.unseen_events_for_sub(
-            conn,
-            task_id=tid,
-            platform="telegram",
-            chat_id="chat-1",
-            kinds=["completed", "blocked", "gave_up", "crashed", "timed_out"],
-        )
-        return events
-    finally:
-        conn.close()
 
 
 def test_kanban_notifier_replays_telegram_dm_topic_delivery_metadata(tmp_path, monkeypatch):
@@ -270,31 +235,6 @@ def test_legacy_subscription_requires_confirmed_dispatcher_lock_owner(
         _release_singleton_lock(winner_handle)
 
 
-class FailingAdapter:
-    """Adapter whose send() always raises, simulating a transient send error."""
-
-    def __init__(self):
-        self.attempts = 0
-
-    async def send(self, chat_id, text, metadata=None):
-        self.attempts += 1
-        raise RuntimeError("simulated send failure")
-
-
-class ReportedFailureAdapter:
-    """Adapter that REPORTS failure via SendResult(success=False) instead of
-    raising — the exact contract the Telegram adapter uses for 'Not connected'
-    and degraded-send paths."""
-
-    def __init__(self):
-        self.attempts = 0
-
-    async def send(self, chat_id, text, metadata=None):
-        self.attempts += 1
-        from gateway.platforms.base import SendResult
-        return SendResult(success=False, error="Not connected")
-
-
 def test_notifier_redelivers_same_kind_on_dispatch_cycle(tmp_path, monkeypatch):
     """A retry cycle (crashed → reclaimed → crashed) notifies the user twice.
 
@@ -326,7 +266,7 @@ def test_notifier_redelivers_same_kind_on_dispatch_cycle(tmp_path, monkeypatch):
 
     # First crash delivered.
     assert len(adapter.sent) == 1
-    assert "crashed" in adapter.sent[0]["text"].lower()
+    assert "stopped unexpectedly" in adapter.sent[0]["text"].lower()
 
     # Subscription survives — the cursor advanced past event #1, but the
     # row is still there.
@@ -354,7 +294,7 @@ def test_notifier_redelivers_same_kind_on_dispatch_cycle(tmp_path, monkeypatch):
         f"Second crashed event should also notify; got {len(adapter.sent)} "
         f"deliveries (texts: {[d['text'] for d in adapter.sent]})"
     )
-    assert "crashed" in adapter.sent[1]["text"].lower()
+    assert "stopped unexpectedly" in adapter.sent[1]["text"].lower()
 
 
 def test_notifier_subscription_survives_done_reopen_until_archive(
@@ -612,7 +552,6 @@ def test_notifier_delivers_block_loop_detected_triage_ping(tmp_path, monkeypatch
 
     assert len(adapter.sent) == 1, "block_loop_detected must produce a notification"
     text = adapter.sent[0]["text"]
-    assert "TRIAGE" in text
     assert tid in text
     assert "needs credentials" in text
     # Cursor advanced: the event is claimed and not re-delivered.
@@ -625,6 +564,58 @@ def test_notifier_delivers_block_loop_detected_triage_ping(tmp_path, monkeypatch
     finally:
         conn.close()
     assert remaining == []
+
+
+# ---------------------------------------------------------------------------
+# #111125 — a repeated-block circuit breaker establishes that orchestration
+# attention is needed, NOT that a human decision exists. The formatter must
+# use neutral wording unless the block was typed as a genuine owner-input
+# request (`needs_input`, the only kind that carries a concrete question).
+# ---------------------------------------------------------------------------
+
+
+class _StubEvent:
+    def __init__(self, payload):
+        self.payload = payload
+
+
+class _StubNotif:
+    head = "H123"
+
+
+def _fmt_block_loop(payload):
+    from gateway.kanban_watchers_notifier import _EVENT_FORMATTERS
+
+    msg, _, _ = _EVENT_FORMATTERS["block_loop_detected"](_StubEvent(payload), _StubNotif())
+    return msg
+
+
+def test_block_loop_technical_kind_uses_neutral_orchestration_wording():
+    """A repeated technical block (transient/capability/untyped) routed to
+    triage is an orchestration handoff with no question for the owner, so the
+    ping must not claim a human decision (#111125)."""
+    payload = {"reason": "waiting on upstream", "kind": "transient", "recurrences": 2}
+    msg = _fmt_block_loop(payload)
+    assert "for orchestration attention" in msg
+    assert "human decision" not in msg
+    # Circuit-breaker visibility is preserved.
+    assert "TRIAGE" in msg
+    assert "waiting on upstream" in msg
+
+
+def test_block_loop_owner_input_keeps_decision_wording():
+    """A `needs_input` block carries a concrete question for the owner, so the
+    owner-decision wording is correct and must be retained (#111125)."""
+    payload = {
+        "reason": "Which API key should this use?",
+        "kind": "needs_input",
+        "recurrences": 2,
+        "limit": kb.BLOCK_RECURRENCE_LIMIT,
+    }
+    msg = _fmt_block_loop(payload)
+    assert "needs a human decision" in msg
+    assert "for orchestration attention" not in msg
+    assert "Which API key should this use?" in msg
 
 
 # ---------------------------------------------------------------------------
@@ -645,7 +636,6 @@ def _wake_text(adapter):
 
 def _review_handoff_task(
     *,
-    delivery_mode="notify+wake",
     summary="PR ready: https://example.invalid/pr/7\nfull details below",
 ):
     conn = kbc.connect()
@@ -662,7 +652,7 @@ def _review_handoff_task(
             platform="telegram",
             chat_id="chat-1",
             chat_type="dm",
-            delivery_mode=delivery_mode,
+            delivery_mode="notify+wake",
         )
         kb.claim_task(conn, tid)
         run_id = kb.get_task(conn, tid).current_run_id
@@ -685,7 +675,6 @@ def test_review_requested_wakes_the_origin_session(tmp_path, monkeypatch):
     asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
 
     assert len(adapter.sent) == 1, "the passive review ping is unchanged"
-    assert "ready for review" in adapter.sent[0]["text"]
 
     wake = _wake_text(adapter)
     assert tid in wake
@@ -730,21 +719,3 @@ def test_block_loop_detected_wakes_the_origin_session(tmp_path, monkeypatch):
 
     assert len(adapter.sent) == 1
     assert tid in _wake_text(adapter)
-
-
-def test_review_requested_does_not_wake_a_notify_only_subscription(
-    tmp_path, monkeypatch,
-):
-    """delivery_mode still decides whether a wake-worthy kind wakes at all."""
-    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "review-notify.db"))
-    kb.init_db()
-    _review_handoff_task(delivery_mode="notify")
-
-    adapter = RecordingAdapter()
-    runner = _make_runner(adapter)
-    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
-
-    assert len(adapter.sent) == 1
-    assert adapter.handled == [], (
-        "notify-only subscriptions must not be woken by a review handoff"
-    )

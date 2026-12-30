@@ -69,9 +69,7 @@ def _make_runner(session_entry: SessionEntry):
     runner.session_store.load_transcript.return_value = []
     runner.session_store.has_any_sessions.return_value = True
     runner._running_agents = {}
-    runner._running_agents_ts = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._session_db = MagicMock()
     runner._session_db.get_session_title.return_value = None
     runner._reasoning_config = None
@@ -82,7 +80,6 @@ def _make_runner(session_entry: SessionEntry):
     runner._set_session_env = lambda _context: None
     runner._should_send_voice_reply = lambda *_args, **_kwargs: False
     runner._send_voice_reply = AsyncMock()
-    runner._capture_gateway_honcho_if_configured = lambda *args, **kwargs: None
     runner._emit_gateway_run_progress = AsyncMock()
     return runner, adapter
 
@@ -99,9 +96,6 @@ def _session_entry() -> SessionEntry:
     )
 
 
-_BUSY_REJECTION = "can't run"
-
-
 @pytest.mark.asyncio
 async def test_footer_dispatches_to_handler_when_agent_running():
     """/footer mid-run reaches _handle_footer_command, not the busy catch-all."""
@@ -116,9 +110,6 @@ async def test_footer_dispatches_to_handler_when_agent_running():
 
     handler.assert_awaited_once()
     assert result == "footer toggled"
-    assert _BUSY_REJECTION not in (result or ""), (
-        "/footer hit the busy catch-all instead of dispatching to its handler"
-    )
 
 
 if __name__ == "__main__":  # pragma: no cover

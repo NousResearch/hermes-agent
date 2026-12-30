@@ -704,17 +704,20 @@ export function searchSessions(query: string, profile?: null | string): Promise<
 // the given `profile`). The backend resolves exact ids and unique prefixes and
 // 404s when the id isn't on that profile — so a cheap by-id lookup replaces the
 // cross-profile list scan when locating an unknown id's owner.
-export function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
+export async function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
   // Pin the read to the session's OWNER connection (#125372): the ambient dial
   // 404s on the wrong backend whenever two connections expose a same-named
   // profile.
   const scope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
   const suffix = scope.profile ? `?profile=${encodeURIComponent(scope.profile)}` : ''
 
-  return hermesApi<SessionInfo>({
+  const row = await hermesApi<SessionInfo>({
     ...scope,
     path: `/api/sessions/${encodeURIComponent(id)}${suffix}`
   })
+
+  // This route sends SQLite's 0/1 where the list route sends a boolean.
+  return row && typeof row.archived === 'number' ? { ...row, archived: Boolean(row.archived) } : row
 }
 
 // Reads another profile's transcript. For a remote profile Electron reroutes

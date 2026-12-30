@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $projectTree } from '@/store/projects'
-import { $messagingSessions, $sessions, _resetSessionOwnerHintsForTests } from '@/store/session'
-import { $sessionTiles, type SessionTile } from '@/store/session-states'
+import {
+  $messagingSessions,
+  $sessions,
+  _resetSessionOwnerHintsForTests,
+  setUnlistedSessionOwnerRows
+} from '@/store/session'
+import { $sessionTiles, type SessionTile, type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
 
 import { useSessionTabActions } from './session-tile'
@@ -85,4 +90,19 @@ describe('useSessionTabActions owner route', () => {
     expect(result.current.ownerRoute).toEqual({ connectionId: 'remote-b', profile: 'research' })
     $projectTree.set([])
   })
+})
+
+it("an archived chat's tab hands its row to the archive verb, which restores it (#172436)", () => {
+  const archived = row({ archived: true, id: 's1', profile: 'default', title: 'Old invoices' })
+  const archiveSession = vi.fn(async () => undefined)
+  setSessionTileDelegate({ archiveSession } as unknown as SessionTileDelegate)
+  $sessions.set([])
+  setUnlistedSessionOwnerRows(() => [archived])
+
+  const { result } = renderHook(() => useSessionTabActions(tab('s1')))
+
+  expect(result.current).toMatchObject({ archived: true, title: 'Old invoices' })
+  result.current.onArchive?.()
+  expect(archiveSession).toHaveBeenCalledWith('s1', archived)
+  act(() => setUnlistedSessionOwnerRows(() => []))
 })

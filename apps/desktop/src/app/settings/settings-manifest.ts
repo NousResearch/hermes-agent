@@ -230,6 +230,15 @@ export const SETTINGS_MANIFEST = {
       // Portal decides its built-in zone strips itself; only classic exposes this global default.
       available: portal => !portal
     },
+    rightPanelDefault: {
+      ...appearanceSetting(
+        'window-layout',
+        ['right sidebar', 'sidebar', 'panel', 'right panel', 'default tab', 'files', 'overview', 'review', 'terminal', 'tab'],
+        'rightPanelDefault'
+      ),
+      // The consolidated side panel and its default tab are Portal's; classic has no Overview pane.
+      available: portal => portal
+    },
     appActions: {
       ...appearanceSetting(
         'window-layout',

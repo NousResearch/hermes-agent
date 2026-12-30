@@ -36,7 +36,8 @@ import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
 import { closeOverviewPane } from '@/store/overview-pane'
 import { $paneStates, clearAllPaneSizeOverrides, clearPaneWidthOverride, setPaneWidthOverride } from '@/store/panes'
 import { closeRightRail } from '@/store/preview'
-import { $selectedStoredSessionId } from '@/store/session'
+import { setRightPanelDefaultTab } from '@/store/right-panel-default-tab'
+import { $currentCwd, $selectedStoredSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { registerToolOpenState } from '@/store/tool-panel-panes'
 
@@ -63,6 +64,8 @@ afterEach(() => {
   closeOverviewPane()
   closeRightRail()
   setInterfaceMode('advanced')
+  setRightPanelDefaultTab('overview')
+  $currentCwd.set('')
 })
 
 it('turns the legacy bottom-right tools into one side panel without losing chats or plugins', () => {
@@ -333,6 +336,53 @@ it('defaults to Overview when no Browser is open in Advanced mode', () => {
 
   expect(toggleDeveloperToolPanel()).toBe(true)
   expect(isPaneVisible('portal-overview')).toBe(true)
+  stop()
+})
+
+it('opens the configured default right-panel tab when nothing is recorded for the chat', () => {
+  $shellChoice.set(true)
+  $currentCwd.set('/tmp/project')
+  setRightPanelDefaultTab('files')
+  const stop = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { placement: 'right', uncloseable: true },
+    render: () => null
+  })
+  registerPaneOpener('files', () => {
+    setFileBrowserOpen(true)
+    setTreePaneHidden('files', false)
+    revealTreePane('files')
+  })
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
+  setTreePaneHidden('portal-overview', true)
+  setTreePaneHidden('files', true)
+
+  expect(toggleDeveloperToolPanel()).toBe(true)
+  expect(isPaneVisible('files')).toBe(true)
+  expect(isPaneVisible('portal-overview')).toBe(false)
+  $currentCwd.set('')
+  setFileBrowserOpen(false)
+  stop()
+})
+
+it('falls back to Overview when the default tab needs a workspace folder and the chat has none', () => {
+  $shellChoice.set(true)
+  $currentCwd.set('')
+  setRightPanelDefaultTab('files')
+  const stop = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { placement: 'right', uncloseable: true },
+    render: () => null
+  })
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
+  setTreePaneHidden('portal-overview', true)
+  setTreePaneHidden('files', true)
+
+  expect(toggleDeveloperToolPanel()).toBe(true)
+  expect(isPaneVisible('portal-overview')).toBe(true)
+  expect(isPaneVisible('files')).toBe(false)
   stop()
 })
 it('docks tool-panel plugin panes (e.g. Bot Screen) into the right-hand tool panel in Portal and main workspace in Classic', async () => {

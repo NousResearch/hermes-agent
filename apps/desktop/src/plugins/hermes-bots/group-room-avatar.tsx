@@ -5,12 +5,28 @@ import { isBackfilledFacePng } from './avatar-image'
 import type { CanonicalRoomMember } from './canonical-groups'
 import { $botMeta, $lastRoster } from './data'
 import { botRosterMeta, resolveBotConnectionRoute } from './routing'
+import type { RosterRow } from './types'
 
 interface RoomBotAvatarProps {
   connectionId?: string
   member?: CanonicalRoomMember
   name: string
   size?: number
+}
+
+/** The roster row for a member on another machine, matched by its pinned machine and target profile. */
+export function peerMemberRow(member: CanonicalRoomMember | undefined, roster: readonly RosterRow[]): RosterRow | undefined {
+  const target = member?.target
+
+  if (target?.kind !== 'peer') {
+    return undefined
+  }
+
+  return roster.find(row => {
+    const route = resolveBotConnectionRoute(row).route
+
+    return route && `install:${row.installId}` === target.installation_id && route.targetProfile === target.profile
+  })
 }
 
 /** A bot's face from its Bot Mode appearance (custom image/pet, else its shape + color). */
@@ -22,11 +38,7 @@ export function RoomBotAvatar({ connectionId, member, name, size = 24 }: RoomBot
 
   if (target?.kind === 'peer') {
     // The room's profile/handle can be renamed locally; only its pinned machine and target profile identify the peer.
-    const bot = roster.find(row => {
-      const route = resolveBotConnectionRoute(row).route
-
-      return route && `install:${row.installId}` === target.installation_id && route.targetProfile === target.profile
-    })
+    const bot = peerMemberRow(member, roster)
 
     own = bot ? botRosterMeta(bot, meta) : undefined
   } else if (connectionId && member && (!target?.kind || target.kind === 'local')) {

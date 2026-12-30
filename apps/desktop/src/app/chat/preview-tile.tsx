@@ -413,7 +413,13 @@ export function watchPreviewTiles(): void {
     }
 
     revealTreePane(paneId)
-    togglePaneReveal(paneId, 'open')
+
+    if (!togglePaneReveal(paneId, 'open')) {
+      // An agent's open: the page starts behind the closed sheet, for the agent's next call to act on.
+      $offscreenPreviewOpen.set({ id: request.id })
+
+      return
+    }
 
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => {
@@ -596,7 +602,7 @@ function closePreviewTile(tabId: string, close: (tabId: string) => void) {
 
   // A page opened into the side panel must leave a usable panel behind:
   // closing its last page fronts the pinned Overview rather than an empty
-  // strip (a visible sibling tool stays put). Below wide the sheet just goes, and the layout keeps its state.
+  // strip (a visible sibling tool stays put). Below wide the sheet picks its next tab.
   if (wasInPanel && lastDocked && !$narrowViewport.get() && !$developerToolShown.get()) {
     openOverviewPane()
     revealTreePane(OVERVIEW_PANE_ID)

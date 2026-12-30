@@ -686,7 +686,8 @@ export function setFileBrowserOpen(open: boolean) {
   $fileBrowserOpen.set(open)
   setTreeSideCollapsed(fileBrowserSide(), !open)
 
-  if (open && !showsInSheet(FILE_BROWSER_PANE_ID)) {
+  // The tree knows the pane as 'files'; FILE_BROWSER_PANE_ID keys its size.
+  if (open && !showsInSheet('files')) {
     restoreMinimizedTreeSide(fileBrowserSide())
     restoreHiddenTreeSideTabs(fileBrowserSide())
   }

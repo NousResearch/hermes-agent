@@ -28,7 +28,7 @@ import { usePortalShell } from '@/store/shell-variant'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
-import { $narrowOverlayPaneIds } from '../../narrow-overlay-state'
+import { $narrowOverlayPaneIds, $shownOverlayPane } from '../../narrow-overlay-state'
 import { NO_PANE_GROUP } from '../../pane-visibility'
 import { allPaneIds, findGroupOfPane, group, type GroupNode, type LayoutNode } from '../model'
 import {
@@ -45,6 +45,9 @@ import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { fixedTrackSize, paneChrome, type TrackContext } from './track-model'
 import { useZoneHeader } from './zone-header-provider'
 
+/** A zone as the overlay draws it: open, however it is folded in the docked layout. */
+const opened = (zone: GroupNode): GroupNode => (zone.minimized ? { ...zone, minimized: undefined } : zone)
+
 /** The width a revealed narrow overlay sizes itself to: the SAME resolution
  *  the pane's zone uses while docked — declared max() refined by the live
  *  widthOverride of the zone's shown panes (fixedTrackSize) — so the overlay
@@ -58,7 +61,7 @@ export function narrowOverlayWidth(ctx: TrackContext, tree: LayoutNode | null, r
   }
 
   const zone = findGroupOfPane(tree, revealed.id)
-  const track = zone ? fixedTrackSize(zone, 'row', ctx) : null
+  const track = zone ? fixedTrackSize(opened(zone), 'row', ctx) : null
 
   return track ?? paneChrome(revealed).width ?? '18rem'
 }
@@ -167,7 +170,7 @@ interface OverlayStripProps {
 function OverlayStrip({ activeId, children, onUseTools, shown, zone }: OverlayStripProps) {
   const panes = useContributions('panes')
 
-  const { stripTrailing } = useZoneHeader(zone ?? NO_ZONE, {
+  const { stripTrailing } = useZoneHeader(zone ? opened(zone) : NO_ZONE, {
     active: activeId,
     isCollapsePane,
     paneFor: id => contributionById(panes, id),
@@ -289,10 +292,20 @@ export function NarrowOverlays() {
     // sheet on screen from its first entry: closeOpenSheet, the band's side buttons). Only the
     // revealed pane's own id closes the overlay on a native window, so the order is load-bearing.
     const ordered = active ? [active, ...visible.filter(p => p.id !== active.id)] : []
+    const before = [...$narrowOverlayPaneIds.get()]
     $narrowOverlayPaneIds.set(new Set(ordered.flatMap(p => [p.id, ...(paneChrome(p).revealAliases ?? [])])))
 
-    return () => $narrowOverlayPaneIds.set(new Set())
+    // The pane on show left (its tab closed): go on to a tab in front of its zone, else any, else close.
+    // Left armed, the overlay would come back by itself with the pane. One asked for before React has
+    // rendered it was not on show yet, and waits.
+    if (reveal && !active && before.includes(reveal.id)) {
+      const left = portal ? before.filter(id => collapsibles.some(p => p.id === id)) : []
+      const id = left.find(mate => tree && findGroupOfPane(tree, mate)?.active === mate) ?? left[0]
+      setReveal(id ? { ...reveal, id } : null)
+    }
   }, [narrow, solo, reveal, collapsibles, tree, portal])
+
+  useEffect(() => () => $narrowOverlayPaneIds.set(new Set()), [])
 
   // ⌘B / ⌘G's narrow branch dispatches the app's toggle-reveal event with the
   // REAL pane id — accept those via each contribution's revealAliases.
@@ -354,6 +367,11 @@ export function NarrowOverlays() {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || !isTopEscapeLayer(ESCAPE_PRIORITY.narrowOverlay)) {
+        return
+      }
+
+      // Nothing on show: the key is the chat's.
+      if (!$shownOverlayPane.get()) {
         return
       }
 

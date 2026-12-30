@@ -426,6 +426,59 @@ def test_delete_task(client):
     r = client.get(f"/api/plugins/kanban/tasks/{t['id']}")
     assert r.status_code == 404
 
+
+def test_delete_task_writes_attribution_audit_log(client, kanban_home):
+    """Item 87: a dashboard DELETE leaves a structured audit line naming the caller —
+    the DB-level AFTER DELETE triggers record WHAT/WHEN but cannot record WHO."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "to-delete"}).json()["task"]
+    r = client.delete(f"/api/plugins/kanban/tasks/{t['id']}", headers={"user-agent": "pytest-probe/1.0"})
+    assert r.status_code == 200
+
+    log_path = kanban_home / "logs" / "kanban-delete.log"
+    assert log_path.exists()
+    lines = log_path.read_text().splitlines()
+    assert len(lines) == 1
+    entry = json.loads(lines[0])
+    assert entry["event"] == "dashboard_delete_task"
+    assert entry["task_id"] == t["id"]
+    assert entry["board"] == ""
+    assert entry["client"]  # TestClient's synthetic peer address, but never empty
+    assert entry["user_agent"] == "pytest-probe/1.0"
+    assert entry["principal"]  # loopback fallback (host user or "dashboard"), never empty
+    assert isinstance(entry["pid"], int)
+    assert "ts" in entry
+
+
+def test_delete_task_audit_principal_is_verified_login_not_a_guess(kanban_home_env):
+    """A signed-in dashboard caller is attributed by their login, same rule as comments/
+    uploads/creates (``_dashboard_author``) — never by a client-supplied name, since DELETE
+    takes none."""
+    from types import SimpleNamespace
+    client = _client_with_session(SimpleNamespace(
+        display_name="Mani", email="mani@example.com", user_id="u-1", provider="nous", issuer=""))
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    r = client.delete(f"/api/plugins/kanban/tasks/{t['id']}")
+    assert r.status_code == 200
+
+    log_path = kanban_home_env / "logs" / "kanban-delete.log"
+    entry = json.loads(log_path.read_text().splitlines()[-1])
+    assert entry["principal"] == "Mani"
+
+
+def test_raw_sqlite_delete_leaves_no_attribution_audit_log(client, kanban_home):
+    """A DELETE that never passes through the route (raw SQL, no HTTP request) writes
+    nothing here — expected, and exactly the gap the DB-level AFTER DELETE triggers cover."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "raw-delete"}).json()["task"]
+    conn = kbc.connect()
+    try:
+        conn.execute("DELETE FROM tasks WHERE id = ?", (t["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+
+    log_path = kanban_home / "logs" / "kanban-delete.log"
+    assert not log_path.exists()
+
 # ---------------------------------------------------------------------------
 # Comments + Links
 # ---------------------------------------------------------------------------

@@ -7,9 +7,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from cron.scheduler_delivery import _THREAD_REPLY_CHAT_TYPE, _live_route_metadata
 from gateway.config import Platform, PlatformConfig
 from gateway.session import SessionSource, build_session_key
 from plugins.platforms.google_chat.threads import SessionSpaces
+from tests.cron.test_cron_relay_dm_origin_user_id import _target
 from tests.gateway import test_google_chat as _google_chat
 from tests.gateway.test_google_chat import _FakeHttpError, _make_chat_envelope
 from tests.gateway.test_handoff_thread_session_key import _handoff_destination
@@ -108,33 +110,47 @@ async def test_unstated_session_state_is_looked_up_once_and_again_after_it_expir
     assert await _thread_ids(adapter, c) == [None, None, c]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("state, expected", [("THREAD", {"spaces/S/threads/1"}), ("NOT_SUPPORTED", {None})])
-async def test_a_delivery_without_a_thread_stays_in_the_one_session_it_opens(adapter, state, expected):
-    """A long cron report with an attachment is one session, not one per message."""
-    adapter._get_space = AsyncMock(return_value={"name": "spaces/S", "sessionState": state})
+@pytest.fixture
+def opened(adapter):
+    """The thread each posted message lands in, in a DM where a message without one opens its own."""
+    adapter._get_space = AsyncMock(return_value={"name": "spaces/S", "sessionState": "THREAD"})
     adapter._session_spaces = SessionSpaces(adapter._get_space)
-    bodies = []
+    threads = []
 
     async def post(sync_fn, **_kwargs):
-        body = adapter._chat_api.spaces().messages().create.call_args.kwargs["body"] if sync_fn() is not None else {}
-        bodies.append(body)
-        thread = body.get("thread") or {"name": f"spaces/S/threads/{len(bodies)}"}
-        return {"name": f"spaces/S/messages/{len(bodies)}", "thread": thread}
+        sync_fn()
+        body = adapter._chat_api.spaces().messages().create.call_args.kwargs["body"]
+        threads.append((body.get("thread") or {"name": f"spaces/S/threads/{len(threads) + 1}"})["name"])
+        return {"name": f"spaces/S/messages/{len(threads)}", "thread": {"name": threads[-1]}}
 
     adapter._call_with_retry = post
+    return threads
+
+
+@pytest.mark.asyncio
+async def test_a_long_delivery_without_a_thread_is_one_session(adapter, opened):
     await adapter.send("spaces/S", "row\n" * 2000, metadata={"job_id": "j"})
-    await adapter.send_image("spaces/S", "https://example.com/chart.png")
-    assert len(bodies) == 3
-    assert "thread" not in bodies[0]
-    assert {(body.get("thread") or {}).get("name") for body in bodies[1:]} == expected
+    assert opened == ["spaces/S/threads/1"] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("earlier", ["report", "handoff", "user message"])
+async def test_an_unrelated_file_does_not_land_in_an_earlier_session(adapter, opened, earlier):
+    if earlier == "report":
+        await adapter.send("spaces/S", "briefing", metadata={"job_id": "j"})
+    elif earlier == "handoff":
+        await adapter.create_handoff_thread("spaces/S", "Hermes — report")
+    else:
+        await _thread_ids(adapter, "spaces/S/threads/A")
+    target = _target({"platform": "google_chat", "chat_id": "spaces/S"}, adapters={Platform("google_chat"): adapter})
+    _thread, _route_metadata, media_metadata = _live_route_metadata(target)
+    await adapter.send_image("spaces/S", "https://example.com/chart.png", metadata=media_metadata)
+    assert opened[-1] == f"spaces/S/threads/{len(opened)}"
 
 
 @pytest.mark.asyncio
 async def test_a_handoff_opens_a_session_that_its_reply_continues(adapter):
     """The cron seed and the reply in the opened thread share one session key; no thread without sessions."""
-    from cron.scheduler_delivery import _THREAD_REPLY_CHAT_TYPE
-
     adapter._get_space = AsyncMock(return_value={"name": "spaces/S", "sessionState": "THREAD"})
     adapter._session_spaces = SessionSpaces(adapter._get_space)
     opened = "spaces/S/threads/OPENED"

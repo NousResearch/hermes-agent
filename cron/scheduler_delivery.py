@@ -1317,7 +1317,7 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         # Leave named DM topics on the target so the router can resolve and refresh them (#80483).
         if route_thread_id and _named_dm_topic(t) is None:
             route_metadata["thread_id"] = route_thread_id
-        media_metadata = {"notify": t.notify_delivery}
+        media_metadata = {"job_id": job["id"], "notify": t.notify_delivery}
         if thread_id:
             media_metadata["thread_id"] = thread_id
 

@@ -330,7 +330,7 @@ def _thread_body(text: str, thread_id: Optional[str]) -> dict[str, Any]:
 
 
 def _opened_thread(result: SendResult) -> Optional[str]:
-    """The Chat session an unthreaded ``_create_message`` opened, if it did (``_track_outbound_thread``)."""
+    """The Chat session an unthreaded ``_create_message`` opened, if it did."""
     raw = getattr(result, "raw_response", None)
     return raw.get("thread_id") if isinstance(raw, dict) else None
 
@@ -1358,21 +1358,15 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 await asyncio.sleep(wait)
                 delay = min(delay * 2, _RETRY_MAX_DELAY)
 
-    async def _track_outbound_thread(self, chat_id: str, body: dict[str, Any], resp: dict[str, Any]) -> Optional[str]:
+    def _track_outbound_thread(self, chat_id: str, resp: dict[str, Any]) -> None:
         """Count the outbound destination thread so a later user "Reply in thread" on
-        the bot's message resolves as a known side-thread instead of main flow.
-        Returns the thread when an unthreaded message opened a new Chat session with it: what follows
-        without a thread of its own (a cron job's files) belongs in that session, not in another new one."""
+        the bot's message resolves as a known side-thread instead of main flow."""
         resp_thread = (resp.get("thread") or {}).get("name") or ""
         if chat_id and resp_thread:
             try:
                 self._thread_count_store.incr(chat_id, resp_thread)
             except Exception:
                 logger.debug("[GoogleChat] outbound thread-count incr failed", exc_info=True)
-            if "thread" not in body and await self._session_spaces.on(resp.get("space") or {"name": chat_id}):
-                self._last_inbound_thread[chat_id] = resp_thread
-                return resp_thread
-        return None
 
     async def _create_message(self, chat_id: str, body: dict[str, Any]) -> SendResult:
         """POST spaces/{space}/messages via REST (with retry), returning SendResult."""
@@ -1381,7 +1375,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
             lambda: self._chat_api.spaces().messages().create(**kwargs).execute(http=self._new_authed_http()),
             op_name="messages.create",
         )
-        opened = await self._track_outbound_thread(chat_id, body, resp)
+        self._track_outbound_thread(chat_id, resp)
+        # An unthreaded message opens a Chat session. Only the send that opened it may go on in it.
+        opened = (resp.get("thread") or {}).get("name") if "thread" not in body and await self._session_spaces.on(
+            resp.get("space") or {"name": chat_id}) else None
         return SendResult(success=True, message_id=resp.get("name"), raw_response={"thread_id": opened} if opened else None)
 
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
@@ -1685,7 +1682,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         create_kwargs = _create_kwargs(chat_id, _with_markup(body))
         try:
             resp = await asyncio.to_thread(lambda: chat_api.spaces().messages().create(**create_kwargs).execute())
-            await self._track_outbound_thread(chat_id, body, resp)
+            self._track_outbound_thread(chat_id, resp)
             return SendResult(success=True, message_id=resp.get("name"))
         except HttpError as exc:
             return SendResult(success=False, error=_exc_text(exc))

@@ -163,8 +163,10 @@ def test_archive_list_translates_the_folder_once_and_follows_home_and_backend_ch
         monkeypatch.setenv("TERMINAL_ENV", backend)
         calls.clear()
         text = results.archive_list_for_summary(set(names), [])
-        # An unknown backend returns the native host path, including its separators.
-        paths = [f"{root}/{name}" if root else str(tmp_path / folder / name) for name in names]
+        # Previously archived results must survive another compaction after a backend switch.
+        assert results.ordered_pruned_archive_refs([{"content": text}]) == names
+        assert results.strip_archive_list("summary" + text) == "summary"
+        paths = [f"{root}/{name}" if root else (tmp_path / folder / name).as_posix() for name in names]
         assert text.strip().split("\n") == [results.ARCHIVE_LIST_HEADING, *(f"- {path}" for path in paths)]
         assert len(calls) == 1  # not once per archive
 

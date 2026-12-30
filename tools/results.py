@@ -617,7 +617,8 @@ def _archive_stub_path(host_path: str) -> str | None:
     if _archive_backend() != "local":
         from terminal_backends.credential_files import to_agent_visible_cache_path
 
-        return to_agent_visible_cache_path(host_path)
+        path = to_agent_visible_cache_path(host_path)
+        return PurePath(host_path).as_posix() if path == host_path else path
     rel = Path(host_path).relative_to(get_hermes_home())
     return f"{PurePath(display_hermes_home()).as_posix()}/{rel.as_posix()}"
 
@@ -861,7 +862,7 @@ def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
             path = folder and folder + name
         else:
             path = _archive_stub_path(host_path)
-            if plain and (path is None or path == host_path or path.endswith("/" + name)):
+            if plain and (path is None or path.endswith("/" + name)):
                 folder, known = path and path[:-len(name)], True
         if path:
             paths.append(path)

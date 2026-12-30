@@ -227,10 +227,11 @@ export async function pollRunningMachine(id: string): Promise<void> {
   }
 }
 
-/** Re-read the other machines, each on its own, so none waits for another. */
-export async function readOtherMachines(): Promise<void> {
+/** Re-read the other machines, each on its own, so none waits for another. `fresh`: after a change, or
+ *  asked for by the person, so never the answer of a read already out. */
+export async function readOtherMachines({ fresh = false } = {}): Promise<void> {
   void refreshFleetRoster()
-  await Promise.all($otherMachines.get().map(row => pollMachineRoutines(row.id)))
+  await Promise.all($otherMachines.get().map(row => (fresh ? readMachineRoutines : pollMachineRoutines)(row.id)))
 }
 
 /** The other machines' routines while a surface showing them is mounted. */

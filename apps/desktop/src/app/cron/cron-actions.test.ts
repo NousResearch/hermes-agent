@@ -51,7 +51,7 @@ describe('triggerAndRefreshCronJobs', () => {
 
     await triggerAndRefreshCronJobs('job-1', 'all', 'tito')
 
-    expect(triggerCronJob).toHaveBeenCalledWith('job-1', { profile: 'tito' })
+    expect(triggerCronJob).toHaveBeenCalledWith('job-1', { listed: true, profile: 'tito' })
   })
 
   it('reports refresh failure separately after a successful trigger', async () => {

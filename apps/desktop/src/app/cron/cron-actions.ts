@@ -117,10 +117,9 @@ export async function triggerAndRefreshCronJobs(
   profile: 'all' | string,
   ownerProfile?: string
 ): Promise<CronTriggerRefreshResult> {
-  const named = ownerProfile?.trim() || (profile !== 'all' ? profile : undefined)
-  const { value: _value, ...result } = await mutateAndRefreshCronJobs(profile, () =>
-    triggerCronJob(jobId, named ? { profile: named } : undefined)
-  )
+  const owner = ownerProfile?.trim()
+  const scope = owner ? { listed: true as const, profile: owner } : profile !== 'all' ? { profile } : undefined
+  const { value: _value, ...result } = await mutateAndRefreshCronJobs(profile, () => triggerCronJob(jobId, scope))
 
   return result
 }

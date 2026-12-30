@@ -143,7 +143,7 @@ it('lists every machine’s routines and sends each action to the routine’s ow
   // Studio's default agent has the same name and the same job id as this device's.
   fireEvent.click(screen.getByRole('button', { name: /Backup check/ }))
   await waitFor(() => expect(requests.at(-1)).toMatchObject({ connectionId: 'studio' }))
-  expect(requests.at(-1)?.path).toBe('/api/cron/jobs/brief/runs?limit=20&profile=default')
+  expect(requests.at(-1)?.path).toBe('/api/cron/jobs/brief/runs?limit=20&profile=default&exact_profile=true')
 
   await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.actions.runNow })))
   await act(async () => fireEvent.click(screen.getByRole('button', { name: en.cron.pause })))

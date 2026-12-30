@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
-import { $apiRequestScope } from '@/api/client'
+import { $apiRequestScope, getApiRequestProfile } from '@/api/client'
 import type { CronJob, CronOwnerScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import {
@@ -77,11 +77,16 @@ export interface RoutineSource {
   ) => Promise<null | T>
 }
 
-/** Owner scope for a listed routine: the machine it was read from, and the agent that machine named. */
-function scopeFor(job: CronJob): CronOwnerScope {
+/** Owner scope for a listed routine: the machine it was read from (the window's route, where no saved
+ *  connection names it), and the agent that machine named. */
+export function scopeFor(job: CronJob): CronOwnerScope {
   const connectionId = normalizeRoutineConnectionId(job.connection_id)
 
-  return { ...(connectionId ? { connectionId, listed: true as const } : {}), profile: job.profile ?? null }
+  return {
+    ...(connectionId ? { connectionId } : { routeProfile: getApiRequestProfile() }),
+    listed: true,
+    profile: job.profile ?? null
+  }
 }
 
 const onWindowMachine = (connectionId: null | string | undefined) =>
@@ -202,7 +207,7 @@ function useAllRoutineSource(): RoutineSource {
   )
 
   const refresh = useCallback(async () => {
-    await Promise.all([refreshOwn(), readOtherMachines()])
+    await Promise.all([refreshOwn(), readOtherMachines({ fresh: true })])
   }, [refreshOwn])
 
   useRefreshHotkey(refresh)

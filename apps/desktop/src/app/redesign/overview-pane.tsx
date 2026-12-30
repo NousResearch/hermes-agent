@@ -286,7 +286,7 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
     const paused = routinePaused(job)
     const scope = {
       connectionId: connectionId ?? null,
-      ...(connectionId ? { listed: true as const } : {}),
+      listed: true as const,
       profile: targetProfile
     }
     const change = () => (paused ? resumeCronJob(job.id, scope) : pauseCronJob(job.id, scope))
@@ -357,6 +357,7 @@ interface OverviewRoutinesSectionProps {
   canCreate: boolean
   connectionId: null | string
   failed: boolean
+  loading: boolean
   onCreate: () => void
   onOpen: (job: CronJob) => void
   onOpenPage: () => void
@@ -371,6 +372,7 @@ function OverviewRoutinesSection({
   canCreate,
   connectionId,
   failed,
+  loading,
   onCreate,
   onOpen,
   onOpenPage,
@@ -437,7 +439,7 @@ function OverviewRoutinesSection({
               </button>
             </div>
           ) : (
-            <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
+            <p className="portal-overview-empty">{loading ? t.common.loading : t.cron.emptyTitleNew}</p>
           )
         ) : (
           routines.map(job => {
@@ -475,7 +477,7 @@ function OverviewPaneContent() {
   const runtimeId = useStore($activeSessionId)
   const ambientProfile = useStore($activeGatewayProfile)
   const owner = useChatOwner(focusedId)
-  const { authFailed: routinesAuthFailed, failed: routinesFailed, jobs: routines } = useAgentRoutinesState(owner)
+  const { authFailed: routinesAuthFailed, failed: routinesFailed, jobs: routines, loading: routinesLoading = false } = useAgentRoutinesState(owner)
   const items = useChatItems(focusedId, owner)
   const needs = useNeedsItems(runtimeId, focusedId)
   const status = useAgentStatus(owner.connectionId, runtimeId, focusedId, needs.length > 0)
@@ -590,6 +592,7 @@ function OverviewPaneContent() {
           canCreate={canCreateRoutine}
           connectionId={owner.connectionId ?? null}
           failed={routinesFailed}
+          loading={routinesLoading}
           onCreate={createRoutine}
           onOpen={openRoutine}
           onOpenPage={() => navigate(CRON_ROUTE)}

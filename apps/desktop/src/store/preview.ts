@@ -1,6 +1,8 @@
 import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
+import { togglePaneReveal } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $hiddenTreePanes,
@@ -1423,6 +1425,17 @@ function trackedPreviewTabMeta(
   }
 }
 
+const spared = (tab: PreviewTab | undefined, spare?: null | string) => (tab?.id === spare ? undefined : tab)
+
+/** Whether the user is looking at this tab. Below wide the redesign shows a page only in the sheet. */
+export function previewInView(tabId: string): boolean {
+  const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
+
+  return $portalShell.get() && $narrowViewport.get()
+    ? [...$narrowOverlayPaneIds.get()][0] === paneId
+    : isPaneVisible(paneId)
+}
+
 /** Open (or re-front) the tab for `target`. Re-opening an existing tab refreshes
  *  its target so a stale label/path can't outlive the thing it points at. The
  *  only way anything reaches a preview.
@@ -1448,7 +1461,10 @@ export function openPreview(
    *  whose stored session id has not bound yet). */
   ownerConnectionId?: null | string,
   /** Pin the tab, so a file of another chat shows in the one on screen. */
-  pin = false
+  pin = false,
+  /** An agent asked (open-agent-preview.ts): a narrow window opens no sheet for it, and the tab `spare`
+   *  names holds something typed and is not to be navigated. */
+  agent?: { spare?: null | string }
 ) {
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
@@ -1466,7 +1482,7 @@ export function openPreview(
 
   const existing =
     target.kind === 'url'
-      ? browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get())
+      ? spared(browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get()), agent?.spare)
       : target.kind === 'file'
         ? fileTabFor(tabsOnSameMachine(visible, owner ?? agentRuntimeId), target)
         : current.find(tab => tab.id === previewTabId(target))
@@ -1521,6 +1537,16 @@ export function openPreview(
     if (offscreen || !$visiblePreviewTabs.get().some(item => item.id === id)) {
       rememberActiveTab(owner, id)
       $offscreenPreviewOpen.set({ id })
+
+      return
+    }
+
+    if (agent && $portalShell.get() && $narrowViewport.get()) {
+      // Loads behind the sheet's door. The page in an open sheet stays the selected one.
+      const inView = $previewTabs.get().find(item => previewInView(item.id))?.id
+      $offscreenPreviewOpen.set({ id })
+      noteExplicitPreviewOpen(inView ?? id)
+      selectRightRailTab(inView ?? id)
 
       return
     }
@@ -1584,8 +1610,13 @@ export function openBrowserTab() {
 export function toggleBrowserTab() {
   const id = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())?.id ?? mintBrowserTabId()
 
-  if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
-    dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)
+  if (previewInView(id)) {
+    // Below wide only the sheet goes: the page keeps its place in the layout.
+    if ($portalShell.get() && $narrowViewport.get()) {
+      togglePaneReveal(`${PREVIEW_TILE_PREFIX}:${id}`, 'close')
+    } else {
+      dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)
+    }
 
     return
   }

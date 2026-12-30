@@ -826,7 +826,7 @@ def my_callback(session_id: str, user_message: str, assistant_response: str,
 
 **Use cases:** Syncing conversation data to an external memory system, computing response quality metrics, logging turn summaries, triggering follow-up actions.
 
-**Credentials:** `conversation_history` is not masked: message text and tool-call arguments can hold credentials, such as a token in a terminal command. Run the text through [`ctx.redact_text(text, force=True)`](../../developer-guide/plugins/index.md#redact-secrets-before-storing-or-sending-text) before your plugin stores or sends it.
+**Credentials:** `user_message`, `assistant_response` and `conversation_history` are not masked. Each can hold credentials: a token the user pasted, one the agent repeated, or one in the arguments or result of a tool call. Run the text through [`ctx.redact_text(text, force=True)`](../../developer-guide/plugins/index.md#redact-secrets-before-storing-or-sending-text) before your plugin stores or sends it. A [shell hook](#shell-hooks) gets the same unmasked fields under `extra` and has no `ctx`, so its script must mask or drop them itself.
 
 <a id="review_signals"></a>
 **`review_signals`** describes the counters behind Hermes' own background memory/skill review, so a plugin that does after-turn work can follow the user's self-learning cadence instead of counting tool calls itself. The hook fires before the review decision; the due flags are the exact values that decision then uses.
@@ -856,17 +856,24 @@ import httpx
 
 MEMORY_API = "https://your-memory-api.example.com"
 
-def sync_memory(session_id, user_message, assistant_response, **kwargs):
-    try:
-        httpx.post(f"{MEMORY_API}/store", json={
-            "session_id": session_id,
-            "user": user_message,
-            "assistant": assistant_response,
-        }, timeout=5)
-    except Exception:
-        pass  # best-effort
+def text_of(message):
+    """The text of a message; one with an attachment is a list of parts."""
+    if isinstance(message, str):
+        return message
+    return "\n".join(p["text"] for p in message or [] if p.get("type") == "text")
 
 def register(ctx):
+    def sync_memory(session_id, user_message, assistant_response, **kwargs):
+        try:
+            httpx.post(f"{MEMORY_API}/store", json={
+                "session_id": session_id,
+                # force: this text leaves the machine
+                "user": ctx.redact_text(text_of(user_message), force=True),
+                "assistant": ctx.redact_text(assistant_response, force=True),
+            }, timeout=5)
+        except Exception:
+            pass  # best-effort
+
     ctx.register_hook("post_llm_call", sync_memory)
 ```
 

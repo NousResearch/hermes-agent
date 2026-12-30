@@ -48,6 +48,7 @@ from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import config_exists
 from hermes_cli.terminal_env import apply_terminal_env
+from gateway.provider_billing_reply import spent_balance_reply
 from gateway.run_common import _csv_or_list_to_set
 from gateway.response_filters import storage_failure_reply
 from gateway.run_resume_evidence import unanswered_tool_calls_record
@@ -640,11 +641,9 @@ def _rate_limit_reply(text: str) -> str:
 
 
 def _gateway_provider_error_reply(text: str) -> str:
-    """Map raw provider/API errors to a short user-safe Telegram reply."""
-    for pattern, reply_key in _PROVIDER_ERROR_REPLIES:
-        if pattern.search(text):
-            return _rate_limit_reply(text) if pattern is _GATEWAY_RATE_LIMIT_RE else t(reply_key)
-    return t("gateway.errors.provider_kept_failing")
+    """Map raw provider/API errors to a short user-safe Telegram reply. A spent balance goes first: its text often says "quota" too."""
+    key = next((key for pattern, key in _PROVIDER_ERROR_REPLIES if pattern.search(text)), "gateway.errors.provider_kept_failing")
+    return spent_balance_reply(text) or (_rate_limit_reply(text) if key == "gateway.errors.rate_limited" else t(key))
 
 
 # Provider/API failure envelope preambles (not ordinary assistant prose), anchored at line start.

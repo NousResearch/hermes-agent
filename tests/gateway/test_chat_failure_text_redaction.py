@@ -10,6 +10,7 @@ import pytest
 from agent.compaction.context_compressor import ContextCompressor
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult, cache_image_from_bytes
+from gateway.run import _sanitize_gateway_final_response
 from gateway.session import SessionSource
 from gateway.slash_commands_session import _manual_compression_reply_lines
 from hermes_constants import get_hermes_home
@@ -315,6 +316,46 @@ async def test_side_question_provider_error_becomes_the_category_reply():
     text = await _btw_text(side_effect=error)
     assert "which key?" in text and "/login" in text and "HTTP 401" not in text and "llm.internal.test" not in text, text
     assert str(error) in await _btw_text(side_effect=error, platform=Platform.WEBHOOK)
+
+
+def _status_error(status: int, message: str, **fields) -> RuntimeError:
+    """Worded as the OpenAI and Anthropic SDKs word a refused request."""
+    return RuntimeError(f"Error code: {status} - " + str({"error": {"message": message, **fields}, "user_id": "user_TEST4411"}))
+
+
+OPENAI_QUOTA = "You exceeded your current quota, please check your plan and billing details."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    _status_error(402, "Insufficient credits. Add more using https://openrouter.ai/settings/credits", code=402),
+    _status_error(402, "This request requires more credits, or fewer max_tokens.", code=402),
+    _status_error(402, "Insufficient Balance", type="unknown_error", code="invalid_request_error"),
+    _status_error(400, "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing.",
+                  type="invalid_request_error"),
+    _status_error(429, OPENAI_QUOTA, code="insufficient_quota"),
+    _status_error(403, "Workspace monthly budget of $30.00 exceeded. Contact your org admin.", code=403),
+], ids=["openrouter", "openrouter-max-tokens", "deepseek", "anthropic", "openai", "openrouter-budget"])
+async def test_side_question_says_that_the_balance_is_used_up(error):
+    text = await _btw_text(side_effect=error)
+    assert "balance or quota is used up" in text and "/model" in text, text
+    assert "Error code" not in text and "user_TEST4411" not in text and "http" not in text, text
+    # A normal turn that ends in the same raw error.
+    turn = _sanitize_gateway_final_response(Platform.TELEGRAM, str(error))
+    assert turn.startswith("⚠️ Your AI model service balance") and turn in text, turn
+    assert str(error) in await _btw_text(side_effect=error, platform=Platform.WEBHOOK)
+
+
+@pytest.mark.parametrize("error, reply", [
+    (_status_error(429, f"{OPENAI_QUOTA} Please retry in 34s."), "rate-limiting"),
+    (_status_error(402, "Usage limit reached, try again in 5 minutes"), "resets in"),
+    (_status_error(402, "Too many running requests", metadata={"reason": "in_flight_budget_exhausted"}), "kept failing"),
+    (_status_error(400, "The prompt is 402 tokens too long"), "kept failing"),
+    (_status_error(401, "Your account is deactivated"), "/login"),
+], ids=["retry-named", "window-named", "credit-on-hold", "402-tokens", "deactivated"])
+def test_an_error_that_is_not_about_a_spent_balance_keeps_its_reply(error, reply):
+    text = _sanitize_gateway_final_response(Platform.TELEGRAM, str(error))
+    assert reply in text and "balance" not in text, text
 
 
 @pytest.mark.asyncio

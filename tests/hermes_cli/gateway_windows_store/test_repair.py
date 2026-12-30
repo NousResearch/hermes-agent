@@ -93,6 +93,7 @@ def test_a_script_update_leaves_the_store_apps_working_login_item_alone(store, m
     """A script install and the Store app share one home: a script update used to rewrite the Store app's
     launcher files and then replace its task."""
     from hermes_cli import update_launch_files
+    from tests.hermes_cli.test_gateway_migrate_backends_windows import _lnk
 
     store.present.add(PER_PACKAGE_GATEWAY)
     name = f"Hermes_Gateway_{service.service_suffix(store.home)}"
@@ -120,10 +121,10 @@ def test_a_script_update_leaves_the_store_apps_working_login_item_alone(store, m
     monkeypatch.setattr(gateway_windows, "get_task_name", lambda: name)
     monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: cmd)
     monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
-    # A leftover Startup .vbs, whose launcher may be gone, must not stand in for the undescribed task.
+    # A leftover Startup entry, here one of another home, must not stand in for the undescribed task.
     startup = tmp_path / "Startup"
     startup.mkdir()
-    (startup / f"{name}.vbs").write_text("leftover", encoding="utf-16")
+    (startup / f"{name}.lnk").write_bytes(_lnk(r"C:\other\pythonw.exe", r'--startup "C:\other\Hermes_Gateway.launcher.json"'))
     monkeypatch.setattr(gateway_windows, "get_startup_entry_path", lambda: startup / f"{name}.lnk")
     monkeypatch.setattr(gateway_windows, "_legacy_startup_entry_path", lambda: startup / f"{name}.cmd")
     replaced = []
@@ -138,8 +139,10 @@ def test_a_script_update_leaves_the_store_apps_working_login_item_alone(store, m
     assert replaced == ([] if alias_on or not described else [name])
 
 
-@pytest.mark.parametrize("vbscript, python_exists, starts", [(True, True, True), (True, False, False), (False, True, False)])
-def test_a_legacy_task_that_cannot_run_is_not_a_working_login_item(store, monkeypatch, tmp_path, vbscript, python_exists, starts):
+@pytest.mark.parametrize("vbscript, python_exists, verified, starts", [
+    (True, True, True, True), (True, False, True, False), (False, True, True, False), (True, True, False, False)])
+def test_a_legacy_task_not_known_to_run_is_not_a_working_login_item(
+        store, monkeypatch, tmp_path, vbscript, python_exists, verified, starts):
     """An update removes Startup entries beside a task only when that task reaches the gateway."""
     as_unpackaged(monkeypatch)
     python = tmp_path / "venv" / "python.exe"
@@ -151,7 +154,8 @@ def test_a_legacy_task_that_cannot_run_is_not_a_working_login_item(store, monkey
     monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway")
     monkeypatch.setattr(gateway_windows_store, "vbs_runtime_available", lambda: vbscript)
     monkeypatch.setattr(gateway_windows_store, "_registered_launcher_info", lambda _home, _name: (vbs, "wscript.exe"))
-    monkeypatch.setattr(gateway_windows_store, "_read_launcher_file", lambda path: (path, str(store.home), str(python)))
+    monkeypatch.setattr(gateway_windows_store, "_read_launcher_file",
+                        lambda path: (path, str(store.home), str(python)) if verified else None)
 
     assert gateway_windows_store.registered_task_can_start(store.home, "Hermes_Gateway") is starts
 

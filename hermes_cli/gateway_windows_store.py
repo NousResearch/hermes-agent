@@ -218,16 +218,15 @@ def _registered_task_command(xml: str) -> str | None:
 
 
 def _registered_launcher_info(home: Path, task_name: str) -> tuple[Path | None, str | None]:
-    """``(launcher_path, task_command)`` from the active Scheduled Task or Startup entry."""
+    """``(launcher_path, task_command)`` from the active Scheduled Task or Startup entry. Both ``None`` for
+    a task Windows does not describe: a Startup entry beside it says nothing about what the task runs."""
     from hermes_cli.gateway_runtime_service_identity import windows_task_launcher_path
 
     w = _w()
-    xml = None
     with contextlib.suppress(OSError, RuntimeError):
         if w.is_task_registered():
             xml = w._query_scheduled_task_xml(task_name)
-    if xml:
-        return windows_task_launcher_path(xml), _registered_task_command(xml)
+            return (windows_task_launcher_path(xml), _registered_task_command(xml)) if xml else (None, None)
     safe = w._sanitize_filename(task_name)
     startup_entry = None
     with contextlib.suppress(OSError, RuntimeError):
@@ -401,9 +400,11 @@ def _starts_store_alias(launcher: Path) -> bool:
 
 
 def registered_task_can_start(home: Path, task_name: str) -> bool:
-    """Whether the registered task can reach the gateway at sign-in, so nothing beside it is needed."""
+    """Whether the registered task provably reaches the gateway at sign-in, so nothing beside it is needed.
+    A task or launcher that cannot be read or verified does not count."""
     registered, _command = _registered_launcher_info(home, task_name)
-    return autostart_problem() is None and not launcher_blocked(home, task_name, launcher_path=registered)
+    return (registered is not None and _read_launcher_file(registered) is not None
+            and autostart_problem() is None and not launcher_blocked(home, task_name, launcher_path=registered))
 
 
 def _exists(program: str) -> bool:

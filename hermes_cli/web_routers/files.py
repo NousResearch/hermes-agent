@@ -49,7 +49,8 @@ from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
-    _resolve_managed_path, _session_workspace, refuse_off_host_backend, save_in_place, saved_for_plugin_chat,
+    _resolve_managed_path, _session_workspace, is_sent_copy, opened_for_plugin_chat, refuse_off_host_backend,
+    save_in_place, saved_by_hermes,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
@@ -526,33 +527,20 @@ def _remote_fs_backend(path: str, profile: Optional[str]):
     """The SSH workspace reader for *path*, or None when this host owns it. The host's pastes and
     staged uploads are checked before the SSH machine is dialed, so they read back while that
     machine is down; every other path is the SSH machine's to answer (see ``_fs_backend``)."""
-    if _is_host_file(path, profile):
+    # {}: a session's relative path is not resolved here, so it never counts as a file of this host's own.
+    opened = opened_for_plugin_chat(path, profile, _configured_terminal_backend, {}, decode_fallback=False)
+    if _is_host_file(path if opened is None else opened, profile):
         return None
     return _fs_backend(profile) or refuse_off_host_backend(_configured_terminal_backend(profile), profile)
 
 
-def _is_sent_copy(path: str, profile: Optional[str]) -> bool:
-    """Whether *path* is this host's stored copy of something sent in chat: a file directly in the
-    profile's ``attachments/`` (``file.attach``), or a retained native input
-    (``<native_inputs_root>/<sha256>/<name>``), after resolving symlinks and ``..``. It says only
-    which machine a read goes to: it lifts no locked files root, and writes never ask it."""
-    from gateway.session_ingress_media import native_inputs_root
-
-    try:
-        target = Path(_file_url_path(path) if path.lower().startswith("file:") else path).resolve(strict=True)
-        with _config_profile_scope(profile):
-            attachments, native_inputs = get_hermes_home() / "attachments", native_inputs_root()
-        # Same identity rule as agent.image_replay._retained_data_url.
-        if target.parent.parent == native_inputs and re.fullmatch(r"[0-9a-f]{64}", target.parent.name):
-            return True
-        return target.parent == attachments.resolve(strict=True)
-    except (OSError, RuntimeError, ValueError):
-        return False
-
-
-def _remote_read_backend(path: str, profile: Optional[str]):
+def _remote_read_backend(
+    path: str, profile: Optional[str], session: Optional[dict] = None, managed: Optional[Request] = None,
+):
     """``_remote_fs_backend`` for reads, which also finds sent files' copies and files Hermes saved on this host."""
-    here = _is_sent_copy(path, profile) or saved_for_plugin_chat(path, profile, _configured_terminal_backend)
+    opened = opened_for_plugin_chat(path, profile, _configured_terminal_backend, session, managed=managed)
+    path = path if opened is None else opened
+    here = is_sent_copy(path, profile) or (opened and saved_by_hermes(opened, profile))
     return None if here else _remote_fs_backend(path, profile)
 
 
@@ -1053,7 +1041,8 @@ async def issue_file_ticket(payload: FileTicketRequest, request: Request):
             )
         else:
             # An SSH profile's clip is captured on its SSH machine; a host-staged file on this host.
-            authority = await _remote_file_authority(payload.path, payload.profile, owner, _remote_stream_target)
+            authority = await _remote_file_authority(
+                payload.path, payload.profile, owner, _remote_stream_target, session, request)
             path = payload.path
             if authority is None and (payload.session_id is not None or path.lower().startswith("file:")):
                 path = str(await _fs_download_path(path, payload.profile, payload.session_id, session=session))
@@ -1118,7 +1107,7 @@ async def stream_managed_file(
         target, size = await _ticketed_remote_target(authority, _remote_stream_target)
         return remote_media_response(request, authority.workspace, target, size, _fs_mime_type(Path(target)))
     if authority is None:
-        backend = await asyncio.to_thread(_remote_read_backend, path, profile)
+        backend = await asyncio.to_thread(_remote_read_backend, path, profile, session, request)
         if backend is not None:
             target, size = await asyncio.to_thread(_remote_stream_target, backend, path)
             return remote_media_response(request, backend, target, size, _fs_mime_type(Path(target)))
@@ -1341,7 +1330,7 @@ async def fs_read_text(
     )
     session = await _fs_owned_session(session_id, profile)
     # A staged paste or pick previews from this host, as read-data-url reads it back to send.
-    backend = await asyncio.to_thread(_remote_read_backend, path, profile)
+    backend = await asyncio.to_thread(_remote_read_backend, path, profile, session)
     if backend is not None:
         try:
             data, size, target = await asyncio.to_thread(
@@ -1643,7 +1632,7 @@ async def fs_read_data_url(
 ):
     from hermes_cli.web_server import _FS_DATA_URL_MAX_BYTES
     session = await _fs_owned_session(session_id, profile)
-    backend = await asyncio.to_thread(_remote_read_backend, path, profile)
+    backend = await asyncio.to_thread(_remote_read_backend, path, profile, session)
     if backend is not None:
         try:
             target, _size = await asyncio.to_thread(_remote_download_target, backend, path)
@@ -1801,7 +1790,7 @@ async def fs_stat(
 ):
     """Return lightweight change metadata for a readable file without reading its bytes."""
     session = await _fs_owned_session(session_id, profile)
-    backend = await asyncio.to_thread(_remote_read_backend, path, profile)
+    backend = await asyncio.to_thread(_remote_read_backend, path, profile, session)
     if backend is not None:
         target, size, stamp = await asyncio.to_thread(_remote_stat_target, backend, path)
         return JSONResponse(
@@ -1857,11 +1846,11 @@ def _remote_stream_target(backend, path: str) -> tuple[str, int]:
 
 
 async def _remote_file_authority(
-    path: str, profile: Optional[str], owner: Path, inspect,
+    path: str, profile: Optional[str], owner: Path, inspect, session: Optional[dict], managed: Optional[Request] = None,
 ) -> Optional[file_tickets.FileAuthority]:
     """A ticket's authority for *path* on the profile's SSH workspace, checked by *inspect*
     (download's or the stream's rules), or None when this host owns the path."""
-    backend = await asyncio.to_thread(_remote_read_backend, path, profile)
+    backend = await asyncio.to_thread(_remote_read_backend, path, profile, session, managed)
     if backend is None:
         return None
     target, _size = await asyncio.to_thread(inspect, backend, path)
@@ -1901,7 +1890,7 @@ async def _fs_download_authority(
     profile's SSH workspace when it has one, else on this host under the same read rules."""
     from hermes_constants import named_profile_home
 
-    remote = await _remote_file_authority(path, profile, owner, _remote_download_target)
+    remote = await _remote_file_authority(path, profile, owner, _remote_download_target, session)
     if remote is not None:
         return remote
     local = await _fs_download_path(path, profile, session_id, session=session)
@@ -1952,7 +1941,7 @@ async def fs_download(
     authority = getattr(getattr(request, "state", None), "file_ticket_authority", None)
     if authority is not None:
         return await _ticketed_fs_download(request, authority, profile)
-    backend = await asyncio.to_thread(_remote_read_backend, path, profile)
+    backend = await asyncio.to_thread(_remote_read_backend, path, profile, session)
     if backend is not None:
         target, size = await asyncio.to_thread(_remote_download_target, backend, path)
         return _remote_download_response(request, backend, target, size)

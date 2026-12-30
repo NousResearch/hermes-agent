@@ -149,7 +149,7 @@ _SAVED = ["cache/generated/images/a.png", "cache/generated/videos/a.mp4", "cache
           "cache/web/page.md", "cache/exec/out.txt", "cache/delegation/live/d1/task-0.log",
           "cache/terminal-output/out-1.log", "cache/blocked-scripts/blocked-1.sh", "downloads/connectors/sheet.csv",
           "cache/spillover/call_1.txt", "cache/pruned/s_tool.json", "cache/computer_use/elements_1.json",
-          "composer-pastes/paste.txt"]
+          "composer-pastes/paste.txt", "cron/output/job1/2026-12-30.md", "kanban/attachments/t_1/plan.pdf"]
 
 
 def _save(home: Path, name: str) -> Path:
@@ -177,6 +177,168 @@ def test_files_hermes_saved_on_this_machine_still_open(desk, monkeypatch, regist
     assert written.status_code == 501, written.text
     assert client.get("/api/fs/list", params={"path": str(saved.parent)}).status_code == 501
     assert saved.read_bytes() == b"SAVED BY HERMES"
+
+
+@pytest.fixture
+def chat(desk, monkeypatch):
+    """The id of a chat whose folder is the Hermes home, so a saved file has a relative name there. Its row is
+    given: the storage guard takes a store under this test's ``~/.hermes`` for the user's own."""
+    from hermes_cli.web_routers import sessions
+
+    home, _work, _client = desk
+
+    async def row(session_id, profile=None):
+        return {"id": session_id, "cwd": str(home)}
+
+    monkeypatch.setattr(sessions, "get_session_detail", row)
+    return "chat"
+
+
+def _spellings(home: Path, name: str) -> dict[str, str]:
+    absolute = str(home / name)
+    return {"tilde": f"~/.hermes/{name}", "padded": f" {absolute} ", "encoded": absolute.replace("shot", "%73hot"),
+            "relative": name}
+
+
+@pytest.mark.parametrize("name", ["cache/images/shot.png", "attachments/shot.png", "cache/web/shot.png"])
+@pytest.mark.parametrize("spelling", ["tilde", "padded", "encoded", "relative"])
+def test_a_saved_file_opens_however_the_chat_spells_it(desk, monkeypatch, registry, chat, name, spelling):
+    """Hermes itself names its cache as ``~/.hermes/cache`` to such a backend, and the chat repeats it."""
+    home, _work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    _save(home, name)
+    query = {"path": _spellings(home, name)[spelling], "session_id": chat}
+
+    for route in ("/api/fs/read-text", "/api/fs/read-data-url", "/api/fs/stat", "/api/fs/download"):
+        response = client.get(route, params=query)
+        assert response.status_code == 200, (route, response.text)
+    assert client.get("/api/fs/download", params=query).content == b"SAVED BY HERMES"
+
+
+def test_a_saved_file_that_is_gone_is_not_found(desk, monkeypatch, registry):
+    """As for every other backend: a swept image is missing, not out of reach."""
+    home, _work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    _save(home, "cache/images/kept.png")
+
+    gone = client.get("/api/fs/stat", params={"path": str(home / "cache" / "images" / "gone.png")})
+
+    assert gone.status_code == 404, gone.text
+
+
+def test_a_workspace_file_is_refused_however_it_is_spelled(desk, monkeypatch, registry, chat):
+    _home, work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+
+    for path in ("~/project/notes.txt", f" {work / 'notes.txt'} ", str(work / "%6eotes.txt"), "../project/notes.txt"):
+        for route in ("/api/fs/read-text", "/api/fs/stat", "/api/fs/download"):
+            response = client.get(route, params={"path": path, "session_id": chat})
+            assert response.status_code == 501, (route, path, response.text)
+
+
+@pytest.mark.platforms("posix")
+def test_the_file_that_opens_is_the_one_that_is_judged(desk, monkeypatch, registry):
+    """The routes drop the space at the end of a name, so a saved file named with one does not vouch for the
+    link of the same name without it."""
+    home, work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    padded = _save(home, "cache/images/a.txt ")
+    padded.with_name("a.txt").symlink_to(work / "notes.txt")
+
+    assert client.get("/api/fs/read-text", params={"path": str(padded)}).status_code == 501
+    saved = client.post("/api/fs/write-text", json={"path": str(padded), "content": "changed"})
+    assert saved.status_code == 501, saved.text
+    assert (work / "notes.txt").read_text(encoding="utf-8") == "THIS MACHINE'S NOTES"
+
+
+def test_a_pasted_file_saves_under_its_home_relative_name(desk, monkeypatch, registry):
+    home, _work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    pasted = _save(home, "cache/images/paste.txt")
+
+    saved = client.post("/api/fs/write-text", json={"path": "~/.hermes/cache/images/paste.txt", "content": "edited"})
+
+    assert saved.status_code == 200, saved.text
+    assert pasted.read_text(encoding="utf-8") == "edited"
+
+
+@pytest.mark.parametrize("path", ["cache/generated/videos/a.mp4", "~/.hermes/cache/generated/videos/a.mp4"])
+def test_a_saved_clip_plays_by_its_name_under_a_locked_files_root(desk, monkeypatch, registry, path):
+    """The stream route and its ticket resolve a name without a chat under the locked root."""
+    home, _work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    _save(home, "cache/generated/videos/a.mp4")
+    _save(home, "a.mp4")
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(home))
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+
+    assert client.get("/api/files/stream", params={"path": path}).content == b"SAVED BY HERMES"
+    minted = client.post("/api/files/ticket", json={"route": "stream", "path": path})
+    assert minted.status_code == 200, minted.text
+    played = client.get("/api/files/stream", params={"path": path, "ticket": minted.json()["ticket"]})
+    assert played.content == b"SAVED BY HERMES"
+    assert client.get("/api/files/stream", params={"path": "a.mp4"}).status_code == 501
+
+
+def test_a_download_ticket_finds_a_saved_file_by_its_relative_name(desk, monkeypatch, registry, chat):
+    home, _work, client = desk
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    _save(home, "cache/generated/images/a.png")
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+    query = {"path": "cache/generated/images/a.png", "session_id": chat}
+
+    minted = client.post("/api/files/ticket", json={"route": "download", **query})
+
+    assert minted.status_code == 200, minted.text
+    fetched = client.get("/api/fs/download", params={**query, "ticket": minted.json()["ticket"]})
+    assert fetched.content == b"SAVED BY HERMES"
+
+
+@pytest.mark.parametrize("path", ["~/.hermes/cache/images/shot.png", "cache/images/shot.png"])
+def test_an_ssh_machine_resolves_its_own_names(desk, monkeypatch, chat, path):
+    """``~`` and a relative name are the SSH machine's to resolve, also when this host has such a file."""
+    home, _work, client = desk
+    _save(home, "cache/images/shot.png")
+    _use_backend(monkeypatch, "ssh")
+    asked = []
+
+    class _Ssh:
+        def normalize(self, path):
+            return path
+
+        def stat_file(self, path):
+            asked.append(path)
+            return "/home/dev/shot.png", 3, "meta"
+
+    monkeypatch.setattr(files, "_fs_backend", lambda profile=None: _Ssh())
+
+    assert client.get("/api/fs/stat", params={"path": path, "session_id": chat}).json()["path"] == "/home/dev/shot.png"
+    assert asked == [path]
+
+
+def test_kanban_attachments_open_for_every_board_and_profile(desk, registry):
+    """The boards are shared: a named profile's chat names a file in the root's folder."""
+    home, _work, client = desk
+    runner = home / "profiles" / "runner"
+    runner.mkdir(parents=True)
+    (runner / "config.yaml").write_text("terminal:\n  backend: sandbox\n", encoding="utf-8")
+    _register(registry, "sandbox")
+    _save(home, "kanban/boards/ops/kanban.db")
+    attached = [_save(home, "kanban/attachments/t_1/a.txt"), _save(home, "kanban/boards/ops/attachments/t_2/b.txt")]
+    not_a_board = _save(home, "kanban/boards/stray/attachments/t_3/c.txt")
+
+    def opened(path):
+        return client.get("/api/fs/download", params={"path": str(path), "profile": "runner"}).status_code
+
+    assert [opened(path) for path in attached] == [200, 200]
+    assert opened(not_a_board) == 501 and opened(home / "kanban/boards/ops/kanban.db") == 501
 
 
 def test_the_saved_folders_open_nothing_else(desk, monkeypatch, registry):

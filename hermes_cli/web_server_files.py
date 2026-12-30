@@ -294,8 +294,9 @@ def _saved_file_dirs(home: Path) -> tuple[Path, ...]:
     """The folders of *home* (the active one) where Hermes itself saves files a chat then names, on this
     host whatever the terminal backend: those it hands to every backend (media, attachments, pastes, long
     tool results) and those it keeps here. Named one by one: the rest of ``cache/`` is not a chat's."""
+    from gateway.platforms.base_kanban_media import _kanban_attachment_roots
     from hermes_cli.home_layout import HomeLayout
-    from hermes_constants import get_hermes_dir
+    from hermes_constants import get_default_hermes_root, get_hermes_dir
     from terminal_backends.credential_files import _cache_dir_roots
 
     layout = HomeLayout.for_home(home)
@@ -307,30 +308,71 @@ def _saved_file_dirs(home: Path) -> tuple[Path, ...]:
         layout.exec_cache_dir, cache / "terminal-output",  # full output behind a shortened one
         get_hermes_dir("cache/computer_use", "computer_use_cache", home=home),  # full element lists
         cache / "blocked-scripts",  # a command too large to check, kept for the user to review
+        home / "cron" / "output",  # a cron job's saved runs, named in its failure message
+        *_kanban_attachment_roots(get_default_hermes_root(home=home)),  # shared by every profile
     )
 
 
-def saved_for_plugin_chat(path: str, profile: Optional[str], backend_of: Callable[[Optional[str]], str]) -> bool:
-    """Whether *path* is a file Hermes saved on this host (``_saved_file_dirs`` of *profile*) while the
-    profile's terminal backend (*backend_of* it) is a plugin, whose own files the routes may refuse. Judged
-    after resolving symlinks and ``..``. It says only that a read is this host's to answer: it lifts no
-    credential guard and no locked files root, and writes never ask it. Built-in backends keep their own
-    routing."""
-    from hermes_cli.config import get_hermes_home
-    from hermes_cli.web_server_profiles import _config_profile_scope
+def opened_for_plugin_chat(
+    path: str, profile: Optional[str], backend_of: Callable[[Optional[str]], str], session: Optional[dict] = None,
+    *, managed: Optional[Request] = None, decode_fallback: bool = True,
+) -> Optional[str]:
+    """The file of this host a route looks up for *path*, links followed, when *profile*'s terminal backend
+    (*backend_of* it) is a plugin; ``""`` when the route refuses *path*. Who owns a file is judged on this, never on the
+    request's spelling (``~/``, relative, percent-encoded, padded). None for a built-in backend: an SSH machine
+    resolves ``~`` and relative paths itself. *session* and *decode_fallback* are what the route resolves with;
+    *managed* is the request of a route that, without a session, resolves by the managed files rules."""
     from terminal_backends.config import _BUILTIN_BACKENDS
 
     try:
-        native = Path(_file_url_path(path) if path.lower().startswith("file:") else path)
-        if not native.is_absolute():
-            return False
-        target = native.resolve(strict=True)  # first: a path that is not on this host needs no config read
         if backend_of(profile) in _BUILTIN_BACKENDS:
-            return False
+            return None
+    except HTTPException:  # an unknown profile: ``_fs_backend`` refuses it, as it does for every path
+        return None
+    try:
+        if managed is not None and session is None and not path.lower().startswith("file:"):
+            opened = _resolve_managed_path(path, managed, create_root=False)[1]
+        else:
+            cwd = None if session is None else session.get("cwd") or ""
+            opened = _fs_path(path, cwd=cwd, decode_fallback=decode_fallback)
+        return str(opened)
+    except (HTTPException, OSError, RuntimeError, ValueError):
+        return ""
+
+
+def is_sent_copy(path: str, profile: Optional[str]) -> bool:
+    """Whether *path* is this host's stored copy of something sent in chat: a file directly in the
+    profile's ``attachments/`` (``file.attach``), or a retained native input
+    (``<native_inputs_root>/<sha256>/<name>``), after resolving symlinks and ``..``. It says only
+    which machine a read goes to: it lifts no locked files root, and writes never ask it."""
+    from gateway.session_ingress_media import native_inputs_root
+    from hermes_cli.config import get_hermes_home
+    from hermes_cli.web_server_profiles import _config_profile_scope
+
+    try:
+        target = Path(_file_url_path(path) if path.lower().startswith("file:") else path).resolve(strict=True)
+        with _config_profile_scope(profile):
+            attachments, native_inputs = get_hermes_home() / "attachments", native_inputs_root()
+        # Same identity rule as agent.image_replay._retained_data_url.
+        if target.parent.parent == native_inputs and re.fullmatch(r"[0-9a-f]{64}", target.parent.name):
+            return True
+        return target.parent == attachments.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def saved_by_hermes(target: str, profile: Optional[str]) -> bool:
+    """Whether *target*, a resolved path, is a file Hermes saved on this host (``_saved_file_dirs`` of
+    *profile*). It says only that a read is this host's to answer: it lifts no credential guard and no
+    locked files root, and writes never ask it."""
+    from hermes_cli.config import get_hermes_home
+    from hermes_cli.web_server_profiles import _config_profile_scope
+
+    try:
         with _config_profile_scope(profile):
             folders = _saved_file_dirs(get_hermes_home())
-        return any(target.is_relative_to(folder.resolve()) for folder in folders)
-    except (OSError, RuntimeError, ValueError):  # ValueError: a decoded NUL (``%00``)
+        return any(Path(target).is_relative_to(folder.resolve()) for folder in folders)
+    except (OSError, RuntimeError):
         return False
 
 

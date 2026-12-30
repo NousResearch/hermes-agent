@@ -1226,6 +1226,12 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
             if (da := DIRECT_ALIASES.get(alias_name)) and normalize_provider(da.provider) == "custom" and (
                     normalize_route_base_url(da.base_url) not in ("", normalize_route_base_url(pdef.base_url))):
                 st.target_provider = "custom"  # bare `custom` -> model.base_url's entry; elsewhere is its own route
+        elif alias_name == st.new_model.strip().lower():
+            # The typed text is the alias name itself (e.g. `fav --provider openrouter`).
+            # Resolve the alias's model id on the named provider instead of sending the
+            # short alias name as if it were a model id.
+            st.new_model = alias_model
+            st.resolved_alias = alias_name
     return None
 
 

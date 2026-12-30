@@ -240,7 +240,7 @@ class TestSwitchModelDirectAliasOverride:
         assert result.base_url == "http://localhost:11434/v1"
 
     @staticmethod
-    def _explicit_switch_to_provider_b(monkeypatch, aliases, explicit="provider-b", extra_cfg=""):
+    def _explicit_switch_to_provider_b(monkeypatch, aliases, explicit="provider-b", extra_cfg="", typed="shared-model"):
         """``/model shared-model --provider provider-b`` against a real config.yaml, with the
         given direct aliases loaded. Only model validation is stubbed (no network)."""
         import os
@@ -261,7 +261,7 @@ class TestSwitchModelDirectAliasOverride:
             lambda *a, **kw: {"accepted": True, "persist": True, "recognized": True, "message": None})
         cfg = load_config()
         return ms.switch_model(
-            "shared-model", "provider-a", "old-model",
+            typed, "provider-a", "old-model",
             current_base_url="https://api-a.example.com/v1", current_api_key="sk-provider-a",
             explicit_provider=explicit, user_providers=cfg["providers"],
             custom_providers=cfg.get("custom_providers"))
@@ -300,6 +300,21 @@ class TestSwitchModelDirectAliasOverride:
         assert result.target_provider == "provider-b"
         assert result.new_model == "shared-model"
         assert result.resolved_via_alias == ""
+
+    def test_explicit_provider_resolves_typed_alias_name(self, monkeypatch):
+        """A short alias name typed with --provider must resolve to the alias's model id on
+        the named provider (e.g. `fav --provider openrouter`)."""
+        from hermes_cli.model_switch import DirectAlias
+
+        result = self._explicit_switch_to_provider_b(monkeypatch, {
+            "fav": DirectAlias("other-vendor/shared-model", "provider-a",
+                               "https://api-a.example.com/v1"),
+        }, typed="fav")
+
+        assert result.success, result.error_message
+        assert result.target_provider == "provider-b"
+        assert result.new_model == "other-vendor/shared-model"
+        assert result.resolved_via_alias == "fav"
 
     def test_explicit_provider_prefers_its_own_alias_for_a_shared_model(self, monkeypatch):
         """Several aliases expose one model id: the one owned by the named provider wins,

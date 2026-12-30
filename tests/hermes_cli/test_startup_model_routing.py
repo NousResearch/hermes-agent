@@ -149,6 +149,13 @@ def test_startup_route_explicit_provider_keeps_model_when_alias_collides_with_it
     assert route is None
 
 
+def test_static_catalog_lists_opencode_go_deepseek_v41_flash():
+    """Cold start without a models.dev cache still recognizes opencode-go's model id."""
+    from hermes_cli.models import static_catalog
+
+    assert "deepseek-v4.1-flash" in static_catalog("opencode-go")
+
+
 def test_implicit_alias_does_not_hijack_model_served_by_current_provider(monkeypatch):
     monkeypatch.setattr(
         model_switch,

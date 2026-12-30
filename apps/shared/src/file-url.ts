@@ -107,6 +107,10 @@ export function isRootedPosixPath(path: string): boolean {
 
 const LINE_REFERENCE_RE = /(?::(\d+)(?:(?::\d+)|-(\d+))?|#L(\d+)(?:-L?(\d+))?)$/i
 
+// The number ending a web address (`localhost:5173`), or a file URL's query or named section
+// (`page.html?t=12:30`, `page.html#section:3`), is not a line.
+const NOT_A_LINE_RE = /^(?:https?:|file:[^?#]*(?:\?|#(?!L\d)))/i
+
 /** Lines of a file, counted from 1, both ends included. */
 export interface LineRange {
   end: number
@@ -122,7 +126,7 @@ export interface LineRange {
 export function lineReference(path: string): ({ path: string } & LineRange) | null {
   const match = LINE_REFERENCE_RE.exec(path)
 
-  if (!match?.index) {
+  if (!match?.index || NOT_A_LINE_RE.test(path)) {
     return null
   }
 

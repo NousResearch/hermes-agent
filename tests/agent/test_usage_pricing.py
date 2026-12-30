@@ -944,6 +944,10 @@ def test_a_cost_the_provider_reports_beats_the_price_table():
     result = priced({"cost": 1.234, "cost_details": {"upstream_inference_cost": 0.5}})
     assert (result.status, result.source, result.amount_usd, result.label) == (
         "actual", "provider_cost_api", Decimal("1.234"), "$1.23")
+    # With your own provider key OpenRouter's ``cost`` is its fee alone; the upstream bill comes on top.
+    byok = {"cost": 0.002, "is_byok": True, "cost_details": {"upstream_inference_cost": 0.04}}
+    assert priced(byok).amount_usd == Decimal("0.042")
+    assert priced({"cost": 0, "is_byok": True}).source != "provider_cost_api"
     assert priced({"cost": 0.02}, "gpt-5.4-mini", "openai-codex").status == "included"
     for bad in (None, "oops", float("nan"), float("inf"), -1, True):
         assert priced({"cost": bad}, "gemini-3.1-flash-lite", "google").status == "estimated", bad

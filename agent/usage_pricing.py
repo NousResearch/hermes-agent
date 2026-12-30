@@ -909,13 +909,17 @@ def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str
 
 
 def _provider_reported_cost(usage: CanonicalUsage) -> Optional[Decimal]:
-    """``usage.cost`` when the provider reported one (OpenRouter, Nous Portal, LiteLLM and other
-    OpenAI-compatible proxies): finite, non-negative and a real number, else None. OpenRouter's nested
-    ``cost_details.upstream_inference_cost`` is the upstream's price, not the customer's charge."""
-    cost = usage.raw_usage.get("cost") if isinstance(usage.raw_usage, dict) else None
-    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
+    """What the provider says the call cost (OpenRouter, Nous Portal, LiteLLM and other OpenAI-compatible
+    proxies), else None. ``usage.cost`` is the customer's charge, except on OpenRouter with your own provider
+    key (``is_byok``): there it is only the routing fee, and the upstream bills its price on top."""
+    raw = usage.raw_usage if isinstance(usage.raw_usage, dict) else {}
+    parts = [raw.get("cost")]
+    if raw.get("is_byok") is True:
+        details = raw.get("cost_details")
+        parts.append(details.get("upstream_inference_cost") if isinstance(details, dict) else None)
+    if any(isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c < 0 for c in parts):
         return None
-    return Decimal(str(cost))
+    return sum((Decimal(str(c)) for c in parts), Decimal(0))
 
 
 def estimate_usage_cost(

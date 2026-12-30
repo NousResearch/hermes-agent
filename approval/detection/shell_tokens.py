@@ -1,9 +1,24 @@
-"""Span-keeping shell word lexer for the approval detector's quoted-grep-operand handling.
+"""Shell word lexers of the approval detector: the words of one command segment, and a span-keeping
+one for quoted-grep-operand handling.
 
 Moved verbatim from :mod:`approval.detection.patterns` (size ratchet); see `_quoted_grep_pattern_spans` there.
 """
 
+import shlex
+
 from approval.detection.parser_budget import _scan_shell
+
+
+def _shell_segment_tokens(segment: str, start: int) -> list[str] | None:
+    """Tokenize an already-bounded command segment. ``None`` distinguishes malformed quoting from
+    an empty segment so callers can fail closed for a program-bearing option rather than silently
+    skip it."""
+    try:
+        lexer = shlex.shlex(segment[start:], posix=True, punctuation_chars="<>")
+        lexer.whitespace_split, lexer.commenters = True, ""
+        return list(lexer)
+    except ValueError:
+        return None
 
 
 def _backtick_end_from(segment: str, i: int) -> int | None:

@@ -7,16 +7,23 @@ projections put a verb that IS run back on that anchor:
   ``timeout 5``, ``command``, ``doas -u x``, a ``busybox`` / ``toybox`` applet selector ...), parsing each wrapper's own option grammar so an
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
-  ``env -S`` / ``--split-string`` and the ``-c`` / ``--command`` argument of ``su`` / ``runuser``,
-  plus wrapper-peeled spellings of ``sh -c`` payloads. Computed strings (``sh -c "$(...)"``,
-  ``echo cmd | sh``) and argv grammars such as ``find -exec`` are out of reach for a static scan.
+  ``env -S`` / ``--split-string``, the ``-c`` / ``--command`` argument of ``su`` / ``runuser`` / ``script``, ``watch``,
+  plus wrapper-peeled spellings of ``sh -c`` payloads, and the argv a ``find -exec`` / ``-execdir`` /
+  ``-ok`` / ``-okdir`` action runs. Computed strings (``sh -c "$(...)"``, ``echo cmd | sh``) are out
+  of reach for a static scan.
 
 This is heuristic hardening of the in-process approval floor, not a security boundary.
 """
 
+import functools
 import itertools
 import os
 import re
+
+from approval.detection.ansi_c import expand_ansi_c_quotes
+from approval.detection.env_split import _env_split_payload
+from approval.detection.parser_budget import _scan_shell
+from approval.detection.shell_tokens import _shell_segment_tokens
 
 # Adapted from Adolanium's wrapper-operand parser in #58643.
 _WRAPPER_WORDS = frozenset({
@@ -24,6 +31,8 @@ _WRAPPER_WORDS = frozenset({
     "command", "builtin", "nice", "ionice", "stdbuf", "timeout", "xargs",
     # From Yuan Li's wrapper list in #131590.
     "prlimit", "flock", "unbuffer", "screen",
+    # From Sora-bluesky's wrapper list in #71996; `runuser` runs an argv only with -u (_is_wrapper).
+    "systemd-run", "runuser",
 })
 
 # Positional words a wrapper reads before the program: `flock /tmp/x.lock reboot` locks the file first.
@@ -40,13 +49,21 @@ _WRAPPER_STR_OPERAND = {
     "env": {"-u", "-C", "-a", "-S",
             "--unset", "--chdir", "--argv0", "--split-string"},
     "exec": {"-a"},
-    "flock": {"-w", "-E", "--wait", "--timeout", "--conflict-exit-code"},
+    "flock": {"-w", "-E", "--wait", "--timeout", "--conflict-exit-code", "--start", "--length"},
     "prlimit": {"-p", "--pid", "-o", "--output"},
     "screen": {"-S", "-c", "-e", "-h", "-p", "-s", "-t", "-T"},
     "ionice": {"-c", "-p", "--class", "--pid"},
     "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
     "time": {"-f", "-o", "--format", "--output"},
     "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "watch": {"-n", "-q", "-s", "--interval", "--equexit", "--shotsdir"},
+    "runuser": {"-u", "-g", "-G", "-s", "-c", "-w", "--user", "--group", "--supp-group", "--shell", "--command",
+                "--session-command", "--whitelist-environment"},
+    "systemd-run": {"-H", "-M", "-C", "-u", "-p", "-E", "--host", "--machine", "--capsule", "--unit", "--property",
+                    "--description", "--slice", "--expand-environment", "--service-type", "--uid", "--gid", "--nice",
+                    "--working-directory", "--root-directory", "--setenv", "--output", "--json", "--job-mode",
+                    "--background", "--path-property", "--socket-property", "--timer-property", "--on-active",
+                    "--on-boot", "--on-startup", "--on-unit-active", "--on-unit-inactive", "--on-calendar"},
     "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
               "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars",
               "--process-slot-var"},
@@ -58,12 +75,19 @@ _WRAPPER_NUM_OPERAND = {
     "ionice": {"-n", "--classdata"},
 }
 
-# Lookup / query modes name a program without running it (`command -v reboot`, `ionice -p 1`).
+# Modes in which the wrapper runs no program: a lookup or query (`command -v reboot`, `ionice -p 1`), a config
+# check (`doas -C conf cmd`), or help and version output.
 _WRAPPER_QUERY_OPTIONS = {
     "command": {"-v", "-V"}, "ionice": {"-p", "--pid", "--pgid", "--uid"},
-    # `screen -r name` / `-x name` reattach to a session called name; they start no program (list modes:
-    # _SCREEN_LIST_RE).
-    "screen": {"-r", "-x"},
+    "doas": {"-C"},
+    "flock": {"-h", "--help", "-V", "--version"},
+    "prlimit": {"-p", "--pid", "-h", "--help", "-V", "--version"},
+    "runuser": {"-h", "--help", "-V", "--version"},
+    # `screen -r name` / `-x name` reattach to a session called name, `-Q` asks one a question; they start no
+    # program (list modes: _SCREEN_LIST_RE). `-X` is not here: `screen -X screen cmd` / `-X exec cmd` run cmd.
+    "screen": {"-r", "-x", "-Q"},
+    "systemd-run": {"-h", "--help", "--version"},
+    "xargs": {"--help", "--version"},
     # `sudo -k cmd` / `--reset-timestamp cmd` still run cmd; only these modes take no command.
     "sudo": {"-l", "--list", "-v", "--validate", "-K", "--remove-timestamp"},
 }
@@ -78,9 +102,16 @@ _SUDO_LONG_FLAGS = frozenset({
     "--reset-timestamp", "--non-interactive", "--preserve-groups", "--stdin", "--shell", "--version",
 })
 
-# A redirection before (or between) the words of a simple command (`2>/dev/null reboot`); not a heredoc or a
-# process substitution. Its target word follows.
-_LEADING_REDIRECT_RE = re.compile(r"[^\S\n]*+(?:\d+|&)?(?:>>|>&|>\||<>|<&|<<<|>|<)(?![<(])")
+# A redirection before (or between) the words of a simple command (`2>/dev/null reboot`, `<<EOF reboot`); not
+# a process substitution. Its target word (a heredoc's delimiter) follows.
+_LEADING_REDIRECT_RE = re.compile(r"[^\S\n]*+(?:\d+|&)?(?:>>|>&|>\||<>|<&|<<<|<<-?|>|<)(?![<(])")
+
+# A quoted Windows path to a program (`"C:\Program Files\x\tool.exe"`): its directory may hold spaces, which the
+# rules' unquoted path prefix cannot read. Group 2 is the file name.
+_QUOTED_WINDOWS_PROGRAM_RE = re.compile(r"""\s*(["'])[A-Za-z]:[\\/][^"'$`\n]*[\\/]([^"'$`\\/\s]+)\1(?=[\s;&|<>()]|$)""")
+
+# A line continuation next to a blank is a blank between words (`systemd-run --scope \` + newline).
+_BLANK_CONTINUATION_RE = re.compile(r"(?<=\s)\\\n|(?<!\\)\\\n(?=\s)")
 
 # GNU timeout durations: optional `+`, decimal/exponent, hex integer, inf/infinity, one s/m/h/d
 # suffix (`-` is rejected); the numeric options (nice -n, ionice -n, sudo -C) take a plain integer.
@@ -92,8 +123,28 @@ _WRAPPER_NUMBER_RE = re.compile(r"[+-]?\d+")
 _SU_VALUE_SHORT = frozenset("sgGwu")
 _SU_VALUE_LONG = frozenset({"--shell", "--group", "--supp-group", "--whitelist-environment", "--user"})
 _SU_COMMAND_LONG = frozenset({"--command", "--session-command"})
+# The same for util-linux `script`, which runs its -c string through the shell.
+_SCRIPT_VALUE_SHORT = frozenset("IOBTmEo")
+_SCRIPT_VALUE_LONG = frozenset({"--log-in", "--log-out", "--log-io", "--log-timing", "--logging-format", "--echo",
+                                "--output-limit"})
 
-_MAX_CARRIER_DEPTH = 3
+# Carriers nested deeper than this are not read: the scan reports them unread and the floors refuse.
+_MAX_CARRIER_DEPTH = 5
+
+# find's primaries that run a program on each match (findutils' insert_exec_ok). The program's argv
+# ends at a `;` word, or for -exec / -execdir at a `+` right after a `{}` word.
+_FIND_ACTIONS = {"-exec": True, "-execdir": True, "-ok": False, "-okdir": False}
+# findutils' and BSD find's primaries that own the next word, whatever it looks like (`-name -fprintf`). -newerXY
+# is matched by prefix; -fprintf also owns a format (_find_action_payloads).
+_FIND_OPERAND_PRIMARIES = frozenset(
+    "-Bmin -Bnewer -Btime -amin -anewer -atime -cmin -cnewer -context -ctime -files0-from -flags -fls -fprint"
+    " -fprint0 -fprintf -fstype -gid -group -ilname -iname -inum -ipath -iregex -iwholename -links -lname -maxdepth"
+    " -mindepth -mmin -mnewer -mtime -name -path -perm -printf -regex -regextype -samefile -size -type -uid -used"
+    " -user -wholename -xattrname -xtype".split())
+# As its first argument these make find print and exit. Further on, one may be another primary's operand.
+_FIND_INFO_OPTIONS = frozenset({"--help", "-help", "--version", "-version"})
+# Words that open, join or negate find expressions: never the program of an action.
+_FIND_EXPRESSION_WORDS = frozenset({"(", ")", "!", ","})
 
 
 def _short_bundle(base: str, word: str) -> tuple[str, str | None, str]:
@@ -179,6 +230,21 @@ def _is_leading_positional(base: str, word: str, remaining: int) -> bool:
     return remaining > 0 or (base == "timeout" and bool(_WRAPPER_DURATION_RE.fullmatch(word)))
 
 
+def _is_wrapper(command: str, base: str, pos: int, read_word) -> bool:
+    """Whether the program *base*, whose arguments start at *pos*, runs the argv after its options.
+    `runuser -u USER [--] CMD` does; without -u the first word is a login name (`runuser root -c ...`)."""
+    if base != "runuser":
+        return base in _WRAPPER_WORDS
+    while True:
+        _, pos, word = read_word(command, _skip_redirects(command, pos))
+        if not word.startswith("-") or word in ("-", "--"):
+            return False
+        if word.split("=", 1)[0] == "--user" or (word[1] != "-" and _short_bundle(base, word)[1] == "-u"):
+            return True
+        if "=" not in word and _option_kind(base, word):
+            pos = read_word(command, pos)[1]
+
+
 def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = None) -> int:
     """Offset where the real program after any leading wrappers begins (*start* when none). *wrappers*
     collects the offset of each wrapper word in the chain (not its option values)."""
@@ -207,7 +273,7 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
                 return ws if seen_prefix else start
             seen_prefix, pos = True, we
             continue
-        if base not in _WRAPPER_WORDS:
+        if not _is_wrapper(command, base, we, _read_shell_word):
             return ws if seen_prefix else start
         wrapper_start = ws if seen_prefix else start
         seen_prefix, pos = True, we
@@ -253,73 +319,213 @@ def _wrapper_prefix_end(command: str, start: int, wrappers: list[int] | None = N
 
 
 def strip_wrapper_prefixes(command: str) -> str:
-    """Blank every leading wrapper chain so the real verb sits at the ``_CMDPOS`` anchor."""
+    """Blank every leading wrapper chain so the real verb sits at the ``_CMDPOS`` anchor; a quoted Windows
+    program path is reduced to its file name."""
     from approval.detection.patterns import _iter_shell_command_starts, _splice
 
     # Starts are not discovered in offset order (`if` bodies come after later commands), so sort
     # and drop overlaps before splicing against the original offsets.
-    cuts = sorted(
-        (start, end) for start in _iter_shell_command_starts(command)
-        if (end := _wrapper_prefix_end(command, start)) > start
-    )
+    cuts, blanked = [], _BLANK_CONTINUATION_RE.sub("  ", command)  # same offsets
+    for start in _iter_shell_command_starts(command):
+        end = _wrapper_prefix_end(blanked, start)
+        if quoted := _QUOTED_WINDOWS_PROGRAM_RE.match(command, end):
+            cuts.append((start, quoted.end(), " " + quoted[2]))
+        elif end > start:
+            cuts.append((start, end, " "))
     edits, last_end = [], -1
-    for start, end in cuts:
+    for start, end, text in sorted(cuts):
         if start >= last_end:
-            edits.append((start, end, " "))
+            edits.append((start, end, text))
             last_end = end
     return _splice(command, edits)
 
 
-def _su_command_payload(args: list[str]) -> str | None:
-    """The ``-c`` / ``--command`` string of a ``su`` / ``runuser`` argv (getopt permutes, so it may
-    follow the user name), or None."""
-    index = 0
+def _su_command_payload(args: list[str], script: bool = False) -> str | None:
+    """The ``-c`` / ``--command`` string of a ``su`` / ``runuser`` (or *script*) argv (getopt permutes, so
+    it may follow the user name), or None. ``script [FILE] -- CMD ARGS`` joins the words into that string.
+    Help and version options before it run nothing; past the user name some systems hand them to the shell."""
+    value_short, value_long = (_SCRIPT_VALUE_SHORT, _SCRIPT_VALUE_LONG) if script else (_SU_VALUE_SHORT, _SU_VALUE_LONG)
+    index, positional = 0, False
     while index < len(args):
         token = args[index]
         index += 1
-        if token == "--":
+        if token in ("--help", "--version") and not positional:
             return None
+        if token == "--":
+            return " ".join(args[index:]) if script else None
         option, equals, value = token.partition("=")
         if option in _SU_COMMAND_LONG:
             return value if equals else (args[index] if index < len(args) else None)
-        if option in _SU_VALUE_LONG:
+        if option in value_long:
             index += 0 if equals else 1
             continue
         if not re.fullmatch(r"-[a-zA-Z].*", token):
+            positional = positional or not token.startswith("--")
             continue
         for offset, char in enumerate(token[1:], start=2):
             if char == "c":
                 return token[offset:] or (args[index] if index < len(args) else None)
-            if char in _SU_VALUE_SHORT:
+            if char in "hV" and not positional:
+                return None
+            if script and char == "t":
+                break  # `-t[FILE]`: only an attached value
+            if char in value_short:
                 index += 0 if token[offset:] else 1
                 break
     return None
 
 
+def _command_words(command: str) -> list[tuple[str, int, int]]:
+    """``(value, start, end)`` for each argv word of one bounded *command*. The value is the word as
+    the program receives it, quotes and escapes removed; a substitution stays whole and as written,
+    so a `;` or `)` inside `$(...)` or `$((...))` neither splits a word nor ends the list.
+    Redirections (`2>/dev/null`, `> out`) are the shell's, not the program's, and are left out."""
+    words, value, begin = [], [], None
+    for kind, i, j, quote in _scan_shell(command, subst="uq", brace=True):
+        if kind == "esc" and command[i + 1] == "\n":
+            continue  # a line continuation is gone before the shell splits words
+        if kind == "char" and quote is None and command[i].isspace():
+            if begin is not None:
+                words.append(("".join(value), begin, i))
+                value, begin = [], None
+            continue
+        # `\;>/dev/null`: an operator ends the word before it, except its own fd number.
+        if (kind == "char" and quote is None and (command[i] in "<>" or command.startswith("&>", i)) and begin is not None
+                and not re.fullmatch(r"(?:\d+|&)?[<>]*", command[begin:i])):
+            words.append(("".join(value), begin, i))
+            value, begin = [], None
+        if begin is None:
+            begin = i
+        if kind == "esc":
+            # In double quotes a backslash escapes only $ ` " \ and stays before anything else.
+            value.append(command[i + 1] if quote is None or command[i + 1] in '$`"\\' else command[i:j])
+        elif kind != "quote":
+            value.append(command[i:j])
+    if begin is not None:
+        words.append(("".join(value), begin, len(command)))
+    argv, target = [], False
+    for word in words:
+        if target:
+            target = False  # the file a bare `>` or `2>` names
+        elif redirect := _LEADING_REDIRECT_RE.match(command, word[1], word[2]):
+            target = redirect.end() == word[2]
+        else:
+            argv.append(word)
+    return argv
+
+
+def _owns_next_word(word: str) -> bool:
+    return word in _FIND_OPERAND_PRIMARIES or word.startswith("-newer")
+
+
+def _argv_source(command: str, words: list[tuple[str, int, int]]) -> str:
+    """The source text of *words*, without the redirections between them (`git >/tmp/out push`)."""
+    return " ".join(command[start:end] for _, start, end in words)
+
+
+def _find_action_payloads(command: str):
+    """The source text of the program and arguments each action of one bounded find *command* runs.
+    find runs that argv itself, so its first word sits at a command position. The operand of a known
+    primary is skipped (`-name -exec -o ...`). One of a primary not listed here is followed by an
+    expression word, never a program; an action word followed by anything else makes find reject the
+    command, so reading it as an action only refuses what would not run. find rejects the whole
+    command when an action has no program or no terminator, so nothing after one is read."""
+    words = _command_words(command)  # words[0] is find
+    if len(words) > 1 and words[1][0] in _FIND_INFO_OPTIONS:
+        return
+    action = 1
+    while action + 1 < len(words):
+        name = words[action][0]
+        if _owns_next_word(name):
+            action += 2
+            # The format is skipped only where it would be read as a primary: in `-fprintf $OUT -exec cmd`
+            # the expansion may hold both words.
+            if name == "-fprintf" and action < len(words) and _owns_next_word(words[action][0]):
+                action += 1
+            continue
+        program, plus = action + 1, _FIND_ACTIONS.get(name)
+        if (plus is None or words[program][0].startswith("-")
+                or words[program][0] in _FIND_EXPRESSION_WORDS):
+            action += 1
+            continue
+        stop = program
+        while stop < len(words) and not (words[stop][0] == ";" or (
+                plus and words[stop][0] == "+" and words[stop - 1][0] == "{}")):
+            stop += 1
+        if stop in (program, len(words)):
+            return
+        yield _argv_source(command, words[program:stop])
+        action = stop + 1
+
+
+def _watch_payloads(command: str):
+    """What one bounded watch *command* runs: its words joined with blanks, read by `sh -c`; with -x the argv
+    itself, returned as written. Help and version options run nothing."""
+    words, index, argv, valueless_d = _command_words(command), 1, False, False
+
+    def read(first: int) -> str:
+        return _argv_source(command, words[first:]) if argv else " ".join(word[0] for word in words[first:])
+
+    while index < len(words) and (word := words[index][0]).startswith("-"):
+        index += 1
+        # -d owns the rest of its bundle and accepts any text there: `watch -dh cmd` and `-dn cmd` run cmd.
+        flags, attached, _ = ("" if word.startswith("--") else _short_bundle("watch", word)[0]).partition("d")
+        if word in ("--help", "--version") or "h" in flags or "v" in flags:
+            return
+        argv = argv or word == "--exec" or "x" in flags
+        if "=" not in word and _option_kind("watch", word):
+            if attached and not valueless_d and index < len(words):
+                if words[index][0].startswith("-"):
+                    continue
+                # `-dn 1 cmd` on a watch whose -d takes no value (busybox): the 1 is -n's. Read on that way too.
+                yield read(index)
+                valueless_d = True
+            index += 1
+    if index < len(words):
+        yield read(index)
+
+
+def _env_payloads(command: str):
+    if (tokens := _shell_segment_tokens(command, 0)) and (payload := _env_split_payload(tokens)):
+        yield payload
+
+
+def _su_payloads(command: str, script: bool = False):
+    if (tokens := _shell_segment_tokens(command, 0)) and (payload := _su_command_payload(tokens[1:], script)):
+        yield payload
+
+
+# Carrier name -> reader of one bounded command, yielding what that command runs.
+_CARRIER_READERS = {
+    "env": _env_payloads,
+    "find": _find_action_payloads,
+    "gfind": _find_action_payloads,
+    "runuser": _su_payloads,
+    "script": functools.partial(_su_payloads, script=True),
+    "su": _su_payloads,
+    "watch": _watch_payloads,
+}
+
+
 def _carried_payloads(command: str):
-    """Literal command strings that env -S, su -c, runuser -c or a shell -c would run."""
+    """Literal command strings that env -S, su -c, runuser -c, script -c, watch or a shell -c would run, and the
+    argv of each find action."""
     from approval.detection.patterns import (
-        _deobfuscate_shell_word_for_detection, _env_split_payload, _execution_flag_findings,
-        _iter_shell_command_word_spans, _iter_top_level_shell_segments, _shell_command_segment,
-        _shell_segment_tokens,
+        _deobfuscate_shell_word_for_detection, _execution_flag_findings, _iter_shell_command_word_spans,
+        _iter_top_level_shell_segments, _shell_command_segment,
     )
 
+    command = expand_ansi_c_quotes(command)  # `env -S $'cmd'`; `$';'` is find's `;`, as `$'-exec'` is its -exec
     for _, payload in _execution_flag_findings(command):
         if payload:
             yield payload
-    for segment in _iter_top_level_shell_segments(command):
+    for segment in _iter_top_level_shell_segments(command, whole_redirects=True):
         for start, _, word in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
-            if name not in ("env", "su", "runuser"):
-                continue
-            # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
-            # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
-            tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
-            if not tokens:
-                continue
-            payload = _env_split_payload(tokens) if name == "env" else _su_command_payload(tokens[1:])
-            if payload:
-                yield payload
+            if reader := _CARRIER_READERS.get(name):
+                # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
+                # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
+                yield from reader(_shell_command_segment(segment, start))
 
 
 def carried_command_variants(command: str, capped: list[str] | None = None):
@@ -346,14 +552,17 @@ def carried_command_variants(command: str, capped: list[str] | None = None):
                     seen.add(peeled)
                     nested.append(peeled)
         frontier = nested
+    if capped is not None:  # a carrier past the limit was not read: the caller must refuse, not pass it
+        capped.extend(source for source in frontier if any(p not in seen for p in _carried_payloads(source)))
 
 
 def hardline_detection_variants(command: str, capped: list[str] | None = None):
     """The shared detection variants plus the hardline-only command-position projections:
     exec wrappers (nice, timeout, command, doas ...) peeled using the original quote state so the
     verb lands on the _CMDPOS anchor, and literal command strings carried by env -S / su -c /
-    runuser -c / sh -c scanned as commands of their own. Kept out of the dangerous layer, whose
-    unanchored rules (pipe-to-shell sinks) would read a peeled `|| sudo bash` as `| bash`."""
+    runuser -c / sh -c / watch / find -exec scanned as commands of their own. Kept out of the dangerous
+    layer, whose unanchored rules (pipe-to-shell sinks) would read a peeled `|| sudo bash` as
+    `| bash`."""
     from approval.detection.patterns import _command_detection_variants
     from approval.detection.quoted_newlines import _mask_quoted_newlines
 

@@ -15,6 +15,7 @@ from approval.detection.patterns import (
     _MAX_EVAL_NESTING, _SHELL_NAMES_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
     _nested_payloads, _normalize_command_for_detection, _shell_command_segment, _shell_segment_tokens,
 )
+from approval.detection.wrappers import _carried_payloads, strip_wrapper_prefixes
 
 # Characters of projected payloads (env -S, -c, eval) the deny walk reads, per character of the command:
 # each payload is rescanned whole, so a chain of carriers (`env -S '${A}' ` repeated) is quadratic without it. One
@@ -40,18 +41,24 @@ def _deny_projection_variants(command: str, capped: list[str]):
     # Heredoc bodies are masked first, then ANSI-C expanded: `$'...'` inside a body is literal data.
     roots = list(dict.fromkeys(
         expand_ansi_c_quotes(source) for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=True)))
-    pending = [(source, 0) for source in roots]
+    pending, unmetered = [(source, 0) for source in roots], set(roots)
     seen, work = set(), _DENY_PROJECTION_WORK_PER_CHAR * len(command) + 1024
     while pending:
         source, eval_depth = pending.pop()
         if source in seen:
             continue
         seen.add(source)
-        if source not in roots:
+        if source not in unmetered:
             work -= len(source)
             if work < 0:
                 capped.append(source)
                 return
+        # The hardline floor's projections: the program behind a wrapper the word walk below has no grammar for
+        # (`doas`, `xargs`, `watch` ...; one copy per source, already paid for) and what `su -c` or a find action runs.
+        if (peeled := strip_wrapper_prefixes(source)) != source:
+            unmetered.add(peeled)
+            pending.append((peeled, eval_depth))
+        pending.extend((payload, eval_depth) for payload in _carried_payloads(source))
         for start, end, word in _iter_shell_command_word_spans(source):
             segment = _shell_command_segment(source, start)
             executable = _deobfuscate_shell_word_for_detection(word)

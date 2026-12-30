@@ -73,6 +73,7 @@ from agent.compaction._scaffolding import (
     close_todo_snapshot,
     has_scaffolding_flag,
     is_user_role_scaffolding,
+    live_wake_index,
     strip_stale_todo_snapshot_from_merge_prefix,
     without_merged_todo_snapshot,
 )
@@ -630,14 +631,14 @@ class HandoffAndInflightMixin:
         message that still has ``tool_calls`` outstanding means the run was
         interrupted mid-task and the instruction is still owed an answer.
 
-        Handoff carriers and synthetic scaffolding rows are excluded via the
-        same filter pair as ``_find_last_user_message_idx``, so an idle session
-        whose only user-role row is an inherited summary yields ``None`` and is
-        never re-animated (#80622).
+        Handoff carriers and scaffolding rows are excluded, so an idle session whose
+        only user-role row is an inherited summary yields ``None`` and is never
+        re-animated (#80622). A machinery wake counts only while it is the newest
+        user turn (``live_wake_index``); older notifications stay excluded (#92703).
         """
         from agent.compaction.conversation_compression import _is_real_user_message
 
-        last_user_idx = -1
+        last_user_idx = live_wake_index(messages)
         # Find the newest user message that carries at least one image part. We anchor on image-bearing user
         # messages (not all user messages) so a plain text follow-up after a big-image turn still strips the
         # old image — matching the problem kilocode#9434 set out to solve.
@@ -648,7 +649,7 @@ class HandoffAndInflightMixin:
         # body until the provider answers 413 -- and the 413 handler's recovery compaction lands right back
         # here and frees nothing, which is the wedge in #89938. Keep the newest tool image, since that is
         # the one the model is reasoning about, and drop every older one wherever it sits.
-        for i in range(len(messages) - 1, -1, -1):
+        for i in range(len(messages) - 1, last_user_idx, -1):
             msg = messages[i]
             # _is_real_user_message also rejects metadata-flagged scaffolding
             # (_todo_snapshot_synthetic, recovery nudges, ...) that
@@ -715,6 +716,9 @@ class HandoffAndInflightMixin:
             if self._is_real_user_turn(msg) and is_real_user_message(msg):
                 # A real request already follows the summary (a runtime nudge is not one).
                 return compressed
+        if live_wake_index(compressed[carrier_idx + 1:]) >= 0:
+            # So does a live machinery wake.
+            return compressed
 
         carrier = compressed[carrier_idx]
         carrier_text = _content_text_for_contains(carrier.get("content"))
@@ -1304,8 +1308,13 @@ def _handoff_carries_live_user_content(message: Any) -> bool:
     return isinstance(message, dict) and HandoffAndInflightMixin._strip_context_summary_handoff_message(message) is not None
 
 
-def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[str, Any]]]) -> bool:
-    """True when the next model call would be driven only by a handoff; trailing tool rows mean an in-flight exchange."""
+def reference_handoff_would_drive_next_model_call(
+    messages: Optional[list[dict[str, Any]]], turn_platform_id: Optional[str] = None
+) -> bool:
+    """True when the next model call would be driven only by a handoff; trailing tool rows mean an in-flight exchange.
+
+    ``turn_platform_id`` is the platform id of the message that started this turn, when it has one.
+    """
     if not messages:
         return False
 
@@ -1323,7 +1332,8 @@ def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[s
             last_driving_handoff = index
     if last_driving_handoff < 0:
         return False
-    for message in messages[last_driving_handoff + 1 :]:
+    following = messages[last_driving_handoff + 1 :]
+    for message in following:
         if not isinstance(message, dict):
             continue
         role = message.get("role")
@@ -1333,7 +1343,13 @@ def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[s
             or (is_compaction_summary_message(message) and _handoff_carries_live_user_content(message))
         ):
             return False
-    return True
+    # A machinery wake still owed its reply drives the call; an answered one leaves only the handoff, and so
+    # does an older event: its words can be the same as this turn's, its platform id cannot.
+    wake = HandoffAndInflightMixin._find_inflight_user_task(following)
+    if wake is None:
+        return True
+    wake_id = wake.get("platform_message_id") or wake.get("message_id")
+    return bool(wake_id and turn_platform_id) and wake_id != turn_platform_id
 
 
 # ─── Replay cleanup ──────────────────────────────────────────────────────────────────────────────────────

@@ -23,6 +23,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from agent.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX
 from run_agent import AIAgent
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -146,3 +149,44 @@ def test_preflight_runs_fourth_compaction_pass_at_cap_six(monkeypatch, tmp_path)
     assert len(compress_calls) == 6
 
 
+@pytest.mark.parametrize("replaced_at_turn_start", [False, True])
+def test_only_this_turns_notification_reaches_the_model_after_compaction(monkeypatch, tmp_path, replaced_at_turn_start):
+    """A completed reply carrying the summary must not swallow this wake, nor may an older copy replay (#160755)."""
+    agent = _make_agent(monkeypatch, tmp_path, max_attempts=2)
+    compressor, wake = agent.context_compressor, "The export is ready."
+    compressor.threshold_tokens = 100
+    compressor.note_usage_less_response()
+    monkeypatch.setattr(compressor, "should_compress_preflight", lambda messages: replaced_at_turn_start)
+    compactions = []
+
+    def compress(messages, system_message, *, trigger, **_kwargs):
+        compactions.append(trigger)
+        if trigger == "engine_preflight":  # what is left is an earlier event with the same words and timestamp
+            return [*messages[:-1], {**messages[-1], "platform_message_id": "old"}], system_message
+        carrier = messages[-2].copy()
+        summary = f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nThe export was started."
+        compressor._merge_summary_into_tail_row(carrier, summary, "assistant", False)
+        return [messages[0], carrier, messages[-1].copy()], system_message
+
+    history = [
+        {"role": "user", "content": "Start the export."},
+        {"role": "assistant", "content": "The export is running. " * 30, "finish_reason": "stop"},
+    ]
+    create = agent.client.chat.completions.create
+    create.return_value = _stop_response()
+    with (
+        patch("agent.turn_context.estimate_request_tokens_rough", return_value=10),
+        patch("agent.model_metadata.estimate_messages_tokens_rough",
+              side_effect=lambda *a, **kw: 10 if "pre_api" in compactions else 200),
+        patch("agent.conversation_loop._estimate_tools_tokens_rough", return_value=0),
+        patch.object(agent, "_compress_context", side_effect=compress),
+    ):
+        result = agent.run_conversation(
+            wake, conversation_history=history, persist_user_display_kind="internal_notification",
+            persist_user_platform_id="new",
+        )
+    assert compactions == (["engine_preflight", "pre_api"] if replaced_at_turn_start else ["pre_api"])
+    assert create.call_count == result["api_calls"] == (0 if replaced_at_turn_start else 1)
+    if create.call_count:
+        sent = create.call_args.kwargs["messages"]
+        assert [m["content"] for m in sent if m["role"] == "user"].count(wake) == 1

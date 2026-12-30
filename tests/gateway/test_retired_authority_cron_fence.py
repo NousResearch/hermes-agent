@@ -23,7 +23,7 @@ async def _cron_cancel(authority, receipt):
 
 def _relay(operation, params):
     async def call(authority, receipt):
-        session_bot.relay_operation(SimpleNamespace(authority=authority, actor=CRON), operation, params)
+        await session_bot.relay_operation(SimpleNamespace(authority=authority, actor=CRON), operation, params)
     return call
 
 

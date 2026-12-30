@@ -52,7 +52,7 @@ interface ModelRouteDialogProps {
 export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSave }: ModelRouteDialogProps) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
-  const { providers } = useOwnerCatalog(scope)
+  const { providers, refreshModels } = useOwnerCatalog(scope)
   const [draft, setDraft] = useState<ModelRouteDraft>(() => (route ? draftFromRoute(route) : emptyRouteDraft()))
   const [submitted, setSubmitted] = useState(false)
   const [touched, setTouched] = useState<Partial<Record<RouteField, boolean>>>({})
@@ -208,6 +208,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
                   // keeps a blank value when the selected item is swapped out from under a mounted Select.
                   key={selected ? 'catalog' : 'pending'}
                   models={modelChoice.models}
+                  onRefresh={refreshModels}
                   onValueChange={chooseModel}
                   provider={selected}
                   providerSlug={draft.provider}

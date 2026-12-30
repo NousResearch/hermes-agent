@@ -822,6 +822,31 @@ describe('ModelSettings provider switch', () => {
   })
 })
 
+describe('ModelSettings Refresh models', () => {
+  const catalog = (models: string[]) => ({
+    providers: [{ name: 'CommandCode', slug: 'commandcode', models, authenticated: true }]
+  })
+
+  it('lists models the provider reports now, in the open list, and leaves the pick alone', async () => {
+    getGlobalModelInfo.mockResolvedValue({ provider: 'commandcode', model: 'gpt-5.5' })
+    getGlobalModelOptions.mockImplementation(async (opts?: { refresh?: boolean }) =>
+      catalog(opts?.refresh ? ['gpt-5.5', 'meta/muse-ember-1.1'] : ['gpt-5.5'])
+    )
+
+    renderModelSettings()
+    const [, model] = await screen.findAllByRole('combobox')
+    fireEvent.click(model)
+    expect(screen.queryByRole('option', { name: 'meta/muse-ember-1.1' })).toBeNull()
+    fireEvent.click(await screen.findByRole('option', { name: 'Refresh models' }))
+
+    // No reopening: the refreshed models land in the list the user is looking at.
+    fireEvent.click(await screen.findByRole('option', { name: 'meta/muse-ember-1.1' }))
+    await waitFor(() => expect(screen.queryByRole('option', { name: 'Refresh models' })).toBeNull())
+    expect(screen.getAllByRole('combobox')[1].textContent).toContain('meta/muse-ember-1.1')
+    expect(setModelAssignment).not.toHaveBeenCalled()
+  })
+})
+
 describe('ModelSettings MoA preset editor', () => {
   const moaConfig = () => ({
     default_preset: 'default',

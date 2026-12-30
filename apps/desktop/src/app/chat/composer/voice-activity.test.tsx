@@ -3,13 +3,22 @@ import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { setVoicePlaybackState } from '@/store/voice-playback'
 
 import type { VoiceActivityState } from './types'
-import { VoiceActivity } from './voice-activity'
+import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  setVoicePlaybackState({
+    audioElement: null,
+    messageId: null,
+    sequence: 0,
+    sessionId: null,
+    source: null,
+    status: 'idle'
+  })
 })
 
 function pane(state: VoiceActivityState) {
@@ -82,4 +91,45 @@ describe('VoiceActivity live transcript (stt.streaming)', () => {
     expect(screen.getByRole('status').textContent).toContain('Dictating')
     expect(transcript.closest('[aria-live]')?.getAttribute('aria-live')).toBe('off')
   })
+})
+
+// One renderer, one speaker, several sessions: the pill belongs to the chat
+// that is actually speaking. Rendering it unowned put "Reading aloud" in every
+// open chat at once.
+describe('VoicePlaybackActivity session ownership', () => {
+  const speakIn = (sessionId: string) =>
+    setVoicePlaybackState({
+      audioElement: null,
+      messageId: 'm1',
+      sequence: 1,
+      sessionId,
+      source: 'read-aloud',
+      status: 'speaking'
+    })
+
+  const renderPill = (sessionId: string) =>
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <VoicePlaybackActivity sessionId={sessionId} />
+      </I18nProvider>
+    )
+
+  it('renders the pill in the session that started the clip', () => {
+    speakIn('session-a')
+    renderPill('session-a')
+
+    expect(screen.getByRole('status').textContent).toContain('Reading aloud')
+  })
+
+  it('renders nothing in a sibling session while another one speaks', () => {
+    speakIn('session-a')
+    renderPill('session-b')
+
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('renders nothing once the clip is idle', () => {
+    renderPill('session-a')
+
+    expect(screen.queryByRole('status')).toBeNull()  })
 })

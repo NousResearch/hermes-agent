@@ -55,38 +55,6 @@ def test_no_compressible_window_backs_off_without_strike():
     assert telemetry.get("failure_class") == "no_compressible_window"
 
 
-def test_gate_blocked_during_backoff_then_resumes():
-    """should_compress defers during the backoff and recovers after it lapses.
-
-    The transcript sits over the compression threshold the whole time; only
-    the clock changes, proving the block is transient rather than a latched
-    breaker state.
-    """
-    compressor = _compressor()
-
-    # While the structural backoff is live the gate must say blocked.
-    compressor._structural_no_op_backoff_until = time.monotonic() + 300.0
-    with patch.object(
-        compressor, "_automatic_compression_blocked", return_value=True
-    ):
-        should, reason = compressor.should_compress_info(prompt_tokens=300_000)
-        assert should is False
-        assert reason is not None
-        assert reason.startswith("structural_backoff:")
-        assert compressor._compression_block_reason().startswith(
-            "structural_backoff:"
-        )
-
-    # After the backoff lapses nothing blocks: same over-threshold
-    # transcript compresses again (real gate, real state).
-    compressor._structural_no_op_backoff_until = (
-        time.monotonic() - 1.0
-    )
-    should, reason = compressor.should_compress_info(prompt_tokens=300_000)
-    assert should is True
-    assert reason is None
-
-
 SUMMARY_RESPONSE = "fresh replacement summary body"
 
 

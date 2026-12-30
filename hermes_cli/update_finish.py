@@ -82,7 +82,14 @@ def _restore_plan(data):
 
 
 def main(context: Path, result: Path) -> int:
-    request = json.loads(context.read_text(encoding="utf-8-sig"))
+    try:
+        request = json.loads(context.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        print(f"Update completion failed: invalid takeover context {context}: {exc}", file=sys.stderr, flush=True)
+        return 1
+    if not isinstance(request, dict) or not isinstance(request.get("root"), (str, Path)):
+        print(f"Update completion failed: invalid takeover context {context}", file=sys.stderr, flush=True)
+        return 1
     root = Path(request["root"])
     sys.path.insert(0, str(root))
     from hermes_cli import update_receipt

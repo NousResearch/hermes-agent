@@ -103,7 +103,6 @@ function mount(initialUrl: string): HarnessHandle {
   }
 }
 
-
 beforeEach(() => {
   _resetDraftUrlSyncForTests()
   clearProfilePick()
@@ -111,8 +110,9 @@ beforeEach(() => {
   activeConnection.current = 'local'
   activeProfile.current = 'default'
   $activeGatewayProfile.set('default')
-  ensureGatewayForAgent.mockReset().mockImplementation(
-    async (connectionId: string, profile: string, options?: { signal?: AbortSignal }) => {
+  ensureGatewayForAgent
+    .mockReset()
+    .mockImplementation(async (connectionId: string, profile: string, options?: { signal?: AbortSignal }) => {
       if (options?.signal?.aborted) {
         return false
       }
@@ -121,8 +121,7 @@ beforeEach(() => {
       activeProfile.current = profile
 
       return true
-    }
-  )
+    })
   ensureGatewayForProfile.mockReset().mockImplementation(async (profile: string) => {
     activeConnection.current = 'local'
     activeProfile.current = profile
@@ -143,7 +142,6 @@ afterEach(async () => {
   delete window.document.documentElement.dataset.hermesDesktopHost
   window.history.replaceState(null, '', '/#/')
 })
-
 
 describe('useBrowserDraftUrlSync', () => {
   it('updates ?profile= for local picks and #/?connection=...&profile=... for remote picks', async () => {

@@ -8,7 +8,14 @@ import { PageLoader } from '@/components/page-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorBanner } from '@/components/ui/error-state'
 import { RowButton } from '@/components/ui/row-button'
@@ -60,7 +67,8 @@ interface Compared {
 const RASTER_DATA_URL = /^data:image\/(?:avif|bmp|gif|jpeg|png|webp|x-icon|vnd\.microsoft\.icon)[;,]/i
 
 /** A refusal's message is only a code; its detail is the sentence. */
-const errorText = (error: unknown) => gatewayRefusalDetail(error) || (error instanceof Error ? error.message : String(error))
+const errorText = (error: unknown) =>
+  gatewayRefusalDetail(error) || (error instanceof Error ? error.message : String(error))
 
 function loadFailure(error: unknown): Load {
   if (isMissingRpcMethod(error) || isOutOfSyncRpcParams(errorText(error))) {
@@ -191,7 +199,12 @@ function useFileHistory(target: FileHistoryTarget) {
   return { compared, history, load, previewError, reload, select, selected }
 }
 
-function VersionRow({ current, onSelect, selected, version }: {
+function VersionRow({
+  current,
+  onSelect,
+  selected,
+  version
+}: {
   current: boolean
   onSelect: () => void
   selected: boolean
@@ -215,7 +228,9 @@ function VersionRow({ current, onSelect, selected, version }: {
       onClick={onSelect}
     >
       <span className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">{formatDateTime(new Date(at), locale)}</span>
+        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+          {formatDateTime(new Date(at), locale)}
+        </span>
         {current && <Badge>{copy.current}</Badge>}
       </span>
       <span className="truncate text-xs text-muted-foreground" dir="auto">
@@ -266,7 +281,15 @@ function VersionPreview({ path, preview }: { path: string; preview: FileVersionP
       </div>
     )
   } else if (view === 'diff') {
-    body = <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff ?? ''} fullText={text} path={path} showLineNumbers />
+    body = (
+      <FileDiffPanel
+        className="mx-0 mb-0 h-full max-h-none"
+        diff={diff ?? ''}
+        fullText={text}
+        path={path}
+        showLineNumbers
+      />
+    )
   } else if (view === 'rendered') {
     body = <MarkdownPreview text={text ?? ''} />
   } else if (view === 'source') {
@@ -356,7 +379,12 @@ function NoticeLine({ notice }: { notice: Notice }) {
 }
 
 /** Saves the compared version as a file of its own. A version without a whole preview has no bytes here to save. */
-function SaveCopyButton({ compared, history, name, onNotice }: {
+function SaveCopyButton({
+  compared,
+  history,
+  name,
+  onNotice
+}: {
   compared: Compared
   history: FileHistory | null
   name: string
@@ -481,7 +509,12 @@ function FileHistoryBody({ target }: { target: FileHistoryTarget }) {
               {previewError ? (
                 <div className="grid gap-3 p-3">
                   <ErrorBanner>{copy.loadFailed(previewError)}</ErrorBanner>
-                  <Button className="justify-self-start" onClick={() => void reload()} type="button" variant="secondary">
+                  <Button
+                    className="justify-self-start"
+                    onClick={() => void reload()}
+                    type="button"
+                    variant="secondary"
+                  >
                     {copy.retry}
                   </Button>
                 </div>
@@ -509,7 +542,12 @@ function FileHistoryBody({ target }: { target: FileHistoryTarget }) {
         </Button>
         {compared && <SaveCopyButton compared={compared} history={history} name={target.name} onNotice={setNotice} />}
         {ready && (
-          <Button data-testid="file-history-restore" disabled={!canRestore} onClick={() => setAsked(compared)} type="button">
+          <Button
+            data-testid="file-history-restore"
+            disabled={!canRestore}
+            onClick={() => setAsked(compared)}
+            type="button"
+          >
             {restoring ? copy.restoring : copy.restore}
           </Button>
         )}

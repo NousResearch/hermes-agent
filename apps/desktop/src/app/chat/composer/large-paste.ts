@@ -76,7 +76,6 @@ export function oversizedPasteBytes(text: string): null | number {
 
 /** Human-readable size of a paste's UTF-8 bytes, for the attachment chip. */
 export function pasteSizeLabel(text: string, bytes: number = utf8ByteLength(text)): string {
-
   if (bytes < 1024) {
     return `${bytes} B`
   }

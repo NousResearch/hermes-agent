@@ -667,7 +667,8 @@ export const frOverrides = {
       profiles: 'Profils',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'Affichage'
+      view: 'Affichage',
+      editor: 'Éditeur de fichiers (touches fixes)'
     },
     actions: {
       'keybinds.openPanel': 'Ouvrir les raccourcis clavier',
@@ -777,7 +778,16 @@ export const frOverrides = {
       'composer.slash': 'Palette de commandes slash',
       'composer.help': 'Aide rapide',
       'composer.history': 'Parcourir le popover / historique',
-      'composer.cancel': "Fermer le popover · annuler l'exécution"
+      'composer.cancel': "Fermer le popover · annuler l'exécution",
+      'editor.save': 'Enregistrer le fichier',
+      'editor.comment': 'Commenter ou décommenter les lignes',
+      'editor.indent': 'Augmenter le retrait',
+      'editor.outdent': 'Diminuer le retrait',
+      'editor.moveLine': 'Déplacer la ligne vers le haut / bas',
+      'editor.deleteLine': 'Supprimer la ligne',
+      'editor.undo': 'Annuler la dernière action',
+      'editor.redo': 'Rétablir',
+      'editor.cancel': 'Annuler la modification'
     }
   },
   findInPage: {

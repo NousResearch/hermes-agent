@@ -44,7 +44,8 @@ import {
   comboFromEvent,
   IS_MAC,
   isEditableTarget,
-  isFocusWithin
+  isFocusWithin,
+  typedCombo
 } from '@/lib/keybinds/combo'
 import {
   composerFocusKeysAllowed,
@@ -150,6 +151,12 @@ import { stepComposerReasoning, stepTileReasoning } from './step-reasoning'
 
 function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
   if ($findInPage.get().active && findBarClaimsCombo(combo)) {
+    return true
+  }
+
+  // CodeMirror's built-in Mod-/ command comments the selected file lines: yield before the
+  // global `keybinds.openPanel` binding resolves.
+  if (codeEditorClaimsCombo(event.target, typedCombo(event, combo))) {
     return true
   }
 
@@ -786,12 +793,6 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       }
 
       if (handleApprovalKey(event)) {
-        return
-      }
-
-      // CodeMirror's built-in Mod-/ command comments the selected file lines.
-      // Yield before resolving the global `keybinds.openPanel` binding.
-      if (codeEditorClaimsCombo(event.target, combo)) {
         return
       }
 

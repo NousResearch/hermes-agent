@@ -67,6 +67,8 @@ def _compute_host_turn_frame(
         attached_images = list(image_paths if image_paths is not None else session.get("attached_images", []))
         # Staged audio/video ride the same frame (a queued prompt's image_paths already carries its clips).
         attached_media = [] if image_paths is not None else list(session.get("attached_media") or [])
+        # The parent owns the queue: a fresh child session starts from its generation (ComputeHost._run_real_turn).
+        queue_generation = int(session.get("_queued_prompt_generation", 0))
     return {
         "type": "turn.start", "sid": sid, "request_id": rid,
         "session_key": session.get("session_key") or sid, "text": text,
@@ -91,7 +93,7 @@ def _compute_host_turn_frame(
         "source": _session_source(session), "attached_images": attached_images,
         "attached_media": attached_media,
         "auth_user_id": _session_auth_user_id(session),
-        "queued_prompt_generation": queued_prompt_generation,
+        "queued_prompt_generation": queued_prompt_generation, "queue_generation": queue_generation,
         # #101416: vouch that this process already holds the registry lease for this session, so
         # the child adopts it as an inert token instead of re-claiming and being fenced out by
         # our own entry ("Session ... already has a live owner"). No lease held = no vouch, and

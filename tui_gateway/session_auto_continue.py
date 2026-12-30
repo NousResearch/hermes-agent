@@ -109,7 +109,7 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
                 return
             session["running"] = True
             # The exception release below frees only this claim.
-            session["_turn_claim"] = claim = TurnClaim(session)  # ty: ignore[unresolved-reference]  # server globals
+            session["_turn_claim"] = claim = TurnClaim()  # ty: ignore[unresolved-reference]  # synthesized: no user one-shots
             session["last_active"] = time.time()
         # Ownership admission BEFORE message.start: a sibling backend sharing this HERMES_HOME may have written the
         # marker and still be mid-turn. Leave the marker so a later resume retries.
@@ -273,7 +273,7 @@ def _interrupt_busy_session(sid: str, session: dict, agent: Any) -> None:
     def interrupt() -> None:
         try:
             with contextlib.suppress(Exception):
-                agent.interrupt() if use_agent else _get_compute_host_supervisor().interrupt(sid)
+                agent.interrupt() if use_agent else _get_compute_host_supervisor().interrupt(sid, stop=False)
         finally:
             with session["history_lock"]:
                 session["_busy_interrupt_pending"] = False

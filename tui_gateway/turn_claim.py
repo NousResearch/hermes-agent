@@ -28,6 +28,9 @@ class TurnClaim(InterruptScope):
     """
 
     def __init__(self, session: dict | None = None, *, take_attachments: bool = False) -> None:
+        """``session``: a user prompt's claim (prompt.submit, a drained batch), which owns the one-shots pending
+        now. A synthesized turn (notification, heartbeat, goal follow-up, auto-continue) passes none: the user
+        armed those for their own next prompt."""
         super().__init__()
         self.images: list[str] | None = None
         self.media: list[str] | None = None
@@ -39,13 +42,24 @@ class TurnClaim(InterruptScope):
         self.loop_tick: Any = None
         if session is None:
             return
-        self.one_turn_restore = session.get("one_turn_model_restore")
-        self.moa_restore = session.get("moa_one_shot_restore", _ABSENT)
+        self.own_one_shots(session)
         if take_attachments:
             self.images = list(session.get("attached_images") or ())
             self.media = list(session.get("attached_media") or ())
             session["attached_images"] = []
             session["attached_media"] = []
+
+    @staticmethod
+    def one_shot_marks(session: dict) -> tuple[Any, Any]:
+        """The one-shot restores pending now, for ``own_one_shots(armed_before=...)``."""
+        return session.get("one_turn_model_restore"), session.get("moa_one_shot_restore", _ABSENT)
+
+    def own_one_shots(self, session: dict, *, armed_before: tuple[Any, Any] = (None, _ABSENT)) -> None:
+        """Under ``history_lock``: own the one-shot model / MoA restores pending now, except those already pending
+        at ``armed_before`` (``one_shot_marks``): a /loop command's own override, never the user's."""
+        one_turn, moa = self.one_shot_marks(session)
+        self.one_turn_restore = None if one_turn is armed_before[0] else one_turn
+        self.moa_restore = _ABSENT if moa is armed_before[1] else moa
 
     def take_attachments(self) -> list[str] | None:
         """The attachments this claim took, handed to its turn once (images, then audio/video)."""

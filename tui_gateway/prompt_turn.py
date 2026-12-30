@@ -169,7 +169,9 @@ def _admit_prompt_turn(
             getattr(ownership_refusal, "reason", None) or "refused")
         # No turn runs: the submit-time row stays as the send, and staged attachments stay staged.
         _settle_unstarted_turn(sid, session, claim, error=str(ownership_refusal))
-        if report_ownership_refusal:
+        if claim is not None and claim.reason is not None:  # stopped first: settled as cancelled, not refused
+            _emit("error", sid, {"message": "Turn cancelled before the agent was ready"})  # ty: ignore[unresolved-reference]  # server globals
+        elif report_ownership_refusal:
             _emit("error", sid, {"message": str(ownership_refusal)})
         return None
     images: list = []
@@ -208,7 +210,7 @@ def _admit_prompt_turn(
         if agent is not None:
             with contextlib.suppress(Exception):
                 agent.clear_interrupt()  # not this claim's: a Stop for it cancelled the token above
-    if stopped:
+    if stopped or (agent is None and claim is not None and claim.reason is not None):  # a Stop after the lock too
         _emit("error", sid, {"message": "Turn cancelled before the agent was ready"})  # ty: ignore[unresolved-reference]  # server globals
         _settle_unstarted_turn(sid, session, claim)
         return None
@@ -231,12 +233,16 @@ def _admit_prompt_turn(
 def _settle_unstarted_turn(sid: str, session: dict, claim: Any, *, error: str | None = None) -> bool:
     """The one settlement of a turn that ends before its body runs (a Stop at a gate, a refusal, a failed start).
     Everything ``claim`` owns is settled BEFORE it releases ``running``, so the next turn (the caller's
-    ``_drain_queued_prompt``) inherits none of it, and nothing staged since the claim is touched. Stopped: its attachments are dropped and its one-shot model / MoA undone. ``error``
-    (refused or failed): its attachments go back to staging and its one-shot waits for the turn that runs.
+    ``_drain_queued_prompt``) inherits none of it, and nothing staged since the claim is touched. Stopped (the
+    claim was cancelled, even when ``error`` is passed): its attachments are dropped and its one-shot model / MoA
+    undone. ``error`` (refused or failed, no Stop): its attachments go back to staging and its one-shot waits for
+    the turn that runs.
     False when another claim holds ``running``; without a claim (a legacy caller) ``running`` is just released."""
     with session["history_lock"]:
         if claim is not None and session.get("_turn_claim") is not claim:
             return False
+        if claim is not None and claim.reason is not None:
+            error = None  # the user's Stop cancelled this claim first: it settles as cancelled, whatever else failed
         one_turn, moa = claim.take_one_shot_restores(session) if claim is not None and error is None else (None, None)
     # Outside history_lock (model switches restart the slash worker), still holding ``running``.
     if one_turn is not None:
@@ -627,7 +633,7 @@ def _run_post_turn_followups(
                 return  # the user pressed Stop; the goal resumes after their next prompt
             session["running"] = True
             # _dispatch_followup_turn's failure release frees only this claim.
-            session["_turn_claim"] = TurnClaim(session)  # ty: ignore[unresolved-reference]  # server globals
+            session["_turn_claim"] = TurnClaim()  # ty: ignore[unresolved-reference]  # synthesized: no user one-shots
         _dispatch_followup_turn(rid, sid, session, goal_followup, "goal continuation dispatch")
     # Safety net for completion events that arrived mid-turn.  Ownership is positive-proof
     # and compression-chain aware (same fail-closed gate as the poller): session B must

@@ -16,8 +16,10 @@ import {
   host,
   markSessionUnreadFinished,
   setBotChatUnreadOwners,
+  setHiddenChatReadRows,
   waitForBotChatReply
 } from '@hermes/plugin-sdk'
+import type { HiddenChatRead } from '@hermes/plugin-sdk'
 
 import { $openBotChat, $pendingBotOpen, $selectedBot, lastToastedPreview, saveSelectedRosterBot } from './bot-state'
 import { isStaleBotChatTile, notifyBotOpenFailure, openBotCanonicalChat, prepareBotSource } from './canonical-chat'
@@ -41,7 +43,7 @@ import {
 import type { RosterWatermark } from './remote-roster'
 import { botRosterMeta, botWorkspaceOwnerKey, setBotsWorkspaceOwner } from './routing'
 import { botCanonicalSessionId, hydrateRosterBot } from './row-helpers'
-import { bumpBotOpenGeneration, getBotOpenGeneration, getPluginCtx } from './shared'
+import { bumpBotOpenGeneration, getBotOpenGeneration, getPluginCtx, ID } from './shared'
 import type { CanonicalSession, RosterRow } from './types'
 
 /** User pref: toast on every new bot activity. Default OFF — a busy roster
@@ -205,6 +207,26 @@ function reconcileBackendRead(bot: RosterRow, chat: CanonicalSession) {
   }
 }
 
+/** The Bot Chat as core's open-chat read sees it, so opening it here (or a reply landing while it
+ *  shows) moves the watermark the other devices read. Older gateways send none and are skipped. */
+function hiddenChatRead(bot: RosterRow, chat: CanonicalSession): HiddenChatRead | undefined {
+  if (!chat.id || chat.last_read_at === undefined) {
+    return undefined
+  }
+
+  const id = chat.resolved_id || chat.id
+
+  return {
+    id,
+    otherIds: [chat.id, ...(chat.earlier_ids ?? [])].filter(other => other !== id),
+    profile: botUnreadProfile(bot),
+    connectionId: botUnreadConnection(bot),
+    unread: chat.unread === true,
+    lastReadAt: chat.last_read_at,
+    messageCount: chat.message_count ?? 0
+  }
+}
+
 /** A tab can focus the resolved tip without a roster click. Retire the
  * stable root marker only when both the session and its owner match. */
 export function bindRosterReads() {
@@ -267,6 +289,7 @@ export function bindRosterReads() {
   })
   const stopOwner = host.state.focusedSessionOwner?.listen?.(acknowledge)
   const stopRoster = $lastRoster.subscribe(rows => {
+    const hidden: HiddenChatRead[] = []
     for (const bot of rows) {
       if (unavailableSource(bot) || predatesRead(bot)) {
         continue
@@ -281,8 +304,13 @@ export function bindRosterReads() {
         const { id, resolved_id } = bot.canonical_session
         known.set(key, { id, resolved_id })
         reconcileBackendRead(bot, bot.canonical_session)
+        const read = hiddenChatRead(bot, bot.canonical_session)
+        if (read) {
+          hidden.push(read)
+        }
       }
     }
+    setHiddenChatReadRows(ID, hidden)
     acknowledge()
   })
   const stopOpen = $openBotChat.listen(open => {
@@ -306,6 +334,7 @@ export function bindRosterReads() {
     readRevision.clear()
     backendReads.clear()
     setBotChatUnreadOwners([])
+    setHiddenChatReadRows(ID, [])
   }
 }
 

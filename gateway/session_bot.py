@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import time
+from types import MappingProxyType
 
 from agent.model_metadata import estimate_tokens_rough
 from agent.turn_author import parse_turn_author
@@ -87,12 +88,20 @@ def _is_terminal_non_legacy(record):
             and record.get('status') in _TERMINAL_MIGRATION_STATUSES)
 
 
+_EMPTY_TERMINAL_CACHE = MappingProxyType({})
+
+
 def _migration_terminal_cache(authority, home):
-    """Per-home ``filename -> (mtime_ns, ctime_ns, size, ino)`` snapshot of verified terminal receipts."""
+    """Per-home read-only ``filename -> (mtime_ns, ctime_ns, size, ino)`` snapshot of terminal receipts."""
     caches = getattr(authority, '_bot_migration_terminal_cache', None)
     if not isinstance(caches, dict):
-        return {}
-    return dict(caches.get(str(Path(home).resolve())) or ())
+        return _EMPTY_TERMINAL_CACHE
+    cached = caches.get(str(Path(home).resolve()))
+    if isinstance(cached, MappingProxyType):
+        return cached
+    if isinstance(cached, Mapping):
+        return MappingProxyType(cached)
+    return _EMPTY_TERMINAL_CACHE
 
 
 def _store_migration_terminal_cache(authority, home, entries):
@@ -101,7 +110,9 @@ def _store_migration_terminal_cache(authority, home, entries):
         if not isinstance(caches, dict):
             caches = {}
             authority._bot_migration_terminal_cache = caches
-        caches[str(Path(home).resolve())] = entries
+        caches[str(Path(home).resolve())] = (
+            entries if isinstance(entries, MappingProxyType) else MappingProxyType(entries)
+        )
     except AttributeError:
         pass
 

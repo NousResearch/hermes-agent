@@ -11,6 +11,7 @@ receipt.
 from __future__ import annotations
 
 import asyncio
+from types import MappingProxyType
 import uuid
 
 import pytest
@@ -88,10 +89,27 @@ async def test_deliver_migration_skips_unchanged_terminal_receipts(bot, monkeypa
     await session_bot.deliver(bot.connection, dict(id=d1, profile='default', message='first'))
     assert len(reads) >= len(keys)
 
-    # Second delivery: all 40 unchanged terminal receipts must be skipped without _read().
+    # Second delivery: all 40 unchanged terminal receipts must be skipped without _read(),
+    # and the cached snapshot passed to scan_receipts is the stored read-only MappingProxyType
+    # directly (no per-delivery O(history) dict copy on the event loop).
+    snapshot_before = session_bot._migration_terminal_cache(bot.authority, bot.home)
+    assert isinstance(snapshot_before, MappingProxyType)
+    assert session_bot._migration_terminal_cache(bot.authority, bot.home) is snapshot_before
+    with pytest.raises(TypeError):
+        snapshot_before['mutated.json'] = (0, 0, 0, 0)  # type: ignore[index]
+
+    seen_skip_snapshots: list[object] = []
+    real_scan_receipts = session_bot.scan_receipts
+
+    async def spy_scan_receipts(*args, **kwargs):
+        seen_skip_snapshots.append(kwargs.get('skip_terminal'))
+        return await real_scan_receipts(*args, **kwargs)
+
+    monkeypatch.setattr(session_bot, 'scan_receipts', spy_scan_receipts)
     reads.clear()
     d2 = uuid.uuid4().hex
     await session_bot.deliver(bot.connection, dict(id=d2, profile='default', message='second'))
+    assert seen_skip_snapshots == [snapshot_before]
     assert not any(f'{k}.json' in reads for k in keys), f'terminal receipts re-read: {reads}'
 
     # Exact-ID lookups still see the retained historical receipts on disk.

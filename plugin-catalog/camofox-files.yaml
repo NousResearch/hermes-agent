@@ -18,7 +18,7 @@ maintainer: Adridot
 tier: community
 category: web
 requires_hermes: ">=1.1.0"
-docs_url: https://github.com/Adridot/hermes-camofox-files/tree/catalog#readme
+docs_url: https://github.com/Adridot/hermes-camofox-files#readme
 known_issues:
   - "Needs the official camofox plugin (tested with 1.2.5), and camofox-browser 1.20.0 or later for selector waits and files built by the page (blob: links)."
   - "browser_upload_file appears only once uploads_dir is set in the plugin's settings to a folder shared with the Camofox server."

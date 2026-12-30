@@ -302,3 +302,22 @@ def test_bare_custom_pin_counts_only_with_an_endpoint(monkeypatch):
     monkeypatch.setenv("CUSTOM_BASE_URL", "http://127.0.0.1:9/v1")
     route = model_switch.resolve_startup_model_route("deepseek:deepseek-chat", pinned_provider="custom")
     assert (route.model, route.provider) == ("deepseek:deepseek-chat", "")
+
+
+@pytest.mark.parametrize("pin", ["ollama", "vllm", "local", "llamacpp"])
+def test_local_server_pin_keeps_prefix_without_an_endpoint(monkeypatch, pin):
+    """Only a pin spelled ``custom`` falls back without an endpoint. A local-server pin goes to the
+    runtime as written: llamacpp's managed server, or the named missing-``base_url`` refusal."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    route = model_switch.resolve_startup_model_route("hf:zai-org/GLM-5.3-Flash", pinned_provider=pin)
+    assert (route.model, route.provider) == ("hf:zai-org/GLM-5.3-Flash", "")
+
+
+def test_bare_custom_pin_with_a_providers_custom_endpoint_holds(monkeypatch):
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    route = model_switch.resolve_startup_model_route(
+        "hf:zai-org/GLM-5.3-Flash", pinned_provider="custom",
+        user_providers={"custom": {"base_url": "http://127.0.0.1:9/v1"}})
+    assert (route.model, route.provider) == ("hf:zai-org/GLM-5.3-Flash", "")

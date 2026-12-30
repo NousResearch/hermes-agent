@@ -298,22 +298,19 @@ def served_by_advertised_server(auth_server_url: str | None, response_url: str) 
 
 def _saved_metadata_usable(metadata: Any, known: bool, server: str | None, served_from: str | None) -> bool:
     """Whether a saved document may be used without fetching it again. An issuer that is exactly the
-    advertised server needs nothing more. In any other spelling (root slash, origin of a path-scoped server,
-    Entra template) the document counts only when that server served it, as for a live one.
-
-    A document saved before its server was recorded cannot be compared with one: it is used while its
-    endpoints are on its own issuer's origin. Without protected-resource metadata there is no advertised
-    server, and the MCP host itself speaks for the document."""
+    advertised server needs nothing more, and without protected-resource metadata (*known*, no *server*) the
+    MCP host itself speaks for the document. In any other spelling (root slash, origin of a path-scoped
+    server, Entra template) the document counts when that server served it, as for a live one. A document
+    without that record counts while every endpoint is the server's own, so nothing can be sent elsewhere.
+    One saved before its server was recorded is measured by its issuer instead."""
     issuer = str(metadata.issuer)
-    if not known:
-        endpoints = (getattr(metadata, f"{name}_endpoint", None)
-                     for name in ("authorization", "token", "registration", "device_authorization"))
-        return all(base_url_origin(str(url)) == base_url_origin(issuer) for url in endpoints if url)
-    if server is None or issuer == server:
+    if known and (server is None or issuer == server):
         return True
-    if urlsplit(server).path.strip("/") and issuer.rstrip("/") == server.rstrip("/"):
+    if server and urlsplit(server).path.strip("/") and issuer.rstrip("/") == server.rstrip("/"):
         return True  # a slash after a path: only device login accepts it, from the server's own URLs
-    return served_by_advertised_server(server, served_from or "")
+    endpoints = (getattr(metadata, f"{name}_endpoint", None)
+                 for name in ("authorization", "token", "registration", "device_authorization"))
+    return all(served_by_advertised_server(server or issuer, str(url)) for url in ([served_from] if served_from else endpoints) if url)
 
 
 def _model_json(model: Any) -> dict:
@@ -593,8 +590,8 @@ class HermesTokenStorage:
                             self._server_name)
                 meta = None
             if meta is not None and not _saved_metadata_usable(meta, *labels[0], served_from[0]):
-                logger.info("MCP OAuth '%s': stored metadata does not record that its server served it; "
-                            "discovering it again", self._server_name)
+                logger.info("MCP OAuth '%s': stored metadata does not show that its server served it; "
+                            "discovering it again before the next refresh", self._server_name)
                 self.declined_metadata, meta = (meta, labels[0][1]), None
             self.loaded_metadata_server = labels[0] if meta is not None and labels else (False, None)
             self.loaded_metadata_served_from = served_from[0] if meta is not None and served_from else None

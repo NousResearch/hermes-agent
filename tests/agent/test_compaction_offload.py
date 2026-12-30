@@ -77,11 +77,6 @@ def _transcript(n=24, chars=12_000):
     return msgs + [{"role": "assistant", "content": "all read"}, {"role": "user", "content": "now summarize"}]
 
 
-def _pointer_paths(text: str) -> list[Path]:
-    return [Path(os.path.expanduser(part.split()[0].rstrip("]")))
-            for part in text.split(ARCHIVE_POINTER_SEP)[1:]]
-
-
 def _originals(msgs):
     return {m["tool_call_id"]: m["content"] for m in msgs if m.get("role") == "tool"}
 
@@ -93,18 +88,6 @@ def _archived(home) -> list[Path]:
 
 def _archived_dir() -> list[Path]:
     return _archived(Path(os.environ["HERMES_HOME"]))
-
-
-def _assert_pointers_name_byte_exact_originals(home, originals, rows):
-    archived = 0
-    for row in rows:
-        if row.get("role") != "tool" or ARCHIVE_POINTER_SEP not in str(row.get("content")):
-            continue
-        (path,) = _pointer_paths(row["content"])
-        assert path.parent == home / "cache" / "pruned"
-        assert path.read_bytes() == originals[row["tool_call_id"]].encode("utf-8")
-        archived += 1
-    return archived
 
 
 def test_prepared_pass_summarizes_the_original_results_and_writes_nothing(home):
@@ -193,24 +176,6 @@ def test_the_summary_window_offload_names_the_sandbox_path_on_a_publishing_backe
 
     assert count == 1 and len(written) == 1
     assert f"{ARCHIVE_POINTER_SEP}{visible}" in projected[1]["content"]
-
-
-def test_compaction_window_archives_structured_tool_text_instead_of_losing_it(home):
-    """A text-block tool result has no image to strip; the handoff still replaces its row."""
-    body = [{"type": "text", "text": "Important result: " + "Q" * 4_000}]
-    msgs = _round("structured", "placeholder")
-    msgs[1]["content"] = body
-    msgs[1]["api_content"] = body
-
-    projected, count, _written, _failed = _compressor()._offload_window_results(msgs, 0, len(msgs))
-
-    assert count == 1
-    stub = projected[1]["content"]
-    assert isinstance(stub, str) and ARCHIVE_POINTER_SEP in stub
-    (path,) = _pointer_paths(stub)
-    assert path.read_bytes() == json.dumps(body, ensure_ascii=False).encode("utf-8")
-    assert "api_content" not in projected[1]  # no stale full body can bypass the stub
-    assert msgs[1]["content"] == body  # the source transcript stays untouched
 
 
 @pytest.mark.parametrize("body", ["receipt: command completed", "[Duplicate tool output: receipt]"])

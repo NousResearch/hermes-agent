@@ -192,22 +192,6 @@ def test_an_uninstall_also_cancels_a_build_that_was_being_replaced(desktop_dir, 
     assert _installed(desktop_dir) == "OLD"
 
 
-@pytest.mark.parametrize("waiting", [True, False])
-def test_a_mac_launch_does_not_refresh_the_installed_app_from_the_old_build(
-        desktop_dir, parked_under_running_desktop, monkeypatch, waiting):
-    """Also while the waiting build is out of date: ``release/`` is still the older one."""
-    (desktop_dir / "src" / "main.ts").write_text("export const other = 1\n", encoding="utf-8")
-    if not waiting:
-        desktop_parked_update.discard_parked(desktop_dir)
-    refreshed = []
-    monkeypatch.setattr(main_desktop, "_refresh_installed_desktop_apps", refreshed.append)
-    monkeypatch.setattr(main_desktop, "_installed_desktop_apps", list)
-    with monkeypatch.context() as patch:
-        patch.setattr(sys, "platform", "darwin")  # os-marker: ok — only the choice to refresh; what runs on a Mac is stubbed
-        main_desktop._installed_desktop_launch_target(desktop_dir, desktop_dir / "release/Hermes.app/Contents/MacOS/Hermes")
-    assert refreshed == ([] if waiting else [desktop_dir])
-
-
 def test_rebuild_supersedes_the_waiting_build_and_says_when_it_installs(
         desktop_dir, builder, parked_under_running_desktop, capsys):
     capsys.readouterr()

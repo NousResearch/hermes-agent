@@ -215,6 +215,34 @@ Dispatch = Callable[[Inbound], Awaitable[None]]
 """Passes one inbound message to the gateway. Raises `RuntimeError` after its connection closes."""
 
 
+@dataclass(frozen=True, slots=True)
+class CardResponse:
+    """A button press, not a chat message. Use the authenticated tapper's `user_id` and the
+    chat and thread where they tapped. Copy `session_key` and `prompt_id` from the delivered
+    card (`request_id` for an approval, `clarify_id` for a clarification). Never take these bindings from untrusted button text.
+    """
+
+    kind: Literal["approval", "clarify"]
+    session_key: str
+    prompt_id: str
+    chat_id: str
+    user_id: str
+    thread_id: str | None = None
+    choice: str | None = None
+    """The approval action's exact choice, not its label."""
+    selection: tuple[int, ...] = ()
+    """Zero-based clarification indices. Select exactly one unless `multi_select` is true."""
+
+
+class RespondCard(Protocol):
+    """Optional `respond_card` keyword on `connect` for a platform with `cards=True`."""
+
+    async def __call__(self, response: CardResponse) -> Literal["resolved", "refused"] | None:
+        """Only `resolved` confirms a decision. A refused or stale tap does not answer a
+        different prompt. Treat a missing acknowledgement as unknown; do not auto-retry."""
+        ...
+
+
 class ReportFailure(Protocol):
     """Tells the gateway that the listener stopped."""
 
@@ -258,7 +286,7 @@ class PlatformAdapter(Protocol):
 
     `connect` can also declare the keyword arguments `report_status` (`ReportStatus`), `authorized`
     (`Authorized`) and `intake_allowed` (`IntakeAllowed`). Hermes passes each one only to a transport
-    that names it.
+    that names it. A card transport can also request `respond_card` (`RespondCard`).
     """
 
     async def connect(self, dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool:

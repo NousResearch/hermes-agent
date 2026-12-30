@@ -197,6 +197,25 @@ Send a clarify question as a card, or as text when it has no choices.
 CardAdapter.send_clarify(chat_id: str, question: str, choices: list[str] | None, clarify_id: str, session_key: str, metadata: dict[str, object] | None = None) -> SendResult
 ```
 
+## CardResponse [#card-response]
+
+A button press, not a chat message. Use the authenticated tapper's `user_id` and the chat and thread where they tapped. Copy `session_key` and `prompt_id` from the delivered card (`request_id` for an approval, `clarify_id` for a clarification). Never take these bindings from untrusted button text.
+
+`from hermes_sdk.platform import CardResponse`
+
+```python
+CardResponse(
+    kind: Literal['approval', 'clarify'],
+    session_key: str,
+    prompt_id: str,
+    chat_id: str,
+    user_id: str,
+    thread_id: str | None = None,
+    choice: str | None = None,
+    selection: tuple[int, ...] = (),
+)
+```
+
 ## ChatInfo [#chat-info]
 
 A chat's display name and kind.
@@ -470,6 +489,10 @@ Declare a gateway transport for one profile.
 `create` builds a new `PlatformAdapter` for each gateway adapter. Hermes passes it
 `dispatch` and `report_failure` on every connect; both stop working once that
 connection ends. Set `cards` when `send` renders approval and clarification buttons.
+With `cards=True`, declare `respond_card: RespondCard | None = None` on `connect` to
+answer cards after delivery on this connection. A transport must authenticate the tapper,
+verify the chat and thread, and bind each button to the original card, never the queue head.
+Only a `resolved` reply confirms acceptance. Older gateways may omit this callback.
 
 `available`, `create`, `configured`, `credential` and `standalone_send` also receive the
 platform's `PlatformSettings` when they declare one more required parameter or annotate it
@@ -911,6 +934,26 @@ Report `retrying` while the transport reconnects by itself, then `connected`.
 ```python
 ReportStatus.__call__(status: Literal['connected', 'retrying'], reason: str | None = None) -> None
 ```
+
+## RespondCard [#respond-card]
+
+Optional `respond_card` keyword on `connect` for a platform with `cards=True`.
+
+`from hermes_sdk.platform import RespondCard`
+
+```python
+class RespondCard(Protocol): ...
+```
+
+### RespondCard.__call__ [#respond-card-call]
+
+Only `resolved` confirms a decision. A refused or stale tap does not answer a different prompt. Treat a missing acknowledgement as unknown; do not auto-retry.
+
+```python
+RespondCard.__call__(response: CardResponse) -> Literal['resolved', 'refused'] | None
+```
+
+See [`CardResponse`](./platform.md#card-response).
 
 ## ResumeTransport [#resume-transport]
 

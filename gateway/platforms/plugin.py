@@ -18,9 +18,9 @@ from approval.clarify_gateway import get_pending
 from gateway.config import Platform, PlatformConfig
 from gateway.dead_targets import refused_for_good
 from gateway.platform_adapter import (
-    AdapterFactory, ApprovalCard, Authorized, ButtonPress, ClarifyCard, DeleteTransport, Dispatch, EditTransport,
-    Inbound, IntakeAllowed, Media, Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt, ReportFailure,
-    ReportStatus, ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport, hold_transport,
+    AdapterFactory, ApprovalCard, ButtonPress, CardResponse, ClarifyCard, DeleteTransport, EditTransport,
+    Inbound, Media, Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt,
+    ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport, hold_transport,
     release_transport,
 )
 from gateway.platforms._shared import get_scoped_secret
@@ -30,6 +30,7 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import authorization_ready
+from gateway.platforms.plugin_cards import CardReplies
 from gateway.platforms.plugin_send import send_opus, sender_facts
 from hermes_cli.plugin_host import let_go_of_object
 from hermes_cli.plugin_host_wire import restore
@@ -130,7 +131,8 @@ class PluginAdapter(BasePlatformAdapter):
         self.transport = transport
         self.policy_env = policy_env
         self._connection: object | None = None
-        self._callbacks: tuple[Dispatch, ReportFailure, ReportStatus, Authorized, IntakeAllowed] | None = None
+        self._callbacks: tuple[Callable[..., Any], ...] | None = None
+        self._card_replies: CardReplies | None = None
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Connect the transport and mark the platform connected."""
@@ -190,10 +192,26 @@ class PluginAdapter(BasePlatformAdapter):
             with owner_scope():
                 return self._connection is connection and self._admits(user_id, chat_type, chat_id or "")
 
+        async def respond_card(response: CardResponse) -> Literal["resolved", "refused"]:
+            if self._connection is not connection or self._card_replies is None:
+                return "refused"
+            await authorization_ready(self)
+            with owner_scope():
+                if self._connection is not connection or self._card_replies is None:
+                    return "refused"
+                return "resolved" if self._card_replies.answer(self, response) else "refused"
+
         # A hosted transport reaches these through weak references; they live until the next connect.
         self._callbacks = (dispatch, report_failure, report_status, authorized, intake_allowed)
         accepted = declaration(self.transport.connect).parameters
-        optional = {fn.__name__: fn for fn in (report_status, authorized, intake_allowed) if fn.__name__ in accepted}
+        optional: dict[str, Callable[..., Any]] = {
+            fn.__name__: fn for fn in (report_status, authorized, intake_allowed) if fn.__name__ in accepted
+        }
+        self._card_replies = None
+        if isinstance(self, CardAdapter) and "respond_card" in accepted:
+            self._card_replies = CardReplies()
+            self._callbacks += (respond_card,)
+            optional["respond_card"] = respond_card
         connected = False
         try:
             connected = await self.transport.connect(
@@ -257,6 +275,13 @@ class PluginAdapter(BasePlatformAdapter):
         if isinstance(payload, Media) and self.opus_voice:
             return send_result(await send_opus(
                 payload, lambda media: self.transport.send(dataclasses.replace(message, payload=media))))
+        replies = self._card_replies
+        if replies is not None and isinstance(payload, (ApprovalCard, ClarifyCard)):
+            target = replies.target(payload)
+            result = send_result(await self.transport.send(message))
+            if result.success and target is not None:
+                replies.remember(target, message)
+            return result
         return send_result(await self.transport.send(message))
 
     def _can_resume(self, result: SendResult) -> bool:

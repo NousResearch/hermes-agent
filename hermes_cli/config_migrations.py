@@ -1174,6 +1174,18 @@ def _migrate_to_62(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             "down on 2027-01-30; now follows the default (gemini-3.8-flash-tts)")
 
 
+def _migrate_to_66(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 65 → 66: the Hermes Labs platforms leaving core in this release (LEFT_CORE rows with left_at=66), as v55 did
+    # for DingTalk and WeCom: a home that ran one is recorded, so its row installs the plugin once.
+    from pathlib import Path
+
+    from hermes_cli.left_core_migration import record_core_use
+    from hermes_constants import get_hermes_home
+
+    if record_core_use(Path(get_hermes_home()), config, 66):
+        _keep()
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1359,6 +1371,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
             "Set the key to a number to keep a message limit."))),
     # 64 → 65: an unedited previous default SOUL.md gains the reporting paragraph (see _migrate_to_65).
     (65, _migrate_to_65),
+    # 65 → 66: record a home's core-era use of the Labs platforms leaving core (see _migrate_to_66).
+    (66, _migrate_to_66),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

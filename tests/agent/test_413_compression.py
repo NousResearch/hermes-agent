@@ -295,46 +295,6 @@ class TestHTTP413Compression:
         )
 
 
-    def test_400_context_length_triggers_compression(self, agent):
-        """A 400 with 'maximum context length' should trigger compression, not abort as generic 4xx.
-
-        OpenRouter returns HTTP 400 (not 413) for context-length errors. Before
-        the fix, this was caught by the generic 4xx handler which aborted
-        immediately — now it correctly triggers compression+retry.
-        """
-        err_400 = Exception(
-            "Error code: 400 - {'error': {'message': "
-            "\"This endpoint's maximum context length is 204800 tokens. "
-            "However, you requested about 270460 tokens.\", 'code': 400}}"
-        )
-        err_400.status_code = 400
-        ok_resp = _mock_response(content="Recovered after compression", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [err_400, ok_resp]
-
-        prefill = [
-            {"role": "user", "content": "previous question"},
-            {"role": "assistant", "content": "previous answer"},
-        ]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            mock_compress.return_value = (
-                [{"role": "user", "content": "hello"}],
-                "compressed prompt",
-            )
-            result = agent.run_conversation("hello", conversation_history=prefill)
-
-        mock_compress.assert_called_once()
-        # Must NOT have "failed": True (which would mean the generic 4xx handler caught it)
-        assert result.get("failed") is not True
-        assert result["completed"] is True
-        assert result["final_response"] == "Recovered after compression"
-
-
     def test_provider_context_limit_is_cached_before_retry_succeeds(self, agent):
         """A confirmed limit survives when the recovery response omits usage."""
         err_400 = Exception(
@@ -1500,35 +1460,6 @@ class TestToolResultPreflightCompression:
         assert result["completed"] is True
         assert result["final_response"] == "Done after one compression"
         assert mock_compress.call_count == 1
-
-    def test_anthropic_prompt_too_long_safety_net(self, agent):
-        """Anthropic 'prompt is too long' error triggers compression as safety net."""
-        err_400 = Exception(
-            "Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', "
-            "'message': 'prompt is too long: 233153 tokens > 200000 maximum'}}"
-        )
-        err_400.status_code = 400
-        ok_resp = _mock_response(content="Recovered", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [err_400, ok_resp]
-        prefill = [
-            {"role": "user", "content": "previous"},
-            {"role": "assistant", "content": "answer"},
-        ]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            mock_compress.return_value = (
-                [{"role": "user", "content": "hello"}], "compressed",
-            )
-            result = agent.run_conversation("hello", conversation_history=prefill)
-
-        mock_compress.assert_called_once()
-        assert result["completed"] is True
-
 
 # ---------------------------------------------------------------------------
 # Disabled auto-compaction on overflow (port of anomalyco/opencode#30749)

@@ -108,16 +108,14 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1]))) as hold:
 """
 
 
-_SMS = ("TWILIO_ACCOUNT_SID=AC0\nTWILIO_AUTH_TOKEN=token\nTWILIO_PHONE_NUMBER=+15550000000\n"
-        "SMS_INSECURE_NO_SIGNATURE=true\nSMS_WEBHOOK_HOST=127.0.0.1\n")
+_WEBHOOK = "WEBHOOK_ENABLED=true\n"
 
 
 @pytest.mark.platforms("linux")
 @pytest.mark.spawns_gateway_lookalike
 @pytest.mark.parametrize("before, after", [
     ("", "WEBHOOK_ENABLED=true\nWEBHOOK_PORT={port}\n"),
-    # SMS reads its port from os.environ when built: boot's adapter has the old one.
-    (_SMS + "SMS_WEBHOOK_PORT={old}\n", _SMS + "SMS_WEBHOOK_PORT={port}\n"),
+    (_WEBHOOK + "WEBHOOK_PORT={old}\n", _WEBHOOK + "WEBHOOK_PORT={port}\n"),
 ], ids=["platform enabled", "port of a running platform moved"])
 def test_an_edit_while_the_gateway_boots_is_applied_once_it_runs(tmp_path, before, after):
     """The start reads its config, then still discovers MCP tools (up to the servers' connect timeout)
@@ -693,7 +691,7 @@ def test_racing_reconciles_report_each_change_to_exactly_one_ask(tmp_path, monke
     for step in range(14):
         op = rng.choice(["edit", "install", "plugin", "watcher", "ask", "pending"])
         if op == "edit" or (op == "install" and rng.random() < 0.5):
-            gw.edit(f"START_{next(fresh, 'SMS')}=1")
+            gw.edit(f"START_{next(fresh, 'EMAIL')}=1")
         elif op == "install":
             gw.edit(f"INSTALL_{seed}n{step}=1")
         elif op in ("plugin", "watcher"):
@@ -712,7 +710,7 @@ def test_racing_reconciles_report_each_change_to_exactly_one_ask(tmp_path, monke
     assert gw.settled_ask()["started"] == []  # taken: asked again about the same files, nothing is new
 
 
-_NAMED_FRESH = [p.value.upper() for p in (Platform.TELEGRAM, Platform.WHATSAPP_CLOUD, Platform.SMS, Platform.BLUEBUBBLES,
+_NAMED_FRESH = [p.value.upper() for p in (Platform.TELEGRAM, Platform.WHATSAPP_CLOUD, Platform.BLUEBUBBLES,
                                           Platform.DISCORD, Platform.WHATSAPP)]
 
 
@@ -802,7 +800,7 @@ def test_racing_named_and_launch_reconciles_report_each_change_once(tmp_path, mo
         if not answer.get("pending"):
             answers.append(answer)
     ops = {
-        "edit": lambda step: gw.edit(f"START_{next(fresh, 'SMS')}=1"),
+        "edit": lambda step: gw.edit(f"START_{next(fresh, 'EMAIL')}=1"),
         "edit_b": lambda step: gw.edit(f"START_{next(named_fresh, 'WEIXIN')}=1", "b"),
         "install_b": lambda step: gw.edit(f"INSTALL_{seed}b{step}=1", "b"),
         "secret_b": lambda step: gw.edit(f"SECRET={next(secrets)}", "b"),

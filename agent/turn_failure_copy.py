@@ -212,9 +212,25 @@ def is_max_iteration_handoff(result: Any) -> bool:
 TurnOutcome = Literal["interrupted", "budget_handoff", "unfinished", "complete"]
 
 
+# The key ``run_conversation`` stamps the verdict under, once, at the turn boundary
+# (``agent/conversation_loop.py``). It is a record for wire readers (SDK, plugins, JSON emitters);
+# in-process surfaces call ``classify_turn_outcome`` on the dict they hold, so a later
+# owner-applied flag (a gateway stop, settlement's ``failed`` stamp) is never shadowed by it.
+TURN_OUTCOME_KEY = "turn_outcome"
+
+
 def classify_turn_outcome(result: Any) -> TurnOutcome:
-    """How a ``run_conversation`` result ended. ``unfinished`` covers failed turns and cut-off ones, which
-    carry ``partial``/``error`` but no ``failed`` key (``partial_result``); no result at all is unfinished."""
+    """How a ``run_conversation`` result ended: the one turn-outcome owner. Every surface (gateway
+    settlement and receipts, API run/response/chat status, CLI exit codes and notify, goal judging)
+    projects this value through its own table instead of reading the flags itself.
+
+    ``unfinished`` covers failed turns and cut-off ones, which carry ``partial``/``error`` but no
+    ``failed`` key (``partial_result``); no result at all is unfinished.
+
+    Rule for an explicit ``failed=False`` next to ``error`` (a compression deferral, a soft partial):
+    the turn is ``unfinished``. ``failed`` answers "did the turn fault?" (retry/telemetry), which a
+    deferral may deny; the outcome answers "did the turn finish?", and a turn that carries an
+    ``error``, a ``partial`` or ``completed=False`` did not."""
     if not isinstance(result, dict):
         return "unfinished"
     if result.get("interrupted"):
@@ -224,6 +240,13 @@ def classify_turn_outcome(result: Any) -> TurnOutcome:
     if result.get("failed") or result.get("error") or result.get("partial") or result.get("completed") is False:
         return "unfinished"
     return "complete"
+
+
+def stamp_turn_outcome(result: Any) -> None:
+    """Record ``classify_turn_outcome`` on *result* under :data:`TURN_OUTCOME_KEY` (a no-op for a
+    non-dict). Called at the turn boundary, and again by any owner that rewrites the flags."""
+    if isinstance(result, dict):
+        result[TURN_OUTCOME_KEY] = classify_turn_outcome(result)
 
 
 def kept_answer_text(result: Any) -> bool:

@@ -311,3 +311,211 @@ def prepare_spoken_text(text: str, max_chars: int | None = 4000) -> str:
 def _strip_markdown_for_tts(text: str) -> str:
     """``prepare_spoken_text`` without a length cap (``tts_tool`` compatibility name)."""
     return prepare_spoken_text(text, max_chars=None)
+
+
+# --- Incremental (delta-fed) projection --------------------------------------
+# Incremental TTS providers receive LLM deltas while the model is still writing
+# (#174036), so the cleanup has to run on a stream. Running prepare_spoken_text
+# on each delta loses the boundary: it strips the whitespace that joins words
+# (["Good ", "morning."] -> "Goodmorning."), sees paired Markdown half-open
+# (**Bright -> **Brightday**), and drops lookarounds ("12" + "% today." ->
+# "12% today."). IncrementalSpokenText keeps the raw tail until a boundary is
+# stable, projects each settled prefix through the same stages, and returns the
+# piece that is final. Both dispatchers (speaker.py, audio.py) use this class so
+# there is one projection, not two.
+
+def _odd_opener(text: str, token: str) -> int | None:
+    """Start index of a final unpaired *token* (e.g. ``**``), or None."""
+    idx, count = -1, 0
+    start = 0
+    while True:
+        found = text.find(token, start)
+        if found == -1:
+            break
+        if count % 2 == 0:
+            idx = found
+        count += 1
+        start = found + len(token)
+    return idx if count % 2 else None
+
+
+def _odd_single_opener(text: str, char: str) -> int | None:
+    """Start index of a final unpaired single *char* not part of a doubled run."""
+    positions = [
+        i for i, c in enumerate(text)
+        if c == char and (i == 0 or text[i - 1] != char) and (i + 1 == len(text) or text[i + 1] != char)
+    ]
+    return positions[-1] if len(positions) % 2 else None
+
+
+def _protected_regions(text: str) -> tuple[list[tuple[int, int]], int | None]:
+    """Spans whose interior a commit must not split, plus the earliest open construct.
+
+    Matched constructs (paired Markdown, links, URLs, code) are safe to emit as a
+    block; an unclosed opener may be completed by a later delta, so nothing from
+    that point may be committed yet.
+    """
+    spans: list[tuple[int, int]] = []
+    for pattern in (_MD_CODE_BLOCK_RE, _MD_IMAGE_RE, _MD_LINK_RE, _MD_INLINE_CODE_RE,
+                    _MD_BOLD_RE, _MD_UNDERSCORE_BOLD_RE, _MD_ITALIC_RE,
+                    _MD_UNDERSCORE_ITALIC_RE, _MD_STRIKE_RE, _URL_RE, _MEDIA_PATH_RE):
+        for match in pattern.finditer(text):
+            spans.append((match.start(), match.end()))
+    unclosed: list[int] = []
+    for token in ("```", "**", "__", "~~", "`"):
+        opener = _odd_opener(text, token)
+        if opener is not None:
+            unclosed.append(opener)
+    for char in ("*", "_"):
+        opener = _odd_single_opener(text, char)
+        if opener is not None:
+            unclosed.append(opener)
+
+    def _covered(pos: int) -> bool:
+        return any(start <= pos < end for start, end in spans)
+
+    for match in re.finditer(r"\[", text):
+        pos = match.start()
+        if _covered(pos):
+            continue
+        close = text.find("]", pos + 1)
+        if close == -1:
+            unclosed.append(pos)
+        elif close + 1 == len(text):
+            unclosed.append(pos)  # "]" at the tail may still become "](url)"
+        elif text[close + 1] == "(" and text.find(")", close + 2) == -1:
+            unclosed.append(pos)
+    partial = re.search(r"(?:^|\s)(https?(?::(?://?)?)?)$", text)
+    if partial:
+        unclosed.append(partial.start(1))
+    media = re.search(r"(?:^|\s)(MEDIA:\S*)$", text)
+    if media:
+        unclosed.append(media.start(1))
+    entity = re.search(r"&[A-Za-z0-9#]{0,12}$", text)
+    if entity:
+        unclosed.append(entity.start())
+    return spans, (min(unclosed) if unclosed else None)
+
+
+def _last_whitespace_boundary(text: str, limit: int) -> int:
+    """End of the last whitespace run at or before *limit* (0 when none)."""
+    best = 0
+    for match in re.finditer(r"\s+", text):
+        if match.end() <= limit:
+            best = match.end()
+        else:
+            break
+    return best
+
+
+def _smooth_stream_segment(text: str) -> str:
+    """Streaming counterpart of smooth_whitespace_for_tts + flatten_newlines_for_payload.
+
+    Keeps boundary whitespace (callers join pieces by concatenation) and folds
+    lines into sentence breaks like the flatten step, without the end-of-text
+    rewrites (``_close_final_segment`` does those at flush).
+    """
+    if not text:
+        return text
+    text = text.replace(_HEAD, ", ")
+    text = re.sub(r"\n[ \t]*\n+", ". ", text)
+    text = re.sub(r"(?<=[.!?;:,])[ \t]*\n[ \t]*", " ", text)
+    text = re.sub(r"[ \t]*\n[ \t]*", ". ", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+    text = re.sub(r"(?<![A-Za-z0-9])[,.;:!?](?=[A-Za-z])", r"\g<0> ", text)
+    text = re.sub(r"\.\s*\.", ".", text)
+    return text
+
+
+def _close_final_segment(text: str) -> str:
+    """End-of-text rewrites the whole-script pipeline applies (strip, close a colon)."""
+    text = text.rstrip()
+    return re.sub(r"([^0-9])(?:[:;]\s*)+$", r"\1.", text)
+
+
+class IncrementalSpokenText:
+    """Project assistant Markdown to spoken text across streamed deltas.
+
+    ``feed(delta)`` returns the text that is final given the input so far and
+    holds back the unstable tail; ``flush()`` projects the remainder at the end
+    of the utterance. The concatenation of every returned string equals the
+    ``prepare_spoken_text`` projection of the joined input for ordinary prose.
+    """
+
+    _CARRY = 16  # emitted tail kept so a lookbehind (digit before %/units) sees across a boundary
+
+    def __init__(self) -> None:
+        self._pending = ""
+        self._carry = ""
+        self._emitted = False
+        self._multiline = False
+
+    def feed(self, delta: str) -> str:
+        """Consume one text delta; return the spoken text that is now final."""
+        if not delta:
+            return ""
+        self._pending += delta
+        if re.search(r"\n\s*\S", self._pending):
+            self._multiline = True  # multi-line replies get sentence pauses (smooth_whitespace_for_tts)
+        cut = self._safe_cut(self._pending)
+        if cut <= 0:
+            return ""
+        segment, self._pending = self._pending[:cut], self._pending[cut:]
+        return self._emit(segment, final=False)
+
+    def flush(self) -> str:
+        """End of utterance: return the projected remainder."""
+        if not self._pending:
+            return ""
+        segment, self._pending = self._pending, ""
+        return self._emit(segment, final=True)
+
+    def _safe_cut(self, buf: str) -> int:
+        """Length of the prefix that can be projected now (a whitespace boundary)."""
+        spans, open_at = _protected_regions(buf)
+        limit = len(buf) if open_at is None else min(len(buf), open_at)
+        while True:
+            boundary = _last_whitespace_boundary(buf, limit)
+            if boundary <= 0:
+                return 0
+            straddle = [start for start, end in spans if start < boundary < end]
+            if straddle:
+                limit = min(straddle)
+                continue
+            # Hold the last token: a digit token can still fuse with the next one
+            # ("10" + " km" -> "10 kilometres"), so it waits for that token to arrive.
+            stripped = buf[:boundary].rstrip()
+            token = re.search(r"\S+$", stripped)
+            cut = token.start() if token else 0
+            if cut <= 0:
+                return 0
+            inside = [start for start, end in spans if start < cut < end]
+            if inside:
+                limit = min(inside)
+                continue
+            if buf[cut] in ",.!?:;":
+                # Punctuation still to come absorbs the whitespace before it.
+                return len(buf[:cut].rstrip())
+            return cut
+
+    def _emit(self, segment: str, *, final: bool) -> str:
+        md = strip_markdown_for_tts(strip_nonspoken_blocks(segment))
+        if self._carry:
+            projected = normalize_symbols_for_tts(self._carry + md)
+            text = (projected[len(self._carry):] if projected.startswith(self._carry)
+                    else normalize_symbols_for_tts(md))
+        else:
+            text = normalize_symbols_for_tts(md)
+        text = prune_identifier_tokens_for_tts(text)
+        text = _smooth_stream_segment(text)
+        if final:
+            text = _close_final_segment(text)
+            if self._multiline and text and text[-1] not in ".!?":
+                text += "."
+        if not self._emitted:
+            text = text.lstrip()
+        if text:
+            self._emitted = True
+        self._carry = (self._carry + text)[-self._CARRY:]
+        return text

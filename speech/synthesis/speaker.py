@@ -24,7 +24,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Iterable, Iterator, List, Optional
 
 from agent.memory_provider import ctx_bound, spawn_context_thread
-from speech.synthesis.text_normalize import _strip_markdown_for_tts
+from speech.synthesis.text_normalize import IncrementalSpokenText, _strip_markdown_for_tts
 from speech.synthesis.delivery import _origin, _remove_quietly as _unlink_quietly
 
 logger = logging.getLogger("tools.tts_tool")
@@ -468,7 +468,19 @@ class _StreamerPlayback:
 def _pump_incremental(text_queue: queue.Queue, stop_event: threading.Event,
                       playback: _StreamerPlayback) -> None:
     """Forward LLM deltas to the open incremental session until end-of-text or barge-in."""
+    projector = IncrementalSpokenText()  # the shared delta projection (see text_normalize)
     playback.start_incremental_drain()
+
+    def _feed(text: str) -> bool:
+        if not text:
+            return True
+        try:
+            playback.feed(text)
+            return True
+        except Exception as exc:  # health: allow BLE001 -- provider feed() is arbitrary plugin code
+            logger.warning("Incremental TTS feed failed: %s", exc)
+            return False
+
     try:
         while not stop_event.is_set():
             try:
@@ -477,13 +489,11 @@ def _pump_incremental(text_queue: queue.Queue, stop_event: threading.Event,
                 continue
             if delta is None:
                 break
-            cleaned = _strip_markdown_for_tts(delta)
-            if cleaned:
-                try:
-                    playback.feed(cleaned)
-                except Exception as exc:  # health: allow BLE001 -- provider feed() is arbitrary plugin code
-                    logger.warning("Incremental TTS feed failed: %s", exc)
-                    break
+            if not _feed(projector.feed(delta)):
+                return
+        if stop_event.is_set():
+            return
+        _feed(projector.flush())
     finally:
         playback.close_incremental()
 

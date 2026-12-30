@@ -127,9 +127,12 @@ def test_incremental_streamer_drives_open_feed_flush_close_and_done_after_playba
 
     kinds = [c[0] if isinstance(c, tuple) else c for c in streamer.calls]
     feeds = [c[1] for c in streamer.calls if isinstance(c, tuple)]
-    assert kinds == ["open", "feed", "feed", "feed", "feed", "flush", "close"], kinds
-    assert feeds == [d.strip() for d in deltas]
-    assert played_frames == [len(deltas) * 240], played_frames
+    assert kinds == ["open"] + ["feed"] * 5 + ["flush", "close"], kinds
+    # The incremental projection keeps the delta boundaries intact: words that
+    # were split across deltas are joined by the whitespace the old per-delta
+    # normalizer stripped, and the held tail goes out before flush().
+    assert "".join(feeds) == "The compass holds steady when the stars get loud.", feeds
+    assert played_frames == [len(feeds) * 240], played_frames
     assert done.is_set()
 
 
@@ -241,3 +244,61 @@ def test_incremental_barge_in_aborts_without_waiting_for_provider_flush(
     assert streamer.calls[0] == "open"
     assert streamer.calls[-1] == "close"
     assert done.is_set()
+
+
+# The deltas a provider sees must concatenate to the complete-text projection.
+# These are the boundary-fidelity controls from the review: a per-delta
+# normalizer loses the joining whitespace, half-open Markdown and lookarounds.
+_SPLIT_FIDELITY_CASES = [
+    ["Good morning."],
+    ["Good ", "morning."],
+    ["Good", " morning."],
+    ["Good", " ", "morning."],
+    ["Act", "ive."],
+    ["**Bright", " day**."],
+    ["12", "% today."],
+]
+
+
+@pytest.mark.parametrize("chunks", _SPLIT_FIDELITY_CASES)
+def test_incremental_projection_matches_complete_text_across_delta_splits(
+    chunks, fake_tempfile_playback,
+):
+    from speech.synthesis import speaker as sp
+    from speech.synthesis.text_normalize import prepare_spoken_text
+
+    streamer = _FakeIncremental()
+    q = _drain_queue(list(chunks))
+    stop, done = threading.Event(), threading.Event()
+
+    with patch("speech.synthesis.streaming.resolve_streaming_provider", return_value=streamer):
+        worker = threading.Thread(
+            target=sp.stream_tts_to_speaker, args=(q, stop, done), daemon=True)
+        worker.start()
+        worker.join(timeout=10.0)
+    assert not worker.is_alive()
+    feeds = [c[1] for c in streamer.calls if isinstance(c, tuple)]
+    assert "".join(feeds) == prepare_spoken_text("".join(chunks)), feeds
+
+
+def test_incremental_projection_emits_before_flush_and_carries_lookbehind_state():
+    from speech.synthesis.text_normalize import IncrementalSpokenText
+
+    p = IncrementalSpokenText()
+    assert p.feed("The compass ") == "The "  # emitted before the utterance ends
+    assert p.feed("holds steady ") == "compass holds "
+    assert p.flush() == "steady"  # the held last token goes out at flush, stripped
+
+    # A digit token held until the unit token arrives; the lookbehind (digit
+    # before "mm") still resolves across the emitted boundary.
+    unit = IncrementalSpokenText()
+    assert unit.feed("10 ") == ""
+    assert unit.feed("mm ") == "10 "
+    assert unit.feed("wide.") == ""
+    assert unit.flush() == "millimetres wide."
+
+    # Whitespace before a punctuation token that has not arrived yet is held.
+    glue = IncrementalSpokenText()
+    assert glue.feed("Hello") == ""
+    assert glue.feed(" , world") == "Hello"
+    assert glue.flush() == ", world"

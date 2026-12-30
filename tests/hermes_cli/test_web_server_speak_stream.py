@@ -412,12 +412,12 @@ def test_speak_stream_incremental_forwards_deltas_and_streams_pcm(stream_client,
 
     assert start == {"type": "start", "sample_rate": 24000, "channels": 1}
     assert end == {"type": "end"}
-    assert audio == b"\x01\x02\x01\x02"
     assert streamer.requests == [], "incremental provider must not use the sentence stream() path"
     kinds = [c[0] if isinstance(c, tuple) else c for c in streamer.calls]
     feeds = [c[1] for c in streamer.calls if isinstance(c, tuple)]
-    assert kinds == ["open", "feed", "feed", "flush", "close"], streamer.calls
-    assert feeds == ["The compass", "holds steady."], feeds
+    assert kinds == ["open", "feed", "feed", "feed", "flush", "close"], streamer.calls
+    assert "".join(feeds) == "The compass holds steady.", feeds
+    assert audio == b"\x01\x02" * len(feeds)
 
 
 def test_speak_stream_incremental_open_failure_falls_back_to_sentence_path(stream_client, monkeypatch):
@@ -460,3 +460,31 @@ def test_speak_stream_discovers_plugins_before_resolving_streamer(stream_client,
     assert discovered == [False], "speak-stream resolved the streamer without plugin discovery"
     assert start["type"] == "start" and end == {"type": "end"}
     assert audio == b"\x01\x02"
+
+
+# The desktop speak-stream dispatcher must project deltas through the same
+# incremental text projection as the CLI pump: the joined feeds equal the
+# complete-text projection of the joined input.
+@pytest.mark.parametrize("chunks", [
+    ["Good morning."],
+    ["Good ", "morning."],
+    ["Good", " morning."],
+    ["Good", " ", "morning."],
+    ["Act", "ive."],
+    ["**Bright", " day**."],
+    ["12", "% today."],
+])
+def test_speak_stream_incremental_projection_matches_complete_text(chunks, stream_client, monkeypatch):
+    from speech.synthesis.text_normalize import prepare_spoken_text
+
+    streamer = _IncrementalStreamer()
+    _patch_provider(monkeypatch, streamer)
+
+    with stream_client.websocket_connect(_url()) as conn:
+        for i, chunk in enumerate(chunks):
+            conn.send_text(json.dumps({"text": chunk, "done": i == len(chunks) - 1}))
+        start, _audio, end = _receive_speak_frames(conn)
+
+    assert start["type"] == "start" and end == {"type": "end"}
+    feeds = [c[1] for c in streamer.calls if isinstance(c, tuple)]
+    assert "".join(feeds) == prepare_spoken_text("".join(chunks)), feeds

@@ -776,7 +776,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
     def _synthesize():
         nonlocal produced_audio, synthesis_failed, synthesis_error
         from speech.synthesis.streaming import SentenceChunker
-        from speech.synthesis.text_normalize import _strip_markdown_for_tts
+        from speech.synthesis.text_normalize import IncrementalSpokenText, _strip_markdown_for_tts
 
         chunker = SentenceChunker.from_config(cfg)  # the requesting profile's tts.streaming.min_len
 
@@ -813,6 +813,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
             nonlocal produced_audio, synthesis_failed, synthesis_error
             from agent.memory_provider import spawn_context_thread
 
+            projector = IncrementalSpokenText()  # the shared delta projection (see text_normalize)
             drain_stop = threading.Event()
 
             def _drain_available(timeout: float = 0.0) -> None:
@@ -836,6 +837,19 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                         _drain_available(timeout=0.0)
                         break
 
+            def _feed(text: str) -> bool:
+                nonlocal synthesis_failed, synthesis_error
+                if not text:
+                    return True
+                try:
+                    inc.feed(text)
+                    return True
+                except Exception as exc:  # health: allow BLE001 -- provider feed() is arbitrary plugin code
+                    _log.warning("speak-stream incremental feed failed: %s", exc)
+                    synthesis_failed = True
+                    synthesis_error = client_error(exc)
+                    return False
+
             drain_thread = spawn_context_thread(_drain_loop, name="tts-speak-stream-drain")
             drain_thread.start()
             try:
@@ -846,17 +860,11 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                         continue
                     if delta is None:
                         break
-                    cleaned = _strip_markdown_for_tts(delta)
-                    if not cleaned:
-                        continue
-                    try:
-                        inc.feed(cleaned)
-                    except Exception as exc:  # health: allow BLE001 -- provider feed() is arbitrary plugin code
-                        _log.warning("speak-stream incremental feed failed: %s", exc)
-                        synthesis_failed = True
-                        synthesis_error = client_error(exc)
-                        break
-                if not stop.is_set():
+                    if not _feed(projector.feed(delta)):
+                        return
+                if stop.is_set():
+                    return
+                if _feed(projector.flush()) and not stop.is_set():
                     try:
                         inc.flush()
                     except Exception as exc:  # health: allow BLE001 -- provider flush() is arbitrary plugin code

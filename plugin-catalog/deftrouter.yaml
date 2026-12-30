@@ -1,0 +1,28 @@
+name: deftrouter
+title: Deftrouter
+repo: https://github.com/charliesheep7/deftrouter-cookbook
+subdir: plugins/hermes-deftrouter
+sha: "607b61bf76a7f19d517fd6701c43b9b7a9a347c6"
+version: "0.1.0"
+requires_hermes: ">=1.1.2"
+description: >-
+  Offers gpt-6.3-astra when your key lists it and the public catalog confirms
+  it as the active primary chat route. Other Chat Completions routes reject the tool
+  definitions Hermes sends. Discovery sends DEFTROUTER_API_KEY
+  to https://api.deftrouter.com/v1/models and reads public /v1/pricing without
+  credentials. For chat, Hermes sends the key, prompts, history, tool definitions
+  and tool results to the same host. Deftrouter forwards request content to
+  third-party routing services and model providers. Supported API text is saved
+  by default for up to seven days. Per-key history settings do not govern upstream
+  retention. Chat draws from a prepaid balance at https://deftrouter.com/pricing.
+  Set a key quota to limit spending. Hermes may cache model IDs. The plugin
+  adds no cache or telemetry.
+maintainer: charliesheep7
+tier: community
+category: models
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - DEFTROUTER_API_KEY

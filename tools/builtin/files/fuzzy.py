@@ -563,6 +563,10 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
         result = _run_strategy_chain(content, old_string, new_string, replace_all, _SIMILARITY_TIER, keep)
     if result is None:
         _note_edit_match(None, "no_match")
+        # No candidate was refused. A literal banner or Git range can look like a
+        # mask after the edit removed it. Keep the normal replay path in that case.
+        if is_already_applied(content, old_string, new_string):
+            return content, 0, None, NO_MATCH_ERROR
         return content, 0, None, hidden_value_error(old_string, content) or NO_MATCH_ERROR + (
             GUTTER_MISS_SUFFIX if stripped is not None else "")
     if result[3] is None and correction_note and correction_notes is not None:

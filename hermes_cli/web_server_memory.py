@@ -380,6 +380,9 @@ def _discover_memory_provider_statuses() -> list[dict[str, Any]]:
 def _require_memory_provider_ready(name: str) -> None:
     if not name:
         return
+    from plugins.memory import parked_provider_notice
+    if notice := parked_provider_notice(name):  # no setting makes it ready: name the way back on
+        raise HTTPException(status_code=400, detail=notice)
     row = next((r for r in _discover_memory_provider_statuses() if r["name"] == name), None)
     if row is None:
         raise HTTPException(status_code=400, detail=f"Unknown memory provider '{name}'.")

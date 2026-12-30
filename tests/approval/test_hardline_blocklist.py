@@ -13,6 +13,7 @@ from approval.gate import check_all_command_guards, check_dangerous_command, det
 from approval.context import reset_current_session_key, set_current_session_key
 from approval import context as approval_context
 from approval import gate as approval_gate
+from tests.fixtures.linear_time import assert_linear
 
 
 # -------------------------------------------------------------------------
@@ -1005,3 +1006,11 @@ def test_multicall_hardline_applies_through_guards(command, yolo, clean_session,
 @pytest.mark.parametrize("command", _MULTI_CALL_NOT_HARDLINE)
 def test_multicall_data_and_benign_applets_are_not_hardline(command):
     assert detect_hardline_command(command)[0] is False
+
+
+@pytest.mark.parametrize("unit", ["kill -s\n", "kill --signal\n", "kill -s KILL\n"])
+def test_kill_lines_without_a_target_scan_in_linear_time(unit):
+    def scan(command):
+        assert detect_hardline_command(command) == (False, None)
+
+    assert_linear(scan, lambda n: unit * n + "x", 4000)

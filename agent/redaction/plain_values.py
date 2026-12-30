@@ -48,7 +48,10 @@ _VALUE_RE = re.compile(r"(?P<q>[\"'])(?P<quoted>[^\"'\n]{0,200}+)(?P=q)|<[A-Za-z
 # Closers, then whitespace: ``password=xxx,hunter2`` is one value to the redactor and stays one here.
 _VALUE_END_RE = re.compile(r"[\"'`)\]},;]*+(?=\s|$)|&(?=[\w.\-]+=)")
 _LINE_END_RE = re.compile(r"[\"'`)\]},;]*+[ \t\r]*+$", re.MULTILINE)
-_PASTED_BELOW_RE = re.compile(r"[ \t\r]*+\n\s*+[^\s=:#]++[ \t\r]*+(?:\n|$)")
+# A comment or another assignment can follow an empty field. Trailing base64 padding
+# alone is not an assignment, and a pasted value may contain a colon or a hash.
+_PASTED_BELOW_RE = re.compile(
+    r"[ \t\r]*+\n\s*+(?!#|[A-Z_][A-Z0-9_]*=(?!=)|[A-Za-z_][\w.\-]*=+[^=\s])\S++[ \t\r]*+(?:\n|$)")
 
 # SSH signs in with a key, so the name before ``@`` is an account: ``ssh://git@host/path``.
 _SSH_USER_RE = re.compile(r"(?<![\w+.\-])((?:git\+)?ssh://)[a-z_][a-z_.\-]{0,20}\d{0,3}@(?=[^\s@/])")
@@ -71,6 +74,9 @@ def _is_plain_value(key: str, value: str) -> bool:
     from agent.redact import _key_has_secret_keyword
     if value.lower() == key.lower() or _PLACEHOLDER_RE.fullmatch(value):
         return True
+    # ODBC also uses single braces to delimit literal passwords.
+    if value.startswith("{") and any(c.isdigit() for c in value):
+        return False
     if value[0] in "${%" and is_reference_value(value):  # ``$DB_PASSWORD``, ``${TOKEN}``
         return True
     return bool(_ATTRIBUTE_PATH_RE.fullmatch(value)) and _key_has_secret_keyword(value.rpartition(".")[2])
@@ -102,7 +108,9 @@ def drop_plain_fields(text: str) -> str:
     while field := _FIELD_RE.search(text, pos):
         end = _plain_value_end(text, field) if _key_has_secret_keyword(field.group("key")) else None
         kept.append(text[pos:field.start()])
-        kept.append(field.group() if end is None else "x" + field.group("kq"))
+        # Keep the pair structure the redactor uses to recognize adjacent form fields.
+        replacement = "x" + field.group("kq") if field.group("kq") else "x=x"
+        kept.append(field.group() if end is None else replacement)
         pos = field.end() if end is None else end
     text = _SSH_USER_RE.sub(r"\1", "".join(kept) + text[pos:])
     return _URL_PASSWORD_RE.sub(

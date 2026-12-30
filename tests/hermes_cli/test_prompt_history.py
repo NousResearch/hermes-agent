@@ -38,11 +38,14 @@ def test_credential_prompts_are_neither_persisted_nor_suggested(tmp_path):
     ]
 
 
-def test_draft_cleared_by_double_escape_comes_back_with_up_but_never_reaches_disk(tmp_path):
+@pytest.mark.parametrize("repeat_plain", [False, True])
+def test_draft_cleared_by_double_escape_comes_back_with_up_but_never_reaches_disk(tmp_path, repeat_plain):
     """The check also matches harmless text, and a cleared draft has no other copy: Up must return
     every one of them, in order, for as long as this process runs."""
     path = tmp_path / "history"
     drafts = ["open https://example.org/docs?key=chapter1", "set DB_PASSWORD=" + "hunter2-not-real-9931"]
+    if repeat_plain:
+        drafts = ["run tests", drafts[0], "run tests"]
     cli = HermesCLI.__new__(HermesCLI)
     cli._attached_images = []
 
@@ -67,7 +70,10 @@ def test_draft_cleared_by_double_escape_comes_back_with_up_but_never_reaches_dis
         return recalled
 
     assert asyncio.run(clear_then_press_up()) == drafts[::-1]
-    assert not path.exists()
+    if repeat_plain:
+        assert list(CredentialSafeFileHistory(str(path)).load_history_strings()) == ["run tests", "run tests"]
+    else:
+        assert not path.exists()
 
 
 @pytest.mark.platforms("posix")  # file modes

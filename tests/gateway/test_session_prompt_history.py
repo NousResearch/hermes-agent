@@ -104,6 +104,24 @@ _NAMED_WITH_VALUE = (
     'postgres://user:' + 'hunter2x' + '@localhost/app')
 
 
+@pytest.mark.parametrize('text', [
+    pytest.param('API_KEY=\n' + _FAKE + 'ab==', id='padded'),
+    pytest.param('API_KEY=\nabc12:' + _FAKE, id='pair'),
+    pytest.param('DB_PASSWORD=\n' + _FAKE + '#end', id='hash'),
+    pytest.param('token=' + 'hunter2x9' + '&password=xxx', id='form'),
+    pytest.param('Server=db;Uid=sa;Password={' + _FAKE + '};', id='odbc'),
+])
+@pytest.mark.asyncio
+async def test_plain_field_exceptions_keep_values_out_of_history(connect, text):
+    connect, path = connect
+    call = connect({'user_id': 'web', 'provider': 'session-token'})
+    result = await call('prompt.history.add', {'text': text})
+    assert result['result']['remembered'] is False
+    assert not path.exists()
+    FileHistory(str(path)).store_string(text)  # older versions could have saved it
+    assert (await call('prompt.history.list', {}))['result']['entries'] == []
+
+
 @pytest.mark.asyncio
 async def test_a_field_name_without_a_credential_stays_in_every_surface_history(connect):
     """Desktop asks the owner, the CLI asks its own history: both keep and leave out the same prompts."""

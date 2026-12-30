@@ -92,4 +92,17 @@ describe.each([
     expect(event.defaultPrevented).toBe(false)
     expect(deps[handler]).not.toHaveBeenCalled()
   })
+
+  it('leaves an Option character to the text field on macOS, where ⌘ chords still run', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    const option = await mountWithBinding(actionId, 'alt+shift+a')
+
+    expect(option.press(option.input, { altKey: true, key: 'Å', shiftKey: true }).defaultPrevented).toBe(false)
+    expect(option.deps[handler]).not.toHaveBeenCalled()
+
+    const { setBinding } = await import('@/store/keybinds')
+    act(() => setBinding(actionId, ['mod+shift+a']))
+    option.press(option.input, { key: 'a', metaKey: true, shiftKey: true })
+    expect(option.deps[handler]).toHaveBeenCalledOnce()
+  })
 })

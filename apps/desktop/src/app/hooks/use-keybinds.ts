@@ -748,8 +748,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      // Capture mode: the next real key becomes the binding. Backspace/Delete
-      // clears it (empty combos) so a shipped chord like the sidebar's mod+b
+      // Capture mode: the next real key becomes the binding. A bare
+      // Backspace/Delete clears it (empty combos) so a shipped chord like the sidebar's mod+b
       // can be unbound. Escape cancels. Swallow everything so e.g. ⌘K rebinds
       // instead of opening the palette.
       const capturing = $capture.get()

@@ -185,6 +185,13 @@ const SESSION_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: SESSION_S
   browserTabUnboundAction(`session.slot.${i + 1}`, 'session', [`ctrl+${i + 1}`], { macBrowserTabKeepsNative: true })
 )
 
+// An Alt chord the user gives one of these runs from the composer too. Not on macOS: Option+letter
+// types a character there (⌥⇧A is Å), so with the cursor in text it stays text; ⌘ and ⌃ chords
+// always run.
+const altChordWhileTyping: Pick<KeybindActionMeta, 'editableTargetPolicy'> = isMacPlatform()
+  ? {}
+  : { editableTargetPolicy: 'modified' }
+
 export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // ── Composer ─────────────────────────────────────────────────────────────
   // Soft `/` / Enter focus (gated); other printables type-to-focus unbound.
@@ -240,7 +247,7 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   hostAction('session.prev', 'session', ['ctrl+shift+tab', 'ctrl+pageup'], { mac: 'mod+ctrl+[', other: 'alt+[' }),
   ...SESSION_SLOT_ACTIONS,
   { id: 'session.focusSearch', category: 'session', defaults: ['mod+shift+f'] },
-  { id: 'session.togglePin', category: 'session', defaults: [], editableTargetPolicy: 'modified' },
+  { id: 'session.togglePin', category: 'session', defaults: [], ...altChordWhileTyping },
   { id: 'conversation.scrollPageUp', category: 'session', defaults: ['pageup'] },
   { id: 'conversation.scrollPageDown', category: 'session', defaults: ['pagedown'] },
   // Archive the active session. Ships unbound (like `session.togglePin`) so an
@@ -248,7 +255,7 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // every user — surfaced in the panel for opt-in binding (the issue suggests
   // ⌘⇧⌫ / Ctrl+Shift+⌫). Like the pin, an assigned Alt chord must also fire
   // from the composer, which usually has focus.
-  { id: 'session.archive', category: 'session', defaults: [], editableTargetPolicy: 'modified' },
+  { id: 'session.archive', category: 'session', defaults: [], ...altChordWhileTyping },
   // ⌘Z / Ctrl+Z — undo the last archive, matching Mail and Finder. Never fires
   // from an editable target, so the input keeps its own text undo. Ships bound
   // (unlike `session.archive`) because undo is the safety net, not the action.

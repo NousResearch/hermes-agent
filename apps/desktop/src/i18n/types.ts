@@ -2906,6 +2906,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     manage: string
     showRuns: string
     hideRuns: string
+    uncategorized: string
     runHistory: string
     actionsTitle: string
     resume: string

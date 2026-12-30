@@ -1,7 +1,10 @@
-"""Span-keeping shell word lexer for the approval detector's quoted-grep-operand handling.
+"""Shell word lexers for the approval detector: a span-keeping one for its quoted-grep-operand handling and
+:func:`words_without_redirections` for tools whose first operand matters.
 
-Moved verbatim from :mod:`approval.detection.patterns` (size ratchet); see `_quoted_grep_pattern_spans` there.
+The first was moved verbatim from :mod:`approval.detection.patterns` (size ratchet); see `_quoted_grep_pattern_spans` there.
 """
+
+import re
 
 from approval.detection.parser_budget import _scan_shell
 
@@ -80,3 +83,70 @@ def _shell_tokens_with_spans(segment: str, start: int):
     if token_start is not None:
         flush(end_at)
     return tokens
+
+
+# `>>`, `<<<` and `<>` match as several operators before one target. `<(` and `>(` open a process substitution, which is a word.
+_REDIRECT_OPERATOR_RE = re.compile(r"&>|[<>]&-?|>\||[<>](?!\()")
+_REDIRECT_DESCRIPTOR_RE = re.compile(r"\d+|\{[A-Za-z_]\w*(?:\[[^\]]+\])?\}")  # `2>F`, `{fd}>F`, `{fds[0]}>F`
+
+
+def _process_substitution_end(command: str, start: int) -> int:
+    """Offset after the ``)`` that closes the ``<(`` / ``>(`` at *start*, or the end of *command*."""
+    depth = 0
+    for kind, i, j, quote in _scan_shell(command, start + 1, subst="uq", brace=True, comments=True):
+        if kind == "char" and quote is None:
+            depth += (command[i] == "(") - (command[i] == ")")
+            if depth == 0:
+                return j
+    return len(command)
+
+
+def words_without_redirections(command: str, start: int) -> list[str]:
+    """The words the simple command at *start* receives: quotes removed, and each redirection (descriptor, operator
+    and target) left out, as the shell does. A quoted ``>`` is a word like any other. A process substitution becomes
+    the kind of path the shell passes for it, and a ``$(...)`` or backtick stays in one piece. Empty when a quote
+    outside them is not closed."""
+    words: list[str] = []
+    value: list[str] = []
+    word_start: int | None = None
+    is_target = in_quotes = False
+    resume = start  # steps before it belong to an operator or a process substitution already read
+
+    def end_word() -> None:
+        nonlocal word_start, is_target
+        if word_start is not None:
+            if not is_target:
+                words.append("".join(value))
+            is_target = False
+        word_start = None
+        value.clear()
+
+    for kind, i, j, quote in _scan_shell(command, start, subst="uq", brace=True, comments=True):
+        if i < resume:
+            continue
+        text = command[i:j]
+        if kind == "comment":
+            break
+        if kind == "char" and quote is None:
+            if operator := _REDIRECT_OPERATOR_RE.match(command, i):
+                if word_start is not None and operator[0] != "&>" and _REDIRECT_DESCRIPTOR_RE.fullmatch(command, word_start, i):
+                    word_start = None
+                end_word()
+                is_target, resume = not operator[0].endswith("-"), operator.end()  # `2>&-` has no target
+                continue
+            if text in " \t\r":
+                end_word()
+                continue
+            if text in ";&|\n)`":
+                break
+            if text in "<>":
+                text, resume = "/dev/fd/63", _process_substitution_end(command, i)
+        elif kind == "quote":
+            in_quotes, text = not in_quotes, ""
+        elif kind == "esc" and (quote is None or text[1] in '"\\'):
+            text = text[1]
+        if word_start is None:
+            word_start = i
+        value.append(text)
+    end_word()
+    return [] if in_quotes else words

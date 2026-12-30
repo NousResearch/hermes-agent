@@ -1,8 +1,10 @@
+import { externalUrlTarget } from '@hermes/shared'
 import type { ComponentProps, ElementType, FC } from 'react'
 import { memo } from 'react'
 import { Streamdown } from 'streamdown'
 
 import { ExternalLink } from '@/lib/external-link'
+import { hostHas } from '@/lib/host-capabilities'
 import { cn } from '@/lib/utils'
 
 // Compact markdown renderer for tool detail bodies. Same Streamdown pipeline
@@ -20,9 +22,9 @@ const TAG_CLASSES = {
   li: 'marker:text-muted-foreground/60',
   ol: 'mb-2 list-decimal pl-5 last:mb-0',
   p: 'mb-1.5 leading-relaxed last:mb-0',
-  pre: 'mb-2 overflow-x-auto rounded-md border border-(--ui-stroke-tertiary) bg-background/70 p-2 font-mono text-[0.7rem] leading-[1.55] last:mb-0',
+  pre: 'mb-2 overflow-x-hidden whitespace-pre-wrap wrap-anywhere rounded-md border border-(--ui-stroke-tertiary) bg-background/70 p-2 font-mono text-[0.7rem] leading-[1.55] last:mb-0 [&>code]:block [&>code]:rounded-none [&>code]:bg-transparent [&>code]:p-0',
   td: 'px-2 py-1 align-top leading-snug',
-  th: 'px-2 py-1 text-left text-[0.62rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground/80',
+  th: 'px-2 py-1 text-left text-[0.62rem] font-semibold uppercase tracking-[0.08em] whitespace-nowrap text-muted-foreground/80',
   thead: 'bg-muted/40',
   ul: 'mb-2 list-disc pl-5 last:mb-0'
 } as const
@@ -39,20 +41,18 @@ function tagged<T extends keyof typeof TAG_CLASSES>(Tag: T) {
   return Component
 }
 
-function MarkdownAnchor({ children, className, href, ...rest }: ComponentProps<'a'>) {
-  if (!href || !/^https?:\/\//i.test(href)) {
+function MarkdownAnchor({ children, className, href }: ComponentProps<'a'>) {
+  const target = href ? externalUrlTarget(href) : null
+
+  if (target?.kind === 'web' || (target?.kind === 'file' && hostHas('nativeHostFiles'))) {
     return (
-      <a className={cn('ref', className)} href={href} {...rest}>
+      <ExternalLink className={className} href={target.url}>
         {children}
-      </a>
+      </ExternalLink>
     )
   }
 
-  return (
-    <ExternalLink className={className} href={href}>
-      {children}
-    </ExternalLink>
-  )
+  return <span>{children}</span>
 }
 
 function MarkdownCode({ className, ...rest }: ComponentProps<'code'>) {

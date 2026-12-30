@@ -12,6 +12,7 @@ import types
 import pytest
 
 from run_agent import AIAgent
+from session_rules.tool_call_names import tool_call_name
 
 # Pin the concurrency limit instead of reading the runtime config.
 # _cap_delegate_task_calls() resolves _get_max_concurrent_children() at CALL
@@ -26,7 +27,7 @@ MAX_CONCURRENT_CHILDREN = 3
 @pytest.fixture(autouse=True)
 def _pin_max_concurrent_children(monkeypatch):
     monkeypatch.setattr(
-        "tools.delegate_tool._get_max_concurrent_children",
+        "agent.subagents.spawn._get_max_concurrent_children",
         lambda: MAX_CONCURRENT_CHILDREN,
     )
 
@@ -149,8 +150,6 @@ class TestSanitizeApiMessages:
         assert out[1]["tool_call_id"] == "c6"
 
 
-
-
 # ---------------------------------------------------------------------------
 # Phase 2a — _cap_delegate_task_calls
 # ---------------------------------------------------------------------------
@@ -177,7 +176,6 @@ class TestCapDelegateTaskCalls:
         tcs = [make_tc("delegate_task") for _ in range(MAX_CONCURRENT_CHILDREN)]
         out = AIAgent._cap_delegate_task_calls(tcs)
         assert out is tcs
-
 
 
     def test_empty_list_safe(self):
@@ -243,13 +241,8 @@ class TestDeduplicateToolCalls:
         assert out == [first, distinct]
 
 
-
-
-
     def test_empty_list_safe(self):
         assert AIAgent._deduplicate_tool_calls([]) == []
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +277,6 @@ class TestUniquifyToolCallIds:
                make_tc_id("x", "t", '{"a":3}')]
         AIAgent._uniquify_tool_call_ids(tcs)
         assert [tc.id for tc in tcs] == ["x", "x_d2", "x_d3"]
-
 
 
     def test_blank_and_missing_ids_left_for_fallback(self):
@@ -329,35 +321,17 @@ class TestUniquifyToolCallIds:
 
 
 # ---------------------------------------------------------------------------
-# _get_tool_call_id_static
+# tool_call_name: the one dict/object function-name reader
 # ---------------------------------------------------------------------------
 
-class TestGetToolCallIdStatic:
-
-    def test_dict_with_valid_id(self):
-        assert AIAgent._get_tool_call_id_static({"id": "call_123"}) == "call_123"
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# _get_tool_call_name_static
-# ---------------------------------------------------------------------------
-
-class TestGetToolCallNameStatic:
-
-    def test_dict_with_valid_name(self):
-        assert AIAgent._get_tool_call_name_static(
-            {"id": "call_1", "function": {"name": "terminal", "arguments": "{}"}}
-        ) == "terminal"
-
-
-
-
-
-    def test_object_without_function_attr(self):
-        tc = types.SimpleNamespace(id="call_1")
-        assert AIAgent._get_tool_call_name_static(tc) == ""
+@pytest.mark.parametrize("tc, expected", [
+    ({"id": "c1", "function": {"name": "web_search", "arguments": "{}"}}, "web_search"),
+    ({"id": "c1", "function": {"name": None}}, ""),
+    ({"id": "c1", "function": types.SimpleNamespace(name="web_search")}, ""),  # dict entry, non-dict function
+    ({"id": "c1"}, ""),
+    (types.SimpleNamespace(id="c1", function=types.SimpleNamespace(name="read_file")), "read_file"),
+    (types.SimpleNamespace(id="c1", function=types.SimpleNamespace(name=None)), ""),
+    (types.SimpleNamespace(id="call_1"), ""),
+])
+def test_tool_call_name(tc, expected):
+    assert tool_call_name(tc) == expected

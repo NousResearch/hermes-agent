@@ -1,0 +1,21 @@
+name: fivesocket
+title: FiveSocket MT5
+repo: https://github.com/fivesocket/mt5-mcp-server
+sha: "e33bfa10c7fa12742d8811a8bde4c219af979b54"
+subdir: agent-plugin
+description: "Read MetaTrader 5 (MT5) account balances, open positions, trade history, broker candles, prop-firm loss headroom, and bar-based backtests through FiveSocket's hosted MCP server without a Windows PC or VPS (MT4 is not supported). Portable Agent Plugins v1 package (plugin.json, streamable-http mcp.json, and one skill), submitted by FiveSocket. Disclosure — no code runs locally (no Python, shell commands, background processes, telemetry, or self-updaters). It points Hermes' remote MCP client at https://api.fivesocket.com/mcp/read, signed in with OAuth 2.1 (S256 PKCE and dynamic client registration) in the browser, with tokens managed by Hermes. The default server is read-only and exposes no order execution tools; users who want trading must configure https://api.fivesocket.com/mcp separately and enable trading per account in FiveSocket. Account data returned by the tools reaches your model provider, and the remote tool list is served by api.fivesocket.com at runtime rather than covered by the pinned SHA. The server is marked trust: untrusted, so by default Hermes prompts for each tool and refuses unattended calls without a grant. Independent service, not affiliated with MetaQuotes Ltd. FiveSocket operates the service; continued access after the 7-day or 100-call trial requires payment."
+maintainer: FiveSocket
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/fivesocket/mt5-mcp-server/blob/e33bfa10c7fa12742d8811a8bde4c219af979b54/agent-plugin/README.md
+version: "1.0.0"
+readme: true
+platforms: []
+known_issues:
+  - "After enabling the plugin, run `hermes mcp login fivesocket` to complete browser OAuth sign-in. Unattended runs (cron, messaging gateways) cannot complete first-time sign-in and need a prior grant for untrusted server calls."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

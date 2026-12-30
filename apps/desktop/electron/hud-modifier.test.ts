@@ -47,7 +47,7 @@ async function setup() {
   state.directory = await mkdtemp(path.join(os.tmpdir(), 'hud-modifier-settings-'))
   const summon = vi.fn()
   const frame = { url: 'http://127.0.0.1:5174/?win=hud#/' }
-  const wc = Object.assign(new EventEmitter(), { mainFrame: frame, send: vi.fn() })
+  const wc = Object.assign(new EventEmitter(), { isDestroyed: () => false, mainFrame: frame, send: vi.fn() })
   const win = { webContents: wc, isDestroyed: () => false }
   state.windows.push(win)
   const event = { sender: wc, senderFrame: frame }
@@ -96,6 +96,12 @@ it('persists opt-in, fences stale native callbacks and re-arms after lock withou
   install()
   expect(native.start.mock.calls.at(-1)![2]).toBe(false)
   const [restartTap, restartStatus] = native.start.mock.calls.at(-1)!
+
+  for (const reason of ['missing-helper', 'unsupported-session']) {
+    restartStatus({ type: 'error', code: 'unavailable', reason })
+    expect(await call('settings:get')).toEqual({ enabled: true, state: 'unavailable', reason })
+  }
+
   restartStatus({ type: 'ready' })
   expect(await call('settings:get')).toEqual({ enabled: true, state: 'ready' })
   app.emit('will-quit')

@@ -314,12 +314,21 @@ def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
         os.fsync(f.fileno())
 
 
+def _reasoning_disabled(config: dict[str, Any]) -> bool:
+    """Whether the run explicitly disabled reasoning for its agent calls."""
+    reasoning_config = config.get("reasoning_config")
+    return isinstance(reasoning_config, dict) and (
+        reasoning_config.get("enabled") is False or reasoning_config.get("effort") == "none"
+    )
+
+
 def _process_batch_worker(args: tuple) -> dict[str, Any]:
     """Pool worker: process one batch of ``(index, prompt_data)`` sequentially.
 
     ``args`` is ``(batch_num, batch_data, output_dir, completed_prompts, config)``.
     """
     batch_num, batch_data, output_dir, completed_prompts_set, config = args
+    reasoning_disabled = _reasoning_disabled(config)
     output_dir = Path(output_dir)
     print(f"\n🔄 Batch {batch_num}: Starting ({len(batch_data)} prompts)")
     batch_output_file = output_dir / f"batch_{batch_num}.jsonl"
@@ -339,7 +348,7 @@ def _process_batch_worker(args: tuple) -> dict[str, Any]:
 
         if result["success"] and result["trajectory"]:
             reasoning = result.get("reasoning_stats", {})
-            if not reasoning.get("has_any_reasoning", True):
+            if not reasoning_disabled and not reasoning.get("has_any_reasoning", True):
                 print(f"   🚫 Prompt {prompt_index} discarded (no reasoning in any turn)")
                 discarded_no_reasoning += 1
                 completed_in_batch.append(prompt_index)

@@ -170,7 +170,7 @@ data/my_run/
 
 批量运行器会自动进行质量过滤：
 
-- **无推理过滤：** 所有 assistant 轮次均不包含推理内容（无 `<REASONING_SCRATCHPAD>` 或原生思考 token）的样本将被丢弃
+- **无推理过滤：** 所有 assistant 轮次均不包含推理内容（无 `<REASONING_SCRATCHPAD>` 或原生思考 token）的样本将被丢弃；但如果通过 `--reasoning_disabled` 或 `--reasoning_effort none` 明确禁用了推理，则这些样本会被保留
 - **损坏条目过滤：** 包含幻觉工具名称（不在有效工具列表中）的条目在最终合并时会被过滤掉
 - **推理统计：** 跟踪整个运行过程中包含/不包含推理内容的轮次百分比
 

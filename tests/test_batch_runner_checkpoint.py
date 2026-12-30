@@ -93,6 +93,48 @@ class TestBatchWorkerResumeBehavior:
         # content scan can match it without a full trajectory payload.
         assert entry["prompt"] == "hi"
 
+    @pytest.mark.parametrize(
+        "reasoning_config",
+        [{"effort": "none"}, {"enabled": False, "effort": "none"}],
+        ids=["reasoning_disabled", "enabled_false"],
+    )
+    def test_explicitly_disabled_reasoning_keeps_samples_without_reasoning(
+        self, tmp_path, monkeypatch, reasoning_config
+    ):
+        """Regression for #179572: zero-reasoning samples are expected output, not discards,
+        when the run explicitly disabled reasoning."""
+        batch_file = tmp_path / "batch_1.jsonl"
+        prompt_result = {
+            "success": True,
+            "trajectory": [{"from": "human", "value": "hi"},
+                            {"role": "assistant", "content": "x"}],
+            "reasoning_stats": {"has_any_reasoning": False},
+            "tool_stats": {},
+            "metadata": {},
+            "completed": True,
+            "api_calls": 1,
+            "toolsets_used": [],
+        }
+        seen_configs = []
+
+        def fake_process_single_prompt(prompt_index, prompt_data, batch_num, config):
+            seen_configs.append(config)
+            return prompt_result
+
+        monkeypatch.setattr("batch_runner._process_single_prompt", fake_process_single_prompt)
+        config = {"verbose": False, "reasoning_config": reasoning_config}
+
+        result = _process_batch_worker((1, [(0, {"prompt": "hi"})], tmp_path, set(), config))
+
+        assert seen_configs == [config]
+        assert result["discarded_no_reasoning"] == 0
+        assert result["completed_prompts"] == [0]
+        lines = [line for line in batch_file.read_text(encoding="utf-8").splitlines() if line]
+        assert len(lines) == 1
+        entry = json.loads(lines[0])
+        assert "discarded" not in entry
+        assert entry["conversations"] == prompt_result["trajectory"]
+
     def test_resume_after_all_discarded_batch_reruns_zero_prompts(self, tmp_path, monkeypatch):
         """Regression for the issue: a resumed run must not re-execute
         prompts that were already processed and discarded for having no

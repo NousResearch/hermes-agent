@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 
-function isWslEnvironment(env = process.env, platform = process.platform, kernelRelease = null) {
+function isWslEnvironment(env = process.env, platform = process.platform, kernelRelease: string | null = null) {
   if (platform !== 'linux') {
     return false
   }
@@ -40,10 +40,6 @@ function isWindowsBinaryPathInWsl(
   )
 }
 
-function bundledRuntimeImportCheck(platform = process.platform) {
-  return platform === 'win32' ? 'import fastapi, uvicorn, winpty' : 'import fastapi, uvicorn, ptyprocess'
-}
-
 const GPU_OVERRIDE_ON = new Set(['1', 'true', 'yes', 'on'])
 const GPU_OVERRIDE_OFF = new Set(['0', 'false', 'no', 'off'])
 
@@ -76,13 +72,13 @@ function detectRemoteDisplay(options: { env?: NodeJS.ProcessEnv; platform?: Node
     return null
   }
 
-  // Launched from an SSH session → the display is X11-forwarded or otherwise
-  // remote. Covers the common `ssh user@box` + GUI-forwarding case.
-  if (env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) {
-    return 'ssh-session'
-  }
-
   if (platform === 'linux') {
+    // SSH can forward Linux displays; on macOS/Windows these variables can
+    // be inherited by a locally displayed app and do not identify its display.
+    if (env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) {
+      return 'ssh-session'
+    }
+
     // X11 forwarding sets DISPLAY to "<host>:N" (e.g. "localhost:10.0"); a
     // local X server is ":0"/":1" with no host part before the colon.
     // NB: WSLg deliberately isn't treated as remote — it reports
@@ -107,4 +103,38 @@ function detectRemoteDisplay(options: { env?: NodeJS.ProcessEnv; platform?: Node
   return null
 }
 
-export { bundledRuntimeImportCheck, detectRemoteDisplay, isWindowsBinaryPathInWsl, isWslEnvironment }
+const LINUX_PASSWORD_STORES = new Set(['gnome-libsecret', 'kwallet', 'kwallet5', 'kwallet6', 'basic'])
+
+/**
+ * Resolve the Chromium `--password-store` switch for Linux safeStorage.
+ *
+ * Without the switch Chromium often fails to pick a keychain backend when the
+ * app is launched outside a full desktop session, safeStorage reports
+ * encryption as unavailable, and hardening.ts refuses to persist remote
+ * gateway tokens. The `hermes desktop` launcher detects the session keychain
+ * (or reads `desktop.password_store` from config.yaml) and bridges the value
+ * in via HERMES_DESKTOP_PASSWORD_STORE.
+ *
+ * Returns `{ store, warning }`: `store` is the validated backend to apply (or
+ * null to leave Chromium's default), `warning` is a message to log for
+ * unrecognized values. Pure + dependency-free so it can be unit-tested and
+ * called before app ready.
+ */
+function resolveLinuxPasswordStore(options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {}) {
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+
+  const requested = String(env.HERMES_DESKTOP_PASSWORD_STORE || '').trim()
+
+  if (platform !== 'linux' || !requested) {
+    return { store: null, warning: null }
+  }
+
+  if (!LINUX_PASSWORD_STORES.has(requested)) {
+    return { store: null, warning: `ignoring unknown HERMES_DESKTOP_PASSWORD_STORE value: ${requested}` }
+  }
+
+  return { store: requested, warning: null }
+}
+
+export { detectRemoteDisplay, isWindowsBinaryPathInWsl, isWslEnvironment, resolveLinuxPasswordStore }

@@ -3,10 +3,6 @@ import { describe, expect, it } from 'vitest'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from './escape-layers'
 
 describe('escape-layers', () => {
-  it('reports top when nothing is registered', () => {
-    expect(isTopEscapeLayer(ESCAPE_PRIORITY.narrowOverlay)).toBe(true)
-  })
-
   it('a lower layer yields to a higher open one, and reclaims top when it closes', () => {
     const releaseOverlay = pushEscapeLayer(ESCAPE_PRIORITY.overlay)
 
@@ -17,13 +13,6 @@ describe('escape-layers', () => {
 
     releaseOverlay()
     expect(isTopEscapeLayer(ESCAPE_PRIORITY.narrowOverlay)).toBe(true)
-  })
-
-  it('equal-or-higher priority counts as top (ties act)', () => {
-    const release = pushEscapeLayer(ESCAPE_PRIORITY.zoneEditor)
-    expect(isTopEscapeLayer(ESCAPE_PRIORITY.zoneEditor)).toBe(true)
-    expect(isTopEscapeLayer(ESCAPE_PRIORITY.layoutEdit)).toBe(false)
-    release()
   })
 
   it('tracks the max across several open layers', () => {

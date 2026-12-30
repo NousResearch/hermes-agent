@@ -1,8 +1,11 @@
-export const shortCwd = (cwd: string, max = 28) => {
-  const h = process.env.HOME
-  const p = h && cwd.startsWith(h) ? `~${cwd.slice(h.length)}` : cwd
+import { clipEndUnits, clipUnits } from '@hermes/shared/text-clip'
 
-  return p.length <= max ? p : `…${p.slice(-(max - 1))}`
+export const shortCwd = (cwd: string, max = 28) => {
+  const h = process.env.HOME?.replace(/[\\/]+$/, '')
+  // Match on a path-segment boundary: HOME=/home/al must not turn /home/alice into ~ice.
+  const p = h && (cwd === h || cwd.startsWith(`${h}/`) || cwd.startsWith(`${h}\\`)) ? `~${cwd.slice(h.length)}` : cwd
+
+  return p.length <= max ? p : `…${clipEndUnits(p, max - 1)}`
 }
 
 export const fmtCwdBranch = (cwd: string, branch: null | string, max = 40) => {
@@ -10,9 +13,37 @@ export const fmtCwdBranch = (cwd: string, branch: null | string, max = 40) => {
     return shortCwd(cwd, max)
   }
 
-  const tag = ` (${branch.length > 16 ? `…${branch.slice(-15)}` : branch})`
+  const tag = ` (${branch.length > 16 ? `…${clipEndUnits(branch, 15)}` : branch})`
 
   return `${shortCwd(cwd, Math.max(8, max - tag.length))}${tag}`
+}
+
+export const shortProject = (projectName: string, max = 18) => {
+  const name = projectName.trim()
+
+  return name.length <= max ? name : `${clipUnits(name, Math.max(1, max - 1))}…`
+}
+
+// Status-bar workspace label: the terminal has no hover tooltip, so the project
+// name is shown INLINE alongside the cwd/branch (`<project> · ~/cwd (branch)`).
+// Falls back to the plain cwd/branch label when the session sits in no named
+// project, and when space is tight the project name wins (it's the identity the
+// user recognizes) with the cwd/branch dropped.
+export const fmtProjectCwdBranch = (cwd: string, branch: null | string, projectName?: null | string, max = 40) => {
+  const project = shortProject(projectName || '')
+
+  if (!project) {
+    return fmtCwdBranch(cwd, branch, max)
+  }
+
+  const separator = ' · '
+  const remaining = max - project.length - separator.length
+
+  if (remaining < 8) {
+    return shortProject(project, max)
+  }
+
+  return `${project}${separator}${fmtCwdBranch(cwd, branch, remaining)}`
 }
 
 /**
@@ -32,7 +63,7 @@ export const composeTabTitle = (
   maxName = 28
 ): string => {
   const name = sessionName.trim()
-  const shortName = name.length > maxName ? `${name.slice(0, maxName - 1)}…` : name
+  const shortName = name.length > maxName ? `${clipUnits(name, maxName - 1)}…` : name
 
   const segments = [shortName, model, cwd].filter(Boolean)
 

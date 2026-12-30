@@ -70,6 +70,7 @@ try:  # sibling modules; support both package and flat plugin-dir import
         answered_privately, attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner,
         private_channel_asker, queued_text_is_private, raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
+    from .working_status import log_status_failure
     from .adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
@@ -92,6 +93,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
         answered_privately, attach_reply_owner, bind_reply_owner, follow_up_owner_bound, later_reply_owner,
         private_channel_asker, queued_text_is_private, raw_owner_bound, reply_is_private, reply_owner_bound, slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
+    from working_status import log_status_failure  # type: ignore
     from adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
@@ -310,33 +312,22 @@ _AGENT_SESSIONS_SUPPORTED: Optional[bool] = None
 
 
 def _sdk_supports_agent_sessions() -> bool:
-    """Whether the installed slack-sdk ships the Agent Sessions API.
+    """Whether the installed slack-sdk ships the Agent Sessions API (typed methods since 3.44.0).
 
-    Slack is deprecating the Assistant messaging experience in February 2027:
-    ``assistant.threads.setStatus`` / ``assistant.threads.setTitle`` are
-    replaced by ``agents.sessions.setStatus`` / ``agents.sessions.rename``
-    (typed methods landed in slack-sdk 3.44.0). Checked on the SDK class —
-    never on a client instance, where mock auto-attributes would lie.
+    Only the thread title uses it (``agents.sessions.rename`` replaces ``assistant.threads.setTitle``);
+    the status line stays on ``assistant.threads.setStatus`` (see ``SlackAdapter._set_thread_status``).
+    Checked on the SDK class — never on a client instance, where mock auto-attributes would lie.
     """
     global _AGENT_SESSIONS_SUPPORTED
     if _AGENT_SESSIONS_SUPPORTED is None:
         try:
             from slack_sdk.web.async_client import AsyncWebClient
             _AGENT_SESSIONS_SUPPORTED = callable(
-                getattr(AsyncWebClient, "agents_sessions_setStatus", None)
+                getattr(AsyncWebClient, "agents_sessions_rename", None)
             )
         except Exception:
             _AGENT_SESSIONS_SUPPORTED = False
     return _AGENT_SESSIONS_SUPPORTED
-
-
-def _session_status_method(client: Any):
-    """Return the status setter: Agent Sessions API when available, else legacy."""
-    if _sdk_supports_agent_sessions():
-        method = getattr(client, "agents_sessions_setStatus", None)
-        if method is not None:
-            return method
-    return client.assistant_threads_setStatus
 
 
 def _session_title_method(client: Any):
@@ -2765,7 +2756,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # Evict oldest-thread-first (key[2] is the thread ts) so the newest survives.
             self._evict_oldest_by_ts(
                 self._active_status_threads, self._ACTIVE_STATUS_THREADS_MAX, lambda k: k[2])
-        # May lack assistant:write scope or assistant context; reactions still work.
+        # Needs only chat:write since Slack's 2026-03-05 scope change; reactions still work if it fails.
         _status = getattr(self, "_status_text", {}).get(str(chat_id)) or getattr(
             self.config, "typing_status_text", None)
         _status = _status or self._default_status_text(_status_started)
@@ -2773,12 +2764,16 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     async def _set_thread_status(
         self, chat_id: str, team_id: str, thread_ts: str, status: str, fail_label: str) -> None:
-        """``assistant.threads.setStatus`` (empty ``status`` clears); failures are debug-logged."""
+        """``assistant.threads.setStatus`` (empty ``status`` clears), also on slack-sdk 3.44+:
+        ``agents.sessions.setStatus`` takes only a lifecycle enum and rejects free text and "".
+        Slack documents a compatibility bridge from this call to the session lifecycle (text ->
+        processing, "" -> active). A rejection is a WARNING once per workspace and Slack error."""
         try:
-            _set_status = _session_status_method(self._get_client(chat_id, team_id=team_id))
-            await _set_status(channel_id=chat_id, thread_ts=thread_ts, status=status)
+            team_id = team_id or self._channel_team.get(chat_id, "")
+            await self._get_client(chat_id, team_id=team_id).assistant_threads_setStatus(
+                channel_id=chat_id, thread_ts=thread_ts, status=status)
         except Exception as e:
-            logger.debug("[Slack] assistant.threads.setStatus %s: %s", fail_label, e)
+            log_status_failure(self._lazy_attr("_status_error_warned", set), team_id, fail_label, e)
 
     @staticmethod
     def _default_status_text(started: Optional[float]) -> str:

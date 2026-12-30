@@ -2,8 +2,13 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
+import { adoptNewSessionDraft, announceNewSessionDraftKey, freshDraftScope, rotateFreshDraftKey } from '@/store/composer'
 
-import { capturePreviewAnnotateDestination } from './handoff'
+import {
+  capturePreviewAnnotateDestination,
+  composerForDestination,
+  type PreviewAnnotateComposerDestination
+} from './handoff'
 
 const groupSurface = (group: string, composerKey: string, ownerKey: string) => {
   const element = document.createElement('div')
@@ -79,5 +84,74 @@ describe('capturePreviewAnnotateDestination', () => {
     groupSurface('Design', 'id:design', 'group:design')
 
     expect(capturePreviewAnnotateDestination()).toBeNull()
+  })
+})
+
+describe('composerForDestination', () => {
+  let mounts = 0
+
+  /** One chat pane, as a remount leaves it: always a new surface id. */
+  const chat = (target: string, conversation?: string) => {
+    const element = document.createElement('div')
+    element.dataset.composerTarget = target
+    element.dataset.composerSurfaceId = `mount-${++mounts}`
+
+    if (conversation) {
+      element.dataset.composerConversation = conversation
+    }
+
+    document.body.append(element)
+
+    return element
+  }
+
+  const pinned = (owner?: string) =>
+    capturePreviewAnnotateDestination(null, owner) as PreviewAnnotateComposerDestination
+
+  it('follows a chat through a remount, and never the pane when it moves to another chat', () => {
+    const pane = chat('main', 'chat-a')
+    const destination = pinned()
+
+    pane.remove()
+    const remounted = chat('main', 'chat-a')
+    expect(composerForDestination(destination)).toBe('main')
+
+    remounted.dataset.composerConversation = 'chat-b'
+    expect(composerForDestination(destination)).toBeNull()
+
+    // The very pane it was opened from, now showing another chat.
+    pane.dataset.composerConversation = 'chat-b'
+    remounted.replaceWith(pane)
+    expect(composerForDestination(destination)).toBeNull()
+
+    chat('tile:chat-a', 'chat-a')
+    expect(composerForDestination(destination)).toBe('tile:chat-a')
+  })
+
+  it('follows a new chat into the saved chat it became, and not into the next new chat', () => {
+    const pane = chat('main')
+    rotateFreshDraftKey()
+    const destination = pinned()
+
+    pane.remove()
+    const remounted = chat('main')
+    expect(composerForDestination(destination)).toBe('main')
+
+    announceNewSessionDraftKey('chat-a')
+    adoptNewSessionDraft('chat-a')
+    remounted.dataset.composerConversation = 'chat-a'
+    expect(composerForDestination(destination)).toBe('main')
+
+    rotateFreshDraftKey()
+    delete remounted.dataset.composerConversation
+    expect(freshDraftScope()).not.toBe(destination.conversationId)
+    expect(composerForDestination(destination)).toBeNull()
+  })
+
+  it('pins the chat the Browser tab belongs to when two are side by side', () => {
+    chat('main', 'chat-a')
+    chat('tile:chat-b', 'chat-b')
+
+    expect(pinned('tile:chat-b')).toMatchObject({ conversationId: 'chat-b', target: 'tile:chat-b' })
   })
 })

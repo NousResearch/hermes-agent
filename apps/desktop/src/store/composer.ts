@@ -663,10 +663,16 @@ export function adoptNewSessionDraft(toKey: string | null | undefined): boolean 
     return false
   }
 
+  draftedSessions.set(freshDraftScope(), announced)
   migrateSessionDraft(null, toKey)
 
   return true
 }
+
+const draftedSessions = new Map<string, string>()
+
+/** The saved chat the new chat `freshKey` became, once it was sent. */
+export const draftedSession = (freshKey: string): string | undefined => draftedSessions.get(freshKey)
 
 /**
  * Recovery for the unsent text of a session that turned out to be GONE

@@ -756,7 +756,7 @@ const ChatViewContent = memo(function ChatViewContent({
       data-chat-landing={landing.centered}
       data-chat-surface=""
       {...surfaceAttention(groupId, surfaceFocused, surfaceHovered)}
-      {...composerSurfaceAttributes(composerScope.target, composerSurfaceId, selectedSessionId)}
+      {...composerSurfaceAttributes(composerScope.target, composerSurfaceId, queueSessionKey)}
       data-guide-arrived={isPrimary && guideStarted ? '' : undefined}
       data-session-anchor={sessionAnchor}
       data-setup-chat={setupChat ? '' : undefined}

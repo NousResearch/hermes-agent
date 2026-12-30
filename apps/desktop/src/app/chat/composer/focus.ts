@@ -13,7 +13,7 @@
 import { isElementInHiddenPane, queryAllVisible, queryVisible } from '@/components/pane-shell/pane-visibility'
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { isEditableTarget, overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
-import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
+import { composerForDestination, subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
 
@@ -808,43 +808,18 @@ export const requestComposerSubmit = (
   return true
 }
 
-/** Whether a pinned destination is still on screen: the same mounted surface,
- *  or (popping the Browser out can remount the chat) the only visible one
- *  holding the same target and conversation. */
-export const composerDestinationVisible = (
-  target: ComposerTarget,
-  surfaceId: string,
-  conversationId?: string
-): boolean => {
-  const selector = `[data-composer-target="${cssEscape(target)}"]`
-
-  if (queryVisible<HTMLElement>(selector)?.dataset.composerSurfaceId === surfaceId) {
-    return true
-  }
-
-  if (!conversationId) {
-    return false
-  }
-
-  const visible = queryAllVisible<HTMLElement>(selector)
-
-  // Inserts are addressed by target, so another surface sharing it is ambiguous.
-  return visible.length === 1 && visible[0].dataset.composerConversation === conversationId
-}
-
 // A popped-out Browser is a separate renderer, so its Comment Mode cannot use
 // this file's window-local CustomEvent bus directly. The source renderer pins
-// an exact target + surface id before opening the pop-out; accept the batch only
-// while that surface, or its remount, is visible. Never fall through to `active`.
+// the exact chat before opening the pop-out; accept the batch only while that chat
+// is on screen, in whichever pane. Never fall through to `active`.
 subscribePreviewAnnotateHandoff(async request => {
   if (request.destination.kind !== 'composer') {
     return null
   }
 
-  const { conversationId, surfaceId, target } = request.destination
-  const typedTarget = target as ComposerTarget
+  const typedTarget = composerForDestination(request.destination) as ComposerTarget | null
 
-  if (!composerDestinationVisible(typedTarget, surfaceId, conversationId)) {
+  if (!typedTarget) {
     return { error: 'The original chat composer is no longer visible.', ok: false }
   }
 

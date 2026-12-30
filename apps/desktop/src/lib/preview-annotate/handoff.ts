@@ -2,8 +2,9 @@ import { randomUuid } from '@hermes/shared'
 
 import { queryAllVisible, queryVisible } from '@/components/pane-shell/pane-visibility'
 import { $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
+import { draftedSession, freshDraftScope } from '@/store/composer'
 
-import { annotateFlushPrompt, packageAnnotateStack } from './pack'
+import { annotatedPage, annotateFlushPrompt, packageAnnotateStack } from './pack'
 import type { AnnotatePin } from './stack'
 
 /**
@@ -25,7 +26,8 @@ const DESTINATION_PREFIX = 'hermes.desktop.previewAnnotate.destination.v1:'
 const DESTINATION_MAX_AGE_MS = 24 * 60 * 60 * 1000
 
 export interface PreviewAnnotateComposerDestination {
-  /** Stored session on that surface; finds it again after a remount. */
+  /** The chat it was opened from: the one thing that says whose draft this is.
+   *  Only a tile with no saved chat yet has none, and goes by `surfaceId`. */
   conversationId?: string
   kind: 'composer'
   surfaceId: string
@@ -140,7 +142,45 @@ function nearestGroupToAnchor(groups: HTMLElement[], anchor: Element | null): HT
     .sort((a, b) => a.distance - b.distance)[0]?.group
 }
 
-export function capturePreviewAnnotateDestination(anchor: Element | null = null): PreviewAnnotateDestination | null {
+/** The chat whose draft `surface` holds. The main pane keeps its place on
+ *  screen while the user moves between chats, so a surface alone proves nothing;
+ *  a new chat goes by its draft, which is renewed with every New Chat. */
+export function composerConversation(surface: HTMLElement): string | undefined {
+  const { composerConversation: saved, composerTarget } = surface.dataset
+
+  return saved?.trim() || (composerTarget === 'main' ? freshDraftScope() : undefined)
+}
+
+const surfacesOf = (target?: string) =>
+  queryAllVisible<HTMLElement>('[data-composer-target]').filter(
+    surface => !target || surface.dataset.composerTarget === target
+  )
+
+/** The composer on screen that a batch pinned to `destination` goes to: the one
+ *  holding that same chat, wherever it is shown now, or null. */
+export function composerForDestination(destination: PreviewAnnotateComposerDestination): string | null {
+  const { conversationId, surfaceId } = destination
+
+  // The new chat may have been sent since, which made it a saved one.
+  const chats = [conversationId, conversationId && draftedSession(conversationId)]
+
+  const found = surfacesOf().filter(surface =>
+    conversationId
+      ? chats.includes(composerConversation(surface))
+      : surface.dataset.composerSurfaceId === surfaceId && !composerConversation(surface)
+  )
+
+  const target = found.length === 1 ? found[0].dataset.composerTarget : undefined
+
+  // Inserts go by target: a second surface answering to it would take them too.
+  return target && surfacesOf(target).length === 1 ? target : null
+}
+
+/** `target`: the composer of the chat the Browser tab belongs to, or 'active'. */
+export function capturePreviewAnnotateDestination(
+  anchor: Element | null = null,
+  owner = 'active'
+): PreviewAnnotateDestination | null {
   if (typeof document === 'undefined') {
     return null
   }
@@ -174,11 +214,10 @@ export function capturePreviewAnnotateDestination(anchor: Element | null = null)
     }
   }
 
-  const composer = queryVisible<HTMLElement>('[data-composer-target]')
+  const composer = surfacesOf(owner)[0] ?? queryVisible<HTMLElement>('[data-composer-target]')
   const target = composer?.dataset.composerTarget?.trim()
   const surfaceId = composer?.dataset.composerSurfaceId?.trim()
-
-  const conversationId = composer?.dataset.composerConversation?.trim()
+  const conversationId = composer ? composerConversation(composer) : undefined
 
   if (target && surfaceId) {
     return {
@@ -432,7 +471,8 @@ export async function handoffPreviewAnnotateStack(
     return { error: 'Cross-window comment handoff is unavailable in this renderer.', ok: false }
   }
 
-  const items = packageAnnotateStack(pins)
+  const page = annotatedPage(pins, pageUrl)
+  const items = packageAnnotateStack(pins, page)
   const requestId = randomId()
 
   const request: PreviewAnnotateHandoffRequest = {
@@ -441,7 +481,7 @@ export async function handoffPreviewAnnotateStack(
     images: items
       .filter(item => Boolean(item.imageDataUrl))
       .map(item => ({ dataUrl: item.imageDataUrl, name: `Comment_${item.number}.png`, number: item.number })),
-    prompt: annotateFlushPrompt(items, pageUrl),
+    prompt: annotateFlushPrompt(items, page),
     requestId,
     tabId,
     type: 'preview-annotate-handoff'

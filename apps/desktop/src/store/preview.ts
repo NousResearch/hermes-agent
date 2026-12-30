@@ -46,6 +46,7 @@ import {
   onOtherMachine,
   ownerIdentity,
   type PreviewOwner,
+  previewTabComposerTarget,
   sessionConnectionId,
   setPendingRuntime,
   tabsOnSameMachine
@@ -828,7 +829,7 @@ export function popOutBrowserTab(tabId: string) {
   const anchor =
     typeof document !== 'undefined' && document.activeElement instanceof Element ? document.activeElement : null
 
-  rememberPreviewAnnotateDestination(tabId, capturePreviewAnnotateDestination(anchor))
+  rememberPreviewAnnotateDestination(tabId, capturePreviewAnnotateDestination(anchor, previewTabComposerTarget([tab], tabId)))
   markBrowserTabPopped(tabId, true)
   commitBrowserTabLocation(tabId, page?.url || tab.target.url, page?.title)
   savePoppedTab(viewKey, tab)

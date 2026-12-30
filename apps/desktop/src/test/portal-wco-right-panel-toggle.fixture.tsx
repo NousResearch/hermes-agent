@@ -46,6 +46,7 @@ export interface FixtureOptions {
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
   stackedChats?: boolean
+  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column'
 }
 
 const SECOND_CHAT_PANE_ID = 'session-tile:second'
@@ -125,6 +126,14 @@ function registerFixturePanes() {
     render: () => <div className="p-4 text-(--ui-text-secondary)">Files panel</div>,
     title: 'Files'
   })
+
+  registry.register({
+    area: 'panes',
+    data: { collapsible: true, placement: 'right', width: '20rem' },
+    id: 'plugin-pane',
+    render: () => <div className="p-4 text-(--ui-text-secondary)">Plugin panel</div>,
+    title: 'Plugin pane'
+  })
 }
 
 const FIXTURE_TREE = split(
@@ -132,6 +141,35 @@ const FIXTURE_TREE = split(
   [
     group(['workspace', SECOND_CHAT_PANE_ID], { active: 'workspace', id: 'main-zone' }),
     group([OVERVIEW_PANE_ID, 'files'], { active: OVERVIEW_PANE_ID, id: 'side-zone' })
+  ],
+  [1, 0.35],
+  'root-row'
+)
+
+const MINIMIZED_RIGHT_RAIL_TREE = split(
+  'row',
+  [
+    group(['workspace'], { active: 'workspace', id: 'main-zone' }),
+    group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'side-zone', tabStrip: 'always' }),
+    group(['plugin-pane'], { active: 'plugin-pane', id: 'rail-zone', minimized: true, tabStrip: 'always' })
+  ],
+  [1, 0.35, 0.2],
+  'root-row'
+)
+
+const MINIMIZED_RIGHT_COLUMN_TREE = split(
+  'row',
+  [
+    group(['workspace'], { active: 'workspace', id: 'main-zone' }),
+    split(
+      'column',
+      [
+        group(['files'], { active: 'files', id: 'col-hidden' }),
+        group(['plugin-pane'], { active: 'plugin-pane', id: 'rail-zone', minimized: true, tabStrip: 'always' })
+      ],
+      [1, 1],
+      'right-col'
+    )
   ],
   [1, 0.35],
   'root-row'
@@ -294,6 +332,7 @@ function setFixtureState(options: FixtureOptions) {
   const {
     customWindowControls,
     fullscreen = false,
+    layout = 'default',
     macStart = 0,
     maximized = false,
     modal = null,
@@ -316,7 +355,13 @@ function setFixtureState(options: FixtureOptions) {
   applyThemeSeeds(theme)
   $shellChoice.set(shell === 'portal')
   setInterfaceMode(mode)
-  $layoutTree.set(FIXTURE_TREE)
+  $layoutTree.set(
+    layout === 'minimized-right-rail'
+      ? MINIMIZED_RIGHT_RAIL_TREE
+      : layout === 'minimized-right-column'
+        ? MINIMIZED_RIGHT_COLUMN_TREE
+        : FIXTURE_TREE
+  )
 
   $connection.set({
     customWindowControls: customWindowControls ?? wcoWidth > 0,
@@ -331,8 +376,18 @@ function setFixtureState(options: FixtureOptions) {
 
   // Toggle side-panel visibility cleanly through the layout store. Simple mode shows the
   // headerless Overview-only panel so the floating "+" path is exercised.
-  for (const paneId of [OVERVIEW_PANE_ID, 'files']) {
-    setTreePaneHidden(paneId, !panelOpen || (mode === 'simple' && paneId === 'files'))
+  if (layout === 'minimized-right-rail') {
+    setTreePaneHidden(OVERVIEW_PANE_ID, false)
+    setTreePaneHidden('files', true)
+    setTreePaneHidden('plugin-pane', false)
+  } else if (layout === 'minimized-right-column') {
+    setTreePaneHidden(OVERVIEW_PANE_ID, true)
+    setTreePaneHidden('files', true)
+    setTreePaneHidden('plugin-pane', false)
+  } else {
+    for (const paneId of [OVERVIEW_PANE_ID, 'files']) {
+      setTreePaneHidden(paneId, !panelOpen || (mode === 'simple' && paneId === 'files'))
+    }
   }
 
   // Simple mode's lone floating toggle is the one-chat column; stacked Simple chats get a 48px

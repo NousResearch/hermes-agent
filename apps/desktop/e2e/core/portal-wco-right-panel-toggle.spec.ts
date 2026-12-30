@@ -20,6 +20,7 @@ interface FixtureState {
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
   stackedChats?: boolean
+  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column'
 }
 
 interface Box {
@@ -597,6 +598,77 @@ test('caption glyphs are rem-sized and follow the root font size', async () => {
 
       expect(sizes).toEqual([`${expected}px`, `${expectedSquare}px`, `${expected}px`])
     }
+  } finally {
+    await page.close()
+  }
+})
+
+test('minimized right-edge rail keeps neighbor header controls and its vertical tab clear of window controls (#176385)', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { layout: 'minimized-right-rail', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+
+    const measured = await page.evaluate(() => {
+      const cluster = document.querySelector<HTMLElement>('[data-window-controls]')!.getBoundingClientRect()
+      const side = document.querySelector<HTMLElement>('[data-tree-group="side-zone"]')!
+      const sideHeader = side.querySelector<HTMLElement>(':scope > [data-panel-header]')!
+      const sideMinimize = sideHeader.querySelector<HTMLElement>('[data-slot="zone-minimize"]')?.getBoundingClientRect()
+      const rail = document.querySelector<HTMLElement>('[data-tree-group="rail-zone"]')!
+      const railTab = rail.querySelector<HTMLElement>('[role="tab"]')!.getBoundingClientRect()
+
+      return {
+        clusterBottom: Math.round(cluster.bottom),
+        clusterLeft: Math.round(cluster.left),
+        railTabTop: Math.round(railTab.top),
+        railWidth: Math.round(rail.getBoundingClientRect().width),
+        sideHeaderPaddingEnd: Number.parseFloat(getComputedStyle(sideHeader).paddingInlineEnd),
+        sideMinimizeRight: sideMinimize ? Math.round(sideMinimize.right) : null,
+        sideRight: Math.round(side.getBoundingClientRect().right),
+        sideWindowEnd: side.getAttribute('data-window-end')
+      }
+    })
+
+    expect(measured.sideWindowEnd).toBeNull()
+    expect(measured.railWidth).toBe(28)
+    expect(measured.sideRight).toBeGreaterThan(measured.clusterLeft)
+    expect(measured.sideHeaderPaddingEnd).toBeGreaterThanOrEqual(measured.sideRight - measured.clusterLeft)
+    if (measured.sideMinimizeRight !== null) {
+      expect(measured.sideMinimizeRight).toBeLessThanOrEqual(measured.clusterLeft)
+    }
+    expect(measured.railTabTop).toBeGreaterThanOrEqual(measured.clusterBottom)
+  } finally {
+    await page.close()
+  }
+})
+
+test('minimized right column stands as a rail with its tab and Restore button below the window controls (#176385)', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { layout: 'minimized-right-column', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+
+    const measured = await page.evaluate(() => {
+      const cluster = document.querySelector<HTMLElement>('[data-window-controls]')!.getBoundingClientRect()
+      const zone = document.querySelector<HTMLElement>('[data-tree-group="rail-zone"]')!
+      const tab = zone.querySelector<HTMLElement>('[role="tab"]')!.getBoundingClientRect()
+
+      return {
+        clusterBottom: Math.round(cluster.bottom),
+        tabRight: Math.round(tab.right),
+        tabTop: Math.round(tab.top),
+        viewportWidth: window.innerWidth
+      }
+    })
+
+    expect(measured.tabRight).toBeLessThanOrEqual(measured.viewportWidth)
+    expect(measured.tabTop).toBeGreaterThanOrEqual(measured.clusterBottom)
+
+    // The rail is the way back: a press on it opens the zone again.
+    await page.locator('[data-tree-group="rail-zone"] [role="tab"]').click()
+    await expect(page.getByText('Plugin panel')).toBeVisible()
   } finally {
     await page.close()
   }

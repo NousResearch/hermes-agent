@@ -1,11 +1,13 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection } from '@/api/client'
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { _resetCoveredSessionRowsForTests } from '@/store/covered-session-rows'
 import {
   $cronSessions,
   $messagingSessions,
+  $sessionProfilesFailed,
   $sessions,
   setConnection,
   setCronSessions,
@@ -28,7 +30,12 @@ type Win = Window & { hermesDesktop?: Window['hermesDesktop'] }
 const row = (id: string, connection_id: string | undefined, source = 'desktop') =>
   makeSessionInfo({ connection_id, id, last_active: 1000, message_count: 2, profile: 'default', source, title: id })
 
-let answer: { cron?: ReturnType<typeof row>[]; rows: ReturnType<typeof row>[]; uncovered?: string[] }
+let answer: {
+  cron?: ReturnType<typeof row>[]
+  errors?: Array<{ connection_id?: string; error?: string; profile?: string }>
+  rows: ReturnType<typeof row>[]
+  uncovered?: string[]
+}
 const requests: string[] = []
 
 beforeEach(() => {
@@ -41,17 +48,18 @@ beforeEach(() => {
       requests.push(request.path)
       const pick = (messaging: boolean) => answer.rows.filter(r => (r.source === 'telegram') === messaging)
       const uncovered = answer.uncovered ? { uncovered_connections: answer.uncovered } : {}
+      const errors = answer.errors ? { errors: answer.errors } : {}
 
       if (request.path.startsWith('/api/profiles/sessions/sidebar')) {
         return {
           cron: { sessions: answer.cron ?? [], ...uncovered },
           messaging: { sessions: pick(true), ...uncovered },
-          recents: { sessions: pick(false), ...uncovered }
+          recents: { sessions: pick(false), ...errors, ...uncovered }
         }
       }
 
       if (request.path.startsWith('/api/profiles/sessions')) {
-        return { limit: 50, offset: 0, sessions: pick(true), total: pick(true).length, ...uncovered }
+        return { limit: 50, offset: 0, sessions: pick(true), total: pick(true).length, ...errors, ...uncovered }
       }
 
       return {}
@@ -62,6 +70,7 @@ beforeEach(() => {
 afterEach(() => {
   Reflect.deleteProperty(window as Win, 'hermesDesktop')
   untombstoneSessions(['office-cron'])
+  setApiRequestConnection(null)
   setConnection(null)
   _resetSidebarSnapshotForTests()
   _resetCoveredSessionRowsForTests()
@@ -182,4 +191,154 @@ it('keeps an archived cron run off screen while its archive is in flight and its
   answer = { cron: [], rows: [], uncovered: ['office'] }
   await act(() => result.current.refreshSessions())
   expect(ids($cronSessions.get())).toEqual([])
+})
+
+it('limits primary profile-error carry-forward to primary-owned rows so a healthy secondary deletion stands', async () => {
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+
+  answer = {
+    rows: [row('local-chat', undefined), row('office-deleted', 'office'), row('office-kept', 'office')],
+    uncovered: []
+  }
+  await act(() => result.current.refreshSessions())
+  expect(ids($sessions.get())).toEqual(['local-chat', 'office-deleted', 'office-kept'])
+
+  // Primary's `default` profile scan fails, while healthy `office` reports `office-deleted` gone.
+  answer = {
+    errors: [{ error: 'database is locked', profile: 'default' }],
+    rows: [row('office-kept', 'office')],
+    uncovered: []
+  }
+  await act(() => result.current.refreshSessions())
+  expect(ids($sessions.get())).toEqual(['local-chat', 'office-kept'])
+})
+
+it('keeps failed local primary rows and honors healthy remote deletions on a remote-pinned Electron window', async () => {
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+  const laptopRow = (id: string, connection_id: string) =>
+    makeSessionInfo({ connection_id, id, last_active: 1000, message_count: 2, profile: 'laptop', source: 'desktop', title: id })
+
+  windowOn('office')
+  setApiRequestConnection('office')
+  answer = {
+    rows: [laptopRow('local-laptop', 'local'), laptopRow('office-deleted', 'office'), laptopRow('office-kept', 'office')],
+    uncovered: []
+  }
+  await act(() => result.current.refreshSessions())
+  expect(ids($sessions.get())).toEqual(['local-laptop', 'office-deleted', 'office-kept'])
+
+  // Electron's mergeRemoteProfileSessions stamps `connection_id: 'local'` onto errors from the
+  // local primary aggregate even while the window is pinned to `office`.
+  answer = {
+    errors: [{ connection_id: 'local', error: 'database is locked', profile: 'laptop' }],
+    rows: [laptopRow('office-kept', 'office')],
+    uncovered: []
+  }
+  await act(() => result.current.refreshSessions())
+  expect(ids($sessions.get())).toEqual(['local-laptop', 'office-kept'])
+})
+
+it('preserves a failed local copy when a healthy remote copy shares the same profile and session id', async () => {
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+
+  answer = {
+    rows: [row('shared-1', 'local'), row('shared-1', 'office')],
+    uncovered: []
+  }
+  await act(() => result.current.refreshSessions())
+  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+
+  // Local `default` fails while healthy `office` still returns its own `shared-1` copy.
+  answer = {
+    errors: [{ connection_id: 'local', error: 'database is locked', profile: 'default' }],
+    rows: [row('shared-1', 'office')],
+    uncovered: []
+  }
+  await act(() => result.current.refreshSessions())
+  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+})
+
+it('keeps secondary partial profile errors out of primary $sessionProfilesFailed while still carrying forward secondary rows', async () => {
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+  const officeWork = makeSessionInfo({
+    connection_id: 'office',
+    id: 'office-work-1',
+    last_active: 1000,
+    message_count: 2,
+    profile: 'work',
+    source: 'desktop',
+    title: 'office-work-1'
+  })
+
+  answer = {
+    rows: [row('local-chat', 'local'), officeWork],
+    uncovered: []
+  }
+  await act(() => result.current.refreshSessions())
+  expect(ids($sessions.get())).toEqual(['local-chat', 'office-work-1'])
+
+  // Office's `work` scan fails while primary (`local`) is completely healthy.
+  answer = {
+    errors: [{ connection_id: 'office', error: 'database is locked', profile: 'work' }],
+    rows: [row('local-chat', 'local')],
+    uncovered: []
+  }
+  await act(() => result.current.refreshSessions())
+  expect(ids($sessions.get())).toEqual(['local-chat', 'office-work-1'])
+  expect($sessionProfilesFailed.get()).not.toContain('work')
+
+  // If office goes offline on the NEXT refresh, latestCoveredRows must still carry
+  // office-work-1 rather than the incomplete partial-failure page.
+  answer = {
+    rows: [row('local-chat', 'local')],
+    uncovered: ['office']
+  }
+  await act(() => result.current.refreshSessions())
+  expect(ids($sessions.get())).toEqual(['local-chat', 'office-work-1'])
+})
+
+it('preserves an offline remote copy sharing profile and session id with a healthy local copy', async () => {
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+
+  answer = {
+    rows: [row('shared-1', 'local'), row('shared-1', 'office')],
+    uncovered: []
+  }
+  await act(() => result.current.refreshSessions())
+  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+
+  answer = {
+    rows: [row('shared-1', 'local')],
+    uncovered: ['office']
+  }
+  await act(() => result.current.refreshSessions())
+  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+})
+
+it('preserves secondary partial profile messaging threads during periodic refreshMessagingSessions', async () => {
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+  const officeWorkTg = makeSessionInfo({
+    connection_id: 'office',
+    id: 'office-work-tg',
+    last_active: 1000,
+    message_count: 2,
+    profile: 'work',
+    source: 'telegram',
+    title: 'office-work-tg'
+  })
+
+  answer = {
+    rows: [row('local-tg', 'local', 'telegram'), officeWorkTg],
+    uncovered: []
+  }
+  await act(() => result.current.refreshSessions())
+  expect(ids($messagingSessions.get())).toEqual(['local-tg', 'office-work-tg'])
+
+  answer = {
+    errors: [{ connection_id: 'office', error: 'locked', profile: 'work' }],
+    rows: [row('local-tg', 'local', 'telegram')],
+    uncovered: []
+  }
+  await act(() => result.current.refreshMessagingSessions())
+  expect(ids($messagingSessions.get())).toEqual(['local-tg', 'office-work-tg'])
 })

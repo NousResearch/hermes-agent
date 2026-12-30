@@ -199,8 +199,13 @@ function svgAccessibleText(svg: string): string {
 export default function MermaidRenderer({ code, streaming }: RichFenceProps) {
   const theme = useStore($diagramTheme)
   const { t } = useI18n()
-  const [svg, setSvg] = useState('')
+  // The last drawing of this block. A cached diagram is on screen from the
+  // first frame of a remount (reopened chat, scrolled-back row), and a repaint
+  // keeps the old colors up until the new drawing is ready. Falling back to the
+  // source in between changed the block's height and moved the text below it.
+  const [drawn, setDrawn] = useState(() => ({ code, svg: renderCache.peek(code, theme) ?? '' }))
   const [failed, setFailed] = useState(false)
+  const svg = drawn.code === code ? drawn.svg : ''
 
   useEffect(() => {
     if (streaming) {
@@ -211,19 +216,17 @@ export default function MermaidRenderer({ code, streaming }: RichFenceProps) {
     const controller = new AbortController()
 
     setFailed(false)
-    setSvg('')
 
     void (async () => {
       try {
         const rendered = await renderCache.render(code, theme, controller.signal)
 
         if (!cancelled) {
-          setSvg(rendered)
+          setDrawn({ code, svg: rendered })
         }
       } catch {
         if (!cancelled) {
           setFailed(true)
-          setSvg('')
         }
       }
     })()

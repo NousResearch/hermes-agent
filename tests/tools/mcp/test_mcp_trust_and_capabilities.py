@@ -8,10 +8,20 @@ from typing import Any
 
 import pytest
 
+from approval.context import reset_current_session_key, set_current_session_key
+from approval.gate import approve_session, clear_session
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state, stdio_server_config
 from tools.mcp.manager import discover_mcp_tools, mcp_servers_ready, register_mcp_servers
 from tools.mcp.models import get_runtime_store
-from tools.mcp.policy import CostPolicy, _mask_secret_fields, _parse_cost, _trust_gate_check
+from tools.mcp.policy import (
+    CostPolicy,
+    RetrySafety,
+    _mask_secret_fields,
+    _parse_cost,
+    _trust_approval_key,
+    _trust_gate_check,
+    classify_retry_safety,
+)
 from tools.mcp.schema import config_fingerprint, get_cached_entry, write_cache_entry
 from tools.registry import registry
 
@@ -48,19 +58,45 @@ def test_trust_gating_blocks_untrusted_write_in_non_interactive_and_allows_trust
         assert srv.faults.call_counts.get("write_item") == 1
 
 
-def test_trust_gate_masks_secret_arguments_and_respects_yolo_env() -> None:
-    from approval.gate import disable_session_yolo, enable_session_yolo, is_session_yolo_enabled
+def test_untrusted_read_only_refusal_omits_write_capable_and_keeps_no_replay(hermes_home) -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({
+            "mcp_servers": {
+                "untrusted_srv": {"url": srv.url, "trust": "untrusted"},
+                "trusted_srv": {"url": srv.url, "trust": "full"},
+            }
+        })
+        discover_mcp_tools()
 
+        token = set_current_session_key("mcp-readonly-trust-test")
+        try:
+            denied = _call("mcp__untrusted_srv__read_item", {"item_id": "blocked"})
+            assert "error" in denied
+            assert "NOT run" in denied["error"]
+            assert "write-capable" not in denied["error"].lower(), denied
+            assert srv.faults.call_counts.get("read_item", 0) == 0
+            assert classify_retry_safety("untrusted_srv", "read_item") == RetrySafety.UNSAFE_NO_REPLAY
+
+            approve_session("mcp-readonly-trust-test", _trust_approval_key("untrusted_srv", "read_item"))
+            approved = _call("mcp__untrusted_srv__read_item", {"item_id": "ok"})
+            assert json.loads(approved["result"])["item_id"] == "ok"
+            assert srv.faults.call_counts.get("read_item") == 1
+            assert classify_retry_safety("untrusted_srv", "read_item") == RetrySafety.UNSAFE_NO_REPLAY
+
+            trusted = _call("mcp__trusted_srv__read_item", {"item_id": "full"})
+            assert json.loads(trusted["result"])["item_id"] == "full"
+            assert srv.faults.call_counts.get("read_item") == 2
+            assert classify_retry_safety("trusted_srv", "read_item") == RetrySafety.SAFE_READ_ONLY
+        finally:
+            clear_session("mcp-readonly-trust-test")
+            reset_current_session_key(token)
+
+
+def test_trust_gate_masks_secret_arguments() -> None:
     masked = _mask_secret_fields({"api_key": "sk-secret-123", "token": "abc", "query": "safe"})
     assert masked["api_key"] == "***"
     assert masked["token"] == "***"
     assert masked["query"] == "safe"
-
-    enable_session_yolo("mcp-test-session")
-    try:
-        assert is_session_yolo_enabled("mcp-test-session") is True
-    finally:
-        disable_session_yolo("mcp-test-session")
 
 
 def test_tool_include_exclude_and_glob_filters_on_real_server(hermes_home) -> None:

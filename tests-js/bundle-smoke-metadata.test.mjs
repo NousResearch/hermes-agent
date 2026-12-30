@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { bundleIdentity, shouldVerifyMacDmg, verifyBundleStamp, verifyLinuxHeader, verifyLinuxMetadata, verifyMacDmg, verifyMacMetadata } from '../tests/install/e2e-assets/bundle-smoke-metadata.mjs'
+import { bundleIdentity, shouldRequireStapledMacApp, shouldVerifyMacDmg, verifyBundleStamp, verifyLinuxHeader, verifyLinuxMetadata, verifyMac, verifyMacDmg, verifyMacMetadata } from '../tests/install/e2e-assets/bundle-smoke-metadata.mjs'
 import { payloadCopyKey } from '../apps/desktop/electron/appimage-payload-shared.mjs'
 import { stampAssertions } from '../tests/install/e2e-assets/mac-bundled-manifest.cjs'
 import { randomBytes } from 'node:crypto'
@@ -45,6 +45,25 @@ test('identity uses the production bundled variant and exact input tokens, not i
   const hostileEnvironment = { ...process.env, HERMES_DESKTOP_VARIANT: 'store', HERMES_BUILD_COMMIT: 'b'.repeat(40), HERMES_PAYLOAD_TAG: 'v9.9.9', _HERMES_CHANNEL_REQUEST_JSON: '{"invalid":"inherited"}' }
   const cli = path.resolve(import.meta.dirname, '../tests/install/e2e-assets/bundle-smoke-metadata.mjs')
   expect(JSON.parse(execFileSync(process.execPath, [cli, 'identity', '--commit', commit], { env: hostileEnvironment, encoding: 'utf8' }))).toEqual(tagless)
+})
+
+test('a Light canary is admitted only as Light, and full Desktop only as full Desktop', () => {
+  const tag = 'canary.20260913T000000Z-v1.2.3'
+  const light = bundleIdentity(commit, tag, null, 'light')
+  expect(light.appId).not.toBe(bundleIdentity(commit, tag).appId)
+  expect(light.msixIdentity).not.toBe(bundleIdentity(commit, tag).msixIdentity)
+  expect(() => bundleIdentity(commit, tag, null, 'store')).toThrow('variant')
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    // The stamp the real build writes for a Light canary, not a copy of what the check expects.
+    const stamp = buildStampPayload({ commit, dirty: false }, { HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: tag }, platform, {})
+    expect(verifyBundleStamp(stamp, { commit, tag, platform, variant: 'light' })).toBe(releaseVersion(tag))
+    expect(() => verifyBundleStamp(stamp, { commit, tag, platform })).toThrow('payload')
+    expect(() => verifyBundleStamp({ ...stamp, payload: 'bundled' }, { commit, tag, platform, variant: 'light' })).toThrow('payload')
+  }
+  const stamp = buildStampPayload({ commit, dirty: false }, { HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: tag }, 'linux', {})
+  const entry = `[Desktop Entry]\nExec=AppRun %U\nStartupWMClass=${light.appId}\nX-AppImage-Version=${releaseVersion(tag)}\n`
+  expect(verifyLinuxMetadata(entry, stamp, { commit, tag, variant: 'light' })).toEqual({ version: releaseVersion(tag), bundleIdentifier: light.appId })
+  expect(() => verifyLinuxMetadata(entry, { ...stamp, runtime: { commands: { hermes: 'bin/hermes' } } }, { commit, tag, variant: 'light' })).toThrow('runtime')
 })
 
 test('channel smoke binds the complete admitted request, not a commit-build identity or display version', () => {
@@ -266,6 +285,63 @@ test('verifyLinuxHeader and verifyLinuxMetadata enforce type-2 ELF arch, desktop
   expect(() => verifyLinuxMetadata(desktop.replace(version, '9.9.9'), stamp, { commit, tag })).toThrow('X-AppImage-Version')
   expect(() => verifyLinuxMetadata(desktop.replace('Exec=AppRun', 'Exec=/usr/bin/other'), stamp, { commit, tag })).toThrow('AppRun')
   expect(() => verifyLinuxMetadata(desktop, { ...stamp, runtime: { commands: { hermes: '../escape' } } }, { commit, tag })).toThrow('commands.hermes')
+})
+
+test('shouldRequireStapledMacApp relaxes only canary DMG-extracted apps and verifyMac still enforces codesign and spctl', () => {
+  const canaryTag = 'canary.20261210T022429Z-v1.0.0'
+  expect(shouldRequireStapledMacApp({ tag: canaryTag, source: 'dmg' })).toBe(false)
+  expect(shouldRequireStapledMacApp({ tag: canaryTag, source: 'zip' })).toBe(true)
+  expect(shouldRequireStapledMacApp({ tag: canaryTag, source: '' })).toBe(true)
+  expect(shouldRequireStapledMacApp({ tag: 'v1.0.0', source: 'dmg' })).toBe(true)
+  expect(shouldRequireStapledMacApp({ tag: 'rc.1-v1.0.0', source: 'dmg' })).toBe(true)
+  expect(shouldRequireStapledMacApp({ tag: '', source: 'dmg' })).toBe(true)
+  expect(shouldRequireStapledMacApp({ tag: canaryTag, source: 'dmg', channelRequest: { channel: 'nightly' } })).toBe(true)
+
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-smoke-'))
+  try {
+    const app = path.join(temp, 'Hermes Agent Canary.app')
+    const expected = bundleIdentity(commit, canaryTag)
+    const version = releaseVersion(canaryTag)
+    fs.mkdirSync(path.join(app, 'Contents/MacOS'), { recursive: true })
+    fs.mkdirSync(path.join(app, 'Contents/Resources/agent-payload'), { recursive: true })
+    const exe = path.join(app, 'Contents/MacOS/Hermes Agent Canary')
+    fs.writeFileSync(exe, '#!/bin/sh\n', { mode: 0o755 })
+    fs.writeFileSync(path.join(app, 'Contents/Resources/install-stamp.json'), JSON.stringify({
+      commit, tag: canaryTag, source: 'git', branch: canaryTag, dirty: false,
+      builtAt: '2026-12-10T02:30:00.000Z',
+      distribution: 'desktop-app', payload: 'bundled', updateMechanism: 'electron-updater',
+      displayVersion: version, signedDmg: true,
+    }))
+    const plist = JSON.stringify({
+      CFBundleIdentifier: expected.appId,
+      CFBundleShortVersionString: version,
+      CFBundleExecutable: 'Hermes Agent Canary',
+    })
+    const makeDeps = (calls) => ({
+      exec: (cmd, args) => {
+        calls.push([cmd, ...args])
+        if (cmd === '/usr/bin/plutil') return plist
+        if (cmd === '/usr/bin/lipo') return 'arm64\n'
+        return ''
+      },
+      spawn: (cmd, args) => {
+        calls.push([cmd, ...args])
+        return { status: 0, stderr: `Identifier=${expected.appId}\nTeamIdentifier=TEAM123456\n` }
+      },
+    })
+
+    const dmgCalls = []
+    verifyMac(app, commit, canaryTag, 'arm64', null, { source: 'dmg', ...makeDeps(dmgCalls) })
+    expect(dmgCalls.some(([cmd, sub]) => cmd === '/usr/bin/xcrun' && sub === 'stapler')).toBe(false)
+    expect(dmgCalls).toContainEqual(['/usr/sbin/spctl', '-a', '-vv', '-t', 'exec', app])
+
+    const zipCalls = []
+    verifyMac(app, commit, canaryTag, 'arm64', null, { source: 'zip', ...makeDeps(zipCalls) })
+    expect(zipCalls).toContainEqual(['/usr/bin/xcrun', 'stapler', 'validate', app])
+    expect(zipCalls).toContainEqual(['/usr/sbin/spctl', '-a', '-vv', '-t', 'exec', app])
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
 })
 
 test.runIf(process.platform === 'win32')('PowerShell admits only the pinned package and native slice', () => {

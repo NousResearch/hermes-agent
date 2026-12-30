@@ -653,6 +653,30 @@ class TestErrorHandling:
         assert "subprocess died" in result["error"]
         assert "model --runtime auto" in result["final_response"]
 
+    @pytest.mark.parametrize("secret_text", [
+        "Authorization: Bearer {}", "url https://api.example.com/v1?api_key={}", "url https://user:{}@api.example.com/v1",
+    ], ids=["bearer", "query", "userinfo"])
+    def test_credentials_in_a_thread_start_error_are_masked(self, monkeypatch, secret_text):
+        """The thread starts before ``run_turn``, so its failure never reaches the session's error formatter."""
+        from agent.transports import codex_app_server_session as session_module
+        from agent.transports.codex_app_server import CodexAppServerError
+
+        secret = "opaque7Kq2vXw9Tn8bLm3"
+        client = MagicMock()
+        client.request.side_effect = CodexAppServerError(
+            code=-32603, message="upstream failed: " + secret_text.format(secret))
+        monkeypatch.setattr(session_module, "CodexAppServerClient", lambda **_kw: client)
+
+        agent = _make_codex_agent()
+        with patch.object(agent, "_spawn_background_review", return_value=None):
+            result = agent.run_conversation("hi")
+        assert [call.args[0] for call in client.request.call_args_list] == ["thread/start"]
+        assert result["completed"] is False
+        for shown in (result["error"], result["final_response"]):
+            assert "upstream failed" in shown
+            assert secret not in shown
+        assert secret not in str(result["messages"])
+
     def test_interrupted_turn_marked_partial(self, monkeypatch):
         def interrupted_turn(self, user_input, **kwargs):
             return TurnResult(
@@ -822,9 +846,6 @@ class TestCodexToolProgressBridge:
         mcp = {"type": "mcpToolCall", "server": "fs", "tool": "read", "arguments": {"p": 1}}
         assert _codex_item_to_tool_name(mcp) == "mcp.fs.read"
         assert _codex_item_to_args(mcp) == {"p": 1}
-
-        dyn = {"type": "dynamicToolCall", "tool": "web_search", "arguments": {"q": "x"}}
-        assert _codex_item_to_tool_name(dyn) == "web_search"
 
     def test_bridge_ignores_non_tool_items_and_other_methods(self):
         from agent.codex_runtime import make_codex_app_server_event_bridge

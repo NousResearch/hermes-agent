@@ -1,7 +1,7 @@
 """OpenSSH ControlMaster transport for gateway SSH connections.
 
-Server-side port of Desktop's ``apps/desktop/electron/ssh-connection.ts`` (POSIX mux path
-only). Uses the system ``ssh`` client so ``~/.ssh/config``, the agent, ProxyJump and hardware
+Server-side port of Desktop's ``apps/desktop/electron/ssh-connection.ts`` (the POSIX mux path;
+``gateway_connections_ssh_nomux`` is the other). Uses the system ``ssh`` client so ``~/.ssh/config``, the agent, ProxyJump and hardware
 keys work unchanged. Every invocation runs with ``BatchMode=yes`` (a spawned ssh must never hang
 on a passphrase/2FA prompt), ``StrictHostKeyChecking=accept-new`` (TOFU; a changed key fails
 closed) and a hard timeout: a half-open TCP connection after a network change can leave ssh
@@ -22,6 +22,8 @@ import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+
+from terminal_backends.remote_common import posix_exec_command, unframe_exec_output
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +198,7 @@ def host_args(endpoint: SshEndpoint) -> list[str]:
         args += ["-p", str(endpoint.port)]
     if endpoint.key_path:
         validate_key_path(endpoint.key_path)
-        args += ["-i", endpoint.key_path]
+        args += ["-o", "IdentitiesOnly=yes", "-i", endpoint.key_path]
     return args
 
 
@@ -222,12 +224,6 @@ def forward_spec(local_port: int, remote_port: int, remote_host: str = "127.0.0.
     # The local end binds 127.0.0.1 ONLY, never 0.0.0.0: the tunnel must not re-expose the remote
     # dashboard to this machine's LAN.
     return f"127.0.0.1:{int(local_port)}:{remote_host}:{int(remote_port)}"
-
-
-def login_shell_quote(value: str) -> str:
-    """Quote for the login shell sshd invokes. fish treats ``\\`` inside ``'…'``; POSIX does not, so
-    close the quote and escape outside it so both decode identically."""
-    return "'" + re.sub(r"['\\]", lambda m: "'\\''" if m.group(0) == "'" else "'\\\\'", str(value)) + "'"
 
 
 def with_remote_timeout(remote_command: str, timeout_s: int = REMOTE_PROBE_TIMEOUT_S) -> str:
@@ -333,13 +329,15 @@ def run_ssh(ssh_binary: str, args: list[str], *, timeout_s: float, stdin_data: s
 class SshConnection:
     """One ControlMaster connection: open/exec/forward/cancel_forward/close/is_alive."""
 
+    requires_control_path = True
+
     def __init__(self, endpoint: SshEndpoint, *, ssh_binary: str,
                  connect_timeout_s: float = DEFAULT_CONNECT_TIMEOUT_S,
                  exec_timeout_s: float = DEFAULT_EXEC_TIMEOUT_S,
                  forward_timeout_s: float = DEFAULT_FORWARD_TIMEOUT_S):
         validate_ssh_target(endpoint.host, endpoint.user, endpoint.port)
         validate_key_path(endpoint.key_path)
-        if not endpoint.control_path:
+        if self.requires_control_path and not endpoint.control_path:
             raise _reject("SshConnection requires a ControlMaster socket path.")
         self.endpoint = endpoint
         self.ssh_binary = ssh_binary
@@ -419,24 +417,29 @@ class SshConnection:
         except _SshTimeout:
             return  # transport failure: leave uncached, send this payload raw
         if probe.code != 255:
-            self._posix_remote = probe.code == 0 and probe.stdout.strip() in ("Linux", "Darwin")
+            # The answer ends the output: anything the login shell printed while starting precedes it,
+            # with or without a newline of its own.
+            answer = probe.stdout.strip()
+            self._posix_remote = probe.code == 0 and answer.endswith(("Linux", "Darwin"))
 
     def exec(self, remote_command: str, *, timeout_s: float | None = None, stdin_data: str | None = None) -> str:
         """Run one remote command over the master; stdout, or a classified SshReachError.
 
         sshd hands the command to the user's LOGIN shell; payloads are POSIX sh (fish rejects
-        ``help="$(…)"``), so Linux/Darwin remotes get them wrapped in ``sh -c``."""
+        ``help="$(…)"``, tcsh a quoted newline), so Linux/Darwin remotes get them as
+        ``posix_exec_command`` and only the payload's own stdout comes back."""
         budget = timeout_s if timeout_s is not None else self._exec_timeout_s
         if self._posix_remote is None:
             self._probe_posix(budget)
-        command = f"sh -c {login_shell_quote(remote_command)}" if self._posix_remote else remote_command
+        posix = bool(self._posix_remote)
+        command = posix_exec_command(remote_command) if posix else remote_command
         try:
             result = self._run(build_exec_args(self.endpoint, command, self._connect_timeout_s), budget, stdin_data)
         except _SshTimeout as exc:
             raise self._fail(exc) from None
         if not result.ok:
             raise self._fail(result)
-        return result.stdout
+        return unframe_exec_output(result.stdout) if posix else result.stdout
 
     def forward(self, local_port: int, remote_port: int, remote_host: str = "127.0.0.1") -> None:
         spec = forward_spec(local_port, remote_port, remote_host)
@@ -504,10 +507,12 @@ def pick_local_port() -> int:
         return sock.getsockname()[1]
 
 
-def resolve_ssh_binary() -> str:
-    if sys.platform == "win32":
-        raise SshReachError("unsupported-platform",
-                            "Gateway SSH connections need OpenSSH ControlMaster, which Windows does not support.")
+WINDOWS_MUX_REQUIRED = "Gateway SSH connections need OpenSSH ControlMaster, which Windows does not support."
+
+
+def resolve_ssh_binary(*, require_mux: bool = False) -> str:
+    if require_mux and sys.platform == "win32":
+        raise SshReachError("unsupported-platform", WINDOWS_MUX_REQUIRED)
     from hermes_platform.resolver import locate_command
 
     found = locate_command("ssh").command

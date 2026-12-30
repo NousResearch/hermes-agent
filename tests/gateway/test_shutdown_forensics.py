@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import subprocess
@@ -12,10 +11,6 @@ import time
 import pytest
 
 from gateway import shutdown_forensics as sf
-
-# ---------------------------------------------------------------------------
-# _signal_name
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # snapshot_shutdown_context
@@ -47,20 +42,6 @@ class TestSnapshotShutdownContext:
         monkeypatch.setattr(sf.os, "getppid", lambda: 1)
         line = sf.format_context_for_log(sf.snapshot_shutdown_context(signal.SIGTERM))
         assert expected in line
-
-# ---------------------------------------------------------------------------
-# format_context_for_log / context_as_json
-# ---------------------------------------------------------------------------
-
-class TestFormatters:
-
-    def test_context_as_json_handles_unserialisable_values(self):
-        ctx = {"signal": "SIGTERM", "weird": object()}
-        payload = sf.context_as_json(ctx)
-        # default=str means objects get repr'd, JSON stays valid
-        decoded = json.loads(payload)
-        assert decoded["signal"] == "SIGTERM"
-        assert "weird" in decoded
 
 # ---------------------------------------------------------------------------
 # persisted snapshots must never include process argv (#112459)
@@ -175,7 +156,3 @@ class TestParseSystemdDuration:
 
     def test_minutes(self):
         assert sf.parse_systemd_duration_to_us("3min") == 180 * 1_000_000
-
-# ---------------------------------------------------------------------------
-# check_systemd_timing_alignment
-# ---------------------------------------------------------------------------

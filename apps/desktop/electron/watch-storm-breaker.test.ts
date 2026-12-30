@@ -21,6 +21,7 @@ import {
   WATCH_STORM_MAX_EVENTS,
   WATCH_STORM_POLL_MS,
   WATCH_STORM_WINDOW_MS,
+  watchFileInParentDir,
   type WatchListener
 } from './watch-storm-breaker'
 
@@ -472,5 +473,71 @@ describe('watch snapshots', () => {
     fs.mkdirSync(path.join(dir, 'plugin-a'))
 
     expect(await dirWatchSnapshot(dir)).not.toBe(before)
+  })
+
+  test('watchFileInParentDir catches creation and atomic temp+rename while ignoring sibling files', async () => {
+    const target = path.join(dir, 'prefs.json')
+    const staged = path.join(dir, 'prefs.json.tmp')
+    const sibling = path.join(dir, 'other.json')
+    const onChange = vi.fn()
+    // On macOS guardedWatch intentionally polls instead of calling fs.watch, so keep pollMs short there.
+    const pollMs = process.platform === 'darwin' ? 100 : 5000
+    const stop = watchFileInParentDir(target, onChange, { pollMs })
+
+    try {
+      // Unrelated sibling file should not trigger onChange (when kernel provides filename).
+      fs.writeFileSync(sibling, 'ignore')
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(onChange).not.toHaveBeenCalled()
+
+      // Creating target via atomic temp+rename triggers onChange promptly (well under 5000ms pollMs).
+      fs.writeFileSync(staged, '{"v":1}')
+      fs.renameSync(staged, target)
+      await vi.waitFor(() => expect(onChange).toHaveBeenCalled(), { timeout: 1500 })
+
+      // Replacing target via atomic temp+rename triggers again.
+      const afterCreate = onChange.mock.calls.length
+      fs.writeFileSync(staged, '{"v":2}')
+      fs.renameSync(staged, target)
+      await vi.waitFor(() => expect(onChange.mock.calls.length).toBeGreaterThan(afterCreate), { timeout: 1500 })
+    } finally {
+      stop()
+    }
+  })
+
+  test('guardedWatch switches to polling when the underlying watcher emits a runtime error', () => {
+    let emitError: ((err: Error) => void) | undefined
+    let snap = 'v1'
+    let pollFn: (() => void) | undefined
+    const close = vi.fn()
+    const onPollChange = vi.fn()
+    const guarded = guardedWatch({
+      clearInterval: () => undefined,
+      onEvent: vi.fn(),
+      onPollChange,
+      platform: 'linux',
+      pollMs: 100,
+      setInterval: fn => {
+        pollFn = fn
+
+        return 1
+      },
+      snapshot: () => snap,
+      watch: (_listener, onError) => {
+        emitError = onError
+
+        return { close }
+      }
+    })
+
+    expect(guarded.mode()).toBe('watch')
+    emitError?.(Object.assign(new Error('EPERM'), { code: 'EPERM' }))
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(guarded.mode()).toBe('poll')
+
+    snap = 'v2'
+    pollFn?.()
+    expect(onPollChange).toHaveBeenCalledTimes(1)
+    guarded.close()
   })
 })

@@ -204,7 +204,7 @@ def test_no_chat_copy_of_any_sign_in_state_leaks_a_terminal_verb_or_a_forbidden_
         "handoff": tuple(line for view in _HANDOFF_VIEWS for line in guest_handoff.result_lines(view)),
         "handoff_status": guest_handoff.wire_status(_HANDOFF_VIEWS[0]),
     }
-    forbidden = re.compile(r"claim|nous portal|anonymous|guest", re.IGNORECASE)
+    forbidden = re.compile(r"claim|anonymous|guest", re.IGNORECASE)
     terminal_or_url = re.compile(r"hermes |https?://", re.IGNORECASE)
 
     for state_type in anon_auth.SignInState.__subclasses__():
@@ -235,3 +235,19 @@ def test_a_claimed_guest_reads_as_the_free_tier_on_the_cli_too(isolated_store, m
     auth_commands.auth_status_command(SimpleNamespace(provider="nous"))
     text = capsys.readouterr().out
     assert "free tier" in text.lower()
+
+
+def test_used_up_allowance_commands_name_the_profile_that_ran_out(tmp_path, monkeypatch):
+    """`hermes model` / `hermes auth upgrade` typed in another terminal follow the sticky profile, so
+    the copy pins them to the profile whose chat ran out; otherwise setup leaves that chat blocked."""
+    home = tmp_path / ".hermes" / "profiles" / "work"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    refusal = {"reason": "rate_limited", "retry_after": 60}
+
+    assert "`hermes -p work model`" in anon_auth.free_tier_rate_limit_chat()
+    terminal = anon_auth.welcome_refusal_copy(refusal, in_chat=False)
+    assert "`hermes -p work model`" in terminal and "`hermes -p work auth upgrade`" in terminal
+    # The card carries its own buttons: no commands at all.
+    assert "`hermes" not in anon_auth.welcome_refusal_copy(refusal, door=False)

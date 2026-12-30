@@ -107,6 +107,33 @@ def config_refusal_http(exc: ConfigWriteError) -> Optional[HTTPException]:
     return None
 
 
+def config_write_allowed_or_409(action: str) -> None:
+    """Raise 409 when ``save_config`` would silently skip a managed (package-manager) config.
+
+    ``save_config`` logs its refusal to stderr and returns, so a route that does not check first
+    answers ``{"ok": true}`` for a write that never happened. 409, not 403: the Desktop transport
+    reads 403 as an auth rejection and answers with a re-login. Call before the read→mutate→save
+    span so a refusal never leaves a partial write behind."""
+    from hermes_cli.config import format_managed_message, is_managed
+
+    if is_managed():
+        raise HTTPException(status_code=409, detail=" ".join(format_managed_message(action).split()))
+
+
+def env_write_allowed_or_409(key: str, action: str) -> None:
+    """Raise 409 when the ``.env`` write lock forbids *key* (managed install or admin-pinned key).
+
+    ``save_env_value`` / ``remove_env_value`` print their refusal and return, which a caller cannot
+    tell from a successful write; routes ask first through ``config.require_env_writable`` (the same
+    lock ``PUT /api/env`` uses) and answer the refusal instead of ``{"ok": true}``."""
+    from hermes_cli.config import require_env_writable
+
+    try:
+        require_env_writable(key, action)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @contextlib.contextmanager
 def http_failure(log_msg: str, status: int, prefix: Optional[str] = None, *, detail: Optional[str] = None):
     """Map unexpected exceptions to an ``HTTPException``.

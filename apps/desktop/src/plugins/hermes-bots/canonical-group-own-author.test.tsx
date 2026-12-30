@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -25,7 +25,7 @@ import { CanonicalGroupHistory } from './canonical-group-history'
 
 const binding = { connectionId: 'local', profile: 'reviewer', roomId: 'room-one' }
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.useRealTimers() })
 
 it('labels this Desktop’s own messages You and keeps every other user’s name or id', () => {
   const events = [
@@ -40,4 +40,16 @@ it('labels this Desktop’s own messages You and keeps every other user’s name
   expect(screen.getByText('uid:42')).toBeTruthy()
   expect(screen.getByText('Morgan')).toBeTruthy()
   expect(screen.queryByText('desktop')).toBeNull()
+})
+
+it('keeps message times current while nothing else redraws the history', () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+  vi.setSystemTime(new Date(1_000_000_000))
+  const events = [{ seq: 1, created_at: 1_000_000 - 180, kind: 'message.user', actor: { kind: 'user', id: 'desktop' }, payload: { text: 'Mine' } }]
+  const view = render(<CanonicalGroupHistory binding={binding} events={events} members={[]} />)
+  const before = view.container.querySelector('time')!.textContent
+  expect(before).toMatch(/^3 min/)
+
+  act(() => { vi.setSystemTime(new Date(1_000_000_000 + 2 * 3_600_000)); vi.advanceTimersByTime(10_000) })
+  expect(view.container.querySelector('time')!.textContent).toMatch(/^2 h/)
 })

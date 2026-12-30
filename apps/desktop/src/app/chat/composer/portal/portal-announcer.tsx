@@ -24,8 +24,9 @@ export function usePortalAnnouncer(): { announce: (text: string) => void; region
     setCurrent({ seq: seq.current, text })
   }, [])
 
+  // Pin to top-start so an align-items:end grid never places this 1px sr-only box below composer-fade.
   const region = (
-    <div aria-live="polite" className="sr-only" data-slot="portal-composer-live-region" role="status">
+    <div aria-live="polite" className="sr-only top-0 start-0" data-slot="portal-composer-live-region" role="status">
       {current && <span key={current.seq}>{current.text}</span>}
     </div>
   )

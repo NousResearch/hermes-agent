@@ -147,6 +147,33 @@ test.skipIf(process.platform === 'win32')('an install whose lock watcher cannot 
   }
 }, 30000)
 
+test.skipIf(process.platform === 'win32')('an install whose lock watcher exits during startup never runs pnpm', async () => {
+  const { env, source } = fixture()
+  prepareNodeDependencies({ env, reuse: true, source, workspaces: ['web'] })
+  addExtraOnly(source, env)
+  const fault = join(dirname(source), 'watcher-startup-crash.cjs')
+  writeFileSync(
+    fault,
+    "if (process.argv[1]?.endsWith('node-deps-watcher.mjs')) process.exit(1)\n"
+  )
+  const pnpm = slowPnpm(roots, 1)
+  const run = background(source, { ...pnpm.env(env), NODE_OPTIONS: `--require ${JSON.stringify(fault)}` }, '--workspace', 'web', '--reuse')
+  const { code, output } = await run.exit
+
+  try {
+    expect(code).not.toBe(0)
+    expect(output).toMatch(/cannot start the lock watcher/)
+    expect(existsSync(pnpm.started)).toBe(false)
+    expect(output).toMatch(/restored the previously installed dependencies/)
+    expect(readdirSync(join(source, '.cache'))).toEqual([])
+    expect(createRequire(join(source, 'web/package.json'))('web-only')).toBe('web-only')
+  } finally {
+    if (run.alive()) {
+      run.kill()
+    }
+  }
+}, 30000)
+
 test.skipIf(process.platform === 'win32')('a run killed while recording the moved trees does not break later runs', () => {
   const { env, source } = fixture()
   prepareNodeDependencies({ env, nativeToolchain: 'first', reuse: true, source, workspaces: ['web'] })

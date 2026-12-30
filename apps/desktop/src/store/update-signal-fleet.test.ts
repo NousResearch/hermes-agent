@@ -1,0 +1,87 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import { machineUpdatePlanLine } from '@/app/settings/machine-version'
+import { machineVersionCopy } from '@/app/settings/machine-version-copy'
+import type { DesktopRegistryConnection } from '@/global'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $machineVersions, type MachineVersion, updateAllPlan } from '@/store/machine-versions'
+import { $connection } from '@/store/session'
+import { $updateSignal } from '@/store/update-signal'
+
+const row = (id: string, over: Partial<DesktopRegistryConnection> = {}): DesktopRegistryConnection => ({
+  id,
+  kind: 'remote',
+  label: id === 'cloudy' ? 'Cloud box' : id,
+  tokenPreview: null,
+  tokenSet: true,
+  url: `http://127.0.0.1/${id}`,
+  ...over
+})
+
+const behind: MachineVersion = {
+  behind: true,
+  checked: true,
+  cloud: false,
+  current: '1.0.2',
+  state: 'known',
+  target: '1.0.3',
+  updatable: true
+}
+const current: MachineVersion = {
+  behind: false,
+  checked: true,
+  cloud: false,
+  current: '1.0.3',
+  state: 'known',
+  target: null,
+  updatable: true
+}
+
+const fleet = [row('local', { kind: 'local', url: undefined }), row('cloudy'), row('studio')]
+
+beforeEach(() => {
+  $connectionsRegistry.set({ connections: fleet, launchMode: 'primary', primary: 'local', version: 2 } as never)
+  $connection.set(null)
+  $machineVersions.set({ cloudy: behind, local: current, studio: current })
+})
+
+describe('the update indicator speaks for the whole fleet', () => {
+  it('names another machine an update waits on while the window is on This device', () => {
+    expect($updateSignal.get()).toMatchObject({
+      machines: [{ id: 'cloudy', label: 'Cloud box', target: '1.0.3' }],
+      phase: 'available',
+      target: 'machines'
+    })
+  })
+
+  it('leaves the window’s own machine to its own update check', () => {
+    $connection.set({ baseUrl: 'http://127.0.0.1/cloudy', connectionId: 'cloudy', mode: 'remote' } as never)
+
+    expect($updateSignal.get()).toBeNull()
+  })
+})
+
+describe('Update all updates only the machines that are behind', () => {
+  it('lists every machine but runs only the behind, app-updatable ones', () => {
+    const cloud = row('hosted', { kind: 'cloud' })
+    const plan = updateAllPlan([...fleet, cloud, row('dark')], {
+      ...$machineVersions.get(),
+      dark: { state: 'unknown' },
+      hosted: { ...behind, cloud: true, updatable: false }
+    })
+
+    expect(plan.rows.map(({ connection }) => connection.id)).toEqual(['local', 'cloudy', 'studio', 'hosted', 'dark'])
+    expect(plan.run.map(connection => connection.id)).toEqual(['cloudy'])
+  })
+})
+
+describe('a machine whose update check could not run', () => {
+  it('is never called up to date', () => {
+    const copy = machineVersionCopy('en')
+    const line = machineUpdatePlanLine({ ...current, checked: false }, copy)
+
+    expect(line).not.toContain(copy.upToDate)
+    expect(line).toContain(copy.updateAllUnknown)
+  })
+})

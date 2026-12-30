@@ -76,3 +76,38 @@ it('still hands typing back while a dialog is animating closed', async () => {
 
   expect(requestComposerFocus).toHaveBeenCalledWith('active')
 })
+
+it('preserves the actual printable key when a non-slash glyph hits physical Slash outside the composer', async () => {
+  const { useKeybinds } = await import('./use-keybinds')
+
+  renderHook(
+    () =>
+      useKeybinds({
+        archiveSelectedSession: vi.fn(),
+        openNewSessionTab: vi.fn(),
+        requestGateway: vi.fn(),
+        startFreshSession: vi.fn(),
+        toggleCommandCenter: vi.fn(),
+        toggleSelectedPin: vi.fn()
+      }),
+    { wrapper: ({ children }: { children: ReactNode }) => <MemoryRouter>{children}</MemoryRouter> }
+  )
+
+  // Playwright keyboard.type('?') and non-US layouts (e.g. AZERTY '!') can hit
+  // physical Slash without shiftKey; comboFromEvent falls back to '/', which must
+  // forward the real typed glyph rather than rewriting it into '/'.
+  for (const [key, code, expected] of [
+    ['?', 'Slash', '?'],
+    ['!', 'Slash', '!'],
+    ['/', 'Slash', '/'],
+    ['Enter', 'Enter', undefined]
+  ] as const) {
+    requestComposerFocus.mockClear()
+    await act(async () => {
+      window.document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code, key, shiftKey: false })
+      )
+    })
+    expect(requestComposerFocus).toHaveBeenCalledWith('active', { typeChar: expected })
+  }
+})

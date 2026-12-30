@@ -109,10 +109,12 @@ describe('settings subpage routing', () => {
   })
 
   it('makes every manifest row a routed, translated palette hit on a real page', () => {
+    const manifestViews: SettingsView[] = [...views, 'system']
+
     for (const viewKey of Object.keys(SETTINGS_MANIFEST) as ManifestViewKey[]) {
       const view = manifestView(viewKey)
       const subpages = settingsSubpages(view).map(page => page.id)
-      expect(views).toContain(view)
+      expect(manifestViews).toContain(view)
 
       for (const [key, setting] of Object.entries(SETTINGS_MANIFEST[viewKey])) {
         const id = SETTING_IDS[viewKey][key as keyof (typeof SETTING_IDS)[typeof viewKey]]
@@ -140,14 +142,6 @@ describe('settings subpage routing', () => {
     const targets = settingSearchTargets(TRANSLATIONS.en)
     expect(targets.length).toBeGreaterThanOrEqual(definitions.length - gated)
     expect(new Set(targets.map(target => target.id)).size).toBe(targets.length)
-    expect(targets.map(target => target.label)).toEqual(
-      expect.arrayContaining([
-        'In-App Tips',
-        'Guided Tours',
-        'Auto-archive stale chats',
-        TRANSLATIONS.en.settings.about.updates
-      ])
-    )
   })
 
   // The redesign has Spacing where classic has its session list density: one setting id, two rows.

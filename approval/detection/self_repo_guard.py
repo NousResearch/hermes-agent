@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib
 import os
 import re
 import shlex
@@ -15,8 +16,19 @@ from hermes_cli._startup_fast import project_root_str
 from approval.detection.patterns import (
     _bash_exec_payload, _deobfuscate_shell_word_for_detection, _iter_shell_command_starts,
     _is_shell_comment_start, _read_shell_word)
-from approval.detection.git_options import GIT_GLOBAL_OPTIONS_WITH_VALUE
 from approval.detection.parser_budget import _scan_shell
+
+# Mirrors current git_options.GIT_GLOBAL_OPTIONS_WITH_VALUE (9 options; pinned in tests) for v0.23.6 caches.
+_DEFAULT_GIT_GLOBAL_OPTIONS_WITH_VALUE = (
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+    "--super-prefix", "--config-env", "--attr-source",
+)
+# v0.23.6 processes cache approval.detection.git_options at boot before GIT_GLOBAL_OPTIONS_WITH_VALUE existed.
+GIT_GLOBAL_OPTIONS_WITH_VALUE = getattr(
+    importlib.import_module("approval.detection.git_options"),
+    "GIT_GLOBAL_OPTIONS_WITH_VALUE",
+    _DEFAULT_GIT_GLOBAL_OPTIONS_WITH_VALUE,
+)
 
 # bisect drives repeated checkouts of the running root — the exact skew hazard guarded here.
 _WORKTREE_MUTATIONS = frozenset({

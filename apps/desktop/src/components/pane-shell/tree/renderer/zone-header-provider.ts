@@ -1,4 +1,8 @@
+import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
+
+import type { MenuKit } from '@/components/ui/actions-menu'
+import { $tabStripDefault } from '@/store/tabstrip-prefs'
 
 import type { GroupNode } from '../model'
 
@@ -13,6 +17,10 @@ export interface ZoneHeaderChrome {
   /** True when the zone's header is the redesign's chat bar: the strip and this chrome share one
    *  48px row at the top of the column. */
   conversationBar: boolean
+  /** What a right-click on the header's EMPTY areas opens (the redesign's side panel serves its
+   *  ⋮ rows here). Supplied as an items function so the strip's zone menu and the header's own
+   *  trigger render the exact same rows. */
+  gapMenu?: (kit: MenuKit) => ReactNode
   conversationHeader: ReactNode
   /** Leading chrome at the inline start of `[data-panel-header]` (e.g. compact nav menu button). */
   headerLeading?: ReactNode
@@ -30,11 +38,15 @@ export interface ZoneHeaderChrome {
 
 export type ZoneHeaderHook = (node: GroupNode, zone: ZoneStripInput) => ZoneHeaderChrome
 
-const useSharedStrip: ZoneHeaderHook = (node, zone) => ({
-  conversationBar: false,
-  conversationHeader: null,
-  stripVisible: tabStripVisibleForZone({ ...zone, mode: node.tabStrip })
-})
+const useSharedStrip: ZoneHeaderHook = (node, zone) => {
+  useStore($tabStripDefault)
+
+  return {
+    conversationBar: false,
+    conversationHeader: null,
+    stripVisible: tabStripVisibleForZone({ ...zone, mode: node.tabStrip })
+  }
+}
 let useProvidedZoneHeader: ZoneHeaderHook = useSharedStrip
 
 /** The app shell supplies its zone header (the redesign's conversation header) without this

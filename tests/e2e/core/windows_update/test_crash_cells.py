@@ -19,9 +19,13 @@ Each cell kills at one point of the update and then asserts what the user is owe
   (a marker naming a dead process that refuses every later update is the permanent
   marker the hand-off contract forbids).
 
-Cells (one machine; each publishes a fresh commit to update to; the ``mid_git`` cells run last;
+Cells (each publishes a fresh commit to update to from the HEAD it finds, so a cell needs only a
+sound install: no cell reads another's results). They run as three journeys, one install each, so
+each journey gets its own runner (windows-install-update-e2e.yml plans one job per module fixture):
+``cli_kills`` (``mid_fetch``, ``tree_moved``), ``handoff_kills`` (``desktop_handoff``,
+``orphaned_update``) and ``git_hold_kills`` (``mid_git``, ``mid_git_bootstrap``). Within a journey,
 a cell that leaves the machine unsound is that cell's verdict, and the harness resets the checkout
-before the next cell starts, noted in the evidence: ``_run_cells``):
+before the next cell starts, noted in the evidence (``_run_cells``):
 
 * ``mid_fetch``: killed while the update's ``git fetch`` child runs (nothing local moved yet);
 * ``mid_git``: killed while the update's local git write (the fast-forward ``merge``, or a
@@ -53,7 +57,7 @@ child past its lock acquisition (its banner in update.log) plus the claimed mark
 exits before its kill point is a harness verdict, never a pass.
 
 The crash-cell matrix (cell -> file -> fixing lane) is in
-website/docs/developer-guide/source-update-completion.md.
+apps/docs/content/en/developer-guide/source-update-completion.md.
 """
 
 from __future__ import annotations
@@ -168,6 +172,7 @@ class _GitHold:
         self._saved_attributes: str | None = None
         self._held_since: float | None = None
         self._held_looks = 0
+        self.frozen: list[psutil.Process] = []  # gits _freeze_gits paused; thaw() resumes survivors
 
     @property
     def held(self) -> bool:
@@ -224,7 +229,61 @@ class _GitHold:
                              f"and {self._held_looks} looks "
                              f"(index.lock={lock.is_file()}, git children: {gits or 'none'})"))
             return None
+        _freeze_gits(proc, seen[1], self.frozen)
         return f"git {seen[0]} (pid {seen[1]}) held writing {self.path}, .git/index.lock held"
+
+    def thaw(self) -> None:
+        """Resume every git :func:`_freeze_gits` paused that is still alive (a kill that timed out or
+        never ran), so no suspended worker outlives the cell. Runs before :meth:`disarm`."""
+        _thaw(self.frozen)
+
+
+GIT_NAMES = frozenset({"git", "git.exe"})
+
+
+def _freeze_gits(proc, observed: int, frozen: list) -> None:
+    """Suspend every git of the update tree at the held point, before the tree kill.
+
+    ``taskkill /T`` ends the tree one process at a time, leaves first, so the hold filter can die
+    before the git it holds. A smudge filter that fails is not ``required``: git then writes the
+    unfiltered blob and carries on, so a slow walk let the held git write the very file the cell
+    needs unlinked (``hermes_bootstrap.py`` present at the target, index.lock and HEAD still
+    pre-update). A suspended git runs nothing more and still dies to the same taskkill, like the
+    whole tree at once in a power cut.
+
+    Each process is appended to ``frozen`` the moment its suspend succeeds, so a failure partway
+    still leaves every paused one for :func:`_thaw`. Fails closed: the observed git (``observed``)
+    gone or not paused, or no git paused at all, is a harness verdict (``_kill_when`` kills the tree
+    and re-raises). Another git that exited meanwhile is skipped.
+    """
+    for child in descendants(proc):
+        try:
+            if child.name().lower() not in GIT_NAMES:
+                continue
+            child.suspend()
+        except psutil.NoSuchProcess:
+            if child.pid == observed:
+                raise AssertionError(f"the held git (pid {observed}) exited before it could be paused") from None
+            continue
+        frozen.append(child)
+    if observed not in {p.pid for p in frozen}:
+        raise AssertionError(f"the held git (pid {observed}) was not among the update's git processes to pause "
+                             f"(paused: {[p.pid for p in frozen] or 'none'})")
+
+
+def _thaw(frozen: list) -> None:
+    """Resume the still-running processes in ``frozen`` (a dead one needs nothing) and forget them all."""
+    failures = []
+    while frozen:
+        child = frozen.pop()
+        try:
+            child.resume()
+        except psutil.NoSuchProcess:
+            continue
+        except (psutil.Error, OSError) as exc:
+            failures.append(f"pid {child.pid}: {exc}")
+    if failures:
+        raise RuntimeError("Could not resume paused Git workers: " + "; ".join(failures))
 
 
 HOLD_SETTLE_SECONDS = 30.0
@@ -349,14 +408,14 @@ def _crash(machine, srv, label: str, start, point, hold: _GitHold | None = None,
     target = machine.mint(pre, label, runtime_files)
     machine.publish(target)
     with machine.gateway_phase():
-        if hold is not None:
-            hold.arm()
-        try:
+        with contextlib.ExitStack() as release:
+            if hold is not None:
+                hold.arm()
+                # LIFO: a git the kill left paused resumes first, then the filter releases.
+                release.callback(hold.disarm)
+                release.callback(hold.thaw)
             proc = start()
             seen = _kill_when(machine, proc, label, point, target)
-        finally:
-            if hold is not None:
-                hold.disarm()
         index_lock_after_kill = leftover.is_file()
         tree_after_kill = _tree(machine, label)
         held_missing_after_kill = hold is not None and not (machine.install_dir / hold.path).exists()
@@ -632,7 +691,7 @@ def _orphan(machine, srv, label: str) -> dict:
             "tree_final": _tree(machine, label), "marker_final": (machine.hermes_home / MARKER).is_file()}
 
 
-# -- one machine, six cells: a broken cell must not take the later ones down ------------------
+# -- one machine per journey: a broken cell must not take the later ones down ------------------
 
 def _unsound(machine, cell: str, result) -> str | None:
     """Why the next cell cannot trust the machine ``cell`` left (``None``: it can).
@@ -696,52 +755,73 @@ def _run_cells(machine, j: Journey, cells) -> None:
 
 
 # run_tests.sh reports a file whose every test was deselected (pytest exit 5) or skipped as
-# passed, so the workflow's "Every crash cell ran" step requires this manifest: the journey
-# writes it only when it actually ran (review F52).
-CELLS_RAN_MANIFEST = "crash-cells-ran.txt"
+# passed, so the workflow's "Every crash cell ran" step requires this manifest from each journey
+# its job ran: a journey writes it only when it actually ran (review F52).
+CELLS_RAN_MANIFEST = "crash-cells-ran-{journey}.txt"
 
 
-def _record_cells_ran(j: Journey) -> None:
+def _record_cells_ran(j: Journey, journey: str) -> None:
     artifacts = os.environ.get("HERMES_E2E_ARTIFACTS")
     if not artifacts:
         return
     Path(artifacts).mkdir(parents=True, exist_ok=True)
     lines = [f"{name}: {'ok' if j.ok(name) else 'failed'}" for name in j.results]
-    (Path(artifacts) / CELLS_RAN_MANIFEST).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (Path(artifacts) / CELLS_RAN_MANIFEST.format(journey=journey)).write_text(
+        "\n".join(lines) + "\n", encoding="utf-8")
 
 
-@pytest.fixture(scope="module")
-def journey(tmp_path_factory):
+def _journey(tmp_path_factory, name: str, label: str, cells):
+    """Install one machine and run ``cells(machine, srv)`` (name, fn) on it, in order."""
     with FakeLLMServer() as srv:
-        machine = new_machine(tmp_path_factory.mktemp("crash"), srv.base_url, label="crash")
+        machine = new_machine(tmp_path_factory.mktemp(label), srv.base_url, label=label)
         j = Journey(machine)
         try:
             j.step("install", machine.install)
             j.step("installed", lambda: j.require(
                 "install", j["install"].returncode == 0, "install.ps1 failed", j["install"]))
             if j.ok("installed"):
-                hold = _GitHold(machine)
-                boot_hold = _GitHold(machine, "hermes_bootstrap.py")
-                _run_cells(machine, j, (
-                    ("mid_fetch", lambda: _crash(machine, srv, "mid-fetch",
-                                                 _cli_update(machine, "mid-fetch-update"), _git_fetching)),
-                    ("tree_moved", lambda: _crash(machine, srv, "tree-moved",
-                                                  _cli_update(machine, "tree-moved-update"), _tree_moved)),
-                    ("desktop_handoff", lambda: _crash(machine, srv, "handoff",
-                                                       _handoff(machine, "handoff-script"), _update_child)),
-                    ("orphaned_update", lambda: _orphan(machine, srv, "orphan")),
-                    # Last: their hold edits the install's git config, and a tree the launch
-                    # cannot repair is the hardest state for the restore to hand on.
-                    ("mid_git", lambda: _crash(machine, srv, "mid-git",
-                                               _cli_update(machine, "mid-git-update"), hold.point, hold)),
-                    ("mid_git_bootstrap", lambda: _crash(
-                        machine, srv, "mid-git-bootstrap", _cli_update(machine, "mid-git-bootstrap-update"),
-                        boot_hold.point, boot_hold, runtime_files=("hermes_bootstrap.py", *RUNTIME_FILES))),
-                ))
-            _record_cells_ran(j)
+                _run_cells(machine, j, cells(machine, srv))
+            _record_cells_ran(j, name)
             yield j
         finally:
             machine.teardown()
+
+
+@pytest.fixture(scope="module")
+def cli_kills(tmp_path_factory):
+    """``hermes update`` from the CLI, its whole tree killed before and after git moved the tree."""
+    yield from _journey(tmp_path_factory, "cli_kills", "crcli", lambda machine, srv: (
+        ("mid_fetch", lambda: _crash(machine, srv, "mid-fetch",
+                                     _cli_update(machine, "mid-fetch-update"), _git_fetching)),
+        ("tree_moved", lambda: _crash(machine, srv, "tree-moved",
+                                      _cli_update(machine, "tree-moved-update"), _tree_moved)),
+    ))
+
+
+@pytest.fixture(scope="module")
+def handoff_kills(tmp_path_factory):
+    """The Desktop hand-off script: its whole tree killed, then the script alone."""
+    yield from _journey(tmp_path_factory, "handoff_kills", "crho", lambda machine, srv: (
+        ("desktop_handoff", lambda: _crash(machine, srv, "handoff",
+                                           _handoff(machine, "handoff-script"), _update_child)),
+        ("orphaned_update", lambda: _orphan(machine, srv, "orphan")),
+    ))
+
+
+@pytest.fixture(scope="module")
+def git_hold_kills(tmp_path_factory):
+    """``hermes update`` killed while git's own filter hook holds it inside the checkout."""
+    def cells(machine, srv):
+        hold = _GitHold(machine)
+        boot_hold = _GitHold(machine, "hermes_bootstrap.py")
+        return (
+            ("mid_git", lambda: _crash(machine, srv, "mid-git",
+                                       _cli_update(machine, "mid-git-update"), hold.point, hold)),
+            ("mid_git_bootstrap", lambda: _crash(
+                machine, srv, "mid-git-bootstrap", _cli_update(machine, "mid-git-bootstrap-update"),
+                boot_hold.point, boot_hold, runtime_files=("hermes_bootstrap.py", *RUNTIME_FILES))),
+        )
+    yield from _journey(tmp_path_factory, "git_hold_kills", "crgit", cells)
 
 
 def _tree_text(tree: dict) -> str:
@@ -779,8 +859,8 @@ def _assert_recovered(journey: Journey, cell: str) -> None:
            f"{_marker_text(m)}", follow)
 
 
-def test_update_killed_mid_fetch_leaves_a_runnable_install(journey: Journey) -> None:
-    _assert_recovered(journey, "mid_fetch")
+def test_update_killed_mid_fetch_leaves_a_runnable_install(cli_kills: Journey) -> None:
+    _assert_recovered(cli_kills, "mid_fetch")
 
 
 # Red on main (wine2e run 37139409703): the killed git leaves .git/index.lock, which
@@ -796,31 +876,34 @@ def test_update_killed_mid_fetch_leaves_a_runnable_install(journey: Journey) -> 
 # (launchers reach the repair first); this cell asserts recovery outright.
 
 
-def test_update_killed_mid_git_leaves_a_runnable_install(journey: Journey) -> None:
-    r = journey["mid_git"]
+def test_update_killed_mid_git_leaves_a_runnable_install(git_hold_kills: Journey) -> None:
+    r = git_hold_kills["mid_git"]
     assert r["index_lock_after_kill"], fail_with(
-        journey.machine, f"mid_git: the kill did not land inside git's checkout (killed at {r['seen']}, "
-                         f"no .git/index.lock after it): this cell proves nothing about a merge-time kill")
-    _assert_recovered(journey, "mid_git")
+        git_hold_kills.machine,
+        f"mid_git: the kill did not land inside git's checkout (killed at {r['seen']}, "
+        f"no .git/index.lock after it): this cell proves nothing about a merge-time kill")
+    _assert_recovered(git_hold_kills, "mid_git")
 
 
 # The repair's own entry: hermes_bootstrap.py unlinked by the killed merge. Red before #132361
 # round 8 (D1): every launch died importing it, the marker kept, the tree never restored.
-def test_update_killed_writing_the_launch_repairs_own_code_leaves_a_runnable_install(journey: Journey) -> None:
-    r = journey["mid_git_bootstrap"]
+def test_update_killed_writing_the_launch_repairs_own_code_leaves_a_runnable_install(
+        git_hold_kills: Journey) -> None:
+    r = git_hold_kills["mid_git_bootstrap"]
     assert r["index_lock_after_kill"] and r["held_missing_after_kill"], fail_with(
-        journey.machine, f"mid_git_bootstrap: the kill did not leave git's checkout holding with "
-                         f"hermes_bootstrap.py unlinked (killed at {r['seen']}, index.lock="
-                         f"{r['index_lock_after_kill']}, unlinked={r['held_missing_after_kill']})")
-    _assert_recovered(journey, "mid_git_bootstrap")
+        git_hold_kills.machine,
+        f"mid_git_bootstrap: the kill did not leave git's checkout holding with "
+        f"hermes_bootstrap.py unlinked (killed at {r['seen']}, index.lock="
+        f"{r['index_lock_after_kill']}, unlinked={r['held_missing_after_kill']})")
+    _assert_recovered(git_hold_kills, "mid_git_bootstrap")
 
 
-def test_update_killed_after_the_tree_moved_leaves_a_runnable_install(journey: Journey) -> None:
-    _assert_recovered(journey, "tree_moved")
+def test_update_killed_after_the_tree_moved_leaves_a_runnable_install(cli_kills: Journey) -> None:
+    _assert_recovered(cli_kills, "tree_moved")
 
 
-def test_desktop_handoff_killed_mid_run_leaves_a_runnable_install(journey: Journey) -> None:
-    _assert_recovered(journey, "desktop_handoff")
+def test_desktop_handoff_killed_mid_run_leaves_a_runnable_install(handoff_kills: Journey) -> None:
+    _assert_recovered(handoff_kills, "desktop_handoff")
 
 
 # Main's hand-off claims the marker with the script's pid and its update child runs
@@ -862,8 +945,8 @@ def _orphan_gap_excuse() -> contextlib.AbstractContextManager[None]:
 
 
 def test_desktop_handoff_script_killed_alone_keeps_the_marker_live_until_its_update_ends(
-        journey: Journey) -> None:
-    m, r = journey.machine, journey["orphaned_update"]
+        handoff_kills: Journey) -> None:
+    m, r = handoff_kills.machine, handoff_kills["orphaned_update"]
     assert r["orphan_finished"], fail_with(
         m, f"orphaned_update: the orphaned hermes update was still running {UPDATE_TIMEOUT:.0f}s after "
            f"the script died")

@@ -16,6 +16,7 @@ import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { cn } from '@/lib/utils'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { $activeConnectionId } from '@/store/connections'
+import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { runGatewayRestart } from '@/store/system-actions'
@@ -23,8 +24,11 @@ import { runGatewayRestart } from '@/store/system-actions'
 import { useSimplifiedAgents, useSimplifiedOwner } from '../../chat/sidebar/use-simplified-agents'
 import { MaintenancePanel } from '../../command-center/maintenance'
 import { useStatusSnapshot } from '../../shell/hooks/use-status-snapshot'
+import { GatewayAutostartSetting, useGatewayAutostartShown } from '../gateway-autostart-setting'
 import { SettingsContent } from '../primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
+import { SETTING_IDS, settingElementId } from '../settings-manifest'
+import { useSettingDeepLink } from '../use-setting-deep-link'
 
 import { SystemStatusItemsContext } from './status-items-context'
 
@@ -96,7 +100,7 @@ function RecentActivity() {
   }, [connectionId, profile])
 
   return (
-    <section>
+    <section className="mt-3">
       <div className="mb-1.5 text-[length:var(--portal-type-caption-size)] font-medium uppercase tracking-[var(--portal-tracking-caption)] text-(--portal-text-brand)">
         {copy.recentActivity}
       </div>
@@ -107,7 +111,9 @@ function RecentActivity() {
           {lines.map(trimLogLine).join('\n')}
         </LogView>
       ) : (
-        <p className="text-[length:var(--portal-type-caption-size)] text-(--ui-text-tertiary)">{t.commandCenter.noLogs}</p>
+        <p className="text-[length:var(--portal-type-caption-size)] text-(--ui-text-tertiary)">
+          {t.commandCenter.noLogs}
+        </p>
       )}
     </section>
   )
@@ -143,6 +149,8 @@ function SystemStatusSection() {
   const [restarting, setRestarting] = useState(false)
 
   const machineName = agents.find(agent => agent.connectionId === owner)?.gateway ?? cc.thisDevice
+  // The connection row reads the machine status every surface shows; inference reads the socket.
+  const machineStatus = useMachineState(useStore($activeConnectionId))
   const gatewayOpen = gatewayState === 'open'
   const inferenceReady = gatewayOpen && inferenceStatus?.ready === true
   const platforms = Object.entries(statusSnapshot?.gateway_platforms ?? {}).sort(([left], [right]) =>
@@ -150,7 +158,7 @@ function SystemStatusSection() {
   )
   const restart = () => {
     setRestarting(true)
-    void runGatewayRestart().finally(() => setRestarting(false))
+    void runGatewayRestart(undefined, { confirm: true }).finally(() => setRestarting(false))
   }
 
   return (
@@ -158,13 +166,8 @@ function SystemStatusSection() {
       <SettingsCard>
         <div className="space-y-3 global-settings-card-body py-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[length:var(--portal-type-micro-size)] uppercase tracking-[var(--portal-tracking-caption)] text-(--ui-text-tertiary)">
-                {cc.thisDevice}
-              </div>
-              <div className="mt-0.5 truncate text-[length:var(--conversation-text-font-size)] font-semibold text-foreground">
-                {machineName}
-              </div>
+            <div className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-semibold text-foreground">
+              {machineName}
             </div>
             <Button disabled={restarting} onClick={restart} size="xs" type="button" variant="outline">
               {cc.restartGateway}
@@ -173,9 +176,15 @@ function SystemStatusSection() {
 
           <dl>
             <StatusRow
-              good={gatewayOpen}
+              good={machineStatus === 'open'}
               label={copy.connectionLabel}
-              value={gatewayOpen ? copy.connected : gatewayState === 'connecting' ? copy.connecting : copy.offline}
+              value={
+                machineStatus === 'open'
+                  ? copy.connected
+                  : machineStatus === 'connecting'
+                    ? copy.connecting
+                    : copy.offline
+              }
             />
             <StatusRow
               good={inferenceReady}
@@ -222,7 +231,14 @@ function SystemStatusSection() {
           )}
 
           <RecentActivity />
-          {statusItems && <div className="border-t border-(--portal-stroke-hairline) pt-3">{statusItems}</div>}
+          {statusItems && (
+            <div
+              className="system-status-rows border-t border-(--portal-stroke-hairline) pt-3"
+              data-slot="system-status-rows"
+            >
+              {statusItems}
+            </div>
+          )}
         </div>
       </SettingsCard>
     </SettingsGroup>
@@ -322,8 +338,11 @@ const LOGS_ANCHOR = 'logs'
 export function SystemSettings() {
   const { t } = useI18n()
   const cc = t.commandCenter
+  const autostartShown = useGatewayAutostartShown()
   const { hash, key } = useLocation()
   const [logsOpen, setLogsOpen] = useState(hash === `#${LOGS_ANCHOR}`)
+
+  useSettingDeepLink('system')
 
   useEffect(() => {
     if (hash !== `#${LOGS_ANCHOR}`) {
@@ -341,6 +360,15 @@ export function SystemSettings() {
       <SettingsPageDescription>{cc.sectionEntries.system.detail}</SettingsPageDescription>
       <SettingsOverview>
         <SystemStatusSection />
+        {autostartShown && (
+          <SettingsGroup title={t.gatewayAutostart.sectionTitle}>
+            <SettingsCard>
+              <div id={settingElementId(SETTING_IDS.system.gatewayAutostart)}>
+                <GatewayAutostartSetting />
+              </div>
+            </SettingsCard>
+          </SettingsGroup>
+        )}
         <SettingsGroup title={cc.troubleshooting}>
           <SettingsCard>
             <div className="global-settings-card-body py-4">

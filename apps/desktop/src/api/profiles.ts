@@ -1,3 +1,5 @@
+import { transferOwner, updateTransferOwner } from '@/store/agent-transfer'
+import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
   ProfileCreatePayload,
   ProfileDesktopOverlay,
@@ -6,7 +8,7 @@ import type {
   ProfilesResponse
 } from '@/types/hermes'
 
-import { capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
+import { $apiRequestScope, capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
 
 export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
   return hermesApi<ProfilesResponse>({
@@ -54,36 +56,62 @@ function profileOwnerScoped(scope?: ProfileScope): { connectionId?: string; prof
   return capabilityScoped(scope)
 }
 
-export function renameProfile(
+/** The agent *name* on the machine *scope* reaches, as "Execution on this computer" keys it. */
+function deviceAgent(name: string, scope?: ProfileScope) {
+  return {
+    connectionId: profileOwnerScoped(scope).connectionId ?? $apiRequestScope.get().connectionId,
+    profile: name
+  }
+}
+
+export async function renameProfile(
   name: string,
   newName: string,
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string }> {
-  return hermesApi<{ name: string; ok: boolean; path: string }>({
+  const owner = deviceAgent(name, scope)
+  const transfer = transferOwner(owner)
+  const renamed = await hermesApi<{ name: string; ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(name)}`,
     method: 'PATCH',
     body: { new_name: newName }
   })
+
+  if (renamed.ok) {
+    updateTransferOwner(transfer, renamed.name || newName)
+    await forgetUserDeviceAgent(owner, renamed.name || newName)
+  }
+
+  return renamed
 }
 
-export function deleteProfile(name: string, scope?: ProfileScope): Promise<{ ok: boolean; path: string }> {
+export async function deleteProfile(name: string, scope?: ProfileScope): Promise<{ ok: boolean; path: string }> {
   const normalized = name.trim()
   const scopedProfile = scope && typeof scope === 'object' ? scope.profile?.trim() : undefined
 
   if (!normalized) {
-    return Promise.reject(new Error('Profile name required'))
+    throw new Error('Profile name required')
   }
 
   if (normalized.toLowerCase() === 'default' || scopedProfile?.toLowerCase() === 'default') {
-    return Promise.reject(new Error('The default profile cannot be deleted.'))
+    throw new Error('The default profile cannot be deleted.')
   }
 
-  return hermesApi<{ ok: boolean; path: string }>({
+  const owner = deviceAgent(normalized, scope)
+  const transfer = transferOwner(owner)
+  const deleted = await hermesApi<{ ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(normalized)}`,
     method: 'DELETE'
   })
+
+  if (deleted.ok) {
+    updateTransferOwner(transfer)
+    await forgetUserDeviceAgent(owner)
+  }
+
+  return deleted
 }
 
 export function getProfileSoul(name: string, scope?: ProfileScope): Promise<ProfileSoul> {
@@ -108,21 +136,6 @@ export function getProfileSetupCommand(name: string): Promise<ProfileSetupComman
   })
 }
 
-/** Export a profile to a shareable .tar.gz on the backend's filesystem.
- *  `extraFiles` stages extra root-level files (desktop.json — the appearance/
- *  interface overlay) into the archive alongside the profile's own artifacts. */
-export function exportProfileArchive(
-  name: string,
-  opts: { extraFiles?: Record<string, string>; output?: string } = {}
-): Promise<{ archive: string; ok: boolean }> {
-  return hermesApi<{ archive: string; ok: boolean }>({
-    path: `/api/profiles/${encodeURIComponent(name)}/export`,
-    method: 'POST',
-    body: { extra_files: opts.extraFiles ?? {}, output: opts.output ?? '' },
-    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
-  })
-}
-
 /** Import a profile .tar.gz as a new profile. Returns the bundled desktop
  *  appearance overlay too (when the archive carried one) so the caller can
  *  apply theme/layout without another round-trip. */
@@ -134,6 +147,6 @@ export function importProfileArchive(
     path: '/api/profiles/import',
     method: 'POST',
     body: { archive, name: name || null },
-    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+    timeoutMs: PROFILE_CREATE_TIMEOUT_MS
   })
 }

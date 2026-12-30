@@ -47,6 +47,48 @@ _CHECKOUT_HEURISTICS = (
     (re.compile(r"\b(?:zip|postal|postcode)\b"), "postal-code"),
     (re.compile(r"\b(?:country)\b"), "country-name"),
 )
+# The card wording above also reads "card number" and "security code" off gift-card, coupon and
+# loyalty boxes, which sit on the same checkout page as the (often iframed, so unseen) payment fields.
+# Wording that one of these words directly qualifies ("gift card number", "discount card code", "gift
+# card PIN or security code") is not a card match, unless a payment card is named as the alternative
+# right beside it ("credit card or gift card number"; a "payment" id prefix or "store credit" is not
+# one). Only the words beside the match count, and only within one attribute: a gift-card ORDER
+# names "gift" in every real card field's id, and an id ending in "gift" says nothing about the label.
+# "e" and "my" belong to the name, and like "MasterCard" and "AmEx" they may stand apart once camelCase is split.
+_OTHER_CARD = r"(?:(?:e|my)\s*)?(?:gift|loyalty|rewards?|coupon|promo|voucher|discount)\s*"
+_CARDS = r"card(?:s|\s+s\b)?\s*"  # "card", "cards", "card(s)"
+_RE_OTHER_CARD_QUALIFIER = re.compile(
+    rf"\b{_OTHER_CARD}(?:{_CARDS}(?:\d+\b\s*)?)?(?:optional\s*)?"
+    r"(?:pin\s*|(?:or|and)\s*store\s*credit\s*)?(?:(?:or|and)\s*)*$")
+# An attribute that names the box itself another card ("Gift card (optional)", "txtGiftCardNumber", "Gift
+# card or voucher") rules out every card value, whatever the other attributes say. After the name and words
+# that only describe the box, it has to end or go on with a card value: an id such as "gift-card-order-cvv"
+# or "gift-card-details-cvv" names the page. The repeat is bounded: the page chooses the text.
+_RE_OTHER_CARD_NAME = re.compile(
+    rf"\b{_OTHER_CARD}{_CARDS}(?:{_OTHER_CARD}(?:{_CARDS})?|store\s*credit\s*"
+    r"|(?:or|and|input|field|box|entry|id|\d+)\b\s*){0,8}"
+    r"(?:(?:details?\s*)?(?:$|optional\b)|num|no\b|code|pin\b|security|cvv|cvc|csc|expir|exp\b)")
+_RE_PAYMENT_CARD_ALTERNATIVE = re.compile(
+    r"(?<!store )\b(?:credit|debit|visa|master\s*card|am\s*ex|(?:payment|bank)(?=\s*card))\s*"
+    r"(?:cards?\s*)?(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+$")
+# A wording that offers a payment card or another card. It outranks a one-word name or id that mentions
+# only the other card, so it has to name the payment card in full: "credit" alone may be a shop credit, and a
+# "Visa gift card" is a gift card.
+_PAYMENT_CARD = (r"(?<!store )\b(?:(?:credit|payment|bank)\s*(?:(?:or|and)\s*debit\s*)?cards?"
+                 r"|(?:debit|visa|master\s*card|am\s*ex)(?:\s*cards?)?)")
+_RE_PAYMENT_CARD_OFFERED = re.compile(
+    rf"{_PAYMENT_CARD}\s*(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+{_OTHER_CARD}"
+    rf"|\b{_OTHER_CARD}(?:{_CARDS})?(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+{_PAYMENT_CARD}")
+# The same offer right after the gift-card wording ("Gift card number or credit card number").
+_RE_PAYMENT_CARD_NEXT = re.compile(
+    rf"{_OTHER_CARD}{_CARDS}(?:number|no)\s*(?:(?:or|and)\s*)+{_PAYMENT_CARD}")
+# Signs that stand for "or" between two kinds of card, but not the slash of "MM/YY". An alternative needs one of
+# them or the word: a "Visa gift card" is a gift card.
+_RE_OR_SIGN = re.compile(r"[&,|]|/(?!\s*yy)", re.IGNORECASE)
+# How much text around a match can qualify it. The page chooses the text, and rescanning all of it for every
+# match would take quadratic time.
+_WORDING_REACH = 160
+_RE_CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])")
 
 _EXCLUDED_AUTOCOMPLETE = {"new-password", "one-time-code"}
 
@@ -74,11 +116,15 @@ class LoginControl:
     name: str
     type: str
     max_length: Optional[int] = None
+    # Each attribute's own text (name, id, every label, placeholder, title); ``name`` and ``label``
+    # hold the same text joined. Empty for a descriptor from before the inspection reported it.
+    texts: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> LoginControl:
         form_index = raw.get("formIndex", raw.get("form_index"))
         max_length = raw.get("maxLength", raw.get("max_length"))
+        texts = raw.get("texts")
         return cls(
             autocomplete=str(raw.get("autocomplete") or ""),
             form_index=int(form_index) if form_index is not None else None,
@@ -87,6 +133,7 @@ class LoginControl:
             name=str(raw.get("name") or ""),
             type=str(raw.get("type") or ""),
             max_length=int(max_length) if max_length is not None else None,
+            texts=tuple(str(t) for t in texts if t) if isinstance(texts, list) else (),
         )
 
 
@@ -188,18 +235,56 @@ def select_password_fill(
 
 def classify_checkout_control(control: LoginControl) -> Optional[ClassifiedLoginControl]:
     """Classify one control as a payment/address fill target (autocomplete token exact match 100,
-    label/name heuristic 70), or None. Password/email inputs are never checkout targets."""
+    label/name heuristic 70), or None. Without a declared token, password/email inputs are never
+    checkout targets, nor is a control for a card value that belongs to another kind of card."""
     tokens = [t for t in control.autocomplete.lower().split() if t]
     for token in PAYMENT_AUTOFILL_TOKENS + ADDRESS_AUTOFILL_TOKENS:
         if token in tokens:
             return ClassifiedLoginControl(control, 100, "country-name" if token == "country" else token)
     if control.type in ("password", "email"):
         return None
-    searchable = _normalize_text(" ".join(part for part in (control.name, control.label) if part))
+    attributes = [text for text in control.texts or (control.name, control.label) if _normalize_text(text)]
+    searchable = _normalize_text(" ".join(attributes))
     for pattern, token in _CHECKOUT_HEURISTICS:
-        if pattern.search(searchable):
-            return ClassifiedLoginControl(control, 70, token)
+        if not pattern.search(searchable):
+            continue
+        if token in PAYMENT_AUTOFILL_TOKENS and _is_for_another_card(attributes, pattern, token):
+            continue
+        return ClassifiedLoginControl(control, 70, token)
     return None
+
+
+def _is_for_another_card(attributes: list[str], pattern: re.Pattern[str], token: str) -> bool:
+    """Whether the attributes say that the value ``pattern`` words belongs to a gift, loyalty or coupon card:
+    one of them names the box such a card, or qualifies the wording that way."""
+    # The other card's name may sit inside a camelCase word ("txtGiftCardNumber", "eGift"); the payment
+    # wording is also read unsplit, as the heuristics spell it ("ccnumber").
+    whole = [_normalize_text(_RE_OR_SIGN.sub(" or ", text)) for text in attributes]
+    split = [_normalize_text(_RE_CAMEL_CASE.sub(" ", _RE_OR_SIGN.sub(" or ", text))) for text in attributes]
+    # A label offering both cards makes the box a card number field whatever its name or id says.
+    offered = token == "cc-number" and any(map(_RE_PAYMENT_CARD_OFFERED.search, whole))
+    counts = [not offered or len(text.split()) > 1 for text in attributes]
+    if any(_names_another_card(text, _RE_OTHER_CARD_NAME, token) for text in itertools.compress(split, counts)):
+        return True
+    for texts in (split, whole):
+        joined = " ".join(texts)
+        starts = list(itertools.accumulate((len(text) + 1 for text in texts[:-1]), initial=0))
+        for match in pattern.finditer(joined):
+            # What precedes the match inside the attribute it begins in (wording may run over two).
+            start, count = max(pair for pair in zip(starts, counts) if pair[0] <= match.start())
+            start = max(start, match.start() - _WORDING_REACH)
+            nearby = joined[start:match.start() + _WORDING_REACH]
+            if count and _names_another_card(nearby, _RE_OTHER_CARD_QUALIFIER, token, match.start() - start):
+                return True
+    return False
+
+
+def _names_another_card(text: str, pattern: re.Pattern[str], token: str, end: Optional[int] = None) -> bool:
+    """Whether ``pattern`` finds a gift, loyalty or coupon card in ``text`` (up to ``end``) with no payment card
+    named as the alternative right before it or, for the card number, right after it."""
+    return any(not _RE_PAYMENT_CARD_ALTERNATIVE.search(text[max(0, m.start() - _WORDING_REACH):m.start()])
+               and not (token == "cc-number" and _RE_PAYMENT_CARD_NEXT.match(text, m.start()))
+               for m in pattern.finditer(text, 0, len(text) if end is None else end))
 
 
 def select_checkout_fills(classified: list[ClassifiedLoginControl], secret: dict[str, str],
@@ -283,6 +368,13 @@ _LOGIN_CONTROL_INSPECTION_JS_TEMPLATE = """(() => {
       .map((id) => { const r = element.getRootNode(); const n = (r.getElementById ? r.getElementById(id) : null) || document.getElementById(id); return n ? (n.textContent || "") : ""; })
       .join(" ");
     const resolvedFormIndex = element.form ? forms.indexOf(element.form) : -1;
+    const labelTexts = [
+      ...labels,
+      element.getAttribute("aria-label") || "",
+      ariaText,
+      element.getAttribute("placeholder") || "",
+      element.getAttribute("title") || "",
+    ];
     return [{
       // The attribute, not the property: Chromium reports "" for a token list it rejects
       // ("off one-time-code"), which would hide the token the exclusions look for.
@@ -290,14 +382,10 @@ _LOGIN_CONTROL_INSPECTION_JS_TEMPLATE = """(() => {
       formIndex: resolvedFormIndex >= 0 ? resolvedFormIndex : null,
       index,
       maxLength: element.maxLength > 0 ? element.maxLength : null,
-      label: [
-        ...labels,
-        element.getAttribute("aria-label") || "",
-        ariaText,
-        element.getAttribute("placeholder") || "",
-        element.getAttribute("title") || "",
-      ].join(" "),
+      label: labelTexts.join(" "),
       name: [element.name, element.id].join(" "),
+      // Each attribute on its own: the last word of one must not qualify the first word of the next.
+      texts: [element.name, element.id, ...labelTexts].filter((t) => typeof t === "string" && t),
       type: element.tagName === "SELECT" ? "select" : (element.type || ""),
     }];
   });

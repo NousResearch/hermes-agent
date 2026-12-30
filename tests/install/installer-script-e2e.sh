@@ -127,6 +127,7 @@ source "$(dirname "$0")/e2e-assets/installer-common.sh"
 source "$(dirname "$0")/e2e-assets/source-update-command.sh"
 # shellcheck source=e2e-assets/source-build-env.sh
 source "$ASSETS/source-build-env.sh"
+drop_job_toolchain_env
 # Full transcript in the job log, collapsed (GitHub renders ::group:: as a
 # fold; plain text anywhere else). Win or lose -- a green install's log is
 # how you diagnose the leg that fails next.

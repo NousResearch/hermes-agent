@@ -300,16 +300,18 @@ def test_browser_cdp_same_origin_iframe_not_routed_to_top(chrome_cdp, supervisor
     made browser_cdp(frame_id=...) take the OOPIF path and evaluate in the top
     page's context while reporting the iframe's frame_id. The call must fail
     closed with the not-an-OOPIF error instead."""
+    from tests.waiting import wait_until
     from tools.browser_cdp_tool import browser_cdp
 
     cdp_url, _port = chrome_cdp
     supervisor = supervisor_registry.get_or_start(task_id="pytest-iframe", cdp_url=cdp_url)
     _fire_on_page(cdp_url, "/* navigate so frame events fire */ void 0")
-    time.sleep(1.0)
 
-    tree = supervisor.snapshot().frame_tree
-    iframe = next((f for f in (tree.get("children") or []) if f.get("frame_id")), None)
-    assert iframe, "no iframe in frame_tree"
+    iframe = wait_until(
+        lambda: next((f for f in (supervisor.snapshot().frame_tree.get("children") or [])
+                       if f.get("frame_id")), None),
+        what="same-origin iframe in frame_tree",
+    )
     assert iframe.get("is_oopif") is False
     assert "session_id" not in iframe
 

@@ -116,9 +116,70 @@ def _delete_over(items):
     "cat <<'EOF' | pwsh -NoProfile -Command -\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nRemove-Item $p -Recurse\nEOF",
     r"""echo "Remove-Item -Recurse @('C:\a', \$env:LOCALAPPDATA + '\b')" | pwsh -NoProfile -Command -""",
     r"""echo "Remove-Item -Recurse @('C:\a', \$env:LOCALAPPDATA + '\b')" |& pwsh -NoProfile -Command -""",
+    r"""echo "Remove-Item -Recurse @('C:\a', \$env:LOCALAPPDATA + '\b')" | powershell -NoProfile 2>&1""",
+    # PowerShell runs the `$(...)` in an expandable string, also with more strings in it.
+    r"""pwsh -c "Write-Output \"\$('C:\a', \$env:LOCALAPPDATA + '\b' | Remove-Item -Recurse -Force)\"" """,
+    r"""pwsh -c 'Write-Output "$("C:\a", $env:LOCALAPPDATA + "\b" | Remove-Item -Recurse -Force)"'""",
+    r"""pwsh -c 'Write-Output "gone: $(rm -Recurse @("C:\a", "$($env:LOCALAPPDATA)" + "\b"))."'""",
+    "pwsh -c 'Write-Output @\"\n\"quoted\" $(\"C:\\a\", $env:LOCALAPPDATA + \"\\b\" | Remove-Item -Recurse)\n\"@'",
+    # A string with `$(...)` in it ends where it ends, and so does an empty here-string.
+    r"""pwsh -c '$n = "$($s.Replace("(", "["))"; $p = "C:\a", $env:LOCALAPPDATA + "\b"; rm $p -Recurse'""",
+    "pwsh -c '$t = @\"\n\"@\n$p = \"C:\\a\", $env:LOCALAPPDATA + \"\\b\"; rm $p -Recurse'",
 ])
 def test_a_person_decides_however_the_list_is_written(smart_cli, command):
     assert smart_cli(command) == (False, 1)
+
+
+SPLIT_DELETE = "Remove-Item -Recurse @('C:\\a', $env:LOCALAPPDATA + '\\b')\n"
+QUOTED_DELETE = "pwsh -c \"Remove-Item -Recurse 'C:\\a', $env:X + '\\b'\"\n"
+
+
+@pytest.mark.parametrize("line, first, second", [
+    ("cat <<'A' > notes.txt && pwsh -NoProfile -Command - <<'B'", "text\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; pwsh -NoProfile -Command - <<'B'", "text\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; cat <<'B' | pwsh -Command -", "text\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; pwsh -wd '/tmp/my dir' -Command - <<'B' 2>&1", "text\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; powershell -NoProfile <<'B' > log.txt", "text\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; pwsh -File - <<'B'", "text\n", SPLIT_DELETE),
+    ("pwsh -Command - <<'A' && cat <<'B' > notes.txt", SPLIT_DELETE, "text\n"),
+    ("cat <<'A' > notes.txt; pwsh -WorkingDirectory 'C:\\my dir' <<'B'", "text\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; powershell -Version 5.1 <<'B'", "text\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; pwsh -File /dev/stdin <<'B'", "text\n", SPLIT_DELETE),
+    # The shell runs these bodies, or what stands in them.
+    ("for i in 1; do cat <<'A'; cat <<'B'; done < in.txt | bash", "text\n", QUOTED_DELETE),
+    ("cat <<'A' > >(bash); cat <<'B' > notes.txt", QUOTED_DELETE, "text\n"),
+    ("(cat <<'A' 2> log.txt; cat <<'B' > /dev/stdout) | bash", QUOTED_DELETE, "text\n"),
+    ("(cat <<'A' 2> log.txt; cat <<'B' > /dev/stdout) | bash", "text\n", QUOTED_DELETE),
+    ("cat <<'A' > notes.txt; bash <<'B'", "text\n", QUOTED_DELETE),
+    ("{ cat <<'A'; cat <<'B'; } | bash", "text\n", QUOTED_DELETE),
+    ("cat <<A > notes.txt; cat <<'B' > more.txt", "$(" + QUOTED_DELETE.strip() + ")\n", "text\n"),
+])
+def test_each_heredoc_on_a_line_goes_to_its_own_command(smart_cli, line, first, second):
+    assert smart_cli(f"{line}\n{first}A\n{second}B") == (False, 1)
+
+
+def test_a_loop_that_ends_after_its_heredoc_may_pipe_it_to_a_shell(smart_cli):
+    assert smart_cli(f"for i in 1 2; do cat <<'A'\n{QUOTED_DELETE}A\ndone | bash") == (False, 1)
+
+
+@pytest.mark.parametrize("line, first, second", [
+    # Another command's heredoc, whether it holds PowerShell code or a whole shell line.
+    ("pwsh -Command - <<'A' && cat <<'B' > notes.txt", "Get-Date\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; pwsh -Command - <<'B'", QUOTED_DELETE, "Get-Date\n"),
+    ("pwsh -Command - <<'A' && cat <<'B' > notes.txt", "Get-Date\n", QUOTED_DELETE),
+    ("pwsh -Command - <<'A' | cat - <<'B' > notes.txt", "Get-Date\n", SPLIT_DELETE),
+    ("pwsh -Command - <<'A'; python3 lint.py <<'B'", "Get-Date\n", SPLIT_DELETE),
+    ("D=$(mktemp -d) && cat <<'A' > \"$D/a.md\"; cat <<'B' > ${D}/b.md && echo \"$(date)\"", QUOTED_DELETE, QUOTED_DELETE),
+    ("cd \"$(dirname \"$0\")\" && (cat <<'A' > a.md; cat 1>> b.md <<'B')", QUOTED_DELETE, QUOTED_DELETE),
+    ("if [ ! -f a.sh ]; then cat <<'A' > a.sh; cat <<'B' > b.sh; fi; ls | wc -l", QUOTED_DELETE, QUOTED_DELETE),
+    # PowerShell's own heredoc, as the input of a script it has from elsewhere.
+    ("cat <<'A' > notes.txt; pwsh -Command '$input | Set-Content sample.ps1' <<'B'", "text\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; pwsh -NoProfile -File ./lint.ps1 <<'B'", "text\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; pwsh ./lint.ps1 - <<'B'", "text\n", SPLIT_DELETE),
+    ("cat <<'A' > notes.txt; powershell '& { $input | Set-Content a.ps1 }' <<'B'", "text\n", SPLIT_DELETE),
+])
+def test_a_heredoc_that_is_only_data_is_not_read_as_a_script(line, first, second):
+    assert detect_dangerous_command(f"{line}\n{first}A\n{second}B")[1] != PS_SPLIT_LIST_DELETE_DESCRIPTION
 
 
 @pytest.mark.parametrize("before", [
@@ -165,6 +226,13 @@ def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
     r"""pwsh -NoProfile -ep Bypass -File ./lint.ps1 "Remove-Item 'C:\a', $env:X + '\b'" """,
     "pwsh -File ./note.ps1 -Body \"$(cat <<'EOF'\nRemove-Item 'C:\\a', $env:X + '\\b'\nEOF\n)\"",
     r"""pwsh ./lint.ps1 "Remove-Item 'C:\a', $env:X + '\b'" """,
+    r"""echo "Remove-Item 'C:\a', \$env:X + '\b'" | pwsh -File ./lint.ps1""",
+    r"""echo "Remove-Item 'C:\a', \$env:X + '\b'" | pwsh ./lint.ps1 -Strict""",
+    r"""echo "Remove-Item 'C:\a', \$env:X + '\b'" | pwsh -NoProfile -Command '$input | Set-Content sample.ps1'""",
+    # Text in a string, also behind an escaped `$(`.
+    r"""pwsh -c 'Write-Output "$(Get-Date) rm a, $b + c"'""",
+    r"""pwsh -c 'Write-Output "`$(rm a, $b + 1)"'""",
+    r"""pwsh -c "Write-Output \"\`\$(rm a, \$b + 1)\"" """,
     "cat <<'EOF' > notes.txt\npwsh -c \"Remove-Item 'C:\\a', $env:X + '\\b'\"\nEOF",
     "cat <<'EOF' > notes.txt; pwsh -c \"Get-Date\"\nRemove-Item 'C:\\a', $env:X + '\\b'\nEOF",
 ])
@@ -186,6 +254,6 @@ def test_a_quoted_launcher_before_an_awk_list_and_rm_runs_without_a_prompt(smart
 
 def test_long_lists_are_read_quickly():
     started = time.monotonic()
-    for part in ("$a.x(, (, $b, ", "$x[", "@'\n", '@"\n', "<#", "'a", '`"', '"`', "'' ", ".a", "new-object ", ")", "}[", "#"):
+    for part in ("$a.x(, (, $b, ", "$x[", "@'\n", '@"\n', "<#", "'a", '`"', '"`', '"$(', '"$(" ', '@"\n$(', "'' ", ".a", "new-object ", ")", "}[", "#"):
         assert not deletes_over_split_list("Remove-Item $p; " + part * 20_000)
     assert time.monotonic() - started < 10

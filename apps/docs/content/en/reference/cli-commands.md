@@ -1755,7 +1755,7 @@ Subcommands:
 | `off` | Disable external provider (built-in only). |
 
 :::info[Provider-specific subcommands]
-When an external memory provider is active, it may register its own top-level `hermes <provider>` command for provider-specific management (e.g. `hermes honcho` when Honcho is active). Inactive providers do not expose their subcommands. Run `hermes --help` to see what's currently wired in.
+When an external memory provider is active, it may register its own top-level `hermes <provider>` command for provider-specific management (e.g. `hermes honcho` when Honcho is active). Inactive providers, and one listed in `plugins.disabled`, do not expose their subcommands. Run `hermes --help` to see what's currently wired in.
 :::
 
 ## `hermes acp`

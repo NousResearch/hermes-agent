@@ -621,7 +621,11 @@ def _lock_world(llm: FakeLLMServer, threshold: int) -> Iterator[tuple[_LockWorld
         try:
             yield _LockWorld(store, agent, engine), log
         finally:
+            from agent.title_generator import wait_for_title_upgrades
+
             logger.removeHandler(log)
+            # The auto-title thread holds the store open past our close and would write here while it is removed.
+            wait_for_title_upgrades()
             agent.close()
             store.close()
 

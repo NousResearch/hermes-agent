@@ -88,8 +88,7 @@ def started_in_profile(session: Any, record: str) -> bool:
 def same_profile(owner: str, record: str) -> bool:
     """Whether what ``owner`` started counts as ``record``'s. A process that recorded no profile
     (checkpointed by an older release, or an older in-memory object after an in-place update) is judged by
-    its ids alone, and so is one whose recorded home is gone (a renamed profile keeps its jobs) and every
-    process when the caller has no ``record``."""
+    its ids alone, and so is one whose profile is gone and every process when the caller has no ``record``."""
     if not record:
         return True
     theirs, _, home = owner.partition("|")
@@ -98,4 +97,8 @@ def same_profile(owner: str, record: str) -> bool:
         same = not (theirs and mine) or _same_inode(theirs, mine)
     else:
         same = bool(theirs) and theirs == mine  # one directory under a new name
-    return same or not os.path.isdir(home)  # "" is no directory either
+    if same or os.path.isdir(home):
+        return same
+    # Nothing at the recorded path ("" is no directory either). A rename that can still be followed names the
+    # one profile it belongs to.
+    return not theirs or record_directory(owner) is None

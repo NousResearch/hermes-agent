@@ -339,6 +339,8 @@ def test_a_renamed_profile_keeps_its_jobs(reg, monkeypatch, two_profiles, old_na
                 assert _status(monkeypatch, running, done) == ["not_found", "not_found"]
                 assert _call(monkeypatch, "list", "conv", "conv")["processes"] == []
         else:  # work that outlived the rename still runs under the old path, which is gone
+            with two_profiles("other"):
+                assert _status(monkeypatch, running, done) == ["not_found", "not_found"]
             token = set_hermes_home_override(str(old))
             try:
                 assert _status(monkeypatch, running, done) == ["running", "exited"]

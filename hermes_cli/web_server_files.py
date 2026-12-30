@@ -376,8 +376,8 @@ def _canonical_path(path: Path, *, require_exists: bool = False) -> Path:
 
 
 def _ensure_managed_root(raw_path: str | Path) -> Path:
-    root = Path(raw_path).expanduser()
     try:
+        root = Path(raw_path).expanduser()
         root.mkdir(parents=True, exist_ok=True)
         resolved = root.resolve()
     except (OSError, RuntimeError) as exc:
@@ -486,7 +486,7 @@ def _forced_folders(value: str) -> list[str]:
 
 def _readable_extra_roots(folders: list[str]) -> Iterator[Path]:
     for folder in folders:
-        # One that cannot be resolved (``~name`` of an unknown user) opens nothing and leaves the others working.
+        # One that cannot be resolved (a link loop) opens nothing and leaves the others working.
         with suppress(OSError, RuntimeError):
             yield Path(folder).expanduser().resolve()
 
@@ -494,12 +494,14 @@ def _readable_extra_roots(folders: list[str]) -> Iterator[Path]:
 def _managed_files_policy(request: Optional[Request], *, create_root: bool = True) -> ManagedFilesPolicy:
     raw_forced_root = os.environ.get(_MANAGED_FILES_ROOT_ENV, "").strip()
     if raw_forced_root:
-        first, *extra = forced = _forced_folders(raw_forced_root)
+        first, *extra = _forced_folders(raw_forced_root)
+        # ``~name`` of an unknown user names no folder: it opens nothing and leaves the others working.
+        extra = [folder for folder in extra if not os.path.expanduser(folder).startswith("~")]
         root = _ensure_managed_root(first) if create_root else _canonical_path(Path(first))
         more = map(_ensure_managed_root, extra) if create_root else _readable_extra_roots(extra)
         return ManagedFilesPolicy(
             default_path=root, locked_root=root, can_change_path=False, more_roots=tuple(more),
-            spelled_roots=tuple(Path(os.path.expanduser(folder)).absolute() for folder in forced))
+            spelled_roots=tuple(Path(os.path.expanduser(folder)).absolute() for folder in (first, *extra)))
 
     # Remote/OAuth access does not imply a hosted container (a gated macOS launchd
     # install still browses its home). Lock to /opt/data only when the Hermes

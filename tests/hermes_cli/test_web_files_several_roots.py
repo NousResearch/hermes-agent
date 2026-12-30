@@ -398,22 +398,46 @@ def test_a_further_folder_that_cannot_be_resolved_opens_nothing_and_blocks_nothi
     first, outside = tmp_path / "first", tmp_path / "outside"
     for folder in (first, outside):
         folder.mkdir()
-        (folder / "note.txt").write_text("note", encoding="utf-8")
+        for name in ("note.txt", "old", "gone"):
+            (folder / name).write_text("note", encoding="utf-8")
+    (first / "work").mkdir()
+    monkeypatch.chdir(first / "work")
     repo = _changed_repo(first / "repo")
     monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)  # tickets are the Webapp's
     monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", f"{first}{os.pathsep}~no-such-user-here/x")
 
     def statuses(folder):
-        path = {"path": str(folder / "note.txt")}
+        path, made = {"path": str(folder / "note.txt")}, str(folder / "made")
+        upload = {"path": f"{made}/up.txt", "data_url": "data:text/plain;base64,eA=="}
         return {
             "read": client.get("/api/fs/read-text", params=path).status_code,
             "list": client.get("/api/fs/list", params={"path": str(folder)}).status_code,
             "download": client.get("/api/fs/download", params=path).status_code,
             "save": client.post("/api/fs/write-text", json={**path, "content": "x"}).status_code,
             "ticket": client.post("/api/files/ticket", json={**path, "route": "stream"}).status_code,
+            # The routes below create the named folders first.
+            "page": client.get("/api/files", params={"path": str(folder)}).status_code,
+            "page read": client.get("/api/files/read", params=path).status_code,
+            "page download": client.get("/api/files/download", params=path).status_code,
+            "mkdir": client.post("/api/files/mkdir", json={"path": made}).status_code,
+            "upload": client.post("/api/files/upload", json=upload).status_code,
+            "upload stream": client.post(
+                "/api/files/upload-stream", data={"path": upload["path"]}, files={"file": b"x"}).status_code,
+            "rename": client.post("/api/fs/rename", json={"path": str(folder / "old"), "name": "new"}).status_code,
+            "delete": _delete(client, folder / "gone"),
         }
 
     assert set(statuses(first).values()) == {200}, statuses(first)
     assert set(statuses(outside).values()) == {403}, statuses(outside)
     diff = client.get("/api/git/review/diff", params={"path": str(repo), "file": "a.txt"})
     assert diff.status_code == 200 and "CHANGED_LINE" in diff.json()["diff"]
+    assert _delete(client, first / "work") == 200  # an unknown ``~name`` is no folder in the working directory
+    assert _delete(client, first) == 400
+
+
+@pytest.mark.platforms("posix")
+def test_a_first_folder_that_cannot_be_resolved_is_named_in_the_error(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", f"~no-such-user-here/x{os.pathsep}{tmp_path}")
+
+    answer = client.get("/api/files", params={"path": str(tmp_path)})
+    assert answer.status_code == 500 and "unavailable" in answer.json()["detail"]

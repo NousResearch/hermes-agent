@@ -21,6 +21,8 @@ from typing import Any, Callable, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
+from gateway.profile_scope_prefetch import authorize_loaded
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
 
@@ -750,6 +752,35 @@ async def _sender_may_use_bot(adapter: Any, source: Any) -> bool:
     adapter._canonicalize(source)
     prepared = getattr(runner, "_authorize_source_prepared", None)
     return bool(await prepared(source) if callable(prepared) else authorize(source))
+
+
+async def sender_admitted(adapter: Any, source: Any) -> bool:
+    """Whether the runner admits a message that arrives as *source* (from ``build_source``): its
+    profile route, the routed profile's pairings and the receiving bot's allowlist, as the message
+    itself is judged. For an adapter step that must not run for a refused sender before the runner
+    sees the message, such as saving its file. False for a rejected route, and when access cannot
+    be checked (no runner, a failed policy load, an error), which is logged: that is no refusal.
+    Never waits for a secret-source pull: while one is pending, only the last loaded policy can admit."""
+    runner = getattr(adapter, "gateway_runner", None)
+    verdict = None
+    try:
+        if runner is None:
+            raise LookupError("no gateway runner to ask")
+        identity = adapter._canonicalize(source)
+        if getattr(source, "profile_route_rejected", False) is True:
+            return False
+        if identity is not None and identity.multiplexed:
+            # Judged on the policy that is loaded: a caller holds its platform's reader, so a pull never runs here.
+            verdict = await authorize_loaded(runner, source)
+        else:  # a standalone gateway's check needs a scope (read off the loop)
+            async with runner._async_profile_scope_for_source(source):
+                verdict = await runner._authorize_source_prepared(
+                    source, lambda: runner._is_user_authorized_for_source(source))
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- fails closed; the runner still gets the message
+        logger.debug("[%s] sender access check raised", adapter.name, exc_info=True)
+    if verdict is None:
+        logger.warning("[%s] Cannot check a sender's access; treating the sender as not admitted", adapter.name)
+    return verdict is True
 
 
 def bypasses_chat_order(text: Any) -> bool:

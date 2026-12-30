@@ -9,7 +9,9 @@ adapter records what it sends in ``gateway.rich_sent_store`` and falls back to t
 """
 from __future__ import annotations
 
+import contextlib
 import os
+from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
 
 import pytest
@@ -29,10 +31,21 @@ def _isolated_sent_index(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
 
+def _gateway(verdict: bool) -> SimpleNamespace:
+    """What the adapter asks of the runner before it saves a file: the verdict for the message's source."""
+    async def authorize(_source: Any, _check: Any = None) -> bool:
+        return verdict
+
+    return SimpleNamespace(_authorize_source_prepared=authorize, _profile_name_for_source=lambda *_args, **_kwargs: None,
+                           _async_profile_scope_for_source=lambda _source: contextlib.nullcontext())
+
+
 def _make_adapter(monkeypatch: pytest.MonkeyPatch, **extra: Any) -> PhotonAdapter:
     monkeypatch.setenv("PHOTON_PROJECT_ID", "test-project-id")
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "test-project-secret")
-    return PhotonAdapter(PlatformConfig(enabled=True, token="", extra=dict(extra)))
+    adapter = PhotonAdapter(PlatformConfig(enabled=True, token="", extra=dict(extra)))
+    adapter.gateway_runner = _gateway(True)
+    return adapter
 
 
 def _capture_handled(adapter: PhotonAdapter, monkeypatch: pytest.MonkeyPatch) -> list[MessageEvent]:

@@ -7,22 +7,50 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
+import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from plugins.platforms.photon.adapter import PhotonAdapter
+
+
+def _gateway(verdict: bool) -> SimpleNamespace:
+    """What the adapter asks of the runner before it saves a file: the verdict for the message's source,
+    inside the scope the runner gives a standalone gateway's check. ``asked``: (source, in that scope)."""
+    asked: list[tuple[Any, bool]] = []
+    scoped: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def scope(source: Any):
+        scoped.append(source)
+        try:
+            yield
+        finally:
+            scoped.remove(source)
+
+    async def authorize(source: Any, _check: Any = None) -> bool:
+        asked.append((source, source in scoped))
+        return verdict
+
+    return SimpleNamespace(asked=asked, _authorize_source_prepared=authorize, _async_profile_scope_for_source=scope,
+                           _profile_name_for_source=lambda *_args, **_kwargs: None)
 
 
 def _make_adapter(monkeypatch: pytest.MonkeyPatch) -> PhotonAdapter:
     monkeypatch.setenv("PHOTON_PROJECT_ID", "test-project-id")
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "test-project-secret")
     cfg = PlatformConfig(enabled=True, token="", extra={})
-    return PhotonAdapter(cfg)
+    adapter = PhotonAdapter(cfg)
+    adapter.gateway_runner = _gateway(True)
+    return adapter
 
 
 def _capture(adapter: PhotonAdapter, monkeypatch: pytest.MonkeyPatch) -> list[MessageEvent]:
@@ -225,6 +253,133 @@ async def test_caf_attachment_named_promoted_to_voice(
         assert ev.text == "(voice)"
     finally:
         cached.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", [False, None])
+@pytest.mark.parametrize("grouped", [False, True])
+async def test_file_of_a_sender_who_is_not_admitted_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, verdict: bool | None,
+    grouped: bool,
+) -> None:
+    """The message still dispatches (the runner answers it with a denial or a pairing code), but its
+    file never reaches the media cache, and the log says so. ``None``: no runner to ask."""
+    home = tmp_path / "hh"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    adapter = _make_adapter(monkeypatch)
+    adapter.gateway_runner = gateway = None if verdict is None else _gateway(verdict)
+    captured = _capture(adapter, monkeypatch)
+    caplog.set_level(logging.DEBUG, logger="plugins.platforms.photon.adapter")
+    data = base64.b64encode(b"stranger file").decode("ascii")
+    attachment = {"type": "attachment", "name": "notes.pdf", "mimeType": "application/pdf", "data": data}
+    event = _dm_event("", msg_id="spc-msg-stranger")
+    event["content"] = {"type": "group", "items": [
+        {"content": {"type": "text", "text": "hi there"}}, {"content": attachment}]} if grouped else attachment
+
+    await adapter._dispatch_inbound(event)
+
+    (ev,) = captured
+    assert ev.media_urls == []
+    assert "[Photon attachment received: notes.pdf (application/pdf)]" in ev.text
+    assert ("hi there" in ev.text) is grouped
+    assert [f for f in home.rglob("*") if f.is_file() and f.read_bytes() == b"stranger file"] == []
+    assert "not saving the file of message spc-msg-stranger" in caplog.text
+    assert ("Cannot check a sender's access" in caplog.text) is (gateway is None)  # a refusal is no failure
+    if gateway is not None:  # asked about the message as the runner will see it
+        assert [(s.user_id, s.chat_type, s.chat_id, scoped) for s, scoped in gateway.asked] == [
+            (event["sender"]["id"], "dm", event["space"]["id"], True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [RuntimeError("store unreadable"), ConfigBackendUnavailable("down"), None])
+@pytest.mark.parametrize("step", ["_authorize_source_prepared", "_async_profile_scope_for_source"])
+async def test_file_is_not_cached_when_the_sender_cannot_be_checked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture, failure: BaseException | None,
+    step: str,
+) -> None:
+    """A check that fails at either step (``None``: the policy could not be loaded) saves nothing and stops
+    nothing: the message reaches the runner with its file named in text, and a warning tells this from a refusal."""
+    home = tmp_path / "hh"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    adapter = _make_adapter(monkeypatch)
+
+    async def authorize(_source: Any, _check: Any = None) -> None:
+        if failure is not None and step == "_authorize_source_prepared":
+            raise failure
+
+    def scope(_source: Any) -> Any:
+        if failure is not None and step == "_async_profile_scope_for_source":
+            raise failure
+        return contextlib.nullcontext()
+
+    adapter.gateway_runner._authorize_source_prepared = authorize
+    adapter.gateway_runner._async_profile_scope_for_source = scope
+    captured = _capture(adapter, monkeypatch)
+    event = _dm_event("", msg_id="spc-msg-unchecked")
+    event["content"] = {"type": "attachment", "name": "notes.pdf", "mimeType": "application/pdf",
+                        "data": base64.b64encode(b"unchecked file").decode("ascii")}
+
+    await adapter._dispatch_inbound(event)
+
+    (ev,) = captured
+    assert ev.media_urls == [] and "notes.pdf" in ev.text
+    assert [f for f in home.rglob("*") if f.is_file() and f.read_bytes() == b"unchecked file"] == []
+    assert [r.levelname for r in caplog.records if "Cannot check a sender's access" in r.getMessage()] == ["WARNING"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [
+    {"type": "attachment", "name": "big.mov", "mimeType": "video/quicktime"},
+    {"type": "group", "items": [{"content": {"type": "text", "text": "one"}}, {"content": {"type": "text", "text": "two"}}]},
+], ids=["file-over-the-inline-cap", "text-only-group"])
+async def test_a_message_that_brings_no_file_bytes_does_not_wait_for_the_runner(
+    monkeypatch: pytest.MonkeyPatch, content: dict[str, Any],
+) -> None:
+    """Nothing to save, so nothing to ask: the message is dispatched as before."""
+    adapter = _make_adapter(monkeypatch)
+    captured = _capture(adapter, monkeypatch)
+    event = _dm_event("", msg_id="spc-msg-no-bytes")
+    event["content"] = content
+
+    await adapter._dispatch_inbound(event)
+
+    assert len(captured) == 1 and captured[0].media_urls == []
+    assert adapter.gateway_runner.asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender, saved", [("+15550001111", True), ("+15550002222", False)])
+async def test_standalone_gateway_saves_the_file_of_an_allowlisted_sender_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sender: str, saved: bool,
+) -> None:
+    """The real runner of a gateway without profile multiplexing decides, from the bot's allowlist."""
+    from gateway.config import GatewayConfig
+    from gateway.pairing import PairingStore
+    from gateway.run import GatewayRunner
+
+    home = tmp_path / "hh"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("PHOTON_ALLOWED_USERS", "+15550001111")
+    for key in ("PHOTON_ALLOW_ALL_USERS", "GATEWAY_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS"):
+        monkeypatch.delenv(key, raising=False)
+    adapter = _make_adapter(monkeypatch)
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(multiplex_profiles=False)
+    runner.config.platforms = {Platform("photon"): adapter.config}
+    runner.adapters, runner.pairing_store, runner.pairing_stores = {Platform("photon"): adapter}, PairingStore(), {}
+    adapter.gateway_runner = runner
+    captured = _capture(adapter, monkeypatch)
+    event = _dm_event("", msg_id="spc-msg-standalone")
+    event["space"], event["sender"] = {"id": sender, "type": "dm", "phone": sender}, {"id": sender}
+    event["content"] = {"type": "attachment", "name": "notes.pdf", "mimeType": "application/pdf",
+                        "data": base64.b64encode(b"standalone file").decode("ascii")}
+
+    await adapter._dispatch_inbound(event)
+
+    (ev,) = captured
+    assert runner._is_user_authorized_for_source(ev.source) is saved
+    assert bool(ev.media_urls) is saved
+    assert bool([f for f in home.rglob("*") if f.is_file() and f.read_bytes() == b"standalone file"]) is saved
 
 
 @pytest.mark.asyncio

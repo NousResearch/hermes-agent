@@ -44,7 +44,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
 from gateway.platforms.helpers import bypasses_chat_order, chat_ordered_work, voice_mention_gate_enabled
-from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task, authorization_ready
+from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_task, authorization_ready, sender_admitted
 from gateway.platforms.send_targets import regex_stripped_parser
 from utils import atomic_json_write
 
@@ -609,6 +609,17 @@ _CONTENT_NORMALIZERS: dict[Any, Callable[[dict[str, Any]], _Normalized]] = {
 _BINARY_CONTENT_TYPES = {"attachment", "voice", "group"}  # may decode/cache media bytes → run off the event loop
 
 
+def _without_media_bytes(content: dict[str, Any]) -> dict[str, Any]:
+    """*content* minus the inline bytes of its attachments, so normalizing it caches nothing and
+    names each file in a text marker, like a file over the sidecar's inline cap."""
+    if content.get("type") != "group":
+        return {key: value for key, value in content.items() if key != "data"}
+    return {**content, "items": [
+        {**item, "content": _without_media_bytes(item["content"])}
+        if isinstance(item, dict) and isinstance(item.get("content"), dict) else item
+        for item in content.get("items") or []]}
+
+
 def _reply_inner(content: dict[str, Any]) -> dict[str, Any]:
     """The user's own payload of a threaded reply (``{type: "reply", content}``), else *content*."""
     inner = content.get("content") if content.get("type") == "reply" else None
@@ -1111,6 +1122,12 @@ class PhotonAdapter(BasePlatformAdapter):
             logger.debug("[photon] ignoring group message (require_mention=true, no mention pattern matched)")
             return
         if ctype in _BINARY_CONTENT_TYPES:
+            # Caching puts a sender-chosen file on disk: only the gateway's verdict for this message
+            # (profile route included) permits it. It still dispatches so the runner applies denial/pairing.
+            bare = _without_media_bytes(content)
+            if bare != content and not await sender_admitted(self, _event("").source):
+                logger.debug("[photon] not saving the file of message %s: its sender is not admitted", message_id)
+                content = bare
             # Base64 decode + media-cache write of possibly multi-MB payloads — keep it off the event loop.
             text, mtype, media_urls, media_types = await asyncio.to_thread(_normalize_content, content)
         else:

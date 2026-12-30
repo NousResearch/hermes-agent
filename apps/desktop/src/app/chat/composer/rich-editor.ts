@@ -688,6 +688,12 @@ export function composerPlainText(node: Node): string {
     return ''
   }
 
+  // A plain draft may span many text nodes. Let the DOM join them without
+  // merging nodes under a live selection. Chips and breaks need the walk below.
+  if (el.dataset.slot === RICH_INPUT_SLOT && !el.firstElementChild) {
+    return el.textContent ?? ''
+  }
+
   if (el.tagName === 'BR') {
     return '\n'
   }
@@ -1003,7 +1009,7 @@ function isBlankNode(node: ChildNode | null): boolean {
 }
 
 function unwrapLoneBlockWrapper(editor: HTMLElement) {
-  if (editor.childNodes.length !== 1 || editor.firstChild?.nodeType !== Node.ELEMENT_NODE) {
+  if (editor.firstChild !== editor.lastChild || editor.firstChild?.nodeType !== Node.ELEMENT_NODE) {
     return
   }
 
@@ -1073,7 +1079,12 @@ export function normalizeComposerEditorDom(editor: HTMLElement) {
   // and litter between them makes a chip look like it has text either side.
   // Only the caret's own empty node must stay, so the selection is read only
   // when one of these nodes actually exists.
-  for (const child of Array.from(editor.childNodes)) {
+  let next = editor.firstChild
+
+  while (next) {
+    const child = next
+    next = child.nextSibling
+
     if (isEmptyTextNode(child) && child !== collapsedSelection()) {
       child.remove()
     }
@@ -1127,7 +1138,7 @@ export function normalizeComposerEditorDom(editor: HTMLElement) {
   // That break is also why emptiness has to be marked, not inferred.
   markEditorEmptiness(editor)
 
-  if (editor.childNodes.length === 0) {
+  if (!editor.firstChild) {
     editor.appendChild(document.createElement('br'))
   }
 }

@@ -127,6 +127,57 @@ describe('replaceBeforeCaret across split text nodes', () => {
 })
 
 describe('normalizeComposerEditorDom', () => {
+  it('reads split text without collecting a node list or disturbing the caret', () => {
+    const editor = globalThis.document.createElement('div')
+    editor.dataset.slot = RICH_INPUT_SLOT
+    editor.contentEditable = 'true'
+    const doc = editor.ownerDocument
+    const left = doc.createTextNode('  draft ')
+    const caret = doc.createTextNode('')
+    const right = doc.createTextNode('still here  ')
+    editor.append(doc.createTextNode(''), left, caret, doc.createTextNode(''), right, doc.createTextNode(''))
+    doc.body.append(editor)
+    const selection = doc.getSelection()!
+    const children = vi.spyOn(editor, 'childNodes', 'get')
+
+    try {
+      selection.collapse(caret, 0)
+      normalizeComposerEditorDom(editor)
+      expect(composerPlainText(editor)).toBe('  draft still here  ')
+      expect(children).not.toHaveBeenCalled()
+      expect(editor.firstChild).toBe(left)
+      expect(left.nextSibling).toBe(caret)
+      expect(caret.nextSibling).toBe(right)
+      expect(editor.lastChild).toBe(right)
+      expect(selection.anchorNode).toBe(caret)
+      expect(selection.anchorOffset).toBe(0)
+    } finally {
+      children.mockRestore()
+      editor.remove()
+    }
+  })
+
+  it('reads a single text node without collecting a node list and preserves whitespace', () => {
+    const editor = globalThis.document.createElement('div')
+    editor.dataset.slot = RICH_INPUT_SLOT
+    editor.dataset.empty = ''
+    const text = editor.ownerDocument.createTextNode('  still typing  ')
+    editor.append(text)
+    const children = vi.spyOn(editor, 'childNodes', 'get')
+
+    normalizeComposerEditorDom(editor)
+    expect(composerPlainText(editor)).toBe(text.data)
+    expect(editor.firstChild).toBe(text)
+    expect(editor.hasAttribute('data-empty')).toBe(false)
+    expect(children).not.toHaveBeenCalled()
+    children.mockRestore()
+
+    text.data = ''
+    normalizeComposerEditorDom(editor)
+    expect(editor.hasAttribute('data-empty')).toBe(true)
+    expect(composerPlainText(editor)).toBe('')
+  })
+
   it.each([
     [6, 6],
     [2, 12],

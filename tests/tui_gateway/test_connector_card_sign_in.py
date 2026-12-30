@@ -150,25 +150,58 @@ def test_a_remote_client_finishes_the_cards_sign_in_through_its_own_listener(car
     assert not any(secret in told for secret in (flow_id, query["state"], query["code"], card.oauth.config.access_token))
 
 
-def test_a_browser_finishes_the_cards_sign_in_through_the_gateways_public_address(card_client, monkeypatch):
+def _browser_socket(host, app, scheme="ws", **scope):
+    """The chat WebSocket of a browser that has the Webapp open at ``host``."""
+    from starlette.websockets import WebSocket
+
+    return WebSocket({"type": "websocket", "scheme": scheme, "path": "/api/ws", "root_path": "", "query_string": b"",
+                      "headers": [(b"host", host.encode())], "app": app, **scope}, None, None)
+
+
+@pytest.mark.parametrize("host, public, returns_to", [
+    ("localhost:19120", "", "http://localhost:19120"),  # an SSH forward, or the same machine: nobody can tell
+    ("127.0.0.1:9120", "", "http://127.0.0.1:9120"),
+    ("192.168.1.20:9120", "", "http://192.168.1.20:9120"),
+    ("localhost:19120", PUBLIC, PUBLIC),
+])
+def test_a_browser_finishes_the_cards_sign_in_where_the_connections_page_would(
+        card_client, monkeypatch, host, public, returns_to):
+    from starlette.requests import Request
     from starlette.testclient import TestClient
+
     from hermes_cli import web_server
+    from hermes_cli.web_routers.mcp import _mcp_oauth_callback_url
 
     client, _, _ = card_client
-    monkeypatch.setattr(web_server.app.state, "listener_public_url", PUBLIC, raising=False)
+    monkeypatch.setattr(web_server.app.state, "listener_public_url", public, raising=False)
+    socket = _browser_socket(host, web_server.app)
+    monkeypatch.setattr(type(client.transport), "ws", socket, raising=False)
     web = TestClient(web_server.app)
     with _open_card(client) as card:
         reply = card.sign_in()
         assert "result" in reply, reply
         address, query = card.browse(reply["result"]["connect_url"])
-        assert address == f"{PUBLIC}/api/mcp/oauth/callback/reports"
         route = "/api/mcp/oauth/callback/reports"
+        assert address == f"{returns_to}{route}"
+        assert address == _mcp_oauth_callback_url(Request({**socket.scope, "type": "http", "scheme": "http"}), "reports")
         assert web.get(route, params={**query, "state": "guessed"}).status_code == 404
         assert web.get("/api/mcp/oauth/callback/other", params=query).status_code == 404
         assert web.get(route, params=query).status_code == 200
         assert web.get(route, params=query).status_code in (404, 409)
         card.finish()
     assert card.result["targets"][0]["state"] == "connected"
+
+
+def test_a_relayed_chat_returns_to_the_relaying_server_never_to_the_loopback_hop():
+    from tui_gateway.connector_refusals import socket_browser_base
+
+    app = SimpleNamespace(state=SimpleNamespace(listener_public_url=""))
+    hop = "127.0.0.1:41000"
+    assert socket_browser_base(_browser_socket(hop, app, **{"hermes.browser_base": "http://localhost:19120"})) == \
+        "http://localhost:19120"
+    assert socket_browser_base(_browser_socket(hop, app, **{"hermes.browser_base": ""})) == ""
+    assert socket_browser_base(_browser_socket("agent.example", app, "wss")) == "https://agent.example"
+    assert socket_browser_base(None) == ""
 
 
 def test_the_redirect_address_is_only_a_loopback_listener_or_the_configured_address(card_client, monkeypatch):
@@ -252,29 +285,39 @@ def test_a_web_server_beside_the_gateway_passes_the_redirect_on_to_it(monkeypatc
     class Gateway(BaseHTTPRequestHandler):
         def do_GET(self):
             asked.append(self.path)
-            self.send_response(200 if "state=mine" in self.path else 404)
+            self.send_response(200 if self.server.state in self.path else 404)
             self.end_headers()
             self.wfile.write(b"answered by the gateway")
 
         def log_message(self, *args):
             pass
 
-    gateway = HTTPServer(("127.0.0.1", 0), Gateway)
-    threading.Thread(target=gateway.serve_forever, daemon=True).start()
-    origin = f"http://127.0.0.1:{gateway.server_port}"
-    monkeypatch.setattr("hermes_cli.gateway_runtime.discover_gateway_endpoint",
-                        lambda home, **_: SimpleNamespace(endpoint=SimpleNamespace(api_origin=origin)))
+    from hermes_constants import get_process_hermes_home
+
+    own, other = get_process_hermes_home(), get_process_hermes_home() / "profiles" / "other"
+    gateways = {}
+    for home, state in ((own, "state=mine"), (other, "state=theirs")):
+        gateways[home] = HTTPServer(("127.0.0.1", 0), Gateway)
+        gateways[home].state = state
+        threading.Thread(target=gateways[home].serve_forever, daemon=True).start()
+    monkeypatch.setattr("hermes_cli.gateway_runtime.discover_gateway_endpoint", lambda home, **_: SimpleNamespace(
+        endpoint=SimpleNamespace(api_origin=f"http://127.0.0.1:{gateways[home].server_port}")))
     monkeypatch.setattr(web_server.app.state, "gateway_runner", None, raising=False)
+    monkeypatch.setattr(web_server.app.state, "session_relay", SimpleNamespace(homes={other}), raising=False)
     web, route = TestClient(web_server.app), "/api/mcp/oauth/callback/reports"
     try:
         reply = web.get(route, params={"code": "c1", "state": "mine"})
         assert (reply.status_code, reply.text) == (200, "answered by the gateway")
         assert asked == [f"{route}?code=c1&state=mine"]
+        # A chat of a profile with its own gateway.
+        assert web.get(route, params={"code": "c1", "state": "theirs"}).status_code == 200
         assert web.get(route, params={"code": "c1", "state": "guessed"}).status_code == 404
         # The gateway itself has nobody to pass it on to.
+        before = len(asked)
         monkeypatch.setattr(web_server.app.state, "gateway_runner", object())
         assert web.get(route, params={"code": "c1", "state": "mine"}).status_code == 404
-        assert len(asked) == 2
+        assert len(asked) == before
     finally:
-        gateway.shutdown()
-        gateway.server_close()
+        for gateway in gateways.values():
+            gateway.shutdown()
+            gateway.server_close()

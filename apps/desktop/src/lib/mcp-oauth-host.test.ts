@@ -575,13 +575,26 @@ describe('browser-hosted MCP OAuth', () => {
       expect(popup.close).toHaveBeenCalled()
     })
 
-    it("opens the card's own link in a browser on the gateway's machine", async () => {
-      setBrowserLocation('http://127.0.0.1:9120/')
+    // `localhost` is the gateway's own machine or one end of an SSH port forward: the page cannot tell.
+    it("never opens the card's own link, which returns to a port this browser may not reach", async () => {
+      setBrowserLocation('http://localhost:19120/')
       const { popup } = card(noAddress)
 
+      await expect(signInFromCard({ connectionId: null, profile: 'work' }, request, target)).resolves.toContain(
+        'webapp.public_url'
+      )
+      expect(popup.location.href).toBe('')
+      expect(popup.close).toHaveBeenCalled()
+    })
+
+    it('opens the link that returns to the address this page is open at', async () => {
+      setBrowserLocation('http://localhost:19120/')
+
+      const forwarded = `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent('http://localhost:19120/api/mcp/oauth/callback/reports')}`
+      const { popup } = card(() => ({ connect_url: forwarded, flow_id: 'flow-1' }))
+
       await expect(signInFromCard({ connectionId: null, profile: 'work' }, request, target)).resolves.toBeNull()
-      expect(popup.location.href).toBe(ownLink)
-      expect(popup.close).not.toHaveBeenCalled()
+      expect(popup.location.href).toBe(forwarded)
     })
   })
 })

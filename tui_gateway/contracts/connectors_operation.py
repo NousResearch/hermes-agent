@@ -273,8 +273,8 @@ method("connectors.operation.wake", params=ConnectionOperationParams, result=Con
 
 class ConnectionSignInParams(ConnectionOperationParams):
     """``name`` is the card's MCP row. With ``client_redirect_uri`` the client listens on its own loopback and
-    relays the redirect through ``mcp.servers.oauth.callback``; without it the gateway's configured public
-    address receives the redirect."""
+    relays the redirect through ``mcp.servers.oauth.callback``; without it the redirect returns to the address
+    the server is open at in the asking browser, as for the Connections page."""
 
     name: str
     client_redirect_uri: str | None = None

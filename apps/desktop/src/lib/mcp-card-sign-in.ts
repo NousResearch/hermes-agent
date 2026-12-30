@@ -1,4 +1,4 @@
-import { type ConnectionSignInResult, jsonRpcErrorReason, LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { type ConnectionSignInResult, jsonRpcErrorReason } from '@hermes/shared'
 
 import { translateNow } from '@/i18n'
 import {
@@ -11,7 +11,7 @@ import { requestGatewayForAgent } from '@/store/gateway'
 
 import { isMissingRpcMethod } from './gateway-rpc'
 import { backendOnThisMachine, type CardSignIn, McpOAuthCancelled } from './mcp-dashboard-oauth'
-import { completeMcpOAuth, isLoopbackHost } from './mcp-oauth-host'
+import { completeMcpOAuth } from './mcp-oauth-host'
 import { isBrowserHostedDesktop } from './platform'
 
 // The newest sign-in per card row. A second click replaces the link, so the first one stops waiting.
@@ -52,15 +52,8 @@ async function cardSignIn(
       throw error
     }
 
-    // A browser on the gateway's own machine reaches the listener the card's link already names.
-    if (
-      isBrowserHostedDesktop() &&
-      isLoopbackHost(window.location.hostname) &&
-      (!owner.connectionId || owner.connectionId === LOCAL_CONNECTION_ID)
-    ) {
-      return { authUrl: target.connectUrl, flowId: null }
-    }
-
+    // Never the card's own link instead: it returns to a port on the gateway's machine, and `localhost`
+    // in this browser's address bar may be a port forward to another one.
     throw new Error(translateNow(`assistant.mcpSetup.${noAddress ? 'signInNoAddress' : 'signInGatewayOld'}`))
   }
 
@@ -69,7 +62,7 @@ async function cardSignIn(
     throw new McpOAuthCancelled()
   }
 
-  return { authUrl: reply.connect_url, flowId: reply.flow_id ?? null }
+  return { authUrl: reply.connect_url, flowId: reply.flow_id ?? '' }
 }
 
 /** The card's sign-in button. A gateway on this device receives the redirect itself, so its link just opens.
@@ -83,7 +76,13 @@ export async function signInFromCard(
   onLink: () => void = () => {}
 ): Promise<null | string> {
   // Webapp: no await before the flow opens its tab, or the browser no longer counts it as the user's click.
-  if (!owner || (!isBrowserHostedDesktop() && (await backendOnThisMachine(scopeOf(owner))))) {
+  const inBrowser = isBrowserHostedDesktop()
+
+  if (!owner && inBrowser) {
+    return translateNow('assistant.mcpSetup.sendFailed')
+  }
+
+  if (!owner || (!inBrowser && (await backendOnThisMachine(scopeOf(owner))))) {
     if (target.connectUrl) {
       await window.hermesDesktop.openExternal(target.connectUrl)
     }

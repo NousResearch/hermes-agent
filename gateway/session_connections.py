@@ -87,7 +87,7 @@ async def _handle(connection, method, _ref, params):
     if method == 'connection.respond':
         return await asyncio.to_thread(_respond, operation, answer)
     if method == 'connection.sign_in':
-        return await asyncio.to_thread(_sign_in, authority, ref, operation, request)
+        return await asyncio.to_thread(_sign_in, connection, ref, operation, request)
     return await asyncio.to_thread(_retry, authority, ref, operation, request)
 
 
@@ -101,10 +101,11 @@ def _respond(operation, answer):
         raise ConnectorRefusal(*INVALID_ANSWER) from exc
 
 
-def _sign_in(authority, ref, operation, request):
+def _sign_in(connection, ref, operation, request):
     from tui_gateway.connector_refusals import sign_in
-    # The listener's own configured address, read before the chat's agent (its home, its config) is entered.
-    public_base = '' if request.client_redirect_uri else _public_base(authority.runner)
+    authority = connection.authority
+    # Where the asking browser is served, read before the chat's agent (its home, its config) is entered.
+    public_base = '' if request.client_redirect_uri else _public_base(connection)
     with _session_context(authority, ref):
         result, refusal = sign_in(operation, request, public_base)
     if refusal is not None:
@@ -112,13 +113,14 @@ def _sign_in(authority, ref, operation, request):
     return result
 
 
-def _public_base(runner):
-    """The configured public address of the listener this gateway serves browsers on, "" for none."""
+def _public_base(connection):
+    """Where the browser on this connection is served, else the listener's configured public address, "" for neither."""
     from agent.runtime_scope import bind_profile_scope
     from hermes_constants import get_process_hermes_home
-    app = getattr(getattr(runner, 'session_api', None), 'app', None)
+    from tui_gateway.connector_refusals import socket_browser_base
+    app = getattr(getattr(connection.authority.runner, 'session_api', None), 'app', None)
     with bind_profile_scope(get_process_hermes_home(), hydrate_secrets=False):
-        return getattr(app, 'public_url', '') or ''
+        return socket_browser_base(getattr(connection.transport, 'ws', None)) or getattr(app, 'public_url', '') or ''
 
 
 def _retry(authority, ref, operation, request):

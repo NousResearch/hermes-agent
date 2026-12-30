@@ -454,7 +454,7 @@ class SignInRefused(ValueError):
 def sign_in(operation: ConnectionOperation, name: str, *, client_redirect_uri: Optional[str] = None,
             public_base: Optional[str] = None) -> Any:
     """Re-mint the open row's sign-in link so its redirect reaches the client that clicked: that client's own
-    loopback listener, or this gateway's configured public address. The earlier link stops working.
+    loopback listener, or the address its browser reaches this server at. The earlier link stops working.
 
     Returns the attempt, or None when the row moved on without one (a saved sign-in still worked, or the
     start failed and the row says why)."""

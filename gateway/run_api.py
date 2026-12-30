@@ -720,6 +720,9 @@ class GatewayRuntimeAPI:
             return
         # The ticket names the served profile; this connection binds to that home's authority.
         scope['hermes.session_authority'] = authority
+        # A native socket's own host is this loopback hop, never where a browser is: only what the
+        # dashboard relaying it put in the ticket says that ("" for every other native client).
+        scope['hermes.browser_base'] = grant.get('browser_base', '')
         from gateway.runtime_bootstrap import DASHBOARD_LOGIN
         from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
         from gateway.session_authorities import owner_scope

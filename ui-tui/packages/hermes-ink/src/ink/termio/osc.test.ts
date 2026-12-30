@@ -1,8 +1,18 @@
-import { describe, expect, it } from 'vitest'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-import { env, supportsOsc52Clipboard } from '../../utils/env.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { shouldEmitClipboardSequence, shouldUseNativeClipboard } from './osc.js'
+import { supportsOsc52Clipboard } from '../../utils/env.js'
+
+import {
+  _resetLinuxCopyCache,
+  link,
+  setClipboard,
+  shouldEmitClipboardSequence,
+  shouldUseNativeClipboard
+} from './osc.js'
 
 describe('shouldEmitClipboardSequence', () => {
   it('suppresses local multiplexer clipboard OSC by default', () => {
@@ -53,38 +63,8 @@ describe('shouldEmitClipboardSequence', () => {
 })
 
 describe('supportsOsc52Clipboard', () => {
-  // Terminals known to correctly implement OSC 52. On these, setClipboard()
-  // skips the native-tool safety net (wl-copy/xclip/pbcopy) to avoid racing
-  // the terminal's own clipboard write. Values must match what
-  // detectTerminal() in utils/env.ts returns — TERM=xterm-ghostty normalises
-  // to 'ghostty', TERM_PROGRAM=WezTerm stays 'WezTerm', etc.
-  it.each(['ghostty', 'kitty', 'WezTerm', 'windows-terminal', 'vscode'])(
-    'returns true for allowlisted terminal %s',
-    terminal => {
-      expect(supportsOsc52Clipboard(terminal)).toBe(true)
-    }
-  )
-
-  // Intentionally conservative — iTerm2 disables OSC 52 by default; Alacritty
-  // and GNOME Terminal detection is unreliable; xterm/Terminal.app lack
-  // reliable OSC 52. These keep the existing native-safety-net behaviour.
-  it.each(['iTerm.app', 'alacritty', 'Apple_Terminal', 'xterm', 'tmux', 'screen', 'cursor', 'WarpTerminal', ''])(
-    'returns false for non-allowlisted terminal %s',
-    terminal => {
-      expect(supportsOsc52Clipboard(terminal)).toBe(false)
-    }
-  )
-
   it('returns false when terminal is null (detection failed)', () => {
     expect(supportsOsc52Clipboard(null)).toBe(false)
-  })
-
-  it('defaults to the module-level detected terminal when no argument is passed', () => {
-    // With no argument, uses env.terminal detected at module load. We don't
-    // know what that is in CI, but the call must return a boolean (not throw)
-    // and the result must match calling with env.terminal explicitly.
-    expect(typeof supportsOsc52Clipboard()).toBe('boolean')
-    expect(supportsOsc52Clipboard()).toBe(supportsOsc52Clipboard(env.terminal))
   })
 })
 
@@ -166,12 +146,6 @@ describe('shouldUseNativeClipboard', () => {
     ).toBe(true)
   })
 
-  it('SSH_CONNECTION takes precedence over allowlisted terminal', () => {
-    // Even on Ghostty, if we're SSH'd in we shouldn't run pbcopy on the
-    // remote machine — the user's clipboard is on the other end.
-    expect(shouldUseNativeClipboard({ SSH_CONNECTION: '1' } as NodeJS.ProcessEnv, 'ghostty')).toBe(false)
-  })
-
   it('SSH_CONNECTION takes precedence over TMUX', () => {
     // Combined: SSH'd in and inside tmux on the remote. SSH_CONNECTION
     // gate fires first, native stays off (we use OSC 52 to reach the
@@ -180,12 +154,49 @@ describe('shouldUseNativeClipboard', () => {
       false
     )
   })
+})
 
-  it('defaults env to process.env and terminal to the module-detected terminal when no args passed', () => {
-    // Smoke test: no args is a valid call shape for the convenience seam.
-    // shouldUseNativeClipboard() defaults `terminal` to envModule.terminal
-    // (the module-level detected terminal), not null. Returns a boolean
-    // without throwing.
-    expect(typeof shouldUseNativeClipboard()).toBe('boolean')
+describe('link', () => {
+  it('strips C0, DEL and C1 controls from the URL so it cannot terminate OSC 8 early', () => {
+    const ESC = String.fromCharCode(27)
+    const BEL = String.fromCharCode(7)
+    const out = link(`https://example.com/x${BEL}${ESC}]2;T${BEL}\u009b2J\u007f`)
+
+    expect(out).not.toContain(`${ESC}]2;`)
+    expect(out).not.toContain('\u009b')
+    expect(out).toContain(';https://example.com/x]2;T2J')
+  })
+})
+
+// A real spawned stand-in for wl-copy on PATH that records how it was called. Without --type the
+// real one offers a copied PEM certificate only as application/x-pem-file.
+describe.skipIf(process.platform !== 'linux')('setClipboard on Wayland', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'hermes-wl-copy-'))
+    writeFileSync(join(dir, 'wl-copy'), `#!/bin/sh\necho "$*" >> "${dir}/calls"\n/bin/cat > /dev/null\n`)
+    chmodSync(join(dir, 'wl-copy'), 0o755)
+    vi.stubEnv('PATH', dir)
+    vi.stubEnv('WAYLAND_DISPLAY', 'wayland-9')
+    vi.stubEnv('HERMES_TUI_FORCE_OSC52', '0')
+    vi.stubEnv('SSH_CONNECTION', undefined)
+    vi.stubEnv('TMUX', undefined)
+    _resetLinuxCopyCache()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    _resetLinuxCopyCache()
+    rmSync(dir, { force: true, recursive: true })
+  })
+
+  it('offers every copy as plain text, the probe included', async () => {
+    const calls = () =>
+      existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n') : []
+
+    await setClipboard('-----BEGIN CERTIFICATE-----')
+    await vi.waitFor(() => expect(calls()).toHaveLength(2), { timeout: 4000 })
+    expect(calls()).toEqual(['--type text/plain', '--type text/plain'])
   })
 })

@@ -5,6 +5,7 @@ the "cli" platform key); depletion / restored always print.
 """
 
 import cli
+from types import SimpleNamespace
 from cli import HermesCLI
 from agent.credits_tracker import AgentNotice
 
@@ -12,6 +13,9 @@ from agent.credits_tracker import AgentNotice
 def _make_cli(config):
     inst = HermesCLI.__new__(HermesCLI)
     inst.config = config
+    # The _on_notice policy wrapper reads the turn snapshot from the agent; keep the
+    # test hermetic instead of falling back to the active profile's config.yaml.
+    inst.agent = SimpleNamespace(_notification_config=config)
     return inst
 
 
@@ -54,3 +58,10 @@ def test_per_platform_cli_override_off(monkeypatch):
         AgentNotice(text="⚠ Credits 90% used · $20.00 cap", level="warn", key="credits.usage")
     )
     assert _flush_capturing(inst, monkeypatch) == []
+
+
+def test_non_credit_notice_never_gated(monkeypatch):
+    inst = _make_cli({"display": {"show_credits": False}})
+    inst._on_notice(AgentNotice(text="Memory updated", level="info", key="memory.updated"))
+    printed = _flush_capturing(inst, monkeypatch)
+    assert len(printed) == 1 and "Memory updated" in printed[0]

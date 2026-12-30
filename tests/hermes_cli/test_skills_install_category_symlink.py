@@ -282,19 +282,37 @@ def test_nested_loader_match_refuses_flat_fallback(tmp_path, monkeypatch, catego
 
 
 @pytest.mark.require_symlinks
-def test_update_refusal_does_not_suggest_a_category_flag(tmp_path, monkeypatch):
-    skills, external = _symlink_layout(tmp_path)
+@pytest.mark.parametrize("during_fetch", [False, True])
+def test_update_refusal_does_not_suggest_a_category_flag(tmp_path, monkeypatch, during_fetch):
+    skills, external = _symlink_layout(tmp_path, external_name="ext-[/red]", relative_target=True)
     bundle = _bundle("qmd", "official/research/qmd")
     _stub_install_env(monkeypatch, tmp_path, bundle)
-    assert cli_hub._install_skill(
-        bundle.identifier, "web", False, Console(file=StringIO()), True, False, "", None)[2]
-    (skills / "web").rename(skills / "saved")
-    (skills / "web").symlink_to(external, target_is_directory=True)
+    monkeypatch.setattr("tools.skill_revocation.refresh", lambda: None)
+    assert cli_hub.do_install(bundle.identifier, category="web", console=Console(file=StringIO()), skip_confirm=True)
+    entry = hub.HubLockFile().get_installed("qmd")
+
+    def redirect():
+        (skills / "web").rename(skills / "saved")
+        (skills / "web").symlink_to((skills / "research").readlink(), target_is_directory=True)
+
+    def fetch(self, identifier):
+        if not during_fetch:
+            pytest.fail("an invalid install must not trigger a fetch")
+        redirect()
+        bundle.files["SKILL.md"] += "Updated\n"
+        return bundle
+
+    monkeypatch.setattr(OptionalSkillSource, "fetch", fetch)
+    if not during_fetch:
+        redirect()
     output = StringIO()
-    assert cli_hub._install_skill(
-        bundle.identifier, "web", True, Console(file=output), True, False, "", None, reinstall_existing=True)[2] is False
-    assert "web is a symlink to" in output.getvalue()
+    assert cli_hub.do_update("qmd", console=Console(file=output), force=during_fetch) is False
+    target = str((skills / "web").readlink()).replace("\\", "\\\\")
+    assert f"web is a symlink to {target}" in output.getvalue()
     assert "--category" not in output.getvalue()
+    assert "No updates available" not in output.getvalue()
+    assert hub.HubLockFile().get_installed("qmd") == entry
+    assert not (external / "qmd").exists()
 
 
 @pytest.mark.require_symlinks

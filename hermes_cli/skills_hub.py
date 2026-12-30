@@ -1234,12 +1234,14 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
         c.print("[yellow]Not listed (same name as another skill):[/]\n" + escape("\n".join(hidden)) + "\n")
 
 
-def _print_revoked(c: Console, rows: list[dict]) -> bool:
-    """Print why each ``revoked`` update-check row is refused; whether there was one."""
-    reasons = [row["reason"] for row in rows if row.get("status") == "revoked"]
-    for reason in reasons:
-        c.print(reason, style="red", markup=False, emoji=False, soft_wrap=True)
-    return bool(reasons)
+def _print_update_refusals(c: Console, rows: list[dict]) -> bool:
+    """Surface refusals caught before an update reaches the installer."""
+    refused = [row for row in rows if row.get("status") in {"revoked", "invalid_install"}]
+    for row in refused:
+        path_error = row["status"] == "invalid_install"
+        reason = _display_value(row["reason"]) if path_error else row["reason"]
+        c.print(reason, style="red", markup=path_error, emoji=False, soft_wrap=True)
+    return bool(refused)
 
 
 def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> None:
@@ -1256,7 +1258,7 @@ def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> N
     c.print(table)
     update_count = sum(1 for entry in results if entry.get("status") == "update_available")
     c.print(f"[dim]{update_count} update(s) available across {len(results)} checked skill(s)[/]\n")
-    _print_revoked(c, results)
+    _print_update_refusals(c, results)
     for entry in results:
         if entry.get("status") == "source_unsearched":
             c.print(f"[yellow]Not checked:[/] {entry.get('name', '')} — {entry.get('reason', '')}")
@@ -1282,16 +1284,10 @@ def _has_local_edits(installed: dict) -> bool:
 
 def do_update(name: Optional[str] = None, console: Optional[Console] = None,
               force: bool = False) -> Optional[bool]:
-    """Update hub-installed skills. Locally edited ones are skipped unless ``force`` — the
-    update rmtree-replaces the user's work, so that must be an explicit choice. Returns False
-    when any update failed (e.g. the new version is refused by the scan gate), else None.
+    """Update hub-installed skills; return False if any update failed, else None.
 
-    Skills whose on-disk content no longer matches the hash recorded at install time have been edited
-    locally; updating them would silently destroy the user's work (the reinstall
-    rmtree-replaces the directory). Those are skipped by default and only overwritten when ``force=True``.
-    Mirrors the user-modified protection bundled skills already get from ``hermes update`` (ported from
-    paperclipai/paperclip#10978's explicit-merge-mode rule: destructive replacement must be an explicit
-    caller choice, never a rerun default).
+    Reinstall replaces the directory, so skip local edits unless explicitly forced.
+    ``force`` permits overwriting edits, never bypassing the scan or path guards.
     """
     from tools.skills_hub import HubLockFile
     from tools.skills_hub_install import check_for_skill_updates
@@ -1303,9 +1299,11 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
             c.print(f"[yellow]Not updated:[/] {entry.get('name', '')} — {entry.get('reason', '')}")
     updates = [entry for entry in checked if entry.get("status") == "update_available"]
     if not updates:
+        if _print_update_refusals(c, checked):
+            return False
         if not any(entry.get("status") == "source_unsearched" for entry in checked):
             c.print("[dim]No updates available.[/]\n")
-        return False if _print_revoked(c, checked) else None
+        return None
 
     skipped_local: list[str] = []
     failed: list[str] = []
@@ -1341,7 +1339,7 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
         c.print("[dim]Overwrite with: hermes skills update <name> --force[/]\n")
     if failed:
         c.print(f"[bold red]Not updated:[/] {', '.join(sorted(failed))} (see the messages above).\n")
-    return False if _print_revoked(c, checked) or failed else None
+    return False if _print_update_refusals(c, checked) or failed else None
 
 
 def do_audit(name: Optional[str] = None, console: Optional[Console] = None,

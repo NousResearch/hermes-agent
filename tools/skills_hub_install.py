@@ -474,8 +474,8 @@ def check_for_skill_updates(
             install_dir = _resolve_lock_install_path(
                 entry.get("install_path", ""), entry.get("name", "skill"))
             orphaned = not install_dir.is_dir()
-        except (ValueError, OSError, RuntimeError):
-            results.append({**row, "status": "invalid_install"})
+        except (ValueError, OSError, RuntimeError) as exc:
+            results.append({**row, "status": "invalid_install", "reason": f"'{row['name']}' was not updated: {exc}"})
             continue
         if orphaned:
             # The lock-file entry points at a directory that is gone: the fetched

@@ -1,18 +1,22 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { DesktopAgentRoster } from '@/global'
 import { queryClient } from '@/lib/query-client'
 import { $openBotChat, $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
+import { getBotOpenGeneration } from '@/plugins/hermes-bots/shared'
+import { reportConnectionSocket, retireConnectionSocket } from '@/store/connection-sockets'
 import { $fleetRoster } from '@/store/fleet-roster'
 import type * as FleetRosterStore from '@/store/fleet-roster'
+import { $frontedChat } from '@/store/fronted-chat'
 import { $profiles } from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 
-import { $routeOverlayOpen } from '../routes'
+import { $routeOverlayOpen, noteChatAddress } from '../routes'
 
 import { AgentDirectory } from './directory'
 
@@ -66,6 +70,7 @@ afterEach(() => {
   $fleetRoster.set(null)
   $pendingBotOpen.set(null)
   $openBotChat.set(null)
+  $frontedChat.set(null)
   $routeOverlayOpen.set(false)
   $selectedStoredSessionId.set(null)
 })
@@ -110,4 +115,76 @@ it('says an agent is offline instead of offering its chat, and still opens its p
   expect(screen.getByText('Studio · Offline')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'research · Studio · Offline' }))
   expect(screen.getByLabelText('route').textContent).toBe('/settings?agentProfile=research&connection=beta')
+})
+
+/** Press Chat with Studio's research, do *meanwhile*, then let the open finish with its chat `chat-1`. */
+const openWhile = async (meanwhile: () => void) => {
+  let opened = (_ok: boolean) => {}
+  const asked = vi.fn()
+  vi.mocked(openRosterBot).mockImplementation(() => new Promise(resolve => (opened = resolve)))
+  window.addEventListener('hermes:composer-focus', asked)
+  onTestFinished(() => window.removeEventListener('hermes:composer-focus', asked))
+  $routeOverlayOpen.set(true)
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'Chat with research · Studio' }))
+  $openBotChat.set({ key: 'beta::research', openedRegistryId: 'chat-1', openedSessionId: 'chat-1' })
+  meanwhile()
+  await act(async () => {
+    opened(true)
+    await new Promise(resolve => setTimeout(resolve, 60))
+  })
+
+  return asked
+}
+
+it('leaves the user alone once they went to another chat, or closed the page, while it opened', async () => {
+  const generation = getBotOpenGeneration()
+
+  // An open that shows its chat counts itself, so the page going is not read as the user leaving.
+  const otherTab = await openWhile(() => {
+    noteUserSessionOpen()
+    $routeOverlayOpen.set(false)
+    $selectedStoredSessionId.set('chat-1')
+    $frontedChat.set({ target: 'tile:other' })
+  })
+
+  expect(otherTab).not.toHaveBeenCalled()
+  expect($frontedChat.get()).toEqual({ target: 'tile:other' })
+  expect(getBotOpenGeneration()).toBe(generation)
+  cleanup()
+
+  const closed = await openWhile(() => {
+    $routeOverlayOpen.set(false)
+    $selectedStoredSessionId.set('main-chat')
+  })
+
+  expect(closed).not.toHaveBeenCalled()
+  expect(getBotOpenGeneration()).toBe(generation + 1)
+  cleanup()
+
+  const stayed = await openWhile(() => {
+    noteUserSessionOpen()
+    $routeOverlayOpen.set(false)
+    $selectedStoredSessionId.set('chat-1')
+  })
+
+  expect(stayed).toHaveBeenCalled()
+})
+
+it('goes back to the main chat with its machine and profile when the agent is in a split beside it', async () => {
+  noteChatAddress('/main-chat', '?connection=gamma&profile=ops')
+  noteChatAddress('/profiles', '')
+  await openWhile(() => $selectedStoredSessionId.set('main-chat'))
+
+  expect(screen.getByLabelText('route').textContent).toBe('/main-chat?connection=gamma&profile=ops')
+})
+
+it('offers the chat again as soon as the machine is connected, before the roster asks it', () => {
+  const socket = {}
+  mount(false)
+  expect(screen.queryByRole('button', { name: 'Chat with research · Studio' })).toBeNull()
+  act(() => reportConnectionSocket(socket, 'beta', 'open'))
+  expect(screen.getByRole('button', { name: 'Chat with research · Studio' })).toBeTruthy()
+  act(() => retireConnectionSocket(socket))
+  expect(screen.queryByRole('button', { name: 'Chat with research · Studio' })).toBeNull()
 })

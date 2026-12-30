@@ -1143,6 +1143,12 @@ export const frOverrides = {
         'Afficher les modifications de fichiers sous forme de lignes d’outil avec le nombre de lignes ajoutées/supprimées, sans le code.',
       hideThreadTimelineTitle: 'Masquer les barres de chronologie',
       hideThreadTimelineDesc: 'Masquer les barres de navigation le long du bord droit de chaque conversation.',
+      codeBlockCollapseTitle: 'Hauteur des blocs de code',
+      codeBlockCollapseDesc:
+        'Haute affiche plus de lignes que Compacte. Choisissez Désactivé pour afficher tout le bloc de code.',
+      codeBlockCollapseCompact: 'Compacte',
+      codeBlockCollapseTall: 'Haute',
+      codeBlockCollapseOff: 'Désactivé',
       reasoningCollapsedTitle: 'Réduire le raisonnement par défaut',
       reasoningCollapsedDesc:
         "Conserver le raisonnement diffusé en continu sans le développer tant que vous ne l'ouvrez pas.",

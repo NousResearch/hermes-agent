@@ -362,6 +362,11 @@ export const SETTINGS_MANIFEST = {
       'reasoningCollapsed',
       'collapseThinking'
     ),
+    codeBlockCollapse: appearanceSetting(
+      'chat-display',
+      ['code block', 'code fence', 'fold', 'collapse', 'height', 'expand'],
+      'codeBlockCollapse'
+    ),
     embeds: redesignedAppearanceSetting(
       'chat-display',
       ['external content', 'privacy', 'inline embeds', 'inline', 'embeds', 'link previews', 'links', 'previews'],

@@ -1142,6 +1142,12 @@ export const esOverrides = {
         'Muestra las ediciones de archivos como filas de herramienta con el recuento de líneas añadidas/eliminadas, sin el código.',
       hideThreadTimelineTitle: 'Ocultar las barras de la línea de tiempo',
       hideThreadTimelineDesc: 'Oculta las barras de navegación del borde derecho de cada conversación.',
+      codeBlockCollapseTitle: 'Altura de los bloques de código',
+      codeBlockCollapseDesc:
+        'Alta muestra más líneas que Compacta. Elige Desactivado para ver el bloque de código completo.',
+      codeBlockCollapseCompact: 'Compacta',
+      codeBlockCollapseTall: 'Alta',
+      codeBlockCollapseOff: 'Desactivado',
       reasoningCollapsedTitle: 'Contraer el razonamiento por defecto',
       reasoningCollapsedDesc: 'Mantiene disponible el razonamiento transmitido sin expandirlo hasta que lo abras.',
       uiScaleTitle: 'Escala de la interfaz',

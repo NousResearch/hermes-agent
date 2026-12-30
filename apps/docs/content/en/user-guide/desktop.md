@@ -320,6 +320,8 @@ The center of the app. You get:
 
 Async cron and delegation completions appear as collapsed timeline disclosures. Open the completion label to read the result body (including job output) as Markdown; long reports scroll within the disclosure. Task instructions and delivery envelopes are not shown as report content.
 
+In **Settings → Appearance → Code Block Height**, choose **Compact** (the default) for a short preview, **Tall** for a longer one, or **Off** to show every line without expanding each code block. This setting applies to inline code blocks in chat. Expanded blocks always show the full code.
+
 #### Status bar
 
 The bar along the bottom of the chat shows live session state and exposes quick controls without opening Settings:

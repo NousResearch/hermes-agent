@@ -894,6 +894,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       hideCodeDiffsDesc: string
       hideThreadTimelineTitle: string
       hideThreadTimelineDesc: string
+      codeBlockCollapseTitle: string
+      codeBlockCollapseDesc: string
+      codeBlockCollapseCompact: string
+      codeBlockCollapseTall: string
+      codeBlockCollapseOff: string
       reasoningCollapsedTitle: string
       reasoningCollapsedDesc: string
       chatTextScaleTitle: string

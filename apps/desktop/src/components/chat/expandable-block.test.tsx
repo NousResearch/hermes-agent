@@ -6,11 +6,13 @@ import { ExpandableBlock } from './expandable-block'
 // jsdom has no ResizeObserver and reports scrollHeight === 0, so the block
 // never flips to `overflowing` on its own. Stub RO to fire immediately and
 // force a tall scrollHeight on the observed node so the toggle mounts.
+let scrollHeight = 400
+
 class TestResizeObserver {
   constructor(private readonly callback: ResizeObserverCallback) {}
 
   observe(target: Element) {
-    Object.defineProperty(target, 'scrollHeight', { configurable: true, value: 400 })
+    Object.defineProperty(target, 'scrollHeight', { configurable: true, value: scrollHeight })
     Object.defineProperty(target, 'clientWidth', { configurable: true, value: 200 })
     Object.defineProperty(target, 'scrollWidth', { configurable: true, value: 400 })
     Object.defineProperty(target, 'scrollLeft', { configurable: true, writable: true, value: 0 })
@@ -23,11 +25,48 @@ class TestResizeObserver {
 
 afterEach(() => {
   cleanup()
+  scrollHeight = 400
   vi.unstubAllGlobals()
   delete window.document.documentElement.dataset.hermesDesktopHost
 })
 
 describe('ExpandableBlock', () => {
+  it('updates the preview and toggle on an existing block when the preference changes', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    scrollHeight = 200
+    const block = (collapse: 'compact' | 'off' | 'tall') => (
+      <ExpandableBlock collapse={collapse}>
+        <pre data-testid="code">code</pre>
+      </ExpandableBlock>
+    )
+    const { rerender } = render(block('compact'))
+    const scroller = screen.getByTestId('code').parentElement!
+
+    expect(screen.getByRole('button', { name: 'Expand' })).toBeTruthy()
+    rerender(block('tall'))
+    expect(scroller.className).toContain('max-h-[20rem]')
+    expect(screen.queryByRole('button')).toBeNull()
+    rerender(block('off'))
+    expect(scroller.className).toContain('max-h-none')
+    expect(screen.queryByRole('button')).toBeNull()
+    rerender(block('compact'))
+    expect(screen.getByRole('button', { name: 'Expand' })).toBeTruthy()
+  })
+
+  it('keeps the horizontal cue but removes the vertical controls when folding is off', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    const { container } = render(
+      <ExpandableBlock collapse="off">
+        <pre>wide code</pre>
+      </ExpandableBlock>
+    )
+
+    expect(container.querySelector('[data-slot="expandable-horizontal-fade"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="expandable-bottom-fade"]')).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
   it('shows a non-blocking horizontal cue until a wide block reaches its end', () => {
     window.document.documentElement.dataset.hermesDesktopHost = 'browser'
     vi.stubGlobal('ResizeObserver', TestResizeObserver)

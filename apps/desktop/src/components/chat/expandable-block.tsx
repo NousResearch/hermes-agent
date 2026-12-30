@@ -6,13 +6,21 @@ import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { hostHas } from '@/lib/host-capabilities'
 import { ChevronDown } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import type { CodeBlockCollapse } from '@/store/code-block-collapse'
+
+const previews = {
+  compact: { className: 'max-h-[7.5rem]', threshold: 121 },
+  tall: { className: 'max-h-[20rem]', threshold: 321 }
+} as const
 
 interface ExpandableBlockProps {
+  collapse?: CodeBlockCollapse
   children: ReactNode
   className?: string
 }
 
-export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
+export function ExpandableBlock({ children, className, collapse = 'compact' }: ExpandableBlockProps) {
+  const preview = collapse === 'off' ? null : previews[collapse]
   const innerRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
   const [overflowing, setOverflowing] = useState(false)
@@ -27,7 +35,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
     const el = innerRef.current
 
     if (el) {
-      setOverflowing(el.scrollHeight > 121)
+      setOverflowing(preview !== null && el.scrollHeight > preview.threshold)
       setVerticalAtEnd(el.scrollTop + el.clientHeight >= el.scrollHeight - 1)
       // The sideways cue belongs to the browser host, whose code fences are
       // sized to their longest line (shiki-highlighter.tsx) and whose touch
@@ -37,7 +45,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
       setHorizontalOverflowing(hasHorizontalOverflow)
       setHorizontalAtEnd(!hasHorizontalOverflow || el.scrollLeft + el.clientWidth >= el.scrollWidth - 1)
     }
-  }, [])
+  }, [preview])
 
   const handleScroll = useCallback(() => {
     const el = innerRef.current
@@ -66,10 +74,10 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
           className={cn(
             // `scrollbar-overlay` opts out of the app-wide classic thin gutters so
             // this scroller keeps platform overlay bars (no always-on track).
-            // Collapsed is a 7.5rem preview; expanded is natural height so the
+            // Expanded blocks use their natural height so the
             // block never keeps a wheel-scroll trap inside itself.
             'scrollbar-overlay overflow-y-auto overflow-x-auto',
-            expanded ? 'max-h-none' : 'max-h-[7.5rem]',
+            expanded || !preview ? 'max-h-none' : preview.className,
             className
           )}
           data-horizontal-overflow={horizontalOverflowing ? '' : undefined}
@@ -85,7 +93,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
             data-slot="expandable-horizontal-fade"
           />
         )}
-        {overflowing && !expanded && (
+        {preview && overflowing && !expanded && (
           // The fade is a pure overflow cue and must not intercept pointer events:
           // it spans the full bottom edge (over the horizontal scrollbar of a wide
           // code block AND the block's last line), so making it clickable killed
@@ -94,7 +102,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
           // toggle — to the right edge, clear of the draggable scrollbar track.
           //
           // The gradient itself only belongs there while content is clipped below
-          // it: scrolled to the last line of the 7.5rem preview, there is nothing
+          // it: scrolled to the last line of the preview, there is nothing
           // left to dissolve into, so the final line draws at full opacity and the
           // expand toggle stays. An expanded block renders no fade at all.
           <div
@@ -117,7 +125,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
           </div>
         )}
       </div>
-      {overflowing && expanded && (
+      {preview && overflowing && expanded && (
         // Expanded content is at natural height: a bottom overlay or fade would
         // sit on the final line. The collapse control sits below the relative
         // wrapper so the sideways fade's `inset-y-0` never stretches over it.

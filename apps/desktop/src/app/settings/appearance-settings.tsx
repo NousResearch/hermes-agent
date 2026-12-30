@@ -19,6 +19,7 @@ import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { $codeBlockCollapse, type CodeBlockCollapse, setCodeBlockCollapse } from '@/store/code-block-collapse'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
@@ -1147,6 +1148,35 @@ function CollapseThinkingRow({ copy }: RowProps) {
   )
 }
 
+function CodeBlockHeightRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const collapse = useStore($codeBlockCollapse)
+  const options = [
+    { id: 'compact', label: a.codeBlockCollapseCompact },
+    { id: 'tall', label: a.codeBlockCollapseTall },
+    { id: 'off', label: a.codeBlockCollapseOff }
+  ] as const satisfies readonly { id: CodeBlockCollapse; label: string }[]
+
+  return (
+    <ListRow
+      action={
+        <SegmentedControl
+          onChange={id => {
+            triggerHaptic('selection')
+            setCodeBlockCollapse(id)
+          }}
+          options={options}
+          value={collapse}
+        />
+      }
+      description={a.codeBlockCollapseDesc}
+      id={settingElementId(ids.codeBlockCollapse)}
+      title={a.codeBlockCollapseTitle}
+    />
+  )
+}
+
 function LinkPreviewsRow({ copy }: RowProps) {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1194,6 +1224,7 @@ function AppearanceChatInteractionSettings() {
       <ToolCallsRow />
       <HideCodeDiffsRow />
       <CollapseThinkingRow />
+      <CodeBlockHeightRow />
       <LinkPreviewsRow />
     </>
   )
@@ -1443,6 +1474,7 @@ export function AppearanceAdvancedSettings() {
           <ToolCallsRow copy={copy.toolCalls} />
           <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
           <CollapseThinkingRow copy={copy.collapseThinking} />
+          <CodeBlockHeightRow />
           <LinkPreviewsRow copy={copy.linkPreviews} />
           <ReactionsRow copy={copy.reactions} />
           {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}

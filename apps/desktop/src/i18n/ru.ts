@@ -621,6 +621,12 @@ export const ruOverrides = {
         'Показывать правки файлов строками инструментов с числом добавленных и удалённых строк, без кода.',
       hideThreadTimelineTitle: 'Скрывать полоски истории диалога',
       hideThreadTimelineDesc: 'Скрывать полоски навигации вдоль правого края каждого диалога.',
+      codeBlockCollapseTitle: 'Высота блоков кода',
+      codeBlockCollapseDesc:
+        'В режиме «Высоко» видно больше строк, чем в режиме «Компактно». Выберите «Выкл», чтобы показать весь блок кода.',
+      codeBlockCollapseCompact: 'Компактно',
+      codeBlockCollapseTall: 'Высоко',
+      codeBlockCollapseOff: 'Выкл',
       reasoningCollapsedTitle: 'Сворачивать «мышление» по умолчанию',
       reasoningCollapsedDesc:
         'Стриминговое рассуждение остаётся доступным, но не разворачивается, пока вы его не откроете.',

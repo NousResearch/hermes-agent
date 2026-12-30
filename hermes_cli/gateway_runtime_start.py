@@ -59,7 +59,7 @@ DAEMON_STRIPPED_ENV = (
     "HERMES_KANBAN_BOARD", "HERMES_TENANT", "HERMES_SESSION_SOURCE_EXPLICIT", "HERMES_TURN_AUTHOR",
     # Human-presence/one-shot markers: inherited, every messaging/cron turn would read as attended or -q.
     "HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_CRON_SCRIPT",
-    "HERMES_CRON_JOB_ID",
+    "HERMES_CRON_JOB_ID", "HERMES_CRON_JOB_STORE",
     # Inherited, a cron script's own `hermes -z` would read as started by the turn (or delegate) that started
     # the daemon. The delegate marker also fences Kanban writes: strip it only while the board pins above go too.
     "HERMES_TURN_LINEAGE", "HERMES_DELEGATED_CHILD_CONTEXT",

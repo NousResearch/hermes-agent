@@ -1313,7 +1313,9 @@ freshest of live activity, latest message, or session start — so a long-lived
 conversation used recently is not deleted merely because it began before the
 retention window. The same holds for a conversation that compression split into
 several sessions: its older segments are kept while any later segment is, and
-are pruned together with it once the whole conversation qualifies.
+are pruned together with it once the whole conversation qualifies. The finished
+subagents of a chat that stays are kept too. `hermes sessions prune` still
+deletes them when they match its filters.
 
 **Stale open sessions from automation.** Some producers — cron jobs, kanban
 workers, subagents, one-shot CLI runs — can die without ever marking their

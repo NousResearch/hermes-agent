@@ -8,6 +8,7 @@ real directory under ``skills/`` unless the skill already exists behind the
 symlink.
 """
 
+import os
 from contextlib import contextmanager
 from io import StringIO
 from pathlib import Path
@@ -19,18 +20,15 @@ import hermes_cli.skills_hub as cli_hub
 import tools.skills_hub as hub
 import tools.skills_hub_install as hub_install
 from tools.skills_guard import ScanResult
+from tools.skills_hub_models import SkillBundle
 from tools.skills_hub_official import OptionalSkillSource
 
 
 def _bundle(name: str = "searxng-search", identifier: str = "official/research/searxng-search"):
-    return type("Bundle", (), {
-        "name": name,
-        "files": {"SKILL.md": f"---\nname: {name}\n---\n"},
-        "source": "official",
-        "identifier": identifier,
-        "trust_level": "builtin",
-        "metadata": {},
-    })()
+    return SkillBundle(
+        name=name, files={"SKILL.md": f"---\nname: {name}\n---\n"},
+        source="official", identifier=identifier, trust_level="builtin",
+    )
 
 
 @contextmanager
@@ -48,33 +46,31 @@ def _symlink_layout(tmp_path: Path, external_name: str = "external-research", *,
     return skills, external
 
 
-def _stub_install_env(monkeypatch, tmp_path: Path, skills: Path, bundle, on_install):
-    monkeypatch.setattr(hub, "SKILLS_DIR", skills)
-    monkeypatch.setattr(hub, "ensure_hub_dirs", lambda: None)
+def _stub_install_env(monkeypatch, tmp_path: Path, bundle, *, on_scan=None):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(hub, "skills_hub_http_session", _session)
-    monkeypatch.setattr(hub, "HubLockFile", lambda: type("Lock", (), {
-        "get_installed": lambda self, name: None,
-    })())
     monkeypatch.setattr(cli_hub, "_sources", list)
     monkeypatch.setattr(cli_hub, "_pinned_sources", lambda *a, **k: [])
     monkeypatch.setattr(
         cli_hub, "_resolve_source_meta_and_bundle",
         lambda identifier, sources: (None, bundle, OptionalSkillSource()),
     )
-    monkeypatch.setattr(hub_install, "quarantine_bundle", lambda b: tmp_path / "q")
-    monkeypatch.setattr(cli_hub, "_scan_quarantined", lambda *a, **k: ScanResult(
-        skill_name=bundle.name, source="official", trust_level="builtin", verdict="safe",
-    ))
+
+    def _scan(*args, **kwargs):
+        if on_scan:
+            on_scan()
+        return ScanResult(skill_name=bundle.name, source="official", trust_level="builtin", verdict="safe")
+
+    monkeypatch.setattr(cli_hub, "_scan_quarantined", _scan)
     monkeypatch.setattr(cli_hub, "_print_tier1_advisory", lambda *a, **k: None)
     monkeypatch.setattr(cli_hub, "_announce_blueprint", lambda *a, **k: None)
     monkeypatch.setattr(cli_hub, "_finish_change", lambda *a, **k: None)
-    monkeypatch.setattr(hub_install, "install_from_quarantine", on_install)
 
 
 @pytest.mark.require_symlinks
 def test_path_refusal_names_the_symlink_and_scopes_category_hint(tmp_path, monkeypatch):
-    skills, external = _symlink_layout(tmp_path)
-    monkeypatch.setattr(hub, "SKILLS_DIR", skills)
+    _skills, external = _symlink_layout(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
     # Without explicit --category (e.g. uninstall or existing-behind-symlink refusal),
     # do NOT suggest omitting --category.
@@ -92,6 +88,32 @@ def test_path_refusal_names_the_symlink_and_scopes_category_hint(tmp_path, monke
         )
     assert "Omit --category" in str(exc_explicit.value)
     assert not (external / "searxng-search").exists()
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.skipif(os.name != "posix", reason="target needs POSIX separators and literal colons")
+def test_uninstall_refusal_prints_symlink_target_literally(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    target = "ext-[/red]-research:fire:"
+    skills, external = _symlink_layout(tmp_path, external_name=target, relative_target=True)
+    marker = external / "qmd" / "SKILL.md"
+    marker.parent.mkdir()
+    marker.write_bytes(b"keep me")
+    lock = hub.HubLockFile()
+    lock.record_install("qmd", "official", "official/research/qmd", "builtin", "safe",
+                        "test-hash", "research/qmd", ["SKILL.md"])
+    entry = lock.get_installed("qmd")
+
+    buf = StringIO()
+    console = Console(file=buf, force_terminal=False, highlight=False, width=80)
+    assert cli_hub.do_uninstall("qmd", console, skip_confirm=True) is False
+    text = buf.getvalue()
+    assert "Error: Refusing to uninstall 'qmd'" in text
+    assert f"research is a symlink to ../{target}" in text
+    assert "--category" not in text
+    assert (skills / "research").is_symlink()
+    assert marker.read_bytes() == b"keep me"
+    assert lock.get_installed("qmd") == entry
 
 
 @pytest.mark.require_symlinks
@@ -123,17 +145,8 @@ def test_auto_category_keeps_refusal_when_skill_exists_behind_symlink(tmp_path):
 @pytest.mark.require_symlinks
 def test_auto_category_symlink_installs_flat_and_escapes_rich_markup(monkeypatch, tmp_path):
     # Target containing Rich closing tag "[/red]" must not raise MarkupError.
-    skills, external = _symlink_layout(tmp_path, external_name="ext-[/red]-research")
-    seen = {}
-
-    def _install(q, name, category, bundle, result):
-        seen["category"] = category
-        seen["name"] = name
-        dest = skills / name
-        dest.mkdir()
-        return dest
-
-    _stub_install_env(monkeypatch, tmp_path, skills, _bundle(), _install)
+    skills, external = _symlink_layout(tmp_path, external_name="ext-[/red]-research", relative_target=True)
+    _stub_install_env(monkeypatch, tmp_path, _bundle())
 
     buf = StringIO()
     bundle, outcome, installed = cli_hub._install_skill(
@@ -145,10 +158,67 @@ def test_auto_category_symlink_installs_flat_and_escapes_rich_markup(monkeypatch
     assert installed is True
     assert outcome == "success"
     assert bundle.name == "searxng-search"
-    assert seen == {"category": "", "name": "searxng-search"}
+    assert (skills / bundle.name / "SKILL.md").read_text(encoding="utf-8") == bundle.files["SKILL.md"]
+    assert hub.HubLockFile().get_installed(bundle.name)["install_path"] == bundle.name
     assert "research is a symlink" in text
     assert "Installing at 'searxng-search'" in text
     assert not (external / "searxng-search").exists()
+
+
+def test_fallback_warning_quotes_control_characters_and_markup(monkeypatch, tmp_path):
+    bundle = _bundle("bad\n:name", "official/re\nsearch/qmd")
+    _stub_install_env(monkeypatch, tmp_path, bundle)
+    monkeypatch.setattr(hub_install, "avoid_symlinked_category", lambda *a, **k: ("", "link\n[/red]:fire:"))
+    buf = StringIO()
+    cli_hub._install_skill("official/research/qmd", "", False, Console(file=buf, width=200), True, False, "", None)
+    assert (r"Warning: not installing into 're\nsearch' because link\n[/red]:fire:. "
+            r"Installing at 'bad\n:name' instead.") in buf.getvalue()
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.parametrize("during_scan, force", [(False, False), (True, False), (False, True)])
+def test_auto_category_preserves_unmanaged_flat_files(monkeypatch, tmp_path, during_scan, force):
+    skills, external = _symlink_layout(tmp_path)
+    dest = skills / "qmd"
+    dest.mkdir()
+    notes = dest / "notes.txt"
+
+    def write_notes():
+        notes.write_text("keep me", encoding="utf-8")
+
+    if not during_scan:
+        write_notes()
+    _stub_install_env(monkeypatch, tmp_path, _bundle("qmd", "official/research/qmd"),
+                      on_scan=write_notes if during_scan else None)
+
+    buf = StringIO()
+    _, outcome, installed = cli_hub._install_skill(
+        "official/research/qmd", "", force, Console(file=buf, force_terminal=False), True, False, "", None,
+    )
+    assert notes.read_text(encoding="utf-8") == "keep me"
+    assert installed is False
+    assert outcome == "failed"
+    assert "fallback directory 'qmd' must be empty" in buf.getvalue()
+    assert not (dest / "SKILL.md").exists()
+    assert not (external / "qmd").exists()
+    assert hub.HubLockFile().get_installed("qmd") is None
+    assert not any(hub._quarantine_dir().iterdir())
+
+
+@pytest.mark.require_symlinks
+def test_auto_category_can_reinstall_a_managed_flat_skill(monkeypatch, tmp_path):
+    skills, _external = _symlink_layout(tmp_path)
+    bundle = _bundle("qmd", "official/research/qmd")
+    _stub_install_env(monkeypatch, tmp_path, bundle)
+    dest = skills / "qmd"
+    dest.mkdir()
+    console = Console(file=StringIO())
+    _, _, installed = cli_hub._install_skill(bundle.identifier, "", False, console, True, False, "", None)
+    assert installed is True
+    bundle.files["SKILL.md"] = "---\nname: qmd\n---\nUpdated\n"
+    _, _, installed = cli_hub._install_skill(bundle.identifier, "", True, console, True, False, "", None)
+    assert installed is True
+    assert (dest / "SKILL.md").read_text(encoding="utf-8") == bundle.files["SKILL.md"]
 
 
 @pytest.mark.require_symlinks
@@ -157,16 +227,7 @@ def test_reinstall_update_stays_flat_even_after_category_becomes_real_dir(monkey
     skills.mkdir()
     # Category is now a real directory (symlink was later replaced by a real folder).
     (skills / "research").mkdir()
-    seen = {}
-
-    def _install(q, name, category, bundle, result):
-        seen["category"] = category
-        seen["name"] = name
-        dest = skills / name
-        dest.mkdir(exist_ok=True)
-        return dest
-
-    _stub_install_env(monkeypatch, tmp_path, skills, _bundle("qmd", "official/research/qmd"), _install)
+    _stub_install_env(monkeypatch, tmp_path, _bundle("qmd", "official/research/qmd"))
 
     buf = StringIO()
     _bundle_out, _outcome, installed = cli_hub._install_skill(
@@ -175,16 +236,17 @@ def test_reinstall_update_stays_flat_even_after_category_becomes_real_dir(monkey
         False, "qmd", None, reinstall_existing=True,
     )
     assert installed is True
-    assert seen == {"category": "", "name": "qmd"}
+    assert (skills / "qmd" / "SKILL.md").is_file()
+    assert hub.HubLockFile().get_installed("qmd")["install_path"] == "qmd"
     assert not (skills / "research" / "qmd").exists()
 
 
 @pytest.mark.require_symlinks
 def test_invalid_path_refusal_prints_unwrapped_single_line(monkeypatch, tmp_path):
-    skills, _external = _symlink_layout(
+    _symlink_layout(
         tmp_path, external_name="very-long-external-research-dir", relative_target=True,
     )
-    _stub_install_env(monkeypatch, tmp_path, skills, _bundle(), lambda *a, **k: skills / "never")
+    _stub_install_env(monkeypatch, tmp_path, _bundle())
 
     buf = StringIO()
     _bundle_out, outcome, installed = cli_hub._install_skill(

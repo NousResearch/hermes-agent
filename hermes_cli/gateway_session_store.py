@@ -16,10 +16,13 @@ banner and adopts the id it returns.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import logging
 import os
 import re
 import sys
+import threading
+import time
 import uuid
 
 from hermes_cli.gateway_client import GatewayClientError
@@ -76,6 +79,8 @@ class GatewaySessionStore:
         self._reader = None
         self.persistence = None  # the storage interface reader ``_reader`` reads through
         self._handles = None
+        self._reader_lock = threading.Lock()  # opened by ``reader_ready``'s worker or the first read elsewhere
+        self._reader_opening, self._reader_retry_at = False, 0.0
         self._create_contract = None
 
     def __bool__(self):
@@ -83,14 +88,44 @@ class GatewaySessionStore:
 
     def close_reader(self):
         """Release this viewer's SQLite handles before offline maintenance; keep its RPC store."""
-        if self._handles is not None:
-            self._handles.close()
-            self._handles = self._reader = self.persistence = None
+        with self._reader_lock:
+            if self._handles is not None:
+                self._handles.close()
+                self._handles = self._reader = self.persistence = None
 
     # -- reads -----------------------------------------------------------------------------
     def _db(self):
         """The read-only reader, opened on first use. No state.db yet (the gateway creates it on its
         first start, after the CLI's startup maintenance probe) is retried on the next read."""
+        with self._reader_lock:
+            return self._open_reader()
+
+    def reader_ready(self, on_open):
+        """True once reads need not wait for the reader. Else open it on a worker thread and return at once
+        (the open imports the persistence layer, a few hundred ms); *on_open* runs there when it is open.
+        Call it again to retry: a failed open (no state.db yet) is tried at most every 1.5s."""
+        if self._reader is not None:
+            return True
+        if self._reader_opening or time.monotonic() < self._reader_retry_at:
+            return False
+        self._reader_opening = True
+
+        def _open():
+            try:
+                opened = self._db() is not None
+            except Exception as exc:  # health: allow BLE001 -- a later call retries, like a reader that is not there yet
+                logger.debug("read-only state.db open failed: %s", exc)
+                return
+            finally:
+                self._reader_retry_at = time.monotonic() + 1.5
+                self._reader_opening = False
+            if opened:
+                on_open()
+
+        threading.Thread(target=contextvars.copy_context().run, args=(_open,), name="session-reader-open", daemon=True).start()
+        return False
+
+    def _open_reader(self):
         if self._reader is None:
             from hermes_constants import get_hermes_home
             from persistence_assembly import open_persistence_reader, profile_scope, store_location

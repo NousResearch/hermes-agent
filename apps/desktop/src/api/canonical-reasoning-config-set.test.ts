@@ -54,7 +54,7 @@ test('typed /reasoning sets the session level through the owner mutation; --glob
     await client.request('session.resume', { session_id: 's' })
 
     // reasoningSlashParams('high', 's') and ('high --session', 's'): the result's `value` is what
-    // applyReasoningSlashResult / writeSessionReasoningEffort read.
+    // applyReasoningSlashResult / applyModelPreset read.
     await expect(
       client.request('config.set', { key: 'reasoning', session_id: 's', value: 'high' })
     ).resolves.toMatchObject({ value: 'high' })

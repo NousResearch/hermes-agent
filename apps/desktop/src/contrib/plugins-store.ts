@@ -10,6 +10,11 @@
 
 import { atom } from 'nanostores'
 
+/** True while the disk door's FIRST scan is in flight. Boot code that must
+ *  not mistake a not-yet-registered plugin for a missing one (remembered-route
+ *  restore, a chat's plugin card) waits on this instead of on timing. */
+export const $diskPluginsScanPending = atom(false)
+
 export type PluginKind = 'bundled' | 'disk' | 'runtime'
 export type PluginStatus = 'disabled' | 'error' | 'loaded'
 
@@ -90,12 +95,77 @@ function saveDecisions(next: Record<string, boolean>) {
   }
 }
 
+/** The saved choice for *id*, or undefined when the user made none. */
+export function savedPluginChoice(id: string): boolean | undefined {
+  const decisions = $pluginDecisions.get()
+
+  return Object.hasOwn(decisions, id) ? decisions[id] : undefined
+}
+
+export function savePluginChoice(id: string, enabled: boolean): void {
+  saveDecisions({ ...$pluginDecisions.get(), [id]: enabled })
+}
+
+// What the last load of each disk plugin's plugin.js exported, by file. Choices are keyed by the exported
+// id, which only the module knows: this is how the loader finds a folder's choice (and draws its row) before
+// importing it.
+const FOLDERS_KEY = 'hermes.desktop.pluginFolders.v1'
+
+export type DiskPluginFolder = Pick<PluginRecord, 'capabilities' | 'description' | 'id' | 'name'>
+
+/** This window's own loads, kept beside the stored ones for when storage cannot be written. */
+const sessionFolders: Record<string, DiskPluginFolder> = {}
+
+export function diskPluginFolders(): Record<string, DiskPluginFolder> {
+  let stored: unknown
+
+  try {
+    stored = JSON.parse(window.localStorage.getItem(FOLDERS_KEY) ?? '{}')
+  } catch {
+    // Unreadable: nothing remembered.
+  }
+
+  const entries = Object.entries({ ...(stored as Record<string, DiskPluginFolder> | null), ...sessionFolders })
+
+  return Object.fromEntries(entries.filter(([, folder]) => typeof folder?.id === 'string'))
+}
+
+export function rememberDiskPluginFolder(file: string, folder: DiskPluginFolder): void {
+  sessionFolders[file] = folder
+
+  try {
+    window.localStorage.setItem(FOLDERS_KEY, JSON.stringify(diskPluginFolders()))
+  } catch {
+    // Nonfatal: remembered until this window closes.
+  }
+}
+
+/** Forget a file whose plugin folder is gone. */
+export function forgetDiskPluginFolder(file: string): void {
+  delete sessionFolders[file]
+  const { [file]: _forgotten, ...rest } = diskPluginFolders()
+
+  try {
+    window.localStorage.setItem(FOLDERS_KEY, JSON.stringify(rest))
+  } catch {
+    // Nonfatal: the next launch forgets it.
+  }
+}
+
 export const $pluginRecords = atom<Record<string, PluginRecord>>({})
 
 /** Loader-owned lifecycle controls for a plugin (activate/deactivate). */
-interface PluginHandle {
+export interface PluginHandle {
   activate: () => Promise<void> | void
   deactivate: () => void
+  /** Rows of the disk door: switches the plugin and saves the choice itself, under the id the module
+   *  exports. A row of a plugin that was never loaded can be named after its folder instead. *keepUserChoice*:
+   *  leave it off when the file turns out to hold a plugin the user switched off. */
+  choose?: (enabled: boolean, keepUserChoice?: boolean) => Promise<void>
+  /** Whether a saved choice keeps this never-loaded row off, whatever id the row has. */
+  switchedOff?: () => boolean
+  /** The plugin id folder and page access is kept under for this row; null when that cannot be told. */
+  grantId?: () => null | string
 }
 
 /** Loader-owned lifecycle handles, keyed by plugin id. */
@@ -108,6 +178,14 @@ export function publishPlugin(record: PluginRecord, handle?: PluginHandle): void
   if (handle) {
     handles.set(record.id, handle)
   }
+}
+
+/** The id row *rowId*'s folder and page access is kept under: the one its plugin exports, which is not the
+ *  row's own id while the row is named after its folder. Null when it cannot be told. */
+export function pluginGrantId(rowId: string): null | string {
+  const handle = handles.get(rowId)
+
+  return handle?.grantId ? handle.grantId() : rowId
 }
 
 export function patchPlugin(id: string, patch: Partial<PluginRecord>): void {
@@ -128,7 +206,7 @@ export function dropPlugin(id: string): void {
  *  opt-in to match its inert agent half, so turning the package on (the
  *  install dialog's "Enable after install", the hub's Agent switch) turns the
  *  half on too instead of leaving a second switch to find. *keepUserChoice*
- *  leaves a half the user explicitly switched off alone. */
+ *  leaves a half the user explicitly switched off, or may have, alone. */
 export async function enablePackageDesktopHalf(packageName: string, { keepUserChoice = false } = {}): Promise<void> {
   await enableDesktopPlugins(record => record.packageName === packageName, keepUserChoice)
 }
@@ -160,25 +238,46 @@ export async function enableCatalogDesktopPlugin(catalogName: string): Promise<v
   await enableDesktopPlugins(record => standaloneCatalogName(record) === catalogName, false)
 }
 
-async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, keepUserChoice: boolean) {
-  const decisions = $pluginDecisions.get()
+/** Whether some plugin was switched off under an id that no known plugin has. */
+function hasUnclaimedOff(): boolean {
+  const known = new Set([
+    ...Object.keys($pluginRecords.get()).map(pluginGrantId),
+    ...Object.values(diskPluginFolders()).map(folder => folder.id)
+  ])
 
+  return Object.entries($pluginDecisions.get()).some(([id, on]) => !on && !known.has(id))
+}
+
+async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, keepUserChoice: boolean) {
   for (const record of Object.values($pluginRecords.get())) {
     if (!matches(record) || record.status !== 'disabled') {
       continue
     }
 
-    if (!keepUserChoice || !(record.id in decisions)) {
-      await setPluginEnabled(record.id, true)
+    const id = pluginGrantId(record.id)
+    const switchedOff = handles.get(record.id)?.switchedOff?.() || (id !== null && savedPluginChoice(id) === false)
+
+    // The id is only known once it has loaded: a saved "off" that is no known plugin's may be this one's, and
+    // is left to its own switch.
+    if (keepUserChoice && id === null && hasUnclaimedOff()) {
+      continue
+    }
+
+    if (!keepUserChoice || !switchedOff) {
+      await setPluginEnabled(record.id, true, keepUserChoice)
     }
   }
 }
 
 /** Live toggle: deactivate + remember, or forget + reactivate. */
-export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
-  saveDecisions({ ...$pluginDecisions.get(), [id]: enabled })
-
+export async function setPluginEnabled(id: string, enabled: boolean, keepUserChoice = false): Promise<void> {
   const handle = handles.get(id)
+
+  if (handle?.choose) {
+    return handle.choose(enabled, keepUserChoice)
+  }
+
+  savePluginChoice(id, enabled)
 
   if (!handle) {
     return

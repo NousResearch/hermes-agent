@@ -68,6 +68,60 @@ async def test_refused_relay_frame_is_acked_and_the_reader_keeps_serving(tmp_pat
             assert turns == ['hello']
             assert 'relay inbound refused (permission_denied)' in caplog.text
             assert len(sockets) == 1, 'the refusal tore the relay socket down and re-dialed'
+
+            # A command skips native admission: it must not act on the session another adapter keeps.
+            commands = []
+
+            async def handler(event):
+                commands.append((event.source.platform.value, event.text))
+
+            adapter.set_message_handler(handler)
+            for platform, buffer_id in (('discord', 'buf-cmd-refused'), ('telegram', 'buf-cmd')):
+                event = {'text': '/new', 'message_type': 'command', 'message_id': buffer_id,
+                         'source': {**source, 'platform': platform}}
+                await ws.send(json.dumps({'type': 'inbound', 'event': event, 'bufferId': buffer_id}) + '\n')
+            await async_wait_until(lambda: {'buf-cmd-refused', 'buf-cmd'} <= acked() and commands,
+                                   timeout=20, what='both commands acknowledged and the valid one run')
+            assert commands == [('telegram', '/new')]
+            # A forwarded interaction names its platform too.
+            forwarded = []
+
+            async def passthrough(forward, _buffer_id=None):
+                forwarded.append(forward.platform)
+
+            transport.set_passthrough_handler(passthrough)
+            for platform in ('discord', 'telegram'):
+                await ws.send(json.dumps({'type': 'passthrough_forward', 'forward': {
+                    'platform': platform, 'botId': 'fixture-bot', 'method': 'POST', 'path': '/', 'headers': [],
+                    'bodyB64': ''}, 'bufferId': f'buf-forward-{platform}'}) + '\n')
+            await async_wait_until(lambda: forwarded and 'buf-forward-discord' in acked(), timeout=20,
+                                   what='the valid forward handled and the refused one acknowledged')
+            assert forwarded == ['telegram']
+            assert set(adapter._platform_by_chat.values()) == {'telegram'}, 'a refused frame re-labelled the chat'
         finally:
             await adapter.disconnect()
             close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_a_platform_announced_in_another_letter_case_is_not_refused():
+    """``GATEWAY_RELAY_PLATFORMS=Discord`` announces ``Discord``; frames parse to ``discord``."""
+    from gateway.relay.ws_transport import WebSocketRelayTransport
+
+    transport = WebSocketRelayTransport('ws://127.0.0.1:1/relay', 'Discord', 'fixture-bot')
+    handled = []
+
+    async def inbound(event):
+        handled.append((event.source.platform.value, event.text))
+
+    async def passthrough(forward, _buffer_id=None):
+        handled.append((forward.platform, forward.path))
+
+    transport.set_inbound_handler(inbound)
+    transport.set_passthrough_handler(passthrough)
+    for platform in ('discord', 'telegram'):
+        await transport._handle_frame(json.dumps({'type': 'inbound', 'event': {
+            'text': '/new', 'message_type': 'command', 'source': {'platform': platform, 'chat_id': 'c'}}}))
+        await transport._handle_frame(json.dumps({'type': 'passthrough_forward', 'forward': {
+            'platform': platform, 'path': '/interactions'}}))
+    assert handled == [('discord', '/new'), ('discord', '/interactions')]

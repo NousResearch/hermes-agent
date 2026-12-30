@@ -1,10 +1,11 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { GatewayTransportError, JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { journaledPendingSessions, reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
@@ -93,6 +94,46 @@ it('redesign: a refused composer send rolls back whole, leaving the toast as its
   expect(state().messages.some(message => message.error)).toBe(false)
   expect(state().busy).toBe(false)
   expect(failureToasts()).toHaveLength(1)
+  expect(journaledPendingSessions()).not.toContain('stored-a')
+})
+
+it('a dropped submit reply needs a resume, without reporting a refusal or sending again', async () => {
+  const send = vi.fn(() => { throw new GatewayTransportError('disconnected', 'socket dropped') })
+  const { result, state } = refusedSend(send)
+  const onDeliveryUnknown = vi.fn()
+
+  await act(async () => {
+    expect(await result.current('hello', { composerScope: 'stored-a', submission_id: 'lost', onDeliveryUnknown })).toBe(false)
+  })
+
+  expect(journaledPendingSessions()).toContain('stored-a')
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(onDeliveryUnknown).toHaveBeenCalledOnce()
+  expect(failureToasts()).toHaveLength(0)
+  expect(state().messages.some(message => message.error)).toBe(false)
+  expect(state().busy).toBe(false)
+
+  // An empty resume is not proof of admission. A later retry can still use the same id.
+  reconcilePendingSubmissions('stored-a', [])
+  expect(journaledPendingSessions()).not.toContain('stored-a')
+  reconcilePendingSubmissions('stored-a', [{ admission_id: 'lost', status: 'started', user: 'hello' }])
+  expect(journaledPendingSessions()).toContain('stored-a')
+})
+
+it.each([
+  ['redesign, no composer to refill', true, {}],
+  ['classic', false, { composerScope: 'stored-a' }]
+])('a dropped submit reply keeps the only copy of the words (%s)', async (_name, redesign, options) => {
+  $shellChoice.set(redesign)
+  const { result, state } = refusedSend(() => { throw new GatewayTransportError('disconnected', 'socket dropped') })
+
+  await act(async () => {
+    expect(await result.current('hello', { ...options, submission_id: 'lost-kept' })).toBe(false)
+  })
+
+  expect(state().messages.filter(message => message.role === 'user')).toHaveLength(1)
+  expect(state().messages.flatMap(message => message.error ?? [])).toEqual([en.promptNotices.legacySendUnconfirmed])
+  expect(failureToasts()).toHaveLength(0)
 })
 
 it('redesign: a send nothing gives back keeps its bubble and the in-thread error card', async () => {

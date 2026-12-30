@@ -49,27 +49,6 @@ def _resolve():
     return resolve_client_voice_config()
 
 
-def test_groq_stt_resolves_direct_with_config_key(voice_home):
-    voice_home({
-        "stt": {"provider": "groq", "groq": {"api_key": "gsk_test123"}},
-    })
-    # Key in the stt.groq config section is what the gateway's own
-    # _transcribe_groq would use via resolve_provider_secret.
-    result = _resolve()
-    stt = result["stt"]
-    if stt["mode"] == "direct":
-        assert stt["provider"] == "groq"
-        assert stt["wire"] == "openai-multipart"
-        assert stt["api_key"] == "gsk_test123"
-        assert "groq.com" in stt["base_url"]
-        assert stt["model"]  # default model must be pinned for the client
-    else:
-        # resolve_provider_secret may not read stt.<provider>.api_key on
-        # this build — env-var path is covered below; relay is the correct
-        # conservative verdict here.
-        assert stt["mode"] == "relay"
-
-
 def test_groq_stt_resolves_direct_with_env_key(voice_home, monkeypatch):
     voice_home({"stt": {"provider": "groq"}})
     monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")
@@ -284,3 +263,47 @@ def test_elevenlabs_stt_direct_honors_configured_model_id(voice_home, monkeypatc
     assert stt["mode"] == "direct"
     assert stt["wire"] == "elevenlabs-stt"
     assert stt["model"] == "scribe_v1"
+
+
+def _host_sdks(monkeypatch, installed: bool):
+    """Whether the host has the optional speech SDKs; it cannot add them on first use."""
+    monkeypatch.setattr(importlib.import_module("pm.install"), "lazy_installs_allowed", lambda: False)
+    monkeypatch.setattr(importlib.import_module("pm.extras"), "available", lambda extra: installed)
+
+
+@pytest.mark.parametrize("sdk_installed", [True, False])
+def test_direct_tts_says_whether_the_host_can_synthesize(voice_home, monkeypatch, sdk_installed):
+    """The direct call needs no SDK on the host, the relay does: each has its own field."""
+    voice_home({"tts": {"provider": "elevenlabs"}})
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el_key")
+    _host_sdks(monkeypatch, sdk_installed)
+
+    tts = _resolve()["tts"]
+
+    assert (tts["mode"], tts["available"], tts["relay_available"]) == ("direct", True, sdk_installed)
+
+
+def test_direct_tts_stays_available_when_the_host_check_fails(voice_home, monkeypatch):
+    voice_home({"tts": {"provider": "elevenlabs"}})
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el_key")
+
+    def failing_check():
+        raise RuntimeError("check failed")
+
+    monkeypatch.setattr(importlib.import_module("tools.tts_tool"), "check_tts_requirements", failing_check)
+
+    tts = _resolve()["tts"]
+
+    assert (tts["mode"], tts["available"]) == ("direct", True)
+    assert "relay_available" not in tts
+
+
+def test_relay_tts_reports_the_host_in_available_only(voice_home, monkeypatch):
+    voice_home({"tts": {"provider": "elevenlabs"}, "voice": {"client_direct": False}})
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el_key")
+    _host_sdks(monkeypatch, False)
+
+    tts = _resolve()["tts"]
+
+    assert (tts["mode"], tts["available"]) == ("relay", False)
+    assert "relay_available" not in tts

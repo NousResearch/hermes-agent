@@ -588,7 +588,7 @@ Keep the outline to ~300 words. This is a starting point, not a finished post." 
 | `{issue.number}` | Issue number |
 | `{repository.full_name}` | `owner/repo` |
 | `{action}` | Event action (opened, closed, etc.) |
-| `{__raw__}` | Full JSON payload (truncated at 4000 chars) |
+| `{__raw__}` | Full JSON payload |
 | `{sender.login}` | GitHub user who triggered the event |
 
 ### The [SILENT] Pattern

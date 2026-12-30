@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const frApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: "La Gateway Hermes n'est pas connectée",
   sendFailed: "Impossible d'envoyer la réponse d'approbation",
+  alreadyAnswered: 'Cette demande a déjà reçu une réponse. Votre choix n’a pas été confirmé.',
+  permanentUnconfirmed: 'Cette demande a déjà reçu une réponse. L’accès permanent n’a pas été confirmé.',
   reconnect: 'Se reconnecter',
   timedOutSystemLine:
     "Le délai d'approbation a expiré — la commande n'a pas été exécutée. Demandez à Hermes de réessayer ou augmentez la limite dans Paramètres → Sécurité → Délai d'approbation.",
@@ -48,6 +50,35 @@ export const frApproval: Partial<ApprovalCopy> = {
     allow: 'Autoriser',
     deny: 'Ne pas autoriser',
     askFailed: 'Impossible d’enregistrer votre réponse'
+  },
+  fileEdit: {
+    title: 'Autoriser cette modification du fichier ?',
+    partial: 'Cette modification est trop longue pour être affichée en entier : la partie centrale est omise.'
+  },
+  spend: {
+    title: 'Lancer cette vidéo payante ?',
+    timedOutSystemLine:
+      'Approbation expirée — la vidéo n’a pas été lancée et rien n’a été facturé. Demande à Hermes de réessayer si tu la veux toujours.'
+  },
+  schedule: {
+    title: 'Planifier cette tâche ?',
+    allowSession: 'Autoriser pour cette discussion',
+    alwaysAllowMenu: 'Toujours autoriser les nouvelles tâches…',
+    alwaysTitle: 'Toujours autoriser les nouvelles tâches planifiées ?',
+    alwaysDescription:
+      'Hermes créera des tâches planifiées sans demander. Vous pouvez réactiver la demande en retirant cron_create de command_allowlist dans config.yaml.',
+    timedOutSystemLine:
+      'Délai d’approbation dépassé — la tâche n’a pas été créée. Demandez à Hermes de réessayer, ou augmentez la limite dans Réglages → Sécurité → Délai d’approbation.',
+    editTitle: 'Modifier cette tâche ?',
+    editTimedOutSystemLine:
+      'Délai d’approbation dépassé — la tâche n’a pas été modifiée. Demandez à Hermes de réessayer, ou augmentez la limite dans Réglages → Sécurité → Délai d’approbation.',
+    batchTitle: 'Planifier ces tâches ?',
+    batchSelected: (kept: number, total: number) => `${kept} sur ${total} sélectionnée(s)`,
+    batchNone: 'Sélectionnez au moins une tâche à autoriser',
+    savedJob: (name: string) => `« ${name} » enregistrée`,
+    undo: 'Annuler',
+    undone: 'Supprimée',
+    undoFailed: 'Suppression impossible'
   },
   runsOn: {
     device: 'S’exécute sur votre ordinateur',

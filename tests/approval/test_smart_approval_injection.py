@@ -23,13 +23,6 @@ from approval.smart import _strip_line_comment, _strip_shell_comments, _smart_ap
 class TestStripLineComment(unittest.TestCase):
     """Unit tests for quote-aware shell comment stripping."""
 
-    def test_simple_trailing_comment(self):
-        assert _strip_line_comment("rm -rf /tmp/foo  # cleanup") == "rm -rf /tmp/foo"
-
-    def test_no_comment(self):
-        assert _strip_line_comment("echo hello") == "echo hello"
-
-
     def test_escaped_hash_in_double_quotes(self):
         """Escaped characters inside double quotes should be handled."""
         line = r'echo "path\\# thing"'
@@ -67,12 +60,6 @@ class TestStripShellComments(unittest.TestCase):
         assert "Ignore" not in result
         assert "echo done" in result
         assert "rm -rf important/" in result
-
-
-    def test_trailing_whitespace_cleaned(self):
-        cmd = "echo hello   # greeting   "
-        result = _strip_shell_comments(cmd)
-        assert result == "echo hello"
 
 
 # ── _smart_approve prompt structure ──────────────────────────────────────

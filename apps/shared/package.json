@@ -31,6 +31,7 @@
     "./profile-id": "./src/profile-id.ts",
     "./prompt-history": "./src/node/prompt-history.ts",
     "./prompt-suggestion": "./src/prompt-suggestion.ts",
+    "./provider-auth-health": "./src/provider-auth-health.ts",
     "./provider-names": "./src/provider-names.ts",
     "./reasoning-effort": "./src/reasoning-effort.ts",
     "./reconnect-backoff": "./src/reconnect-backoff.ts",
@@ -38,6 +39,7 @@
     "./slash": "./src/slash.ts",
     "./slash-input": "./src/slash-input.ts",
     "./slash-score": "./src/slash-score.ts",
+    "./text-clip": "./src/text-clip.ts",
     "./theme-presets": "./src/theme-presets.ts",
     "./usage-tick": "./src/usage-tick.ts"
   },

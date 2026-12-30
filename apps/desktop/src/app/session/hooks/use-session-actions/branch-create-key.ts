@@ -10,6 +10,7 @@ interface BranchCreateKeyInput {
   parentStoredId: null | string
   profile?: null | string
   sourceSessionId: null | string
+  throughMessageId?: number
 }
 
 const branchMessagesFingerprint = (messages: BranchMessage[]): string =>
@@ -26,7 +27,8 @@ export function branchCreateKey({
   ownerRoute,
   parentStoredId,
   profile,
-  sourceSessionId
+  sourceSessionId,
+  throughMessageId
 }: BranchCreateKeyInput): string {
   return JSON.stringify({
     branchCount: branchCount ?? null,
@@ -36,6 +38,7 @@ export function branchCreateKey({
     ownerProfile: ownerRoute?.profile || null,
     parentStoredId,
     profile: profile?.trim() || null,
-    sourceSessionId
+    sourceSessionId,
+    throughMessageId: throughMessageId ?? null
   })
 }

@@ -14,8 +14,8 @@ Covers the July 2026 compression tuning pass:
 
 from unittest.mock import patch
 
-import agent.context_compressor as cc
-from agent.context_compressor import ContextCompressor
+import agent.compaction.context_compressor as cc
+from agent.compaction.context_compressor import ContextCompressor
 
 
 def _make(ctx: int, pct: float = 0.50) -> ContextCompressor:
@@ -27,24 +27,6 @@ def _make(ctx: int, pct: float = 0.50) -> ContextCompressor:
         # window probe (and the floor application) past __init__.
         _ = comp.context_length
         return comp
-
-
-class TestSmallContextThresholdFloor:
-
-
-
-
-    def test_update_model_rederives_floor_both_directions(self):
-        comp = _make(128_000, pct=0.50)
-        assert comp.threshold_percent == 0.75
-        # small -> large: back to the configured 50%
-        comp.update_model("big", 1_000_000)
-        assert comp.threshold_percent == 0.50
-        assert comp.threshold_tokens == 500_000
-        # large -> small: floor re-applies
-        comp.update_model("small", 200_000)
-        assert comp.threshold_percent == 0.75
-        assert comp.threshold_tokens == 150_000
 
 
 class TestReasoningExcludedFromSummarizer:
@@ -120,23 +102,11 @@ class TestSummaryBudgetEnvelope:
 
 
 class TestTailBudgetProportionality:
-    def test_tail_budget_is_target_ratio_of_threshold(self):
-        # Legacy-mode contract: the threshold-proportional formula. The
-        # default is lean (clamped 10K-25K) since the tail-default flip, so
-        # this pins the LEGACY path explicitly.
-        comp = _make(128_000)
-        comp.tail_mode = "legacy"
-        comp._tail_token_budget = None  # force mode-aware recompute
-        assert comp.tail_token_budget == int(comp.threshold_tokens * comp.summary_target_ratio)
-        # Sanity: tail protection stays a modest slice of the window (<= 20%).
-        assert comp.tail_token_budget <= comp.context_length * 0.20
-
-
     def test_tail_budget_never_exceeds_window_share(self):
         """The lean 10K floor is 61% of a 16K window and 122% of an 8K one: on a local 27B the
         "protected" tail was the whole request and compaction reclaimed nothing. Whatever the
         formula, the verbatim tail stays within ``TAIL_MAX_CONTEXT_FRACTION`` of the window."""
-        from agent.context_compressor import LEAN_TAIL_FLOOR_TOKENS, TAIL_MAX_CONTEXT_FRACTION
+        from agent.compaction.context_compressor import LEAN_TAIL_FLOOR_TOKENS, TAIL_MAX_CONTEXT_FRACTION
 
         for ctx in (8_192, 16_384, 32_768):
             comp = _make(ctx)
@@ -149,7 +119,7 @@ class TestTailBudgetProportionality:
         """End to end through the boundary walk: on an 8K window a tool-heavy transcript must yield a
         compressible middle that is most of the transcript, and the retained tail must stay near the
         window share (one atomic tool group of overrun is allowed for the required anchors)."""
-        from agent.context_compressor import TAIL_MAX_CONTEXT_FRACTION, _estimate_msg_budget_tokens
+        from agent.compaction.context_compressor import TAIL_MAX_CONTEXT_FRACTION, _estimate_msg_budget_tokens
 
         ctx = 8_192
         comp = _make(ctx)

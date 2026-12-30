@@ -82,6 +82,78 @@ def test_route_fallback_is_fenced_to_the_profile_namespace(two_profiles):
     assert roster() == {"default-conv": 1}
 
 
+@pytest.fixture()
+def opened(monkeypatch):
+    """The profiles whose store a roster call opened."""
+    from contextlib import contextmanager
+
+    from tui_gateway import server
+    seen, real = [], server._profile_db
+
+    @contextmanager
+    def spy(params=None, **kwargs):
+        seen.append((params or {}).get("profile") or "launch")
+        with real(params, **kwargs) as db:
+            yield db
+
+    monkeypatch.setattr(server, "_profile_db", spy)
+    return seen
+
+
+def _child(subagent_id, parent, home):
+    from agent.subagents.child_run import _register_child
+    _register_child(
+        SimpleNamespace(_subagent_id=subagent_id, _delegate_depth=1, _parent_session_id=parent,
+                        _session_db=SimpleNamespace(db_path=Path(home) / "state.db")),
+        None, "task", owner_session_id=None, owner_transport=None, owner_session_record=None)
+
+
+def _subagents(profile=None):
+    from tui_gateway import server
+    resp = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "subagent.roster",
+                                  "params": {"profile": profile} if profile else {}})
+    return {e["session_id"]: e["subagents"] for e in resp["result"]["sessions"]}
+
+
+def test_a_profile_without_children_is_answered_without_opening_its_store(two_profiles, opened):
+    from tui_gateway import server
+    _child("c-launch", "default-conv", server._hermes_home)
+
+    assert _subagents("bot2") == {} and opened == []
+    assert _subagents() == {"default-conv": 1} and opened == ["launch"]
+
+    # The profile's first child is reported by the very next call: nothing about the idle answer is remembered.
+    _child("c-bot2", "bot2-conv", server._hermes_home / "profiles" / "bot2")
+    assert _subagents("bot2") == {"bot2-conv": 1} and opened == ["launch", "bot2"]
+
+
+def test_a_background_process_still_opens_every_profiles_store(two_profiles, opened):
+    """A process names no home, so an idle-looking profile must still be asked whether the process is its own."""
+    spawn, roster = two_profiles
+    spawn("proc_bot2", parent="bot2-conv")
+
+    assert roster("bot2") == {"bot2-conv": 1}
+    assert opened == ["bot2"]
+
+
+def test_a_profile_reached_through_a_link_still_reports_its_children(two_profiles, tmp_path, monkeypatch):
+    import hermes_constants
+    from tui_gateway import server
+    profiles = server._hermes_home / "profiles"
+    moved = tmp_path / "elsewhere" / "bot2"
+    moved.parent.mkdir()
+    (profiles / "bot2").rename(moved)
+    try:
+        (profiles / "bot2").symlink_to(moved, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks here")
+    monkeypatch.setattr(hermes_constants, "_HOME_KEY_CACHE", {})  # a process that started with the link in place
+    for n, home in enumerate((moved, profiles / "bot2")):  # stamped from either spelling of the home
+        _child(f"c{n}", "bot2-conv", home)
+
+    assert _subagents("bot2") == {"bot2-conv": 2}
+
+
 def test_child_task_labels_never_cross_profiles_even_with_colliding_session_ids(two_profiles):
     """Two on-disk homes in one process with a colliding session id: real ``_register_child`` children
     stay fenced to their own profile (across real Persistence, db_path wrappers, explicit profile

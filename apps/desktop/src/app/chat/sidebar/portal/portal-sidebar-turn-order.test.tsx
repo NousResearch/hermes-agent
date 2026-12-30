@@ -10,8 +10,12 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { getSession, type SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $portalAgentChatOrder, setAgentChatOrder } from '@/store/agent-sidebar-preferences'
-import { setSidebarOrdering } from '@/store/layout'
+import {
+  $portalAgentChatOrder,
+  $portalPinnedByActivity,
+  setAgentChatOrder
+} from '@/store/agent-sidebar-preferences'
+import { $pinnedSessionIds, setSidebarOrdering } from '@/store/layout'
 import {
   $portalAgentProjects,
   $portalProjectExpanded,
@@ -124,6 +128,8 @@ afterEach(() => {
   $portalProjectSessions.set({})
   $portalNoProjectPreviewSessions.set({})
   setSidebarOrdering('updated')
+  $portalPinnedByActivity.set(false)
+  $pinnedSessionIds.set([])
   deleteRuntimeSessionOwner('runtime')
   deleteRuntimeSessionOwner('fifth')
 })
@@ -423,3 +429,30 @@ it.each(['runtime', 'row'])(
     expect(on('a')).toEqual(['a older', 'a newer'])
   }
 )
+
+it('keeps Pinned Updated order stable when a merged running row is cloned from Home preview', () => {
+  const fourth = $sessions.get().find(row => row.id === 'fourth')!
+  $pinnedSessionIds.set(['second', 'fourth'])
+  $portalPinnedByActivity.set(true)
+  setPortalNoProjectPreviewSessions(owner, [{ ...fourth, is_running: true }])
+
+  const { container } = mount()
+  const pinnedTitles = () =>
+    [...container.querySelectorAll('[data-slot="pinned-section"] [data-slot="session-title"]')].map(
+      el => el.textContent
+    )
+
+  expect(pinnedTitles()).toEqual(['second', 'fourth'])
+
+  // A full refresh supplies `fourth` without `is_running` and a newer tool-write timestamp, so
+  // `mergeSidebarCandidateRows` clones it to retain `is_running: true`.
+  act(() =>
+    $sessions.set(
+      $sessions.get().map(row => (row.id === 'fourth' ? { ...row, last_active: now + 5 } : row))
+    )
+  )
+  expect(pinnedTitles()).toEqual(['second', 'fourth'])
+
+  act(() => $sessionStates.set({ ...$sessionStates.get(), fourth: createClientSessionState('fourth') }))
+  expect(pinnedTitles()).toEqual(['fourth', 'second'])
+})

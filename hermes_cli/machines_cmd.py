@@ -30,12 +30,15 @@ from hermes_cli.gateway_connections_ssh_transport import (
     validate_key_path,
     validate_ssh_target,
 )
+from hermes_cli.machine_facts import facts_probe_command, hardware_summary, parse_facts, split_probe_output
+from hermes_cli.machine_notes import HERMES_PRESENCE_SH, hermes_presence
+from terminal_backends.remote_common import login_shell_quote, posix_exec_command, unframe_exec_output
 from tools.user_device.machines import machine_target
 
 _PROBE_SCRIPT = (
     "uname -s; uname -m; hostname; "
-    "command -v hermes 2>/dev/null || true"
-)
+    "command -v hermes 2>/dev/null || true; "
+) + facts_probe_command() + f"; sh -c {login_shell_quote(HERMES_PRESENCE_SH)}"
 
 
 def _validate_port(port: object) -> int:
@@ -116,12 +119,13 @@ def _format_target(entry: dict[str, Any]) -> str:
 def _probe_summary(res: dict[str, Any]) -> str:
     if res["ok"]:
         hermes_note = f"hermes: {res['hermes_path']}" if res["hermes_installed"] else "hermes: not on PATH"
-        return f"{res['os']} {res['arch']} ({res['hostname']}) · {hermes_note}"
+        return f"{hardware_summary(res['facts'])} ({res['hostname']}) · {hermes_note}"
     return f"[{res['error_kind']}] {res['error']}"
 
 
 def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict[str, Any]:
-    """Non-interactive SSH reachability probe returning OS, arch, hostname, and remote Hermes path."""
+    """Non-interactive SSH reachability probe returning OS, arch, hostname, remote Hermes path and
+    the machine's ``facts`` (saved by the caller)."""
     endpoint = SshEndpoint(
         host=str(entry.get("host") or ""),
         user=str(entry.get("user") or ""),
@@ -135,7 +139,7 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
         ssh_binary = resolve_ssh_binary(require_mux=False)
     except SshReachError as exc:
         return {**base, "ok": False, "error_kind": exc.kind, "error": str(exc)}
-    args = build_exec_args(endpoint, _PROBE_SCRIPT, connect_timeout_s=timeout_s)
+    args = build_exec_args(endpoint, posix_exec_command(_PROBE_SCRIPT), connect_timeout_s=timeout_s)
     try:
         result = run_ssh(ssh_binary, args, timeout_s=timeout_s + 5.0)
     except _SshTimeout as exc:
@@ -144,7 +148,9 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
     if not result.ok:
         kind = classify_ssh_error(result.stderr)
         return {**base, "ok": False, "error_kind": kind, "error": ssh_error_message(kind, endpoint, result.stderr)}
-    lines = [line.strip() for line in result.stdout.splitlines()]
+    lines, fact_lines = split_probe_output(unframe_exec_output(result.stdout))
+    present = hermes_presence(lines[-1:])
+    lines = lines if present is None else lines[:-1]
     remote_os = lines[0] if len(lines) > 0 else ""
     arch = lines[1] if len(lines) > 1 else ""
     hostname = lines[2] if len(lines) > 2 else ""
@@ -157,7 +163,17 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
         "hostname": hostname,
         "hermes_installed": bool(hermes_path),
         "hermes_path": hermes_path,
+        "hermes_present": present,
+        "facts": parse_facts(remote_os, arch, hostname, fact_lines),
     }
+
+
+def probe_and_save_facts(entry: dict[str, Any]) -> dict[str, Any]:
+    """Probe *entry* and keep what it reported for new chats; an unreachable machine keeps its last facts."""
+    result = probe_ssh_machine(entry)
+    if result["ok"] and result["os"]:
+        store.save_machine_facts(entry, result["facts"], result["hermes_present"])
+    return result
 
 
 def _emit(payload: Any, *, as_json: bool, lines: list[str]) -> None:
@@ -182,14 +198,21 @@ def _cmd_list(args) -> int:
             "target": _format_target(entry),
             "primary": is_primary,
             "agent_exec": agent_exec,
+            "agent_tools_only": entry.get("agentToolsOnly") is True,
+            "description": entry.get("description", ""),
+            "facts": entry.get("facts", {}),
         })
         flags = []
         if is_primary:
             flags.append("primary")
         if entry["kind"] == "ssh":
             flags.append("agent:on" if agent_exec else "agent:off")
+            if entry.get("agentToolsOnly"):
+                flags.append("tools only")
         suffix = f"  [{', '.join(flags)}]" if flags else ""
         lines.append(f"{entry['id']:<18} {entry['kind']:<7} {_format_target(entry)}{suffix}")
+        details = [hardware_summary(entry.get("facts")), entry.get("description", "")]
+        lines.extend(f"{'':<18} {detail}" for detail in details if detail)
     _emit({"primary": reg["primary"], "machines": rows}, as_json=args.json, lines=lines)
     return 0
 
@@ -206,6 +229,7 @@ def _cmd_add(args) -> int:
         "kind": "ssh",
         "label": args.label,
         "agentExec": not args.no_agent,
+        "description": args.description,
         **target,
     }
     if key_path:
@@ -215,7 +239,7 @@ def _cmd_add(args) -> int:
     if args.remote_profile:
         payload["remoteProfile"] = args.remote_profile
     entry, _reg = store.save_connection(payload)
-    probe = None if args.no_test else probe_ssh_machine(entry)
+    probe = None if args.no_test else probe_and_save_facts(entry)
     out = {"saved": entry, "probe": probe}
     lines = [
         f"Saved machine {entry['id']} ({entry['label']}) -> {_format_target(entry)} "
@@ -254,6 +278,19 @@ def _cmd_set_agent(args, *, allow: bool) -> int:
     return 0
 
 
+def _cmd_describe(args) -> int:
+    entry = _resolve_entry(args.name)
+    if entry["kind"] != "ssh":
+        raise ConnectionStoreError(f'Machine "{entry["label"]}" is {entry["kind"]}, not an SSH machine.')
+    updated, _reg = store.save_connection({"id": entry["id"], "kind": "ssh", "label": entry["label"],
+                                           "description": args.text})
+    text = updated.get("description", "")
+    _emit({"machine": updated}, as_json=args.json,
+          lines=[f"{updated['id']}: {text}" if text else f"Description removed from {updated['id']}.",
+                 "New chats see the change."])
+    return 0
+
+
 def _cmd_test(args) -> int:
     if args.name:
         entries = [_resolve_entry(args.name)]
@@ -265,7 +302,7 @@ def _cmd_test(args) -> int:
         if not entries:
             _emit({"results": []}, as_json=args.json, lines=["No SSH machines saved."])
             return 0
-    results = [probe_ssh_machine(entry) for entry in entries]
+    results = [probe_and_save_facts(entry) for entry in entries]
     lines = []
     for res in results:
         tag = "OK  " if res["ok"] else "FAIL"
@@ -286,6 +323,7 @@ def register_cli(parser) -> None:
     p_add = subs.add_parser("add", help="Add an SSH machine to the shared registry")
     p_add.add_argument("label", help="Unique machine name (e.g. devbox, homelab)")
     p_add.add_argument("target", help="SSH destination (ssh://[user@]host[:port] or [user@]host[:port])")
+    p_add.add_argument("--description", default="", help="What to use it for; the agent reads this (max 200 characters)")
     p_add.add_argument("--key", default="", help="Path to an SSH private key")
     p_add.add_argument("--port", type=int, default=None, help="SSH port (overrides port in target)")
     p_add.add_argument("--hermes-path", default="", help="Path to hermes on the remote machine")
@@ -298,7 +336,12 @@ def register_cli(parser) -> None:
     p_rm.add_argument("name", help="Machine id or label")
     add_json_flag(p_rm, "Output JSON")
 
-    p_test = subs.add_parser("test", aliases=["check"], help="Test SSH reachability for saved machine(s)")
+    p_describe = subs.add_parser("describe", help="Tell the agent what a saved SSH machine is for")
+    p_describe.add_argument("name", help="Machine id or label")
+    p_describe.add_argument("text", help='Description (max 200 characters); "" removes it')
+    add_json_flag(p_describe, "Output JSON")
+
+    p_test = subs.add_parser("test", aliases=["check"], help="Test SSH reachability and refresh the hardware facts the agent sees")
     p_test.add_argument("name", nargs="?", default=None, help="Machine id or label (omit to test all SSH machines)")
     add_json_flag(p_test, "Output JSON")
 
@@ -317,6 +360,7 @@ _ACTION_HANDLERS = {
     "add": _cmd_add,
     "remove": _cmd_remove,
     "rm": _cmd_remove,
+    "describe": _cmd_describe,
     "test": _cmd_test,
     "check": _cmd_test,
     "allow": lambda args: _cmd_set_agent(args, allow=True),

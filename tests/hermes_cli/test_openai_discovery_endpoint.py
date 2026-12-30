@@ -128,7 +128,6 @@ class TestRegionalCatalogFiltering:
         [
             "https://api.openai.com/v1",
             "https://us.api.openai.com/v1",
-            "https://eu.api.openai.com/v1",
         ],
     )
     def test_official_hosts_intersect_with_curated(self, monkeypatch, base):

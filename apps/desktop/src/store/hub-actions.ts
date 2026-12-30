@@ -1,5 +1,6 @@
 import { atom, map } from 'nanostores'
 
+import { getApiRequestConnection, getApiRequestProfile } from '@/api/client'
 // The Capabilities Skills-list query key, imported rather than re-spelled so a
 // hub (un)install updates the Skills tab, not just the hub.
 import { SKILLS_QUERY_KEY } from '@/app/capabilities/skills/skills-data'
@@ -15,8 +16,9 @@ import { translateNow } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import { upsertDesktopActionTask } from '@/store/activity'
-import { notify, notifyError } from '@/store/notifications'
+import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import type { SkillHubScanFinding } from '@/types/skill-hub'
 
 const POLL_MS = 1200
 
@@ -137,16 +139,31 @@ async function runHubAction(
     // the unchanged skills list as "install did nothing" (Aug 2026 report).
     // The last log lines carry the subprocess's actual error.
     if (exitCode !== null && exitCode !== 0) {
-      const lines = $hubActions.get()[key]?.lines ?? []
+      const log = $hubActions.get()[key]?.lines ?? []
+      const start = newestAttemptStart(log, started.name)
+      const lines = log.slice(start)
+      const detail = lines.slice(-3).join('\n').trim()
       const blocked = parseInstallBlocked(lines)
 
       if (blocked) {
-        throw new HubInstallBlockedError(key, blocked.findings, blocked.unverified, hubActionFailureDetail(lines))
+        throw new HubInstallBlockedError(
+          key,
+          blocked.findings,
+          blocked.unverified,
+          detail,
+          scanReport(lines, start > 0),
+          profile
+        )
       }
 
-      const detail = hubActionFailureDetail(lines)
+      // Path refusals follow scan provenance. Show the actual refusal, not the scanner's rule list.
+      const prefix = 'Installation blocked: '
+      const refusal = lines
+        .findLast(line => line.startsWith(prefix))
+        ?.slice(prefix.length)
+        .trim()
 
-      throw new Error(detail || `Action exited with code ${exitCode}`)
+      throw new Error(refusal || detail || `Action exited with code ${exitCode}`)
     }
   } catch (err) {
     // A profile switch points the next poll at the new backend, which 404s the
@@ -170,7 +187,19 @@ async function runHubAction(
 }
 
 export function installHubSkill(identifier: string, profile?: ProfileScope): Promise<void> {
-  return runHubAction(identifier, 'install', () => installSkillFromHub(identifier, profile), profile)
+  const scope = pinScope(profile)
+
+  return runHubAction(identifier, 'install', () => installSkillFromHub(identifier, scope), scope)
+}
+
+/** Resolve the ambient half of a scope now, so the install, its status polls and a later "View scan"
+ *  all reach one backend even if the active connection changes in between. */
+function pinScope(scope: ProfileScope): ProfileScope {
+  if (scope && typeof scope === 'object') {
+    return scope
+  }
+
+  return { connectionId: getApiRequestConnection(), profile: scope === undefined ? getApiRequestProfile() : scope }
 }
 
 export function uninstallHubSkill(identifier: string, name: string, profile?: ProfileScope): Promise<void> {
@@ -206,44 +235,8 @@ const INSTALL_BLOCKED_UNVERIFIED_RE = /never\s+installs\s+unverified/i
 const INSTALL_BLOCKED_LEGACY_RE =
   /Installation blocked:.*?\((?<source>[a-z_-]+) source \+ (?<verdict>[a-z_]+) verdict, (?<findings>\d+) findings?\)/i
 
-const ACTION_RUN_STARTED_RE = /^===\s+\S+\s+started\b/
-
-/** Action logs keep earlier runs under the same name; slice to the lines after
- *  the last `=== <name> started` marker so a prior refusal never leaks into the
- *  current run's toast. */
-function latestActionRunLines(lines: readonly string[]): readonly string[] {
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    if (ACTION_RUN_STARTED_RE.test(lines[i])) {
-      return lines.slice(i + 1)
-    }
-  }
-
-  return lines
-}
-
-/** The CLI prints scan provenance (`rules: unpinned_pip_install`) on the line
- *  before a path refusal. Toasts must use the block line from the current run,
- *  not an older run or the provenance tail. */
-export function hubActionFailureDetail(lines: readonly string[]): string {
-  const recent = latestActionRunLines(lines)
-  const text = recent.join('\n')
-  const blocked = text.match(/Installation blocked:\s*([^\n]+)/i)
-
-  if (blocked?.[1]?.trim()) {
-    return blocked[1].trim()
-  }
-
-  const notInstalled = text.match(/Not installed:\s*([\s\S]+)/i)
-
-  if (notInstalled?.[1]) {
-    return notInstalled[1].replace(/\s+/g, ' ').trim()
-  }
-
-  return recent.slice(-3).join('\n').trim()
-}
-
 export function parseInstallBlocked(lines: readonly string[]): { findings: number; unverified: boolean } | null {
-  const text = latestActionRunLines(lines).join('\n')
+  const text = lines.join('\n')
   const current = text.match(INSTALL_BLOCKED_CURRENT_RE)
 
   if (current?.groups) {
@@ -262,12 +255,45 @@ export function parseInstallBlocked(lines: readonly string[]): { findings: numbe
   return { findings: Number(legacy.groups.findings), unverified: legacy.groups.source !== 'official' }
 }
 
+const ATTEMPT_STAMP_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ===$/
+
+/** Index just past the header of the newest attempt, or 0 when the log tail holds none. The gateway
+ *  appends every run of an action to one log (`_spawn_hermes_action`), so its tail can open with
+ *  earlier attempts. Skill text in the log can wrap into a copy of the header, but never after an
+ *  empty line; the gateway always writes one first. When in doubt, keep more: never hide a finding. */
+function newestAttemptStart(lines: readonly string[], action: string): number {
+  const prefix = `=== ${action} started `
+
+  return (
+    lines.findLastIndex(
+      (line, index) =>
+        line.startsWith(prefix) &&
+        ATTEMPT_STAMP_RE.test(line.slice(prefix.length)) &&
+        // Not trimmed: skill text can produce a line of spaces. Nothing is lost above a first line.
+        (index === 0 || lines[index - 1] === '')
+    ) + 1
+  )
+}
+
+/** The CLI's scan report (`tools/skills_guard.py::format_scan_report`), one row per finding, through
+ *  the end of the attempt. With the attempt's start cut off by the log tail every line is kept: its
+ *  report heading may be gone too, and wrapped finding text can look like one. */
+function scanReport(attempt: readonly string[], complete: boolean): string {
+  const start = complete ? attempt.findIndex(line => line.startsWith('Scan: ')) : 0
+
+  return attempt.slice(Math.max(start, 0)).join('\n').trim()
+}
+
 export class HubInstallBlockedError extends Error {
   constructor(
     readonly identifier: string,
     readonly findings: number,
     readonly unverified: boolean,
-    detail: string
+    detail: string,
+    /** Kept out of `message`, which the install-link dialog prints inline. */
+    readonly report = detail,
+    /** Where the install ran, so "View scan" scans on that backend. */
+    readonly scope?: ProfileScope
   ) {
     super(detail)
     this.name = 'HubInstallBlockedError'
@@ -276,12 +302,7 @@ export class HubInstallBlockedError extends Error {
 
 /** Toast for a failed hub action: a blocked install explains the scan gate and
  *  offers "View scan"; anything else keeps the generic summary + raw tail. */
-export function notifyHubActionFailed(
-  err: unknown,
-  fallbackTitle: string,
-  skillName?: string,
-  profile?: ProfileScope
-): void {
+export function notifyHubActionFailed(err: unknown, fallbackTitle: string, skillName?: string): void {
   if (!(err instanceof HubInstallBlockedError)) {
     notifyError(err, fallbackTitle)
 
@@ -294,20 +315,63 @@ export function notifyHubActionFailed(
     kind: 'error',
     title: translateNow('skills.hub.installBlockedTitle', name),
     message: translateNow('skills.hub.installBlockedMessage', err.findings, err.unverified),
-    detail: err.message || undefined,
+    detail: err.report || undefined,
     action: {
       label: translateNow('skills.hub.viewScan'),
-      onClick: () =>
-        void scanSkillHub(err.identifier, typeof profile === 'object' ? profile?.profile : profile)
-          .then(scan =>
-            notify({
-              kind: 'warning',
-              title: translateNow('skills.hub.installBlockedTitle', name),
-              message: scan.summary,
-              detail: scan.findings.map(f => `${f.severity}: ${f.description}`).join('\n') || undefined
-            })
-          )
-          .catch(scanErr => notifyError(scanErr, translateNow('skills.hub.scanFailed')))
+      onClick: () => void showScan(err, name)
     }
   })
+}
+
+/** Scan the blocked skill again in one toast: progress first, then the findings or the error.
+ *  Dismissing the progress drops the outcome. */
+async function showScan(blocked: HubInstallBlockedError, name: string): Promise<void> {
+  let dismissed = false
+
+  const id = notify({
+    kind: 'info',
+    title: name,
+    message: translateNow('skills.hub.scanning'),
+    // Stay where the blocked toast was, for as long as the scan takes.
+    placement: 'default',
+    durationMs: 0,
+    // Sending a message or opening a chat clears the other toasts; the scan is still running. Its
+    // outcome replaces this toast without the flag, so it clears like any other.
+    persistent: true,
+    // Not called when the outcome replaces this toast in place.
+    onDismiss: () => {
+      dismissed = true
+    }
+  })
+
+  try {
+    const scan = await scanSkillHub(blocked.identifier, blocked.scope)
+
+    if (dismissed) {
+      return
+    }
+
+    notify({
+      id,
+      kind: 'warning',
+      title: translateNow('skills.hub.installBlockedTitle', name),
+      message: scan.summary,
+      detail: scan.findings.map(findingRow).join('\n') || undefined,
+      detailOpen: true
+    })
+  } catch (error) {
+    if (dismissed) {
+      return
+    }
+
+    // A refused Nous login shows its own sign-in prompt instead of this toast.
+    if (notifyError(error, translateNow('skills.hub.scanFailed'), { id }) !== id) {
+      dismissNotification(id)
+    }
+  }
+}
+
+/** A finding about the whole skill rather than one line has line 0. */
+function findingRow({ description, file, line, severity }: SkillHubScanFinding): string {
+  return `${severity.toUpperCase()} ${line ? `${file}:${line}` : file}: ${description}`
 }

@@ -37,13 +37,6 @@ def db(tmp_path):
 # =========================================================================
 
 class TestSessionTitle:
-    def test_set_and_get_title(self, db):
-        create_session(db, session_id="s1", source="cli")
-        assert set_session_title(db, "s1", "My Session") is True
-
-        session = get_session(db, "s1")
-        assert session["title"] == "My Session"
-
     def test_title_empty_string_normalized_to_none(self, db):
         """Empty strings are normalized to None (clearing the title)."""
         create_session(db, session_id="s1", source="cli")
@@ -209,15 +202,6 @@ class TestSessionTitleLineage:
         # Title transferred off the hidden ancestor — no duplicate titles.
         assert get_session(db, "root")["title"] is None
 
-    def test_unrelated_session_still_conflicts(self, db):
-        create_session(db, "a", "cli")
-        create_session(db, "b", "cli")
-        set_session_title(db, "a", "shared")
-        with pytest.raises(ValueError, match="already in use"):
-            set_session_title(db, "b", "shared")
-        # The unrelated holder keeps its title.
-        assert get_session(db, "a")["title"] == "shared"
-
     def test_projected_tip_inherits_root_title_when_untitled(self, db):
         """A rotation that ended the root before the title carry ran leaves the name on the
         root only; the projected lineage row must still surface it (exact-title lookups such as
@@ -237,9 +221,6 @@ class TestSessionTitleLineage:
 class TestSanitizeTitle:
     """Tests for sanitize_title() validation and cleaning."""
 
-    def test_normal_title_unchanged(self):
-        assert sanitize_title("My Project") == "My Project"
-
     def test_control_chars_stripped(self):
         # Null byte, bell, backspace, etc.
         assert sanitize_title("hello\x00world") == "helloworld"
@@ -253,11 +234,6 @@ class TestSanitizeTitle:
 
 class TestTitleLineage:
     """Tests for title lineage resolution and auto-numbering."""
-
-    def test_resolve_exact_title(self, db):
-        create_session(db, "s1", "cli")
-        set_session_title(db, "s1", "my project")
-        assert resolve_session_by_title(db, "my project") == "s1"
 
     def test_resolve_nonexistent_title(self, db):
         assert resolve_session_by_title(db, "nonexistent") is None

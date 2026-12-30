@@ -224,7 +224,7 @@ def finish_interactive_config_save(path: Path) -> None:
             os.chmod(path, 0o600)
 
 
-def drop_other_access(path: Path) -> None:
+def drop_other_access(path: Path, *, in_containers: bool = False) -> None:
     """Strip world bits from a just-written config file (#59726).
 
     The round-trip writers carry the file's existing mode across the atomic replace, so a
@@ -232,9 +232,12 @@ def drop_other_access(path: Path) -> None:
     ``save_config``. Writers that bypass ``FileBackend.write_path`` (migrations, restores,
     clones) call this after their own write. Only the "other" bits go: group bits and setgid stay for shared-group homes.
     Managed installs and containers keep their deliberate modes, as in ``config._secure_file``.
+    ``in_containers`` narrows there too, unless ``HERMES_SKIP_CHMOD`` is set: for a copy Hermes made
+    itself, which no mount or other service user needs world access to.
     """
     from hermes_constants import _container_or_chmod_skipped
-    if file_mode_manager(path) is not None or _container_or_chmod_skipped():
+    skipped = os.environ.get("HERMES_SKIP_CHMOD") if in_containers else _container_or_chmod_skipped()
+    if file_mode_manager(path) is not None or skipped:
         return
     try:
         mode = path.stat().st_mode & 0o7777

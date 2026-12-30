@@ -15,7 +15,7 @@ import time
 import zipfile
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -23,7 +23,9 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from hermes_cli.config import redact_key
 from hermes_cli.config_backend import ConfigBackendUnavailable, require_file_tooling
+from hermes_cli.profile_env import is_process_home
 from hermes_cli.web_deps import late
+from hermes_cli.web_server_dashboard import _invalidate_plugins_hub_cache
 from hermes_cli.web_server_files import _path_is_under
 from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
@@ -91,6 +93,17 @@ async def list_pairing(profile: Optional[str] = None):
     return {"pending": await asyncio.to_thread(store.list_pending), "approved": store.list_approved()}
 
 
+async def _pairing_change(profile: Optional[str], change: Callable[[], Any]) -> Any:
+    """Run a grant or revoke in its profile's scope, because it is mirrored into that profile's own
+    ``.env`` allowlist and live bots (#77490). The launch profile, named or not, runs without one: its
+    scope reads ``.env`` ahead of the process env and would miss a user only the live bot still lists."""
+    requested = (profile or "").strip()
+    home = _resolve_profile_dir(requested) if requested and requested.lower() != "current" else get_hermes_home()
+    if is_process_home(home):
+        return await asyncio.to_thread(change)
+    return await config_scoped_to_thread(profile, change)
+
+
 @router.post("/api/pairing/approve")
 async def approve_pairing(body: PairingApprove):
     store = _pairing_store(body.profile)
@@ -102,11 +115,14 @@ async def approve_pairing(body: PairingApprove):
     if not platform or not target:
         raise HTTPException(status_code=400, detail="platform and request_id or code are required")
 
+    from gateway.pairing import PairingStoreUnreadableError
+
     by_request_id = bool(body.request_id) or store.looks_like_request_id(target)
-    if by_request_id:
-        result = await asyncio.to_thread(store.approve_request, platform, target)
-    else:
-        result = await asyncio.to_thread(store.approve_code, platform, target.upper())
+    approve = store.approve_request if by_request_id else store.approve_code
+    try:
+        result = await _pairing_change(body.profile, lambda: approve(platform, target if by_request_id else target.upper()))
+    except PairingStoreUnreadableError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result:
         return {"ok": True, "user": result}
     # Lockout only gates the code path — a stale request id must not surface
@@ -126,7 +142,7 @@ async def revoke_pairing(body: PairingRevoke):
     platform = (body.platform or "").lower().strip()
     if not platform or not body.user_id:
         raise HTTPException(status_code=400, detail="platform and user_id are required")
-    if await asyncio.to_thread(store.revoke, platform, body.user_id):
+    if await _pairing_change(body.profile, lambda: store.revoke(platform, body.user_id)):
         return {"ok": True}
     raise HTTPException(status_code=404, detail=f"User {body.user_id} not found in approved list for {platform}.")
 
@@ -520,6 +536,8 @@ _MEMORY_FILES = (("MEMORY.md", "memory"), ("USER.md", "user"))
 @router.get("/api/memory")
 async def get_memory_status(profile: Optional[str] = None):
     def _run():  # load_config(), stats and discovery are disk reads — off-loop
+        from approval import write_approval as wa
+
         cfg = load_config()
         mem = cfg.get("memory")
         active = _normalize_memory_provider_name(mem.get("provider")) if isinstance(mem, dict) else ""
@@ -528,7 +546,8 @@ async def get_memory_status(profile: Optional[str] = None):
         for fname, key in _MEMORY_FILES:
             path = mem_dir / fname
             files[key] = path.stat().st_size if path.exists() else 0
-        return {"active": active, "providers": _discover_memory_provider_statuses(), "builtin_files": files}
+        return {"active": active, "providers": _discover_memory_provider_statuses(),
+                "builtin_files": files, "pending_count": wa.pending_count(wa.MEMORY)}
 
     return await config_scoped_to_thread(profile, _run)
 
@@ -538,7 +557,7 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
     provider = _normalize_memory_provider_name(body.provider)
 
     def _run():
-        # Readiness resolves through load_config()/_discover_memory_provider_statuses(), so it
+        # Readiness resolves through load_config()/_named_memory_provider_status(), so it
         # MUST run inside the scope: outside it a provider configured only in the target profile
         # reads as "not ready" (refused) and one configured only in the launch profile reads as
         # ready and gets written into the target as a broken setting.
@@ -550,6 +569,7 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
                 cfg["memory"] = {}
             cfg["memory"]["provider"] = provider
             save_config(cfg)
+        _invalidate_plugins_hub_cache()
         return {"ok": True, "active": provider}
 
     return await asyncio.to_thread(_run)

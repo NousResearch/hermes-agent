@@ -133,7 +133,7 @@ def _(rid, params: dict) -> dict:
     record_desktop_update(
         outcome=params.get("outcome"), failed_stage=params.get("failed_stage"),
         duration_ms=params.get("duration_ms"), mechanism=params.get("mechanism"),
-        from_commit_date=params.get("from_commit_date"),
+        from_commit_date=params.get("from_commit_date"), failure_class=params.get("failure_class"),
     )
     return _ok(rid, {"ok": True})
 # ---- end v4 reliability ----

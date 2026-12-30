@@ -147,3 +147,23 @@ def test_native_quote_at_a_mismatched_position_is_left_as_quoted():
     event = _make_adapter()._build_message_event(msg, MessageType.TEXT)
 
     assert event.reply_to_text == "the changelog"
+
+
+def test_quote_from_rich_message_uses_only_the_selected_rich_texts():
+    """Bot API 10.4: a quote chosen from a rich message has empty ``text`` and the selection in ``rich_texts``
+    (kept in ``api_kwargs`` by PTB). A line quoted from a cron report still carries the report's header."""
+    from types import MappingProxyType
+
+    from gateway.platforms.event import MessageType
+
+    def quoted(first_line):
+        msg = _make_message(text="mark this one as done", reply_to_text="")
+        msg.reply_to_message.api_kwargs = {"rich_message": {"blocks": [
+            {"type": "paragraph", "text": first_line},
+            {"type": "paragraph", "text": [{"type": "bold", "text": "Item B"}, ": rotate keys"]}]}}
+        msg.quote = SimpleNamespace(text="", position=19, api_kwargs=MappingProxyType({
+            "rich_texts": [[{"type": "bold", "text": "Item B"}, ": rotate keys"]]}))
+        return _make_adapter()._build_message_event(msg, MessageType.TEXT).reply_to_text
+
+    assert quoted("Item A: deploy fix") == "Item B: rotate keys"
+    assert quoted("Cronjob Response: ops") == "Cronjob Response: ops\n…\nItem B: rotate keys"

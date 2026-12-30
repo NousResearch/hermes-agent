@@ -1,9 +1,9 @@
 name: tinyasr-stt
 title: TinyASR (local)
 repo: https://github.com/yarik1390/tinyasr-hermes-stt
-sha: d2bc2a47786f5683f60692cb0192c0dc4c435044
+sha: 2ddb1fe1cda720edda57e708efce92c78daef3d0
 subdir: plugin
-docs_url: https://github.com/yarik1390/tinyasr-hermes-stt/tree/d2bc2a47786f5683f60692cb0192c0dc4c435044#readme
+docs_url: https://github.com/yarik1390/tinyasr-hermes-stt/tree/2ddb1fe1cda720edda57e708efce92c78daef3d0#readme
 version: "0.1.0"
 requires_hermes: ">=1.1.2"
 maintainer: yarik1390
@@ -19,6 +19,7 @@ description: >-
 known_issues:
   - Requires FFmpeg and one explicit setup with the release executable per profile.
   - File transcription only, with a ten-minute limit per input.
+  - Version 0.1.0 has prebuilt engines for Linux x64/ARM64 and Windows x64. macOS users build the engine from source.
 capabilities:
   provides_tools: []
   provides_hooks: []

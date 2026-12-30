@@ -1853,13 +1853,9 @@ class GatewayBusySessionMixin:
 
     async def _handle_suggestions_command(self, event: MessageEvent) -> str:
         """/suggestions via the shared handler (origin = event source so jobs deliver back here)."""
-        from gateway.run import _command_origin_for_source
+        from gateway.session_commands import suggestions_prompt_reply
         try:
-            from hermes_cli.suggestions_cmd import handle_suggestions_command
-            return handle_suggestions_command(
-                (event.get_command_args() or "").strip(),
-                origin=_command_origin_for_source(event.source), surface="gateway",
-            )
+            return suggestions_prompt_reply(event)  # a local session's arguments are refused there
         except Exception as e:
             logger.debug("suggestions command failed: %s", e)
             return t("gateway.suggestions.failed", error=e)

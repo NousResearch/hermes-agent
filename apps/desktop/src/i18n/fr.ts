@@ -4331,7 +4331,7 @@ export const frOverrides = {
       '/learn':
         'Apprendre une skill réutilisable à partir de ce que vous décrivez (dossiers, URL, cette conversation, notes)',
       '/init': 'Générer ou mettre à jour les instructions de projet AGENTS.md à partir d’une analyse du dépôt',
-      '/suggestions': 'Examiner les automatisations suggérées (accepter/ignorer)',
+      '/suggestions': 'Examiner les automatisations suggérées',
       '/blueprint': 'Configurer une automatisation à partir d’un modèle',
       '/browser': 'Gérer le navigateur de l’agent [connect|disconnect|status]',
       '/palette': 'Ouvrir la palette de commandes floue (aussi Ctrl+P)',

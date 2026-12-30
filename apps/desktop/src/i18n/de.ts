@@ -4325,7 +4325,7 @@ export const deOverrides = {
       '/learn':
         'Einen wiederverwendbaren Skill aus allem lernen, was Sie beschreiben (Ordner, URLs, dieser Chat, Notizen)',
       '/init': 'AGENTS.md-Projektanweisungen aus einem Repo-Scan erzeugen oder aktualisieren',
-      '/suggestions': 'Vorgeschlagene Automatisierungen prüfen (annehmen/verwerfen)',
+      '/suggestions': 'Vorgeschlagene Automatisierungen prüfen',
       '/blueprint': 'Eine Automatisierung aus einer Blueprint-Vorlage einrichten',
       '/browser': 'Browser des Agenten verwalten [connect|disconnect|status]',
       '/palette': 'Die unscharfe Befehlspalette öffnen (auch Strg+P)',

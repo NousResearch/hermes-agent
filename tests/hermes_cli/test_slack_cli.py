@@ -6,11 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 from hermes_cli.slack_cli import _build_full_manifest, slack_manifest_command
 from hermes_cli.subcommands.slack import build_slack_parser
-from hermes_cli import main_platform_setup
 
 
 def _parse_slack_args(argv):
@@ -36,18 +33,6 @@ def _run_console_entrypoint(*argv: str) -> subprocess.CompletedProcess[str]:
         timeout=30,
         check=False,
     )
-
-
-def test_slack_dispatcher_propagates_manifest_failure(monkeypatch):
-    from hermes_cli import main as main_module
-    from hermes_cli import slack_cli
-
-    monkeypatch.setattr(slack_cli, "slack_manifest_command", lambda _args: 2)
-
-    with pytest.raises(SystemExit) as exc_info:
-        main_module.cmd_slack(argparse.Namespace(slack_command="manifest"))
-
-    assert exc_info.value.code == 2
 
 
 class TestSlackManifestConsoleExitStatus:

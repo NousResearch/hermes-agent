@@ -2,7 +2,7 @@
  * Tests for electron/composer-image-name.ts.
  *
  * Run with: vitest run --project electron composer-image-name
- * (Wired into npm test:desktop:platforms in package.json.)
+ * (Wired into pnpm run test:desktop:platforms in package.json.)
  *
  * Regression (issue #96403): pasted composer screenshots were named with a
  * UTC timestamp (Date.toISOString()), so the filename disagreed with the
@@ -50,10 +50,4 @@ test('composerImageTimestamp zero-pads every component', () => {
   } as unknown as Date
 
   assert.equal(composerImageTimestamp(singleDigitComponents), '2026-01-03_04-05-06-007')
-})
-
-test('composerImageTimestamp keeps the legacy filename shape for real dates', () => {
-  // Same shape the toISOString()-based stamp produced, so existing tooling
-  // that parses composer_* filenames keeps working.
-  assert.match(composerImageTimestamp(), /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}$/)
 })

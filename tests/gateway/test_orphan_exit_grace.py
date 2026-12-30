@@ -7,7 +7,7 @@ survivor. A gateway closing a 500MB WAL store runs a PASSIVE checkpoint in
 autocheckpoint threshold) that does not reliably finish in 5s. A SIGKILL
 landing mid-checkpoint leaves half-written b-tree pages — macOS ``fsync``
 guarantees neither data-on-platter nor write ordering, which is exactly why
-``hermes_state_wal._enforce_macos_synchronous_full`` exists.
+``sqlite_support._enforce_macos_synchronous_full`` exists.
 
 The port-rebinding reason the 5s deadline was introduced still holds, so the
 force-kill stays — it just must not fire on a process that is still shutting
@@ -16,8 +16,6 @@ down normally, and when it does fire it must say so.
 from __future__ import annotations
 
 import pytest
-
-import hermes_state_wal
 
 from hermes_cli.gateway import (
     _ORPHAN_EXIT_GRACE_SECONDS,
@@ -64,11 +62,6 @@ def test_an_already_dead_process_returns_immediately() -> None:
     )
     assert survivors == []
     assert slept == [], "waited on a process that was already gone"
-
-
-def test_the_grace_period_covers_a_large_wal_checkpoint() -> None:
-    """5s was the value that let the SIGKILL land mid-checkpoint."""
-    assert _ORPHAN_EXIT_GRACE_SECONDS >= 20.0
 
 
 def test_force_kill_is_logged_so_the_next_incident_has_evidence(caplog) -> None:

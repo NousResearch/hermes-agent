@@ -59,6 +59,17 @@ export interface DelegationRoutingTranslations {
   tierFast: string
   tierUltrafast: string
   tierHint: string
+  daybreakLabel: string
+  daybreakOff: string
+  daybreakOn: string
+  daybreakHint: string
+  daybreakUnlisted: string
+  daybreakNeedsPlugin: string
+  contextLabel: string
+  contextStandard: string
+  /** The extended choice; `size` is this account's budget for it, e.g. "872K". */
+  contextExtended: (size: string) => string
+  contextHint: string
   optional: string
   errors: { required: string; spaces: string; duplicate: string }
   saveRoute: string

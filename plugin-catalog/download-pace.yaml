@@ -1,0 +1,18 @@
+name: download-pace
+repo: https://github.com/TakeshiTGAL/hermes-plugin-download-pace
+sha: f8d3d444209308559b1b2883913636049b27294a
+description: "download_pace returns the day, week, and month of mirror-excluded file downloads for one Python package, and the pace against the previous 30 calendar days, through yesterday (UTC). Disclosure — it queries pypistats.org over HTTPS for the one normalized package name you give, with no API key, and is built on the pypistats.org API. One call sends up to two requests. Counts are file downloads, not a count of people, and they include CI and the same person fetching again. Data on pypistats.org is updated once a day. The tool is on for every surface, including anyone you allow on your Hermes gateway. Turn it off with hermes tools. A success that includes yesterday's row stores the raw pypistats.org response under <HERMES_HOME>/plugin-data/download-pace, one file per package per UTC day, and the next success for that name removes the previous UTC day's file. Removing the plugin leaves that directory in place. Delete it with rm -rf <HERMES_HOME>/plugin-data/download-pace, or ~/.hermes/plugin-data/download-pace when HERMES_HOME is unset. There is no cron and no other host."
+maintainer: TakeshiTGAL
+tier: community
+category: tools
+docs_url: https://pypistats.org/api
+version: 0.1.0
+requires_hermes: '>=0.21.4'
+platforms:
+- linux
+- macos
+title: Download Pace
+capabilities:
+  provides_tools:
+  - download_pace
+  provides_hooks: []

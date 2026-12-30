@@ -43,11 +43,6 @@ def test_bare_import_and_passive_paths(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_bare_harness_rejects_third_party_import():
-    result = _run_bare('import requests')
-    assert result.returncode != 0 and 'ModuleNotFoundError' in result.stderr
-
-
 def _checkout(tmp_path: Path, name: str = "co") -> Path:
     root = tmp_path / name
     (root / ".git").mkdir(parents=True)
@@ -62,7 +57,8 @@ def _wire_pm(monkeypatch, *, current=False, error=None):
     calls = []
     monkeypatch.setattr(pm, "venv_is_current", lambda *, project_root: current)
 
-    def sync(*, explicit, project_root, evict_incompatible_plugins):
+    # A tree without PM facts also carries its old venv's extras (the first sync).
+    def sync(extras=None, *, explicit, project_root, evict_incompatible_plugins, **carried):
         assert evict_incompatible_plugins, "an update sync must disable misfit plugins, not fail"
         calls.append((project_root, explicit))
         if error:

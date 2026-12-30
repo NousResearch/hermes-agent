@@ -333,7 +333,7 @@ def test_failed_launch_keeps_previous_completion_and_retries(tmp_path, monkeypat
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     fact = runtime_facts_path(root)
     fact.parent.mkdir(parents=True)
-    previous = '{"packages":{"venv":{"stamp":"previous","extras":["all","anthropic"]}}}'
+    previous = '{"schema":1,"packages":{"venv":{"stamp":"previous","extras":["all","anthropic"]}}}'
     fact.write_text(previous)
     monkeypatch.setattr(pm, "venv_is_current", lambda **kw: False)
     calls = []
@@ -349,7 +349,39 @@ def test_failed_launch_keeps_previous_completion_and_retries(tmp_path, monkeypat
     assert not (root / ".update-incomplete").exists()
 
 
-def test_failed_dependency_sync_backs_off_only_for_the_same_inputs(tmp_path, monkeypatch):
+def test_a_process_the_update_resumes_after_its_failed_sync_boots_without_syncing_again(tmp_path, monkeypatch):
+    """#145470: a gateway the update resumes after its dependency sync failed runs under the
+    update's claim; syncing there repeats the failure before it serves, inside the resume's
+    readiness window. It boots on the previous generation, as a failed sync leaves it."""
+    import pm
+    from hermes_cli import update_lock
+    root = _self_checkout(tmp_path, monkeypatch)
+    venv_sync.arm_completion(root)  # the update armed the tail before its sync failed
+    venv_sync.record_failed_sync(root)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: False)
+
+    class JoinedClaim:  # the update's lock, as its descendant sees it
+        acquired = False
+
+        def __init__(self, **kwargs):
+            pass
+
+        def acquire(self):
+            return True
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(update_lock, "UpdateLock", JoinedClaim)
+    monkeypatch.setattr(update_lock, "read_live_update", lambda **kw: object())
+    monkeypatch.setattr(venv_sync, "_sync_source_dependencies",
+                        lambda *a, **kw: pytest.fail("synced the failed inputs again"))
+    with pytest.raises(RuntimeError, match="dependency sync for these inputs already failed"):
+        venv_sync.prepare_launch(root, ["gateway", "run"])
+
+
+@pytest.mark.parametrize("corrected", ["uv.lock", "setup.py"])
+def test_failed_dependency_sync_backs_off_only_for_the_same_inputs(tmp_path, monkeypatch, corrected):
     """A failed launch sync counts toward the retry bound, so relaunches stop redoing the same
     failing repair (#139952); a corrected source update is a different repair and runs."""
     import pm
@@ -373,7 +405,7 @@ def test_failed_dependency_sync_backs_off_only_for_the_same_inputs(tmp_path, mon
     assert venv_sync.prepare_launch(root, []) is None, "a backed-off stale launch must not relaunch"
     assert len(syncs) == venv_sync.COMPLETION_RETRY_BACKOFF_ATTEMPTS, "the same failing repair re-ran"
 
-    (root / "uv.lock").write_text("# corrected source update\n", encoding="utf-8")
+    (root / corrected).write_text("# corrected source update\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="sync failed"):
         venv_sync.prepare_launch(root, [])
     assert len(syncs) == venv_sync.COMPLETION_RETRY_BACKOFF_ATTEMPTS + 1, "changed inputs were not retried"
@@ -397,6 +429,20 @@ def test_blessed_legacy_install_is_adopted_before_sync(tmp_path, monkeypatch, co
     assert venv_sync.prepare_launch(root, []) == Path(sys.executable)
     assert json.loads((root / "install-stamp.json").read_text())["source"] == "adoption"
     assert calls == [(["all"],)]
+
+
+def test_relaunch_from_a_package_init_still_locating_the_module_runs_that_module(tmp_path):
+    # `python -m pkg.tool`: pkg/__init__.py imports the bootstrap while Python is still locating
+    # pkg.tool, so argv[0] is "-m" and __main__ has no spec yet.
+    root = tmp_path / "source"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg/__init__.py").write_text("")
+    (root / "pkg/tool.py").write_text("import json, sys\nprint(json.dumps([__name__, sys.argv[1:]]))\n")
+    original = [sys.executable, "-u", "-m", "pkg.tool", "arg with spaces"]
+    command = venv_sync.relaunch_command(Path(sys.executable), root, ["-m", "arg with spaces"], original, None)
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["__main__", ["arg with spaces"]]
 
 
 def test_relaunch_runs_zip_launchers_and_preserves_interpreter_options(tmp_path):
@@ -533,3 +579,165 @@ def test_supervised_launch_with_stale_dependencies_still_syncs(
     assert syncs, "a supervised child booted on a stale dependency graph without syncing"
     assert completion_tail, "the tail armed by that sync was never finished"
     assert not venv_sync.completion_pending_path(root).is_file()
+
+
+class _LaunchKilled(BaseException):
+    """The launching process dies while its tail runs (the Desktop stopping its backend, a
+    kill-on-close job, a power loss): no code after the spawn ever runs in it."""
+
+
+def _tails_killed_with_their_launch(monkeypatch, root):
+    """Every tail dies with its launch; returns the attempt record each one saw as it started."""
+    from hermes_cli import update_custody
+
+    record = venv_sync._completion_attempts_path(root)
+    started = []
+
+    def killed(command, **kwargs):
+        started.append(record.read_text(encoding="utf-8-sig").strip() if record.is_file() else None)
+        raise _LaunchKilled
+
+    monkeypatch.setattr(update_custody, "run", killed)
+    return started
+
+
+def _relaunch(root, times):
+    """Launch *times* times, each after every backoff window has elapsed."""
+    record = venv_sync._completion_attempts_path(root)
+    for _ in range(times):
+        if record.is_file():
+            os.utime(record, (1.0, 1.0))
+        try:
+            venv_sync.prepare_launch(root, [])
+        except _LaunchKilled:
+            pass
+
+
+@pytest.mark.parametrize("current", [True, False])
+def test_a_tail_killed_with_its_launch_still_spends_the_retry_budget(tmp_path, monkeypatch, capsys, current):
+    """#127284: an owed tail that dies with the launch that ran it never returned to be counted,
+    so the #122206 backoff and cap never engaged and every later launch re-entered it. The
+    attempt is on record while the tail runs, and the cap stops the re-entry. With stale
+    dependencies each launch re-arms the marker first; that must not rewind the budget."""
+    import pm
+    from hermes_cli import _launchers
+
+    root = _self_checkout(tmp_path, monkeypatch)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: current)
+    monkeypatch.setattr(pm, "sync_venv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(_launchers, "resolve_store_python", lambda _, **__: Path(sys.executable))
+    monkeypatch.setattr(venv_sync, "publish_launchers", lambda *args, **kwargs: None)
+    started = _tails_killed_with_their_launch(monkeypatch, root)
+    pending = venv_sync.arm_completion(root)
+
+    _relaunch(root, venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS + 4)
+
+    assert started[0] == "1", "the tail ran before its attempt was on record"
+    assert len(started) == venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, "killed tails re-entered past the cap"
+    assert pending.is_file(), "the owed tail is left for `hermes update`, never dropped"
+    assert "could not be finished automatically" in capsys.readouterr().err
+
+
+def test_a_killed_tail_on_corrected_inputs_starts_a_fresh_retry_budget(tmp_path, monkeypatch):
+    """Failed syncs of other dependency inputs are not this tree's attempts: the tail that
+    runs after a corrected update starts at attempt 1, and one interruption never caps it."""
+    import pm
+    from hermes_cli import _launchers
+
+    root = _self_checkout(tmp_path, monkeypatch)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: True)
+    monkeypatch.setattr(_launchers, "resolve_store_python", lambda _, **__: Path(sys.executable))
+    started = _tails_killed_with_their_launch(monkeypatch, root)
+    venv_sync.arm_completion(root)
+    record = venv_sync._completion_attempts_path(root)
+    record.write_text(f"{venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS}\nearlier-inputs\n", encoding="utf-8")
+
+    _relaunch(root, 2)
+
+    assert started == ["1", "2"], "the corrected inputs inherited the earlier inputs' failures"
+
+
+def test_failed_tail_is_charged_once_and_backs_off_from_its_failure(tmp_path, monkeypatch, completion_tail):
+    """Charged before the child starts, a tail that exits non-zero is not charged twice, and
+    its backoff window runs from the failure, not from the start of a long build."""
+    import time
+    import pm
+    from hermes_cli import _launchers
+
+    root = _self_checkout(tmp_path, monkeypatch)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: True)
+    monkeypatch.setattr(_launchers, "resolve_store_python", lambda _, **__: Path(sys.executable))
+    venv_sync.arm_completion(root)
+    record = venv_sync._completion_attempts_path(root)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("1\n", encoding="utf-8")
+    os.utime(record, (1.0, 1.0))
+    completion_tail.exit_code = 1
+
+    with pytest.raises(RuntimeError, match="run `hermes update`"):
+        venv_sync.prepare_launch(root, [])
+    assert record.read_text(encoding="utf-8-sig").strip() == "2"
+    assert time.time() - record.stat().st_mtime < 60
+    assert venv_sync.completion_retry_state(root)[0] is False, "a fresh failure skipped its backoff"
+
+
+def test_interrupting_the_tail_does_not_spend_the_retry_budget(tmp_path, monkeypatch):
+    """Ctrl+C on the tail is the user's choice, not a failed attempt (#124471): the charge is
+    given back, the earlier failures keep their age, and the tail stays owed."""
+    import pm
+    from hermes_cli import _launchers, update_custody
+
+    root = _self_checkout(tmp_path, monkeypatch)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: True)
+    monkeypatch.setattr(_launchers, "resolve_store_python", lambda _, **__: Path(sys.executable))
+    monkeypatch.setattr(update_custody, "run", lambda *a, **kw: (_ for _ in ()).throw(KeyboardInterrupt))
+    pending = venv_sync.arm_completion(root)
+    record = venv_sync._completion_attempts_path(root)
+
+    with pytest.raises(KeyboardInterrupt):
+        venv_sync.prepare_launch(root, [])
+    assert not record.exists() and pending.is_file()
+
+    record.write_text("1\n", encoding="utf-8")
+    os.utime(record, (5.0, 5.0))
+    with pytest.raises(KeyboardInterrupt):
+        venv_sync.prepare_launch(root, [])
+    assert record.read_text(encoding="utf-8-sig").strip() == "1"
+    assert record.stat().st_mtime == 5.0
+    assert pending.is_file()
+
+@pytest.mark.parametrize("prior_record", [None, b"3\n", b"\xff\xfe damaged\n"])
+def test_completion_spawn_failure_does_not_spend_retry_budget(
+        tmp_path, monkeypatch, prior_record):
+    """A transient OS exec failure cannot launch the owed tail: no attempt was made.
+
+    The marker must stay owed and automatic launches must not exhaust the budget
+    before a completion child can actually start (review of #145435). A damaged record
+    (not UTF-8) neither blocks the spawn nor is lost.
+    """
+    import pm
+    from hermes_cli import _launchers, update_custody
+
+    root = _self_checkout(tmp_path, monkeypatch)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: True)
+    monkeypatch.setattr(_launchers, "resolve_store_python", lambda _, **__: Path(sys.executable))
+    pending = venv_sync.arm_completion(root)
+    record = venv_sync._completion_attempts_path(root)
+    if prior_record is not None:
+        record.write_bytes(prior_record)
+        os.utime(record, (5.0, 5.0))
+
+    def cannot_spawn(*args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", sys.executable)
+
+    monkeypatch.setattr(update_custody, "run", cannot_spawn)
+    for _ in range(2):
+        with pytest.raises(FileNotFoundError):
+            venv_sync.prepare_launch(root, [])
+
+    if prior_record is None:
+        assert not record.exists(), "an unstarted child consumed a fresh retry budget"
+    else:
+        assert record.read_bytes() == prior_record
+        assert record.stat().st_mtime == 5.0, "a pre-spawn failure restarted the backoff clock"
+    assert pending.is_file(), "the unrun tail's pending obligation was lost"

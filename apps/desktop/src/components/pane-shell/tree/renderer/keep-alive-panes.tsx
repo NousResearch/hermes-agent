@@ -20,8 +20,16 @@ import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { cn } from '@/lib/utils'
 
 import { $layoutEditMode } from '../../edit-mode'
-import { hiddenPaneProps, PaneGroupContext, PaneLifecycleContext, PaneVisibleContext } from '../../pane-visibility'
+import {
+  hiddenPaneProps,
+  PaneGroupContext,
+  PaneLifecycleContext,
+  PaneVisibleContext,
+  usePaneVisible
+} from '../../pane-visibility'
+import { $offscreenStartPanes } from '../parked-panes'
 import { $collapsedTreeSides, $treePaneEpochs, paneRootSide } from '../store'
+import { $routeCollapsedPanes } from '../store-route-collapse'
 
 import { paneChrome } from './track-model'
 
@@ -32,7 +40,16 @@ interface Placement {
   visible: boolean
   overlay?: boolean
   onMouseLeave?: MouseEventHandler<HTMLDivElement>
+  /** The slot fills a window-top zone at the window's inline start/end edge, so
+   *  the host takes that panel's outer corner (redesigned shell). */
+  windowStart?: boolean
+  windowEnd?: boolean
+  /** Started off screen (`$offscreenStartPanes`): there is no slot to take a
+   *  size from yet, and a page laid out at 0px cannot be clicked. */
+  unshown?: boolean
 }
+
+const OFFSCREEN_START: Placement = { anchor: 'none', groupId: '', headerVisible: false, unshown: true, visible: false }
 
 type Placements = ReadonlyMap<string, Placement>
 type PlacePane = (paneId: string, placement: Placement) => () => void
@@ -44,16 +61,22 @@ const PlacementContext = createContext<PlacePane | null>(null)
 export function KeepAlivePanes({ children }: { children: ReactNode }) {
   const panes = useContributions('panes')
   const epochs = useStore($treePaneEpochs)
+  const offscreenStarts = useStore($offscreenStartPanes)
   const [placements, setPlacements] = useState<Placements>(() => new Map())
 
   const place = useCallback<PlacePane>((id, placement) => {
     setPlacements(previous => {
+      const current = previous.get(id)
+
       // Restored background tabs are lazy until first activation.
-      if (!placement.visible && !previous.has(id)) {
+      if (!placement.visible && !current) {
         return previous
       }
 
-      return new Map(previous).set(id, placement)
+      // A started body that lands behind another tab still has no slot size.
+      const unshown = !placement.visible && current?.unshown
+
+      return new Map(previous).set(id, unshown ? { ...placement, unshown } : placement)
     })
 
     return () => {
@@ -76,10 +99,13 @@ export function KeepAlivePanes({ children }: { children: ReactNode }) {
       )
 
       const retained = [...previous].filter(([id]) => present.has(id))
+      const started = [...offscreenStarts].filter(id => present.has(id) && !previous.has(id))
 
-      return retained.length === previous.size ? previous : new Map(retained)
+      return retained.length === previous.size && started.length === 0
+        ? previous
+        : new Map([...retained, ...started.map(id => [id, OFFSCREEN_START] as const)])
     })
-  }, [panes])
+  }, [offscreenStarts, panes])
 
   return (
     <PlacementContext value={place}>
@@ -107,6 +133,7 @@ interface KeepAlivePaneHostProps {
 
 const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epoch }: KeepAlivePaneHostProps) {
   const ref = useRef<HTMLDivElement>(null)
+  const visible = usePaneVisible() && placement.visible
 
   // Retain native guest coordinates while its placement is absent/minimized.
   // CSS follows the slot during resize; recording dimensions never re-renders
@@ -150,6 +177,8 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
       data-pane-host={pane.id}
       data-pane-overlay={placement.overlay || undefined}
       data-tree-group={placement.groupId}
+      data-window-end={placement.windowEnd || undefined}
+      data-window-start={placement.windowStart || undefined}
       data-zone-header={placement.headerVisible || undefined}
       inert={!placement.visible || undefined}
       onMouseLeave={placement.onMouseLeave}
@@ -159,14 +188,18 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
           positionAnchor: placement.anchor,
           left: 'anchor(left)',
           top: 'anchor(top)',
-          width: placement.visible ? 'anchor-size(width)' : 'var(--pane-kept-width, 0px)',
-          height: placement.visible ? 'anchor-size(height)' : 'var(--pane-kept-height, 0px)'
+          width: placement.visible
+            ? 'anchor-size(width)'
+            : `var(--pane-kept-width, ${placement.unshown ? '1280px' : '0px'})`,
+          height: placement.visible
+            ? 'anchor-size(height)'
+            : `var(--pane-kept-height, ${placement.unshown ? '800px' : '0px'})`
         } as CSSProperties
       }
     >
       <PaneGroupContext value={placement.groupId}>
         <PaneLifecycleContext value={placement.visible ? 'visible' : 'hot-hidden'}>
-          <PaneVisibleContext value={placement.visible}>
+          <PaneVisibleContext value={visible}>
             <ContribBoundary id={pane.id} key={epoch}>
               {pane.render && <ContribRender render={pane.render} />}
             </ContribBoundary>
@@ -190,19 +223,37 @@ export function KeepAlivePaneSlot({
   headerVisible,
   visible,
   overlay,
-  onMouseLeave
+  onMouseLeave,
+  windowStart,
+  windowEnd
 }: KeepAlivePaneSlotProps) {
   const place = useContext(PlacementContext)
   const sides = useStore($collapsedTreeSides)
   const editing = useStore($layoutEditMode)
+  const routeCollapsed = useStore($routeCollapsedPanes)
   const side = paneRootSide(paneId)
-  const shown = visible && (overlay || editing || side === null || !sides.has(side))
+
+  // A route-collapsed zone is display:none while its slot stays mounted, so its anchor is gone: the
+  // live body must hide here, or it falls back to the window's corner over the page.
+  const shown =
+    visible && !routeCollapsed.has(paneId) && (overlay || editing || side === null || !sides.has(side))
+
   const id = useId()
   const anchor = `--pane-${id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
 
   useLayoutEffect(
-    () => place?.(paneId, { anchor, groupId, headerVisible, visible: shown, overlay, onMouseLeave }),
-    [place, paneId, anchor, groupId, headerVisible, shown, overlay, onMouseLeave]
+    () =>
+      place?.(paneId, {
+        anchor,
+        groupId,
+        headerVisible,
+        visible: shown,
+        overlay,
+        onMouseLeave,
+        windowStart,
+        windowEnd
+      }),
+    [place, paneId, anchor, groupId, headerVisible, shown, overlay, onMouseLeave, windowStart, windowEnd]
   )
 
   return (

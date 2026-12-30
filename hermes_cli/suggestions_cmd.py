@@ -32,7 +32,7 @@ def _resolve_origin() -> Optional[dict[str, Any]]:
     withholds non-push surfaces such as api_server) so an accepted job delivers back to the
     accepting chat; None lets create_job use the home channel."""
     try:
-        from tools.cronjob_job_args import _origin_from_env
+        from cron.job_args import _origin_from_env
         return _origin_from_env()
     except Exception:
         pass
@@ -47,6 +47,8 @@ def _accept(store, rest: str, origin, surface: str) -> str:
         job = store.accept_suggestion(rest, origin=origin)
     except CronSchedulerRegistrationError as e:
         return e.user_message()
+    except store.SuggestionPromptRefused as e:
+        return f"Not scheduled. {e}"
     if job is None:
         return f"No pending suggestion matches '{rest}'. Run /suggestions to list them."
     sched = job.get("schedule_display") or (job.get("job_spec", {}) or {}).get("schedule", "")

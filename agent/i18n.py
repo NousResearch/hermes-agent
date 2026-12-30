@@ -83,7 +83,8 @@ def _locales_dir() -> Path:
             "HERMES_BUNDLED_LOCALES points to a non-directory path (%s); "
             "falling back to bundled/source locale resolution", override,
         )
-    return Path(__file__).resolve().parent.parent / "locales"
+    from hermes_cli._startup_fast import project_root_str
+    return Path(project_root_str()) / "locales"
 
 
 def _current_home() -> str:
@@ -210,10 +211,6 @@ def _config_language_cached(hermes_home: str) -> str | None:
     except Exception as exc:
         logger.debug("Could not read display.language from config: %s", exc)
         return None
-
-
-def _config_language() -> str | None:
-    return _config_language_cached(_current_home())
 
 
 def reset_language_cache() -> None:

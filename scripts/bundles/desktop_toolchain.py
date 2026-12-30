@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import uuid
@@ -19,7 +20,7 @@ _INSTALL_ENV = {
     "HERMES_INSTALL_ROOT", "HERMES_PAYLOAD_ROOT", "HERMES_PAYLOAD_TAG", "HERMES_BUILD_COMMIT",
     "HERMES_SITE", "HERMES_PYTHON", "HERMES_NODE", "HERMES_PROFILE", "HERMES_REAL_HOME",
     "HERMES_DATA_DIR_SUFFIX", "HERMES_BUNDLED_SKILLS", "HERMES_OPTIONAL_SKILLS",
-    "HERMES_BUNDLED_PLUGINS", "HERMES_BUNDLED_LOCALES", "HERMES_OPTIONAL_MCPS",
+    "HERMES_BUNDLED_PLUGINS", "HERMES_BUNDLED_LOCALES",
     "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "VIRTUAL_ENV", "CONDA_PREFIX",
 }
 
@@ -32,6 +33,7 @@ def bootstrap_environment(source: Path, work: Path, cache: Path,
              "HERMES_PYTHON_SRC_ROOT", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
              "UV_CACHE_DIR", "NPM_CONFIG_CACHE", "NPM_EXECPATH", "NPM_NODE_EXECPATH",
              "NPM_CONFIG_USERCONFIG", "NPM_CONFIG_GLOBALCONFIG", "NPM_CONFIG_PREFIX",
+             "PNPM_CONFIG_STORE_DIR", "PNPM_CONFIG_CACHE_DIR", "PNPM_CONFIG_STATE_DIR",
              "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE", "CARGO_HOME", "RUSTUP_HOME", "CARGO_TARGET_DIR"}
     result = {key: value for key, value in env.items() if key.upper() not in _INSTALL_ENV | owned}
     canonical = {key.upper(): value for key, value in env.items()}
@@ -58,7 +60,10 @@ def bootstrap_environment(source: Path, work: Path, cache: Path,
         # vcpkg's default binary cache is under LOCALAPPDATA, which moved into the
         # job-local home above; keep its archives in the transported native domain.
         "VCPKG_DEFAULT_BINARY_CACHE": str(cache / "native/vcpkg-archives"),
-        "npm_config_cache": str(cache / "npm"),
+        # Only the package store is reusable; pnpm's metadata cache and state stay
+        # in the job-local XDG directories above.
+        "pnpm_config_store_dir": str(cache / "pnpm/store"),
+        # pnpm reads registry and auth from npm's user config.
         "npm_config_userconfig": os.devnull,
         "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1",
     })
@@ -115,7 +120,7 @@ def prepare_tools(source: Path, work: Path, cache: Path,
         # python-build-standalone's sysconfig names its absent build-host tools.
         prepared.setdefault("AR", "/usr/bin/ar")
         prepared.setdefault("CC", "clang")
-    for name in ("uv", "npm"):
+    for name in ("uv", "pnpm"):
         pm.ensure(name, explicit=True)
     binaries = {}
     for name in ("python", "node"):
@@ -123,7 +128,7 @@ def prepare_tools(source: Path, work: Path, cache: Path,
         if installed is None or installed.binary is None or not installed.binary.is_file():
             raise FileNotFoundError(f"PM did not prepare a native {name} executable")
         binaries[name] = installed.binary
-    prepared = pm.env_for("python", "npm", base_env=prepared)
+    prepared = pm.env_for("python", "pnpm", base_env=prepared)
     uv_cache = native_cache_path(cache, prepared)
     if os.name == "nt":
         uv_cache = short_alias(uv_cache, work / "uv")
@@ -180,6 +185,24 @@ def _msvc_identity() -> dict[str, str] | None:
         return None
 
 
+def _env_lookup(env: Mapping[str, str], name: str) -> str | None:
+    if name in env:
+        return env[name]
+    upper = name.upper()
+    for key, value in env.items():
+        if key.upper() == upper:
+            return value
+    return None
+
+
+def _resolve_probe_command(command: list[str], env: Mapping[str, str]) -> list[str]:
+    # Win32 CreateProcessW searches the caller's PATH, not child env["PATH"], so bare
+    # compiler names added by prepare_windows_environment must resolve against child PATH.
+    child_path = _env_lookup(env, "PATH")
+    executable = shutil.which(command[0], path=child_path) if child_path is not None else shutil.which(command[0])
+    return [executable, *command[1:]] if executable else command
+
+
 def native_cache_path(cache: Path, env: Mapping[str, str]) -> Path:
     """Partition built wheels by observed native inputs, not just the OS label.
 
@@ -193,35 +216,49 @@ def native_cache_path(cache: Path, env: Mapping[str, str]) -> Path:
             "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "WindowsSDKVersion", "VCToolsVersion",
             "WindowsSdkDir", "INCLUDE", "LIB", "LIBPATH", "OPENSSL_DIR", "OPENSSL_LIB_DIR",
             "OPENSSL_INCLUDE_DIR", "OPENSSL_STATIC"}
-    selected = {key: value for key, value in env.items() if key in keys or key.startswith("CC_")}
+    canonical_keys = {key.upper(): key for key in keys}
+    selected = {}
+    for key, value in env.items():
+        canonical = canonical_keys.get(key.upper())
+        if canonical is not None:
+            selected[canonical] = value
+        elif key.upper().startswith("CC_"):
+            selected[key] = value
     identity = {"recipe": 1, "target": target, "host": platform.platform(),
                 "libc": platform.libc_ver(), "inputs": selected, "probes": [], "openssl": {}}
     commands = [["rustc", "-vV"]]
+    missing: list[str] = []
     if target.startswith("win32"):
-        if env.get("VCToolsVersion"):
+        if _env_lookup(env, "VCToolsVersion"):
             commands.append(["cl", "/Bv"])
-            complete = bool(env.get("WindowsSDKVersion"))
+            complete = bool(_env_lookup(env, "WindowsSDKVersion"))
+            if not complete:
+                missing.append("WindowsSDKVersion")
         else:
             # No developer environment (win32-x64 builds never run VsDevCmd): rustc's cc
             # crate finds MSVC through vswhere, so identify the toolchain the same way.
             msvc = _msvc_identity()
             identity["msvc"] = msvc
             complete = msvc is not None
+            if not complete:
+                missing.append("msvc")
     else:
-        commands.extend([[env.get("CC") or "cc", "--version"], [env.get("CXX") or "c++", "--version"]])
+        commands.extend([[_env_lookup(env, "CC") or "cc", "--version"], [_env_lookup(env, "CXX") or "c++", "--version"]])
         complete = True
-    commands.extend([[value, "--version"] for key, value in selected.items() if key.startswith("CC_")])
+    commands.extend([[value, "--version"] for key, value in selected.items() if key.upper().startswith("CC_")])
     if target.startswith("darwin"):
         commands.extend([["xcrun", "--show-sdk-path"], ["xcrun", "--show-sdk-build-version"]])
-    openssl = env.get("OPENSSL_DIR")
-    if openssl or env.get("OPENSSL_LIB_DIR") or env.get("OPENSSL_INCLUDE_DIR"):
-        roots = {"include": Path(env["OPENSSL_INCLUDE_DIR"]) if env.get("OPENSSL_INCLUDE_DIR")
-                 else Path(openssl or "") / "include",
-                 "lib": Path(env["OPENSSL_LIB_DIR"]) if env.get("OPENSSL_LIB_DIR")
-                 else Path(openssl or "") / "lib"}
+    openssl = _env_lookup(env, "OPENSSL_DIR")
+    openssl_lib = _env_lookup(env, "OPENSSL_LIB_DIR")
+    openssl_inc = _env_lookup(env, "OPENSSL_INCLUDE_DIR")
+    if openssl or openssl_lib or openssl_inc:
+        roots = {"include": Path(openssl_inc) if openssl_inc else Path(openssl or "") / "include",
+                 "lib": Path(openssl_lib) if openssl_lib else Path(openssl or "") / "lib"}
         for kind, root in roots.items():
             files = sorted(path for path in root.rglob("*") if path.is_file()) if root.is_dir() else []
-            complete = complete and bool(files)
+            if not files:
+                complete = False
+                missing.append(f"openssl/{kind}")
             for path in files:
                 with path.open("rb") as stream:
                     identity["openssl"][f"{kind}/{path.relative_to(root).as_posix()}"] = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -229,17 +266,25 @@ def native_cache_path(cache: Path, env: Mapping[str, str]) -> Path:
         commands.append(["openssl", "version", "-a"])
         if target == "win32-arm64":
             complete = False  # The provider must identify the linked static libraries.
+            missing.append("OPENSSL_DIR")
     for command in commands:
+        resolved = _resolve_probe_command(command, env)
         try:
-            result = subprocess.run(command, env=dict(env), capture_output=True, text=True, encoding="utf-8",
+            result = subprocess.run(resolved, env=dict(env), capture_output=True, text=True, encoding="utf-8",
                                     errors="replace", timeout=30, stdin=subprocess.DEVNULL, check=False)
             output = result.stdout + result.stderr
             # cl /Bv reports its identity and exits 2 when no source is supplied.
             valid = result.returncode in ((0, 2) if command == ["cl", "/Bv"] else (0,)) and bool(output.strip())
             identity["probes"].append([command, output])
-            complete = complete and valid
-        except (OSError, subprocess.TimeoutExpired):
+            if not valid:
+                complete = False
+                missing.append(f"{command[0]} (rc={result.returncode})")
+        except (OSError, subprocess.TimeoutExpired) as error:
             complete = False
+            missing.append(f"{command[0]} ({type(error).__name__})")
+    if not complete:
+        print(f"warning: native cache identity incomplete ({', '.join(missing)}); using fresh partition",
+              file=sys.stderr, flush=True)
     # Build-owned locations move across runners; their bytes and relative layout
     # identify them. Keep external compiler/SDK paths significant.
     encoded = json.dumps(identity, sort_keys=True)

@@ -20,16 +20,24 @@ import os
 import stat
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel
 
-from hermes_cli.desktop_plugin_halves import reconcile_desktop_halves, reconcile_desktop_halves_report
+from hermes_cli.desktop_plugin_halves import (
+    INSTALL_ORIGIN,
+    PACKAGE_MARKER,
+    adopt_desktop_half,
+    reconcile_desktop_halves,
+    reconcile_desktop_halves_report,
+)
 from hermes_cli.desktop_plugin_install import DESKTOP_PLUGINS_DIR, desktop_plugins_root
 from hermes_constants import get_default_hermes_root
 
 router = APIRouter()
 
-#: The files the loader reads in a plugin folder: its entry and the unified-package marker.
-_READABLE_FILES = frozenset({"plugin.js", ".hermes-package.json"})
+#: The files the loader reads in a plugin folder: its entry, the unified-package marker and a standalone
+#: plugin's install origin.
+_READABLE_FILES = frozenset({"plugin.js", PACKAGE_MARKER, INSTALL_ORIGIN})
 #: Electron's ``PLUGIN_SOURCE_MAX_BYTES``: a plugin loads whole or not at all, never truncated.
 PLUGIN_SOURCE_MAX_BYTES = 16 * 1024 * 1024
 #: Never follow a final link where the OS can refuse one, and never block on a FIFO.
@@ -119,11 +127,34 @@ async def reconcile_desktop_plugins() -> dict:
     return await asyncio.to_thread(reconcile_desktop_halves_report, get_default_hermes_root(), desktop_plugins_root())
 
 
+class AdoptDesktopHalf(BaseModel):
+    name: str
+    profile: str
+
+
+@router.post("/api/desktop-plugins/adopt")
+async def adopt_desktop_plugin_half(body: AdoptDesktopHalf) -> dict:
+    """Electron's ``adoptDesktopHalf``: "Use vX in the app" makes the app's copy of a package the desktop half
+    from that agent's installed package."""
+    try:
+        return await asyncio.to_thread(
+            adopt_desktop_half, get_default_hermes_root(), desktop_plugins_root(), body.profile, body.name
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except OSError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
 @router.get("/api/desktop-plugins/list")
 async def list_desktop_plugins(path: str) -> dict:
     return await asyncio.to_thread(_list, path)
 
 
 @router.get("/api/desktop-plugins/read")
-async def read_desktop_plugin_file(path: str) -> dict:
-    return await asyncio.to_thread(_read, path)
+async def read_desktop_plugin_file(path: str, request: Request) -> Response:
+    """The file, with a validator over its exact content: the browser keeps its copy and asks again on every
+    load, so an unchanged plugin costs a 304 and an edited one is never served stale."""
+    from hermes_cli.web_routers.sessions import _conditional_list_response
+
+    return await asyncio.to_thread(lambda: _conditional_list_response(request, _read(path)))

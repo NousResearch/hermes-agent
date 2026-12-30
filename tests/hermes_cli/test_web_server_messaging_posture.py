@@ -39,14 +39,12 @@ def _gateway_state(home: Path) -> None:
 def client(monkeypatch, _isolate_hermes_home):
     from starlette.testclient import TestClient
 
-    import hermes_state
     import hermes_constants
     import gateway.status as _gw_status
     from hermes_constants import get_hermes_home
     from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
 
     home = get_hermes_home()
-    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", home / "state.db")
     monkeypatch.setattr(hermes_constants, "_default_hermes_root_memo", None)
     # Liveness is a verified identity: this pytest process passes as the gateway
     # only while its probed command line matches the home being asked about
@@ -185,3 +183,26 @@ def test_profile_scoped_posture_ignores_root_env_and_reports_profile_grants(
     payload = _test(client, profile="worker")
     assert payload["auth_posture"] == "allowlist"
     assert "TELEGRAM_ALLOWED_USERS" in payload["message"]
+
+
+@pytest.mark.parametrize("env", [{}, {"A2A_ALLOWED_USERS": "alice"}, {"GATEWAY_ALLOWED_USERS": "42"}],
+                         ids=["no-allowlist", "a2a-allowlist", "gateway-allowlist"])
+def test_connected_a2a_reports_no_allowlist_posture(client, monkeypatch, env):
+    """A2A decides access from its own tokens, never from an allowlist, so the check must neither
+    say nobody is authorized (local callers are served) nor confirm a list that gates no caller."""
+    from hermes_constants import get_hermes_home
+
+    for var in ("A2A_ALLOWED_USERS", "A2A_ALLOW_ALL_USERS"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("A2A_PORT", "9900")  # what the setup wizard saves; it marks A2A configured
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    home = get_hermes_home()
+    (home / "config.yaml").write_text("platforms:\n  a2a:\n    enabled: true\n", encoding="utf-8")
+    state = json.loads((home / "gateway_state.json").read_text(encoding="utf-8"))
+    state["platforms"] = {"a2a": {"state": "connected", "writer_pid": os.getpid()}}
+    (home / "gateway_state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    resp = client.post("/api/messaging/platforms/a2a/test")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"ok": True, "state": "connected", "message": "A2A is connected."}

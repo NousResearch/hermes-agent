@@ -10,20 +10,20 @@ client, arg parsing, stats, and output (and never had a baseline).
 ```bash
 # Isolated instance (recommended) — no running app or LLM credits needed.
 # Its own --user-data-dir + HERMES_HOME means it never collides with `hgui`.
-npm run perf -- --spawn
+pnpm run perf --spawn
 
 # Or: launch an isolated instance once, attach repeatedly (faster iteration).
-npm run perf:serve            # leaves an instance on :9222
-npm run perf                  # attaches, runs the CI suite, gates on baseline
+pnpm run perf:serve            # leaves an instance on :9222
+pnpm run perf                  # attaches, runs the CI suite, gates on baseline
 
 # One scenario, with a CPU profile:
-npm run perf -- stream --cpuprofile --tokens 800
+pnpm run perf stream --cpuprofile --tokens 800
 
 # Representative PRODUCTION numbers (minified React, not the ~3x-slower dev build):
-npm run perf -- cold-start stream keystroke transcript --spawn --prod
+pnpm run perf cold-start stream keystroke transcript --spawn --prod
 
 # Re-capture the baseline on your reference device, then commit baseline.json:
-npm run perf -- cold-start stream keystroke transcript --spawn --prod --update-baseline
+pnpm run perf cold-start stream keystroke transcript --spawn --prod --update-baseline
 ```
 
 ## Profiling an existing workspace
@@ -49,6 +49,26 @@ production renderer *with the probe included* (`VITE_PERF_PROBE=1`) and measure
 minified React — the representative shipped numbers. The committed baseline is
 captured with `--prod`.
 
+## Baselines are per-platform
+
+Every number in `baseline.json` is a property of the machine that measured it —
+spawn, parse and mount costs are CPU- and disk-bound — so the file keeps one
+bucket per `platform-arch` and a run only gates against its OWN bucket. A
+machine with no bucket of its own prints `no <platform> baseline committed` and
+reports its metrics **without** gating, instead of being judged against another
+platform's numbers:
+
+```bash
+# Capture THIS machine's bucket (e.g. win32-x64 on a Windows laptop):
+npm run perf -- cold-start stream keystroke transcript --spawn --prod --update-baseline
+```
+
+`--update-baseline` writes only your own bucket — other platforms' numbers are
+preserved, so updating on a Windows box cannot take the reference away from the
+Mac CI gates against. Re-baseline a machine when you mean to re-baseline *that*
+machine. The tuned `tolerances` at the top of the file belong to the scenarios and
+serve every platform.
+
 ## Why isolation matters
 
 The measurement this harness exists to run was historically blocked: a running
@@ -57,6 +77,15 @@ immediately. `--spawn` / `perf:serve` launch with their own `--user-data-dir`
 (separate lock scope), their own `HERMES_HOME` (separate backend + sessions),
 and their own `--remote-debugging-port`. Synthetic scenarios drive `$messages`
 directly via `window.__PERF_DRIVE__`, so no LLM credits are spent.
+
+The isolated home is seeded from `~/.hermes` (`config.yaml`, `.env`, `auth.json`)
+so it skips onboarding, with every messaging platform written back as
+`enabled: false` in canonical and overriding shorthand blocks (`lib/seed-home.mjs`),
+without changing unrelated YAML scalar values. Its gateway must never open a second
+Telegram/Discord/iMessage connection: a platform sidecar on a fixed port would
+reap the live gateway's and steal inbound messages. The first Electron spawn uses
+Desktop's normal display selector, including NVIDIA, X11 overrides and forwarded
+displays, so a platform-selection relaunch cannot contend for the CDP port.
 
 ## Scenarios
 
@@ -67,7 +96,10 @@ directly via `window.__PERF_DRIVE__`, so no LLM credits are spent.
 | `keystroke` | ci | composer keystroke → paint latency | measure-latency, profile-typing, leak-typing |
 | `transcript` | ci | large-transcript mount + paint cost | (new) |
 | `render-churn` | ci | per-component render attribution + store churn while N tabs stream | (new) |
+| `idle-poll` | ci | quiet (non-streaming) idle commits, renders, unexpected mounts/remounts, atom churn, and long tasks across poll + focus-return | (new) |
+| `scroll` | ci | transcript scroll frame pacing (p95/p99, slow frames) + scroll & composer (`ChatBar`/`PortalComposer`) render attribution | (new) |
 | `idle-cost` | report | busy-but-silent tiles: idle commit rate, + fps while resizing / typing | (new) |
+| `idle-burn` | report | per-process CPU-time deltas (main / gpu / renderer / …) at quiet and with busy-but-silent tiles (#128134) | (new) |
 | `right-pane` | report | file tree + persistent xterm tabs under chat/terminal output and split dragging | (new) |
 | `cold-start` | cold | launch → CDP → driver → first paint (fresh spawn/run) | (new) |
 | `first-token` | backend | Enter → first assistant token painted (TTFT) | (new) |
@@ -98,6 +130,7 @@ better), then register it in `scenarios/index.mjs`. If it's `ci`, add a
 - `lib/stats.mjs` — percentiles, histograms, CPU-profile self-time ranking.
 - `lib/baseline.mjs` — load/compare/update the baseline + regression gate.
 - `lib/launch.mjs` — attach, or spawn a fully isolated instance.
+- `lib/processes.mjs` — per-process CPU sampling via CDP `SystemInfo.getProcessInfo`.
 - `scenarios/` — one module per measurement.
 - `run.mjs` — entrypoint. `serve.mjs` — standalone isolated launcher.
 

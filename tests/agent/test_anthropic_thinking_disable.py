@@ -7,8 +7,8 @@ thinking off is trying to stop paying for.  The disable has to be sent:
 
     thinking: {"type": "disabled"}
 
-Reasoning-mandatory families (claude-fable) reject that with an HTTP 400
-("Thinking is mandatory for this model"), so they keep the omission — a
+Reasoning-mandatory families (claude-fable, claude-mythos, claude-opus-5-5)
+reject that with an HTTP 400, so they keep the omission — a
 silently-ignored disable is a much better failure than a dead turn.
 
 Legacy manual-thinking Claude (<= 4.5) needs no disable at all: thinking is
@@ -59,11 +59,15 @@ class TestThinkingOffIsSentExplicitly:
         assert kwargs["thinking"] == {"type": "disabled"}
         assert "output_config" not in kwargs
 
-    @pytest.mark.parametrize("model", ["anthropic/claude-fable-5", "claude-opus-5-5", "anthropic/claude-opus-5.5"])
+    @pytest.mark.parametrize("model", ["anthropic/claude-fable-5", "claude-opus-5-5", "anthropic/claude-opus-5.5",
+                                       "claude-mythos-5-1", "anthropic/claude-mythos-5.1",
+                                       "claude-fable-5-2",
+                                       "claude-opus-5-6", "anthropic/claude-opus-5.6",
+                                       "claude-sonnet-5-6", "anthropic/claude-sonnet-5.6"])
     def test_mandatory_thinking_models_keep_the_omission(self, model: str) -> None:
-        """Fable and Opus 5.5 answer a disable with HTTP 400, so don't send one."""
-        kwargs = _kwargs(model, {"enabled": False})
-        assert "thinking" not in kwargs
+        """Fable, Mythos, Opus 5.5/5.6 and Sonnet 5.6 answer a disable with HTTP 400, so don't send one."""
+        assert "thinking" not in _kwargs(model, {"enabled": False})
+        assert "thinking" not in _kwargs(model, {"enabled": False}, preserve_dots=True)
 
     @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"])
     def test_between_tools_is_the_off_switch_where_disabled_400s(self, model: str) -> None:

@@ -41,10 +41,10 @@ def page(monkeypatch, tmp_path):
 
     (tmp_path / "index.html").write_text(
         '<html><head><script>window.booted = "<&>";</script>'
-        '<script type="module" src="/assets/app.js"></script></head><body></body></html>')
+        '<script type="module" src="/assets/app.js"></script></head><body></body></html>', encoding="utf-8")
     (tmp_path / "assets").mkdir()
-    (tmp_path / "assets/app.js").write_text('import("./lazy.js");')
-    (tmp_path / "assets/lazy.js").write_text('export const loaded = true;')
+    (tmp_path / "assets/app.js").write_text('import("./lazy.js");', encoding="utf-8")
+    (tmp_path / "assets/lazy.js").write_text('export const loaded = true;', encoding="utf-8")
     app = FastAPI()
     app.state.ui_surface = "webapp"
     app.state.auth_required = False
@@ -101,6 +101,27 @@ def test_every_spelling_of_the_entry_document_gets_the_policy(page, tmp_path, pa
     assert "__HERMES_BASE_PATH__" in response.text
 
 
-def test_dashboard_keeps_its_existing_document_headers(page):
+@pytest.mark.parametrize("surface,path,prefix,base", [
+    ("webapp", "/webapp/?shell=classic", "", ""),
+    ("webapp", "/webapp/", "/hermes", "/hermes"),
+    ("webapp", "/webapp/chat/session", "/hermes", "/hermes"),
+    ("webapp", "/", "/hermes", "."),
+    ("dashboard", "/webapp/", "/hermes", "."),
+])
+def test_nested_webapp_entry_loads_the_bundle_from_the_listener_mount(page, tmp_path, surface, path, prefix, base):
+    page.state.ui_surface = surface
+    # Vite emits relative URLs for the Desktop renderer shared with the Webapp.
+    (tmp_path / "index.html").write_text(
+        '<html><head><link rel="modulepreload" href="./assets/lazy.js">'
+        '<script type="module" src="./assets/app.js"></script></head><body></body></html>', encoding="utf-8")
+    client = TestClient(page)
+    response = client.get(path, headers={"X-Forwarded-Prefix": prefix})
+    assert Scripts(response.text).external == [f"{base}/assets/app.js"]
+    assert f'href="{base}/assets/lazy.js"' in response.text
+    assert f'window.__HERMES_BASE_PATH__="{prefix}"' in response.text
+
+
+def test_dashboard_page_gets_the_framing_rule_and_no_source_limits(page):
+    """Its plugins and themes load scripts, styles and images from where they like."""
     page.state.ui_surface = "dashboard"
-    assert "content-security-policy" not in TestClient(page).get("/").headers
+    assert TestClient(page).get("/").headers["content-security-policy"] == "frame-ancestors 'self'"

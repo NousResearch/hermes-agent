@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 from typing import Callable
 
@@ -10,6 +11,17 @@ from hermes_cli.subcommands._shared import add_json_flag, add_yes_flag
 
 def _flag(parser, *names, help, **kw):
     parser.add_argument(*names, action="store_true", help=help, **kw)
+
+
+class _RemovedCostFilter(argparse.Action):
+    """``--min-cost`` / ``--max-cost`` of an older script: stop before any session is selected."""
+
+    def __init__(self, option_strings, dest, **_kw):
+        super().__init__(option_strings, argparse.SUPPRESS, nargs="?", help=argparse.SUPPRESS)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        from hermes_cli.session_filters import removed_cost_filter_error
+        parser.error(removed_cost_filter_error(self.option_strings[0]))
 
 
 def cmd_sessions_lazy(args, **kwargs):
@@ -43,15 +55,28 @@ def _add_refresh_prompts(sessions_subparsers) -> None:
     _flag(refresh, "--json", help="Machine-readable output")
 
 
+_ALL_HELP = "Show every source (cron, webhook, push, kanban, tool, one-shot) and sessions with no messages"
+
+
+def _add_browse(sessions_subparsers) -> None:
+    browse = sessions_subparsers.add_parser(
+        "browse", help="Interactive session picker — browse, search, and resume sessions")
+    browse.add_argument("--source", help="Filter by source (cli, telegram, discord, etc.)")
+    browse.add_argument("--limit", type=int, default=500, help="Max sessions to load (default: 500)")
+    _flag(browse, "--all", help=_ALL_HELP)
+
+
 def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     """Attach the ``sessions`` subcommand to ``subparsers``."""
     sessions_parser = subparsers.add_parser(
         "sessions", help="Manage session history (list, rename, export, prune, delete)",
-        description="View and manage the SQLite session store")
+        description="View and manage the SQLite session store; with no subcommand, pick a recent "
+            "conversation to resume (prints the list when not on a terminal)")
     sessions_subparsers = sessions_parser.add_subparsers(dest="sessions_action")
 
     sessions_list = sessions_subparsers.add_parser("list", help="List recent sessions")
     sessions_list.add_argument("--source", help="Filter by source (cli, telegram, discord, etc.)")
+    _flag(sessions_list, "--all", help=_ALL_HELP)
     sessions_list.add_argument("--limit", type=int, default=20, help="Max sessions to show")
     sessions_list.add_argument("--workspace", metavar="NEEDLE",
         help="Only sessions in one workspace: a git repo root or project dir "
@@ -82,10 +107,8 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
             help="Only match sessions with >= N total tokens (input+output)")),
         ("--max-tokens", dict(type=int,
             help="Only match sessions with <= N total tokens (input+output)")),
-        ("--min-cost", dict(type=float,
-            help="Only match sessions costing >= N USD (actual or estimated)")),
-        ("--max-cost", dict(type=float,
-            help="Only match sessions costing <= N USD (actual or estimated)")),
+        ("--min-cost", dict(action=_RemovedCostFilter)),
+        ("--max-cost", dict(action=_RemovedCostFilter)),
         ("--min-tool-calls", dict(type=int, help="Only match sessions with >= N tool calls")),
         ("--max-tool-calls", dict(type=int, help="Only match sessions with <= N tool calls")),
         ("--dry-run", dict(action="store_true",
@@ -288,8 +311,9 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     sessions_recover.add_argument("--chunk-size", type=int, default=1000,
         help="Rows committed per recovery batch (default: 1000)")
     _flag(sessions_recover, "--allow-partial",
-        help="Best-effort salvage across damaged row ranges; the output remains "
-            "separate and every skipped range is recorded")
+        help="Best-effort salvage across damaged row ranges (last-resort page-level "
+            "salvage when schemas are unreadable requires sqlite3 3.55.0+ on PATH); "
+            "the output remains separate and every skipped range is recorded")
     sessions_recover.add_argument(
         "--report", type=Path, help="JSON report path (defaults to <output>.recovery.json)")
 
@@ -324,11 +348,7 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     sessions_retitle.add_argument(
         "--limit", type=int, default=200, help="Maximum sessions to examine (default: 200)")
 
-    sessions_browse = sessions_subparsers.add_parser(
-        "browse", help="Interactive session picker — browse, search, and resume sessions")
-    sessions_browse.add_argument("--source", help="Filter by source (cli, telegram, discord, etc.)")
-    sessions_browse.add_argument(
-        "--limit", type=int, default=500, help="Max sessions to load (default: 500)")
+    _add_browse(sessions_subparsers)
 
     sessions_import = sessions_subparsers.add_parser(
         "import", help="Import a Claude Code or Codex CLI session into Hermes",

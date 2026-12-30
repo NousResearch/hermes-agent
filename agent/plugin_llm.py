@@ -18,6 +18,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Union
 
+from utils import is_truthy_value
+from utils.json_schema import schema_validator_class
+
 logger = logging.getLogger(__name__)
 
 
@@ -137,7 +140,7 @@ def _resolve_trust_policy(plugin_id: str) -> _TrustPolicy:
     return _TrustPolicy(
         plugin_id=plugin_id, allowed_providers=allowed_providers, allow_any_provider=allow_any_provider,
         allowed_models=allowed_models, allow_any_model=allow_any_model,
-        **{name: bool(llm_cfg.get(name, False)) for name in _OVERRIDE_FLAGS},
+        **{name: is_truthy_value(llm_cfg.get(name)) for name in _OVERRIDE_FLAGS},
     )
 
 
@@ -319,19 +322,59 @@ def _parse_structured_text(*, text: str, json_mode: bool, json_schema: Optional[
     a missing ``jsonschema`` package skips validation with a debug log."""
     if not (json_mode or json_schema is not None) or not text:
         return None, "text"
-    try:
-        parsed = json.loads(_strip_code_fences(text))
-    except (json.JSONDecodeError, ValueError):
-        return None, "text"
-    if json_schema is not None:
+    # The released order: the first fenced block (else the stripped reply) is the answer when it
+    # parses. Only when it does not parse or fit the schema is the whole reply tried, for a JSON
+    # value whose strings hold ``` fences; that fallback never adds an error of its own.
+    fenced, whole = _strip_code_fences(text), text.strip()
+    parsed = _json_or_missing(fenced)
+    if parsed is not _NOT_JSON:
         try:
-            import jsonschema  # type: ignore[import-untyped]
-            jsonschema.validate(parsed, json_schema)
-        except ImportError:
-            logger.debug("jsonschema unavailable; skipping schema validation")
-        except jsonschema.ValidationError as exc:  # type: ignore[attr-defined]
-            raise ValueError(f"Plugin LLM structured output did not match schema: {exc.message}") from exc
-    return parsed, "json"
+            _check_schema(parsed, json_schema)
+            return parsed, "json"
+        except ValueError:
+            if whole == fenced or (parsed := _whole_reply(whole, json_schema)) is _NOT_JSON:
+                raise
+            return parsed, "json"
+    parsed = _whole_reply(whole, json_schema) if whole != fenced else _NOT_JSON
+    return (None, "text") if parsed is _NOT_JSON else (parsed, "json")
+
+
+_NOT_JSON = object()
+
+
+def _json_or_missing(candidate: str) -> Any:
+    try:
+        return json.loads(candidate)
+    except (json.JSONDecodeError, ValueError):
+        return _NOT_JSON
+
+
+def _check_schema(parsed: Any, json_schema: Optional[Any]) -> None:
+    """ValueError when ``parsed`` does not match ``json_schema``; no-op without ``jsonschema``."""
+    if json_schema is None:
+        return
+    try:
+        import jsonschema  # type: ignore[import-untyped]
+        jsonschema.validate(parsed, json_schema, cls=schema_validator_class(json_schema))
+    except ImportError:
+        logger.debug("jsonschema unavailable; skipping schema validation")
+    except jsonschema.ValidationError as exc:  # type: ignore[attr-defined]
+        raise ValueError(f"Plugin LLM structured output did not match schema: {exc.message}") from exc
+
+
+def _whole_reply(whole: str, json_schema: Optional[Any]) -> Any:
+    """The whole reply parsed and fitting the schema, else ``_NOT_JSON`` (never raises).
+
+    A fallback only: any failure here (a reply or schema that exhausts the recursion limit, an
+    invalid schema, a ``$ref`` that does not resolve) leaves the released outcome of the
+    fenced-block path in place."""
+    try:
+        parsed = _json_or_missing(whole)
+        if parsed is not _NOT_JSON:
+            _check_schema(parsed, json_schema)
+        return parsed
+    except Exception:  # health: allow BLE001 -- the fallback never adds an error of its own
+        return _NOT_JSON
 
 
 def _extract_usage(response: Any) -> PluginLlmUsage:
@@ -374,6 +417,17 @@ def _extract_text(response: Any) -> str:
     except (AttributeError, IndexError, TypeError):
         pass
     return ""
+
+
+def _text_or_reasoning(response: Any) -> str:
+    """The reply's text, or its reasoning when a reasoning-only model left the content empty."""
+    from agent.auxiliary_client import extract_content_or_reasoning
+    text = _extract_text(response)
+    choices = getattr(response, "choices", None)
+    # Content in parts without any text would come back as the printed list.
+    if text.strip() or not choices or isinstance(getattr(getattr(choices[0], "message", None), "content", None), list):
+        return text
+    return extract_content_or_reasoning(response) or text
 
 
 def _main_config_value(reader: str, default: str) -> str:
@@ -524,7 +578,8 @@ class PluginLlm:
     ) -> Any:
         """Build the result object + audit dict and emit the INFO audit line."""
         real_provider, real_model, response = invoked
-        text = _extract_text(response)
+        # Reasoning is no answer to a schema: a structured call keeps reporting an empty reply as one.
+        text = _extract_text(response) if spec is not None else _text_or_reasoning(response)
         usage = _extract_usage(response)
         eff_task = kw["task"] or ""
         audit: dict[str, Any] = {"plugin_id": self._plugin_id, "purpose": purpose or "", "profile": kw["profile_override"] or ""}

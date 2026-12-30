@@ -217,7 +217,6 @@ export const it: Translations = {
 
   models: {
     modelsUsed: "Modelli utilizzati",
-    estimatedCost: "Costo stim.",
     tokens: "token",
     sessions: "sessioni",
     avgPerSession: "media/sessione",
@@ -370,6 +369,13 @@ export const it: Translations = {
     authRequired: "Autenticazione richiesta",
     authRequiredHint: "Esegui questo comando per autenticarti:",
     updateGit: "Git pull",
+    updateAll: "Aggiorna tutto",
+    updatingAll: "Aggiornamento plugin…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Aggiornati ${updated}, da rivedere ${needsReview}, non riusciti ${failed}`,
+    autoUpdate: "Aggiornamento automatico",
+    autoUpdateDesc: (hours: number) =>
+      `Applica automaticamente gli aggiornamenti dei plugin quando il gateway controlla (ogni ${hours} h). Il codice aggiornato viene caricato nelle nuove sessioni.`,
     versionBadge: "Versione",
     showInSidebar: "Mostra nella barra laterale",
     hideFromSidebar: "Nascondi dalla barra laterale",
@@ -790,5 +796,24 @@ export const it: Translations = {
       "percorso del workspace (facoltativo, derivato dall'assegnatario se vuoto)",
     logTruncated: "(mostrando ultimi 100 KB — log completo in ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `L'accesso precedente a ${name} è ancora in uso.`,
+    keep: "Mantieni",
+    signOut: "Esci",
+    signedOut: (name: string) => `Disconnesso da ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Disponibile per l’installazione",
+    hint: "Piattaforme di messaggistica dal catalogo plugin di Hermes. L’installazione aggiunge e attiva il plugin, poi ne apre la configurazione.",
+    badgeOfficial: "Ufficiale",
+    badgeVerified: "Verificato",
+    disclosure: "Avvertenza:",
+    lazyInstallsOff: "Le installazioni automatiche dei plugin sono disattivate (security.allow_lazy_installs).",
+    run: "Esegui:",
+    install: "Installa",
+    installing: "Installazione…",
+    installed: (title: string) => `${title} installato. Inserisci le credenziali per collegarlo.`,
+    installFailed: (title: string) => `Impossibile installare ${title}`,
   },
 };

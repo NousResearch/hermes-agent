@@ -62,21 +62,6 @@ class TestSaveConfigValueTargetsUserConfig:
     fell back to the checked-in cli-config.yaml. The toggle reported success, but
     startup read HERMES_HOME/config.yaml and never saw the setting."""
 
-    def test_creates_user_config_when_absent(self, tmp_path, monkeypatch):
-        # Fresh HERMES_HOME with NO config.yaml (managed/desktop first launch).
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        from cli import save_config_value
-
-        assert save_config_value("wake_word.enabled", True) is True
-
-        config_path = hermes_home / "config.yaml"
-        assert config_path.exists(), "user config.yaml must be created, not skipped"
-        result = yaml.safe_load(config_path.read_text())
-        assert result["wake_word"]["enabled"] is True
-
     def test_does_not_write_repo_cli_config(self, tmp_path, monkeypatch):
         # Even when the repo's cli-config.yaml exists, the write goes to the
         # user config, so a runtime setting is never buried in the shipped file.

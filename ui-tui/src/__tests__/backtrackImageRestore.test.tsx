@@ -18,6 +18,8 @@ vi.mock('../lib/imageAttachments.js', () => ({ stageClipboardImage: vi.fn(), sta
 const flush = () => new Promise(resolve => setImmediate(resolve))
 // A redraw can take more than one turn of the event loop on a loaded host, so wait for the result.
 const WAIT = { timeout: 10_000 }
+// The test's own budget must cover that wait plus setup; vitest's default is 5 s.
+vi.setConfig({ testTimeout: 3 * WAIT.timeout })
 const staged = (name: string) => ({ mime: 'image/png', name: `${name}.png`, path: `/cache/${name}.png` })
 const stored = 'question\n\n[Image attached at: /cache/a.png]\n[Image attached at: /cache/b.png]'
 

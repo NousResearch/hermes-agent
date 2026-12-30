@@ -311,32 +311,56 @@ def test_edge_speak_stream_speaks_each_sentence_instead_of_whole_text_fallback(
     assert reply not in calls
 
 
-class _FailFirstSentenceStreamer(_FakeStreamer):
-    """Fails like an Edge TTS 1006 drop on the first sentence, then speaks the rest."""
+class _FailNthSentenceStreamer(_FakeStreamer):
+    """Fails like an Edge TTS 1006 drop on the nth request, then speaks the rest."""
+
+    def __init__(self, chunks, fail_on: int):
+        super().__init__(chunks)
+        self.fail_on = fail_on
 
     def stream(self, text):
         self.requests.append(text)
-        if len(self.requests) == 1:
+        if len(self.requests) == self.fail_on:
             raise RuntimeError("ConnectionClosedBeforeAudio: server closed the connection (1006)")
         yield from self.chunks
 
 
-class _AlwaysFailingStreamer(_FakeStreamer):
-    """Every sentence fails, like a provider that is down (bad key, rate limit)."""
+class _FailAfterFirstStreamer(_FakeStreamer):
+    """Speaks the first sentence, then every later one fails."""
 
     def stream(self, text):
         self.requests.append(text)
-        raise RuntimeError("ElevenLabs HTTP 401: invalid_api_key")
-        yield b""  # pragma: no cover - makes this a generator
+        if len(self.requests) > 1:
+            raise RuntimeError("ConnectionClosedBeforeAudio: server closed the connection (1006)")
+        yield from self.chunks
 
 
-def test_one_failed_sentence_does_not_silence_the_rest(stream_client, monkeypatch):
-    streamer = _FailFirstSentenceStreamer([b"\x01\x02"])
+def test_failed_first_sentence_falls_back_so_the_reply_can_be_replayed(stream_client, monkeypatch):
+    """Nothing has been spoken yet when the first sentence fails: keep main's `fallback`, which
+    makes the client replay the whole reply. Skipping it would lose that sentence behind a normal
+    `end` — the client would never know part of the reply was never spoken."""
+    streamer = _FailNthSentenceStreamer([b"\x01\x02"], fail_on=1)
     _patch_provider(monkeypatch, streamer)
 
     with stream_client.websocket_connect(_url()) as conn:
         conn.send_text(json.dumps({
-            "text": "The first sentence dies on the wire. The second sentence still speaks.",
+            "text": "The first sentence dies on the wire. The second sentence is never asked for.",
+            "done": True,
+        }))
+        frame = conn.receive_json()
+
+    assert frame["type"] == "fallback"
+    assert "ConnectionClosedBeforeAudio" in frame["error"]
+    assert len(streamer.requests) == 1
+
+
+def test_one_failed_later_sentence_does_not_silence_the_rest(stream_client, monkeypatch):
+    streamer = _FailNthSentenceStreamer([b"\x01\x02"], fail_on=2)
+    _patch_provider(monkeypatch, streamer)
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({
+            "text": "The first sentence speaks. The second sentence dies on the wire. The third sentence still speaks.",
             "done": True,
         }))
         frames = []
@@ -349,28 +373,38 @@ def test_one_failed_sentence_does_not_silence_the_rest(stream_client, monkeypatc
             if frames[-1].get("type") in {"end", "fallback"}:
                 break
 
-    assert len(streamer.requests) == 2
+    assert len(streamer.requests) == 3
     assert frames[0]["type"] == "start"
     assert frames[-1] == {"type": "end"}
-    assert b"\x01\x02" in frames
+    assert frames.count(b"\x01\x02") == 2
 
 
-def test_two_consecutive_failures_end_the_stream_with_fallback(stream_client, monkeypatch):
-    """When the provider is down, stop after two failed sentences instead of grinding through
-    the whole reply (each failure can cost a retry window) and fall back as before."""
-    streamer = _AlwaysFailingStreamer([])
+def test_two_consecutive_failures_stop_trying_after_audio_started(stream_client, monkeypatch):
+    """The provider goes down mid-reply: stop after two failures in a row instead of grinding
+    through the remaining sentences (each one costs a full retry window)."""
+    streamer = _FailAfterFirstStreamer([b"\x01\x02"])
     _patch_provider(monkeypatch, streamer)
 
     with stream_client.websocket_connect(_url()) as conn:
         conn.send_text(json.dumps({
-            "text": "The first sentence fails. The second sentence fails. The third one is never tried.",
+            "text": ("The first sentence speaks. The second sentence fails. "
+                     "The third sentence fails. The fourth one is never tried."),
             "done": True,
         }))
-        frame = conn.receive_json()
+        frames = []
+        while True:
+            message = conn.receive()
+            if message.get("bytes") is not None:
+                frames.append(message["bytes"])
+                continue
+            frames.append(json.loads(message["text"]))
+            if frames[-1].get("type") in {"end", "fallback"}:
+                break
 
-    assert frame["type"] == "fallback"
-    assert "invalid_api_key" in frame["error"]
-    assert len(streamer.requests) == 2
+    assert len(streamer.requests) == 3
+    assert frames[0]["type"] == "start"
+    assert frames[-1] == {"type": "end"}
+    assert b"\x01\x02" in frames
 
 
 class _RejectingStreamer(_FakeStreamer):

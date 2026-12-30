@@ -231,9 +231,7 @@ def _desktop_staging_dir(desktop_dir: Path) -> Path:
     """Fresh staging dir ``apps/desktop/.staging-<pid>-<ts>``: a sibling of ``release/`` (same fs → the
     swap is a rename) but not inside it, so ``release/*-unpacked`` globs never see it. Sweeps leftovers,
     but not a finished pack that waits for the app to quit: this build may still fail."""
-    for stale in desktop_dir.glob(f"{_DESKTOP_STAGING_PREFIX}*"):
-        if not parked_update.is_waiting_pack(stale):
-            shutil.rmtree(stale, ignore_errors=True)
+    parked_update.sweep_leftovers(desktop_dir, _DESKTOP_STAGING_PREFIX)
     return desktop_dir / f"{_DESKTOP_STAGING_PREFIX}{os.getpid()}-{int(_time_mod.time())}"
 
 
@@ -1116,7 +1114,7 @@ def _installed_desktop_launch_target(desktop_dir: Path, packaged_executable: Pat
     """
     if sys.platform != "darwin":
         return packaged_executable
-    if not parked_update.update_waits(desktop_dir):  # else ``release/`` is the old build
+    if not parked_update.is_parked(desktop_dir):  # else ``release/`` is the old build
         _refresh_installed_desktop_apps(desktop_dir)
     rebuilt_hash = _app_asar_hash(packaged_executable.parents[2])
     for app in _installed_desktop_apps():

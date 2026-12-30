@@ -26,7 +26,8 @@ class ApprovalPanelLayout:
     description_rows: list[str]
     compact: bool
     body_cut: bool  # the body did not fit and ends in the card's truncated notice
-    description_cut: bool = False
+    description_cut: bool = False  # the description needs more rows than normal spacing leaves it
+    top_note: str = ""  # shown in the top border when the rows have no room to say the description was cut
 
 
 # Characters from which a command always offers "Show full command" and starts collapsed to a few rows.
@@ -63,6 +64,31 @@ def _cut_notice(state: dict, printed_key: str, unprinted_key: str) -> str:
     if "view" in state["choices"]:
         return t("cli.tui.approval_choose_full", label=t("cli.tui.approval_view"))
     return t(unprinted_key)
+
+
+def _description_part(state: dict, description: str, room: int, compact: bool, wrap,
+                      width: int) -> tuple[list[str], bool, bool, str]:
+    """``(rows, compact, cut, top note)`` for the description in the *room* the command and choices leave.
+    A cut description always says so: the separator blanks go first when they take the rows its notice
+    needs, and if it still has no room the note goes into the top border, which costs no row. *cut* is
+    measured before the blanks go, so dropping them never withdraws the full view."""
+    rows = wrap(description, width) if description else []
+    budget = max(0, min(room - (3 if compact else 6), 10))  # chrome; full mode adds a blank above the description
+    if len(rows) <= budget:
+        return rows, compact, False, ""
+    notice = _cut_notice(state, "cli.tui.approval_description_printed_above", "cli.tui.approval_description_truncated")
+    notice_rows = len(wrap(notice, width))
+    if not compact and budget <= notice_rows:
+        compact, budget = True, min(room - 3, 10)
+    rows, whole = _fit_rows(rows, budget, notice, wrap, width), len(rows) <= budget
+    if whole or budget > notice_rows:
+        return rows, compact, True, ""
+    from hermes_cli.cli_render import _cells, _clip_cells
+    note, limit = t("cli.tui.approval_description_truncated"), width - 1  # the border's own "─ " and " "
+    printed = t("cli.tui.approval_description_printed_above")
+    if state.get("show_full") and _cells(printed) <= limit:
+        note = printed
+    return rows, compact, True, _clip_cells(note, limit)
 
 
 def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
@@ -113,17 +139,11 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
         notice = card.truncated_key if state.get("body_printed") else "cli.approval.schedule_truncated_enlarge"
         cmd_wrapped = cmd_wrapped[:keep] + wrap(t(notice), inner_text_width)
 
-    # Remaining rows go to the description (minus the blank separator in full mode), capped at 10.
-    mandatory_no_desc = chrome_rows + len(cmd_wrapped) + len(choice_wrapped)
-    available_for_desc = max(0, min(available - mandatory_no_desc - (0 if compact else 1), 10))
-    desc_wrapped = wrap(description, inner_text_width) if description else []
-    description_cut = len(desc_wrapped) > available_for_desc
-    desc_wrapped = _fit_rows(
-        desc_wrapped, available_for_desc,
-        _cut_notice(state, "cli.tui.approval_description_printed_above", "cli.tui.approval_description_truncated"),
-        wrap, inner_text_width)
+    # Remaining rows go to the description, capped at 10.
+    desc_wrapped, compact, description_cut, top_note = _description_part(
+        state, description, available - len(cmd_wrapped) - len(choice_wrapped), compact, wrap, inner_text_width)
     return ApprovalPanelLayout(
-        title, box_width, cmd_wrapped, choice_wrapped, desc_wrapped, compact, body_cut, description_cut)
+        title, box_width, cmd_wrapped, choice_wrapped, desc_wrapped, compact, body_cut, description_cut, top_note)
 
 
 def _batch_layout(state: dict, available: int, card, title: str) -> ApprovalPanelLayout:

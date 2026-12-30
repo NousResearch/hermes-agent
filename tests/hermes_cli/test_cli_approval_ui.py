@@ -437,6 +437,49 @@ class TestCliApprovalUi:
                 shown = approval_panel_layout(state, rows).body_rows
                 assert "rm -rf /tmp/x" in shown or "…" in "".join(shown), (rows, shown)
 
+    @pytest.mark.parametrize("command", ["git status", "\n".join(["pwd"] * 8), "echo " + "x" * 3000],
+                             ids=["short", "many-lines", "long"])
+    @pytest.mark.parametrize("size", [(80, 12), (80, 17), (80, 18), (80, 20), (80, 24), (32, 18), (40, 20)])
+    def test_a_cut_description_always_says_so(self, command, size):
+        """At 80x18 the "Show full command" row took the description's last row: the panel showed neither
+        the reason for the prompt nor that there was one. Checked on open and again after the full view."""
+        import shutil as _shutil
+        from hermes_cli.cli_render import _cells
+
+        reasons = [f"reason {i}" for i in range(12)]
+        cli = _make_cli_stub()
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size(size)), patch("cli._cprint"):
+            thread = threading.Thread(target=cli._approval_callback, args=(command, "\n".join(reasons)), daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            state = cli._approval_state
+            opened = "".join(text for _style, text in cli._get_approval_display_fragments())
+            offered = list(state["choices"])
+            state["selected"] = offered.index("view")
+            cli._handle_approval_selection()
+            expanded = "".join(text for _style, text in cli._get_approval_display_fragments())
+            state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert offered == ["once", "session", "always", "deny", "view"]
+        for panel, choices in ((opened, 5), (expanded, 4)):
+            lines = panel.splitlines()
+            last_choice = max(i for i, line in enumerate(lines) if f"{choices}. " in line)
+            below = " ".join(line.strip("│ ") for line in lines[last_choice + 1:])
+            assert all(f"{n}. " in panel for n in range(1, choices + 1))
+            assert any(said in f"{lines[0]} {below}" for said in ("… (description truncated", "… (choose")), panel
+            assert len({_cells(line) for line in lines}) == 1, panel  # the borders stay aligned
+
+    def test_the_full_view_row_does_not_push_out_a_description_that_fits(self):
+        """A one-line reason at 80x18 disappeared for the row that offers to show it."""
+        import shutil as _shutil
+
+        cli = _make_cli_stub()
+        cli._approval_state = {"command": "git status", "description": "publishes the branch", "selected": 0,
+                               "choices": ["once", "session", "always", "deny", "view"], "response_queue": queue.Queue()}
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((80, 18))):
+            lines = "".join(text for _style, text in cli._get_approval_display_fragments()).splitlines()
+        assert any("publishes the branch" in line for line in lines) and len(lines) <= 12
+
     def test_approval_display_truncates_giant_command_in_view_mode(self):
         """If the user hits /view on a massive command, choices still render.
 

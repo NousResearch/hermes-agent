@@ -794,12 +794,11 @@ def _tool_call_name(tc: Any) -> str:
 
 
 def render_tool_call_for_summary(tc: Any, render_args: Callable[[Any], str], index: Optional[int] = None) -> str:
-    """``  #N name(args)`` line for the summarizer; object-shaped calls render as ``name(...)``."""
+    """``  #N name args=...`` line for the summarizer. Never ``name(args)``: with the arguments cut, a weak
+    summarizer copies that shape into the summary as a broken call. ``render_args`` redacts and caps them."""
     prefix = f"  #{index} " if index is not None else "  "
-    if not isinstance(tc, dict):
-        return f"{prefix}{_tool_call_name(tc) or '?'}(...)"
-    fn = tc.get("function", {})
-    return f"{prefix}{fn.get('name', '?')}({render_args(fn.get('arguments', ''))})"
+    name = _tool_call_name(tc) or "?"
+    return f"{prefix}{name} args={render_args(_extract_tool_call_name_and_args(tc)[1])}"
 
 
 def format_tool_result_for_summary(

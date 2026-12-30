@@ -145,7 +145,7 @@ describe('timeline position reader', () => {
     const directRects = groups.map((group, index) =>
       vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(100 * (index + 1)))
     )
-    const sharedRects = new Map([
+    const sharedRects = new Map<HTMLElement, DOMRect>([
       [groups[0], rect(0)],
       [groups[1], rect(100)]
     ])

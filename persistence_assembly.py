@@ -41,6 +41,7 @@ __all__ = [
     "open_profile_repair",
     "open_store_admin",
     "profile_scope",
+    "reuse_project_rows",
     "storage_health",
     "store_exists",
     "store_home_key",
@@ -95,6 +96,7 @@ class Persistence:
         self._bind = bind
         self._release: Optional[Callable[[], None]] = release
         self._store: Any = None
+        self._long_read_owner: Any = None
         self._lock = threading.Lock()
 
     def __getattr__(self, name: str) -> Any:
@@ -371,7 +373,23 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
         lambda: open_persistence_reader(path, patience_s=patience_s, record_init_error=False),
         lambda r: r._bound_store(),
     ) as reader:
-        yield db if reader is None else reader
+        if reader is None:
+            yield db
+            return
+        # A new side connection cannot compare its SQLite data_version with a
+        # previous reader's. Let a project scan validate against the live owner.
+        reader._long_read_owner = db._store
+        try:
+            yield reader
+        finally:
+            reader._long_read_owner = None
+
+
+def reuse_project_rows(reader: Persistence, key: object, scan: Callable[[], list[dict]]) -> list[dict]:
+    """Share the compact project listing only on a verified side reader of a live store."""
+    if isinstance(reader, Persistence) and reader._long_read_owner is not None:
+        return reader._long_read_owner.project_rows(reader._bound_store(), key, scan)
+    return scan()
 
 
 def _admin_door(provider: str, stores: Mapping[str, Path], read_only: bool, open_admin: Callable[[Any], Any]) -> Any:

@@ -327,6 +327,17 @@ class SQLiteBackend:
         self._release_holders()
 
 
+def _project_generation(owner: StoreHolder) -> tuple[sqlite3.Connection, int] | None:
+    """Check a pooled reader briefly. Never reserve a second reader for the scan or wait on the writer."""
+    try:
+        with owner._read_ctx(pooled_only=True) as conn:
+            if conn is not None and not conn.in_transaction:
+                return conn, conn.execute("PRAGMA main.data_version").fetchone()[0]
+    except sqlite3.Error:
+        logger.debug("Project generation unavailable, reading the side store", exc_info=True)
+    return None
+
+
 class SQLiteStore:
     """One store handle bound to one profile: its repositories, capability facts and awaitable view ``aio``."""
 
@@ -342,6 +353,8 @@ class SQLiteStore:
         self.executor = backend.executor
         self._backend = backend
         self._held: Optional[StoreHolder] = None
+        self._project_lock = threading.Lock()
+        self._project_index: tuple[object, list[dict]] | None = None
         self.aio = AwaitableStore(self)
         for attribute in CAPABILITY_ATTRIBUTES:
             factory = _REPOSITORY_FACTORIES.get(attribute)
@@ -361,6 +374,27 @@ class SQLiteStore:
     def serves_same_store(self, other: object) -> bool:
         """Whether ``other`` reads and writes through this handle's holder: the same file and generation."""
         return isinstance(other, SQLiteStore) and self.holder() is other.holder()
+
+    def project_rows(self, reader: SQLiteStore, key: object, scan: Callable[[], list[dict]]) -> list[dict]:
+        """One listing per owner. A side read never borrows the writer to check freshness."""
+        owner, side = self._held, reader._held
+        if (owner is None or side is None or self.store_path != reader.store_path
+                or owner._db_file_identity is None or owner._db_file_identity != side._db_file_identity
+                or side._conn is None or side._conn.in_transaction):
+            return scan()
+        # Each waiter rechecks freshness after the previous scan. A commit
+        # during that scan, or a different observer, prevents publication.
+        with self._project_lock:
+            version = _project_generation(owner)
+            if version is not None:
+                stamp = (version, key)
+                if self._project_index is not None and self._project_index[0] == stamp:
+                    return self._project_index[1]
+                rows = scan()
+                if version == _project_generation(owner):
+                    self._project_index = (stamp, rows)
+                return rows
+        return scan()
 
     def require_open(self) -> None:
         """Raise ``RuntimeError`` once the backend has closed, as a verb through ``holder`` does; touches no file."""

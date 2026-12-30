@@ -9,6 +9,8 @@ import json
 import os
 import threading
 
+from persistence_assembly import reuse_project_rows as _reuse_project_rows
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -424,12 +426,23 @@ def _project_tree_inputs(
     the distinct-cwd scan + git probes) on that per-turn path."""
     # compact_rows: selecting the system-prompt blob only to drop it costs tens of MB of reads.
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    rows = persistence.sessions.list_sessions(
-        SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
-                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
-                     include_pinned=include_pinned),
-        SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
-    sessions = [_project_tree_row(r) for r in rows]
+    query = SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
+                         exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
+                         include_pinned=include_pinned)
+    window = SessionWindow(limit=session_limit, offset=0)
+
+    def scan():
+        rows = persistence.sessions.list_sessions(
+            query, window, compact_rows=True, include_preview=include_preview)
+        return [_project_tree_row(r) for r in rows]
+
+    if include_preview:
+        sessions = scan()
+    else:
+        # The overview and project expansion read the same rows. Keep page
+        # selection, pins, running state and preview hydration request-local.
+        shared = _reuse_project_rows(persistence, (query, window), scan)
+        sessions = [row.copy() for row in shared]
     # Parallel-warm the git cache so build_tree's resolver doesn't cold-probe each cwd in turn.
     git_probe.warm_roots(s["cwd"] for s in sessions if s.get("cwd"))
     from hermes_cli import projects_db as pdb

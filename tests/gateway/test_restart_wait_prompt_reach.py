@@ -435,3 +435,84 @@ async def test_restart_wait_admits_a_browser_ticket_only_where_its_gate_redeems_
     await GatewayRuntimeAPI(web.app, runner, web.app)(scope, receive, send)
     assert [(message["type"], message.get("code")) for message in sent] == [("websocket.close", 1013)], sent
     assert reached == []
+
+
+@pytest.mark.asyncio
+async def test_restart_wait_admits_gateway_only_ticket_batches_without_query_selector(tmp_path, monkeypatch):
+    """During a restart's after-turn wait, body-only gateway batches are admitted (and still
+    authenticated), while any batch naming another socket, oversized batches, and oversized bodies
+    keep the drain's 503 without reading an unbounded request body."""
+    import httpx
+
+    from gateway.run_api import GatewayRuntimeAPI
+    from hermes_cli.web_session_sockets import MAX_BATCH_TICKETS
+    from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
+
+    web = serve_webapp(tmp_path, monkeypatch).server
+    runner = SimpleNamespace(_draining=True, _running=True, session_authority=None,
+                             session_runtime_descriptor={"state": "draining", "drain_reason": "restart_wait"})
+    api = GatewayRuntimeAPI(web.app, runner, web.app)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://localhost") as client:
+        # Both documented body-only gateway batch forms pass the drain gate without a query selector.
+        by_list = await client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                    json={"sockets": ["gateway", "gateway"]})
+        assert by_list.status_code == 200, by_list.text
+        assert [t["socket"] for t in by_list.json()["tickets"]] == ["gateway", "gateway"]
+
+        by_count = await client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                     json={"socket": "gateway", "count": 3})
+        assert by_count.status_code == 200, by_count.text
+        assert [t["socket"] for t in by_count.json()["tickets"]] == ["gateway"] * 3
+
+        by_query_default = await client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                             headers=_SESSION, json={"count": 2})
+        assert by_query_default.status_code == 200, by_query_default.text
+        assert [t["socket"] for t in by_query_default.json()["tickets"]] == ["gateway"] * 2
+
+        empty_object = await client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                         headers=_SESSION, json={})
+        assert empty_object.status_code == 200 and "ticket" in empty_object.json(), empty_object.text
+
+        # Admission only passes the drain refusal; the auth gate still rejects unauthenticated callers.
+        unauth = await client.post("/api/webapp/socket-ticket", json={"sockets": ["gateway"]})
+        assert unauth.status_code == 401, unauth.text
+
+        # Any non-gateway socket in a batch keeps 503, even if the query says socket=gateway.
+        for params, body in [
+            ({}, {"sockets": ["gateway", "host-terminal"]}),
+            ({"socket": "gateway"}, {"sockets": ["gateway", "host-terminal"]}),
+            ({}, {"socket": "host-terminal", "count": 1}),
+            ({"socket": "gateway"}, {"socket": "host-terminal", "count": 1}),
+            ({}, {"sockets": []}),
+            ({}, {"socket": "gateway", "count": MAX_BATCH_TICKETS + 1}),
+            ({}, {"sockets": ["gateway"] * (MAX_BATCH_TICKETS + 1)}),
+            ({}, {"socket": "gateway", "count": True}),
+        ]:
+            refused = await client.post("/api/webapp/socket-ticket", params=params, headers=_SESSION, json=body)
+            assert refused.status_code == 503, (params, body, refused.status_code, refused.text)
+
+        # Once stop() withdraws restart_wait, gateway batches are refused too.
+        del runner.session_runtime_descriptor["drain_reason"]
+        stopped = await client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                    json={"sockets": ["gateway"]})
+        assert stopped.status_code == 503, stopped.text
+
+    # Bounded body read: an unbounded chunked stream during restart_wait is refused without draining it.
+    runner.session_runtime_descriptor["drain_reason"] = "restart_wait"
+    chunks_read = 0
+    sent = []
+
+    async def huge_receive():
+        nonlocal chunks_read
+        chunks_read += 1
+        return {"type": "http.request", "body": b"x" * 4096, "more_body": True}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/api/webapp/socket-ticket",
+             "query_string": b"", "headers": [], "client": ("127.0.0.1", 1234)}
+    await api(scope, huge_receive, send)
+    assert sent[0]["status"] == 503, sent
+    assert chunks_read <= 4, chunks_read

@@ -11,6 +11,7 @@ import {
   isPreviewGuestSession,
   isPreviewPartition,
   PREVIEW_GUEST_PARTITION,
+  type PreviewGuestAttachPrefs,
   previewPartitionForProfile
 } from './preview-guest-throttle'
 import { createStreamThrottle } from './stream-throttle'
@@ -58,27 +59,63 @@ describe('isPreviewPartition (FAMILY predicate)', () => {
 })
 
 describe('applyPreviewGuestAttachPrefs', () => {
-  it('leaves every other webview alone', () => {
-    const webPreferences: { backgroundThrottling?: boolean; preload?: string } = {}
+  it('gives every other webview no preload, neither ours nor one it asked for', () => {
+    for (const partition of ['persist:other', '', undefined]) {
+      const webPreferences: PreviewGuestAttachPrefs = { preload: '/chosen-by-the-page.js' }
 
-    applyPreviewGuestAttachPrefs(webPreferences, 'persist:other', '/preload.js')
+      applyPreviewGuestAttachPrefs(webPreferences, partition, '/preload.js')
 
-    expect(webPreferences).toEqual({})
+      expect(webPreferences).not.toHaveProperty('preload')
+      expect(webPreferences).not.toHaveProperty('backgroundThrottling')
+    }
+  })
+
+  it('keeps web security on for every webview, whatever its attributes asked for', () => {
+    for (const partition of [PREVIEW_GUEST_PARTITION, previewPartitionForProfile('work'), 'persist:other', undefined]) {
+      const webPreferences: PreviewGuestAttachPrefs = { webSecurity: false }
+
+      applyPreviewGuestAttachPrefs(webPreferences, partition, '/preload.js')
+
+      expect(webPreferences.webSecurity).toBe(true)
+    }
   })
 
   it('applies the preload to every preview-family jar, not only the launch jar', () => {
-    const prefs: { backgroundThrottling?: boolean; preload?: string } = {}
+    const prefs: PreviewGuestAttachPrefs = { preload: '/chosen-by-the-page.js' }
 
     applyPreviewGuestAttachPrefs(prefs, previewPartitionForProfile('work'), '/preload.js')
 
-    expect(prefs).toEqual({ preload: '/preload.js', backgroundThrottling: true })
+    expect(prefs).toEqual({ preload: '/preload.js', backgroundThrottling: true, webSecurity: true })
+  })
+
+  it('installs the permission policy on preview-family jars only', () => {
+    const preview = previewSession()
+
+    applyPreviewGuestAttachPrefs({}, PREVIEW_GUEST_PARTITION, '/preload.js', () => preview)
+
+    expect(vi.mocked(preview.setPermissionRequestHandler)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(preview.setPermissionCheckHandler)).toHaveBeenCalledTimes(1)
+
+    const other = previewSession()
+
+    applyPreviewGuestAttachPrefs({}, 'persist:other', '/preload.js', () => other)
+
+    expect(vi.mocked(other.setPermissionRequestHandler)).not.toHaveBeenCalled()
+    expect(vi.mocked(other.setPermissionCheckHandler)).not.toHaveBeenCalled()
   })
 })
+
+function previewSession() {
+  return {
+    setPermissionRequestHandler: vi.fn(),
+    setPermissionCheckHandler: vi.fn()
+  } as unknown as Session
+}
 
 function contents(
   type: 'window' | 'webview',
   owner?: WebContents,
-  session = {} as Session,
+  session = previewSession(),
   { registerPreview = true }: { registerPreview?: boolean } = {}
 ) {
   const emitter = new EventEmitter()
@@ -191,7 +228,7 @@ describe('preview script activity', () => {
   // fail with "does not belong to this window". Pre-fix the gate compared against the default jar only.
   it('admits a named-profile guest riding a sibling preview partition', () => {
     const { owner, hold } = ownerFixture()
-    const siblingSession = {} as Session
+    const siblingSession = previewSession()
     // The sibling jar is admitted by the attach gate exactly as a real named-profile webview would be.
     applyPreviewGuestAttachPrefs({}, previewPartitionForProfile('work'), '/preload.js', () => siblingSession)
     expect(isPreviewGuestSession(siblingSession)).toBe(true)

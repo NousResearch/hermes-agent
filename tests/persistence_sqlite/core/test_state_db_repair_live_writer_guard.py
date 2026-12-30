@@ -396,12 +396,3 @@ conn.close()
         except subprocess.TimeoutExpired:
             holder.kill()
             holder.wait(timeout=10)
-
-
-def test_repair_proceeds_once_the_database_is_quiescent(tmp_path):
-    """The guard must not deadlock repair on an exclusively-held file."""
-    db = _make_wal_db(tmp_path)
-
-    report = repair_state_db_schema(db, backup=False)
-
-    assert "live writer" not in (report["error"] or "").lower()

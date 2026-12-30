@@ -1,20 +1,23 @@
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
 import { isLayoutNode, type LayoutNode } from '@/components/pane-shell/tree/model'
 import { applyLayoutPreset, LAYOUTS_AREA } from '@/components/pane-shell/tree/presets'
-import { revealTreePane } from '@/components/pane-shell/tree/store'
+import { isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 
 import { setFileBrowserOpen, setSidebarOpen } from './layout'
-import { openReview } from './review'
+import { openReviewFor } from './review'
+import { TILE_PANE_PREFIX } from './session-focus'
+import { storedSessionIdForRuntimeId } from './session-states'
 
 // Explicit-request pane reveals, keyed to the backend `focus_pane` tool. Each
 // entry drives the pane's own reveal path (some are toggle-bound) so a revealed
 // pane matches a user-driven open. files/review are workspace-gated — a no-op
-// without a project cwd, which is the honest behavior.
-const PANE_REVEALERS: Record<string, () => void> = {
+// without a project cwd, which is the honest behavior. `requester` is the asking chat's composer
+// target ('main' or 'tile:<id>'), null when no chat asked (the tour).
+const PANE_REVEALERS: Record<string, (requester: null | string) => void> = {
   chat: () => revealTreePane('workspace'),
   files: () => setFileBrowserOpen(true),
-  review: () => openReview(),
+  review: requester => openReviewFor(requester),
   sessions: () => setSidebarOpen(true),
   terminal: () => setTerminalTakeover(true)
 }
@@ -30,15 +33,16 @@ const TREE_PANE_OF: Record<string, string> = {
   terminal: 'terminal'
 }
 
-/** Reveal a desktop pane by name. Returns false for an unknown pane. */
-export function revealDesktopPane(pane: string): boolean {
+/** Reveal a desktop pane by name for `requester` (see PANE_REVEALERS). Returns false for an
+ *  unknown pane. */
+export function revealDesktopPane(pane: string, requester: null | string = null): boolean {
   const reveal = PANE_REVEALERS[pane]
 
   if (!reveal) {
     return false
   }
 
-  reveal()
+  reveal(requester)
 
   const treePane = TREE_PANE_OF[pane]
 
@@ -47,6 +51,23 @@ export function revealDesktopPane(pane: string): boolean {
   }
 
   return true
+}
+
+/** The agent's focus_pane call, from the chat that made it. Only a chat on screen may move focus
+ *  (a background turn never does): the main chat's session, or a split tile the user can see, in
+ *  which case the pane opens for that tile (Review on its repo, shipping to its composer). */
+export function revealDesktopPaneForSession(pane: string, runtimeId: null | string, isActive: boolean): void {
+  if (isActive) {
+    revealDesktopPane(pane, 'main')
+
+    return
+  }
+
+  const tile = runtimeId ? storedSessionIdForRuntimeId(runtimeId) : null
+
+  if (tile && isPaneVisible(`${TILE_PANE_PREFIX}${tile}`)) {
+    revealDesktopPane(pane, `tile:${tile}`)
+  }
 }
 
 // Elite is the terminal deck with the tools its card names open. The preset itself rests them, so the

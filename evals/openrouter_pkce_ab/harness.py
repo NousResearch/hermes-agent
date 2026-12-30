@@ -88,7 +88,7 @@ def scripted_browser(fake: FakeOpenRouter, *, tamper_path=False, pre_consume=Fal
     def _open(url):
         q = parse_qs(urlparse(url).query)
         callback = q["callback_url"][0]
-        code = "auth_code_" + hashlib.sha1(callback.encode()).hexdigest()[:12]
+        code = "auth_code_" + hashlib.sha1(callback.encode(), usedforsecurity=False).hexdigest()[:12]
         fake.issued[code] = q["code_challenge"][0]
         if pre_consume:
             fake.consumed.add(code)

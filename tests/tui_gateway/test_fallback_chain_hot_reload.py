@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_time import deadline_clock
-from tools import approval_context
+from approval import context as approval_context
 from tui_gateway import server
 
 FALLBACK = [{"provider": "xai-oauth", "model": "grok-4.6"}]

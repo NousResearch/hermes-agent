@@ -12,16 +12,17 @@ from typing import Callable
 
 from hermes_cli.left_core_migration.homes import _isolation_notice
 from hermes_cli.left_core_migration.platform_use import (
-    FEISHU_PRIVATE_ENV, _core_platforms_except, _dingtalk_notice, _feishu_notice, _feishu_override_notice,
-    _qqbot_notice, _wecom_notice, _weixin_notice, _yuanbao_notice, dingtalk_in_use, feishu_in_use,
-    homeassistant_in_use, qqbot_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
+    FEISHU_PRIVATE_ENV, _core_platforms_except, _feishu_notice, _feishu_override_notice, _qqbot_notice, _weixin_notice,
+    dingtalk_in_use, feishu_in_use, homeassistant_in_use, labs_notice, platform_in_use, qqbot_in_use,
+    wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
 )
 from hermes_cli.left_core_migration.feature_use import (
     agent_imports_in_use, camofox_in_use, google_meet_in_use, langfuse_in_use, singularity_in_use, spotify_in_use,
     teams_pipeline_in_use,
 )
 from hermes_cli.left_core_migration.provider_use import (
-    _COPILOT_ACP, _COPILOT_API, copilot_in_use, copilot_relogin_notice, routes_at_hosts,
+    _COPILOT_ACP, _COPILOT_API, _GOOGLE_PROVIDERS, copilot_in_use, copilot_relogin_notice, google_in_use,
+    routes_at_hosts,
 )
 
 
@@ -43,7 +44,7 @@ class LeftCoreFeature:
     in_use: Callable[..., bool]               # (home, *, process_env=False) -> bool, read-only
     unchanged: str                            # what migrated users keep, shown on success
     # Credentials core stripped from every child process while it shipped the feature. Core keeps
-    # stripping them (tools/environments/local_env_policy.py): with the plugin absent (migration
+    # stripping them (terminal_backends/local_env_policy.py): with the plugin absent (migration
     # pending, declined or failed) no manifest declares them, and they would reach every child.
     secret_env: tuple[str, ...] = ()
     # Non-secret settings core kept out of children by default (provider blocklist, Tier 2).
@@ -138,6 +139,17 @@ class LeftCoreFeature:
     converted_notice: Callable[..., str] = _no_notice
 
 
+def _labs_platform(platform: str, label: str, *, cred_sets: tuple, **fields) -> LeftCoreFeature:
+    """The row of a bundled gateway platform that left core for a Hermes Labs plugin of the same name at config
+    v66. Core ran it for a home whose block is on or that has one of *cred_sets* (:func:`platform_in_use`), and
+    its ``hermes-<platform>`` toolset carried only core tools."""
+    keys = (f"platforms/{platform}", f"{platform}-platform")
+    return LeftCoreFeature(
+        plugin=platform, label=label, platform=platform, plugin_key=keys[0], plugin_names=keys[1:],
+        in_use=platform_in_use(platform, plugin_keys=keys, cred_sets=cred_sets, toolsets=(f"hermes-{platform}",)),
+        notice=labs_notice(label), left_at=66, labs=True, **fields)
+
+
 LEFT_CORE: tuple[LeftCoreFeature, ...] = (
     LeftCoreFeature(
         plugin="homeassistant", label="Home Assistant", in_use=homeassistant_in_use,
@@ -221,6 +233,22 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         notice=copilot_relogin_notice,
     ),
     LeftCoreFeature(
+        # Core keeps GOOGLE_API_KEY / GEMINI_API_KEY / GEMINI_BASE_URL in the Tier 2 provider blocklist;
+        # Google AI Ultra OAuth tokens and DPoP key material stay stripped at Tier 1 even before the plugin loads.
+        # ``hosts`` is intentionally omitted because ``google_in_use`` distinguishes native Gemini/Vertex Express
+        # routes from OpenAI-compat ``/openai`` endpoints.
+        plugin="google", label="Google (Gemini & Google AI Ultra)", in_use=google_in_use,
+        plugin_key="model-providers/google",
+        unchanged="your GOOGLE_API_KEY / GEMINI_API_KEY, Google AI Ultra sign-in and Gemini model settings are unchanged",
+        secret_env=(
+            "HERMES_GOOGLE_OAUTH_ACCESS_TOKEN",
+            "HERMES_GOOGLE_OAUTH_REFRESH_TOKEN",
+            "HERMES_GOOGLE_DPOP_PRIVATE_JWK",
+        ),
+        private_env=("GOOGLE_API_KEY", "GEMINI_API_KEY", "GEMINI_BASE_URL"),
+        providers=_GOOGLE_PROVIDERS,
+    ),
+    LeftCoreFeature(
         # YUANBAO_APP_KEY (the legacy App ID name) stays on local_env_policy's own short list, as core had it.
         plugin="yuanbao", label="Yuanbao", in_use=yuanbao_in_use, plugin_key="platforms/yuanbao",
         plugin_names=("yuanbao-platform",),
@@ -232,7 +260,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "YUANBAO_HOME_CHANNEL_NAME"),
         toolsets=("yuanbao",), own_platform_only=True,
         legacy_toolsets=("hermes-yuanbao", "hermes-gateway"),
-        platform="yuanbao", enable_env=("YUANBAO_APP_ID", "YUANBAO_APP_SECRET"), notice=_yuanbao_notice,
+        platform="yuanbao", enable_env=("YUANBAO_APP_ID", "YUANBAO_APP_SECRET"), notice=labs_notice("Yuanbao"),
     ),
     LeftCoreFeature(
         # The strip set is core's: CLIENT_SECRET as a secret, the rest as provider env (Tier 2), as on main.
@@ -242,7 +270,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         secret_env=("DINGTALK_CLIENT_SECRET",),
         private_env=("DINGTALK_CLIENT_ID", "DINGTALK_ALLOWED_USERS", "DINGTALK_HOME_CHANNEL",
                      "DINGTALK_HOME_CHANNEL_NAME", "DINGTALK_WEBHOOK_URL"),
-        platform="dingtalk", enable_env=("DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"), notice=_dingtalk_notice,
+        platform="dingtalk", enable_env=("DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"), notice=labs_notice("DingTalk"),
         left_at=55, labs=True,  # a home that cannot prove it ran core's DingTalk is told the install command
     ),
     # One plugin ships both WeCom platforms, so two rows share ``plugin``: whichever a home uses installs
@@ -254,7 +282,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         unchanged="WECOM_* settings, platforms.wecom and WECOM_HOME_CHANNEL are unchanged",
         secret_env=("WECOM_SECRET",),
         private_env=("WECOM_BOT_ID", "WECOM_WEBSOCKET_URL", "WECOM_ALLOWED_USERS", "WECOM_HOME_CHANNEL"),
-        platform="wecom", enable_env=("WECOM_BOT_ID", "WECOM_SECRET"), notice=_wecom_notice,
+        platform="wecom", enable_env=("WECOM_BOT_ID", "WECOM_SECRET"), notice=labs_notice("WeCom"),
         left_at=55, labs=True,  # as DingTalk: a home that cannot prove it ran core's WeCom is told the command
     ),
     LeftCoreFeature(
@@ -264,7 +292,13 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         secret_env=("WECOM_CALLBACK_CORP_SECRET", "WECOM_CALLBACK_TOKEN", "WECOM_CALLBACK_ENCODING_AES_KEY"),
         private_env=("WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_AGENT_ID"),
         platform="wecom_callback", enable_env=("WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_CORP_SECRET"),
-        notice=_wecom_notice, left_at=55, labs=True,
+        notice=labs_notice("WeCom"), left_at=55, labs=True,
+    ),
+    # Raft: core ran the adapter on RAFT_PROFILE alone. Nothing secret: the Raft CLI holds its own login, and
+    # core never stripped RAFT_PROFILE from children.
+    _labs_platform(
+        "raft", "Raft", cred_sets=((("bridge_token", "RAFT_PROFILE"),), (("enabled",),)),
+        unchanged="RAFT_PROFILE and platforms.raft are unchanged", enable_env=("RAFT_PROFILE",),
     ),
     LeftCoreFeature(
         plugin="weixin", label="Weixin", in_use=weixin_in_use, plugin_key="platforms/weixin",
@@ -277,6 +311,16 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "WEIXIN_HOME_CHANNEL", "WEIXIN_HOME_CHANNEL_NAME", "WEIXIN_SPLIT_MULTILINE_MESSAGES"),
         platform="weixin", enable_env=("WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN"), notice=_weixin_notice,
     ),
+    # SimpleX: the daemon URL alone ran the adapter and the standalone sender. No credential: the daemon holds
+    # the SimpleX profile. The strip set is core's (its manifest's names).
+    _labs_platform(
+        "simplex", "SimpleX Chat", cred_sets=((("ws_url", "SIMPLEX_WS_URL"),),),
+        unchanged="SIMPLEX_* settings, platforms.simplex and SIMPLEX_HOME_CHANNEL are unchanged",
+        private_env=("SIMPLEX_WS_URL", "SIMPLEX_ALLOWED_USERS", "SIMPLEX_ALLOW_ALL_USERS", "SIMPLEX_AUTO_ACCEPT",
+                     "SIMPLEX_GROUP_ALLOWED", "SIMPLEX_HOME_CHANNEL", "SIMPLEX_HOME_CHANNEL_NAME",
+                     "HERMES_SIMPLEX_TEXT_BATCH_DELAY"),
+        enable_env=("SIMPLEX_WS_URL",),
+    ),
     LeftCoreFeature(
         # QQ_STT_API_KEY stays on local_env_policy's own short list, as core had it. QQ_* channel ownership
         # stays profile_channels' ``qqbot`` alias prefix: no tool shares it.
@@ -288,6 +332,17 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "QQBOT_HOME_CHANNEL", "QQBOT_HOME_CHANNEL_NAME", "QQBOT_HOME_CHANNEL_THREAD_ID",
                      "QQ_MARKDOWN_SUPPORT", "QQ_SANDBOX", "QQ_PORTAL_HOST", "QQ_STT_BASE_URL", "QQ_STT_MODEL"),
         platform="qqbot", enable_env=("QQ_APP_ID", "QQ_CLIENT_SECRET"), notice=_qqbot_notice,
+    ),
+    # SMS: core's sender worked on these three. The webhook adapter also needs SMS_WEBHOOK_URL, but a home that only
+    # sends (cron ``deliver=sms``, ``hermes send``) used it too. TWILIO_* is shared with the telephony skill: a
+    # profile clone strips it with the channel only when the source runs the adapter. The strip set is core's.
+    _labs_platform(
+        "sms", "SMS (Twilio)",
+        cred_sets=((("", "TWILIO_ACCOUNT_SID"), ("api_key", "TWILIO_AUTH_TOKEN"), ("", "TWILIO_PHONE_NUMBER")),),
+        unchanged="TWILIO_* and SMS_* settings, platforms.sms and SMS_HOME_CHANNEL are unchanged",
+        secret_env=("TWILIO_AUTH_TOKEN",),
+        private_env=("TWILIO_ACCOUNT_SID", "TWILIO_PHONE_NUMBER", "SMS_ALLOWED_USERS", "SMS_HOME_CHANNEL"),
+        enable_env=("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"), channel_env_prefixes=("TWILIO_",),
     ),
     LeftCoreFeature(
         # FEISHU_ENCRYPT_KEY / FEISHU_VERIFICATION_TOKEN stay on local_env_policy's own short list, as core had them.

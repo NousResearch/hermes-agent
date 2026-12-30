@@ -120,15 +120,20 @@ class Target:
         with _config_profile_scope(self.requested):
             return fn()
 
-    def command(self, flags: str) -> str:
-        """The engine's own spelling for this home (``hermes -p NAME``, with ``HERMES_HOME=ROOT`` pinned for
-        a profile outside the standard root; PowerShell quoting on Windows, as the engine prints it)."""
+    def _hermes(self) -> str:
+        """The engine's own spelling of ``hermes`` for this home (``hermes -p NAME``, with ``HERMES_HOME=ROOT``
+        pinned for a profile outside the standard root; PowerShell quoting on Windows, as the engine prints it)."""
         from hermes_cli.gateway_migrate_backends_plan import hermes_command
-        return f"{hermes_command(str(self.home), powershell=os.name == 'nt')} gateway migrate --backends {flags}"
+        return hermes_command(str(self.home), powershell=os.name == 'nt')
+
+    def command(self, flags: str) -> str:
+        """``hermes … gateway migrate --backends FLAGS``, spelled for this home."""
+        return f"{self._hermes()} gateway migrate --backends {flags}"
 
     def commands(self) -> dict:
         """The commands the card shows (it never spells them itself: only the engine knows the root pin)."""
-        return {"status": self.command("--status"), "restore": self.command("--restore")}
+        return {"status": self.command("--status"), "restore": self.command("--restore"),
+                "webapp": f"{self._hermes()} webapp"}
 
 
 def _resolve(profile: Optional[str]) -> Target:
@@ -163,11 +168,14 @@ async def _off_loop(target: Target, fn: Callable[[], Any]) -> Any:
 
 
 def _secret_values(home: Path) -> list[str]:
-    """Values of ``HERMES_DASHBOARD_*`` in this process and this home's ``.env`` (longest first)."""
+    """Values of ``HERMES_DASHBOARD_*`` in this process, this home's ``.env`` and the managed ``.env``
+    (longest first). Both layers count, so a home password the managed ``.env`` overrides is scrubbed too.
+    """
     values = {v for k, v in os.environ.items() if k.startswith(_SECRET_PREFIX)}
-    from dotenv import dotenv_values
+    from hermes_cli.env_loader import resolve_home_dotenv_layers  # health: allow PLC0415 -- env_loader is heavy (60+ modules) and this module imports without it
     try:
-        values |= {v for k, v in dotenv_values(home / ".env").items() if k.startswith(_SECRET_PREFIX) and v}
+        for layer in resolve_home_dotenv_layers(home):
+            values |= {v for k, v in layer.items() if k.startswith(_SECRET_PREFIX) and v}
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         _log.debug("backend migration: .env not readable for scrubbing: %s", type(exc).__name__)
     return sorted((v for v in values if v and len(v) >= 4), key=len, reverse=True)
@@ -329,6 +337,12 @@ def _refuse(host, status_code: int, code: str, message: str, **extra: Any) -> JS
     return _respond({"ok": False, "error": code, "message": message, **extra}, host, status_code)
 
 
+def _already_running(host, target: Target, message: str, *, detail: str = "", **extra: Any) -> JSONResponse:
+    status = target.command("--status")
+    return _refuse(host, 409, "already_running", message, detail=detail or f"Watch it with: {status}",
+                   status_command=status, **extra)
+
+
 def _unfinished(host, target: Target) -> Optional[JSONResponse]:
     """409 while a run is live or an earlier one died mid-way (its rollback belongs in a terminal:
     the CLI runs it in the foreground, and it may restart the process answering this request). First of
@@ -345,8 +359,7 @@ def _unfinished(host, target: Target) -> Optional[JSONResponse]:
     if m is None or m.get("state") not in ("running", "failed"):
         return None
     if _in_progress(host, m):
-        return _refuse(host, 409, "already_running", "A move is already running.", step=m.get("step"),
-                       status_command=target.command("--status"))
+        return _already_running(host, target, "A move is already running.", step=m.get("step"))
     command = target.command("--apply")
     return _refuse(host, 409, "unfinished_run",
                    f"An earlier move did not finish (state {m.get('state')}, step {m.get('step')}). "
@@ -354,14 +367,22 @@ def _unfinished(host, target: Target) -> Optional[JSONResponse]:
                    command=command)
 
 
-def _parse_address(value: Optional[str]):
-    if value is None:
+def _asserted_address(body: ApplyBody):
+    if body.keep_webapp_address:
+        raise HTTPException(status_code=400, detail="keep_webapp_address is no longer supported. "
+                            "The Webapp always takes the old backend's address.")
+    if body.address is None:
         return None
     from hermes_cli.gateway_migrate_backends_plan import parse_address
-    parsed = parse_address(value)
+    parsed = parse_address(body.address)
     if parsed is None:
         raise HTTPException(status_code=400, detail="address must be HOST:PORT")
     return parsed
+
+
+def _plan_changed(host, view: dict) -> JSONResponse:
+    return _refuse(host, 409, "plan_changed", "What this server would move changed since it was shown. "
+                   "Check the new details and confirm again.", plan=view)
 
 
 class _Detached:
@@ -395,8 +416,7 @@ def _build_plan(host, body: ApplyBody):
     m = read_manifest(host.home)
     if m is not None and m.get("state") == "done":
         return BackendPlan(home=str(host.home))  # already migrated: a retired unit is never offered again
-    plan = build_plan(host, address=_parse_address(body.address), keep_webapp=body.keep_webapp_address,
-                      force_interrupt=body.force_interrupt)
+    plan = build_plan(host, force_interrupt=body.force_interrupt)
     if plan.rec and plan.rec.get("supervisor") == "systemd" and _own_cgroup_inside(plan):
         # The button's run is always --detach: "this command runs inside the old unit" is true of THIS
         # process, not of the run it starts outside that unit. Strip it before _owner_blockers so it does
@@ -449,12 +469,8 @@ def _plan_read(host, body: ApplyBody, profile: Optional[str]) -> tuple[Any, list
 
 def _apply_argv(body: ApplyBody) -> list[str]:
     argv = ["gateway", "migrate", "--backends", "--apply", "--yes", "--detach", "--json"]
-    if body.address:
-        argv += ["--address", body.address.strip()]
     if body.expect:
         argv += ["--expect", body.expect]
-    if body.keep_webapp_address:
-        argv.append("--keep-webapp-address")
     if body.force_interrupt:
         argv.append("--force-interrupt")
     return argv
@@ -554,8 +570,8 @@ def _launched(host, target: Target, launch: Launch, what: str, **started: Any) -
     409 another run holds the lock."""
     from hermes_cli.gateway_migrate_backends_lock import busy_message
     if launch.outcome == "busy":
-        return _refuse(host, 409, "already_running", f"A {what} is already running for this home.",
-                       detail=busy_message(Path(host.home)), status_command=target.command("--status"))
+        return _already_running(host, target, f"A {what} is already running for this home.",
+                                detail=busy_message(Path(host.home)))
     if launch.outcome == "refused":
         return _refuse(host, 409, "not_started", launch.message or f"The {what} could not be started; nothing "
                        "changed.", status_command=target.command("--status"))
@@ -580,7 +596,10 @@ async def backend_migration_plan(address: Optional[str] = None, keep_webapp_addr
         return _unknown_profile(str(exc))
     host = _host(target.home)
     body = ApplyBody(address=address, keep_webapp_address=keep_webapp_address, force_interrupt=force_interrupt)
+    asserted = _asserted_address(body)
     plan, items, run = await _off_loop(target, lambda: _plan_read(host, body, target.profile))
+    if asserted and asserted != (plan.old_host, plan.old_port):
+        return _plan_changed(host, _plan_view(plan, target.profile))
     return _respond({"applied": False, "dry_run": True, "exit_code": plan.exit_code(),
                      "plan": _plan_view(plan, target.profile), "report": _report_view(items), "run": run,
                      "profile": target.profile, "commands": target.commands()}, host)
@@ -592,28 +611,26 @@ async def backend_migration_apply(body: Optional[ApplyBody] = None, profile: Opt
     (nothing started) when the plan is blocked, unsupported or empty, differs from the confirmed one
     (``expect``), or a run is live or unfinished."""
     body = body or ApplyBody()
+    asserted = _asserted_address(body)
     try:
         target = await _target(profile)
     except UnknownProfile as exc:
         return _unknown_profile(str(exc))
     host = _host(target.home)
     if _launcher_busy(target.home):
-        return _refuse(host, 409, "already_running", "A move is already starting.",
-                       status_command=target.command("--status"))
+        return _already_running(host, target, "A move is already starting.")
     if (refusal := await _off_loop(target, lambda: _unfinished(host, target))) is not None:
         return refusal
     plan = await _off_loop(target, lambda: _build_plan(host, body))
+    view = _plan_view(plan, target.profile)
+    if asserted and asserted != (plan.old_host, plan.old_port):
+        return _plan_changed(host, view)
     if plan.nothing_to_do:
         return _refuse(host, 409, "nothing_to_do", "No older Hermes server serves this home: nothing to move.")
-    view = _plan_view(plan, target.profile)
-    from hermes_cli.gateway_migrate_backends_apply import plan_token
-    if body.expect is not None and plan_token(plan) != body.expect:
-        # The plan to confirm again is the whole fresh one: filtered to the confirmed address, a backend that
-        # moved to another port would show only a blocker and nothing to move.
-        fresh = plan if body.address is None else await _off_loop(
-            target, lambda: _build_plan(host, body.model_copy(update={"address": None})))
-        return _refuse(host, 409, "plan_changed", "What this server would move changed since it was shown. "
-                       "Check the new details and confirm again.", plan=_plan_view(fresh, target.profile))
+    if body.expect is not None and view[TOKEN_KEY] != body.expect:
+        return _plan_changed(host, view)
+    if asserted and not body.expect:  # carry a cached UI's address assertion through the worker's lock
+        body = body.model_copy(update={"expect": view[TOKEN_KEY]})
     if plan.unsupported:
         return _refuse(host, 409, "unsupported", "This server cannot be moved automatically.",
                        unsupported=view["unsupported"])
@@ -622,8 +639,8 @@ async def backend_migration_apply(body: Optional[ApplyBody] = None, profile: Opt
     requested_at = time.time()
     try:
         launch = await asyncio.to_thread(_launch, _apply_argv(body), target)
-    except (OSError, RuntimeError) as exc:
-        return _refuse(host, 500, "spawn_failed", f"Could not start the move: {exc}")
+    except (OSError, RuntimeError):
+        return _refuse(host, 500, "spawn_failed", "Could not start the move.")
     if launch.outcome == "unsupported":
         # Exit 6: the backend became manual-only between this route's plan and the launcher's (nothing
         # started). The same answer as the pre-check above, its steps from a fresh plan (sanitized and
@@ -652,8 +669,7 @@ async def backend_migration_restore(profile: Optional[str] = None):
         return _unknown_profile(str(exc))
     host = _host(target.home)
     if _launcher_busy(target.home):
-        return _refuse(host, 409, "already_running", "A move is already starting.",
-                       status_command=target.command("--status"))
+        return _already_running(host, target, "A move is already starting.")
     if (refusal := await _off_loop(target, lambda: _unfinished(host, target))) is not None:
         return refusal
     m = await asyncio.to_thread(read_manifest, host.home)
@@ -662,8 +678,8 @@ async def backend_migration_restore(profile: Optional[str] = None):
     requested_at = time.time()
     try:
         launch = await asyncio.to_thread(_launch, list(RESTORE_ARGV), target)
-    except (OSError, RuntimeError) as exc:
-        return _refuse(host, 500, "spawn_failed", f"Could not start the undo: {exc}")
+    except (OSError, RuntimeError):
+        return _refuse(host, 500, "spawn_failed", "Could not start the undo.")
     return _launched(host, target, launch, "move or undo", requested_at=requested_at)
 
 

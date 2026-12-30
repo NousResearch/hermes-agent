@@ -24,64 +24,17 @@ PID snapshot, the pre-update plan inventory). A genuinely live pre-update
 Windows gateway is already covered by ``pre_restart_pids`` and the plan
 inventory — the token adds no row-capable information on top.
 
-Counterfactual: every test in ``TestResumeTokenIsNotARuntime`` FAILS on the
+Counterfactual: the token-only rows below FAIL on the
 pre-fix ``_fleet_probe_expected_runtimes`` (which returns True for a
 token-only signal).
 """
 
 from __future__ import annotations
 
-import types
-
 from hermes_cli.main import _fleet_probe_expected_runtimes
 from hermes_cli.update_inventory import RuntimeRecord
 from types import SimpleNamespace
 import pytest
-
-
-def _plan(runtimes):
-    return types.SimpleNamespace(runtimes=runtimes)
-
-
-class TestResumeTokenIsNotARuntime:
-    """Token-only signals must NOT mark fleet rows as expected (#93406)."""
-
-
-
-    def test_token_with_empty_pid_snapshot_is_still_not_expected(self):
-        # Even alongside an affirmatively-empty PID snapshot and an empty
-        # plan, the token alone must not flip the expectation.
-        token = {"resume_needed": True, "profiles": {"work": 777}, "unmapped": []}
-        assert (
-            _fleet_probe_expected_runtimes(_plan([]), [], token, [], set())
-            is False
-        )
-
-
-class TestRowCapableSignalsStillCount:
-    """The row-capable liveness signals are unaffected by the exclusion."""
-
-    def test_pre_restart_pids_still_expect_rows_alongside_token(self):
-        # A live pre-update gateway is covered by the PID snapshot — the
-        # row-capable signal — regardless of the token riding along.
-        token = {"resume_needed": False, "profiles": {"default": 4321}}
-        assert (
-            _fleet_probe_expected_runtimes(None, [4321], token, [], set())
-            is True
-        )
-
-    def test_plan_inventory_still_expects_rows_alongside_token(self):
-        token = {"resume_needed": False, "unmapped": [{"pid": 99, "argv": ["x"]}]}
-        assert (
-            _fleet_probe_expected_runtimes(
-                _plan([RuntimeRecord(kind="gateway", profile="default")]),
-                [],
-                token,
-                [],
-                set(),
-            )
-            is True
-        )
 
 
 @pytest.mark.parametrize('plan,pids,token,services,killed,expected', [

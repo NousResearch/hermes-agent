@@ -15,8 +15,10 @@ import time
 
 import pytest
 
-SLOW_S = 2.0  # one slow storage call; the report measured 5-58 s stalls on NFS
-MAX_LAG_S = 0.2
+SLOW_S = 4.0  # one slow storage call; the report measured 5-58 s stalls on NFS
+# Half the stall (2 s, the tests/AGENTS.md floor): an on-loop call blocks the loop the whole
+# SLOW_S, while a loaded runner's own scheduling jitter (0.4 s seen on CI) stays well under it.
+MAX_LAG_S = SLOW_S / 2
 
 
 def _ticker(gaps):
@@ -116,7 +118,7 @@ async def test_cron_receipt_journal_fsync_keeps_the_loop_ticking(tmp_path, monke
     def slow_journal_write(path, *args, **kwargs):
         if '/cron/admissions/' in str(path):
             slow_writes.append(threading.get_ident())
-            time.sleep(SLOW_S / 2)  # health: allow HX013 -- a slow (NFS) fsync IS the stall under test
+            time.sleep(SLOW_S)  # health: allow HX013 -- a slow (NFS) fsync IS the stall under test
         return real_write(path, *args, **kwargs)
     monkeypatch.setattr(utils, 'atomic_json_write', slow_journal_write)
     gaps = []

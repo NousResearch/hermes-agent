@@ -21,7 +21,7 @@ async def probe():
     from persistence.conversation.messages import NewMessage
     from persistence.conversation.sessions import NewSession
     from persistence_assembly import open_persistence, profile_scope
-    from tools.delegate_tool_dispatch import _resolve_async_wake_sid
+    from agent.subagents.batch import _resolve_async_wake_sid
     import gateway.session_context as sc
 
     store = open_persistence(profile_scope(home=Path(os.environ["HERMES_HOME"])), eager=True)

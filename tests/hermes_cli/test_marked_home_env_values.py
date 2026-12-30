@@ -1,7 +1,7 @@
 """A profile a plugin runs elsewhere: this host takes no env value from its home on demand.
 
 ``load_hermes_dotenv`` already loads nothing from a marked home. The readers that open the home's
-``.env`` later, one value at a time, all parse it with ``agent.secret_scope.load_env_file``:
+``.env`` later, one value at a time, all parse it with ``hermes_cli.profile_env.load_env_file``:
 ``hermes_cli.config.load_env`` / ``get_env_value`` / ``get_env_value_prefer_dotenv`` /
 ``reload_env``, the credential pool's seeding from ``.env`` (which writes ``auth.json``), and the
 secret scope a multi-profile host builds for a profile. The backend the plugin runs writes that
@@ -23,6 +23,7 @@ import pytest
 from agent import secret_scope
 from hermes_cli import config as cfg
 from hermes_cli import profiles_run_elsewhere as pre
+from hermes_cli import profile_env
 
 PLUGIN = "sandbox-plugin"
 _KEYS = ("MH2_KEY", "MH2_OTHER", "MH2_SAVED", "OPENROUTER_API_KEY", "HERMES_REDACT_SECRETS")
@@ -73,15 +74,15 @@ def test_a_marked_home_gives_no_env_value(root):
     assert cfg.load_env() == {}
     assert cfg.get_env_value("MH2_KEY") is None
     assert cfg.get_env_value_prefer_dotenv("MH2_OTHER") is None
-    assert secret_scope.load_env_file(_ops(root) / ".env") == {}
-    assert secret_scope.load_env_file(_ops(root) / ".op.env") == {}
+    assert profile_env.load_env_file(_ops(root) / ".env") == {}
+    assert profile_env.load_env_file(_ops(root) / ".op.env") == {}
 
 
 def test_a_marked_homes_env_file_is_not_opened(root, monkeypatch):
     """The backend can put anything under that name (a link, a pipe): the host does not open it."""
     _mark(root)
     opened = []
-    monkeypatch.setattr(secret_scope, "open", lambda path, *a, **k: opened.append(path) or pytest.fail("opened"),
+    monkeypatch.setattr(profile_env, "open", lambda path, *a, **k: opened.append(path) or pytest.fail("opened"),
                         raising=False)
     assert cfg.load_env() == {} and cfg.get_env_value("MH2_KEY") is None
     assert opened == []
@@ -97,12 +98,12 @@ def test_the_process_environment_still_answers_for_a_marked_home(root, monkeypat
 
 def test_only_the_marked_profiles_home_is_withheld(root):
     _mark(root)
-    assert secret_scope.load_env_file(root / ".env") == {"MH2_KEY": "from-the-default-home"}
+    assert profile_env.load_env_file(root / ".env") == {"MH2_KEY": "from-the-default-home"}
 
 
 def test_a_marked_default_profile_leaves_named_profiles_alone(root):
     _mark(root, "default")
-    assert secret_scope.load_env_file(root / ".env") == {}
+    assert profile_env.load_env_file(root / ".env") == {}
     assert cfg.load_env()["MH2_KEY"] == "from-the-ops-home"
 
 
@@ -113,7 +114,7 @@ def test_a_copy_outside_the_home_reads_as_before(root):
     pin = root / "plugin-state" / "ops" / "pins"
     pin.mkdir(parents=True)
     (pin / ".env").write_text("MH2_KEY=pinned\n", encoding="utf-8")
-    assert secret_scope.load_env_file(pin / ".env") == {"MH2_KEY": "pinned"}
+    assert profile_env.load_env_file(pin / ".env") == {"MH2_KEY": "pinned"}
 
 
 @pytest.mark.platforms("posix")  # on Windows a "~name" that is no user still expands to a guessed folder
@@ -127,7 +128,7 @@ def test_a_file_under_a_folder_named_like_a_user_reads_as_before(tmp_path, monke
     (folder / ".env").write_text("MH2_TILDE_KEY=from-the-file\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
-    assert secret_scope.load_env_file(Path("~no-such-user-for-this-test") / ".env") == {"MH2_TILDE_KEY": "from-the-file"}
+    assert profile_env.load_env_file(Path("~no-such-user-for-this-test") / ".env") == {"MH2_TILDE_KEY": "from-the-file"}
     # The dotenv load asks about a home through the other question, which expanded the name the same way.
     assert pre.run_elsewhere_for_home(Path("~no-such-user-for-this-test")) is None
 
@@ -136,8 +137,8 @@ def test_another_path_to_the_marked_home_is_withheld_too(root):
     _mark(root)
     other = root / "profiles" / "dev" / ".." / "OPS"
     (root / "profiles" / "dev").mkdir()
-    assert secret_scope.load_env_file(other / ".env") in ({}, )  # as written or resolved: the same profile
-    assert secret_scope.load_env_file(Path(str(_ops(root)) + os.sep) / ".env") == {}
+    assert profile_env.load_env_file(other / ".env") in ({}, )  # as written or resolved: the same profile
+    assert profile_env.load_env_file(Path(str(_ops(root)) + os.sep) / ".env") == {}
 
 
 def test_the_backend_the_plugin_runs_reads_its_own_env_file(root, monkeypatch):
@@ -158,10 +159,10 @@ def test_an_unreadable_marker_folder_withholds_every_homes_env_values(root):
     """The rule's own fail-closed case: a marker folder that cannot be read marks every profile."""
     pre.run_elsewhere_dir(root).write_text("not a folder", encoding="utf-8")
     assert cfg.load_env() == {}
-    assert secret_scope.load_env_file(root / ".env") == {}
+    assert profile_env.load_env_file(root / ".env") == {}
     pre.run_elsewhere_dir(root).unlink()  # readable again: asked again, not remembered
     assert cfg.get_env_value("MH2_KEY") == "from-the-ops-home"
-    assert secret_scope.load_env_file(root / ".env") == {"MH2_KEY": "from-the-default-home"}
+    assert profile_env.load_env_file(root / ".env") == {"MH2_KEY": "from-the-default-home"}
 
 
 def test_a_marker_folder_read_error_is_not_remembered(root, monkeypatch):
@@ -254,17 +255,17 @@ def test_a_home_link_pointed_at_another_profile_is_seen_at_the_next_read(root, t
     link = root / "profiles" / "linked" if among_the_profiles else tmp_path / "home-link"
     _point(link, dev)
     assert not pre.home_runs_elsewhere(link)
-    assert secret_scope.load_env_file(link / ".env") == {"MH2_KEY": "from-the-dev-home"}
+    assert profile_env.load_env_file(link / ".env") == {"MH2_KEY": "from-the-dev-home"}
 
     _point(link, _ops(root))
     assert pre.run_elsewhere_for_home(link).profile == "ops"
     assert pre.home_runs_elsewhere(link)
-    assert secret_scope.load_env_file(link / ".env") == {}
+    assert profile_env.load_env_file(link / ".env") == {}
 
     _point(link, dev)
     assert pre.run_elsewhere_for_home(link) is None
     assert not pre.home_runs_elsewhere(link)
-    assert secret_scope.load_env_file(link / ".env") == {"MH2_KEY": "from-the-dev-home"}
+    assert profile_env.load_env_file(link / ".env") == {"MH2_KEY": "from-the-dev-home"}
 
 
 def test_the_marker_folder_is_listed_once_while_nothing_changes(root, monkeypatch):
@@ -396,7 +397,7 @@ def _marked_new_profile(root: Path, env_text: str) -> Path:
     fresh.mkdir()
     (fresh / "config.yaml").write_text("{}\n", encoding="utf-8")
     (fresh / ".env").write_text(env_text, encoding="utf-8")
-    assert secret_scope.load_env_file(fresh / ".env") == {}  # marked from its first moment: not read here
+    assert profile_env.load_env_file(fresh / ".env") == {}  # marked from its first moment: not read here
     return fresh
 
 

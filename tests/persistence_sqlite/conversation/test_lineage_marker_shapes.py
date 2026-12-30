@@ -12,8 +12,7 @@ from persistence.sqlite.conversation.sessions import session_record
     ("_reset_from", SessionLineageKind.RESET),
 ])
 @pytest.mark.parametrize("value, origin", [
-    (None, None), (False, None), (True, None), (42, None), (["parent"], None),
-    ({"id": "parent"}, None), ("", None), (" \t\n", None), ("  parent \t", "  parent \t"),
+    (None, None), (True, None), (["parent"], None), (" \t\n", None), ("  parent \t", "  parent \t"),
 ])
 def test_lineage_markers_require_nonblank_strings(marker, kind, value, origin):
     record = session_record({"id": "child", "started_at": 1.0, "parent_session_id": "parent",

@@ -216,13 +216,15 @@ def describe_gateway_holder(holder: GatewayHolder, host: str, port: int, *,
     pid = f" (PID {holder.pid})" if holder.pid else ""
     if _listener_serves_webapp(holder):
         lines = [f"  Port {port} is held by this profile's Hermes gateway{pid}: the gateway serves the "
-                 f"Webapp (the dashboard and its chats) at this address now."]
+                 "Webapp (the browser version of Hermes Desktop) at this address now, not the Web "
+                 "Dashboard's pages."]
         if holder.webapp_state != "serving":
             lines.append(f"  {holder.webapp_reason}")
         lines.append(f"  Gateway listener: {holder.listener_address}. To open it, run hermes webapp "
                      "with the same profile selection you used for the original command.")
-        lines.append(f"  `{command}` is no longer needed here. Stop whatever starts it (for example its "
-                     f"{launcher_examples(sys.platform)}), or pass --port <other> to run it beside the gateway.")
+        lines.append(f"  `{command}` cannot start on this port while the gateway holds it. Stop whatever starts "
+                     f"it (for example its {launcher_examples(sys.platform)}), or pass --port <other> to run it "
+                     "beside the gateway.")
         return lines
     return [f"  Port {port} is held by this profile's Hermes gateway{pid} (its listener at "
             f"{holder.api_origin}). Retrying will not free it: pass --port <other> "

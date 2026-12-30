@@ -148,6 +148,13 @@ class TestVaultStore:
         assert normalize_origin("https://Example.com:443/login?x=1") == "https://example.com"
         assert normalize_origin("http://localhost:8931/") == "http://localhost:8931"
         assert normalize_origin("http://site.test:80") == "http://site.test"
+        assert normalize_origin("http://[fd00:db8::1]/login") == "http://[fd00:db8::1]"
+        assert normalize_origin("http://[FD00:DB8::1]:8080/") == "http://[fd00:db8::1]:8080"
+        assert normalize_origin("http://[::1]:80") == "http://[::1]"
+        # the browser's serialization: zero groups compressed, an IPv4-mapped tail in hex
+        assert normalize_origin("http://[FD00:0DB8:0:0::1]/") == "http://[fd00:db8::1]"
+        assert normalize_origin("http://[::ffff:127.0.0.1]:8080/") == "http://[::ffff:7f00:1]:8080"
+        assert normalize_origin("http://[2001:db8:0:0:1:0:0:1]/") == "http://[2001:db8::1:0:0:1]"
         with pytest.raises(VaultError):
             normalize_origin("example.com")
 
@@ -294,14 +301,14 @@ class TestBrowserVaultTools:
 
         empty = VaultStore(base_dir=tmp_path / "empty-vault")
         with patch("agent.vault_store.get_vault_store", return_value=empty), \
-             patch("tools.browser_session_cdp.get_cdp_override_raw", return_value=""):
+             patch("browser.session_cdp.get_cdp_override_raw", return_value=""):
             with patch("tools.browser_use_cli.browser_exec_available", return_value=True):
                 assert browser_vault_tool._check_vault_available() is True
             with patch("tools.browser_use_cli.browser_exec_available", return_value=False):
                 assert browser_vault_tool._check_vault_available() is False
         # A configured CDP endpoint is a browser too: the vault rides along even without browser-harness
         with patch("tools.browser_use_cli.browser_exec_available", return_value=False), \
-             patch("tools.browser_session_cdp.get_cdp_override_raw", return_value="ws://127.0.0.1:9222/devtools/browser/x"):
+             patch("browser.session_cdp.get_cdp_override_raw", return_value="ws://127.0.0.1:9222/devtools/browser/x"):
             assert browser_vault_tool._check_vault_available() is True
 
     def test_list_returns_identifier_never_password(self, store):
@@ -1465,8 +1472,8 @@ class TestBrowserVaultTools:
         # and nothing evaluates the secret-bearing script.
         with patch("agent.vault_store.get_vault_store", return_value=store), \
              patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
-             patch("tools.browser_session.session_for_task", return_value={}), \
-             patch("tools.browser_supervisor.SUPERVISOR_REGISTRY") as reg:
+             patch("browser.session.session_for_task", return_value={}), \
+             patch("browser.supervisor.SUPERVISOR_REGISTRY") as reg:
             reg.get.return_value = None
             raw = browser_vault_tool.browser_vault_fill(meta.id)
         out = json.loads(raw)
@@ -1555,7 +1562,7 @@ class TestBrowserVaultTools:
             with patch("agent.vault_store.get_vault_store", return_value=store), \
                  patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
                  patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret), \
-                 patch("tools.approval_prompt.request_elicitation_consent", return_value="decline"):
+                 patch("approval.prompt.request_elicitation_consent", return_value="decline"):
                 declined = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
             assert declined["success"] is False and declined["error_type"] == "payment_declined"
             assert secret_exprs == []
@@ -1563,7 +1570,7 @@ class TestBrowserVaultTools:
             with patch("agent.vault_store.get_vault_store", return_value=store), \
                  patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
                  patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret), \
-                 patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+                 patch("approval.prompt.request_elicitation_consent", return_value="accept"):
                 raw = browser_vault_tool.browser_vault_fill(meta.id)
             out = json.loads(raw)
             assert out["success"] is True and out["fields"] == ["cc-csc", "cc-exp", "cc-number"]
@@ -1631,7 +1638,7 @@ def test_every_registered_tool_schema_declares_openai_style_parameters():
     """The registry emits ``parameters`` (OpenAI function shape) and every provider adapter converts from
     it; a schema that spells it ``input_schema`` (Anthropic shape) ships with NO parameters, so the model is
     told the tool takes nothing and calls browser_vault_fill without a handle."""
-    import model_tools
+    import tools.schemas
     from tools.registry import registry
 
     missing = [entry.name for entry in registry.get_all_entries()
@@ -1730,7 +1737,7 @@ class TestManagerAutoDetection:
 def test_every_vault_tool_is_in_the_browser_toolset():
     """toolsets.py is a hand-maintained list; a tool registered here but missing there is invisible to the model
     (live: browser_vault_save_login was registered, tested, and never offered)."""
-    import toolsets
+    from tools import toolsets
     from tools import browser_vault_tool
     from tools.registry import registry
 

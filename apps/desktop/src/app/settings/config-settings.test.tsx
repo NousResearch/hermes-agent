@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { atom } from 'nanostores'
 import { createRef } from 'react'
 import { MemoryRouter, useLocation, useSearchParams } from 'react-router'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
@@ -978,8 +978,15 @@ it.each([
   ['classic Settings', false, undefined, 'actionable', 'Only problems and reviews'],
   ['redesigned Settings', true, undefined, 'all', 'Every update'],
   // An unquoted `off` in config.yaml is a boolean.
-  ['the agent settings page', true, { connectionId: 'local', profile: 'research' }, false, 'Never']
+  ['the agent settings page', true, { connectionId: 'local', profile: 'research' }, false, 'Never'],
+  // Hand-edited values show the mode the backend's `notice_mode` reads them as.
+  ['a padded, mixed-case value', true, undefined, ' Actionable ', 'Only problems and reviews'],
+  ['an empty value', true, undefined, '', 'Every update'],
+  ['a null value', true, undefined, null, 'Every update'],
+  ['an unknown value', true, undefined, 'sometimes', 'Every update']
 ])('chooses plugin update notices by name on %s', async (_page, redesign, owner, stored, shown) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => void vi.useRealTimers())
   $shellChoice.set(redesign)
   getHermesConfigSchema.mockResolvedValue({
     fields: { 'plugins.auto_update_notifications': { options: ['all', 'actionable', 'off'], type: 'select' } }
@@ -1005,9 +1012,14 @@ it.each([
   const row = globalThis.document.getElementById('setting-field-plugins.auto_update_notifications')!
   const select = within(row).getByRole('combobox', { hidden: true })
   expect(select.textContent).toBe(shown)
+  // Past the autosave delay: showing the page leaves the stored value alone.
+  await vi.advanceTimersByTimeAsync(700)
+  expect(saveHermesConfig).not.toHaveBeenCalled()
 
   const [label, value] = shown === 'Never' ? ['Every update', 'all'] : ['Never', 'off']
   fireEvent.click(select)
+  const options = await screen.findAllByRole('option', { hidden: true })
+  expect(options.map(option => option.textContent)).toEqual(['Every update', 'Only problems and reviews', 'Never'])
   fireEvent.click(await screen.findByRole('option', { hidden: true, name: label }))
   await waitFor(() =>
     expect(saveHermesConfig.mock.calls.at(-1)?.[0]).toEqual({ plugins: { auto_update_notifications: value } })

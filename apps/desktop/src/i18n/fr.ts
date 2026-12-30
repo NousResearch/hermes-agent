@@ -4898,7 +4898,6 @@ export const frOverrides = {
     cancelling: 'Annulation...',
     cancelInstall: "Annuler l'installation",
     transcriptSaved: 'Transcription complète enregistrée dans',
-    copiedOutput: 'Copié !',
     copyOutput: 'Copier la sortie',
     reloadRetry: 'Recharger et réessayer',
     openLogs: 'Ouvrir les journaux'

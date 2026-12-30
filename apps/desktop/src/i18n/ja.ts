@@ -3445,7 +3445,6 @@ export const jaOverrides = {
     cancelling: 'キャンセル中...',
     cancelInstall: 'インストールをキャンセル',
     transcriptSaved: 'フルトランスクリプトを保存しました:',
-    copiedOutput: 'コピーしました！',
     copyOutput: '出力をコピー',
     reloadRetry: '再読み込みして再試行'
   },

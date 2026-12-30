@@ -22,7 +22,6 @@ import { registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
 import { type Translations, useI18n } from '@/i18n'
 import { copyImageFromUrl } from '@/lib/browser-image-copy'
-import { writeClipboardText } from '@/lib/clipboard'
 import { hostPathLabel, hudForcesNativeLinks, normalizeExternalUrl, openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
 import { formatCombo } from '@/lib/keybinds/combo'
@@ -30,6 +29,7 @@ import { isRemoteGateway } from '@/lib/media'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { noteUserOpen } from '@/lib/preview-touch'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
+import { copyTextWithFeedback } from '@/store/copy-feedback'
 import { openUrlInNewBrowserTab } from '@/store/preview'
 import { setReplyTarget } from '@/store/reply-target'
 
@@ -194,7 +194,7 @@ function terminalSections(open: Extract<OpenContextMenu, { kind: 'terminal' }>, 
           icon="copy"
           key="terminal-copy"
           label={t.common.copy}
-          onSelect={() => void writeClipboardText(selection)}
+          onSelect={() => void copyTextWithFeedback(selection)}
         />
       ) : null,
       terminal.paste ? (
@@ -277,7 +277,7 @@ function domImageSection(
         icon="copy"
         key="image-copy-address"
         label={copy.image.copyImageAddress}
-        onSelect={() => void writeClipboardText(target.imageUrl)}
+        onSelect={() => void copyTextWithFeedback(target.imageUrl)}
       />
     ) : null,
     target.imageUrl ? (
@@ -398,14 +398,14 @@ function domSections(
           icon="copy"
           key="link-copy"
           label={copy.link.copyUrl}
-          onSelect={() => void writeClipboardText(linkUrl)}
+          onSelect={() => void copyTextWithFeedback(linkUrl)}
         />,
         showResolvedCopy ? (
           <Item
             icon="copy"
             key="link-copy-resolved"
             label={copy.link.copyResolvedUrl}
-            onSelect={() => void reachablePreviewUrl(linkUrl).then(writeClipboardText)}
+            onSelect={() => void reachablePreviewUrl(linkUrl).then(url => copyTextWithFeedback(url))}
           />
         ) : null
       ].filter(Boolean)
@@ -506,7 +506,7 @@ function domSections(
         icon="copy"
         key="selection-copy"
         label={t.common.copy}
-        onSelect={() => void writeClipboardText(target.selectionText)}
+        onSelect={() => void copyTextWithFeedback(target.selectionText)}
       />
     ])
   }
@@ -554,7 +554,7 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
           icon="copy"
           key="guest-link-copy"
           label={copy.link.copyUrl}
-          onSelect={() => void writeClipboardText(linkUrl)}
+          onSelect={() => void copyTextWithFeedback(linkUrl)}
         />
       ].filter(Boolean)
     )
@@ -579,7 +579,7 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
             icon="copy"
             key="guest-image-copy-address"
             label={copy.image.copyImageAddress}
-            onSelect={() => void writeClipboardText(imageUrl)}
+            onSelect={() => void copyTextWithFeedback(imageUrl)}
           />
         ) : null,
         imageUrl ? (

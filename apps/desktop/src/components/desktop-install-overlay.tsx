@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { CopyButton } from '@/components/ui/copy-button'
 import { ErrorIcon } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
 import { LogView } from '@/components/ui/log-view'
@@ -15,7 +16,6 @@ import type {
   DesktopBootstrapState
 } from '@/global'
 import { useI18n } from '@/i18n'
-import { writeClipboardText } from '@/lib/clipboard'
 import { AlertCircle, ChevronDown, ChevronRight, Globe, iconSize, Loader2, Monitor } from '@/lib/icons'
 import { capitalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
@@ -327,7 +327,6 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
 
   const [state, setState] = useState<DesktopBootstrapState>(EMPTY_STATE)
   const [logOpen, setLogOpen] = useState(false)
-  const [copied, setCopied] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [remoteOpen, setRemoteOpen] = useState(false)
   const [now, setNow] = useState(() => Date.now())
@@ -547,15 +546,12 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
               <code>{ups.installCommand}</code>
             </pre>
             <div className="mt-2 flex items-center gap-2">
-              <Button
-                onClick={() => {
-                  void writeClipboardText(ups.installCommand).catch(() => {})
-                }}
-                size="sm"
-                variant="secondary"
-              >
-                {copy.copyCommand}
-              </Button>
+              <CopyButton
+                buttonSize="sm"
+                buttonVariant="secondary"
+                label={copy.copyCommand}
+                text={ups.installCommand}
+              />
               <Button
                 onClick={() => {
                   window.hermesDesktop?.openExternal?.(ups.docsUrl)
@@ -734,27 +730,18 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
                 >
                   {copy.openLogs}
                 </Button>
-                <Button
-                  onClick={async () => {
+                <CopyButton
+                  buttonSize="sm"
+                  buttonVariant="secondary"
+                  label={copy.copyOutput}
+                  text={() => {
                     const text = state.log
                       .map(entry => (entry.stage ? `[${entry.stage}] ${entry.line}` : entry.line))
                       .join('\n')
 
-                    const fullText = state.error ? `Error: ${state.error}\n\n${text}` : text
-
-                    try {
-                      await writeClipboardText(fullText)
-                      setCopied(true)
-                      window.setTimeout(() => setCopied(false), 1500)
-                    } catch {
-                      // ignore -- some environments forbid clipboard writes
-                    }
+                    return state.error ? `Error: ${state.error}\n\n${text}` : text
                   }}
-                  size="sm"
-                  variant="secondary"
-                >
-                  {copied ? copy.copiedOutput : copy.copyOutput}
-                </Button>
+                />
                 <Button
                   onClick={async () => {
                     // Tell main.ts to clear its latched failure BEFORE we

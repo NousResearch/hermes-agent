@@ -302,7 +302,6 @@ export const arBoot = {
     cancelling: 'جار الإلغاء...',
     cancelInstall: 'إلغاء التثبيت',
     transcriptSaved: 'تم حفظ النص الكامل في',
-    copiedOutput: 'تم النسخ!',
     copyOutput: 'نسخ المخرجات',
     reloadRetry: 'إعادة التحميل وإعادة المحاولة'
   },

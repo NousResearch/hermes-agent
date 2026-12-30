@@ -4315,7 +4315,6 @@ export const zhOverrides = {
     cancelling: '取消中...',
     cancelInstall: '取消安装',
     transcriptSaved: '完整记录已保存到',
-    copiedOutput: '已复制！',
     copyOutput: '复制输出',
     reloadRetry: '重新加载并重试'
   },

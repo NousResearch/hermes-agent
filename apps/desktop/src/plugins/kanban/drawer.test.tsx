@@ -431,3 +431,23 @@ describe('blocked task detail', () => {
     )
   })
 })
+
+describe('copying a task id', () => {
+  it('reports a refused clipboard write instead of saying it copied', async () => {
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error('Write permission denied')) }
+    })
+    detail = legacyDetail
+    openDrawer()
+
+    fireEvent.keyDown(await screen.findByRole('button', { name: en.taskActions }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: en.copyTaskId }))
+
+    await waitFor(() => expect($notifications.get()).toHaveLength(1))
+    await act(async () => {})
+    expect($notifications.get().map(({ kind, message }) => ({ kind, message }))).toEqual([
+      { kind: 'error', message: 'Copy failed' }
+    ])
+  })
+})

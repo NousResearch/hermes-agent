@@ -17,6 +17,7 @@ import { isDesktopFsRemoteMode, writeDesktopFileText } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
+import { copyTextWithFeedback } from '@/store/copy-feedback'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { revealFile } from '@/store/file-actions'
 import {
@@ -1858,10 +1859,15 @@ export async function revealPath(path: null | string): Promise<void> {
   }
 }
 
-// Copy a path to the clipboard (git-GUI standard).
-export async function copyPath(path: null | string): Promise<void> {
+// Copy a path to the clipboard (git-GUI standard); the toast repeats the path, or says the copy failed.
+export async function copyPath(path: null | string | undefined): Promise<void> {
   if (path) {
-    await window.hermesDesktop?.writeClipboard?.(path)
+    await copyTextWithFeedback(path, {
+      durationMs: 2_000,
+      kind: 'success',
+      message: path,
+      title: translateNow('common.copied')
+    })
   }
 }
 

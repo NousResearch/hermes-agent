@@ -19,11 +19,11 @@ import type {
   UpdaterMechanismClient
 } from '@/global'
 import { useI18n } from '@/i18n'
-import { writeClipboardText } from '@/lib/clipboard'
 import { AlertCircle, Check, Copy, Terminal } from '@/lib/icons'
 import type { UpdateTarget } from '@/lib/update-copy'
 import { cn } from '@/lib/utils'
 import { $backendUpdateWait, refreshBackendUpdatePreflight } from '@/store/backend-update-wait'
+import { copyTextWithFeedback } from '@/store/copy-feedback'
 import { usePortalShell } from '@/store/shell-variant'
 import {
   $backendUpdateApply,
@@ -359,9 +359,11 @@ function ManualView({
       return
     }
 
-    void writeClipboardText(command).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
+    void copyTextWithFeedback(command).then(ok => {
+      if (ok) {
+        setCopied(true)
+        window.setTimeout(() => setCopied(false), 1800)
+      }
     })
   }
 

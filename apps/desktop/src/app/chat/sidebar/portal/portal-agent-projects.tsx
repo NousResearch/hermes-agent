@@ -769,16 +769,6 @@ function PortalProjectRow({
     setRenaming(false)
   }
 
-  // Git-GUI parity with classic rows: copy needs a folder, and the toast repeats it.
-  const copyProjectPath = async () => {
-    if (!project.path) {
-      return
-    }
-
-    await copyPath(project.path)
-    notify({ durationMs: 2_000, kind: 'success', message: project.path, title: t.common.copied })
-  }
-
   const confirmDelete = async () => {
     deletePortalProjectSynced(owner, project)
     notify({ durationMs: 3_000, kind: 'info', message: copy.deletedToast(project.name) })
@@ -832,7 +822,7 @@ function PortalProjectRow({
     moveUpDisabled,
     onAttachFolder: attachFolder,
     onCloseAutoFocus: onMenuCloseAutoFocus,
-    onCopyPath: copyProjectPath,
+    onCopyPath: () => copyPath(project.path),
     onMove,
     onRequestDelete: requestDelete,
     onRequestRename: requestRename,

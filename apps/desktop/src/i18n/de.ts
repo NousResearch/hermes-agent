@@ -4891,7 +4891,6 @@ export const deOverrides = {
     cancelling: 'Wird abgebrochen...',
     cancelInstall: 'Installation abbrechen',
     transcriptSaved: 'Vollständiges Protokoll gespeichert unter',
-    copiedOutput: 'Kopiert!',
     copyOutput: 'Ausgabe kopieren',
     reloadRetry: 'Neu laden und erneut versuchen',
     openLogs: 'Logs öffnen'

@@ -3651,7 +3651,6 @@ export const ruOverrides = {
     cancelling: 'Отмена...',
     cancelInstall: 'Отменить установку',
     transcriptSaved: 'Полный транскрипт сохранён в',
-    copiedOutput: 'Скопировано!',
     copyOutput: 'Копировать вывод',
     reloadRetry: 'Перезагрузить и повторить'
   },

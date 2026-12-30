@@ -352,7 +352,7 @@ const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> =
   const { t } = useI18n()
   const portal = usePortalShell()
   const modelName = useSessionModelName()
-  const { compacting, drafting, modelThinking, providerWait } = useThreadSessionStatus()
+  const { compacting, drafting, finishing, modelThinking, providerWait } = useThreadSessionStatus()
   const thinking = hiddenText || modelThinking
   const elapsed = useElapsedSeconds(true, undefined, since)
   // Track when hidden reasoning started separately from the wait's start so a long
@@ -375,7 +375,7 @@ const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> =
   const waitStatus = resolveWaitStatus({
     copy: t.assistant.thread,
     elapsed: thinking ? thinkingElapsed : elapsed,
-    kind: thinking ? 'hidden-thinking' : 'ttft',
+    kind: finishing ? 'finishing' : thinking ? 'hidden-thinking' : 'ttft',
     modelName
   })
 

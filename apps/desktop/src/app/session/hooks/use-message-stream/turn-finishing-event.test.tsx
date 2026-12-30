@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $finishingSessions } from '@/store/provider-wait'
+import { $finishingSessions, $providerWaitSessions, setSessionProviderWait } from '@/store/provider-wait'
+import { $draftingToolSessions } from '@/store/tool-drafting'
 
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
 
@@ -55,6 +56,27 @@ describe('turn-finishing mark', () => {
 
     emit(type, payload)
     expect(finishing()).toBe(false)
+  })
+
+  it('outranks a wait or a dropped call left over from the last request', () => {
+    emit('tool.generating', { name: 'terminal' })
+    emit('thinking.delta', { text: '' })
+    act(() => setSessionProviderWait(SID, '⏳ waiting on local-model — 30s with no output yet'))
+
+    emit('turn.finishing')
+    expect(finishing()).toBe(true)
+    expect($draftingToolSessions.get()).toEqual({})
+    expect($providerWaitSessions.get()).toEqual({})
+  })
+
+  it('marks one of two chats, and starts its next turn unmarked', () => {
+    emit('turn.finishing')
+    act(() => stream.handleEvent({ payload: {}, session_id: 'session-2', type: 'message.start' }))
+    expect(Object.keys($finishingSessions.get())).toEqual([SID])
+
+    emit('message.complete', { text: 'Done.' })
+    emit('message.start')
+    expect($finishingSessions.get()).toEqual({})
   })
 
   it('ignores a late frame after the user hit stop', () => {

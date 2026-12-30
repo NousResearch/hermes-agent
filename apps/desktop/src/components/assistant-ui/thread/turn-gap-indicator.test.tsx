@@ -10,7 +10,8 @@ import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
 import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
-import { $finishingSessions, setSessionFinishing } from '@/store/provider-wait'
+import { $finishingSessions, $thinkingSessions, setSessionFinishing, setSessionModelThinking } from '@/store/provider-wait'
+import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $activeSessionId, $busy, $messages, $turnStartedAt } from '@/store/session'
 import { $draftingToolSessions, setSessionDraftingTool } from '@/store/tool-drafting'
 
@@ -81,6 +82,8 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
     $busy.set(false)
     $draftingToolSessions.set({})
     $finishingSessions.set({})
+    $thinkingSessions.set({})
+    $showReasoning.set(true)
     __resetElapsedTimerRegistryForTests()
     vi.restoreAllMocks()
     vi.useRealTimers()
@@ -213,6 +216,35 @@ describe('the turn timer covers the gaps, not just the streaming', () => {
     void act(() => vi.advanceTimersByTime(60_000))
     expect(row?.getAttribute('aria-label')).toBe('Finishing up')
     expect(row?.hasAttribute('data-prolonged')).toBe(false)
+  })
+
+  // Nothing of the reply is on screen yet: it was not streamed, or only thought with the thinking hidden.
+  it.each([
+    ['an empty reply', []],
+    ['a reply that only holds hidden thinking', [{ type: 'reasoning', text: 'hmm' }]]
+  ])('says it is finishing up under %s', (_, content) => {
+    $showReasoning.set(false)
+    const { container } = render(<Harness messages={[userMessage('u1', 'hi'), assistant('a1', content, true)]} />)
+    const label = () => container.querySelector('[data-slot="aui_response-loading"]')?.getAttribute('aria-label')
+    const waiting = label()
+    expect(waiting).toBeTruthy()
+
+    // Another chat finishing says nothing about this one.
+    act(() => setSessionFinishing('another-session', true))
+    expect(label()).toBe(waiting)
+
+    act(() => setSessionModelThinking(sessionId, true))
+    act(() => setSessionFinishing(sessionId, true))
+    expect(label()).toBe('Finishing up')
+
+    void act(() => vi.advanceTimersByTime(60_000))
+    expect(label()).toBe('Finishing up')
+    expect(container.querySelector('[data-slot="aui_response-loading"]')?.hasAttribute('data-prolonged')).toBe(false)
+
+    // The next turn waits on the model again.
+    act(() => setSessionModelThinking(sessionId, false))
+    act(() => setSessionFinishing(sessionId, false))
+    expect(label()).not.toBe('Finishing up')
   })
 
   it('seats the live row as the tool card’s direct next sibling', async () => {

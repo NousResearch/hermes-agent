@@ -53,7 +53,8 @@ const DRAFT_SUPERSEDING_EVENT_TYPES = new Set([
   'reasoning.delta',
   'thinking.delta',
   'tool.complete',
-  'tool.start'
+  'tool.start',
+  'turn.finishing'
 ])
 
 /** Two frames close a reply without adding to it: an empty `thinking.delta` clears the spinner, and a `message.delta`
@@ -101,7 +102,8 @@ const PROVIDER_WAIT_SUPERSEDING_EVENT_TYPES = new Set([
   'reasoning.started',
   'tool.complete',
   'tool.generating',
-  'tool.start'
+  'tool.start',
+  'turn.finishing'
 ])
 
 // Ordered family handlers; each consumes its own event types and reports

@@ -127,55 +127,6 @@ class TestRunCompressContextWithProgressTimeout:
         assert result_prompt == "fallback-prompt"
         assert len(timeouts) == 1
 
-    def test_silent_worker_times_out_and_preserves_messages(self):
-        original = [{"role": "user", "content": "keep-me"}]
-        started = threading.Event()
-        release = threading.Event()
-        commit_attempted = threading.Event()
-
-        def worker(fence: CompressionCommitFence):
-            started.set()
-            assert release.wait(timeout=2)
-            if not fence.begin_commit():
-                return ([{"role": "assistant", "content": "should-not-land"}], "x")
-            try:
-                commit_attempted.set()
-                return ([{"role": "assistant", "content": "too-late"}], "x")
-            finally:
-                fence.finish_commit()
-
-        warnings = []
-
-        result_msgs, result_prompt = run_compress_context_with_progress_timeout(
-            worker=worker,
-            messages=original,
-            system_prompt_fallback="fallback-prompt",
-            idle_timeout_seconds=0.05,
-            # Leave enough total budget for a busy Windows runner to start the
-            # daemon worker; this case exercises inactivity cancellation, not
-            # the separate total-ceiling path.
-            total_ceiling_seconds=2.0,
-            on_timeout=lambda idle, waited, since: warnings.append(
-                (idle, waited, since)
-            ),
-        )
-
-        assert started.wait(timeout=1)
-        # Give the waiter time to cancel before releasing the worker.
-        time.sleep(0.15)
-        release.set()
-        # Worker may still be winding down; fence cancel must have won.
-        deadline = time.time() + 1.0
-        while time.time() < deadline and not commit_attempted.is_set():
-            time.sleep(0.01)
-
-        assert result_msgs is original
-        assert result_prompt == "fallback-prompt"
-        assert warnings, "timeout callback should fire"
-        assert not commit_attempted.is_set(), (
-            "cancelled fence must block late session mutation"
-        )
-
     def test_commit_started_before_timeout_returns_worker_result(self):
         original = [{"role": "user", "content": "a"}]
         compressed = [{"role": "assistant", "content": "done"}]

@@ -344,7 +344,8 @@ def _validate_known(req: _Request) -> Optional[dict[str, Any]]:
     elif req.normalized == "nous":
         known = _known_on_nous(req)
     else:
-        known = saved_catalog_lists(req.normalized, req.lookup, req.api_key, req.base_url)
+        # Headers can pick the account (a workspace id), and a saved list does not say which it was read with.
+        known = not req.headers and saved_catalog_lists(req.normalized, req.lookup, req.api_key, req.base_url)
         if not known and not _openai_listing_decides(req) and not _owns_catalog_endpoint(req.normalized, req.base_url):
             known = req.declared or _curated_for_own_host(req)
     return _accept() if known else None

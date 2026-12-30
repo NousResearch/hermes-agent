@@ -82,12 +82,13 @@ def _catalog_route(api_key: str, base_url: str) -> str:
 
 
 def discovery_route(provider: str) -> str:
-    """The route ``provider_model_ids`` lists *provider* with; "" for a login or a configured relay."""
+    """The route ``provider_model_ids`` lists *provider* with; "" for a login or a configured relay, and
+    for a provider with a fetcher of its own, which may pick another key (Anthropic's reads ``model.api_key``)."""
     from hermes_cli import models as _m
 
     if provider in _m._RELAY_AWARE_CATALOG_FETCHERS:
         return _catalog_route(_m._provider_env("OPENAI_API_KEY"), _m._openai_discovery_base_url(provider))
-    if _m._configured_relay_base_url(provider, respect_opt_in=False):
+    if _m._catalog_fetcher(provider) or _m._configured_relay_base_url(provider, respect_opt_in=False):
         return ""
     return _catalog_route(*_m._api_key_credentials(provider))
 

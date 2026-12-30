@@ -658,6 +658,9 @@ def make_tool_result_message(
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
+    from agent.tool_result_folding import fold_tool_result_at_ingest
+
+    content = fold_tool_result_at_ingest(name, content)
     wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",

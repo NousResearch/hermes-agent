@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useCallback, useState } from 'react'
+import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import {
@@ -27,6 +27,8 @@ export interface WorkTaskRowModel {
   id: string
   /** The child's own session id, when it reported one — opens its watch window. */
   sessionId?: string
+  /** The live model route serving this child (its primary or current fallback). */
+  model?: string
   status: WorkTaskStatus
 }
 
@@ -60,6 +62,65 @@ const STATUS_LABEL = {
   queued: (t: Translations) => t.agents.queued
 } satisfies Record<WorkTaskStatus, (t: Translations) => string>
 
+const ACTIVITY_VIEWPORT_CLASS = 'max-h-[calc(8*var(--conversation-line-height))]'
+const AT_BOTTOM_PX = 1
+
+/**
+ * The child's public activity in a viewport exactly eight wrapped text lines tall. New lines follow
+ * the tail while the reader is at the bottom; scrolling up pauses the follow, and returning to the
+ * bottom resumes it. Wrapping is what makes the bound line-based rather than entry-based.
+ */
+function WorkTaskActivity({ task }: { task: WorkTaskRowModel }): ReactNode {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const followRef = useRef(true)
+  const [following, setFollowing] = useState(true)
+
+  useEffect(() => {
+    const el = scrollRef.current
+
+    if (el && followRef.current) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [task.activity])
+
+  return (
+    <div
+      className={cn(
+        ACTIVITY_VIEWPORT_CLASS,
+        'scrollbar-overlay min-w-0 overflow-y-auto overscroll-y-contain [overflow-anchor:none]'
+      )}
+      data-following={following}
+      data-slot="aui_work-task-activity"
+      onScroll={event => {
+        const el = event.currentTarget
+        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_PX
+
+        followRef.current = atBottom
+
+        if (atBottom !== following) {
+          setFollowing(atBottom)
+        }
+      }}
+      ref={scrollRef}
+    >
+      {task.activity.map((text, index) => (
+        <p
+          className={cn(
+            SCAFFOLD_LABEL_CLASS,
+            'min-w-0 whitespace-pre-wrap break-words text-(--conversation-scaffold-meta)'
+          )}
+          key={`${task.id}:activity:${index}`}
+        >
+          {text}
+          {index === task.activity.length - 1 && task.durationSeconds !== undefined
+            ? ` · ${formatDurationSeconds(task.durationSeconds)}`
+            : ''}
+        </p>
+      ))}
+    </div>
+  )
+}
+
 /** One named task, its status read in text, and its own activity folded underneath. */
 export const WorkTaskRow = memo(function WorkTaskRow({ task }: { task: WorkTaskRowModel }): ReactNode {
   const view = useSessionView()
@@ -80,6 +141,20 @@ export const WorkTaskRow = memo(function WorkTaskRow({ task }: { task: WorkTaskR
       <div className="flex min-w-0 items-center gap-1" data-conversation-scaffold="">
         <ScaffoldRow onToggle={hasActivity ? toggleOpen : undefined} open={open}>
           <span className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>{task.goal}</span>
+          {task.model && (
+            <>
+              <span aria-hidden className={SCAFFOLD_META_CLASS}>
+                {' · '}
+              </span>
+              <span
+                className="shrink-0 whitespace-nowrap text-[length:calc(0.625rem*var(--conversation-meta-scale,1))] text-(--conversation-scaffold-meta)"
+                data-slot="aui_work-task-model"
+                title={task.model}
+              >
+                {task.model}
+              </span>
+            </>
+          )}
           <span aria-hidden className={SCAFFOLD_META_CLASS}>
             {' · '}
           </span>
@@ -108,21 +183,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({ task }: { task: WorkTaskR
           </button>
         )}
       </div>
-      {open && hasActivity && (
-        <div className="grid min-w-0 gap-0.5" data-slot="aui_work-task-activity">
-          {task.activity.map((text, index) => (
-            <p
-              className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)')}
-              key={`${task.id}:activity:${index}`}
-            >
-              {text}
-              {index === task.activity.length - 1 && task.durationSeconds !== undefined
-                ? ` · ${formatDurationSeconds(task.durationSeconds)}`
-                : ''}
-            </p>
-          ))}
-        </div>
-      )}
+      {open && hasActivity && <WorkTaskActivity task={task} />}
     </li>
   )
 })

@@ -425,6 +425,53 @@ class TestRunSingleChildSchemaValidation:
         assert seen == [True]
         assert is_delegated_child_context() is False
 
+    def test_schema_retry_second_turn_reports_the_restored_primary_live_route(self, monkeypatch):
+        """A retry is another child turn; its turn-start primary restore must reach the live row."""
+        from agent.agent_runtime_helpers import restore_primary_runtime
+        from agent.subagents.child_run import _validate_child_output_schema
+
+        events = []
+
+        def stub_restore_fields(agent, rt, primary_provider, primary_model, *_args, **_kwargs):
+            agent.model, agent.provider = primary_model, primary_provider
+            agent.route_change_callback(model=primary_model, provider=primary_provider)
+
+        class _Child(_StubChild):
+            _delegate_output_schema = ADDRESS_SCHEMA
+            _fallback_activated = True
+            _primary_runtime = {
+                "provider": "primary-provider", "model": "primary-model",
+                "base_url": "https://primary.example/v1",
+            }
+            _provider_fallback_route = ("fallback-model", "fallback-provider")
+            model = "fallback-model"
+            provider = "fallback-provider"
+            _rate_limited_until = 0
+            _restore_wait_logged = False
+
+            def route_change_callback(self, *, model=None, provider=None):
+                events.append((model, provider))
+
+            def run_conversation(self, user_message, task_id=None, **kwargs):
+                assert restore_primary_runtime(self) is True
+                return super().run_conversation(user_message, task_id, **kwargs)
+
+        monkeypatch.setattr("agent.agent_runtime_helpers._primary_reset_gate_blocks",
+                            lambda *_a, **_kw: (False, None, False))
+        monkeypatch.setattr("agent.agent_runtime_helpers._primary_quota_reopened_early",
+                            lambda *_a, **_kw: False)
+        monkeypatch.setattr("agent.route_binding.reinstall_primary_runtime", stub_restore_fields)
+        monkeypatch.setattr("agent.fallback_cooldown._is_entitlement_rejected", lambda *_a, **_kw: False)
+        monkeypatch.setattr("hermes_cli.chat_catalog.is_known_non_chat_model", lambda *_a, **_kw: False)
+
+        child = _Child(['{"city": "Oslo"}'])
+        result = {"final_response": "not json", "messages": [], "api_calls": 1}
+        outcome = _validate_child_output_schema(child, result, 0, "child-0", None)
+
+        assert outcome.retries == 1 and outcome.valid is True
+        assert (child.model, child.provider) == ("primary-model", "primary-provider")
+        assert events == [("primary-model", "primary-provider")]
+
 
 # ---------------------------------------------------------------------------
 # delegate_task dispatch-time schema handling

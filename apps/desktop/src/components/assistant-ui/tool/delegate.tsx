@@ -36,6 +36,7 @@ function taskOf(row: DelegateRow): WorkTaskRowModel {
     ...(row.durationSeconds !== undefined ? { durationSeconds: row.durationSeconds } : {}),
     goal: row.goal,
     id: row.id,
+    ...(row.model ? { model: row.model } : {}),
     ...(row.sessionId ? { sessionId: row.sessionId } : {}),
     status: workTaskStatus(row.status)
   }

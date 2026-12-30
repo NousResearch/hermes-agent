@@ -53,7 +53,7 @@ from agent.subagents.progress import (
 from agent.subagents.registry import (
     _CONTROL_ACTIONS, StoppedBeforeStart, _active_subagents, _active_subagents_lock, _capture_gateway_steer_authority,
     _claim_queued_start, _forget_queued_subagent, _handle_control_action, _is_descendant_of, _owns_subagent_record, _register_subagent,
-    _unregister_subagent, get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, set_spawn_paused,
+    _set_live_subagent_route, _unregister_subagent, get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, set_spawn_paused,
     steer_subagent,
 )
 from tools.delegate_tool_tasks import (
@@ -210,6 +210,18 @@ def _apply_child_compression_cap(child, delegation_cfg: dict) -> None:
     cc.threshold_tokens_cap = min(cap, existing) if isinstance(existing, int) and existing > 0 else cap
     if cc._threshold_tokens is not None:  # already resolved: re-clamp now
         cc._apply_threshold_tokens_cap()
+
+
+def _wire_child_route_callback(child: Any, child_progress_cb: Any, subagent_id: Optional[str]) -> None:
+    """Report fail-open route changes (fallback and primary restore) to the child's display relay.
+    Without a relay the registry still gets display-only ``live_model``; continuation is never touched."""
+    def _child_route_change(*, model: str | None = None, provider: str | None = None, **_kwargs: Any) -> None:
+        if child_progress_cb is not None and hasattr(child_progress_cb, "on_route_change"):
+            child_progress_cb.on_route_change(model=model, provider=provider)
+        else:
+            _set_live_subagent_route(subagent_id, model, provider)
+
+    child.route_change_callback = _child_route_change
 
 
 def _base_system_prompt(built: Optional[dict[tuple, str]], **inputs: Any) -> str:
@@ -426,6 +438,12 @@ def _build_child_agent(
     # reference), and no parent teardown can close it out from under a background child (#81267).
     child_session_ref["session_id"] = getattr(child, "session_id", "") or ""
     child._progress_identity_ref = child_session_ref
+    if child_progress_cb is not None:
+        if child_model := getattr(child, "model", None):
+            child_progress_cb.model = child_model
+        if child_provider := getattr(child, "provider", None):
+            child_progress_cb.provider = child_provider
+    _wire_child_route_callback(child, child_progress_cb, subagent_id)
     child._delegate_context = context  # rides the first user turn, not the system prompt
     _apply_child_compression_cap(child, delegation_cfg)
     # A late background reply folds its cache miss into the chat it was spawned for, not a later session.

@@ -339,6 +339,174 @@ describe('delegate card after its children are pruned', () => {
     const settled = $settledSubagentsBySession.get()[SESSION] ?? []
     expect(settled.every(item => !('filesRead' in item) && item.stream.length <= 1)).toBe(true)
   })
+
+  it('shows a pre-token fallback model in the inline row and its activity', () => {
+    const child = {
+      delegation_id: 'deleg_fallback',
+      goal: 'Inspect logs',
+      model: 'primary-model',
+      status: 'running',
+      subagent_id: 'sa-fallback',
+      task_count: 1,
+      task_index: 0
+    }
+
+    upsertSubagent(SESSION, child, true, 'subagent.start')
+    const { container, getByRole } = renderCard(
+      { tasks: [{ goal: 'Inspect logs' }] },
+      { delegation_id: 'deleg_fallback', goals: ['Inspect logs'], status: 'dispatched' },
+      'call-fallback'
+    )
+
+    expect(container.querySelector('[data-slot="aui_work-task-model"]')?.textContent).toBe('primary-model')
+    expect(container.textContent).not.toContain('Search Files')
+
+    act(() =>
+      upsertSubagent(
+        SESSION,
+        {
+          ...child,
+          model: 'fallback-model',
+          text: '⚡ fallback-model (fallback-provider)'
+        },
+        false,
+        'subagent.progress'
+      )
+    )
+
+    expect(container.querySelector('[data-slot="aui_work-task-model"]')?.textContent).toBe('fallback-model')
+    fireEvent.click(getByRole('button', { name: /Inspect logs/ }))
+    expect(container.querySelector('[data-slot="aui_work-task-activity"]')?.textContent).toContain(
+      '⚡ fallback-model (fallback-provider)'
+    )
+  })
+
+  it('bounds the inline activity to eight wrapped text lines', () => {
+    upsertSubagent(
+      SESSION,
+      {
+        delegation_id: 'deleg_wrap',
+        goal: 'Read long output',
+        status: 'running',
+        subagent_id: 'sa-wrap',
+        task_count: 1,
+        task_index: 0
+      },
+      true,
+      'subagent.start'
+    )
+    const longLine = `prefix ${'wrapped-activity '.repeat(10)}suffix`
+    act(() =>
+      upsertSubagent(
+        SESSION,
+        { text: longLine, status: 'running', subagent_id: 'sa-wrap', task_count: 1, task_index: 0 },
+        false,
+        'subagent.progress'
+      )
+    )
+
+    const { container, getByRole } = renderCard(
+      { tasks: [{ goal: 'Read long output' }] },
+      { delegation_id: 'deleg_wrap', goals: ['Read long output'], status: 'dispatched' },
+      'call-wrap'
+    )
+
+    fireEvent.click(getByRole('button', { name: /Read long output/ }))
+    const activity = container.querySelector<HTMLElement>('[data-slot="aui_work-task-activity"]')
+    const line = activity?.querySelector('p')
+
+    expect(activity?.className).toContain('max-h-[calc(8*var(--conversation-line-height))]')
+    expect(activity?.className).toContain('overflow-y-auto')
+    expect(line?.className).toContain('whitespace-pre-wrap')
+    expect(line?.className).toContain('break-words')
+    expect(line?.textContent).toContain('suffix')
+  })
+
+  it('pauses following while the reader is scrolled up', () => {
+    const child = {
+      delegation_id: 'deleg_pause',
+      goal: 'Pause activity',
+      status: 'running',
+      subagent_id: 'sa-pause',
+      task_count: 1,
+      task_index: 0
+    }
+
+    upsertSubagent(SESSION, child, true, 'subagent.start')
+    act(() =>
+      upsertSubagent(SESSION, { ...child, text: 'first line' }, false, 'subagent.progress')
+    )
+    const { container, getByRole } = renderCard(
+      { tasks: [{ goal: 'Pause activity' }] },
+      { delegation_id: 'deleg_pause', goals: ['Pause activity'], status: 'dispatched' },
+      'call-pause'
+    )
+
+    fireEvent.click(getByRole('button', { name: /Pause activity/ }))
+    const activity = container.querySelector<HTMLElement>('[data-slot="aui_work-task-activity"]')!
+    let scrollHeight = 400
+    Object.defineProperties(activity, {
+      clientHeight: { configurable: true, value: 128 },
+      scrollHeight: { configurable: true, get: () => scrollHeight }
+    })
+
+    activity.scrollTop = 24
+    fireEvent.scroll(activity)
+    expect(activity.dataset.following).toBe('false')
+
+    scrollHeight = 480
+    act(() =>
+      upsertSubagent(SESSION, { ...child, text: 'while paused' }, false, 'subagent.progress')
+    )
+
+    expect(activity.textContent).toContain('while paused')
+    expect(activity.scrollTop).toBe(24)
+  })
+
+  it('resumes following when the reader returns to the bottom', () => {
+    const child = {
+      delegation_id: 'deleg_resume',
+      goal: 'Resume activity',
+      status: 'running',
+      subagent_id: 'sa-resume',
+      task_count: 1,
+      task_index: 0
+    }
+
+    upsertSubagent(SESSION, child, true, 'subagent.start')
+    act(() =>
+      upsertSubagent(SESSION, { ...child, text: 'first line' }, false, 'subagent.progress')
+    )
+    const { container, getByRole } = renderCard(
+      { tasks: [{ goal: 'Resume activity' }] },
+      { delegation_id: 'deleg_resume', goals: ['Resume activity'], status: 'dispatched' },
+      'call-resume'
+    )
+
+    fireEvent.click(getByRole('button', { name: /Resume activity/ }))
+    const activity = container.querySelector<HTMLElement>('[data-slot="aui_work-task-activity"]')!
+    let scrollHeight = 400
+    Object.defineProperties(activity, {
+      clientHeight: { configurable: true, value: 128 },
+      scrollHeight: { configurable: true, get: () => scrollHeight }
+    })
+
+    activity.scrollTop = 24
+    fireEvent.scroll(activity)
+    expect(activity.dataset.following).toBe('false')
+
+    activity.scrollTop = scrollHeight - 128
+    fireEvent.scroll(activity)
+    expect(activity.dataset.following).toBe('true')
+
+    scrollHeight = 480
+    act(() =>
+      upsertSubagent(SESSION, { ...child, text: 'after returning' }, false, 'subagent.progress')
+    )
+
+    expect(activity.textContent).toContain('after returning')
+    expect(activity.scrollTop).toBe(480)
+  })
 })
 
 // A fan-out where only some children have started.

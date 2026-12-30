@@ -151,6 +151,26 @@ def _mark_subagent_resumable(subagent_id: str, retained: Optional[dict[str, Any]
         if retained is not None and _recent_subagents.get(subagent_id) is retained:
             retained["state"] = "resumable"
 
+def _set_live_subagent_route(subagent_id: Optional[str], model: Optional[str], provider: Optional[str] = None) -> None:
+    """Record the route currently serving a child for display only. Continuation reads ``model`` (the
+    model the child was built with), so a fallback must never overwrite it."""
+    if not subagent_id or (model is None and provider is None):
+        return
+    with _active_subagents_lock:
+        record = _active_subagents.get(subagent_id)
+        if record is None:
+            return
+        if model:
+            record["live_model"] = model
+        if provider:
+            record["live_provider"] = provider
+
+
+def subagent_live_model(record: dict[str, Any]) -> Optional[str]:
+    """The model a UI should show for a live child: its current fallback route when one was observed."""
+    return record.get("live_model") or record.get("model")
+
+
 def _resume_spec(record: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Route, toolsets, goal/context (its system prompt), model and the session holding its transcript: what
     action='continue' rebuilds a finished child from. None for children delegate_task did not build (no route
@@ -378,7 +398,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "subagent_id": r.get("subagent_id"),
             "parent_id": r.get("parent_id"),
             "goal": r.get("goal"),
-            "model": r.get("model"),
+            "model": subagent_live_model(r),
             "status": r.get("status"),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),

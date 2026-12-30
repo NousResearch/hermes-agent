@@ -69,6 +69,12 @@ def test_a_short_word_in_front_of_a_command_is_a_password(command):
     assert "hunter" not in redact_sensitive_text(f"sshpass -p hunter {command}", force=True)
 
 
+@pytest.mark.parametrize("value", ["'#%^&*!@-_=+'", '"!@#%^&*"', ",x9KqLm2"])
+def test_a_password_of_symbols_or_after_a_comma_is_masked(value):
+    for out in _surfaces(f"mysql -u root -p{value} db"):
+        assert value.strip("'\"") not in out, out
+
+
 def test_an_all_digit_sshpass_password_is_masked():
     assert "84629" not in redact_sensitive_text("sshpass -p 84629 ssh -p 2222 host", force=True)
     assert "-p 2222" in redact_sensitive_text("sshpass -p 84629 ssh -p 2222 host", force=True)

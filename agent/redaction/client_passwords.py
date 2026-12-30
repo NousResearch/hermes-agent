@@ -40,7 +40,7 @@ _PORT_RE = re.compile(r"=(?:true|false)|\d{1,5}(?:[,-]\d{1,5})*"
 _RUNS_RE = re.compile(r"[\s\"',\\]++(?:[^\s\"',]*/)?(?:ssh|scp|sftp|rsync|sudo|autossh|git)\b")
 _WORDS = frozenset(("to", "with", "and", "or", "for", "in", "before", "when", "option", "flag"))  # "Use sshpass -p with ssh"
 # A variable, a template field, ``-p[password]`` in a manual, or prose without blanks (``-p，然后``, also as JSON escapes).
-_NO_PASSWORD_RE = re.compile(r",|\\*[$<{%`]|#\{|\[.*\][,.;:]*$|[,.:;!?]*(?:[^\x00-\x7f]|\\+u(?!00[0-7])[\da-fA-F]{4})")
+_NO_PASSWORD_RE = re.compile(r",[a-z]*$|\\*[$<{%`]|#\{|\[.*\][,.;:]*$|[,.:;!?]*(?:[^\x00-\x7f]|\\+u(?!00[0-7])[\da-fA-F]{4})")
 
 
 def redact_client_passwords(text: str, mask: Callable[[str], str]) -> str:
@@ -75,6 +75,6 @@ def redact_client_passwords(text: str, mask: Callable[[str], str]) -> str:
 
 def _closes_a_string(value: str, *, cut: bool) -> bool:
     """True when the quote after the flag ends a string (``"mysql -u root -p" + password``): what follows is code or prose."""
-    if value[0] in ",)]}> \t\\\"'" or re.match(r"\.\w+\(", value) or not any(map(str.isalnum, value)):
+    if value[0] in ",)]}> \t\\\"'" or re.match(r"\.\w+\(", value) or re.fullmatch(r"\W{1,3}", value):
         return True  # also ``"mysql -u root -p".split(" ")`` and an operator between two strings
     return (value[0] in "+.;:%/?!" and (cut or any(c.isspace() or c == "\\" for c in value))) or (value[0] in "+." and value[-1] == value[0])

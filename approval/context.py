@@ -516,29 +516,42 @@ def approval_timeout_notice_kwargs() -> dict:
 
 
 def _binary_approval_mode(key: str) -> str:
-    """Read ``approvals.<key>`` as 'approve' or 'deny' (default deny)."""
+    """Read ``approvals.<key>`` as 'approve', 'ask' or 'deny' (default deny).
+
+    ``ask`` pauses the run on the operator's selected plugin approval transport (e.g. a phone push), the
+    one surface a cron job or webhook turn can reach a person on. With none selected there is nobody to
+    ask, so it reads as ``deny``: nothing waits and nothing auto-approves. Inspired by Perplexity
+    Computer's Automations, which "pause for review before consequential actions"."""
     try:
         from hermes_cli.config import load_config_readonly
         mode = str(cfg_get(load_config_readonly(), "approvals", key, default="deny")).lower().strip()
-        return "approve" if mode in {"approve", "off", "allow", "yes"} else "deny"
+        if mode in {"approve", "off", "allow", "yes"}:
+            return "approve"
+        if mode != "ask":
+            return "deny"
+        if _get_approval_transport_config()[0] != "builtin":
+            return "ask"
+        logger.warning("approvals.%s: ask, but no approval transport is selected "
+                       "(security.approval.transport); treating it as deny", key)
+        return "deny"
     except Exception:
         return "deny"
 
 
 def _get_cron_approval_mode() -> str:
-    """Read the cron approval mode from config. Returns 'deny' or 'approve'."""
+    """Read the cron approval mode from config. Returns 'deny', 'ask' or 'approve'."""
     return _binary_approval_mode("cron_mode")
 
 
 def _get_single_query_approval_mode() -> str:
-    """Read the single-query (-q) approval mode from config. Returns 'deny' or 'approve'."""
+    """Read the single-query (-q) approval mode from config. Returns 'deny', 'ask' or 'approve'."""
     return _binary_approval_mode("single_query_mode")
 
 
 def _get_unattended_approval_mode() -> str:
     """Approval mode for webhook / msgraph_webhook / api_server sessions; default
     deny — an unattended session never silently runs a flagged action unless the
-    operator explicitly trusts it."""
+    operator explicitly trusts it or routes it to a person ('ask')."""
     return _binary_approval_mode("unattended_mode")
 
 

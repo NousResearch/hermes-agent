@@ -33,9 +33,9 @@ The approval system supports three modes, configured via `approvals.mode` in `~/
 approvals:
   mode: smart                     # smart | manual | off
   timeout: 300                    # seconds to wait for user response (default: 300)
-  cron_mode: deny                 # deny | approve — what cron jobs do when they hit a dangerous command
-  single_query_mode: deny         # deny | approve — what single-query (-q) sessions do on a dangerous command
-  unattended_mode: deny           # deny | approve — what webhook/API sessions and turns Hermes starts itself do on a dangerous command
+  cron_mode: deny                 # deny | ask | approve — what cron jobs do when they hit a dangerous command
+  single_query_mode: deny         # deny | ask | approve — what single-query (-q) sessions do on a dangerous command
+  unattended_mode: deny           # deny | ask | approve — what webhook/API sessions and turns Hermes starts itself do on a dangerous command
   mcp_reload_confirm: true        # /reload mcp asks before invalidating the MCP tool cache
   destructive_slash_confirm: true # /clear, /new, /reset, /undo prompt before discarding state
 ```
@@ -47,9 +47,9 @@ The full set of keys:
 | `mode` | `smart` | Approval policy for dangerous shell commands — see the table below. |
 | `timeout` | `300` | Seconds Hermes waits for an approval reply before timing out. |
 | `discord_prompt_timeout` | `300` | Seconds Discord's interactive buttons (approvals, clarify, update and slash-command prompts) stay clickable; minimum 30. See [Discord](./messaging/discord.md). |
-| `cron_mode` | `deny` | How [cron jobs](./features/cron.md) behave headlessly when they trigger a dangerous-command prompt. `deny` blocks the command (the agent must find another path); `approve` auto-approves everything in cron context, unless the cron run is also a `-q` session whose `single_query_mode` is `deny`: when contexts stack, any `deny` blocks. |
-| `single_query_mode` | `deny` | How one-shot [`hermes chat -q`](./cli.mdx) sessions behave when they trigger a dangerous-command prompt. A `-q` session runs a single turn and exits with no user waiting to answer prompts; `deny` blocks the command (the agent must find another path), `approve` auto-approves everything in single-query context, unless the run is also a cron job whose `cron_mode` is `deny` or, outside cron, on an unattended platform or in a turn Hermes started by itself while `unattended_mode` is `deny`: when contexts stack, any `deny` blocks. Mirrors `cron_mode`. |
-| `unattended_mode` | `deny` | How sessions on unattended programmatic platforms (webhook, msgraph_webhook, api_server) behave when they trigger a dangerous-command prompt. These surfaces have no human who can answer `/approve`, so instead of blocking for the full approval timeout, `deny` blocks the command instantly (the agent must find another path) and `approve` auto-approves everything in unattended context, unless the run is also a `-q` session whose `single_query_mode` is `deny`. A cron job follows `cron_mode`, not `unattended_mode`, even on these platforms. Exception: an api_server session whose client can answer the card (`/v1/runs` and streaming chat completions, via `POST /v1/runs/{id}/approval`) still gets the approval request. The same mode governs a turn Hermes starts by itself in a chat or local session: a [Kanban](./features/kanban.md) card's completion waking its subscriber (`notify+wake` / `wake`), a background process's notification and an async delegation's result. Nobody typed those turns, so they never post an approval card. A person's steer joining such a turn makes it attended again. Mirrors `cron_mode`. |
+| `cron_mode` | `deny` | How [cron jobs](./features/cron.md) behave headlessly when they trigger a dangerous-command prompt. `deny` blocks the command (the agent must find another path); `ask` [pauses for a person](#pausing-unattended-runs-for-review); `approve` auto-approves everything in cron context, unless the cron run is also a `-q` session whose `single_query_mode` is `deny`: when contexts stack, any `deny` blocks. |
+| `single_query_mode` | `deny` | How one-shot [`hermes chat -q`](./cli.mdx) sessions behave when they trigger a dangerous-command prompt. A `-q` session runs a single turn and exits with no user waiting to answer prompts; `deny` blocks the command (the agent must find another path), `ask` [pauses for a person](#pausing-unattended-runs-for-review), `approve` auto-approves everything in single-query context, unless the run is also a cron job whose `cron_mode` is `deny` or, outside cron, on an unattended platform or in a turn Hermes started by itself while `unattended_mode` is `deny`: when contexts stack, any `deny` blocks. A [Kanban](./features/kanban.md) worker is a one-shot run, so this key decides for it, not `unattended_mode`. Mirrors `cron_mode`. |
+| `unattended_mode` | `deny` | How sessions on unattended programmatic platforms (webhook, msgraph_webhook, api_server) behave when they trigger a dangerous-command prompt. These surfaces have no human who can answer `/approve`, so instead of blocking for the full approval timeout, `deny` blocks the command instantly (the agent must find another path), `ask` [pauses for a person](#pausing-unattended-runs-for-review) and `approve` auto-approves everything in unattended context, unless the run is also a `-q` session whose `single_query_mode` is `deny`. A cron job follows `cron_mode`, not `unattended_mode`, even on these platforms. Exception: an api_server session whose client can answer the card (`/v1/runs` and streaming chat completions, via `POST /v1/runs/{id}/approval`) still gets the approval request. The same mode governs a turn Hermes starts by itself in a chat or local session: a [Kanban](./features/kanban.md) card's completion waking its subscriber (`notify+wake` / `wake`), a background process's notification and an async delegation's result. Nobody typed those turns, so they never post an approval card. A person's steer joining such a turn makes it attended again. Mirrors `cron_mode`. |
 | `approvers` | `["*"]` | Who may answer a pending approval from a messaging chat. `["*"]`: any admitted member. `[]` or a list of user ids: the requester, those ids and the platform admins only — see [Who can answer an approval in a shared chat](#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers). |
 | `approvers_only` | `false` | Opt-in for independent approval of dangerous commands: the requester is not automatically trusted, only explicitly listed ids or chat-scope admins may approve. Deny remains available to admitted members. Use a finite `approvers` list (not `["*"]`). |
 | `shared_chat_always` | `true` | Set `false` to drop **Always Allow** from dangerous-command cards in a group, channel or shared thread where `approvers` is narrowed or `approvers_only` is on. A typed `/approve always` there is granted for the session only and writes nothing to `command_allowlist`. See [Who can answer an approval in a shared chat](#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers). |
@@ -540,6 +540,27 @@ approvals:
 ```
 
 This opt-in applies to **dangerous-command approvals** and to an MCP server's [permission forms](./features/mcp.md#mcp-elicitation-support) in a chat, not slash confirmations, clarify questions or host UI approvals. For those requests, only explicitly listed chat user ids and scoped admins can **approve** (once, session, or always; an MCP form offers once only); the requester is not trusted solely for asking. A listed requester can still approve, so omit bot ids from the list. Any admitted chat member can **deny** via a reaction or reply. With `approvers_only: true`, the default wildcard `approvers: ["*"]` grants **no** approval authority by itself (explicit admins still qualify). Matrix allows a separately listed approver to react even with `MATRIX_APPROVAL_REQUIRE_SENDER` enabled, and silently ignores unauthorized exec-approval reactions to avoid bot loops. Typed slash commands still honor the chat's command access policy.
+
+### Pausing unattended runs for review [#pausing-unattended-runs-for-review]
+
+Cron jobs, one-shot `hermes chat -q` runs, Kanban workers, webhook/API sessions and turns Hermes starts itself have no chat to post an approval card into, so by default (`deny`) a flagged action is blocked at once and the agent looks for another way. Set the matching mode to `ask` and the run **pauses for review** instead: the request goes to the [approval transport](./features/plugins.md#approval-transports) selected under `security.approval.transport` (the [`ntfy-approval`](https://github.com/AhmetArif0/hermes-ntfy-approval) catalog plugin pushes it to your phone), and the run resumes with your answer.
+
+```yaml
+approvals:
+  cron_mode: ask          # cron jobs
+  single_query_mode: ask  # hermes chat -q, and Kanban workers
+  unattended_mode: ask    # webhook / API sessions, Kanban wakes, process and delegation results
+
+security:
+  approval:
+    transport: ntfy       # which plugin presents the request
+```
+
+- `ask` covers what `deny` refuses: flagged commands, [remote repository writes](#remote-repository-writes-with-nobody-present), `execute_code` / `browser_exec` scripts, protected file writes and actions a plugin escalates. Smart approval does not answer for you here.
+- Hardline commands and `approvals.deny` rules still block before anything is sent, and `approvals.tools: ask` rules still block when nobody is in the session.
+- No answer within `approvals.timeout`, a denial, or a transport that cannot deliver is a refusal. `transport_fallback: builtin` changes nothing here: there is no built-in prompt in these runs.
+- With no transport selected, `ask` behaves as `deny` and logs a warning naming the missing key. When contexts stack, any `deny` still blocks.
+- "Approve for session" and "Always" persist exactly like an answer at the terminal.
 
 ### Permanent Allowlist
 

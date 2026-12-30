@@ -143,33 +143,36 @@ export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.ge
   return bindings[id] ?? storedOverrides[id] ?? [...(keybindAction(id)?.defaults ?? [])]
 }
 
-// Actions in the order they get a chord: one the user set runs before any
-// shipped default, or a default added in a later release would take a key the
-// user already gave away. Each half keeps KEYBIND_ACTIONS order (the sort is
-// stable). `explicitIds` is no store, but it only changes with `$bindings`.
-function actionsByPrecedence(): ReturnType<typeof keybindActionCatalog> {
-  const userSet = (id: string) => Number(explicitIds.has(id))
+/** Whether the user put `actionId` on `combo`. A default the action ships with never counts, also when a
+ *  saved binding still lists it or a window change kept it there (`keepOffUserChords`): among defaults the
+ *  shipped order holds, which layered actions (New agent over New chat) rely on. */
+function isUserChord(actionId: string, combo: string): boolean {
+  const action = keybindAction(actionId)
+  const key = canonicalizeCombo(combo)
 
-  return keybindActionCatalog().sort((a, b) => userSet(b.id) - userSet(a.id))
+  return (
+    explicitIds.has(actionId) &&
+    !(action?.everyDefault ?? action?.defaults ?? []).some(shipped => canonicalizeCombo(shipped) === key)
+  )
 }
 
-// Reverse lookup combo → action ids for dispatch, in `actionsByPrecedence`
-// order. The first action runs; a `passthrough` action that declines hands the chord
-// to the next one. Keys go through `canonicalizeCombo` so a `ctrl+…` binding
-// resolves everywhere. Recomputes on registry mutations so contributed
-// actions dispatch live.
+// Reverse lookup combo → action ids for dispatch. The first action runs; a
+// `passthrough` action that declines hands the chord to the next one. Actions
+// the user put on the chord come first, or a default added in a later release
+// would take a key the user already gave away; each half keeps KEYBIND_ACTIONS
+// order. Keys go through `canonicalizeCombo` so a `ctrl+…` binding resolves
+// everywhere. Recomputes on registry mutations so contributed actions dispatch
+// live; `explicitIds` is no store, but it only changes with `$bindings`.
 export const $comboIndex = computed([$bindings, $registryVersion], bindings => {
   const index = new Map<string, string[]>()
 
-  for (const action of actionsByPrecedence()) {
-    for (const combo of bindingsFor(action.id, bindings)) {
-      const key = canonicalizeCombo(combo)
-      const ids = index.get(key)
-
-      if (ids) {
-        ids.push(action.id)
-      } else {
-        index.set(key, [action.id])
+  for (const userSet of [true, false]) {
+    for (const action of keybindActionCatalog()) {
+      for (const combo of bindingsFor(action.id, bindings)) {
+        if (isUserChord(action.id, combo) === userSet) {
+          const key = canonicalizeCombo(combo)
+          index.set(key, [...(index.get(key) ?? []), action.id])
+        }
       }
     }
   }
@@ -185,7 +188,7 @@ export function reachableCombo(actionId: string): string | undefined {
 
     return !ids
       .slice(0, Math.max(0, ids.indexOf(actionId)))
-      .some(id => explicitIds.has(id) && keybindActionAvailable(id) && !keybindAction(id)?.passthrough)
+      .some(id => isUserChord(id, combo) && keybindActionAvailable(id) && !keybindAction(id)?.passthrough)
   })
 }
 
@@ -232,9 +235,12 @@ export function resetAllBindings(): void {
 // so that pair is not reported from either side. Combos compare the way
 // dispatch keys them, so `mod+tab` meets an app window's `ctrl+tab`.
 export function conflictsFor(actionId: string, combo: string, bindings = $bindings.get()): string[] {
-  const actions = actionsByPrecedence()
-  const self = actions.findIndex(action => action.id === actionId)
   const key = canonicalizeCombo(combo)
+  // The order `$comboIndex` runs them in, on this chord.
+  const actions = keybindActionCatalog().sort(
+    (a, b) => Number(isUserChord(b.id, combo)) - Number(isUserChord(a.id, combo))
+  )
+  const self = actions.findIndex(action => action.id === actionId)
   // Two shipped defaults spelled differently (`ctrl+1` vs `mod+1`) overlap by
   // design off macOS; the alias only conflicts once a user binding (or a combo
   // being proposed for this action) is involved.

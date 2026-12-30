@@ -1453,6 +1453,7 @@ export function PreviewPane({
   return (
     <aside
       className="relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-transparent text-muted-foreground"
+      data-preview-pane=""
       onKeyDown={onPaneKeyDown}
       // Buttons 3/4 are a mouse's back/forward. Chromium delivers them to
       // the renderer as a normal mouse event inside the app's own chrome (the

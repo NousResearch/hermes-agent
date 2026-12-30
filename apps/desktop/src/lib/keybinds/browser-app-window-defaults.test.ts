@@ -150,6 +150,24 @@ it('skips a default move onto a chord the user gave another action', async () =>
   expect(reloaded.$comboIndex.get().get('alt+n')).toEqual(['session.focusSearch'])
 })
 
+it('a default kept by a window change does not run before the action the user put there', async () => {
+  setPlatform('Win32')
+  const moveTo = stubDisplayMode('browser')
+  const { $comboIndex, setBinding } = await import('@/store/keybinds')
+
+  setBinding('session.focusSearch', ['alt+n'])
+  setBinding('keybinds.openPanel', ['mod+n'])
+  moveTo('standalone')
+
+  expect($comboIndex.get().get('alt+n')?.[0]).toBe('session.focusSearch')
+
+  // The kept defaults are saved like the user's own bindings.
+  vi.resetModules()
+  const reloaded = await import('@/store/keybinds')
+
+  expect(reloaded.$comboIndex.get().get('alt+n')?.[0]).toBe('session.focusSearch')
+})
+
 it('a non-Chromium web-app window keeps the browser-tab defaults', async () => {
   setPlatform('Win32')
   setUserAgent(FIREFOX_UA)

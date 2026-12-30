@@ -1,6 +1,6 @@
 import { type RefObject, useEffect, useRef } from 'react'
 
-import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
+import { isElementInHiddenPane, useSplitVisible } from '@/components/pane-shell/pane-visibility'
 import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { isEditableTarget, isFocusWithin, overlayIsOpen } from '@/lib/keybinds/combo'
 
@@ -9,19 +9,23 @@ const previews = new Map<HTMLElement, () => (() => void) | null>()
 
 const zoneOf = (el: HTMLElement) => el.closest<HTMLElement>('[data-tree-group]')?.dataset.treeGroup
 
+/** The zone of the preview last clicked or focused. An id, so it outlives that preview's elements. */
+let lastUsedZone: string | undefined
+
 /** The preview the user means: the one with focus, else the only one on screen, else the one in the
- *  hovered or last used zone. Background tabs stay mounted and never count. */
+ *  hovered, active or last used zone. Background tabs stay mounted and never count. */
 function targetPreview(): HTMLElement | undefined {
   const visible = [...previews.keys()].filter(el => !isElementInHiddenPane(el))
-  const focused = visible.find(el => el.contains(document.activeElement))
+  const focusedPane = document.activeElement?.closest('[data-preview-pane]')
 
-  if (focused || visible.length < 2) {
-    return focused ?? visible[0]
+  // A focused pane that offers nothing to edit (a binary file, a web page) must not open another file.
+  if (focusedPane || visible.length < 2) {
+    return focusedPane ? visible.find(el => focusedPane.contains(el)) : visible[0]
   }
 
-  const inZone = (zone: null | string) => (zone ? visible.find(el => zoneOf(el) === zone) : undefined)
+  const zones = [$hoveredTreeGroup.get(), $activeTreeGroup.get(), lastUsedZone]
 
-  return inZone($hoveredTreeGroup.get()) ?? inZone($activeTreeGroup.get())
+  return zones.map(zone => visible.find(el => zone && zoneOf(el) === zone)).find(Boolean)
 }
 
 /** `view.editPreview`: open the editor on the visible preview. False when there is nothing to edit or
@@ -47,17 +51,29 @@ export function usePreviewEditShortcut(
 ): void {
   const latest = useRef<(() => void) | null>(null)
   latest.current = canEdit ? onEdit : null
+  // A full page (Artifacts) hides the chat's previews with their split; their tab stays the active one.
+  const onScreen = useSplitVisible()
 
   // Every render: the read view mounts and unmounts with loading, errors and the editor.
   useEffect(() => {
     const view = viewRef.current
 
-    if (!view) {
+    if (!view || !onScreen) {
       return
     }
 
-    previews.set(view, () => latest.current)
+    const onUse = () => {
+      lastUsedZone = zoneOf(view)
+    }
 
-    return () => void previews.delete(view)
+    previews.set(view, () => latest.current)
+    view.addEventListener('focusin', onUse)
+    view.addEventListener('pointerdown', onUse)
+
+    return () => {
+      previews.delete(view)
+      view.removeEventListener('focusin', onUse)
+      view.removeEventListener('pointerdown', onUse)
+    }
   })
 }

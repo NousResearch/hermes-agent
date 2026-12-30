@@ -753,6 +753,8 @@ def _bind_turn_identity(
     effective_task_id = task_id or str(uuid.uuid4())
     agent._current_task_id = effective_task_id
     agent._process_owner_task_ids = {*getattr(agent, "_process_owner_task_ids", ()), effective_task_id}
+    from terminal_backends.process_owner import conversation_home  # health: allow PLC0415 -- the package loads the tool environments
+    agent._process_owner_home = conversation_home()  # those ids count in this profile; teardown runs outside its scope
     turn_id = str(getattr(agent, "_relay_pending_turn_id", "") or "") or (
         f"{agent.session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
     )
@@ -780,6 +782,8 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     ("_edge_page_fast_retry_used", False),
     ("_last_content_with_tools", None), ("_last_content_tools_all_housekeeping", False),
     ("_reused_response_text", None),
+    # Answer text no display showed (``_retire_unshown_answer``): an interrupted turn leaves its own behind.
+    ("_unshown_answer_parts", None), ("_dropped_answer", None),
     ("_mute_post_response", False), ("_unicode_sanitization_passes", 0),
     ("_tool_guardrail_halt_decision", None),
     ("_harness_metrics_turn", None),

@@ -366,6 +366,28 @@ describe('AssistantMessage branch button visibility (bug #2 fix)', () => {
     await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1))
   })
 
+  it.each([false, true])('announces deferred compression as a status (toolsMayHaveRun=%s)', async toolsMayHaveRun => {
+    const failed = failedMessage({
+      code: 'compression_deferred',
+      layer: 'gateway',
+      message: 'Context compression is already running for this session.',
+      retryable: !toolsMayHaveRun,
+      toolsMayHaveRun
+    })
+
+    render(<Harness assistant={failed} />)
+
+    const deferred = codes.compression_deferred
+    const title = await screen.findByText(copy(deferred.title))
+    const body = toolsMayHaveRun ? deferred.bodyNoRetry : deferred.body
+
+    expect(title.closest('[role="status"]')).toBeTruthy()
+    expect(body && screen.getByText(copy(body))).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorDetails })).toBeNull()
+    expect(Boolean(screen.queryByRole('button', { name: en.assistant.thread.errorRetry }))).toBe(!toolsMayHaveRun)
+  })
+
   it('offers no Retry on the error card of a turn a delivered result started', async () => {
     const failed = failedMessage({ code: 'stream_drop', layer: 'streaming', retryable: true })
     const prompted = render(<Harness assistant={failed} />)

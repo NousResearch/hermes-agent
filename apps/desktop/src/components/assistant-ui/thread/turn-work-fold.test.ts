@@ -82,6 +82,18 @@ describe('turnWorkFold', () => {
     expect(turnWorkFold([turnWorkRow('a', [answer, thought])], 100)).toBeNull()
   })
 
+  it('a line of several names no length longer than the measured turn (a gateway whose clock differs)', () => {
+    const lines = (skew: number) => {
+      const call = (at: number) => ({ ...ran(at + skew), timestamp: at })
+      const parts = [call(104), { text: 'x '.repeat(700), type: 'text' }, call(108), { text: 'Done.', type: 'text' }]
+
+      return turnWorkFold([turnWorkRow('a', parts, { durationS: 10 })], 100)?.runs.map(run => run.durationS)
+    }
+
+    expect(lines(2)).toEqual([2, 2])
+    expect(lines(300)).toEqual([undefined, undefined])
+  })
+
   it('leaves a turn whose only calls stay outside the fold unfolded, so no empty "Worked for" line', () => {
     // Generated images stay in the chat when the work folds; a fold over them alone would open onto nothing.
     const image = { args: { prompt: 'orb' }, completedAt: 120, toolName: 'image_generate', type: 'tool-call' }

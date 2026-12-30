@@ -376,6 +376,22 @@ class TestXAIProviderSearchErrors:
         assert calls["refreshed"] is False
 
 
+    def test_key_across_the_body_cut_leaves_no_fragment(self):
+        """The error keeps 300 characters of the body: cut first, a short rest of the key has no known shape."""
+        import httpx
+        from plugins.web.xai import provider as xai_provider
+
+        key = "xai-" + "Q7" * 40
+        bad = MagicMock(status_code=400, text=f"{'.' * 270} {key} was refused")
+        refused = httpx.HTTPStatusError("400", request=MagicMock(), response=bad)
+        with patch.object(xai_provider, "resolve_xai_http_credentials", return_value=_creds()), \
+             patch.object(xai_provider, "_load_xai_web_config", return_value={}), \
+             patch("httpx.post", side_effect=refused):
+            result = xai_provider.XAIWebSearchProvider().search("q", limit=5)
+
+        assert result["error"].startswith("xAI web search returned HTTP 400: ...")
+        assert key[:12] not in result["error"]
+
     def test_http_200_with_error_envelope_surfaces_failure(self):
         """xAI sometimes returns 200 with ``{"error": {...}}`` (model
         overloaded, refusal, etc.). Must be surfaced as a failure rather

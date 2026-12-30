@@ -103,15 +103,20 @@ def collapse_continuation_trail(
     partial = agent._strip_think_blocks(
         _join_truncated_parts(join_parts)
     ).strip()
-    if partial and getattr(agent, "_hold_stream", False) is True:
-        # A held turn showed none of these fragments: the stitched text reaches the user and the
-        # stored row only through the turn's transform snapshot (fail closed: the withheld notice).
-        from agent.turn_finalizer import apply_llm_output_transform
-        partial, _, _ = apply_llm_output_transform(agent, partial, turn_id=getattr(agent, "_current_turn_id", "") or "")
+    partial = transform_held_text(agent, partial)
     if partial:
         append_message(messages, {"role": "assistant", "content": partial, "finish_reason": finish_reason})
     agent._session_messages = messages
     return partial
+
+
+def transform_held_text(agent: Any, text: str) -> str:
+    """Text kept from a turn that ends early. A held turn showed none of it, so it reaches the user and the
+    stored row only through the turn's transform snapshot (fail closed: the withheld notice)."""
+    if not text or getattr(agent, "_hold_stream", False) is not True:
+        return text
+    from agent.turn_finalizer import apply_llm_output_transform
+    return apply_llm_output_transform(agent, text, turn_id=getattr(agent, "_current_turn_id", "") or "")[0]
 
 
 _THINKING_EXHAUSTED = (
@@ -202,6 +207,11 @@ def partial_result(
     }
 
 
+def is_partial_stream_stub(response: Any) -> bool:
+    """The stream delivered text and then stopped early: continue the answer, never take it as finished."""
+    return getattr(response, "id", "") == PARTIAL_STREAM_STUB_ID
+
+
 @dataclass
 class TruncationVerdict:
     """Outcome of ``recover_from_truncation``.
@@ -260,7 +270,7 @@ class _Trunc(TruncationVerdict):
 
     @property
     def is_stub(self) -> bool:
-        return getattr(self.response, "id", "") == PARTIAL_STREAM_STUB_ID
+        return is_partial_stream_stub(self.response)
 
 
 def _abort_reason(agent: Any, content: Any, has_tool_calls: bool) -> Optional[tuple]:
@@ -383,11 +393,14 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     )
     if filled is not None:
         notice = _WINDOW_FILLED.format(prompt=filled[0], ctx=filled[1])
-        return st.end_turn(
+        verdict = st.end_turn(
             f"{partial_response}\n\n{notice}" if partial_response else notice,
             f"Prompt used {filled[0]} of {filled[1]} context tokens; no room to answer",
             answer_kept=bool(partial_response),
         )
+        if partial_response and verdict.result:
+            verdict.result["answer_text"] = partial_response  # without the notice: a public comment posts only this
+        return verdict
     return st.end_turn(
         partial_response or _CEILING_NO_TEXT,
         "Response remained truncated after 4 continuation attempts",

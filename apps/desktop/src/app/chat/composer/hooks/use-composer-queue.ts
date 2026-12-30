@@ -2,7 +2,7 @@ import { randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
@@ -46,7 +46,24 @@ import { useComposerScope } from '../scope'
 import { steerServerQueued } from '../steer-server-queued'
 import type { ChatBarProps } from '../types'
 
+import { refuseLibraryChipsInQueue } from './library-chip-queue'
 import { returnSlashFiles } from './return-slash-files'
+
+// A control that cannot consume files would block the queue. Library revisions must be checked at
+// send time, not when an editable queue row is saved.
+function refuseQueueAttachments(text: string, chips: ComposerAttachment[], desktop: Translations['desktop']) {
+  if (chips.length && rejectsSlashAttachments(text)) {
+    notify({
+      kind: 'warning',
+      title: desktop.slashCommandIgnoredTitle,
+      message: desktop.slashCommandIgnoredBody
+    })
+
+    return true
+  }
+
+  return refuseLibraryChipsInQueue(chips)
+}
 
 /** Freeze terminal chips for queue persistence. Persists the chip/display
  *  form; fenced selection CONTENTS stay in the runtime map. Returns null when
@@ -293,6 +310,11 @@ export function useComposerQueue({
       return index >= 0 // at the oldest: swallow; missing entry: let it fall through
     }
 
+    // A Library chip cannot be saved into a queued row: the edit stays open, chip and all.
+    if (refuseLibraryChipsInQueue(attachments)) {
+      return true
+    }
+
     const frozen = draftRef.current.trim()
       ? freezeQueuedDraftText(draftRef.current, t.composer)
       : { text: draftRef.current }
@@ -337,14 +359,7 @@ export function useComposerQueue({
         return false
       }
 
-      // Reject controls that cannot consume files before they can block the queue.
-      if (next.length && rejectsSlashAttachments(text)) {
-        notify({
-          kind: 'warning',
-          title: t.desktop.slashCommandIgnoredTitle,
-          message: t.desktop.slashCommandIgnoredBody
-        })
-
+      if (refuseQueueAttachments(text, next, t.desktop)) {
         return false
       }
 
@@ -470,14 +485,7 @@ export function useComposerQueue({
       return false
     }
 
-    // A control without a prompt cannot drain with files.
-    if (isSlashCommandText(text) && attachments.length && rejectsSlashAttachments(text)) {
-      notify({
-        kind: 'warning',
-        title: t.desktop.slashCommandIgnoredTitle,
-        message: t.desktop.slashCommandIgnoredBody
-      })
-
+    if (refuseQueueAttachments(text, attachments, t.desktop)) {
       return false
     }
 

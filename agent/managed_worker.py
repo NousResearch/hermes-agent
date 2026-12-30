@@ -189,7 +189,7 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
                                    'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs',
-                                   'optional', 'file_diff'})
+                                   'optional', 'file_diff', 'shell_masked'})
 
 
 def activity_interval(wedge_timeout):
@@ -283,6 +283,9 @@ def _die_with_owner(delay=ORPHAN_GRACE_SECONDS, before=None):
 
 
 class WorkerControls:
+    # Set when the owner reads ``shell_masked``: *command* is a shell command, and whether it is masked already.
+    tags_shell = False
+
     def __init__(self, channel, route, stream=None):
         self.channel, self.route = channel, route
         self.stream = stream if stream is not None else sys.stdin.buffer
@@ -378,10 +381,15 @@ class WorkerControls:
                         state['event'].set()
 
     def approval(self, data):
+        from agent.redact_approval_display import ShellCommand, redact_approval_display  # health: allow PLC0415 -- after the policy is frozen
         from approval.gate import observe_gateway_settle
         prompt_id = data['request_id']
         from approval.schedule_card import is_optional_card
         frame = {k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS}
+        if getattr(self, 'tags_shell', False) and isinstance(data.get('command'), ShellCommand):
+            # Neither the tag nor its ``source`` survives the frame, and every owner surface asks for ``force``.
+            frame['command'] = redact_approval_display(data['command'], force=True)
+            frame['shell_masked'] = True
         self.channel.send('approval', data={**frame, **({'optional': True} if is_optional_card(data) else {})})
 
         def settled(_reason):
@@ -556,10 +564,13 @@ def execute(frame, channel, controls_in=None):
     route: str = frame['route']
     set_current_session_key(route)
     os.environ['HERMES_GATEWAY_SESSION'] = '1'
-    from gateway.session_worker_construct import checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs
+    from gateway.session_worker_construct import (
+        checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs, worker_disabled_toolsets)
+    config = policy.config()
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
     if controls is None:
         controls = WorkerControls(channel, frame['route'], controls_in)
+    controls.tags_shell = json.loads(frame['policy'].get('request_json') or '{}').get('approval_shell_v1') is True
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity
@@ -574,7 +585,8 @@ def execute(frame, channel, controls_in=None):
                 api_key=frame['api_key'], session_db=store, session_id=scope['session_id'],
                 # delegate_task stays offered: each child is reserved by the owner under this
                 # execution (agent/runtime_session_child.py) and retires with it.
-                enabled_toolsets=list(policy.toolsets), max_iterations=policy.max_turns,
+                enabled_toolsets=list(policy.toolsets), disabled_toolsets=worker_disabled_toolsets(policy, config),
+                max_iterations=policy.max_turns,
                 reasoning_config=policy.reasoning_config,
                 # ``tool`` / ``oneshot`` are storage labels for a CLI-surface agent (session_policy.SURFACES).
                 platform=policy.platform if policy.source in ('tool', 'oneshot') else policy.source,
@@ -582,8 +594,8 @@ def execute(frame, channel, controls_in=None):
                 skip_context_files=policy.ignore_rules, load_soul_identity=not policy.ignore_rules,
                 skip_memory=policy.ignore_rules, skip_background_review=True, quiet_mode=True,
                 pass_session_id=policy.pass_session_id,
-                **checkpoint_agent_kwargs(policy.config()), **construct,
-                **routing_agent_kwargs(policy.config(), policy.model, policy.provider, policy.base_url),
+                **checkpoint_agent_kwargs(config), **construct,
+                **routing_agent_kwargs(config, policy.model, policy.provider, policy.base_url),
                 stream_delta_callback=lambda text: channel.send('delta', text=text) if text else None,
                 clarify_callback=controls.clarify, status_callback=schedule_outcome_callback(frame, channel),
                 tool_start_callback=lambda call_id, name, args: channel.send('tool.start', **tool_frame(call_id, name, args)),

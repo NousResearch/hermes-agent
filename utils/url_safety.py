@@ -6,7 +6,8 @@ that answers DNS with a fake-ip block (Mihomo/Clash fake-ip, Surge enhanced) dec
 in ``security.fake_ip_ranges`` so its sentinel answers are dialable instead of looking private;
 the list is empty by default, so the sentinel stays blocked for everyone else. DNS rebinding
 (TOCTOU) is closed for Hermes-owned httpx paths by ``create_ssrf_safe_[async_]client()``, which
-re-apply the policy at TCP connect and dial the validated IP while preserving Host/SNI. Redirect
+re-apply the policy at TCP connect and dial the validated IP while preserving Host/SNI (aiohttp
+downloads: ``create_ssrf_safe_aiohttp_session()``). Redirect
 bypass is mitigated by response hooks re-validating each target (``redirect_target_from_response``).
 """
 
@@ -17,7 +18,9 @@ import socket
 import asyncio
 import re
 from contextlib import contextmanager
+from contextvars import ContextVar
 from enum import Enum
+from functools import lru_cache
 from typing import Any, Optional
 from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
@@ -286,8 +289,11 @@ def _url_hostname(url: str, *, percent_decode: bool = False) -> str:
     """The host of *url* in the form a WHATWG client dials it: IDNA-encoded (so ``169.254.169.254。``
     is ``169.254.169.254``), lowercased, trailing dot dropped, optionally percent-decoded first."""
     host = urlsplit(url.strip(_URL_EDGE_WHITESPACE)).hostname or ""
-    if percent_decode:
-        host = unquote(host)
+    return _dialed_hostname(unquote(host) if percent_decode else host)
+
+
+def _dialed_hostname(host: str) -> str:
+    """*host* IDNA-encoded, lowercased, trailing dot dropped."""
     try:
         host = host.encode("idna").decode("ascii")
     except UnicodeError:
@@ -443,6 +449,23 @@ def _is_always_blocked_ip(ip: _IPAddress) -> bool:
         addr in _ALWAYS_BLOCKED_IPS or any(addr in net for net in _ALWAYS_BLOCKED_NETWORKS)
         for addr in _floor_ipv4_readings(ip)
     )
+
+
+def is_cloud_metadata_host(host: str) -> bool:
+    """True when *host* is a known cloud metadata name or address. No DNS lookup. Narrower than
+    :func:`is_always_blocked_url`: the rest of link-local passes, because local model servers live
+    there (``host.containers.internal`` on Podman is ``169.254.1.2``). Percent-encoded hosts and
+    short, hex or whole-number IPv4 forms count too: a proxy may read them as the address."""
+    host = _dialed_hostname(host.partition("%")[0] if ":" in host else unquote(host))  # IPv6: drop the zone
+    if host in _BLOCKED_HOSTNAMES:
+        return True
+    ip = _parse_ip(host)
+    if ip is None:
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except (OSError, ValueError):  # a name; ValueError: a NUL or an unencodable character
+            return False
+    return any(addr in _ALWAYS_BLOCKED_IPS for addr in _floor_ipv4_readings(ip))
 
 
 def _is_declared_fake_ip(ip: _IPAddress) -> bool:
@@ -799,6 +822,47 @@ def create_ssrf_safe_client(*, public_only: bool = False, **kwargs: Any) -> Any:
     client = httpx.Client(**_with_default_user_agent(kwargs))
     _install_ssrf_guard_on_client(client, public_only=public_only)
     return client
+
+
+@lru_cache(maxsize=1)
+def _ssrf_safe_aiohttp_connector() -> type:
+    from aiohttp.connector import TCPConnector  # health: allow PLC0415 -- optional messaging extra; url_safety loads without it
+    dialing: ContextVar[Any] = ContextVar("hermes_ssrf_aiohttp_target", default=None)
+
+    class _SSRFSafeTCPConnector(TCPConnector):
+        async def _create_connection(self, req: Any, traces: Any, timeout: Any) -> Any:
+            # A proxied request dials the proxy, which resolves the target itself (as httpx proxy mounts).
+            token = dialing.set(None if req.proxy else req.url.scheme)
+            try:
+                return await super()._create_connection(req, traces, timeout)
+            finally:
+                dialing.reset(token)
+
+        async def _resolve_host(self, host: str, port: int, traces: Any = None) -> Any:
+            # Here, not in a resolver: aiohttp never asks a resolver about a literal IP.
+            scheme = dialing.get()
+            if scheme is None:
+                return await super()._resolve_host(host, port, traces=traces)
+            ips = await asyncio.to_thread(_resolved_http_connect_ips, host, port, scheme)
+            return [{"hostname": host, "host": ip, "port": port, "proto": 0, "flags": socket.AI_NUMERICHOST,
+                     "family": socket.AF_INET6 if ":" in ip else socket.AF_INET} for ip in ips]
+
+    return _SSRFSafeTCPConnector
+
+
+def create_ssrf_safe_aiohttp_session(**session_kwargs: Any) -> Any:
+    """``aiohttp.ClientSession`` with the connect-time policy of ``create_ssrf_safe_client``: every
+    direct dial, literal IPs included, is validated and pinned, else ``SSRFConnectionBlocked``.
+    Only the dial to a proxy is exempt, so an aiohttp-socks ``connector`` is kept; a plain one is refused.
+    For links from messages only: a configured server on a private network needs a plain session.
+    Redirects are the caller's: fetch through ``ssrf_checked_aiohttp_get``."""
+    import aiohttp  # health: allow PLC0415 -- optional messaging extra; url_safety loads without it
+    connector = session_kwargs.get("connector")
+    if connector is None:
+        session_kwargs["connector"] = _ssrf_safe_aiohttp_connector()()
+    elif type(connector) is aiohttp.TCPConnector:
+        raise ValueError("a plain aiohttp connector would dial unchecked addresses")
+    return aiohttp.ClientSession(**session_kwargs)
 
 
 def redirect_target_from_response(response: Any) -> Optional[str]:

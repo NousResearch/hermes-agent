@@ -166,6 +166,12 @@ def delegated_profile_scope(home: Any) -> Iterator[None]:
         yield
 
 
+def leaves_profile(home: Any) -> bool:
+    """Whether a child routed to profile ``home`` runs outside the profile in effect (``None``: no profile route)."""
+    from hermes_constants import get_hermes_home, hermes_home_key
+    return home is not None and hermes_home_key(home) != hermes_home_key(get_hermes_home())
+
+
 def child_profile_scope(child: Any) -> contextlib.AbstractContextManager:
     """The profile scope a built child's own work runs in (its startup credential lease, every conversation turn
     incl. the output_schema retry); a no-op for children without a profile route. Parent bookkeeping (registry,
@@ -186,8 +192,9 @@ def _profile_model_request(cfg: Mapping[str, Any]) -> dict[str, Any]:
     request: dict[str, Any] = {"target_model": model or None}
     if not isinstance(model, str) or not model.strip():
         return request
+    # The model came from config, so its provider is a pin: a vendor prefix stays in the model id (#125578).
     startup = resolve_startup_model_route(
-        model, current_provider=cfg_provider.lower(), user_providers=cfg.get("providers"),
+        model, current_provider=cfg_provider.lower(), pinned_provider=cfg_provider, user_providers=cfg.get("providers"),
         custom_providers=cfg.get("custom_providers"), alias_config=dict(cfg))
     if startup is not None:
         request = {"target_model": startup.model, "requested": startup.provider or None,

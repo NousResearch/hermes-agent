@@ -6,6 +6,7 @@ import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop
 import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
+import type { PreviewSignInEvent } from './preview-guest-sign-in'
 import type { UserDeviceBridge } from './user-device/bridge-types'
 import { customWindowControlsEnabled } from './window-controls'
 
@@ -533,11 +534,18 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   } satisfies GatewayServiceBridge,
   setDisableF12: blocked => ipcRenderer.send('hermes:devtools:disable-f12', blocked),
   setF12ShortcutActive: active => ipcRenderer.send('hermes:f12ShortcutActive', Boolean(active)),
-  onF12Shortcut: callback => {
+  setF11ShortcutActive: active => ipcRenderer.send('hermes:f11ShortcutActive', Boolean(active)),
+  onF12Shortcut: (callback) => {
     const listener = (_event, input) => callback(input)
     ipcRenderer.on('hermes:f12-shortcut', listener)
 
     return () => ipcRenderer.removeListener('hermes:f12-shortcut', listener)
+  },
+  onF11Shortcut: callback => {
+    const listener = (_event, input) => callback(input)
+    ipcRenderer.on('hermes:f11-shortcut', listener)
+
+    return () => ipcRenderer.removeListener('hermes:f11-shortcut', listener)
   },
   setArchiveUndoShortcutActive: active => ipcRenderer.send('hermes:archiveUndoShortcutActive', Boolean(active)),
   onUndoShortcut: callback => {
@@ -559,6 +567,17 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   beginPreviewGuestActivity: webContentsId => ipcRenderer.invoke('hermes:preview-guest-activity:begin', webContentsId),
   endPreviewGuestActivity: token => ipcRenderer.invoke('hermes:preview-guest-activity:end', token),
   executePreviewGuestScript: (token, code) => ipcRenderer.invoke('hermes:preview-guest-activity:script', token, code),
+  onPreviewSignIn: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: PreviewSignInEvent) => callback(payload)
+    ipcRenderer.on('hermes:preview-sign-in', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-sign-in', listener)
+  },
+  answerPreviewSignIn: (webContentsId, id, credentials) =>
+    ipcRenderer.invoke('hermes:preview-sign-in:answer', webContentsId, id, credentials),
+  acceptPreviewCertificate: webContentsId => ipcRenderer.invoke('hermes:preview-certificate:accept', webContentsId),
+  readPreviewGuestFrame: (webContentsId, steps, code) =>
+    ipcRenderer.invoke('hermes:preview-guest-frame:read', webContentsId, steps, code),
   syncPreviewSignins: request => ipcRenderer.invoke('hermes:preview-signins:sync', request),
   migratePreviewSigninsForProfile: (request: { oldProfile: string; newProfile: string }) =>
     ipcRenderer.invoke('hermes:preview-signins:profile-renamed', request),
@@ -610,6 +629,17 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.on('hermes:zoom:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:zoom:changed', listener)
+    }
+  },
+  // Zoom of one Browser page, separate from the window zoom above.
+  pageZoom: {
+    get: webContentsId => ipcRenderer.invoke('hermes:page-zoom:get', webContentsId),
+    change: (webContentsId, action) => ipcRenderer.send('hermes:page-zoom:change', webContentsId, action),
+    onChanged: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('hermes:page-zoom:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:page-zoom:changed', listener)
     }
   },
   revealLogs: () => ipcRenderer.invoke('hermes:logs:reveal'),
@@ -720,6 +750,19 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     ipcRenderer.on('hermes:close-preview-requested', listener)
 
     return () => ipcRenderer.removeListener('hermes:close-preview-requested', listener)
+  },
+  onPreviewGuestOpenTab: callback => {
+    const listener = (_event, request) => callback(request)
+    ipcRenderer.on('hermes:preview-guest-open-tab', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-guest-open-tab', listener)
+  },
+  // `inFront` says whether the page behind the popup is; only then may it take the focus.
+  onPreviewGuestPopup: inFront => {
+    const listener = (_event, guestId) => inFront(guestId) && ipcRenderer.send('hermes:preview-guest-popup', guestId)
+    ipcRenderer.on('hermes:preview-guest-popup', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-guest-popup', listener)
   },
   onPreviewNav: callback => {
     const listener = (_event, command, requestId?: unknown) => {

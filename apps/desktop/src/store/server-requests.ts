@@ -40,6 +40,19 @@ export function respondToServerRequest(id: string | undefined, result: Record<st
   return true
 }
 
+/** The same, with an error: the client could not do what was asked. */
+export function failServerRequest(id: string, code: number, message: string): boolean {
+  const request = open.get(id)
+
+  if (!request || request.fail(code, message) === false) {
+    return false
+  }
+
+  open.delete(id)
+
+  return true
+}
+
 export function hasOpenServerRequest(id: string): boolean {
   return open.has(id)
 }

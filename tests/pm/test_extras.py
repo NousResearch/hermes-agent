@@ -119,7 +119,7 @@ def test_declared_extra_gates_match_dependency_selection():
 
 
 @pytest.mark.parametrize(("system", "base", "e2ee"), [
-    ("linux", True, True), ("darwin", True, False), ("win32", True, False), ("android", False, False),
+    ("linux", True, True), ("darwin", True, True), ("win32", True, True), ("android", False, False),
 ])
 def test_matrix_platforms_select_complete_extras(system, base, e2ee):
     """A fresh install needs both PM admission and every package in the extra."""
@@ -195,44 +195,19 @@ def test_faster_whisper_carriers_pin_av_below_pyav19():
         assert av_reqs[0].marker == fw.marker, f"{extra}: av must share faster-whisper's marker"
 
 
-def test_plaintext_matrix_never_needs_python_olm(monkeypatch):
-    """#62401: only Matrix E2EE needs python-olm, whose vendored libolm builds on Linux only, yet the
-    whole ``matrix`` extra was gated to Linux, so macOS could not install plaintext Matrix at all.
-
-    ``matrix`` must be supported on darwin. Wherever it is supported but ``matrix-e2ee`` is not, it
-    must select nothing olm-bound, and a working plaintext install there (everything but olm
-    imports) must not read as E2EE-capable. Its availability must never depend on olm either, or
-    each adapter start would re-sync and still report Matrix missing.
-    """
+def test_only_the_libolm_fallback_needs_python_olm():
+    """#62401: python-olm builds on Linux only, and it kept Matrix, then encryption, off macOS and
+    Windows. Neither extra may select it, or read as available only when olm imports."""
     import tomllib
     from pathlib import Path
-    from packaging.markers import default_environment
     from packaging.requirements import Requirement
 
-    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
-    root = Path(__file__).resolve().parents[2]
-    matrix = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))[
-        "project"]["optional-dependencies"]["matrix"]
-
-    def supported(extra, environment, importable=lambda _anchor: False):
-        return extras.extra_supported(extra, environment=environment, importable=importable)
-
-    assert "olm" not in extras._anchors("matrix")
-    plaintext_only = []
-    for system, platform_system, machine in _TARGETS:
-        environment = {**default_environment(), "sys_platform": system,
-                       "platform_system": platform_system, "platform_machine": machine}
-        assert system != "darwin" or supported("matrix", environment), machine
-        if not supported("matrix", environment) or supported("matrix-e2ee", environment):
-            continue
-        plaintext_only.append((system, machine))
-        olm_bound = [str(req) for req in map(Requirement, matrix)
-                     if (req.marker is None or req.marker.evaluate(environment))
-                     and ("encryption" in req.extras or req.name == "python-olm")]
-        assert not olm_bound, (system, machine, olm_bound)
-        assert not supported("matrix-e2ee", environment, importable=lambda anchor: anchor != "olm"), (
-            system, machine)
-    assert plaintext_only, "no target runs Matrix without E2EE, so the olm checks never ran"
+    table = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"]["optional-dependencies"]
+    olm_bound = {extra for extra in ("matrix", "matrix-e2ee", "matrix-libolm") for req in map(Requirement, table[extra])
+                 if "encryption" in req.extras or req.name == "python-olm"}
+    assert olm_bound == {"matrix-libolm"}
+    assert not {"olm"} & {*extras._anchors("matrix"), *extras._anchors("matrix-e2ee")}
 
 
 @pytest.fixture

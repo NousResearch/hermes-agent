@@ -457,7 +457,7 @@ def startup_provider_identity(name: str, base_url: Optional[str], model: Optiona
 
     None when startup would refuse the name or send it to another URL, when several entries claim it, and for a name that
     selects no provider by itself (``auto``, bare ``custom`` and the local-server aliases). Each step is the resolver's
-    own, in its order; no key is minted and no pool row is counted or rotated."""
+    own, in its order; no key is minted and no pool row is counted, refreshed or rotated."""
     rp = _rp()
     requested = name.strip().lower()
     if not requested or requested == "auto" or not _route_key(base_url):
@@ -478,7 +478,7 @@ def startup_provider_identity(name: str, base_url: Optional[str], model: Optiona
         provider = rp.auth_mod.resolve_provider(expanded)
     except rp.AuthError:
         return None
-    return ("builtin", provider) if provider != "custom" and _builtin_runs_at(rp, provider, requested, base_url) else None
+    return ("builtin", provider) if provider != "custom" and _builtin_runs_at(rp, provider, requested, base_url, model) else None
 
 
 def _named_entry_wire(rp, requested_provider: str, entry: dict[str, Any], model: Optional[str]) -> tuple[str, str]:
@@ -492,10 +492,12 @@ def _named_entry_wire(rp, requested_provider: str, entry: dict[str, Any], model:
     return routed
 
 
-def _builtin_runs_at(rp, provider: str, requested: str, base_url: Optional[str]) -> bool:
-    """Whether a built-in's name reaches *base_url*: the URL configured for it when startup uses one, else its own host."""
+def _builtin_runs_at(rp, provider: str, requested: str, base_url: Optional[str], model: Optional[str]) -> bool:
+    """Whether a built-in's name reaches *base_url*: a stored login's endpoint when startup picks one, Bedrock's for the
+    configured region, else the URL configured for it when startup uses one, else its own host."""
     from hermes_cli.route_identity import provider_owns_route
-    from hermes_cli.runtime_provider_backends import _openrouter_endpoint, _openrouter_env_key
+    from hermes_cli.runtime_provider_backends import (_bedrock_endpoint, _is_external_process_provider, _openrouter_endpoint,
+                                                      _openrouter_env_key, pickable_login_urls)
     model_cfg = rp._get_model_config()
     live = _route_key(base_url).removesuffix("/v1")  # the resolvers strip or add the version suffix per wire
     if provider == "openrouter":
@@ -504,6 +506,18 @@ def _builtin_runs_at(rp, provider: str, requested: str, base_url: Optional[str])
         return _route_key(url).removesuffix("/v1") == live and (requested == provider or bool(_openrouter_env_key(url)))
     if provider == "azure-foundry" and requested != provider and _clean(model_cfg.get("auth_mode")).lower() == "entra_id":
         return False  # only the literal name signs in with Entra ID
+    if requested not in rp._ENTRY_BYPASSING_NAMES and not _is_external_process_provider(provider):  # these read no login
+        urls = pickable_login_urls(rp, provider, model, model_cfg)
+        if live in {_route_key(url).removesuffix("/v1") for url in urls if url is not None}:
+            return True
+        if urls and None not in urls:
+            return False
+    if provider == "bedrock":
+        section = rp.load_config().get("bedrock")
+        if section and not isinstance(section, dict):
+            return False  # startup cannot read it either
+        url = _bedrock_endpoint(section, rp._effective_model(model_cfg, model))[1]
+        return _route_key(url) == _route_key(base_url)
     pconfig = rp.PROVIDER_REGISTRY.get(provider)
     configured = [url for url in (_builtin_config_url(rp, provider, model_cfg),
                                   rp.provider_env_base_url(pconfig) if pconfig else "") if url]
@@ -519,7 +533,7 @@ def _builtin_config_url(rp, provider: str, model_cfg: dict[str, Any]) -> str:
         return rp._anthropic_cfg_base_url(model_cfg)
     if provider == "openai-codex":
         return rp._codex_config_base_url(model_cfg)
-    return "" if provider == "bedrock" else rp._config_base_url_for_provider(model_cfg, provider)
+    return rp._config_base_url_for_provider(model_cfg, provider)
 
 
 def has_named_custom_provider(requested_provider: str) -> bool:

@@ -1000,6 +1000,9 @@ What changes in `host` mode:
   agent gets its own host, started with only that agent's environment and secrets.
 - **Crashes stay contained.** A plugin that crashes or exits kills its host, not Hermes; the call in
   flight returns a tool error and Hermes restarts the host and reloads its plugins (bounded retries).
+- **A reload replaces an open sandbox.** Installing, updating or toggling any plugin reloads them all. A
+  command already running in a plugin's terminal sandbox finishes there; the chat's next command opens a
+  new one, so variables it exported are gone. Without the plugin, commands are refused, never run unsandboxed.
 - **A few surfaces need in-process code** and fail that plugin with a clear reason instead of loading:
   gateway platform adapters (`register_platform`), approval transports, Telegram/platform handlers,
   model-provider profiles that build their own SDK client (`create_client`; only that profile is refused,
@@ -1010,6 +1013,11 @@ What changes in `host` mode:
   drops any `Set-Cookie` header they carry (logging it once per plugin) rather than let a plugin set or
   overwrite the dashboard's cookies. This also applies to another agent's plugins, which always run in
   a host.
+- **No gateway credentials.** A request Hermes forwards to a hosted plugin's API arrives without the
+  dashboard's own `Authorization`, `Cookie`, session-token and gateway-ticket headers and without the
+  query keys the gateway reads itself: `token`, `ticket`, `internal`, `display_ticket`, `attach` and
+  `profile`. Give your own query parameters other names. A route that calls `_require_token` still
+  works: the gateway's decision reaches the host on its private channel.
 
 **What the launcher confines.** `plugins.host.launcher` confines the plugin's own process: the files it opens, the programs it starts and
 the connections it makes, as far as your sandbox runner restricts them. That includes the locale files it

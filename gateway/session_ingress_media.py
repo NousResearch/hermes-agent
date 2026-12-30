@@ -283,8 +283,9 @@ def ingress_fingerprint(payload, raw=None):
 
 
 # Native event fields an adapter fills in on arrival, not from the provider: the history a thread's
-# first reply re-fetches in a fresh process. A redelivery of the same message may differ in these alone.
-_ARRIVAL_EVENT_FIELDS = ('channel_context',)
+# first reply re-fetches in a fresh process, and a download that failed this time. A redelivery of the same
+# message may differ in these alone.
+_ARRIVAL_EVENT_FIELDS = ('channel_context', 'attachment_note')
 # The same for the source of a "dm", where they are not part of the session key: Matrix looks the
 # member count up on arrival, and the lookup can fail or change between two deliveries. Not for Matrix
 # alone: an upgrade that makes an adapter set the flag can restart into a replay of a stored message.

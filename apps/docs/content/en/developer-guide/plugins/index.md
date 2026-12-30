@@ -3036,6 +3036,12 @@ re-discovery. Every one of those paths runs a **real forced rescan** (`discover_
 - **Deferred** — `tools` and `prompt` sections apply from the **next session** (the running session's
   prompt/tool schema is cache-stable, same rule as `/skills install`); `mcp_servers` (the plugin's
   `mcp.json` servers, by their mcp.json names) connect on `mcp.reload` or the next session.
+- **Hooks and middleware stay in force during the rescan.** Until it finishes, calls on other threads run the
+  callbacks that were registered when it started, so a `pre_tool_call` guard is never missing. A callback can
+  therefore still run after its plugin's `on_unload`. What Hermes gives it stays usable until the rescan
+  finishes (an SDK plugin's `ctx.services` and session, a callback in the plugin host); what the plugin's own
+  `on_unload` closed does not, and a `pre_tool_call` callback that raises then blocks the tool call, as it
+  always does.
 - There is no un-wire: disabling a plugin mid-run keeps its already-wired handlers until the gateway
   restarts, and the surfaces say so.
 

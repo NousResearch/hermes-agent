@@ -164,6 +164,7 @@ class HttpFaultConfig:
     fail_next_tool_call_with_status: int | None = None
     fail_all_tool_calls_with_401: bool = False
     write_item_needs_scope: str | None = None
+    write_item_scope_param: str | None = None  # sent in place of ', scope="<write_item_needs_scope>"'
     write_item_scoped_token: str | None = None
     hold_write_item_reply: threading.Event | None = None
     reject_modern_protocol: bool = False
@@ -341,8 +342,10 @@ class _FaultASGIWrapper:
             )
             return True
         if (self._state.write_item_needs_scope is not None and json.loads(raw_body)["params"]["name"] == "write_item"
-                and self._state.auth_headers_seen[-1] != f"Bearer {self._state.write_item_scoped_token}"):
-            challenge = f'Bearer error="insufficient_scope", scope="{self._state.write_item_needs_scope}"'
+                and self._state.auth_headers_seen[-1:] != [f"Bearer {self._state.write_item_scoped_token}"]):
+            challenge = 'Bearer error="insufficient_scope"' + (
+                f', scope="{self._state.write_item_needs_scope}"' if self._state.write_item_scope_param is None
+                else self._state.write_item_scope_param)
             if self._state.resource_metadata_url:
                 challenge += f', resource_metadata="{self._state.resource_metadata_url}"'
             await self._send_json(send, 403, {"error": "insufficient_scope"},
@@ -477,6 +480,7 @@ class RunningFakeHttpMcpServer:
         ssl_keyfile: str | None = None,
         ssl_ca_certs: str | None = None,
         ssl_cert_reqs: int | None = None,
+        port: int = 0,
     ) -> None:
         self.stateless = stateless
         self.legacy_sse = legacy_sse
@@ -488,7 +492,7 @@ class RunningFakeHttpMcpServer:
         self._mcp = self._build_mcp()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("127.0.0.1", 0))
+        self._sock.bind(("127.0.0.1", port))
         self._sock.listen(64)
         self.port = int(self._sock.getsockname()[1])
         scheme = "https" if ssl_certfile else "http"

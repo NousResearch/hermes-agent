@@ -26,9 +26,9 @@ from hermes_cli.cli_modal_mixin import (
 )
 from hermes_cli import prompt_suggestion
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, cli_slash_completer
+from hermes_cli.prompt_history import CredentialSafeFileHistory
 from pathlib import Path
 from prompt_toolkit.filters import Condition
-from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import (
     ConditionalContainer,
@@ -53,7 +53,7 @@ from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPU
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
-from hermes_cli.cli_approval_panel import approval_digit, approval_enter, approval_panel_layout
+from hermes_cli.cli_approval_panel import approval_digit, approval_enter, fit_approval_panel
 from hermes_cli.cli_tui.inline_commands import enter_inline_command
 from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
 from hermes_cli.gateway_connection import stop_newest_wait
@@ -153,10 +153,10 @@ class CLITuiMixin:
         if not state:
             return []
         approval_drawn(state)
-        layout = approval_panel_layout(state, _approval_panel_rows())
+        layout = fit_approval_panel(state, _approval_panel_rows())
         selected = state.get("selected", 0)
         # Title → command → choices → description; any overflow clips the least-critical content.
-        panel = _Panel('class:approval-border', layout.box_width)
+        panel = _Panel('class:approval-border', layout.box_width, layout.top_note, 'class:approval-desc')
         panel.row('class:approval-title', layout.title)
         if not layout.compact:
             panel.blank()
@@ -1058,20 +1058,20 @@ class CLITuiMixin:
             event.app.invalidate()
 
     def _tui_handle_ctrl_z(self, event):
-        """Ctrl+Z suspends the process (Unix only)."""
+        """Ctrl+Z suspends the process (Unix only). In the session leader's group (`tmux new-session hermes`,
+        `ssh -t host hermes`) no shell can `fg` it and the kernel drops SIGTSTP, so say that instead."""
         from cli import _DIM, _RST, _cprint
-        if sys.platform == 'win32':
-            _cprint(f"\n{_DIM}{t('cli.tui.suspend_unsupported')}{_RST}")
-            event.app.invalidate()
-            return
-        import signal as _sig
-        from prompt_toolkit.application import run_in_terminal
         from hermes_cli.skin_engine import get_active_skin
         agent_name = get_active_skin().get_branding("agent_name", "Hermes Agent")
-        msg = "\n" + t("cli.tui.suspended", agent_name=agent_name)
+        if sys.platform == 'win32' or os.getpgrp() == os.getsid(0):
+            key = 'cli.tui.suspend_unsupported' if sys.platform == 'win32' else 'cli.tui.suspend_no_job_control'
+            _cprint(f"\n{_DIM}{t(key, agent_name=agent_name)}{_RST}")
+            return event.app.invalidate()
+        import signal as _sig
+        from prompt_toolkit.application import run_in_terminal
 
         def _suspend():
-            os.write(1, msg.encode())
+            os.write(1, ("\n" + t("cli.tui.suspended", agent_name=agent_name)).encode())
             os.kill(0, _sig.SIGTSTP)
         run_in_terminal(_suspend)
 
@@ -2142,7 +2142,8 @@ class CLITuiMixin:
             multiline=True,
             wrap_lines=True,
             read_only=Condition(lambda: bool(cli_ref._command_blocks_input)),
-            history=FileHistory(str(self._history_file)),
+            # Credential-bearing prompts stay out of the on-disk history (hermes_cli/prompt_history.py).
+            history=CredentialSafeFileHistory(str(self._history_file)),
             # The completer does blocking work (fuzzy @-file indexing shells out to rg/fd with a 2s timeout;
             # path completion hits os.listdir/stat), so complete_while_typing inline would stall the render
             # loop per keystroke (WSL2/slow FS). ThreadedCompleter moves it off the UI event loop.

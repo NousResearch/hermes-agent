@@ -29,6 +29,7 @@ import { ShellModalHosts } from '@/components/shell-modal-hosts'
 import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
+import type { HermesConnection } from '@/global'
 import { getLatestSessionMessages } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
@@ -93,6 +94,7 @@ import { closeWorkspaceTab } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
+import { PortalCreateProjectDialog } from '../chat/sidebar/portal/portal-create-project-dialog'
 import { type NewSessionOwner, newSessionOwnerRoute } from '../chat/sidebar/projects/gateway-project-rows'
 import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
@@ -365,6 +367,16 @@ function useRecoveryRequestToasts(): void {
   }, [cronReviewRequest, navigate])
 }
 
+/** Classic's fixed left tool cluster: main zoom-corrects `nativeChrome.start`, so a zoomed-out
+ *  window reserves more CSS px for the macOS traffic lights than the fixed offset covers. */
+function classicControlsPosition(connection: HermesConnection | null | undefined) {
+  return titlebarControlsPosition(
+    connection?.windowButtonPosition,
+    Boolean(connection?.isFullscreen),
+    connection?.nativeChrome?.start
+  )
+}
+
 // Where the fixed titlebar clusters sit (the same vars AppShell sets). Browser
 // touch chrome pins them flush in its 44px band, at touch-target size.
 function useTitlebarControlsVars(controlsPos: { left: number; top: number }): CSSProperties {
@@ -460,6 +472,8 @@ function openStoredSessionFromWiring(
 
 // Mounted once per window (shared across main, HUD, and popped-out shells).
 function SharedWindowDialogs() {
+  const portal = usePortalShell()
+
   return (
     <>
       <SessionSwitcher />
@@ -467,6 +481,8 @@ function SharedWindowDialogs() {
       <McpInstallDeepLinkDialog />
       <PendingMemoryDialog />
       <RemoteFolderPicker />
+      {/* Not in the sidebar: the composer opens it too, with the sidebar hidden or a drawer. */}
+      {portal && <PortalCreateProjectDialog />}
       <FindBar />
     </>
   )
@@ -1274,7 +1290,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const leftTitlebarTools = useTitlebarToolContributions('left')
   const rightTitlebarTools = useTitlebarToolContributions('right')
   const connection = useStore($connection)
-  const controlsPos = titlebarControlsPosition(connection?.windowButtonPosition, Boolean(connection?.isFullscreen))
+  const controlsPos = classicControlsPosition(connection)
   const controlsVars = useTitlebarControlsVars(controlsPos)
   // Windows/WSLg reserve native min/max/close on the right (AppShell parity:
   // prefer the live WCO measurement, fall back to the static reservation).

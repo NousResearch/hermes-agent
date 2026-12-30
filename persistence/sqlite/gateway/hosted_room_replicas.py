@@ -14,6 +14,7 @@ from typing import Any
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import (
     HostedPlacement, ReplicaEpochRegressionError, ReplicaError, ReplicaGapError, ReplicaPage, RoomConflictError,
+    RoomNameTakenError,
 )
 from session_rules.hosted_rooms import (
     MAX_REPLICA_EVENT_BYTES, MAX_REPLICA_ROOMS, _actor_json, _control_event, _event_bytes, _payload_json, clock,
@@ -184,6 +185,8 @@ class SQLiteHostedRoomReplicaRepository:
                 raise RoomConflictError("room_id already exists in the local authoritative store")
             if conn.execute("SELECT 1 FROM hosted_room_retired_ids WHERE room_id=?", (room_id,)).fetchone():
                 raise RoomConflictError("room_id belongs to a disbanded room")
+            if conn.execute("SELECT 1 FROM hosted_rooms WHERE name=? AND disbanded_at IS NULL", (replica["name"],)).fetchone():
+                raise RoomNameTakenError("a live room with this name already exists")
             previous_gateway, previous_epoch = str(replica["authority_gateway_id"]), int(replica["authority_epoch"])
             target_epoch, claim_seq = previous_epoch + 1, int(replica["last_seq"]) + 1
             claim = _control_event("claimed", target_epoch, {

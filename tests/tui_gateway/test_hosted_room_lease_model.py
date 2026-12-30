@@ -42,7 +42,7 @@ def test_renewal_cache_is_monotonic_for_all_two_renewal_interleavings(
             store,
             placement="profile",
             room_id=room,
-            name="room",
+            name=f"room {number}",
             members=[{"profile": "ops", "handle": "ops"}],
             authority_gateway_id="gateway-a",
             now=0.0,

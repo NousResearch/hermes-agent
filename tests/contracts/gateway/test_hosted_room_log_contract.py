@@ -143,6 +143,22 @@ def test_rename_room_refuses_missing_disbanded_and_expired_rooms(backend, scope_
     assert expired.value.reason == "room_history_expired"
 
 
+def test_rename_room_refuses_a_name_another_live_room_holds(backend, scope_a):
+    store = backend.open(scope_a)
+    _create(store, "kept", name="Lounge")
+    _create(store, "other", name="Kitchen")
+    # CONTRACT: a rename onto a live room's held name refuses with create's typed refusal, and the
+    # refusal writes nothing: no room row changes and the refused event id stays free.
+    with pytest.raises(RoomConflictError, match="a live room with this name already exists"):
+        store.hosted_rooms.rename_room(placement="profile", room_id="other", event_id="rename-1", name="Lounge", now=120.0)
+    assert sorted((room["room_id"], room["name"]) for room in store.hosted_rooms.list_rooms(placement="profile")) == [("kept", "Lounge"), ("other", "Kitchen")]
+    # A disbanded room frees its name: the refused event id was never consumed, so the same call
+    # -- not a replay -- lands once the holder is gone.
+    _disband(store, "kept", now=200.0)
+    renamed = store.hosted_rooms.rename_room(placement="profile", room_id="other", event_id="rename-1", name="Lounge", now=210.0)
+    assert renamed["name"] == "Lounge" and renamed["idempotent"] is False
+
+
 # ── append_event ──────────────────────────────────────────────────────────────
 
 
@@ -362,8 +378,8 @@ def test_disband_keeps_only_the_newest_tombstones(backend, scope_a):
 
 def test_list_rooms_pages_by_latest_change_then_room_id(backend, scope_a):
     store = backend.open(scope_a)
-    for room_id, now in (("b", 100.0), ("a", 100.0), ("c", 300.0), ("d", 50.0)):
-        _create(store, room_id, now=now)
+    for room_id, room_name, now in (("b", "Room b", 100.0), ("a", "Room a", 100.0), ("c", "Room", 300.0), ("d", "Room d", 50.0)):
+        _create(store, room_id, name=room_name, now=now)
     _disband(store, "d", now=400.0)
     rooms = store.hosted_rooms.list_rooms(placement="profile")
     assert [room["room_id"] for room in rooms] == ["c", "a", "b"]
@@ -381,8 +397,8 @@ def test_room_state_carries_the_claim_of_the_current_epoch_only(backend, scope_a
     _create(store)
     state = store.hosted_rooms.room_state(placement="profile", room_id="room")
     assert "authority_claim" not in state and state["latest_seq"] == 0
-    _create(store, "legacy-room", gateway="legacy")
-    _create(store, "legacy-room", now=150.0)
+    _create(store, "legacy-room", gateway="legacy", name="Legacy room")
+    _create(store, "legacy-room", now=150.0, name="Legacy room")
     claimed = store.hosted_rooms.room_state(placement="profile", room_id="legacy-room")
     assert claimed["authority_epoch"] == 2 and claimed["authority_claim"]["event_id"] == "system:authority-adopted"
     with pytest.raises(RoomNotFoundError, match="hosted room not found"):
@@ -437,8 +453,8 @@ def test_group_chat_rooms_reads_each_rooms_counts_and_the_retired_ids(backend, s
     # CONTRACT: a store that keeps no rooms answers no rooms and no retired ids.
     assert store.hosted_rooms.group_chat_rooms(placement="shared", since=0.0) == GroupChatRooms((), frozenset())
     for room_id, now in (("old", 100.0), ("pruned", 100.0), ("gone", 100.0), ("linked", 100.0), ("new", 320.0)):
-        _create(store, room_id, placement="shared", now=now)
-    _create(store, "handed", placement="shared", gateway="install:gateway-store")
+        _create(store, room_id, placement="shared", name=f"Room {room_id}", now=now)
+    _create(store, "handed", placement="shared", name="Room handed", gateway="install:gateway-store")
     _append(store, "u-old", room_id="old", placement="shared", now=310.0)
     _append(store, "u-linked", room_id="linked", placement="shared", now=150.0)
     store.hosted_room_peers.upsert_room_link_record(placement="shared", record=RoomLinkRecord(

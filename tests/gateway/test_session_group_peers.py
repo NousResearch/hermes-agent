@@ -73,7 +73,7 @@ async def serve(gateway, monkeypatch, port=None, *, stop=False):
 async def linked_room(gateway, catalog, room_id='linked'):
     pinned = {'kind': 'peer', 'peer_id': 'target', 'installation_id': catalog['installation_id'],
               'profile': 'default', 'capability_digest': catalog['catalog_digest']}
-    created = await call(gateway.owner, 'groups.create', room_id=room_id, name='Linked', members=[
+    created = await call(gateway.owner, 'groups.create', room_id=room_id, name=f'Linked {room_id}', members=[
         {'member_id': 'host', 'profile': 'default', 'handle': 'host'},
         {'member_id': 'reviewer', 'profile': 'default', 'handle': 'reviewer', 'target': pinned}])
     return created['room']

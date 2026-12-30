@@ -17,6 +17,7 @@ from persistence.gateway.hosted_rooms import (
     ReplicaGapError,
     ReplicaPage,
     RoomConflictError,
+    RoomNameTakenError,
 )
 
 from ..backend import register_repository
@@ -117,6 +118,8 @@ class InMemoryHostedRoomReplicaRepository:
                 raise RoomConflictError("room_id already exists in the local authoritative store")
             if room_id in tables["hosted_room_retired_ids"]:
                 raise RoomConflictError("room_id belongs to a disbanded room")
+            if any(row["disbanded_at"] is None and row["name"] == replica["name"] for row in tables["hosted_rooms"].values()):
+                raise RoomNameTakenError("a live room with this name already exists")
             previous_gateway, previous_epoch = str(replica["authority_gateway_id"]), int(replica["authority_epoch"])
             target_epoch, claim_seq = previous_epoch + 1, int(replica["last_seq"]) + 1
             event_id, kind, actor_json, payload_json = _control_event("claimed", target_epoch, {

@@ -24,8 +24,8 @@ def _epoch(store) -> int:
     return begin_runtime_epoch(store.holder(), instance_id="hosted-test")
 
 
-def _create(store, room_id: str, *, owner: HostedOwnerClaim | None = None, placement: str = "profile", members=None):
-    return store.hosted_rooms.create_room(placement=placement, room_id=room_id, name="Room",
+def _create(store, room_id: str, *, owner: HostedOwnerClaim | None = None, placement: str = "profile", members=None, name: str | None = None):
+    return store.hosted_rooms.create_room(placement=placement, room_id=room_id, name=name or f"Room {room_id}",
                                           members=MEMBERS if members is None else members,
                                           authority_gateway_id="gw", owner=owner, now=NOW)
 

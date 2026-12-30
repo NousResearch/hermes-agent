@@ -17,6 +17,7 @@ from persistence.gateway.hosted_rooms import (
     ReplicaGapError,
     ReplicaPage,
     RoomConflictError,
+    RoomNameTakenError,
 )
 
 MEMBERS_JSON = '[{"member_id":"m1","profile":"p1"}]'
@@ -33,8 +34,8 @@ def _page(*seqs: int, gateway: str = "gw-a", epoch: int = 1, latest_seq: int | N
     return ReplicaPage(authority_gateway_id=gateway, authority_epoch=epoch, events=tuple(_event(seq, epoch=epoch) for seq in seqs), latest_seq=latest_seq)
 
 
-def _ingest(store, page: ReplicaPage, *, room_id: str = "room", now: float = 100.0):
-    return store.hosted_room_replicas.ingest_page(placement="shared", room_id=room_id, room_name="Room", members_json=MEMBERS_JSON, page=page, now=now)
+def _ingest(store, page: ReplicaPage, *, room_id: str = "room", now: float = 100.0, room_name: str = "Room"):
+    return store.hosted_room_replicas.ingest_page(placement="shared", room_id=room_id, room_name=room_name, members_json=MEMBERS_JSON, page=page, now=now)
 
 
 def _receipt(room_id: str = "room", epoch: int = 1) -> RemoteRunReceipt:
@@ -167,6 +168,19 @@ def test_promote_refuses_a_missing_replica_then_a_held_authority_then_a_local_or
     assert replicas.replica_state(placement="shared", room_id="room")["last_seq"] == 1
 
 
+def test_promote_refuses_a_name_a_live_room_holds(backend, scope_a):
+    store = backend.open(scope_a)
+    # CONTRACT: one live room per name per placement holds for promotion too; the operator disambiguates
+    # before taking over a room of a held name (the idx_hosted_rooms_live_name index is the schema backstop).
+    store.hosted_rooms.create_room(placement="shared", room_id="keeper", name="Room", members=[], authority_gateway_id="gw-a", now=90.0)
+    _ingest(store, _page(1))
+    with pytest.raises(RoomNameTakenError, match="a live room with this name already exists") as taken:
+        store.hosted_room_replicas.promote_replica(placement="shared", room_id="room", local_gateway_id="gw-b", now=200.0)
+    assert taken.value.reason == "room_name_taken"
+    assert store.hosted_rooms.room_state(placement="shared", room_id="keeper")["authority_epoch"] == 1
+    assert store.hosted_room_replicas.replica_state(placement="shared", room_id="room")["last_seq"] == 1
+
+
 # ── demote_room ───────────────────────────────────────────────────────────────
 
 
@@ -205,8 +219,8 @@ def test_a_receipt_for_a_room_without_a_committed_lineage_rolls_back(backend, sc
 
 def test_a_receipt_checks_the_claim_lineage_of_a_promoted_room(backend, scope_a):
     store = backend.open(scope_a)
-    _ingest(store, _page(1, epoch=1), room_id="valid")
-    _ingest(store, _page(1, epoch=3), room_id="skipped")
+    _ingest(store, _page(1, epoch=1), room_id="valid", room_name="Valid")
+    _ingest(store, _page(1, epoch=3), room_id="skipped", room_name="Skipped")
     for room_id in ("valid", "skipped"):
         store.hosted_room_replicas.promote_replica(placement="shared", room_id=room_id, local_gateway_id="gw-b", now=200.0)
     # CONTRACT: a claim at epoch 2 extends the first owner's span, so the receipt commits.

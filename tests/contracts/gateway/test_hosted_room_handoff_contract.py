@@ -158,6 +158,25 @@ def test_a_row_the_profile_already_holds_fails_the_whole_import(backend, scope_a
     assert store.hosted_rooms.owner("desk") is None
 
 
+def test_a_copied_room_of_a_live_held_name_fails_the_whole_import(backend, scope_a):
+    store = backend.open(scope_a)
+    store.hosted_rooms.create_room(placement="profile", room_id="lounge", name="Lounge", members=MEMBERS,
+                                   authority_gateway_id=LOCAL, now=90.0)
+    _standalone(store, "fork")
+    # Each placement file holds one live room per name and is valid on its own -- the shared store may
+    # answer to a name the profile's live room holds. The copy is where the two placements merge.
+    store.hosted_rooms.rename_room(placement="shared", room_id="fork", event_id="rename-1", name="Lounge", now=105.0)
+    _fence(store, "fork")
+    # CONTRACT: a name the profile holds live is a copy conflict as a held room id is: the store error
+    # refuses and leaves the profile as it was (the SQLite backend's row check refuses the merge whether
+    # or not its live-name index is deferred -- test_live_name_index.py pins the deferred store -- and
+    # the reference repo refuses it the same way).
+    with pytest.raises(PermanentStoreError):
+        _import(store, {"fork"}, epoch=None)
+    assert [(room["room_id"], room["name"]) for room in store.hosted_rooms.list_rooms(placement="profile")] == [("lounge", "Lounge")]
+    assert store.hosted_rooms.owner("fork") is None
+
+
 def test_import_copies_only_the_named_rooms(backend, scope_a):
     store = backend.open(scope_a)
     for room_id in ("desk", "other"):

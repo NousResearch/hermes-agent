@@ -15,7 +15,9 @@ from persistence.gateway.hosted_rooms import (
     HostedRoomError,
     HostedRoomRefusal,
     HostedTaskIdentity,
+    RoomConflictError,
     RoomHeldGrantsPendingError,
+    RoomNameTakenError,
 )
 from tests.contracts.authority.test_owner_rule_contract import OWNER, RULE, STRANGER
 
@@ -26,9 +28,9 @@ def _epoch(backend, scope: ProfileScope) -> int:
     return backend.begin_epoch(scope, "instance-contract")
 
 
-def _room(store, room_id: str = "room", *, owner: HostedOwnerClaim | None = None, now: float = 100.0, members=None):
+def _room(store, room_id: str = "room", *, owner: HostedOwnerClaim | None = None, now: float = 100.0, members=None, name: str = "Room"):
     return store.hosted_rooms.create_room(
-        placement="profile", room_id=room_id, name="Room", members=MEMBERS if members is None else members,
+        placement="profile", room_id=room_id, name=name, members=MEMBERS if members is None else members,
         authority_gateway_id="gw", owner=owner, now=now)
 
 
@@ -94,7 +96,7 @@ def test_an_owner_claim_never_adopts_a_room_id_with_history(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _epoch(backend, scope_a)
     _room(store, "unowned")
-    _room(store, "gone")
+    _room(store, "gone", name="Gone")
     store.hosted_rooms.disband_room(placement="profile", room_id="gone", expected_gateway_id="gw", expected_epoch=1, now=150.0)
     # CONTRACT: the claim runs first in the create transaction, so a live or retired room id refuses as permission_denied before the room's own checks.
     for room_id in ("unowned", "gone"):
@@ -108,7 +110,7 @@ def test_the_owner_claim_and_the_room_commit_or_roll_back_together(backend, scop
     store = backend.open(scope_a)
     epoch = _epoch(backend, scope_a)
     for index in range(256):
-        _room(store, f"room-{index}", members=[])
+        _room(store, f"room-{index}", members=[], name=f"room {index}")
     # CONTRACT: the active-room cap refuses after the claim passed; the claim rolls back with the room.
     with pytest.raises(HostedRoomError, match="This host has too many active Group Chats. Delete one and try again."):
         _room(store, "one-more", owner=HostedOwnerClaim(epoch, "alice", rule=None))
@@ -151,6 +153,29 @@ def test_claim_owner_checks_the_epoch_before_the_owner(backend, scope_a):
         store.hosted_rooms.claim_owner(epoch=stale, room_id="room", actor="alice", owner=None)
     with pytest.raises(FenceStale):
         store.hosted_rooms.claim_owner(epoch=0, room_id="room", actor="alice", owner=None)
+
+
+# ── live room names ───────────────────────────────────────────────────────────
+
+def test_a_second_live_room_may_not_take_a_live_rooms_name(backend, scope_a):
+    store = backend.open(scope_a)
+    _room(store, "kept")
+    # CONTRACT: a new room whose name another live room in the placement refuses by name, so a caller can say
+    # what went wrong; the stored room is untouched.
+    with pytest.raises(RoomNameTakenError, match="a live room with this name already exists") as taken:
+        _room(store, "taker")
+    assert taken.value.reason == "room_name_taken"
+    assert [room["room_id"] for room in store.hosted_rooms.list_rooms(placement="profile")] == ["kept"]
+    # CONTRACT: an identical create of the kept room replays idempotently; the refusal is only for a new id.
+    assert _room(store, "kept")["idempotent"] is True
+    # CONTRACT: the name is unique per placement file; the shared store holds its own live room of the same name.
+    shared = store.hosted_rooms.create_room(
+        placement="shared", room_id="shared-room", name="Room", members=MEMBERS, authority_gateway_id="gw", now=200.0)
+    assert shared["room_id"] == "shared-room"
+    # CONTRACT: disbanding frees the name at once for a fresh room id.
+    store.hosted_rooms.disband_room(
+        placement="profile", room_id="kept", expected_gateway_id="gw", expected_epoch=1, now=300.0)
+    assert _room(store, "rebuilt", now=400.0)["idempotent"] is False
 
 
 # ── transport bindings ────────────────────────────────────────────────────────
@@ -256,7 +281,7 @@ def test_member_authorized_needs_the_owner_key_and_a_live_room(backend, scope_a)
     _room(store)
     # CONTRACT: a room nobody claimed has no owner key, so no member of it is authorized.
     assert store.hosted_rooms.member_authorized(_guard(), epoch=epoch, operation="submit") is False
-    _room(store, "owned", owner=HostedOwnerClaim(epoch, "alice", rule=None))
+    _room(store, "owned", name="Owned", owner=HostedOwnerClaim(epoch, "alice", rule=None))
     store.hosted_rooms.disband_room(placement="profile", room_id="owned", expected_gateway_id="gw", expected_epoch=1, now=150.0)
     assert store.hosted_rooms.member_authorized(_guard(room_id="owned"), epoch=epoch, operation="submit") is False
 

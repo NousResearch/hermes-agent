@@ -121,7 +121,11 @@ def import_legacy_rooms(conn: sqlite3.Connection, db_path: Path) -> None:
     """Copy the pre-isolation rows in once, then record the marker; never fails the open.
 
     The copy runs inside the caller's schema transaction under its own savepoint, so a crash or a
-    refused row leaves either both the copied rows and the marker or neither.
+    refused row leaves either both the copied rows and the marker or neither. A copy that trips the
+    live-name index -- the source holding duplicate live names (the shape #140805 reports users
+    hold today), or one side holding a name the other already earned -- comes across whole: the
+    copy yields the index to it, and the rooms step defers that index as for any other store that
+    already holds twins.
     """
     source = source_path(db_path)
     if source is None or settled(conn, db_path):
@@ -133,11 +137,39 @@ def import_legacy_rooms(conn: sqlite3.Connection, db_path: Path) -> None:
         # A locked, unreadable or incompatible legacy store must not take hosted rooms down with
         # it: drop the partial copy, leave the marker unset, retry on the next process start.
         conn.execute("ROLLBACK TO legacy_import")
-        conn.execute("RELEASE legacy_import")
-        _failed_sources.add(source)
-        logger.warning("hosted rooms: could not import the pre-isolation %s (%s); will retry on the next start",
-                       source, exc)
-        return
+        copied = None
+        # One special case: the target earns the live-name index before the source's rows arrive,
+        # so a copy tripping live-name uniqueness is refused mid-way and the whole copy rolls back
+        # -- one duplicate name would then lose every room, on every start. The duplicate can sit
+        # on either side: the source holds two live rooms of one name (the shape #140805 reports
+        # users hold today), or the source holds one and the shared store earned the other while
+        # the import was retrying. Asking where the pair comes from only narrows when the guard
+        # yields; a guard that costs the store its rooms on upgrade is a worse outcome than the
+        # drift it prevents, so any IntegrityError yields: drop the index and retry the copy once.
+        # If the held name was the only trouble, every row lands and the rooms step defers the
+        # index exactly as it does for a store that already holds twins -- warns once per process,
+        # refuses fresh twins at the verb, and builds the index itself once the operator disbands
+        # a duplicate. If anything else was wrong the retry fails too: the rollback restores the
+        # whole copy, index and all, and this gives up as before.
+        if isinstance(exc, sqlite3.IntegrityError):
+            from ._hosted_rooms_schema import _LIVE_NAME_INDEX
+            conn.execute(f"DROP INDEX IF EXISTS {_LIVE_NAME_INDEX}")
+            try:
+                copied = _copy_rows(conn, source)
+            except (OSError, sqlite3.Error):
+                conn.execute("ROLLBACK TO legacy_import")
+            else:
+                logger.info(
+                    "hosted rooms: the pre-isolation %s tripped the shared store's one-live-room-per-name "
+                    "index on copy; imported every room whole and left %s for the rooms step to defer until "
+                    "the duplicate live names are disbanded",
+                    source, _LIVE_NAME_INDEX)
+        if copied is None:
+            conn.execute("RELEASE legacy_import")
+            _failed_sources.add(source)
+            logger.warning("hosted rooms: could not import the pre-isolation %s (%s); will retry on the next start",
+                           source, exc)
+            return
     conn.execute(
         f"CREATE TABLE IF NOT EXISTS {MARKER_TABLE} (source TEXT PRIMARY KEY, imported_at REAL NOT NULL, rooms INTEGER NOT NULL)")
     conn.execute(

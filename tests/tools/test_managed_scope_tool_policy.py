@@ -129,29 +129,34 @@ def test_failed_managed_read_keeps_the_administrators_lists(managed_profile, mon
     assert env_passthrough.is_env_passthrough("ADDED_VAR")
 
 
-@pytest.mark.parametrize("failing_stat", range(8))
-def test_one_failed_stat_of_the_managed_file_never_applies_the_users_lists(managed_profile, monkeypatch, failing_stat):
+def test_one_failed_stat_of_the_managed_file_never_applies_the_users_lists(managed_profile, monkeypatch):
     """The administrator edits an unrelated setting and one look at the file fails, at any point of the reload."""
     (managed_profile / "config.yaml").write_text("terminal:\n  env_passthrough: [USER_ONLY_VAR]\n", encoding="utf-8")
-    assert env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR")
     managed_dir = managed_scope.get_managed_dir()
     assert managed_dir is not None
     managed_file = managed_dir / "config.yaml"
-    managed_file.write_text(_MANAGED_CONFIG + "display:\n  skin: org\n", encoding="utf-8")
-    stat, seen = Path.stat, []
+    stat, looks, failed = Path.stat, [], 0
 
     def one_failure(self, *args, **kwargs):
         if self == managed_file:
-            seen.append(self)
-            if len(seen) == failing_stat + 1:
+            looks.append(self)
+            if len(looks) == failed + 1:
                 raise OSError(5, "Input/output error")
         return stat(self, *args, **kwargs)
-    with monkeypatch.context() as failing:
-        failing.setattr(Path, "stat", one_failure)
-        during = env_passthrough.get_all_passthrough()
-    assert seen
-    assert during == env_passthrough.get_all_passthrough() == {"MANAGED_ONLY_VAR"}
-    assert load_user_config_effective()["display"]["skin"] == "org"
+    while True:
+        managed_file.write_text(_MANAGED_CONFIG, encoding="utf-8")
+        assert env_passthrough.get_all_passthrough() == {"MANAGED_ONLY_VAR"}
+        managed_file.write_text(_MANAGED_CONFIG + f"display:\n  skin: org-{failed}\n", encoding="utf-8")
+        looks.clear()
+        with monkeypatch.context() as failing:
+            failing.setattr(Path, "stat", one_failure)
+            during = env_passthrough.get_all_passthrough()
+        if len(looks) <= failed:  # nothing failed this time: every look has had its turn
+            break
+        assert during == env_passthrough.get_all_passthrough() == {"MANAGED_ONLY_VAR"}, f"look {failed + 1} failed"
+        assert load_user_config_effective()["display"]["skin"] == f"org-{failed}", f"look {failed + 1} failed"
+        failed += 1
+    assert failed
 
 
 def test_managed_credential_files_are_mounted(managed_profile):

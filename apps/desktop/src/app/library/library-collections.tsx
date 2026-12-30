@@ -93,7 +93,7 @@ interface ImageCardProps {
 /** 1163:18113: the thumbnail, the file name, then "chat · date". */
 export const ImageCard = memo(function ImageCard({ chat, item, onOpen }: ImageCardProps) {
   return (
-    <button className="library-card" onClick={() => onOpen(item)} type="button">
+    <button className="library-card" data-library-id={item.id} onClick={() => onOpen(item)} type="button">
       <ItemThumb chat={chat} className="library-card-thumb" item={item} />
       <span className="library-card-meta">
         <span className="library-card-name">{item.label}</span>
@@ -162,7 +162,7 @@ const ItemTableRow = memo(function ItemTableRow({ chat, copyPathLabel, item, onO
             <LinkName item={item} />
           </ExternalLink>
         ) : (
-          <button className="library-row-open" onClick={() => onOpen(item)} type="button">
+          <button className="library-row-open" data-library-id={item.id} onClick={() => onOpen(item)} type="button">
             {item.label}
           </button>
         )}

@@ -9,7 +9,10 @@ from openai import OpenAI
 
 from agent.transports import get_transport
 from agent.transports.types import NormalizedResponse
+from persistence_assembly import open_persistence, profile_scope
 from providers import get_provider_profile
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 @pytest.fixture
@@ -194,6 +197,51 @@ class TestChatCompletionsBasic:
         # Schema-valid on non-tool roles — untouched, including by identity.
         assert result[0]["name"] == "sylvain"
         assert msgs[1]["name"] == "execute_code"
+
+    @pytest.mark.parametrize("content", [
+        {"unread": 3, "subjects": ["a", "b"]},
+        [{"id": 1}, {"id": 2}],
+        [{"type": "file", "name": "a.txt"}],  # data that merely has a ``type`` field
+        [{"type": "text", "text": "ok"}, {"id": 1}],
+        [],
+    ])
+    def test_convert_messages_stringifies_raw_tool_content(self, transport, content):
+        """Regression for #19814: raw data in a tool result reaches the wire as JSON text, even when nothing
+        else in the message needs sanitizing; the stored message keeps the original object."""
+        msgs = [{"role": "tool", "tool_call_id": "call_1", "content": content}]
+        wire = transport.convert_messages(msgs, model="deepseek-chat")[0]["content"]
+        assert isinstance(wire, str)
+        assert json.loads(wire) == content
+        assert msgs[0]["content"] is content
+
+    def test_stored_raw_tool_content_replays_as_text(self, transport, tmp_path):
+        """The session store returns a dict as a dict, so a session holding one was refused on every resume
+        until reset (#19814)."""
+        db = open_persistence(profile_scope(home=tmp_path))
+        try:
+            seed_session(db, "s1", "cli")
+            seed_messages(
+                db, "s1", {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "unread", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "call_1", "content": {"unread": 3}},
+            )
+            history = conversation(db, "s1")
+        finally:
+            db.close()
+        assert history[-1]["content"] == {"unread": 3}
+        assert transport.convert_messages(history, model="deepseek-chat")[-1]["content"] == '{"unread": 3}'
+
+    @pytest.mark.parametrize("role, content", [
+        ("tool", "text"),
+        ("tool", None),
+        ("tool", [{"type": "text", "text": "cached", "cache_control": {"type": "ephemeral"}}]),
+        ("tool", [{"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}]),
+        ("user", [{"type": "text", "text": "hello"}]),
+    ])
+    def test_convert_messages_keeps_valid_content_as_is(self, transport, role, content):
+        msgs = [{"role": role, "content": content}]
+        assert transport.convert_messages(msgs, model="deepseek-chat") is msgs
 
     def test_convert_messages_strips_internal_scaffolding_markers(self, transport):
         """Hermes-internal ``_``-prefixed markers must never reach the wire.

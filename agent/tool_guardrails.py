@@ -811,10 +811,11 @@ def _replay_result_hash(result: Any) -> str:
     return _sha256(_canonical_json(_without_identifiers(parsed)))
 
 
-def _result_hash(result: str | None, tool_name: str = "") -> str:
-    parsed = safe_json_loads(result or "")
+def _result_hash(result: Any, tool_name: str = "") -> str:
+    # A ``tool_execution`` middleware can hand over an unserialized result (#19814).
+    parsed = result if isinstance(result, (dict, list)) else safe_json_loads(result or "")
     if parsed is None:
-        return _sha256(result or "")
+        return _sha256(str(result or ""))
     if tool_name == "execute_code":
         parsed = _without_execute_code_metadata(parsed)
     return _sha256(_canonical_json(parsed))

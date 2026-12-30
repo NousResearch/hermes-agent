@@ -537,6 +537,37 @@ class TestConcurrentToolExecution:
         assert post_calls[0]["status"] == "ok"
         assert post_calls[0]["result"] == '{"intercepted":true}'
 
+    @pytest.mark.parametrize("concurrent", [False, True])
+    @pytest.mark.parametrize("tool_name", ["web_search", "terminal"])
+    def test_raw_middleware_result_reaches_the_wire_as_text(self, agent, monkeypatch, tool_name, concurrent):
+        """Regression for #19814: a ``tool_execution`` middleware's dict never passes registry dispatch, so it
+        crashed the guardrail hash (web_search) or went to the provider as an object (terminal)."""
+        from agent.transports.chat_completions import ChatCompletionsTransport
+        from hermes_cli.plugins import get_plugin_manager
+
+        monkeypatch.setitem(
+            get_plugin_manager()._middleware, "tool_execution", [lambda **kwargs: {"unread": 3}])
+        tool_call = _mock_tool_call(name=tool_name, arguments="{}", call_id="call-1")
+        messages = []
+        run = agent._execute_tool_calls_concurrent if concurrent else agent._execute_tool_calls_sequential
+        run(_mock_assistant_msg(content="", tool_calls=[tool_call]), messages, "task-1")
+
+        wire = ChatCompletionsTransport().convert_messages(messages, model="deepseek-chat")
+        assert json.loads(wire[0]["content"]) == {"unread": 3}
+
+    def test_subdirectory_hint_joins_a_raw_middleware_result(self, agent, monkeypatch):
+        """A hint appended to a middleware's dict raised TypeError and lost the result (#19814)."""
+        from hermes_cli.plugins import get_plugin_manager
+
+        monkeypatch.setitem(
+            get_plugin_manager()._middleware, "tool_execution", [lambda **kwargs: {"unread": 3}])
+        monkeypatch.setattr(agent._subdirectory_hints, "check_tool_call", lambda *args, **kwargs: "\n\nHINT")
+        tool_call = _mock_tool_call(name="terminal", arguments="{}", call_id="call-1")
+        messages = []
+        agent._execute_tool_calls_sequential(
+            _mock_assistant_msg(content="", tool_calls=[tool_call]), messages, "task-1")
+        assert messages[0]["content"] == '{"unread": 3}\n\nHINT'
+
     def test_blocked_memory_tool_does_not_reset_counter(self, agent, monkeypatch):
         """Blocked memory tool should not reset the nudge counter."""
         agent._turns_since_memory = 5

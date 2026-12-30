@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+from agent.tool_dispatch_helpers import make_tool_result_message
+from agent.transports.chat_completions import ChatCompletionsTransport
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -101,6 +104,11 @@ class TestToolResultContentProactiveDowngrade:
 
         assert isinstance(content, list)
         assert any(p.get("type") == "image_url" for p in content if isinstance(p, dict))
+
+        # The prepared screenshot must still be image parts, not JSON text, after the transport (#19814).
+        message = make_tool_result_message("browser_screenshot", content, "call_1")
+        wire = ChatCompletionsTransport().convert_messages([message], model="gpt-4o")
+        assert wire[0]["content"] == content == result["content"]
 
     def test_reactive_cache_still_works(self):
         """In-session cache (_no_list_tool_content_models) still triggers."""

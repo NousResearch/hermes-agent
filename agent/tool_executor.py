@@ -1230,6 +1230,8 @@ def _tool_result_row(agent, ref: _ToolCallRef, spilled, subdir_hints: str, facts
     if subdir_hints and _is_multimodal_tool_result(spilled):
         _append_subdir_hint_to_multimodal(spilled, subdir_hints)
     elif subdir_hints:
+        if isinstance(spilled, dict):  # a tool_execution middleware's raw result (#19814)
+            spilled = _multimodal_text_summary(spilled)
         spilled += subdir_hints
     content = agent._tool_result_content_for_active_model(ref.name, spilled)
     return spilled, make_tool_result_message(  # the executor's own disposition outranks what dispatch recorded

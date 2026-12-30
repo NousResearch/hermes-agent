@@ -8,6 +8,7 @@ from agent.tool_guardrails import (
     ToolCallGuardrailConfig,
     ToolCallGuardrailController,
     ToolCallSignature,
+    _result_hash,
     canonical_tool_args,
     classify_tool_failure,
 )
@@ -510,6 +511,17 @@ def test_other_tools_keep_duration_and_execution_count_as_real_output():
                           "stats": {"execution_count": 100 + i}})
         steer = controller.observe_call("mcp_ci_job_status", args, out, failed=False).steer
         assert steer is None, "a real change in duration_seconds/execution_count was treated as a replay"
+
+
+def test_unserialized_result_hashes_like_its_json_text():
+    """Regression for #19814: a dict result crashed the no-progress hash with AttributeError. execute_code's
+    per-call metadata stays ignored in that form too, and any other tool's stays real output."""
+    first = {"output": "same", "duration_seconds": 1.0}
+    rerun = {**first, "duration_seconds": 2.0}
+    for tool_name in ("web_search", "execute_code"):
+        assert _result_hash(first, tool_name) == _result_hash(json.dumps(first), tool_name)
+    assert _result_hash(first, "execute_code") == _result_hash(rerun, "execute_code")
+    assert _result_hash(first, "web_search") != _result_hash(rerun, "web_search")
 
 
 def test_execute_code_replay_streak_notice_fires_on_warn_only_desktop_config():

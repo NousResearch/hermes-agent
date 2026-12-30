@@ -159,8 +159,9 @@ export interface PluginHandle {
   activate: () => Promise<void> | void
   deactivate: () => void
   /** Rows of the disk door: switches the plugin and saves the choice itself, under the id the module
-   *  exports. A row of a plugin that was never loaded can be named after its folder instead. */
-  choose?: (enabled: boolean) => Promise<void>
+   *  exports. A row of a plugin that was never loaded can be named after its folder instead. *keepUserChoice*:
+   *  leave it off when the file turns out to hold a plugin the user switched off. */
+  choose?: (enabled: boolean, keepUserChoice?: boolean) => Promise<void>
   /** Whether a saved choice keeps this never-loaded row off, whatever id the row has. */
   switchedOff?: () => boolean
   /** The plugin id folder and page access is kept under for this row; null when that cannot be told. */
@@ -263,17 +264,17 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
     }
 
     if (!keepUserChoice || !switchedOff) {
-      await setPluginEnabled(record.id, true)
+      await setPluginEnabled(record.id, true, keepUserChoice)
     }
   }
 }
 
 /** Live toggle: deactivate + remember, or forget + reactivate. */
-export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
+export async function setPluginEnabled(id: string, enabled: boolean, keepUserChoice = false): Promise<void> {
   const handle = handles.get(id)
 
   if (handle?.choose) {
-    return handle.choose(enabled)
+    return handle.choose(enabled, keepUserChoice)
   }
 
   savePluginChoice(id, enabled)

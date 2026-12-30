@@ -729,9 +729,9 @@ describe('an import that is still under way', () => {
     release()
     await pending
 
-    expect(g.__register).toEqual(action === 'replace' ? ['beta'] : [])
+    expect(g.__register).toEqual([])
     expect(Object.values(rows()).map(row => [row.id, row.status])).toEqual(
-      { remove: [], replace: [['beta', 'loaded']], 'toggle off': [['alpha', 'disabled']] }[action]
+      action === 'remove' ? [] : [['alpha', 'disabled']]
     )
     expect(store.$pluginDecisions.get().alpha).toBe(false)
   })
@@ -903,6 +903,164 @@ describe('the other ways a plugin reaches the loader', () => {
     expect(remove).toHaveBeenCalledWith({ name: 'alpha' })
     expect(rows().alpha).toMatchObject({ file: fileOf('beta'), status: 'loaded' })
     expect(Object.keys(rows())).toEqual(['alpha'])
+  })
+})
+
+describe('a folder whose file now declares another id', () => {
+  /** `folder` loaded as alpha, then switched to *source*, a package's half when *half*. */
+  const replaceWith = (source: string, half = false) => {
+    g.__topLevel = []
+    g.__register = []
+    folders.folder = { source, ...(half ? { marker: { package: 'folder' } } : {}) }
+  }
+
+  const resync = async () => {
+    const sourceDir = '/local/.hermes/plugins/folder/desktop'
+    folders.folder.marker = { linked: true, package: 'folder', source: sourceDir }
+    reconcileDesktopPlugins.mockResolvedValue([`${root}/folder`])
+    await loader.discoverRuntimePlugins()
+    folders.folder.source += '\n// edited'
+    await saved(`${sourceDir}/plugin.js`)
+  }
+
+  const ways: Record<string, () => Promise<void>> = {
+    launch,
+    rescan: () => loader.discoverRuntimePlugins(),
+    save: () => saved(fileOf('folder')),
+    'source resync': resync
+  }
+
+  it.each(Object.keys(ways))('keeps a plugin that was switched off waiting for its switch: %s', async way => {
+    saveChoices({ beta: false })
+    folders = { folder: { source: pluginSource('alpha') } }
+    await launch()
+    expect(g.__register).toEqual(['alpha'])
+
+    replaceWith(pluginSource('beta'))
+    await ways[way]()
+    await launch()
+
+    expect(g.__topLevel).toEqual([])
+    expect(Object.values(rows())).toEqual([expect.objectContaining({ id: 'folder', status: 'disabled' })])
+    expect(store.$pluginDecisions.get()).toEqual({ beta: false })
+
+    await store.setPluginEnabled('folder', true)
+    expect(g.__register).toEqual(['beta'])
+    expect(store.$pluginDecisions.get()).toEqual({ beta: true })
+  })
+
+  it.each(['alpha', 'folder'])('a package half does not go by the saved on of the earlier id (%s)', async id => {
+    saveChoices({ [id]: true })
+    folders = { folder: { source: pluginSource(id) } }
+    await launch()
+
+    replaceWith(pluginSource('beta'), true)
+    await loader.discoverRuntimePlugins()
+    await launch()
+    expect(g.__topLevel).toEqual([])
+
+    // Back to the earlier plugin: its choice still holds.
+    replaceWith(pluginSource(id), true)
+    await loader.discoverRuntimePlugins()
+    expect(g.__register).toEqual([id])
+  })
+
+  it('a package half whose id cannot be read goes by the id it exported', async () => {
+    saveChoices({ alpha: true })
+    folders = { folder: { source: pluginSource('alpha') } }
+    await launch()
+
+    replaceWith(pluginSource('alpha').replace('id: "alpha"', "id: ['alpha'].join('')"), true)
+    await loader.discoverRuntimePlugins()
+    expect(g.__register).toEqual(['alpha'])
+  })
+
+  it.each(['before', 'after'])(
+    'the package switch keeps the saved off, for a file replaced %s the scan',
+    async when => {
+      saveChoices({ alpha: true, beta: false })
+      folders = { folder: { source: pluginSource('alpha') } }
+      await launch()
+      replaceWith(pluginSource(when === 'before' ? 'beta' : 'notes'), true)
+      await loader.discoverRuntimePlugins()
+      folders.folder.source = pluginSource('beta')
+
+      await store.enablePackageDesktopHalf('folder', { keepUserChoice: true })
+
+      expect(g.__topLevel).toEqual([])
+      expect(store.$pluginDecisions.get()).toEqual({ alpha: true, beta: false })
+    }
+  )
+
+  it.each(['beta', 'computed beta'])(
+    'a switch-on that failed ends when the file holds another plugin: %s',
+    async next => {
+      saveChoices({ beta: false })
+      folders = { folder: packageHalf('folder', 'alpha', 'broken: missing(),') }
+      await launch()
+      await store.setPluginEnabled('folder', true)
+      expect(rows().folder.status).toBe('error')
+
+      replaceWith(
+        next === 'beta' ? pluginSource('beta') : pluginSource('beta').replace('id: "beta"', "id: ['beta'][0]"),
+        true
+      )
+      await saved(fileOf('folder'))
+
+      expect(g.__topLevel).toEqual([])
+      expect(rows().folder.status).toBe('disabled')
+      expect(store.$pluginDecisions.get()).toEqual({ beta: false })
+
+      await store.setPluginEnabled('folder', true)
+      expect(g.__register).toEqual(['beta'])
+    }
+  )
+
+  it('a switch-on that failed goes on when the same plugin is repaired', async () => {
+    folders = { folder: packageHalf('folder', 'alpha', 'broken: missing(),') }
+    await launch()
+    await store.setPluginEnabled('folder', true)
+
+    replaceWith(pluginSource('alpha'), true)
+    await saved(fileOf('folder'))
+    expect(g.__register).toEqual(['alpha'])
+  })
+
+  it('a failed switch-on saves no choice for the earlier id', async () => {
+    saveChoices({ beta: false })
+    folders = { folder: { source: pluginSource('alpha') } }
+    await launch()
+    await store.setPluginEnabled('alpha', false)
+    replaceWith(pluginSource('beta', 'broken: missing(),'))
+    await loader.discoverRuntimePlugins()
+
+    await store.setPluginEnabled('folder', true)
+    expect(rows().folder.status).toBe('error')
+    expect(store.$pluginDecisions.get()).toEqual({ alpha: false, beta: false })
+  })
+
+  it('its earlier id is free for another folder', async () => {
+    saveChoices({ beta: false })
+    folders = { alpha: { source: pluginSource('alpha') } }
+    await launch()
+    folders = { alpha: { source: pluginSource('beta') }, zeta: { source: pluginSource('alpha') } }
+    g.__register = []
+    await launch()
+
+    expect(g.__register).toEqual(['alpha'])
+    expect(rows().alpha).toMatchObject({ file: fileOf('zeta'), status: 'loaded' })
+  })
+
+  it('uninstalling it clears the access of the plugin that is in it', async () => {
+    saveChoices({ beta: false })
+    fileGrants = { beta: ['/vault'], notes: ['/notes'] }
+    folders = { folder: { source: pluginSource('alpha') }, notes: { source: pluginSource('notes') } }
+    await launch()
+    replaceWith(pluginSource('beta'))
+    await loader.discoverRuntimePlugins()
+
+    expect(await loader.uninstallDiskPlugin('folder', async () => ({ ok: true }))).toEqual({ ok: true })
+    expect(fileGrants).toEqual({ notes: ['/notes'] })
   })
 })
 
@@ -1169,6 +1327,7 @@ describe('access that is left when the id of a removed plugin cannot be told', (
     fileGrants = Object.fromEntries(access.map(id => [id, ['/vault']]))
     savePages(...access)
     folders = { other: { marker: { package: 'other' }, source: computed('sample') }, picker: half(source) }
+
     await withBundled('kan')
     await loader.discoverRuntimePlugins()
     await uninstall('package', stays)

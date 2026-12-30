@@ -129,5 +129,6 @@ def test_many_header_pairs_without_an_object_are_read_once():
     secret = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
     text = '"name": "Authorization", ' * 500 + f'"value": "Token {secret}"'
     with patch.object(quoted_authorization, "_object_strings", wraps=quoted_authorization._object_strings) as walk:
-        assert secret not in quoted_authorization.redact_quoted_authorization(text, lambda _value: "***")
+        assert secret not in quoted_authorization.redact_quoted_authorization(
+            text, lambda _value: "***", lambda _value: False, lambda _word: True)
     assert walk.call_count == 1

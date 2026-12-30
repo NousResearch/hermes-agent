@@ -99,7 +99,7 @@ _AUTH_HEADER_RE = re.compile(
 _AUTH_GATE_RE = re.compile(r"uthorization", re.IGNORECASE)
 
 
-def redact_authorization_headers(text: str, mask) -> str:
+def redact_authorization_headers(text: str, mask, is_opaque) -> str:
     """Mask Authorization credentials with ``mask``; references and placeholders stay."""
     if not _AUTH_GATE_RE.search(text):  # cheapest gate over every casing
         return text
@@ -110,7 +110,7 @@ def redact_authorization_headers(text: str, mask) -> str:
             return m.group(0)
         return m.group(1) + (m.group(2) or "") + mask(m.group(3))
 
-    return redact_quoted_authorization(_AUTH_HEADER_RE.sub(sub, text), mask)
+    return redact_quoted_authorization(_AUTH_HEADER_RE.sub(sub, text), mask, is_reference_value, is_opaque)
 
 
 # NOTE(perf): value loops here and in agent/redact.py are possessive where what follows cannot start inside a

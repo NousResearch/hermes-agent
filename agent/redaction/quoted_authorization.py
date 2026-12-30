@@ -8,6 +8,8 @@ Strings are read escape-aware at their own nesting depth, so an escaped quote ne
 Each scan is linear: a backslash run is entered once and an object is walked once.
 """
 
+import base64
+import binascii
 import re
 from itertools import pairwise
 
@@ -97,29 +99,27 @@ def _object_strings(text: str, start: int, depth: int, quote: str) -> "tuple[lis
     return spans, len(text)
 
 
-def _is_credential(word: str) -> bool:
-    from agent.redact import _is_flag_path_reference, _looks_like_opaque_credential
+def _is_credential(word: str, is_opaque) -> bool:
     if "://" in word or word[:1] in "$<" or any(c in word for c in "(){}[]") or _PLAIN_WORDS_RE.fullmatch(word) or _IDENTIFIER_RE.fullmatch(word):
         return False
-    return _looks_like_opaque_credential(word) and not _is_flag_path_reference("", word)
+    return is_opaque(word)
 
 
-def _masked(value: str, mask) -> "str | None":
+def _masked(value: str, mask, is_reference, is_opaque) -> "str | None":
     """*value* with its credential masked and scheme word kept; None when it holds none."""
-    from agent.redact_headers import is_reference_value
     scheme = _SCHEME_RE.match(value)
     lead, raw = (scheme.group(), value[scheme.end():]) if scheme else ("", value)
     rest = _ESCAPE_RE.sub(lambda m: chr(int(m[1], 16)) if m[1] else "/", raw)
-    if is_reference_value(rest):
+    if is_reference(rest):
         return None
     words = [word for word in _WORD_SPLIT_RE.split(rest) if word]
     if len(words) == 1 and words[0] == rest:
-        if not _is_marked(rest) and (_is_credential(rest) or lead.strip().lower() == "basic" and _is_basic_pair(rest)):
+        if not _is_marked(rest) and (_is_credential(rest, is_opaque) or lead.strip().lower() == "basic" and _is_basic_pair(rest)):
             return lead + (mask(rest) if rest == raw else "***")
         return None
     # Several parameters (``Digest username=…, response=…``): partial masks could split an escape.
     if lead.strip().lower() in _KNOWN_SCHEMES and any(
-            _is_credential(p) for p in map(_parameter_value, words) if not _is_marked(p)):
+            _is_credential(p, is_opaque) for p in map(_parameter_value, words) if not _is_marked(p)):
         return lead + "***"
     return None
 
@@ -135,8 +135,6 @@ def _parameter_value(word: str) -> str:
 
 
 def _is_basic_pair(value: str) -> bool:
-    import base64
-    import binascii
     try:
         return b":" in base64.b64decode(value, validate=True)
     except (binascii.Error, ValueError):
@@ -159,8 +157,9 @@ def _value_spans(text: str, pos: int, depth: "int | None") -> "list[tuple[int, i
     return spans
 
 
-def redact_quoted_authorization(text: str, mask) -> str:
-    """Mask quoted Authorization values with *mask*; references, samples and prose stay."""
+def redact_quoted_authorization(text: str, mask, is_reference, is_opaque) -> str:
+    """Mask quoted Authorization values with *mask*; references, samples and prose stay. The value checks
+    are the caller's own, passed in so this module never imports the facade back."""
     spans: list[tuple[int, int]] = []
     walked: set[tuple[int, int]] = set()  # the strings of the object read last, and its fields
     fields: dict[str, tuple[int, int]] = {}
@@ -192,7 +191,7 @@ def redact_quoted_authorization(text: str, mask) -> str:
         floor = name.end()
     out, pos = [], 0
     for start, end in sorted(set(spans)):
-        if start >= pos and (masked := _masked(text[start:end], mask)) is not None:
+        if start >= pos and (masked := _masked(text[start:end], mask, is_reference, is_opaque)) is not None:
             out += [text[pos:start], masked]
             pos = end
     return "".join(out) + text[pos:] if out else text

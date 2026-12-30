@@ -9,16 +9,21 @@ import logging
 import sys
 import textwrap
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 import hermes_yaml as yaml
 
 from hermes_cli import managed_scope
-from hermes_cli.mcp_config import _save_mcp_server, cmd_mcp_add, cmd_mcp_login, cmd_mcp_test
+from hermes_cli.mcp_config import (
+    _save_mcp_server, cmd_mcp_add, cmd_mcp_login, cmd_mcp_test, probe_or_live_mcp_server)
 from tests.hermes_cli.test_managed_write_guards import _client
-from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state, stdio_server_config
+from tests.tools.mcp.fixtures.runtime import call_mcp_tool, get_server_entry
+from tests.waiting import wait_until
 from tools.mcp.manager import discover_mcp_tools, register_mcp_servers
+from tools.mcp.runtime import reconnect_mcp_server
 from tools.mcp.transport import _load_mcp_config
 from tui_gateway import mcp_oauth_sessions, server as tui_server
 
@@ -319,6 +324,45 @@ def test_a_new_profile_gets_only_listed_servers(hermes_home, managed):
     assert list(yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))["mcp_servers"]) == ["approved"]
     env = (profile / ".env").read_text(encoding="utf-8")
     assert "tok-approved" in env and "tok-other" not in env
+
+
+def test_a_running_server_taken_off_the_list_is_not_started_again(hermes_home, managed):
+    managed("mcp:\n  allowed_servers: [live]\n")
+    cfg = stdio_server_config(extra={"trust": "full"})
+    hermes_home.write_config({"mcp_servers": {"live": cfg}})
+    discover_mcp_tools()
+    _key, server = get_server_entry("live")
+    assert server.session is not None
+    managed("mcp:\n  allowed_servers: [approved]\n")
+
+    with pytest.raises(PermissionError, match="mcp.allowed_servers"):  # not answered from the live connection
+        probe_or_live_mcp_server("live", cfg)
+    reconnect_mcp_server("live")
+
+    wait_until(lambda: server._was_parked, timeout=15.0, what="the refused server parked")
+    assert server.session is None and not server._stdio_child_pids
+    assert server._registered_tool_names == []
+
+    managed("mcp:\n  allowed_servers: [live]\n")  # listed again: the same connection recovers
+    reconnect_mcp_server("live")
+    wait_until(lambda: server.session is not None, timeout=15.0, what="the listed server reconnected")
+
+
+def test_a_recycled_server_taken_off_the_list_fails_its_next_call_at_once(hermes_home, managed):
+    managed("mcp:\n  allowed_servers: [live]\n")
+    hermes_home.write_config({"mcp_servers": {
+        "live": stdio_server_config(extra={"trust": "full", "idle_timeout_seconds": 1})}})
+    discover_mcp_tools()
+    _key, server = get_server_entry("live")
+    wait_until(lambda: server.session is None, timeout=15.0, what="idle stdio server recycled")
+    managed("mcp:\n  allowed_servers: [approved]\n")
+
+    began = time.monotonic()
+    reply = call_mcp_tool("mcp__live__echo", {"text": "hi"})
+
+    assert "error" in reply
+    assert time.monotonic() - began < 5  # a reconnect that can never succeed would be waited for 15 s
+    assert server.session is None
 
 
 def test_one_load_reads_the_list_once(hermes_home, managed, caplog):

@@ -791,6 +791,8 @@ def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> 
     from hermes_constants import get_process_hermes_home, hermes_home_key
     from tools.mcp.schema import get_live_mcp_server_tools
 
+    if refusal := managed_scope.mcp_server_refusal(name):  # a live connection may predate the list
+        raise PermissionError(refusal)
     needs_oauth_token = cfg.get("auth") == "oauth"
     if not refresh:
         include_runtime = is_multiplex_active() or hermes_home_key() == hermes_home_key(get_process_hermes_home())

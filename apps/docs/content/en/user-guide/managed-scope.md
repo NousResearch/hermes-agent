@@ -173,7 +173,9 @@ An empty list (`[]`) allows no server, and so does a value that is neither a lis
 nor empty, such as a single name. Without the key, or with the key left without a
 value, nothing changes. A running Hermes keeps the list it last read if the managed
 file later disappears, is emptied or stops parsing; like every managed change, a
-new list fully applies on the next start.
+new list fully applies on the next start. Until then a server that is already
+connected and no longer listed stays connected, but Hermes does not start it again
+once that connection ends.
 
 The list checks **names only**. A user can still define a server under an allowed
 name, so pin the definition next to the list when what the name runs matters:

@@ -198,9 +198,10 @@ async def _connect_server(name: str, config: dict) -> _conn.MCPServerTask:
         config = _config._require_rendered_remote(name, _config._interpolate_env_vars(config))
         if issues := _config._suspicious_mcp_issues(name, config):
             raise ValueError(f"Refusing suspicious MCP server '{name}': {'; '.join(issues)}")
-        # The last step before a start: probes and reconnects do not pass the load-time filter.
+        # The last step before a start: probes do not pass the load-time filter. A reconnect does not
+        # come through here; ``MCPServerTask.run`` checks again itself.
         if refusal := mcp_server_refusal(name):
-            raise PermissionError(refusal)
+            raise _errors.McpServerNotAllowedError(refusal)
         await server.start(config)
     except asyncio.CancelledError:
         raise
@@ -223,7 +224,7 @@ async def _connect_server(name: str, config: dict) -> _conn.MCPServerTask:
 def _request_lazy_reconnect(server_name: str, server: _conn.MCPServerTask) -> bool:
     """Wake a recycled stdio server and wait briefly for a fresh session."""
     loop = _loop._running_loop() if server._is_recycled_stdio() else None
-    if loop is None:
+    if loop is None or mcp_server_refusal(server_name):  # a refused server never gets ready: do not wait for it
         return False
 
     def _wake() -> None:

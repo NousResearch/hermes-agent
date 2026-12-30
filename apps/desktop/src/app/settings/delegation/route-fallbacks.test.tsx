@@ -139,6 +139,18 @@ describe('model route dialog: Fallback models', () => {
     ])
   })
 
+  it('keeps the surviving fallback identity when its model changes to the deleted model', async () => {
+    const first = { ...SOL, api_key: '***', _fallback_key_id: 'first' }
+    const second = { ...first, model: 'gpt-6.3-astra', _fallback_key_id: 'second' }
+    const { onSave } = mount({ ...BASE, fallback_providers: [first, second] })
+
+    await waitFor(() => expect(screen.getByLabelText('Fallback 1 Provider').textContent).toContain('OpenAI Codex'))
+    fireEvent.click(removeButtons()[1])
+    await pick('Fallback 1 Model', second.model)
+
+    expect((await save(onSave)).fallback_providers).toEqual([{ ...first, model: second.model }])
+  })
+
   it('sends an unedited chain back exactly as stored', async () => {
     const stored = [QWEN, 'openai-codex/gpt-6.2-sol', { model: 'half', base_url: 'http://x' }]
     const { onSave } = mount({ ...BASE, fallback_providers: stored })

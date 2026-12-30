@@ -10,7 +10,10 @@ deleting a route really deletes it (``PUT /api/config`` deep-merges and cannot d
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import logging
+import secrets
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Mapping, Optional
 
@@ -34,6 +37,9 @@ DEFAULT_BACKEND = "default"
 MODEL_MAP = "model_map"
 PROFILE_ROUTES = "profile_routes"
 _OPTION_TEXT_KEYS = ("name", "description", "provider", "model", "base_url", "api_mode")
+_FALLBACK_KEY_ID_FIELD = "_fallback_key_id"
+_FALLBACK_KEY_ID_SECRET = secrets.token_bytes(32)
+_MISSING = object()
 
 
 def _bad_request(detail: str) -> HTTPException:
@@ -68,9 +74,15 @@ def _registered_backends() -> list[dict[str, Any]]:
 class _StoredFallbackKey:
     raw_key: str
     preview: str
+    token: str
     endpoint: tuple[str, str, bool]
-    model: str
     non_key_fields: dict[str, Any]
+
+
+def _fallback_key_token(route_name: str, index: int, raw_key: str) -> str:
+    """Opaque, non-secret process-keyed row identity so edits/deletes/reorders keep each fallback's own key."""
+    payload = f"{route_name}\0{index}\0{raw_key}".encode()
+    return hmac.new(_FALLBACK_KEY_ID_SECRET, payload, hashlib.sha256).hexdigest()[:24]
 
 
 def _raw_api_key(entry: Mapping[str, Any]) -> Optional[str]:
@@ -80,13 +92,15 @@ def _raw_api_key(entry: Mapping[str, Any]) -> Optional[str]:
     return str(value).strip() or None if value else None
 
 
-def _redact_fallback_entry(entry: Any) -> Any:
+def _redact_fallback_entry(entry: Any, route_name: str, index: int) -> Any:
     if not isinstance(entry, dict):
         return entry
     row = dict(entry)
+    row.pop(_FALLBACK_KEY_ID_FIELD, None)
     raw_key = _raw_api_key(row)
     if raw_key:
         row["api_key"] = redacted_credential_preview(raw_key)
+        row[_FALLBACK_KEY_ID_FIELD] = _fallback_key_token(route_name, index, raw_key)
     return row
 
 
@@ -99,14 +113,17 @@ def _redacted_options(options: Any) -> list[dict[str, Any]]:
         if not isinstance(entry, dict):
             continue
         row = dict(entry)
+        route_name = _text(row, "name")
         raw_key = _raw_api_key(row)
         if raw_key:
             row["api_key"] = redacted_credential_preview(raw_key)
         fallbacks = row.get("fallback_providers")
         if isinstance(fallbacks, list):
-            row["fallback_providers"] = [_redact_fallback_entry(item) for item in fallbacks]
+            row["fallback_providers"] = [
+                _redact_fallback_entry(item, route_name, idx) for idx, item in enumerate(fallbacks)
+            ]
         elif isinstance(fallbacks, dict):
-            row["fallback_providers"] = _redact_fallback_entry(fallbacks)
+            row["fallback_providers"] = _redact_fallback_entry(fallbacks, route_name, 0)
         out.append(row)
     return out
 
@@ -201,15 +218,17 @@ def _same_fallback_endpoint(a: tuple[str, str, bool], b: tuple[str, str, bool]) 
     return a[0] == b[0] or bool(a[1] and a[2] and b[2] and "custom" in (a[0], b[0]))
 
 
-def _stored_fallback_keys(source_fallbacks: Any) -> list[_StoredFallbackKey]:
+def _stored_fallback_keys(source_fallbacks: Any, route_name: str) -> list[_StoredFallbackKey]:
     if isinstance(source_fallbacks, dict):
-        entries = [source_fallbacks]
+        entries: list[Any] = [source_fallbacks]
     elif isinstance(source_fallbacks, list):
-        entries = [item for item in source_fallbacks if isinstance(item, dict)]
+        entries = source_fallbacks
     else:
         return []
     out: list[_StoredFallbackKey] = []
-    for item in entries:
+    for idx, item in enumerate(entries):
+        if not isinstance(item, dict):
+            continue
         raw_key = _raw_api_key(item)
         if not raw_key:
             continue
@@ -219,43 +238,48 @@ def _stored_fallback_keys(source_fallbacks: Any) -> list[_StoredFallbackKey]:
         out.append(_StoredFallbackKey(
             raw_key=raw_key,
             preview=preview,
+            token=_fallback_key_token(route_name, idx, raw_key),
             endpoint=_fallback_endpoint_key(item),
-            model=_text(item, "model"),
-            non_key_fields={k: v for k, v in item.items() if k != "api_key"},
+            non_key_fields={k: v for k, v in item.items() if k not in ("api_key", _FALLBACK_KEY_ID_FIELD)},
         ))
     return out
 
 
-def _pick_unique_stored_key(
-    candidates: list[int], stored_keys: list[_StoredFallbackKey],
-) -> tuple[Optional[int], bool]:
-    if not candidates:
-        return None, False
-    distinct = {stored_keys[idx].raw_key for idx in candidates}
-    if len(distinct) == 1:
-        return candidates[0], False
-    return None, True
+def _fallback_matches_row(
+    sk: _StoredFallbackKey, preview: str, endpoint: tuple[str, str, bool], non_key: dict[str, Any],
+) -> bool:
+    if not _same_fallback_endpoint(sk.endpoint, endpoint) or sk.preview != preview:
+        return False
+    # A row with neither provider nor endpoint can only be the same row sent back untouched.
+    if not (endpoint[0] or endpoint[1]):
+        return sk.non_key_fields == non_key
+    return True
 
 
 def _restore_fallback_providers(
-    label: str, submitted: list[Any], source_fallbacks: Any,
+    label: str, submitted: list[Any], source_fallbacks: Any, source_route_name: str = "",
 ) -> list[Any]:
     """Restore raw stored ``api_key`` values onto redacted fallback previews within the same
-    ``(provider, base_url)`` endpoint. Fails closed (400) when unmatched or ambiguous."""
-    stored_keys = _stored_fallback_keys(source_fallbacks)
+    ``(provider, base_url)`` endpoint. Uses server-issued ``_fallback_key_id`` when present, strips it
+    before persistence, and fails closed (400) when unmatched, forged, reused, or ambiguous."""
+    stored_keys = _stored_fallback_keys(source_fallbacks, source_route_name)
     result: list[Any] = []
-    pending: list[tuple[int, dict[str, Any], str, tuple[str, str, bool], str, dict[str, Any]]] = []
+    pending: list[tuple[int, dict[str, Any], str, tuple[str, str, bool], dict[str, Any], bool, str]] = []
 
     for index, item in enumerate(submitted):
         if not isinstance(item, dict):
             result.append(item)
             continue
         row = dict(item)
+        raw_token = row.pop(_FALLBACK_KEY_ID_FIELD, _MISSING)
+        has_token = raw_token is not _MISSING
+        token_str = raw_token if isinstance(raw_token, str) and raw_token.isascii() else ""
         submitted_key = row.get("api_key")
         if is_redacted_credential_preview(submitted_key):
             pending.append((
-                index, row, str(submitted_key), _fallback_endpoint_key(row), _text(row, "model"),
+                index, row, str(submitted_key), _fallback_endpoint_key(row),
                 {k: v for k, v in row.items() if k != "api_key"},
+                has_token, token_str,
             ))
         elif isinstance(submitted_key, str) and submitted_key.strip():
             row["api_key"] = submitted_key.strip()
@@ -270,40 +294,49 @@ def _restore_fallback_providers(
     resolved: set[int] = set()
     ambiguous: set[int] = set()
 
-    def _run_pass(predicate: Callable[[_StoredFallbackKey, str, dict[str, Any]], bool], exact: bool = False) -> None:
-        for index, row, preview, endpoint, model, non_key in pending:
-            # A row with neither provider nor endpoint can only be the same row sent back untouched.
-            if index in resolved or (not exact and not (endpoint[0] or endpoint[1])):
-                continue
-            cands = [
-                si for si, sk in enumerate(stored_keys)
-                if si not in used and _same_fallback_endpoint(sk.endpoint, endpoint) and sk.preview == preview
-                and predicate(sk, model, non_key)
-            ]
-            match, is_ambig = _pick_unique_stored_key(cands, stored_keys)
-            if match is not None:
-                used.add(match)
-                resolved.add(index)
-                ambiguous.discard(index)
-                row["api_key"] = stored_keys[match].raw_key
-            elif is_ambig:
-                ambiguous.add(index)
+    # Pass 1: resolve rows carrying an explicit server-issued row identity token.
+    for index, row, preview, endpoint, non_key, has_token, token_str in pending:
+        if not has_token or not token_str:
+            continue
+        match = next(
+            (si for si, sk in enumerate(stored_keys)
+             if si not in used and hmac.compare_digest(sk.token, token_str)
+             and _fallback_matches_row(sk, preview, endpoint, non_key)),
+            None,
+        )
+        if match is not None:
+            used.add(match)
+            resolved.add(index)
+            row["api_key"] = stored_keys[match].raw_key
 
-    _run_pass(lambda sk, _model, non_key: sk.non_key_fields == non_key, exact=True)
-    _run_pass(lambda sk, model, _non_key: sk.model == model)
-    _run_pass(lambda _sk, _model, _non_key: True)
+    # Pass 2: resolve tokenless rows only when a single distinct stored key exists for (endpoint, preview).
+    for index, row, preview, endpoint, non_key, has_token, _token_str in pending:
+        if has_token or index in resolved:
+            continue
+        all_cands = [
+            si for si, sk in enumerate(stored_keys)
+            if _fallback_matches_row(sk, preview, endpoint, non_key)
+        ]
+        distinct = {stored_keys[si].raw_key for si in all_cands}
+        if len(distinct) > 1:
+            ambiguous.add(index)
+            continue
+        match = next((si for si in all_cands if si not in used), None)
+        if match is not None:
+            used.add(match)
+            resolved.add(index)
+            row["api_key"] = stored_keys[match].raw_key
 
-    for index, _row, _preview, _endpoint, _model, _non_key in pending:
+    for index, _row, _preview, _endpoint, _non_key, _has_token, _token_str in pending:
         if index in resolved:
             continue
         if index in ambiguous:
             raise _bad_request(
                 f"{label}: fallback {index + 1} matches multiple stored API keys ambiguously; "
-                "re-enter the fallback API key."
+                "reload the route before editing its fallbacks."
             )
         raise _bad_request(
-            f"{label}: fallback {index + 1} cannot reuse a redacted API key after a provider or endpoint change; "
-            "re-enter the fallback API key."
+            f"{label}: fallback {index + 1} no longer matches a saved key. Reload the route and try again."
         )
     return result
 
@@ -361,7 +394,7 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
             row[field] = value
     if isinstance(entry.get("fallback_providers"), list):
         row["fallback_providers"] = _restore_fallback_providers(
-            label, entry["fallback_providers"], source.get("fallback_providers"),
+            label, entry["fallback_providers"], source.get("fallback_providers"), _text(source, "name"),
         )
     key = entry.get("api_key")
     if is_redacted_credential_preview(key):

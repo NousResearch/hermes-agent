@@ -460,7 +460,7 @@ def test_duplicate_fallback_endpoints_match_safely_and_fail_closed_when_ambiguou
     fbs = shown["fallback_providers"]
     assert fbs[0]["api_key"] == fbs[1]["api_key"]  # both collapse to «redacted:***»
 
-    # Reorder succeeds unambiguously via exact (provider, base_url, model) match.
+    # Reordering keeps the key attached to its original row.
     resp = client.put("/api/delegation/backends/model_map?profile=work", json={
         "options": [{**shown, "original_name": "fast", "fallback_providers": [fbs[1], fbs[0]]}],
     })
@@ -468,7 +468,7 @@ def test_duplicate_fallback_endpoints_match_safely_and_fail_closed_when_ambiguou
     stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
     assert [(f["model"], f["api_key"]) for f in stored_fbs] == [("m2", "${K2}"), ("m1", "${K1}")]
 
-    # Changing only ONE model while the other stays exact resolves the remaining stored key unambiguously.
+    # The row identity survives a model edit.
     shown = resp.json()["model_map"]["options"][0]
     fbs = shown["fallback_providers"]
     resp = client.put("/api/delegation/backends/model_map?profile=work", json={
@@ -479,13 +479,25 @@ def test_duplicate_fallback_endpoints_match_safely_and_fail_closed_when_ambiguou
     stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
     assert [(f["model"], f["api_key"]) for f in stored_fbs] == [("m2", "${K2}"), ("m3", "${K1}")]
 
-    # Changing BOTH models simultaneously when previews collide is ambiguous -> fail closed.
+    # Changing BOTH models simultaneously succeeds via server-issued row identity and strips it before saving.
     shown = resp.json()["model_map"]["options"][0]
     fbs = shown["fallback_providers"]
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast",
+                     "fallback_providers": [{**fbs[0], "model": "m4"}, {**fbs[1], "model": "m5"}]}],
+    })
+    assert resp.status_code == 200, resp.text
+    stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
+    assert [(f["model"], f["api_key"]) for f in stored_fbs] == [("m4", "${K2}"), ("m5", "${K1}")]
+    assert all("_fallback_key_id" not in f for f in stored_fbs)
+
+    # Without row identity, colliding previews at the same endpoint fail closed instead of guessing.
+    shown = resp.json()["model_map"]["options"][0]
+    fbs = [{k: v for k, v in fb.items() if k != "_fallback_key_id"} for fb in shown["fallback_providers"]]
     before = (work / "config.yaml").read_text(encoding="utf-8")
     ambig = client.put("/api/delegation/backends/model_map?profile=work", json={
         "options": [{**shown, "original_name": "fast",
-                     "fallback_providers": [{**fbs[0], "model": "m4"}, {**fbs[1], "model": "m5"}]}],
+                     "fallback_providers": [{**fbs[0], "model": "m6"}, {**fbs[1], "model": "m7"}]}],
     })
     assert ambig.status_code == 400
     assert (work / "config.yaml").read_text(encoding="utf-8") == before
@@ -525,7 +537,8 @@ def test_duplicate_fallback_endpoints_match_safely_and_fail_closed_when_ambiguou
     stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
     assert [f["api_key"] for f in stored_fbs] == ["synthetic-bravo-token-2222", "synthetic-alpha-token-1111"]
 
-    # 4) Identical (provider, base_url, model) with DIFFERENT keys and COLLIDING previews fails closed.
+    # 4) Identical (provider, base_url, model) with DIFFERENT keys and COLLIDING previews:
+    #    reorders safely with server-issued row identity, and fails closed if row identity is stripped.
     _write_work_routes(work, [{
         "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
         "fallback_providers": [
@@ -535,9 +548,90 @@ def test_duplicate_fallback_endpoints_match_safely_and_fail_closed_when_ambiguou
     }])
     shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
     fbs = shown["fallback_providers"]
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast", "fallback_providers": [fbs[1], fbs[0]]}],
+    })
+    assert resp.status_code == 200, resp.text
+    stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
+    assert [f["api_key"] for f in stored_fbs] == ["${K2}", "${K1}"]
+    assert all("_fallback_key_id" not in f for f in stored_fbs)
+
+    shown = resp.json()["model_map"]["options"][0]
+    fbs_no_id = [{k: v for k, v in fb.items() if k != "_fallback_key_id"} for fb in shown["fallback_providers"]]
     before = (work / "config.yaml").read_text(encoding="utf-8")
     ambig_dup = client.put("/api/delegation/backends/model_map?profile=work", json={
-        "options": [{**shown, "original_name": "fast", "fallback_providers": [fbs[1], fbs[0]]}],
+        "options": [{**shown, "original_name": "fast", "fallback_providers": [fbs_no_id[1], fbs_no_id[0]]}],
     })
     assert ambig_dup.status_code == 400
     assert (work / "config.yaml").read_text(encoding="utf-8") == before
+
+
+def test_deleting_colliding_fallback_and_editing_remaining_model_keeps_original_key(client, homes, monkeypatch):
+    """Deleting a same-endpoint colliding-preview row and renaming the remaining row's model to the deleted
+    row's model must keep the surviving row's original key (never transplant the deleted row's key), strip
+    the opaque row identity before saving, and fail closed when row identity is missing, forged, or reused."""
+    _root, work = homes
+    (work / ".env").write_text("K1=synthetic-k1-val\nK2=synthetic-k2-val\n", encoding="utf-8")
+    monkeypatch.setenv("K1", "synthetic-k1-val")
+    monkeypatch.setenv("K2", "synthetic-k2-val")
+
+    _write_work_routes(work, [{
+        "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+        "fallback_providers": [
+            {"provider": "custom", "model": "m1", "base_url": "https://gw.example/v1", "api_key": "${K1}"},
+            {"provider": "custom", "model": "m2", "base_url": "https://gw.example/v1", "api_key": "${K2}"},
+        ],
+    }])
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    fbs = shown["fallback_providers"]
+    assert fbs[0]["api_key"] == fbs[1]["api_key"]
+    assert isinstance(fbs[0].get("_fallback_key_id"), str) and fbs[0]["_fallback_key_id"]
+    assert isinstance(fbs[1].get("_fallback_key_id"), str) and fbs[1]["_fallback_key_id"]
+    assert fbs[0]["_fallback_key_id"] != fbs[1]["_fallback_key_id"]
+    for forbidden in ("${K1}", "${K2}", "synthetic-k1-val", "synthetic-k2-val"):
+        assert forbidden not in str(shown)
+
+    # Without row identity, deleting row 1 and renaming row 0's model to m2 must fail closed (not copy ${K2}).
+    before = (work / "config.yaml").read_text(encoding="utf-8")
+    row0_no_id = {k: v for k, v in fbs[0].items() if k != "_fallback_key_id"}
+    ambig = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast",
+                     "fallback_providers": [{**row0_no_id, "model": "m2"}]}],
+    })
+    assert ambig.status_code == 400
+    assert (work / "config.yaml").read_text(encoding="utf-8") == before
+
+    # An invalid row ID must not fall back to guessing from the model.
+    for invalid in (None, "é", 1):
+        invalid_save = client.put("/api/delegation/backends/model_map?profile=work", json={
+            "options": [{**shown, "fallback_providers": [{**fbs[0], "_fallback_key_id": invalid}]}],
+        })
+        assert invalid_save.status_code == 400
+        assert (work / "config.yaml").read_text(encoding="utf-8") == before
+
+    # Forged / unknown row identity fails closed.
+    forged = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast",
+                     "fallback_providers": [{**fbs[0], "_fallback_key_id": "forged-token", "model": "m2"}]}],
+    })
+    assert forged.status_code == 400
+    assert (work / "config.yaml").read_text(encoding="utf-8") == before
+
+    # Duplicating the same row identity across two rows fails closed.
+    duped = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast",
+                     "fallback_providers": [fbs[0], {**fbs[0], "model": "m2"}]}],
+    })
+    assert duped.status_code == 400
+    assert (work / "config.yaml").read_text(encoding="utf-8") == before
+
+    # With server-issued row identity, deleting row 1 (m2/${K2}) and editing row 0 (m1 -> m2) keeps ${K1}.
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast",
+                     "fallback_providers": [{**fbs[0], "model": "m2"}]}],
+    })
+    assert resp.status_code == 200, resp.text
+    stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
+    assert stored_fbs == [{
+        "provider": "custom", "model": "m2", "base_url": "https://gw.example/v1", "api_key": "${K1}",
+    }]

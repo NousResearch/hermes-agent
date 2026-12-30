@@ -343,7 +343,7 @@ def test_container_mounts_keep_the_spelling_of_the_setting(docker, make_env, lay
 def test_real_paths_are_the_containers_own_answers(docker, make_env, monkeypatch):
     env = make_env()
     asked = ["/root/.netrc", "/root/loop", "/root/my docs"]
-    seen, answer = [], subprocess.CompletedProcess([], 0, "/data/ne trc\0\0/root/my docs\0", "")
+    seen, answer = [], subprocess.CompletedProcess([], 0, "/root/.netrc\0/data/ne trc\0/root/loop\0\0/root/my docs\0/root/my docs\0", "")
 
     def answered(cmd, **kwargs):
         if any("\0" in arg or "\ud800" in arg for arg in cmd):
@@ -357,7 +357,7 @@ def test_real_paths_are_the_containers_own_answers(docker, make_env, monkeypatch
     assert seen == [(["/usr/bin/docker", "exec", "-w", "/", env._container_id], asked, True)]
     assert env.real_paths(["/a\0b"]) == {} and env.real_paths(["/a\ud800b"]) == {}
     for answer in (subprocess.CompletedProcess([], 1, "/x\0/x\0/x\0", "gone"), subprocess.CompletedProcess([], 0, "/x\0", "")):
-        assert env.real_paths(asked) == {}  # it failed; not one answer per path
+        assert env.real_paths(asked) == {}  # it failed; half an answer
     seen.clear()
     env._container_id = None
     assert env.real_paths(asked) == {} and not seen
@@ -381,13 +381,20 @@ def test_real_paths_script_follows_links(docker, make_env, tmp_path, monkeypatch
     (tmp_path / ".netrc").symlink_to(tmp_path / "data" / "ne trc")
     (tmp_path / ".ssh").symlink_to(tmp_path / "missing" / "keys")
     (tmp_path / "loop").symlink_to("loop")
+    (tmp_path / "gone").symlink_to("data/gone")
+    for name in ("profiles/my work", "profiles/.staged", "empty"):
+        (tmp_path / name / "auth").mkdir(parents=True)
+    (tmp_path / "profiles" / "my work" / "auth.json").symlink_to("../../data/ne trc")
+    (tmp_path / "link").symlink_to("profiles")
     env = make_env()
-    asked = [str(tmp_path / name) for name in (".netrc", "report.pdf", ".ssh", "loop", "data", "my docs")]
+    asked = [str(tmp_path / name) for name in (".netrc", "report.pdf", ".ssh", "loop", "data", "gone")]
     monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: _real_run(cmd[5:], **kwargs))
     real = str(tmp_path.resolve())
     assert env.real_paths(asked) == {
-        asked[0]: f"{real}/data/ne trc", asked[1]: f"{real}/report.pdf", asked[4]: f"{real}/data",
-        asked[5]: f"{real}/my docs"}
+        asked[0]: f"{real}/data/ne trc", asked[4]: f"{real}/data", asked[5]: f"{real}/data/gone"}  # nothing for what is not there
+    assert env.real_paths([f"{tmp_path}/{name}/" for name in ("link", "missing", "empty/auth")], ["auth.json", "auth"]) == {
+        f"{tmp_path}/link/my work/auth.json": f"{real}/data/ne trc", f"{tmp_path}/link/my work/auth": f"{real}/profiles/my work/auth",
+        f"{tmp_path}/link/.staged/auth": f"{real}/profiles/.staged/auth"}
 
 
 @pytest.mark.parametrize("started_with, homes", [

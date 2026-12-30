@@ -1,5 +1,6 @@
 """A reply that names a home credential store in prose must neither upload it nor lose the name (#154893)."""
 
+import contextlib
 import json
 import os
 import posixpath
@@ -413,28 +414,46 @@ class _MountedSandbox:
     _created_homes = DockerEnvironment._created_homes
     _container_id, _inspected_mounts = "own", ("", None)
 
-    def __init__(self, files, mounts, link="", answers=True, home=None):
+    def __init__(self, files, mounts, link="", answers=True, home=None, closed=(), slow=False):
+        self.closed, self.slow = closed, slow  # folders only the container's root can read; no time to go through folders
+        for folder in closed:
+            folder.chmod(0)
         self._init_env_values, self._run_env_values, self._inspected_homes = {}, {"HOME": home} if home else {}, ("own", [], 0.0)
         self.files, self.link, self.answers, self.asked = {*files, link}, link, answers, 0
         self._all_run_args = [arg for spec in mounts for arg in ("-v", spec)]
 
-    def real_paths(self, paths):
+    @contextlib.contextmanager
+    def _as_root(self):
+        for folder in self.closed:
+            folder.chmod(0o700)
+        yield
+        for folder in self.closed:
+            folder.chmod(0)
+
+    def _on_host(self, path):
+        mounts = sorted(((Path(c), Path(h)) for h, c in self.container_mounts() if h), key=lambda m: -len(m[0].parts))
+        return next((h / path.relative_to(c) for c, h in mounts if path.is_relative_to(c)), None)
+
+    def real_paths(self, paths, below=()):
         """``readlink -f`` in the container: the target of a link is looked up in its mounts again."""
         self.asked += 1
-        if any("\0" in path for path in paths):
+        if any("\0" in path or (self.slow and path.endswith("/")) for path in paths):
             return {}  # no process starts with such an argument
-        mounts = sorted(((Path(c), Path(h)) for h, c in self.container_mounts() if h), key=lambda m: -len(m[0].parts))
 
         def real(path, hops=0):
             for depth in range(2, len(path.parts) + 1):
                 at = Path(*path.parts[:depth])
-                on_host = next((h / at.relative_to(c) for c, h in mounts if at == c or c in at.parents), None)
+                on_host = self._on_host(at)
                 if on_host is not None and on_host.is_symlink():
                     to = posixpath.normpath(posixpath.join(at.parent, os.readlink(on_host), *path.parts[depth:]))
                     return real(Path(to), hops + 1) if hops < 40 else ""
             return path.as_posix()
 
-        return {path: to for path in paths if (to := real(Path(path)))} if self.answers else {}
+        with self._as_root():
+            for folder in [path for path in paths if path.endswith("/")]:
+                at = self._on_host(Path(real(Path(folder))))
+                paths = [*paths, *(f"{folder}{p.name}/{rel}" for p in (at.iterdir() if at and at.is_dir() else ()) for rel in below)]
+            return {path: to for path in paths if (to := real(Path(path)))} if self.answers else {}
 
     def fetch_realpath(self, path):
         return self.link if path == "/tmp/link.txt" else path
@@ -531,7 +550,11 @@ def linked(home, inferred, sandbox, monkeypatch):
     # the profile names are in the folder the link leads to
     ("default", "/root", {"home/.hermes": "/data/hermes"}, "hermes/profiles/work/auth.json"),
     ("default", "/root", {"home/.hermes/profiles": "/data/profiles"}, "profiles/work/home/.netrc"),
+    ("default", "/root", {"home/.hermes/profiles": "/data/profiles"}, "profiles/name/auth.json"),
     ("session_old", "/workspace", {"workspace/.hermes": "/data/hermes"}, "hermes/profiles/work/auth.json"),
+    ("default", "/root", {"home/.hermes/profiles": "/workspace/p", "workspace/p": "/data/profiles"}, "profiles/work/auth.json"),
+    ("default", "/root", {"home/.hermes/profiles": "/data/p", "../../../dotfiles/p/work/auth.json": "/data/netrc"},
+     "netrc"),  # a second link behind the first
 ])
 def test_sandbox_credentials_linked_to_a_container_path_are_refused(linked, name, container_home, links, secret):
     """A link made inside the container names a container path, which is another place on this machine."""
@@ -545,6 +568,30 @@ def test_sandbox_credentials_linked_to_a_container_path_are_refused(linked, name
     assert validate_media_delivery_path(str(dotfiles / secret)) is None
     assert validate_media_delivery_path(str(dotfiles / "report.pdf")) == str(dotfiles / "report.pdf")
     assert validate_media_delivery_path(str(beside)) == (None if "home/.ssh" in links else str(beside))
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("closed", ["home", "home/.hermes", "home/.hermes/profiles", "home/.hermes/profiles/work"])
+@pytest.mark.parametrize("link, target, kept", [
+    ("auth.json", "/data/netrc", [("dotfiles", "notes.txt"), ("keys", "rsa")]),
+    ("home/.ssh", "/data/keys", [("dotfiles", "notes.txt"), ("dotfiles", "netrc")]),
+])
+def test_a_container_folder_closed_to_the_gateway_can_hold_a_link(linked, closed, link, target, kept):
+    """The container's root made it private: this machine cannot tell what is in there, nor name the profiles."""
+    run, _dotfiles, sandboxes = linked
+    folder = sandboxes / "default" / closed
+    try:
+        assert run({f"home/.hermes/profiles/work/{link}": target},
+                   ["/data/notes.txt", "/data/netrc", "/data/keys/id_rsa"], closed=[folder]) == kept
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.platforms("posix")
+def test_too_many_profiles_do_not_cost_the_other_answers(linked):
+    run, _dotfiles, _sandboxes = linked
+    links = {"home/.hermes/profiles": "/data/profiles", "home/.netrc": "/data/netrc"}
+    assert run(links, ["/data/netrc", "/data/notes.txt"], slow=True) == [("dotfiles", "notes.txt")]
 
 
 @pytest.mark.platforms("posix")

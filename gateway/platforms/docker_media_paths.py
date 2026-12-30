@@ -416,7 +416,8 @@ def _credential_stores(homes: list[Path], mounts: list[tuple[Path, Path]]) -> li
 
 
 def _on_link(path: Path, mounts: list[tuple[Path, Path]]) -> bool:
-    """True when this machine sees a symlink on container ``path`` in one of the ``mounts`` that hold it."""
+    """True when this machine sees a symlink on container ``path`` in one of the ``mounts`` that hold it, or cannot
+    tell: a root container's private folder is closed to this process."""
     for host, container in mounts:
         at = str(host)
         for name in path.parts[len(container.parts):] if container in path.parents else ():
@@ -424,6 +425,8 @@ def _on_link(path: Path, mounts: list[tuple[Path, Path]]) -> bool:
             try:
                 if stat.S_ISLNK(os.lstat(at).st_mode):
                     return True
+            except PermissionError:
+                return True
             except (OSError, ValueError):  # missing; ValueError: a configured home or folder no file name can spell
                 break
     return False
@@ -432,16 +435,24 @@ def _on_link(path: Path, mounts: list[tuple[Path, Path]]) -> bool:
 def _container_link_targets(env, homes: list[Path]) -> list[Path]:
     """Host places the credential stores of running container ``env`` lead to through links, as the container follows
     them: a link made in there has a container path as its target, which is another place on this machine. The
-    container is asked, and only about paths this machine sees a link on in one of its folders. A container that is
-    gone cannot be asked and no host path says what it mounted: its links lead where this machine follows them."""
+    container is asked, and only about paths this machine sees a link on, or may not look at, in one of its folders.
+    A container that is gone cannot be asked and no host path says what it mounted: its links lead where this machine
+    follows them."""
     seen = [(host, _container_path(str(container))) for host, container in live_container_mounts(env)]
     mounts = [(host, container) for host, container in seen if host is not None]
     profiles = [home / ".hermes" / "profiles" for home in homes]  # a link there hides the names from this machine
     linked = [spelled for path in (*_credential_stores(homes, mounts), *profiles)
               if "\0" not in (spelled := path.as_posix()) and _on_link(path, mounts)]  # a NUL in the configured home
+    # Looked up with a name in there, whatever it is: that also fails when only the folder itself is closed.
+    unlisted = [f"{spelled}/" for path in profiles
+                if "\0" not in (spelled := path.as_posix()) and _on_link(path / "name", mounts)]
+    below = [store.relative_to("/.hermes").as_posix() for store in _credential_stores([Path("/")], [])
+             if Path("/.hermes") in store.parents]  # the stores of one profile; the container knows the profiles
     ask = getattr(env, "real_paths", None)  # only the Docker backend has links this machine reads another way
     led: list[Path] = []
-    for path, to in ((Path(p), Path(real)) for p, real in (ask(linked).items() if ask and linked else ())):
+    # Asked apart: going through many profiles can run into the time limit, and must not cost the other answers.
+    answers = {**(ask(linked) if linked else {}), **(ask(unlisted, below) if unlisted else {})} if ask else {}
+    for path, to in ((Path(p), Path(real)) for p, real in answers.items()):
         holding = [(host, container) for host, container in seen if container == to or container in to.parents]
         deepest = max((len(container.parts) for _, container in holding), default=0)  # a named volume hides what is below
         at = [host.joinpath(*to.parts[len(container.parts):]) for host, container in holding

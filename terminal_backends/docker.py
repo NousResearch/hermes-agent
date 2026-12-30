@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from itertools import pairwise
 from pathlib import Path
 from typing import Optional
@@ -1416,20 +1417,26 @@ class DockerEnvironment(BaseEnvironment):
         self._inspected_homes = (container_id, homes, time.monotonic() + _HOMES_RETRY_S)
         return homes or []
 
-    def real_paths(self, paths: list[str]) -> dict[str, str]:
-        """Where the running container's own links lead each of ``paths`` (``readlink -f`` in there). One bounded
-        ``docker exec`` beside the session: ``execute`` would move its cwd and start a container that is gone
-        again. A container that is gone or does not answer gives no answers. ``-w /`` as in ``_run_bash``."""
+    def real_paths(self, paths: list[str], below: Iterable[str] = ()) -> dict[str, str]:
+        """Where the running container's own links lead each of ``paths`` that is there (``readlink -f`` in there).
+        One that ends in ``/`` stands for the paths ``below`` in every folder in it, for a folder this process
+        cannot list. One bounded ``docker exec`` beside the session: ``execute`` would move its cwd and start a
+        container that is gone again. A container that is gone or does not answer gives no answers. ``-w /`` as in
+        ``_run_bash``."""
         container_id = self._container_id  # read once: cleanup on another thread sets it to None
         if not container_id or not paths:
             return {}
-        script = 'for p; do printf "%s\\0" "$(readlink -f -- "$p" 2>/dev/null)"; done'
+        # The shell's own tests come first: a readlink process for each path takes seconds with many profiles.
+        script = (
+            'real() { if [ -e "$1" ] || [ -L "$1" ]; then printf "%s\\0%s\\0" "$1" "$(readlink -f -- "$1" 2>/dev/null)"; fi; }; '
+            'for p; do case "$p" in */) for d in "$p"*/ "$p".[!.]*/; do '
+            f'for b in {shlex.join(below)}; do real "$d$b"; done; done;; *) real "$p";; esac; done')
         result = _docker_query(
             [self._docker_exe, "exec", "-w", "/", container_id, "sh", "-c", script, "sh", *paths], timeout=5,
             fail="docker exec readlink failed: %s", nonzero="docker exec readlink returned %d: %s",
             exc_types=(subprocess.TimeoutExpired, OSError, ValueError))  # ValueError: a path no argument can spell
         answers = result.stdout.split("\0")[:-1] if result is not None else []
-        return {path: real for path, real in zip(paths, answers) if real.startswith("/")} if len(answers) == len(paths) else {}
+        return {path: real for path, real in zip(answers[::2], answers[1::2]) if real.startswith("/")}
 
     def _container_network_mode(self, container_id: str) -> Optional[str]:
         """``HostConfig.NetworkMode`` of a container, or ``None`` when inspection fails (callers

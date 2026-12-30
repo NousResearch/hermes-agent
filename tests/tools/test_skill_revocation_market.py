@@ -112,6 +112,14 @@ def test_refresh_in_background_runs_without_hub_lock_for_shipped_skill(tmp_path,
     assert online.hits == 1
 
 
+def test_a_refresh_that_names_no_skill_looks_through_the_skill_folders(tmp_path, online):
+    home = tmp_path / "agent-with-skill"
+    _write_skill(home, "shipped")
+    sr.refresh_in_background(home)
+    _join_refresh()
+    assert online.hits == 1
+
+
 def test_refresh_in_background_runs_for_catalog_repo_and_skips_empty_profile(tmp_path, online):
     empty = tmp_path / "empty"
     (empty / "skills").mkdir(parents=True)

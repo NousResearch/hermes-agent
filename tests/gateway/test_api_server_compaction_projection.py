@@ -6,7 +6,7 @@ from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
 from agent.compaction.ui.display import project_compaction_message_for_display
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     HISTORICAL_TASK_HEADING,
     SUMMARY_PREFIX,

@@ -288,6 +288,10 @@ def _filter_read_blocked_search_results(result, paths: ResultPaths) -> int:
         result.files = [f for f in result.files if _allowed(f)]
     if getattr(result, "counts", None):
         result.counts = {f: c for f, c in result.counts.items() if _allowed(f)}
+    if getattr(result, "zero_match_hints", None):
+        # A hint is steering text, not a result row: a denied hit leaves it silently (no
+        # "_omitted" line), or a match count that tracks a guess would still be an oracle.
+        result.drop_hint_paths(paths.blocked)
     return omitted
 
 
@@ -726,6 +730,8 @@ def _unread_reply(result, result_dict: dict, path: str, resolved_str: str, task_
     err = result_dict.get("error") or ""
     if isinstance(err, str) and err.startswith("File not found:"):
         result_dict.update(expired_archive_fields(path))
+        if "\n\n" in err:  # a missing-folder note: a cached miss rechecks only the file, so the note could go stale
+            return json.dumps(result_dict, ensure_ascii=False)
         _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
     if err or result_dict.get("is_binary"):
         return json.dumps(result_dict, ensure_ascii=False)

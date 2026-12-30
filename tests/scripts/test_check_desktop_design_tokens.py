@@ -509,3 +509,24 @@ def test_tailwind_has_variants_are_flagged_outside_comments():
 def test_a_nonzero_transition_on_every_element_is_flagged(css, flagged):
     found = GUARD.universal_transition_findings("styles.css", css)
     assert [f.kind for f in found] == (["universal-transition"] if flagged else [])
+
+
+def test_returning_to_the_window_does_not_restyle_the_whole_app():
+    """Every return to the window re-hovers the root and clears the pause flag on it. A universal :hover
+    rule that reaches the root, a :hover on the chat pane that styles something inside it, or a paused
+    rule ending in an attribute that thousands of elements carry, turns that into a restyle of the
+    whole window: a freeze of a second or more in a long chat."""
+    slow = []
+    for path in GUARD.css_files(GUARD.SRC):
+        for block in GUARD.parse_css(path.read_text(encoding="utf-8")).walk():
+            if not block.is_rule or "@keyframes" in block.prelude:
+                continue
+            for selector in GUARD._effective_selectors(block):
+                *ancestors, subject = GUARD._split_compounds(selector)
+                if (
+                    (not ancestors and subject in ("*:hover", ":hover"))
+                    or any("[data-chat-surface]" in part and ":hover" in part for part in ancestors)
+                    or ("[data-renderer-animations-paused]" in selector and "[data-slot" in subject)
+                ):
+                    slow.append(f"{path.name}:{block.line} {selector}")
+    assert slow == []

@@ -9,7 +9,7 @@ description: "The native Hermes desktop app and browser Webapp — chat with str
 
 The Hermes desktop app is a native app built around the **same** agent you get from the CLI and the gateway: same config, same API keys, same sessions, same skills, same memory. It drives the same Hermes Agent core through a graphical workspace. Everything you configure in the terminal carries over, and everything you do in the app shows up back in the CLI.
 
-It runs on **macOS (Apple Silicon), Windows, and Linux**. Packaged bundles cover macOS (DMG/ZIP) and Windows (Microsoft Store and `.appinstaller` MSIX). Linux AppImages are built on canary and opt-in `--with linux` stable releases, but no download page lists them yet. [Platform Support](../getting-started/platform-support.md) lists the OS versions each bundle requires and the installers to use on other systems.
+It runs on **macOS (Apple Silicon), Windows, and Linux**. Packaged bundles cover macOS (DMG/ZIP) and Windows (Microsoft Store and `.appinstaller` MSIX). Linux AppImages come with [Canary](../getting-started/updating.md#canary-nightly-builds) and with Stable releases that include Linux. [Platform Support](../getting-started/platform-support.md) lists the OS versions each bundle requires and the installers to use on other systems.
 
 :::tip[Which interface is which?]
 Hermes ships several front ends that all talk to the same agent and share state:
@@ -62,7 +62,10 @@ stays visible when sessions are hidden. Sessions appear only in Chats; other glo
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
 Enabled plugins that contribute pages appear beneath Routines in the rail.
-Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
+Select a page to open it; when you return to Chats you land back in the conversation you left,
+on the same machine and agent. If you were working in a split or a stacked tab, Chats brings that
+conversation back to the front for as long as its tab is open; a tab you closed stays closed, and
+choosing a different chat replaces it. Use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
 live in Pinned and are not duplicated under their agents; pinned rows show the agent name, while
 rows under an agent show age.
 Drag the line under Pinned (or focus it and use the arrow keys, Home and End) to give Pinned more or
@@ -341,6 +344,8 @@ Changing any of these values invalidates only that agent's disk-discovery cache 
 
 With **Group by → Projects**, each project row previews its three most recent sessions. A project with more ends in a **Show all N sessions** row that expands the rest in place; the sidebar menu's **Show all sessions** toggle removes the preview cap for every project at once.
 
+In Advanced mode, a new chat's composer carries a **project tab** on its top-left edge. It shows the project and folder the chat will start in. Open it to search your projects, create one (name and folder), open a folder (which joins the project that already holds it, or makes a new one named after it), or choose **No project**. The list, and the folders you browse, are those of the machine and agent the chat is for. Choosing keeps the message you were writing. The tab leaves with the first message: it never moves a chat that has started. It sets where the agent starts working, not what it may reach. Use approvals or a sandboxed terminal backend for that.
+
 To reorder projects, drag a project row onto another, or use **Move up** / **Move down** in the project's menu. The order is saved per agent.
 
 #### Choosing a model
@@ -356,6 +361,8 @@ The **microphone** is dictation; hover it and the other voice toggles fan out ab
 - **Mid-chat switches reset the prompt cache.** Switching the model inside a live chat means the next message re-reads the whole conversation at full input price (provider prompt caches are keyed to the model). Fine occasionally; on a long chat, a fresh chat on the new model is often cheaper than bouncing back and forth.
 
 #### Subagent models and limits
+
+If Desktop can’t refresh a running subagent’s status, **Subagent updates delayed** shows how long updates have been delayed. Desktop retries automatically while the pane is visible, backing off to once a minute. Select **Refresh** to try immediately. A delay doesn’t mean the subagent has stopped.
 
 Open **Settings → Model → Subagents** to choose a delegated agent's provider and model and adjust its turn limit, concurrency, timeout, and reasoning effort. Provider and model dropdowns have separate labeled rows, with controls aligned to the right on wide windows and stacked below their labels on narrow windows. The catalog and saved changes belong to the agent selected under **Applies to**.
 
@@ -514,7 +521,7 @@ desktop:
     - "--js-flags=--expose-gc"
 ```
 
-The pre-window reader is a small YAML subset, not the full parser the rest of Hermes uses, because it has to run before the app loads anything. Other indentations are valid YAML but are ignored here; when that happens the app logs `desktop.electron_flags / desktop.renderer_max_old_space_mb were ignored` at startup and launches with Chromium's defaults.
+The pre-window reader is a small YAML subset, not the full parser the rest of Hermes uses, because it has to run before the app loads anything. Comments and blank lines are fine, but other indentations are valid YAML that this reader ignores. When that happens the app logs `desktop.electron_flags / desktop.renderer_max_old_space_mb were ignored` at startup and launches without them, so the window still gets `--heap-growing-percent=50`.
 
 ### Settings & onboarding
 
@@ -1118,7 +1125,7 @@ clearing the entry — the latch resets and the next boot dials fresh.
 
 The build downloads the Electron runtime (~114&nbsp;MB) from `github.com/electron/electron/releases`. If the installer hangs on the **Build desktop app** step with the live output repeating `retrying attempt=…`, GitHub is being blocked or throttled on your network (firewall, proxy, or region).
 
-The build does not fall back to a mirror on its own and does not retry a failed download: a build that fails for any reason leaves the previous app untouched (stage-and-swap, see [Updating](../getting-started/updating.md#what-happens-during-an-update)), the update itself fails, and `hermes desktop --build-only --force-build` (or the next `hermes update`) runs the build again. If the failure was a corrupt cached Electron zip, delete it from `@electron/get`'s cache (`~/.cache/electron/` on Linux, `~/Library/Caches/electron/` on macOS, `%LOCALAPPDATA%\electron\Cache` on Windows) before rebuilding. `@electron/get` SHASUM-checks every download, but the checksums come from the same host, so a mirror you point it at is trusted for both.
+The build does not fall back to a mirror on its own and does not retry a failed download: a build that fails for any reason leaves the previous app untouched (stage-and-swap, see [Updating](../getting-started/updating.md#what-happens-during-an-update)), the update itself fails, and `hermes desktop --build-only --force-build` (or the next `hermes update`) runs the build again. If the failure was a corrupt cached Electron zip, delete it from `@electron/get`'s cache (`~/.cache/electron/` on Linux, `~/Library/Caches/electron/` on macOS, `%LOCALAPPDATA%\electron\Cache` on Windows) before rebuilding. The Electron zip is checked against the SHA-256 list inside the lock-pinned `electron` npm package, so a mirror has to serve the original release files. If yours serves its own Electron build on purpose, set `electron_use_remote_checksums=1` (lower case) as well: the checksums then come from the mirror, which is trusted for both.
 
 To **use a mirror** (e.g. a corporate one, or `npmmirror.com`, the de-facto Electron community mirror), set `ELECTRON_MIRROR` before installing or rebuild manually — the build honors it and never overrides one you've set:
 

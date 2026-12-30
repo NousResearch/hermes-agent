@@ -366,7 +366,7 @@ export function ProjectOverviewRow({
           ? { ariaLabel: s.projects.toggle(project.label, !open), onToggle: toggleOpen, open }
           : undefined
       }
-      totals={{ costUsd: project.totalCostUsd ?? 0, tokens: project.totalTokens ?? 0 }}
+      totals={{ tokens: project.totalTokens ?? 0 }}
     />
   )
 

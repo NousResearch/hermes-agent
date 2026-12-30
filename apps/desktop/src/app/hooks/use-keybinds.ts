@@ -9,6 +9,7 @@ import { setTerminalTakeover } from '@/app/right-sidebar/store'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { appViewForPath, isOverlayView } from '@/app/routes'
+import { settingsEntryRoute } from '@/app/settings/last-page'
 import { focusSettingsPageSearch } from '@/app/settings/page-search-focus'
 import { goBack, historyForward } from '@/app/shell/history-position'
 import { togglePaneReveal } from '@/components/pane-shell'
@@ -440,7 +441,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       toggleCommandPalette()
     },
     'nav.commandCenter': deps.toggleCommandCenter,
-    'nav.settings': () => navigate(SETTINGS_ROUTE),
+    'nav.settings': () => navigate(settingsEntryRoute(location)),
     'nav.profiles': () => navigate(PROFILES_ROUTE),
     'nav.capabilities': () => navigateToWorkspacePage(navigate, CAPABILITIES_ROUTE),
     'nav.messaging': () => navigateToWorkspacePage(navigate, MESSAGING_ROUTE),
@@ -633,6 +634,38 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }, [])
 
   useEffect(() => {
+    // Main claims plain F11 for fullscreen on Windows/Linux. The renderer owns
+    // it instead whenever a saved binding wants it, a recording is in flight,
+    // or the focused terminal is typing — otherwise F11 would be stolen from
+    // all three. Focus moves are the only way the terminal case changes.
+    const updateF11Ownership = () => {
+      const hasF11Binding = $comboIndex.get().has('f11')
+      const terminalFocused = isFocusWithin('[data-interactive-terminal]')
+
+      window.hermesDesktop?.setF11ShortcutActive?.(hasF11Binding || $capture.get() !== null || terminalFocused)
+    }
+
+    const stopBindings = $comboIndex.subscribe(updateF11Ownership)
+    const stopCapture = $capture.subscribe(updateF11Ownership)
+
+    document.addEventListener('focusin', updateF11Ownership)
+    document.addEventListener('focusout', updateF11Ownership)
+    window.addEventListener('focus', updateF11Ownership)
+    window.addEventListener('blur', updateF11Ownership)
+    updateF11Ownership()
+
+    return () => {
+      stopBindings()
+      stopCapture()
+      document.removeEventListener('focusin', updateF11Ownership)
+      document.removeEventListener('focusout', updateF11Ownership)
+      window.removeEventListener('focus', updateF11Ownership)
+      window.removeEventListener('blur', updateF11Ownership)
+      window.hermesDesktop?.setF11ShortcutActive?.(false)
+    }
+  }, [])
+
+  useEffect(() => {
     // The Linux main process forwards Ctrl/Cmd+F because some compositors grab
     // it before the renderer sees the keydown (#81727). Run the registered
     // action, so the IPC path and the chord share one Settings-aware handler.
@@ -642,7 +675,19 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }, [])
 
   useEffect(() => {
-    const stopF12Shortcut = window.hermesDesktop?.onF12Shortcut?.(input => {
+    // Main echoes a shortcut the focused surface could not deliver to this
+    // window: F12 Chromium claims, and plain F11 a preview guest holds while
+    // this renderer owns it. Replay each through the same keydown dispatcher
+    // as the page path, so a binding, a recording, or the terminal decides.
+    const replayForwardedShortcut = (input: {
+      alt?: boolean
+      code?: string
+      control?: boolean
+      key: string
+      meta?: boolean
+      repeat?: boolean
+      shift?: boolean
+    }) => {
       const target = document.activeElement ?? document.body ?? document.documentElement
       target.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -657,9 +702,22 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           shiftKey: input.shift
         })
       )
+    }
+
+    const stopF12Shortcut = window.hermesDesktop?.onF12Shortcut?.(replayForwardedShortcut)
+
+    // The guest's auto-repeats are swallowed in main; a repeat that still
+    // arrives must not run the bound action a second time.
+    const stopF11Shortcut = window.hermesDesktop?.onF11Shortcut?.(input => {
+      if (!input.repeat) {
+        replayForwardedShortcut(input)
+      }
     })
 
-    return () => stopF12Shortcut?.()
+    return () => {
+      stopF12Shortcut?.()
+      stopF11Shortcut?.()
+    }
   }, [])
 
   // macOS's Edit menu no longer binds ⌘Z to a role; main asks this window

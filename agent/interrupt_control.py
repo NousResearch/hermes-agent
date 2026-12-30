@@ -246,7 +246,7 @@ _STEER_STAGE_KEY = "_hermes_steer_stage_id"
 
 
 def _is_row_unpersisted(row: dict) -> bool:
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     return not row.get(_DB_PERSISTED_MARKER)
 
 
@@ -603,6 +603,13 @@ class InterruptControlMixin:
             )
             self._pending_redirect = None
             vars(self).pop("_pending_redirect_parts", None)
+
+        if hard_cancel or tool_interrupt_reason == _REASON_USER_INTERRUPT:  # a new message keeps the pass
+            from agent.compaction.modes.prepared import stop_checkpoint_for_agent
+            try:
+                stop_checkpoint_for_agent(self)
+            except Exception:
+                logger.debug("Failed to stop the background checkpoint request", exc_info=True)
 
         # Codex watches a private interrupt event rather than Hermes' per-thread flag.
         _request_interrupt = _ic_codex_method(self, "request_interrupt")

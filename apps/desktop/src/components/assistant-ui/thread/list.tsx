@@ -982,7 +982,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
     useTranscriptWindow()
 
-  const { hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
+  const { clearanceRef, hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
     isHistorical, resolveThreadScrollTarget, hasTranscriptTextSelection
   )
   const { contentRef, scrollRef, stopScroll } = stick
@@ -1034,7 +1034,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // scroll listener and ResizeObserver.
   const isRunningRef = useRef(isRunning)
   isRunningRef.current = isRunning
-  const clearanceRef = useRef<HTMLDivElement>(null)
   // Session the settle loop last armed for, so a re-arm within the same load
   // is distinguishable from a switch to a different transcript.
   const settleKeyRef = useRef(sessionKey)
@@ -1670,6 +1669,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       record()
     }
   }, [
+    clearanceRef,
     applyRestoreRef,
     contentRef,
     hasGroups,
@@ -1949,7 +1949,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       <WorkFoldAnchor reader={foldReader} running={isRunning} session={sessionKey} />
       {secondaryWindow && <SecondaryTitlebarStrip />}
       <div
-        className="size-full overflow-x-hidden overflow-y-auto overscroll-contain"
+        className="aui-thread-scroller size-full overflow-x-hidden overflow-y-auto overscroll-contain"
         data-following={followingBottom ? 'true' : 'false'}
         data-slot="aui_thread-viewport"
         ref={scrollRef as React.RefCallback<HTMLDivElement>}
@@ -1991,7 +1991,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           />
         </div>
       </div>
-      <div aria-hidden="true" className="hidden" data-slot="aui_sticky-prompt-edge" ref={promptEdgeRef} />
+      <div aria-hidden="true" className="aui-sticky-prompt-edge hidden" data-slot="aui_sticky-prompt-edge" ref={promptEdgeRef} />
     </div>
   )
 }

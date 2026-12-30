@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
+from agent.compaction.ui.display import context_snapshot
 from hermes_cli.gateway_agent import GatewayAgent
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, GatewayConnection
@@ -236,8 +237,8 @@ def test_result_dict_has_every_key_hermes_cli_reads(make_agent):
                 "response_previewed", "response_transformed", "pre_transform_response", "billing_block",
                 "session_id", "auxiliary_usage"):
         assert key in result, key
-    assert agent.context_compressor.last_prompt_tokens == 42
-    assert agent.context_compressor.context_length == 1000
+    meter = _meter(agent)
+    assert (meter.prompt_tokens, meter.context_window) == (42, 1000)
     assert agent.session_api_calls == 2
 
 
@@ -268,6 +269,13 @@ def test_agent_print_routes_to_print_fn(make_agent):
     assert printed == ["⚡ Interrupted during API call."]
 
 
+def _meter(agent):
+    """The remote viewer's meter as every CLI surface reads it (``context_snapshot``)."""
+    meter = context_snapshot(agent)
+    assert meter is not None
+    return meter
+
+
 SESSION_USAGE = {"input_tokens": 500, "output_tokens": 80, "cache_read_tokens": 0, "cache_write_tokens": 0,
                  "prompt_tokens": 500, "completion_tokens": 80, "total_tokens": 580, "reasoning_tokens": 0,
                  "api_calls": 5, "last_prompt_tokens": 229, "context_tokens": 229, "context_length": 128000,
@@ -276,10 +284,26 @@ SESSION_USAGE = {"input_tokens": 500, "output_tokens": 80, "cache_read_tokens": 
                  "active_subagents": 0, "model": "fake-model", "provider": "custom", "fallback_model": None}
 
 
+def test_viewer_meter_normalizes_sources_and_drops_a_compacted_reading(make_agent):
+    """The stand-in engine keeps the frame's own context_source (unknown ones read as an estimate), and
+    the -1 sentinel after a gateway compaction is "no reading yet", never a stale or negative figure."""
+    agent, _ = make_agent([])
+    agent.apply_session_usage(dict(SESSION_USAGE, context_source="mystery"))
+    meter = _meter(agent)
+    assert (meter.prompt_tokens, meter.source, meter.estimated) == (229, "local_estimate", True)
+    agent.apply_session_usage({"last_prompt_tokens": -1, "compression_count": 1})
+    meter = _meter(agent)
+    assert meter.awaiting_real_usage and not meter.has_reading and meter.prompt_tokens == 0
+    assert (meter.compression_count, meter.context_window, meter.percent) == (1, 128000, 0)
+    agent.apply_session_usage(dict(SESSION_USAGE, last_prompt_tokens=300, context_source="provider_usage",
+                                   compression_count=1))
+    meter = _meter(agent)
+    assert (meter.prompt_tokens, meter.source, meter.awaiting_real_usage) == (300, "provider_usage", False)
+
+
 def test_session_usage_event_feeds_mains_status_bar_attributes(make_agent):
     """The wave_a2 `session.usage` frame (session-cumulative) lands on the attributes main's status
     bar, spinner and /usage read: counters, pin, estimate marker, latency/velocity, rate limits."""
-    from agent.compaction.ui.display import context_display_source
     from agent.compaction.context_accounting import is_context_pinned
     agent, _ = make_agent([frame("session.usage", {"usage": SESSION_USAGE}, admission=None),
                            frame("message.complete", {"text": "x", "outcome": "completed"})])
@@ -287,11 +311,11 @@ def test_session_usage_event_feeds_mains_status_bar_attributes(make_agent):
     assert (agent.session_input_tokens, agent.session_output_tokens, agent.session_total_tokens) == (500, 80, 580)
     assert agent.session_prompt_tokens == 500 and agent.session_completion_tokens == 80
     assert agent.session_api_calls == 5
-    comp = agent.context_compressor
-    assert comp.last_prompt_tokens == 229 and comp.context_length == 128000
-    assert is_context_pinned(comp.context_length, comp._config_context_length)
-    assert is_context_pinned(comp.context_length, agent._config_context_length)
-    assert context_display_source(comp) == "local_estimate"
+    meter = _meter(agent)
+    assert meter.prompt_tokens == 229 and meter.context_window == 128000
+    assert is_context_pinned(meter.context_window, agent.context_compressor._config_context_length)
+    assert is_context_pinned(meter.context_window, agent._config_context_length)
+    assert meter.source == "local_estimate" and meter.estimated
     n = len(agent._api_latency_history)
     assert n == 1 and round(sum(agent._api_output_history) / sum(agent._api_latency_history)) == 116
     assert agent.get_rate_limit_state() is None
@@ -305,11 +329,11 @@ def test_gateway_session_usage_frame_feeds_the_status_bar_mid_turn(make_agent):
     seen = []
     agent, _ = make_agent([frame("session.usage", usage_frame(usage), admission=None),
                            frame("message.complete", {"text": "x", "outcome": "completed"})])
-    agent.context_compressor.context_length = 0
+    assert _meter(agent).context_window == 0
     # Runs after the agent's own listener: what the status bar shows right after the mid-turn frame.
     agent._state().usage_listeners.append(lambda cached: seen.append((
-        dict(cached), agent.session_api_calls, agent.context_compressor.context_length,
-        agent.context_compressor.compression_count, list(agent._api_latency_history))))
+        dict(cached), agent.session_api_calls, _meter(agent).context_window,
+        _meter(agent).compression_count, list(agent._api_latency_history))))
     agent.run_conversation("q")
     cached, *bar = seen[0]
     assert bar == [5, 128000, 2, [0.2]]
@@ -1391,7 +1415,7 @@ def test_a_session_switch_drops_the_previous_sessions_figures(make_agent):
     agent.session_id = "local-other"
     agent.reset_session_state()
     assert (agent.session_api_calls, agent.session_input_tokens, agent.session_output_tokens) == (3, 9, 0)
-    assert agent.context_compressor.last_prompt_tokens == 0 and agent._api_latency_history == []
+    assert _meter(agent).prompt_tokens == 0 and agent._api_latency_history == []
     agent.connection.state(SID).apply_usage(dict(SESSION_USAGE, api_calls=6))
     assert agent.session_api_calls == 3
     assert agent._on_request_withdrawn not in agent.connection.state(SID).request_listeners

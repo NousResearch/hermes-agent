@@ -203,7 +203,7 @@ export function collectCurrentProvisionalChats(untitledLabel: string): SessionIn
 /** The current draft owner, subscribed to every input `resolveNewChatOwnerRoute`
  *  reads: the explicit agent route, the profile pick, the source captured with
  *  that pick (`$newChatConnectionId`), and the ambient gateway/profile. */
-function useDraftOwner(): DraftOwner {
+export function useDraftOwner(): DraftOwner {
   const route = useStore($newChatRoute)
   const newChatProfile = useStore($newChatProfile)
   const newChatConnection = useStore($newChatConnectionId)
@@ -224,7 +224,7 @@ function useDraftOwner(): DraftOwner {
 /** The main draft's folder, computed FROM the subscribed values: the React
  *  Compiler memoizes an atom read whose inputs it cannot see, so a bare
  *  `resolveFreshDraftCwd()` here would keep the first folder forever. */
-function useFreshDraftCwd(): string {
+export function useFreshDraftCwd(): string {
   const target = useStore($newChatWorkspaceTarget)
   const cwd = useStore($currentCwd)
   const scope = useStore($projectScope)

@@ -25,8 +25,8 @@ FOLLOW_SECTIONS = (*FOLLOW_MODEL_SECTIONS, 'platform_toolsets')
 # A Bot Chat an earlier build committed frozen follows its profile once a client opens it (``follow_bot_chat``).
 # The marker sits in the policy's own config, so no other receipt changes shape (an older owner restores
 # them all, and reads this chat as frozen), and the creation request, the exact-retry identity, stays as sent.
-# A chat created on the welcome trial's model carries it too (``stage_local_session``), so a provider the user
-# connects later replaces that model.
+# A chat created on the welcome trial's model carries it too (``stage_local_session``) until it leaves the trial:
+# a ``/model`` pick, or its first turn once the profile names a default, takes the mark off (``leave_trial_policy``).
 FOLLOW_ADOPTED = 'follow_adopted'
 # A Desktop chat its creator's connection declared local (``process_identity.local_desktop_client``): its
 # turns run as work for the local Desktop (``local_desktop_turn``). Owner-set in the policy's own config, so
@@ -794,6 +794,12 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
         if 'desktop_ui' in explicit and source != 'gui':
             _refuse('toolsets', f'desktop_ui is only available on the Desktop, not on {source}')
         config.setdefault('platform_toolsets', {})['acp' if source == 'acp' else 'cli'] = explicit
+        if not explicit:
+            # An explicit pick of NO toolsets is exactly that: a script's sandbox guard must not
+            # inherit the coding posture, the platform-native toolsets, the plugin toolsets or the
+            # globally enabled MCP servers. Falling through to the platform resolver would add
+            # key-gated toolsets (`x_search` with an xAI key) to it.
+            return set()
     posture = None
     if explicit is None and coding_posture:
         from agent.coding_context import focus_toolsets
@@ -1328,7 +1334,7 @@ def turn_surface_toolsets(toolsets, policy, config):
     A chat keeps the source it was created with, so the creation fold in ``_resolve_toolsets`` never sees
     the app that continues it. Add only: no surface takes a tool away, and the saved tool pin keeps the
     request prefix as it was (``agent/tool_snapshot.py``). An explicit toolset pick stays as picked."""
-    from gateway.session_surface import desktop_answers_turn
+    from gateway.session_context import desktop_answers_turn
     if (policy.source not in {'cli', 'tui', 'oneshot', 'tool'} or not desktop_answers_turn()
             or 'toolsets' in json.loads(policy.request_json)):
         return toolsets

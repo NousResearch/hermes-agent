@@ -31,7 +31,8 @@ from terminal_backends.local import (
 )
 from tools import context as tool_interrupt
 from agent.redaction.cut import CONTEXT_CHARS, Hide, seal
-from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult, normalize_search_pagination
+from tools.builtin.files.models import (
+    ExecuteResult, SearchMatch, SearchResult, ZeroMatchHint, normalize_search_pagination)
 
 if TYPE_CHECKING:
     from tools.builtin.files.operations import Shell
@@ -224,8 +225,22 @@ _STDERR_RETAIN_BYTES = 64 * 1024
 _OMITTED_DIAGNOSTICS_RE = re.compile(r"^rg: \.\.\. (\d+) more diagnostic line\(s\) omitted$")
 
 
-def _omitted_diagnostics_line(count: int) -> str:
+def _omitted_diagnostics_line(count: int | str) -> str:
     return f"rg: ... {count} more diagnostic line(s) omitted"
+
+
+def _held_diagnostics_reader() -> str:
+    """Shell stage that prints its stdin (grep/find stderr) at EOF, keeping about
+    ``_STDERR_RETAIN_BYTES`` of it. Past the cap it still keeps the first permission line and the
+    first other line, and tallies the remaining permission lines. Ignoring TERM lets it report
+    after a timeout has ended the search; the subshell keeps that out of the session. A host
+    without awk keeps everything."""
+    return ("( trap '' TERM; command -v awk >/dev/null || { err=$(cat); printf '%s\\n' \"$err\"; exit; }; LC_ALL=C awk '"
+            "{ p = /^(grep|find): .+: Permission denied$/; k += length($0) + 1 } "
+            f"k <= {_STDERR_RETAIN_BYTES} || !seen[p] {{ seen[p] = 1; kept[++n] = $0; next }} "
+            "p { more++ } "
+            "END { for (i = 1; i <= n; i++) print kept[i]; "
+            f"if (more) printf \"{_omitted_diagnostics_line('%d')}\\n\", more }}' )")
 
 
 def _omitted_diagnostic_count(diagnostics: str) -> int:
@@ -805,7 +820,7 @@ class Searcher:
                 exit_code = 124
                 break
         if proc.poll() is None:
-            _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
+            _kill_process_group_posix(proc, fast_poll=exit_code is None and bounded.is_set())
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -1006,6 +1021,7 @@ class Searcher:
                 merged.matches.extend(sub.matches)
                 merged.files.extend(sub.files)
                 merged.counts.update(sub.counts)
+                merged.zero_match_hints.extend(sub.zero_match_hints)
                 merged.total_count += sub.total_count
                 merged.truncated = merged.truncated or sub.truncated
             merged.matches = merged.matches[:limit]
@@ -1051,7 +1067,7 @@ class Searcher:
                "(or pass a simpler substring)."),
     )
 
-    def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[str]:
+    def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[ZeroMatchHint]:
         """Steering hint for a 0-match content search, or None: a bare zero gives the
         model nothing to act on, so run cheap count-only rg probes (case-insensitive,
         hidden/ignored, fixed-string) and report the first that hits."""
@@ -1073,16 +1089,13 @@ class Searcher:
             probe_words = [rg, flags, _rg_crlf_flag(pattern), "--count-matches", glob_expr_probe,
                            "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
-            total, per_file = 0, []
+            hits = []
             for line in (probe.stdout or "").strip().splitlines():
                 p, _sep, n = line.rpartition(":")
                 if n.isdigit():
-                    total += int(n)
-                    per_file.append(p)
-            if total > 0:
-                extra = len(per_file) - 5
-                paths = ", ".join(per_file[:5]) + (f" (+{extra} more)" if extra > 0 else "")
-                return template.format(total=total, n=len(per_file), paths=paths)
+                    hits.append((p or path, int(n)))  # a single-file root prints a bare count
+            if hits:
+                return ZeroMatchHint(template, tuple(hits))
         return None
 
     def hidden_match_counts(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[dict[str, int]]:
@@ -1503,7 +1516,8 @@ class Searcher:
             except Exception:  # health: allow BLE001 -- advisory hint probe must never fail a completed search
                 hint = None
             if hint:
-                result.warning = hint if not result.warning else f"{result.warning} {hint}"
+                result.zero_match_hints.append(hint)
+                result.warning = hint.text() if not result.warning else f"{result.warning} {hint.text()}"
         # rg auto-enables --multiline for \n patterns, so the line-oriented
         # explanation only applies to the grep fallback.
         if used_rg:
@@ -1523,10 +1537,16 @@ class Searcher:
         fetch_limit = limit + offset + 1 + (200 if context > 0 else 0)
         row_mark = _FILE_ROW_MARK if output_mode == "files_only" else ""
         if line_cap:  # grep/find pipelines: shell only, with the column cap
-            parts = cmd_parts + ["|", "head", "-n", str(fetch_limit)]
+            parts = cmd_parts + ["2>&3", "|", "head", "-n", str(fetch_limit)]
             if output_mode not in ("files_only", "count"):
                 parts += ["|", "cut", "-c1-2000"]
-            result = self.shell.run("set -o pipefail; " + " ".join(parts) + _mark_rows(row_mark), timeout=60)
+            # Diagnostics are written piecemeal while rows are still being printed ("find: 'grep'
+            # terminated by signal 13" once a page fills), so merged live they split rows and the
+            # page looks short and final. fd 3 stays open in every row stage, so the reader sees EOF,
+            # and prints, only after the last row.
+            result = self.shell.run(
+                "set -o pipefail; { { " + " ".join(parts) + _mark_rows(row_mark)
+                + "; } 3>&1 1>&4 | " + _held_diagnostics_reader() + "; } 4>&1", timeout=60)
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)

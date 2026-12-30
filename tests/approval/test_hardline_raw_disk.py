@@ -150,6 +150,16 @@ def test_a_rehearsal_next_to_options_with_values_still_runs(command, person):
     person.answers.assert_not_called()
 
 
+def test_one_guard_pass_reads_the_command_for_wipe_tools_once(person, monkeypatch):
+    from approval.detection import patterns
+
+    scan = MagicMock(side_effect=patterns.tool_wipes)
+    monkeypatch.setattr(patterns, "tool_wipes", scan)
+    assert _guard(WIPE, person)["approved"] is True
+    person.answers.assert_called_once()
+    scan.assert_called_once()
+
+
 @pytest.mark.parametrize("command,disks", [
     ("wipefs -a /dev/sda && mkfs.ext4 /dev/sdb1", "/dev/sda, /dev/sdb1"),
     ("mkfs.btrfs -L Data /dev/sda /dev/sdb", "/dev/sda, /dev/sdb"),

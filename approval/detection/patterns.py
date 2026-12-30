@@ -411,7 +411,7 @@ def _scan_hardline(command: str) -> tuple[tuple, _parser_budget.DiskWipes]:
     except _parser_budget.ParserBudgetExceeded:
         fallback = _hardline_fallback(command, wipes)
         verdict, complete = ((True, fallback + _FALLBACK_MATCH_SUFFIX) if fallback else (False, None)), False
-    found = tuple(dict.fromkeys(wipes))
+    found = tuple(dict.fromkeys((*tool_wipes(command), *wipes)))
     _parser_budget.record_scan(command, complete, found)
     return verdict, found
 
@@ -420,7 +420,7 @@ def disk_wipe(command: str) -> tuple[str, str] | None:
     """``(approval key, disks)`` when *command* erases, formats or overwrites a disk on this machine: a person
     answers for each run."""
     recorded = _parser_budget.recorded_wipes(command)
-    wipes = tool_wipes(command) + (_scan_hardline(command)[1] if recorded is None else recorded)
+    wipes = _scan_hardline(command)[1] if recorded is None else recorded
     if not wipes:
         return None
     return wipes[0][0], ", ".join(dict.fromkeys(disk for _, disks in wipes for disk in disks))

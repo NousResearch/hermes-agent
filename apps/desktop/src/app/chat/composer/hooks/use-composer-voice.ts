@@ -1,8 +1,9 @@
+import { backendScopeKey } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { $apiRequestScope, type OwnerScope } from '@/api/client'
+import { $apiRequestScope, type OwnerScope, resolveOwnerNow } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import type { GatewayRequester } from '@/app/contrib/types'
 import { engineKeySettings } from '@/app/settings/provider-settings-route'
@@ -22,7 +23,6 @@ import {
 } from '@/lib/voice-live'
 import { authFallbackNotice, engineShortName } from '@/lib/voice-live-copy'
 import { type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
-import type { WakeUtteranceLease } from '@/lib/wake-audio-handoff'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import type { BusyInputMode } from '@/store/busy-input-mode'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
@@ -388,10 +388,8 @@ export function useComposerVoice({
   // capture device while the wake listener still holds it makes getUserMedia
   // fail and the conversation never starts listening.
   const wakePauseBarrierRef = useRef<Promise<void> | null>(null)
-  // The wake handoff consumed for this conversation's first utterance. Claimed
-  // in the start-request effect below: the lease feeds the first take (later
-  // turns record normally).
-  const wakeLeaseRef = useRef<WakeUtteranceLease | null>(null)
+  const resolvedOwner = resolveOwnerNow(voiceOwner)
+  const chatOwnerKey = backendScopeKey(resolvedOwner.connectionId, resolvedOwner.profile)
 
   /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
    *  decided in the same state batch so the other engine never sees a frame of
@@ -425,7 +423,14 @@ export function useComposerVoice({
       }
 
       autoRefusedRef.current = []
-      callOwnerRef.current = snapshotVoiceOwner(voiceActionHost)
+      const owner = snapshotVoiceOwner(voiceActionHost)
+      callOwnerRef.current = owner
+      // A live engine cannot consume the retained PCM: release a pending
+      // offer for this owner so its capture chain is not stranded.
+      const offer = peekWakeUtteranceOffer()
+      if (liveMode && offer?.ownerKey === owner.key) {
+        cancelWakeUtteranceOffer()
+      }
       setActiveLiveMode(liveMode)
       setVoiceConversationActive(true)
       recordFeatureUse('voice_conversation')
@@ -519,12 +524,17 @@ export function useComposerVoice({
     // to finish releasing the capture device (see wakePauseBarrierRef).
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
     // First turn after a wake: hand over the retained pre-wake PCM instead of
-    // opening a stream. Single-consumption — the next turn records normally.
+    // opening a stream. Claimed only for the owner the wake was addressed to;
+    // single-consumption — the next turn records normally.
     captureLease: () => {
-      const lease = wakeLeaseRef.current
-      wakeLeaseRef.current = null
+      const offer = peekWakeUtteranceOffer()
+      const owner = callOwnerRef.current
 
-      return lease
+      if (!offer || !owner || offer.ownerKey !== owner.key) {
+        return null
+      }
+
+      return takeWakeUtteranceOffer()?.lease ?? null
     },
     callOwner: onCall((): false | null | OwnerScope => callOwnerRef.current?.resolved ?? null, false)
   })
@@ -713,6 +723,13 @@ export function useComposerVoice({
     if (!voiceConversationActive) {
       // After the conversation hooks filed what the call was saying (their effects run first).
       endSpokenLines()
+      // An unclaimed wake offer for this call is released when the call ends;
+      // its wake pause/resume lifecycle owns re-arming the ear.
+      const owner = callOwnerRef.current
+      const offer = peekWakeUtteranceOffer()
+      if (owner && offer?.ownerKey === owner.key) {
+        cancelWakeUtteranceOffer()
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the call's on/off edge only
   }, [voiceConversationActive])
@@ -740,6 +757,11 @@ export function useComposerVoice({
     () => () => {
       if (ownsWakeIndicatorRef.current) {
         clearWakeIndicator()
+      }
+      const owner = callOwnerRef.current
+      const offer = peekWakeUtteranceOffer()
+      if (owner && offer?.ownerKey === owner.key) {
+        cancelWakeUtteranceOffer()
       }
     },
     []
@@ -850,29 +872,39 @@ export function useComposerVoice({
     [disabled, target, voiceStatus]
   )
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot single-consumption wake-offer claim into refs, not an atom mirror
   useEffect(() => {
-    if (target === 'main' && !disabled && takeVoiceConversationStart(voiceStartRequest) && !voiceConversationActive) {
-      // A start already waiting (a press during dictation or a status read) keeps its origin.
-      if (!handoffRef.current) {
-        setWakeCall(true)
-      }
-
-      // A wake-origin start claims the pending first-utterance handoff (owner
-      // gate: the main composer only — a tile composer must never consume the
-      // clip). Peek before taking so an offer aimed at another profile leaves
-      // the single-consumption slot untouched for its rightful owner.
-      const offer = peekWakeUtteranceOffer()
-
-      if (offer) {
-        const claimed = takeWakeUtteranceOffer()
-
-        wakeLeaseRef.current = claimed?.lease ?? null
-      }
-
-      startCall()
+    if (target !== 'main' || disabled || voiceConversationActive) {
+      return
     }
-  }, [disabled, startCall, target, voiceConversationActive, voiceStartRequest])
+
+    // A wake start aimed at another chat owner belongs to that composer's
+    // start: leave the one-shot request and the offer for it.
+    const offer = peekWakeUtteranceOffer()
+    if (offer && offer.ownerKey !== chatOwnerKey) {
+      return
+    }
+
+    if (!takeVoiceConversationStart(voiceStartRequest)) {
+      return
+    }
+
+    // A start already waiting (a press during dictation or a status read) keeps its origin.
+    if (!handoffRef.current) {
+      setWakeCall(true)
+    }
+
+    // A wake-origin start claims the pending first-utterance handoff (owner
+    // gate: the main composer only — a tile composer must never consume the
+    // clip). Peeked above, so an offer aimed at another profile was already left
+    // untouched for its rightful owner.
+    if (offer) {
+      const claimed = takeWakeUtteranceOffer()
+
+      wakeLeaseRef.current = claimed?.lease ?? null
+    }
+
+    startCall()
+  }, [chatOwnerKey, disabled, startCall, target, voiceConversationActive, voiceStartRequest])
 
   const resumeWakeIfPaused = useCallback(() => {
     if (!wakePausedRef.current) {

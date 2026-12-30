@@ -59,6 +59,7 @@ import {
   pauseWakeWord,
   peekWakeUtteranceOffer,
   releaseWakeForConnectionSwitch,
+  releaseWakeUtteranceOffer,
   resetWakeWordState,
   resumeWakeAfterVoice,
   stopClientCapture,
@@ -1011,5 +1012,31 @@ describe('wake handoff offer orchestration (#131518)', () => {
 
     expect(capture.stop).toHaveBeenCalledTimes(1)
     expect($wakeWord.get()).toMatchObject({ listening: true, notice: '' })
+  })
+
+  it('carries the wake route as the offer owner and resolves its scope key', async () => {
+    await arm()
+
+    const offer = offerWakeUtterance({ connectionId: 'conn-b', profile: 'Work ' })
+    expect(offer).toMatchObject({ connectionId: 'conn-b', ownerKey: 'conn:conn-b::Work', profile: 'Work' })
+  })
+
+  it('releases a pending offer and re-arms the ear on the owning transport', async () => {
+    const armTransport = fakeTransport()
+    await arm(armTransport)
+    const offer = offerWakeUtterance()
+
+    expect(offer).not.toBeNull()
+    expect(releaseWakeUtteranceOffer()).toBe(true)
+
+    expect(offer?.lease.state).toBe('cancelled')
+    expect(capture.stop).toHaveBeenCalled()
+    await flush()
+    await flush()
+
+    expect(armTransport.request).toHaveBeenCalledWith('wake.resume', {})
+    expect(armTransport.request).toHaveBeenCalledWith('wake.status', expect.anything())
+    expect(armTransport.request.mock.calls.some(([method]) => method === 'wake.start')).toBe(false)
+    expect(releaseWakeUtteranceOffer()).toBe(false)
   })
 })

@@ -8,6 +8,7 @@ import type * as ProfileStore from '@/store/profile'
 import {
   $activeGatewayProfile,
   $freshSessionRequest,
+  ensureGatewayProfile,
   markFreshSessionServed,
   newSessionInAgent,
   newSessionInProfile
@@ -16,13 +17,20 @@ import { armWakeWord, releaseWakeForConnectionSwitch } from '@/store/wake-word'
 
 import { routeWakeDetection, useWakeWordAutoArm } from './wake-routing'
 
+const wakeMocks = vi.hoisted(() => ({
+  releaseWakeUtteranceOffer: vi.fn(() => true),
+  resumeWakeAfterVoice: vi.fn(async () => undefined)
+}))
+
 // The chime needs WebAudio; jsdom has none. Its own module owns that guard.
 vi.mock('@/lib/wake-sound', () => ({ playWakeSound: vi.fn() }))
 
 vi.mock('@/store/wake-word', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   armWakeWord: vi.fn(async () => undefined),
-  releaseWakeForConnectionSwitch: vi.fn()
+  releaseWakeForConnectionSwitch: vi.fn(),
+  releaseWakeUtteranceOffer: wakeMocks.releaseWakeUtteranceOffer,
+  resumeWakeAfterVoice: wakeMocks.resumeWakeAfterVoice
 }))
 
 // The connection the agent on screen is served by.
@@ -55,8 +63,13 @@ describe('routeWakeDetection', () => {
   beforeEach(() => {
     $activeGatewayProfile.set('default')
     route.connectionId = 'local'
+    vi.mocked(ensureGatewayProfile).mockReset()
+    vi.mocked(ensureGatewayProfile).mockResolvedValue(undefined)
     vi.mocked(newSessionInAgent).mockClear()
     vi.mocked(newSessionInProfile).mockClear()
+    wakeMocks.releaseWakeUtteranceOffer.mockReset()
+    wakeMocks.releaseWakeUtteranceOffer.mockReturnValue(true)
+    wakeMocks.resumeWakeAfterVoice.mockClear()
   })
 
   it("starts voice only once the woken agent's new chat is open", async () => {
@@ -72,6 +85,8 @@ describe('routeWakeDetection', () => {
     expect(newSessionInProfile).toHaveBeenCalledWith('work', { byHand: false })
     expect($voiceConversationStartRequest.get()).toBe(before)
 
+    // The profile switch landed: the active route now serves the woken agent.
+    $activeGatewayProfile.set('work')
     markFreshSessionServed($freshSessionRequest.get())
     await flush()
 
@@ -103,6 +118,8 @@ describe('routeWakeDetection', () => {
     expect(newSessionInProfile).not.toHaveBeenCalled()
     expect($voiceConversationStartRequest.get()).toBe(before)
 
+    // The new chat on the listener's backend is now the active route.
+    route.connectionId = 'local'
     markFreshSessionServed($freshSessionRequest.get())
     await flush()
 
@@ -117,6 +134,54 @@ describe('routeWakeDetection', () => {
 
     expect(newSessionInAgent).not.toHaveBeenCalled()
     expect($voiceConversationStartRequest.get()).toBe(before + 1)
+  })
+
+  it('does not start voice and releases the wake offer when the profile switch fails', async () => {
+    vi.mocked(ensureGatewayProfile).mockRejectedValueOnce(new Error('switch failed'))
+    const before = $voiceConversationStartRequest.get()
+
+    routeWakeDetection({ profile: 'work', start_new_session: false })
+    await flush()
+
+    expect($voiceConversationStartRequest.get()).toBe(before)
+    expect(wakeMocks.releaseWakeUtteranceOffer).toHaveBeenCalledOnce()
+    expect(wakeMocks.resumeWakeAfterVoice).not.toHaveBeenCalled()
+  })
+
+  it('re-arms the ear when a failed switch had no client handoff to release', async () => {
+    vi.mocked(ensureGatewayProfile).mockRejectedValueOnce(new Error('switch failed'))
+    wakeMocks.releaseWakeUtteranceOffer.mockReturnValueOnce(false)
+    const before = $voiceConversationStartRequest.get()
+
+    routeWakeDetection({ profile: 'work', start_new_session: false })
+    await flush()
+
+    expect($voiceConversationStartRequest.get()).toBe(before)
+    expect(wakeMocks.releaseWakeUtteranceOffer).toHaveBeenCalledOnce()
+    expect(wakeMocks.resumeWakeAfterVoice).toHaveBeenCalledOnce()
+  })
+
+  it('does not start voice when a resolved switch landed on another route', async () => {
+    const before = $voiceConversationStartRequest.get()
+
+    routeWakeDetection({ profile: 'work', start_new_session: false })
+    await flush()
+
+    // ensureGatewayProfile resolved, but the active route is still `default`.
+    expect($voiceConversationStartRequest.get()).toBe(before)
+    expect(wakeMocks.releaseWakeUtteranceOffer).toHaveBeenCalledOnce()
+  })
+
+  it('releases the wake offer when a new-session wake serves another owner', async () => {
+    const before = $voiceConversationStartRequest.get()
+
+    routeWakeDetection({ profile: 'work' })
+    await flush()
+    markFreshSessionServed($freshSessionRequest.get())
+    await flush()
+
+    expect($voiceConversationStartRequest.get()).toBe(before)
+    expect(wakeMocks.releaseWakeUtteranceOffer).toHaveBeenCalledOnce()
   })
 })
 

@@ -1,3 +1,4 @@
+import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { WakeAudioHandoff, type WakeUtteranceLease } from '@/lib/wake-audio-handoff'
@@ -114,14 +115,23 @@ export function stopClientCapture(): void {
   teardownCapture()
 }
 
+/** The route a wake turn belongs to: the listener connection + resolved profile. */
+export interface WakeUtteranceOwner {
+  connectionId: null | string
+  profile: string
+}
+
 /** A valid wake's owner-addressed handoff: the retained pre-event PCM plus a
  *  single-use lease to the first voice utterance. `generation` keys duplicate
- *  wake events to the same handoff; `targetProfile` is the profile the wake
- *  routed to (may differ from the active profile). */
+ *  wake events to the same handoff; `connectionId`/`profile` are the route the
+ *  wake is addressed to (may differ from the active profile), and `ownerKey`
+ *  keys it the same way the composer resolves its chat owner. */
 export interface WakeUtteranceOffer {
   lease: WakeUtteranceLease
   generation: number
-  targetProfile: string | null
+  connectionId: null | string
+  profile: string
+  ownerKey: string
   /** The transport that armed this listener — pause/resume/re-arm for this
    *  wake go here, never to whatever `$gateway` points at later. */
   request: WakeRequester
@@ -134,7 +144,9 @@ export interface WakeUtteranceOffer {
  * recording, or a terminal handoff) — the caller falls back to a plain voice
  * start. Duplicate wake events get the SAME offer for the same generation.
  */
-export function offerWakeUtterance(targetProfile: string | null = null): WakeUtteranceOffer | null {
+export function offerWakeUtterance(
+  owner: WakeUtteranceOwner = { connectionId: null, profile: 'default' }
+): WakeUtteranceOffer | null {
   const capture = clientCapture
   const handoff = activeHandoff
   const requester = captureRequester
@@ -158,7 +170,17 @@ export function offerWakeUtterance(targetProfile: string | null = null): WakeUtt
   // same capture chain to keep producing samples for the first utterance.
   capture.pauseFeed()
 
-  activeOffer = { lease, generation: handoff.generation, targetProfile, request: requester }
+  const connectionId = owner.connectionId ?? null
+  const profile = String(owner.profile ?? '').trim() || 'default'
+
+  activeOffer = {
+    lease,
+    generation: handoff.generation,
+    connectionId,
+    profile,
+    ownerKey: backendScopeKey(connectionId, profile),
+    request: requester
+  }
 
   return activeOffer
 }
@@ -195,6 +217,27 @@ export function cancelWakeUtteranceOffer(): void {
   offerHandled = true
   activeOffer = null
   offer.lease.cancel()
+}
+
+/** Abandon a pending offer that no composer will consume (routing/owner
+ *  failure before voice starts): release its capture chain and re-arm the ear
+ *  on the transport that armed it. Returns false when there was no offer. */
+export function releaseWakeUtteranceOffer(): boolean {
+  const offer = peekWakeUtteranceOffer()
+
+  if (!offer) {
+    return false
+  }
+
+  offerHandled = true
+  activeOffer = null
+  // A live home keeps its metadata on re-arm; with no home (direct start)
+  // ride the transport that armed this capture instead of ambient $gateway.
+  const rearm = home ? undefined : offer.request
+  offer.lease.cancel()
+  void resumeWakeAfterVoice(rearm).catch(() => undefined)
+
+  return true
 }
 
 async function maybeStartClientCapture(result: WakeStartResponse | null | undefined): Promise<void> {

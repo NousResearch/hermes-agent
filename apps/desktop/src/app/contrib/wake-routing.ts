@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { backendScopeKey, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useEffect } from 'react'
 
 import { activateWakeIndicator } from '@/lib/wake-indicator'
@@ -19,6 +19,8 @@ import {
   armWakeWord,
   offerWakeUtterance,
   releaseWakeForConnectionSwitch,
+  releaseWakeUtteranceOffer,
+  resumeWakeAfterVoice,
   stopClientCapture,
   wakeListenerConnectionId
 } from '@/store/wake-word'
@@ -31,6 +33,17 @@ export interface WakeDetectedPayload {
 
 const sameConnection = (a: null | string, b: null | string) => (a || LOCAL_CONNECTION_ID) === (b || LOCAL_CONNECTION_ID)
 
+const activeOwnerKey = (): string =>
+  backendScopeKey(activeGatewayConnectionId(), normalizeProfileKey($activeGatewayProfile.get()))
+
+/** Routing failed or landed on another owner: release the pending wake handoff
+ *  and re-arm the ear instead of letting the previous profile claim its audio. */
+function abandonWakeRoute(): void {
+  if (!releaseWakeUtteranceOffer()) {
+    void resumeWakeAfterVoice().catch(() => undefined)
+  }
+}
+
 /**
  * A wake phrase fired: confirm it and start hands-free voice. For the agent on screen that is
  * exactly the call button — a call in the chat already open. Another agent's phrase opens that
@@ -40,13 +53,18 @@ const sameConnection = (a: null | string, b: null | string) => (a || LOCAL_CONNE
  */
 export function routeWakeDetection(payload: undefined | WakeDetectedPayload, connectionId: null | string = null): void {
   const targetProfile = payload?.profile?.trim() || null
+  const targetOwner = {
+    connectionId,
+    profile: normalizeProfileKey(targetProfile ?? $activeGatewayProfile.get())
+  }
+  const targetOwnerKey = backendScopeKey(targetOwner.connectionId, targetOwner.profile)
 
   // Preserve the first utterance: hand the retained pre-event PCM to the
   // voice conversation instead of killing the stream — speech spoken before
   // this event arrived is exactly what the handoff keeps. Null when there is
   // no client handoff (server-local capture, retired chain): fall back to the
   // old stop-and-start behavior then.
-  const offer = offerWakeUtterance(targetProfile)
+  const offer = offerWakeUtterance(targetOwner)
 
   if (offer) {
     // The handoff keeps the mic stream alive, so an audible chime now would
@@ -64,6 +82,18 @@ export function routeWakeDetection(payload: undefined | WakeDetectedPayload, con
     activateWakeIndicator()
   }
 
+  /** Start voice only once the wake's own route is the active one; a switch
+   *  that failed or landed elsewhere must not hand the wake to this profile. */
+  const startVoiceOnOwner = () => {
+    if (activeOwnerKey() !== targetOwnerKey) {
+      abandonWakeRoute()
+
+      return
+    }
+
+    requestVoiceConversationStart()
+  }
+
   // Multi-profile routing: a wake phrase enrolled by another profile
   // re-homes the gateway to that profile first (live swap — same path
   // as clicking it in the profile rail), then opens the fresh session
@@ -75,7 +105,7 @@ export function routeWakeDetection(payload: undefined | WakeDetectedPayload, con
     // continue the one on screen), then start voice once its draft is served.
     // Spoken, not clicked: the keyboard stays where the user is typing.
     newSessionInAgent({ connectionId, profile: normalizeProfileKey(targetProfile) }, { byHand: false })
-    void freshSessionServed().then(requestVoiceConversationStart)
+    void freshSessionServed().then(startVoiceOnOwner)
 
     return
   }
@@ -86,27 +116,26 @@ export function routeWakeDetection(payload: undefined | WakeDetectedPayload, con
       // The woken agent's new chat replaces the on-screen draft a render later. A start
       // requested now is taken by the outgoing draft, and the composer ends a conversation
       // whose chat is switched away (HADESK-620): chime, agent switch, nobody listening.
-      void freshSessionServed().then(requestVoiceConversationStart)
+      void freshSessionServed().then(startVoiceOnOwner)
 
       return
     }
 
     void ensureGatewayProfile(normalizeProfileKey(targetProfile))
+      .then(startVoiceOnOwner)
       .catch((error: unknown) => {
         // #81094: the voice-path switch must surface its failure too.
         notifyError(error, `Failed to switch to profile "${normalizeProfileKey(targetProfile)}"`)
+        abandonWakeRoute()
       })
-      // The composer consuming the wake handoff is the target profile's: let
-      // the switch settle before asking it to start listening.
-      .then(requestVoiceConversationStart)
 
     return
   }
 
   // The agent on screen: exactly what its call button does — a call in the chat already open.
   // Opening a fresh draft first raced the composer's start (the new draft took the request a
-  // render later, half-mounted), which is the glitchy "new chat" a wake produced.
-  requestVoiceConversationStart()
+  // render later, half-mounted), which was the glitchy "new chat" a wake produced.
+  startVoiceOnOwner()
 }
 
 /** Route a `wake.detected` frame (true: it was one) to the armed listener's own backend first. The

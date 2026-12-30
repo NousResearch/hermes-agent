@@ -446,13 +446,35 @@ def _dashboard_local_update_managed_externally() -> bool:
     return True
 
 
+def _forced_folders(value: str) -> list[str]:
+    """The folders a HERMES_DASHBOARD_FILES_ROOT value names, separated like PATH entries (``;`` on
+    Windows, so drive letters stay whole).
+
+    The separator is also legal in a folder name, and a lock must not move to a folder nobody named: a
+    value that exists as one path, or has a part that is not absolute, is one folder. So is a value of
+    separators only, rather than no lock at all.
+    """
+    parts = [part.strip() for part in value.split(os.pathsep) if part.strip()]
+    if os.path.lexists(os.path.expanduser(value)):
+        return [value]
+    if not parts or not all(part.startswith("~") or Path(part).is_absolute() for part in parts):
+        return [value]
+    return parts
+
+
+def _readable_extra_roots(folders: list[str]) -> Iterator[Path]:
+    for folder in folders:
+        # One that cannot be resolved (``~name`` of an unknown user) opens nothing and leaves the others working.
+        with suppress(OSError, RuntimeError):
+            yield Path(folder).expanduser().resolve()
+
+
 def _managed_files_policy(request: Optional[Request], *, create_root: bool = True) -> ManagedFilesPolicy:
     raw_forced_root = os.environ.get(_MANAGED_FILES_ROOT_ENV, "").strip()
-    # Several folders are separated like PATH entries (``;`` on Windows, so drive letters stay whole).
-    # A value of separators only stays one (odd) folder name rather than no lock at all.
-    forced = [part.strip() for part in raw_forced_root.split(os.pathsep) if part.strip()] or [raw_forced_root]
     if raw_forced_root:
-        root, *more = [_ensure_managed_root(part) if create_root else _canonical_path(Path(part)) for part in forced]
+        first, *extra = _forced_folders(raw_forced_root)
+        root = _ensure_managed_root(first) if create_root else _canonical_path(Path(first))
+        more = map(_ensure_managed_root, extra) if create_root else _readable_extra_roots(extra)
         return ManagedFilesPolicy(default_path=root, locked_root=root, can_change_path=False, more_roots=tuple(more))
 
     # Remote/OAuth access does not imply a hosted container (a gated macOS launchd

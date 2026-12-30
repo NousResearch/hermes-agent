@@ -197,3 +197,64 @@ def test_empty_entries_around_a_folder_are_ignored(client, monkeypatch, tmp_path
 
     assert client.get("/api/files").json()["locked_root"] == str(root)
     assert client.get("/api/files", params={"path": str(tmp_path)}).status_code == 403
+
+
+@pytest.mark.platforms("posix")  # ``:`` is not allowed in a Windows folder name
+@pytest.mark.parametrize("name, exists", [("acme:prod", True), ("acme:staging", False)])
+def test_a_folder_name_with_the_separator_does_not_open_another_folder(client, monkeypatch, tmp_path, name, exists):
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    sibling = tmp_path / "acme"
+    sibling.mkdir()
+    (sibling / "secret.txt").write_text("secret", encoding="utf-8")
+    named = tmp_path / name
+    if exists:
+        named.mkdir()
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(named))
+
+    assert client.get("/api/fs/read-text", params={"path": str(sibling / "secret.txt")}).status_code == 403
+    assert client.get("/api/files").json()["locked_root"] == str(named)
+    assert client.get("/api/files", params={"path": str(sibling)}).status_code == 403
+    assert client.post(
+        "/api/fs/rename", json={"path": str(sibling / "secret.txt"), "name": "moved.txt"}).status_code == 403
+    assert named.is_dir() and not list(cwd.iterdir())
+
+
+@pytest.mark.platforms("posix")
+def test_an_existing_folder_wins_over_two_absolute_parts(client, monkeypatch, tmp_path):
+    sibling = tmp_path / "host"
+    sibling.mkdir()
+    (sibling / "secret.txt").write_text("secret", encoding="utf-8")
+    named = Path(f"{sibling}:{tmp_path}/export")
+    named.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(named))
+
+    assert client.get("/api/files").json()["locked_root"] == str(named)
+    assert client.get("/api/fs/read-text", params={"path": str(sibling / "secret.txt")}).status_code == 403
+
+
+@pytest.mark.platforms("posix")  # expanduser() of an unknown user does not fail on Windows
+def test_a_further_folder_that_cannot_be_resolved_opens_nothing_and_blocks_nothing(client, monkeypatch, tmp_path):
+    first, outside = tmp_path / "first", tmp_path / "outside"
+    for folder in (first, outside):
+        folder.mkdir()
+        (folder / "note.txt").write_text("note", encoding="utf-8")
+    repo = _changed_repo(first / "repo")
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)  # tickets are the Webapp's
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", f"{first}{os.pathsep}~no-such-user-here/x")
+
+    def statuses(folder):
+        path = {"path": str(folder / "note.txt")}
+        return {
+            "read": client.get("/api/fs/read-text", params=path).status_code,
+            "list": client.get("/api/fs/list", params={"path": str(folder)}).status_code,
+            "download": client.get("/api/fs/download", params=path).status_code,
+            "save": client.post("/api/fs/write-text", json={**path, "content": "x"}).status_code,
+            "ticket": client.post("/api/files/ticket", json={**path, "route": "stream"}).status_code,
+        }
+
+    assert set(statuses(first).values()) == {200}, statuses(first)
+    assert set(statuses(outside).values()) == {403}, statuses(outside)
+    diff = client.get("/api/git/review/diff", params={"path": str(repo), "file": "a.txt"})
+    assert diff.status_code == 200 and "CHANGED_LINE" in diff.json()["diff"]

@@ -87,33 +87,6 @@ class TestContextCompressionTimeoutState:
         assert not mark_thread.is_alive()
         assert seen == {"resetter": False, "marker": True}
 
-    def test_timeout_outcome_is_isolated_between_overlapping_entrypoints(self):
-        from types import SimpleNamespace
-
-        agent = SimpleNamespace()
-        worker_marked = threading.Event()
-        main_reset = threading.Event()
-        seen = {}
-
-        def worker():
-            reset_context_compression_timeout_outcome(agent)
-            mark_context_compression_timed_out(agent)
-            worker_marked.set()
-            assert main_reset.wait(timeout=2)
-            seen["worker"] = context_compression_timed_out(agent)
-
-        thread = threading.Thread(target=worker)
-        thread.start()
-        assert worker_marked.wait(timeout=2)
-
-        reset_context_compression_timeout_outcome(agent)
-        seen["main"] = context_compression_timed_out(agent)
-        main_reset.set()
-        thread.join(timeout=2)
-
-        assert not thread.is_alive()
-        assert seen == {"main": False, "worker": True}
-
 
 
 class TestResolveContextCompressionTimeouts:

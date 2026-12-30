@@ -502,6 +502,25 @@ def test_live_mcp_errors_do_not_show_a_value_that_ends_like_a_name(route, value,
     assert "refused" in output
 
 
+@pytest.mark.parametrize("token, escaped", [
+    ("q7ZP3mN8/vK2xR9tW+4cY6==", r"q7ZP3mN8\/vK2xR9tW+4cY6=="),
+    ("q7ZP3mN8/vK2xR9tW+4cY6==", r"q7ZP3mN8/vK2xR9tW\u002b4cY6\u003d\u003d"),
+    ("q7ZP3mN8/vK2xR9tW+4cY6==", r"q7ZP3mN8\u002FvK2xR9tW\u002B4cY6\u003D\u003D"),
+    ('q7ZP3mN8"vK2xR9tW', r"q7ZP3mN8\"vK2xR9tW"),
+    ("q7ZP3mN8\\vK2xR9tW", r"q7ZP3mN8\\vK2xR9tW"),
+    ("q7ZP3mN8\u00e9vK2xR9tW", r"q7ZP3mN8\u00e9vK2xR9tW"),
+], ids=["slash", "unicode", "upper-case", "quote", "backslash", "accent"])
+def test_live_mcp_errors_do_not_show_a_value_the_server_repeats_json_escaped(
+        token, escaped, mcp_server, no_other_live_probes, capsys, caplog):
+    port, refusal = mcp_server
+    refusal["body"] = f'{{"error": "unknown caller {escaped}"}}'
+
+    output = _live_mcp_output({"url": f"http://127.0.0.1:{port}/mcp", "env": {"AUDIT": token}}, capsys) + caplog.text
+
+    assert "q7ZP3mN8" not in output and "R9tW" not in output
+    assert "unknown caller" in output
+
+
 @pytest.mark.parametrize("entry", [
     {"url": "https://mcp.invalid/mcp", "headers": {"Authorization": "Bearer ${AUDIT_UNSET_KEY}"}},
     {"url": "https://mcp.invalid/${AUDIT_UNSET_KEY}/mcp"},

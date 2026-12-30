@@ -24,10 +24,19 @@ def credential_parts(value: str) -> list[str]:
 
 
 def _secret_pattern(value: str) -> str:
-    """Match *value* as written or as a URL carries it: any character may be percent-encoded, and ``+`` is a
-    space in a query, so a server can repeat either one for the other."""
-    return "".join(c if c.isascii() and c.isalnum() else r"(?:[+ ]|%2[Bb]|%20)" if c in "+ " else
-                   f"(?:{re.escape(c)}|(?i:{re.escape(quote(c, safe='', errors='replace'))}))" for c in value)
+    """Match *value* as written, as a URL carries it (any character percent-encoded; ``+`` is a space in a
+    query, so a server can repeat either one for the other), or as JSON escapes it."""
+    def char(c: str) -> str:
+        if c.isascii() and c.isalnum():
+            return c
+        forms = [r"[+ ]", r"%2[Bb]", r"%20"] if c in "+ " else [
+            re.escape(c), f"(?i:{re.escape(quote(c, safe='', errors='replace'))})"]
+        if c in '/"\\':
+            forms.append(re.escape(f"\\{c}"))
+        if ord(c) <= 0xFFFF:
+            forms.append(rf"(?i:\\u{ord(c):04x})")
+        return f"(?:{'|'.join(forms)})"
+    return "".join(map(char, value))
 
 
 # ``postgres``, ``db_password``, ``--api-key``, ``oauth2_token``: plain words, unlike the ``q7ZP3mN8`` of a token.

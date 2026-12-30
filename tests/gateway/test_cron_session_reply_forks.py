@@ -104,8 +104,8 @@ async def test_a_desktop_reply_continues_in_a_new_chat(job_chat):
 
 @pytest.mark.asyncio
 async def test_a_later_reply_carries_the_brief_and_nothing_about_earlier_replies(job_chat):
-    """The pointer and the read-only card lose their display kind in the copy: left in, the model would
-    read "your message is running there" as something this person said."""
+    """The pointer and the read-only card are about the job's chat: left in, the model would read
+    "your message is running there" as part of the brief."""
     seed_messages(job_chat.owner.persistence, _JOB_CHAT, {
         'role': 'assistant', 'content': 'This chat belongs to a scheduled job', 'display_kind': 'failed_turn',
         'display_metadata': {'error': 'x', 'error_surface': _CARD}})
@@ -159,6 +159,25 @@ async def test_a_message_already_running_in_the_fork_is_never_reported_failed(jo
 
     assert complete['status'] == 'complete'
     assert [principal for principal, _payload in _admitted(job_chat, forked)] == [_PERSON]
+
+
+@pytest.mark.asyncio
+async def test_the_copied_brief_keeps_each_rows_display_kind(job_chat):
+    """Hidden scaffolding, a background notice and a failed fire's card stay what they were: copied as
+    plain rows, the card would read as something the assistant said and the hidden row would show."""
+    failed = {'error': 'provider down', 'error_surface': {'layer': 'provider', 'code': 'provider_error'}}
+    seed_messages(job_chat.owner.persistence, _JOB_CHAT,
+                  {'role': 'user', 'content': 'scaffold', 'display_kind': 'hidden'},
+                  {'role': 'user', 'content': 'a background job finished', 'display_kind': 'internal_notification'},
+                  {'role': 'assistant', 'content': 'The run failed.', 'display_kind': 'failed_turn',
+                   'display_metadata': failed})
+    _complete, forked = await _reply(job_chat, 'why did it fail?', **_DESKTOP_TURN)
+
+    copied = transcript_rows(job_chat.owner.persistence, forked)
+    assert [(row['content'], row.get('display_kind')) for row in copied] == [
+        *((content, None) for _role, content in _BRIEF), ('scaffold', 'hidden'),
+        ('a background job finished', 'internal_notification'), ('The run failed.', 'failed_turn')]
+    assert copied[-1]['display_metadata']['error_surface'] == failed['error_surface']
 
 
 @pytest.mark.parametrize('row', [

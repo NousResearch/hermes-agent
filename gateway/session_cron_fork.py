@@ -8,6 +8,7 @@ transcript they were looking at, where their text runs as a normal turn. The job
 its chat keeps a pointer to where the message went.
 """
 import asyncio
+from dataclasses import replace
 from functools import partial
 import logging
 from pathlib import Path
@@ -57,8 +58,8 @@ def _launch_params(payload, data):
 
 
 def _about_a_reply(message):
-    """A row an earlier reply left in the job's chat (its pointer, or its read-only card): not part of
-    the brief, and once copied without its display kind the model would read it as conversation."""
+    """A row an earlier reply left in the job's chat (its pointer, or its read-only card): about that
+    chat, not part of the brief the person is answering."""
     from gateway.session_cron import CRON_SESSION_READ_ONLY_SURFACE
     metadata = message.get('display_metadata') or {}
     return ('continued_session_id' in metadata
@@ -66,7 +67,9 @@ def _about_a_reply(message):
 
 
 def seed_transcript(authority, session_id, parent_session_id):
-    """Copy the job chat's transcript into the fork with the row copy ``/branch`` uses.
+    """Copy the job chat's transcript into the fork with the row copy ``/branch`` uses, keeping each
+    row's display kind as the TUI branch copy does: hidden scaffolding stays hidden, and a failed fire's
+    card stays a card instead of reading as something the assistant said.
 
     Read from this profile's own store and WITHOUT alternation repair, which would fold an earlier
     reply's pointer into the message next to it; the fork's own replay repairs what it loads.
@@ -78,8 +81,10 @@ def seed_transcript(authority, session_id, parent_session_id):
     messages = authority_persistence(authority).messages
     history = [message.as_openai_message() for message in messages.read_conversation(
         _physical_target(authority, parent_session_id), ConversationRequest())]
-    messages.append_batch(session_id, [_branch_message(message) for message in history if not _about_a_reply(message)],
-                          chunk_rows=500)
+    messages.append_batch(session_id, [
+        replace(_branch_message(message), display_kind=message.get('display_kind'),
+                display_metadata=message.get('display_metadata'))
+        for message in history if not _about_a_reply(message)], chunk_rows=500)
 
 
 def _commit_and_seed(authority, staged, parent_session_id):

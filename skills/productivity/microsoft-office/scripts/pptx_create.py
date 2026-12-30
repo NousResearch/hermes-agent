@@ -137,7 +137,7 @@ def add_body(prs, slide, spec, layout_idx, warnings=None):
         frame_width_in=(body.width or 0) / 914400 or None,
         frame_height_in=(body.height or 0) / 914400 or None)
     if estimate:
-        warnings.append({"slide_index": len(prs.slides._sldIdLst) - 1,
+        warnings.append({"slide_index": len(prs.slides) - 1,
                          "title": spec.get("title") or "", **estimate})
 
 
@@ -243,7 +243,7 @@ def main(argv=None):
 
     prs.save(args.output)
     result = {"ok": True, "output": args.output,
-              "slides": len(prs.slides._sldIdLst),
+              "slides": len(prs.slides),
               # slide_index values are zero-based; empty when every
               # placeholder fits its estimated rendered height.
               "overflow_warnings": overflow_warnings}

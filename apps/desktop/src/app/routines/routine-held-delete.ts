@@ -14,7 +14,8 @@ import { readJson, writeJson } from '@/lib/storage'
 // - hold writes the marker before pausing: a crash after it can only complete what was asked;
 // - undo drops the marker before resuming, and waits out an in-flight pause: an undone routine is
 //   never deleted later, and resume never overtakes the pause to leave it "restored" but paused;
-// - a delete that fails drops the marker and shows the routine again, paused, never hidden and alive.
+// - a delete that fails drops the marker and shows the routine again, paused, never hidden and alive;
+// - a closing window has nobody to show that failure to, so its marker stays until the delete lands.
 
 /** A routine whose delete is being held. */
 export interface HeldRoutine {
@@ -206,6 +207,37 @@ export async function commitHeldRoutine(backend: HeldDeleteBackend): Promise<Hel
   dropMarker(held)
 
   return held
+}
+
+/** The window is about to close: its marker counts as abandoned from now on, so the next launch finishes
+ *  the delete however soon it comes. If the close is called off, the next beat takes the marker back. */
+export function releaseHeldRoutine(): void {
+  const held = $heldRoutine.get()
+
+  if (held) {
+    stampMarker(held, 0)
+  }
+}
+
+/** The window is going away: send the delete, but keep its marker unless the delete is known to have
+ *  landed. The request often dies with the window, and the next launch finishes what is still marked. */
+export async function commitHeldRoutineOnClose(backend: HeldDeleteBackend): Promise<void> {
+  const held = $heldRoutine.get()
+
+  if (!held) {
+    return
+  }
+
+  releaseHeldRoutine()
+  $heldRoutine.set(null)
+  stopBeat()
+
+  try {
+    await backend.remove(held.id, held.scope)
+    dropMarker(held)
+  } catch {
+    // Kept for the next launch; a routine that turns out to be gone just clears its marker there.
+  }
 }
 
 /** Finish the deletes a closed or crashed window was holding (its marker stopped beating). Run once

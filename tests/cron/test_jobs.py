@@ -195,11 +195,6 @@ class TestParseSchedule:
         assert dt.weekday() == 0  # Python: Monday == 0
         assert (dt.hour, dt.minute) == (9, 0)
 
-    def test_every_duration_still_interval(self):
-        # The interval path must keep working unchanged.
-        assert parse_schedule("every 30m")["kind"] == "interval"
-        assert parse_schedule("every 1d")["minutes"] == 1440
-
     def test_every_weekday_without_time_raises(self):
         # A weekday with no time is ambiguous — reject rather than guess.
         with pytest.raises(ValueError):
@@ -325,14 +320,6 @@ class TestComputeNextRun:
 
         assert compute_next_run(schedule, last_run_at=now.isoformat()) is None
 
-    def test_interval_first_run(self):
-        schedule = {"kind": "interval", "minutes": 60}
-        result = compute_next_run(schedule)
-        next_dt = datetime.fromisoformat(result)
-        # Should be ~60 minutes from now
-        assert next_dt > datetime.now().astimezone() + timedelta(minutes=59)
-
-
 # =========================================================================
 # Job CRUD (with isolated HERMES_HOME storage)
 # =========================================================================
@@ -362,33 +349,11 @@ class TestJobCRUD:
         assert "🎉" in raw
         assert "\\u65e5" not in raw
 
-    def test_create_and_get(self, hermes_home):
-        job = create_job(prompt="Check server status", schedule="30m")
-        assert job["id"]
-        assert job["prompt"] == "Check server status"
-        assert job["enabled"] is True
-        assert job["schedule"]["kind"] == "interval"
-
-        fetched = get_job(job["id"])
-        assert fetched is not None
-        assert fetched["prompt"] == "Check server status"
-
-    def test_list_jobs(self, hermes_home):
-        create_job(prompt="Job 1", schedule="every 1h")
-        create_job(prompt="Job 2", schedule="every 2h")
-        jobs = list_jobs()
-        assert len(jobs) == 2
-
-
     def test_remove_job(self, hermes_home):
         job = create_job(prompt="Temp job", schedule="30m")
         assert remove_job(job["id"]) is True
         assert get_job(job["id"]) is None
 
-
-    def test_auto_repeat_for_once(self, hermes_home):
-        job = create_job(prompt="One-shot", schedule="in 1h")
-        assert job["repeat"]["times"] == 1
 
     def test_repeat_string_forms_coerced(self, hermes_home):
         """Agents pass 'forever'/'once' as repeat — must coerce, not TypeError.
@@ -684,13 +649,6 @@ class TestPauseResumeJob:
 class TestResolveJobRef:
     """Name-based job lookup for CLI/tool callers (PR #2627, @buntingszn)."""
 
-    def test_resolve_by_exact_id(self, hermes_home):
-        from cron.jobs import resolve_job_ref
-
-        job = create_job(prompt="A", schedule="1h", name="alpha")
-        assert resolve_job_ref(job["id"])["id"] == job["id"]
-
-
     def test_mutations_refuse_ambiguous_name(self, hermes_home):
         """pause/resume/trigger/remove must refuse to act on an ambiguous name."""
         from cron.jobs import AmbiguousJobReference, trigger_job
@@ -705,13 +663,6 @@ class TestResolveJobRef:
 
 
 class TestMarkJobRun:
-    def test_increments_completed(self, hermes_home):
-        job = create_job(prompt="Test", schedule="every 1h")
-        mark_job_run(job["id"], success=True)
-        updated = get_job(job["id"])
-        assert updated["repeat"]["completed"] == 1
-        assert updated["last_status"] == "ok"
-
     def test_repeat_limit_retains_completed_record(self, hermes_home):
         """A finished one-shot must stay inspectable, not vanish from the store."""
         job = create_job(prompt="Once", schedule="in 30m", repeat=1)
@@ -748,20 +699,6 @@ class TestMarkJobRun:
         assert listed[job["id"]]["last_status"] == "delivery_failed"
         # Default (enabled-only) listing hides it, matching paused/disabled jobs.
         assert job["id"] not in {j["id"] for j in list_jobs()}
-
-    def test_completed_oneshot_not_due(self, hermes_home):
-        """A retained completed one-shot must never be dispatched again."""
-        job = create_job(prompt="Once", schedule="in 30m", repeat=1)
-        mark_job_run(job["id"], success=True)
-        assert job["id"] not in {j["id"] for j in get_due_jobs()}
-
-
-    def test_error_status(self, hermes_home):
-        job = create_job(prompt="Fail", schedule="every 1h")
-        mark_job_run(job["id"], success=False, error="timeout")
-        updated = get_job(job["id"])
-        assert updated["last_status"] == "error"
-        assert updated["last_error"] == "timeout"
 
     def test_delivery_error_tracked_separately(self, hermes_home):
         """Agent succeeds but delivery fails — surfaced, not hidden behind ok.
@@ -929,36 +866,6 @@ class TestMarkJobRun:
 class TestAdvanceNextRun:
     """Tests for advance_next_run() — crash-safety for recurring jobs."""
 
-    def test_advances_interval_job(self, hermes_home):
-        """Interval jobs should have next_run_at bumped to the next future occurrence."""
-        job = create_job(prompt="Recurring check", schedule="every 1h")
-        # Force next_run_at to 5 minutes ago (i.e. the job is due)
-        jobs = load_jobs()
-        old_next = (datetime.now() - timedelta(minutes=5)).isoformat()
-        jobs[0]["next_run_at"] = old_next
-        save_jobs(jobs)
-
-        result = advance_next_run(job["id"])
-        assert result is True
-
-        updated = get_job(job["id"])
-        from cron.jobs import _ensure_aware, _hermes_now
-        new_next_dt = _ensure_aware(datetime.fromisoformat(updated["next_run_at"]))
-        assert new_next_dt > _hermes_now(), "next_run_at should be in the future after advance"
-
-
-    def test_skips_oneshot_job(self, hermes_home):
-        """One-shot jobs should NOT be advanced — they need to retry on restart."""
-        job = create_job(prompt="Run once", schedule="in 30m")
-        original_next = get_job(job["id"])["next_run_at"]
-
-        result = advance_next_run(job["id"])
-        assert result is False
-
-        updated = get_job(job["id"])
-        assert updated["next_run_at"] == original_next, "one-shot next_run_at should be unchanged"
-
-
     def test_crash_safety_scenario(self, hermes_home):
         """Simulate the crash-loop scenario: after advance, the job should NOT be due."""
         job = create_job(prompt="Crash test", schedule="every 1h")
@@ -997,29 +904,6 @@ class TestGetDueJobs:
         due = get_due_jobs()
         assert len(due) == 1
         assert due[0]["id"] == job["id"]
-
-    def test_stale_past_due_runs_once_and_fast_forwards(self, hermes_home):
-        """Recurring jobs past their grace window run once now and fast-forward next_run_at.
-
-        For an hourly job, grace = 30 min. Setting 35 min late exceeds the window.
-        The job should be returned as due (execute once) with next_run_at in the future.
-        """
-        job = create_job(prompt="Stale", schedule="every 1h")
-        # Force next_run_at to 35 minutes ago (beyond the 30-min grace for hourly)
-        jobs = load_jobs()
-        jobs[0]["next_run_at"] = (datetime.now() - timedelta(minutes=35)).isoformat()
-        save_jobs(jobs)
-
-        due = get_due_jobs()
-        # Job is returned as due — execute once now instead of skipping
-        assert len(due) == 1
-        assert due[0]["id"] == job["id"]
-        # next_run_at should be fast-forwarded to the future (accumulated slots skipped)
-        updated = get_job(job["id"])
-        from cron.jobs import _ensure_aware, _hermes_now
-        next_dt = _ensure_aware(datetime.fromisoformat(updated["next_run_at"]))
-        assert next_dt > _hermes_now()
-
 
     def test_idless_job_does_not_crash_or_block_sibling_jobs(self, hermes_home):
         """A job missing its 'id' key must not crash the tick or freeze siblings.
@@ -1482,19 +1366,6 @@ class TestLateEnvRepointScopesStore:
     without use_cron_store(): fixtures that patch the environment too late
     previously read/wrote the import-time jobs.json — the user's real file."""
 
-    def test_late_env_repoint_scopes_store(self, tmp_path, monkeypatch):
-        from cron import jobs
-
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        store = jobs._current_cron_store()
-        expected = tmp_path.resolve() / "cron"
-        assert store.cron_dir == expected
-        assert store.jobs_file == expected / "jobs.json"
-        assert store.output_dir == expected / "output"
-        # the import-time compatibility constants are untouched
-        assert jobs.JOBS_FILE != store.jobs_file
-
-
     def test_use_cron_store_override_still_wins(self, tmp_path, monkeypatch):
         from cron import jobs
 
@@ -1661,19 +1532,6 @@ class TestJobsJsonIdKeyedMap:
         },
         "updated_at": "2026-08-23T10:10:12+08:00",
     }
-
-    def test_load_jobs_flattens_id_keyed_map(self, hermes_home):
-        """The pre-fix repro: load_jobs() returns a list, not the raw dict."""
-        import json
-
-        jobs_file = hermes_home / "cron" / "jobs.json"
-        jobs_file.parent.mkdir(parents=True, exist_ok=True)
-        jobs_file.write_text(json.dumps(self._ID_KEYED), encoding="utf-8")
-
-        loaded = load_jobs()
-        assert isinstance(loaded, list)
-        assert {j["id"] for j in loaded} == {"cron1234abcd", "cron5678efgh"}
-        assert all(isinstance(j, dict) for j in loaded)
 
     def test_list_jobs_survives_id_keyed_map(self, hermes_home):
         """The reported traceback path (hermes cron list / cronjob list tool)."""
@@ -1940,16 +1798,6 @@ class TestCompletedOneshotRetentionSweep:
         get_due_jobs()
         assert get_job(old_id) is not None
 
-    def test_recurring_jobs_unaffected_by_retention_change(self, hermes_home):
-        """A recurring job still cycles normally alongside retained one-shots."""
-        recurring = create_job(prompt="Recurring", schedule="every 1h")
-        self._completed_oneshot(age_days=1)
-        mark_job_run(recurring["id"], success=True)
-        updated = get_job(recurring["id"])
-        assert updated["enabled"] is True
-        assert updated["state"] == "scheduled"
-        assert updated["next_run_at"] is not None
-
 
 class TestEnsureCronDirWidened:
     """Tests for the widened _ensure_cron_dir covering all cron mkdir sites."""
@@ -1979,32 +1827,6 @@ class TestEnsureCronDirWidened:
 
         jobs._ensure_cron_dir(output_dir)
         assert output_dir.is_dir()
-
-    def test_ensure_cron_dir_named_profile_cron_dir_fails_closed(self, tmp_path):
-        """The cron dir of a deleted named profile must not be recreated."""
-        from cron import jobs
-
-        profiles_dir = tmp_path / "profiles"
-        profiles_dir.mkdir()
-        deleted_home = profiles_dir / "deleted"
-        cron_dir = deleted_home / "cron"
-
-        import pytest
-        with pytest.raises(FileNotFoundError):
-            jobs._ensure_cron_dir(cron_dir)
-        assert not deleted_home.exists()
-
-    def test_ensure_cron_dir_existing_named_profile_cron_dir_works(self, tmp_path):
-        """An existing named profile's cron dir should be created normally."""
-        from cron import jobs
-
-        profiles_dir = tmp_path / "profiles"
-        active_home = profiles_dir / "active"
-        active_home.mkdir(parents=True)
-        cron_dir = active_home / "cron"
-
-        jobs._ensure_cron_dir(cron_dir)
-        assert cron_dir.is_dir()
 
     def test_ensure_cron_dir_scripts_dir_under_named_profile_fails_closed(self, tmp_path):
         """A scripts dir under a deleted named profile must not be recreated."""

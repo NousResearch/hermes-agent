@@ -50,10 +50,6 @@ def strip_lower(value: str) -> str:
     return value.strip().lower()
 
 
-def truthy_token(value: str) -> bool:
-    return value.lower() in {"true", "1", "yes", "on"}
-
-
 def mention_patterns(value: str) -> Any:
     """JSON list, else comma/newline separated."""
     try:

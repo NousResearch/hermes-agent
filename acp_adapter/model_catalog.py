@@ -9,7 +9,7 @@ from typing import Callable
 
 from acp.schema import ModelInfo, SessionModelState
 
-logger = logging.getLogger("acp_adapter.server")
+logger = logging.getLogger(__name__)
 
 # Per-provider row cap (clients render all `availableModels` in one dropdown; mirrors the
 # MoA picker cap). Not a total cap; the current model is always kept via the fallback insert.
@@ -246,9 +246,28 @@ class _ModelCatalog:
                 self.add(named_slug, named_model, named_model, " • ".join(part for part in parts if part))
 
 
-def build_model_state(
-    model: str, provider: str, base_url: str, requested_provider: str | None = None
-) -> SessionModelState | None:
+def parse_acp_model_choice(model_id: str) -> tuple[str, str]:
+    """Accept legacy ACP IDs that used a named provider's config key as the prefix."""
+    from hermes_cli.config import load_config
+    from hermes_cli.models import parse_model_input
+    from hermes_cli.providers import custom_provider_slug
+
+    provider, model = parse_model_input(model_id, "")
+    if provider or ":" not in model:
+        return provider, model
+    providers = load_config().get("providers")
+    if isinstance(providers, dict):
+        for key, entry in sorted(providers.items(), key=lambda item: len(str(item[0])), reverse=True):
+            prefix = str(key).strip()
+            if not prefix or not isinstance(entry, dict) or not model.lower().startswith(prefix.lower() + ":"):
+                continue
+            name = model[len(prefix) + 1:].strip()
+            if name:
+                return parse_model_input(f"{custom_provider_slug(prefix)}:{name}", "")
+    return provider, model
+
+
+def build_model_state(model: str, provider: str, base_url: str) -> SessionModelState | None:
     """Picker state from the shared inventory + named endpoints; ``None`` when nothing is listable
     (caller falls back to a single current-model row). Raises on inventory failure."""
     from hermes_cli.codex_models import codex_model_requires_account_discovery
@@ -268,25 +287,20 @@ def build_model_state(
 
     named_catalogs = _named_custom_provider_catalogs()
     named_slugs = {str(slug).strip().lower() for slug, _label, _models in named_catalogs}
-    requested_provider_id = str(requested_provider or "").strip().lower()
-    if not requested_provider_id.startswith("custom:"):
-        requested_provider_id = ""
     canonical_provider_ids = {entry.slug for entry in CANONICAL_PROVIDERS}
 
     def canonical_choice_provider(provider_id: str) -> str:
         raw = str(provider_id or "").strip().lower()
         if raw == "ollama":
             return "custom:ollama"
-        if raw == "custom" and requested_provider_id:
-            return requested_provider_id
-        if raw.startswith("custom:"):
+        if not raw or raw == "custom" or raw.startswith("custom:"):
             return raw
         normalized = normalize_provider(raw)
         if normalized in canonical_provider_ids:
             return normalized
         return canonical_custom_identity(config_provider=raw) or normalized
 
-    current_choice_provider = canonical_choice_provider(requested_provider_id or provider)
+    current_choice_provider = canonical_choice_provider(provider)
     current_base = base_url.strip().rstrip("/").lower()
     # ``build_models_payload`` represents configured ``providers:`` entries by their raw
     # config key. ACP ids must instead use the durable ``custom:<key>`` identity so the

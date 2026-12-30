@@ -6,6 +6,7 @@ so ``hermes_cli.auth.<name>`` patches still intercept (and no import cycle).
 
 from __future__ import annotations
 
+import functools
 import logging
 import hashlib
 import json
@@ -13,18 +14,20 @@ import os
 import threading
 import time
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional
 from urllib.parse import urlparse
+from agent.proxy_bypass import is_loopback_host
+from hermes_cli import hosting
 from hermes_cli.auth_codex import _pool_entries
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_NOUS_CLIENT_ID,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_SCOPE, DEFAULT_NOUS_WELCOME_URL,
-    DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS, NOUS_AUTH_PATH_INVOKE_JWT, NOUS_BILLING_MANAGE_SCOPE,
-    NOUS_DEVICE_CODE_SOURCE, NOUS_INFERENCE_INVOKE_SCOPE, NOUS_INVOKE_JWT_MIN_TTL_SECONDS,
-    WELCOME_CLAIM_FLAG, _nous_err, httpx)
+    DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS, MODEL_RATE_LIMITED_CODE, NOUS_AUTH_PATH_INVOKE_JWT,
+    NOUS_BILLING_MANAGE_SCOPE, NOUS_CLOUD_AGENTS_MANAGE_SCOPE, NOUS_DEVICE_CODE_SOURCE, NOUS_INFERENCE_INVOKE_SCOPE,
+    NOUS_INVOKE_JWT_MIN_TTL_SECONDS, WELCOME_CLAIM_FLAG, _nous_err, httpx)
 from hermes_cli.guest_handoff import drain, note_replacement, result_lines
 from hermes_cli.auth_store_read import read_store_text
 
@@ -87,9 +90,9 @@ _NOUS_STALE_PORTAL_HOSTS: frozenset[str] = frozenset({"api.nousresearch.com"})
 #: response (its refresh-session horizon, which slides on rotation) replaces this estimate.
 NOUS_DEVICE_CODE_GRANT_LIFETIME_DAYS = 30
 
-#: How far ahead of the deadline ``hermes auth status nous`` flags the grant, so an operator
-#: sees the expiry while a re-login is still possible unattended.
-_NOUS_GRANT_EXPIRY_WARN_SECONDS = 3 * 24 * 3600
+#: How far ahead of the deadline the grant is flagged: a week, the Portal's warning window before
+#: its one-year cap on a refreshing sign-in (``refresh_token_expires_in`` is then the time left).
+_NOUS_GRANT_EXPIRY_WARN_SECONDS = 7 * 24 * 3600
 
 
 def _apply_nous_grant_expiry(status: dict[str, Any], state: dict[str, Any]) -> None:
@@ -169,7 +172,7 @@ def _migrate_stale_nous_portal_url(providers: dict[str, Any]) -> None:
     if not isinstance(nous, dict):
         return
     stored = (nous.get("portal_base_url") or "").strip()
-    if stored and urlparse(stored).hostname in _NOUS_STALE_PORTAL_HOSTS:
+    if stored and _portal_host(stored) in _NOUS_STALE_PORTAL_HOSTS:
         logger.warning(
             "auth: migrating stale nous portal_base_url %s -> %s", stored, DEFAULT_NOUS_PORTAL_URL)
         nous["portal_base_url"] = DEFAULT_NOUS_PORTAL_URL
@@ -286,17 +289,20 @@ def _nous_portal_env_override() -> Optional[str]:
 def _nous_portal_base_url(state: dict[str, Any]) -> str:
     """HERMES_PORTAL_BASE_URL / NOUS_PORTAL_BASE_URL is the trusted operator override and wins
     OUTRIGHT, bypassing the host allowlist (which exists to reject an untrusted network-provided
-    value, not one the operator configured). Otherwise the stored/default value, allowlist-gated."""
+    value, not one the operator configured). Otherwise the stored/default value, allowlist-gated.
+
+    The refresh token gets POSTed there: a host outside the allowlist, no readable host, and plain
+    http to anything but loopback heal to the default, so a bad value never receives the bearer."""
     env_portal_override = _nous_portal_env_override()
     if env_portal_override:
         return env_portal_override.rstrip("/")
     from hermes_cli.auth import _NOUS_PORTAL_ALLOWED_HOSTS, _optional_base_url
     portal_base_url = _optional_base_url(state.get("portal_base_url")) or DEFAULT_NOUS_PORTAL_URL
-    portal_base_url = portal_base_url.rstrip("/")
-    host = urlparse(portal_base_url).hostname
-    if host and host not in _NOUS_PORTAL_ALLOWED_HOSTS:
+    host = _portal_host(portal_base_url)
+    trusted_schemes = ("https://", "http://") if host in {"localhost", "127.0.0.1"} else ("https://",)
+    if host not in _NOUS_PORTAL_ALLOWED_HOSTS or not portal_base_url.lower().startswith(trusted_schemes):
         logger.warning(
-            "auth: ignoring invalid portal_base_url %r (host %r not in allowlist), using default",
+            "auth: ignoring invalid portal_base_url %r (host %r or scheme not allowed), using default",
             portal_base_url, host)
         return DEFAULT_NOUS_PORTAL_URL
     return portal_base_url
@@ -311,6 +317,30 @@ def _scope_values(raw_scope: Any) -> set[str]:
     elif isinstance(raw_scope, (list, tuple, set, frozenset)):
         scopes.update(*(_scope_values(item) for item in raw_scope if isinstance(item, str)))
     return scopes
+
+
+def nous_install_scope(base: Any = None) -> str:
+    """The scope the install's own Nous login asks for: *base* (default ``inference:invoke``) plus
+    ``cloud_agents:manage``, except on a Hermes Cloud machine (``hosting.hosted_by_nous_cloud``),
+    which never asks for it so it does not hold its teammates' machines by default."""
+    # A dashboard client id is not a hosting marker: dashboard register writes one on self-hosts too.
+    parts = base.split() if isinstance(base, str) and base.strip() else DEFAULT_NOUS_SCOPE.split()
+    parts = [p for p in parts if p != NOUS_CLOUD_AGENTS_MANAGE_SCOPE]
+    if not hosting.hosted_by_nous_cloud():
+        parts.append(NOUS_CLOUD_AGENTS_MANAGE_SCOPE)
+    return " ".join(dict.fromkeys(parts))
+
+
+def nous_refresh_scope(granted: Any) -> Optional[str]:
+    """The ``scope`` an install-login refresh asks for, or None to refresh as before (no scope): a
+    login already granted the Cloud scope keeps it on every refresh, and a Cloud machine never asks.
+    Asking is harmless where the Portal grants the scope only at a consented sign-in: it answers with
+    the stored scope, which is what gets saved, and the next refresh asks again (one request per
+    refresh, never an error or a re-login). Such a login shows ``cloud_scope_required`` on the
+    Machines page (``cloud_agents.machines``) until it signs in again."""
+    if hosting.hosted_by_nous_cloud() or NOUS_CLOUD_AGENTS_MANAGE_SCOPE in _scope_values(granted):
+        return None
+    return nous_install_scope(granted)
 
 
 def _nous_jwt_deadline(claims: dict[str, Any], obtained_at: Any = None) -> Optional[float]:
@@ -793,8 +823,16 @@ def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[
             if not shared:
                 return None
             # Full state dict so refresh_nous_oauth_from_state has every field it needs.
+            # The shared file's Portal URL passes the resolvers' gate first. A token is only good where it
+            # was issued and a terminal rejection clears the file for every profile, so skip another host.
+            _migrate_stale_nous_portal_url({"nous": shared})
+            portal = _nous_portal_base_url(shared)
+            if _portal_host(portal) != _portal_host(shared.get("portal_base_url")):
+                logger.warning("Shared Nous sign-in is for another Portal than %s; not importing it", portal)
+                return None
             state: dict[str, Any] = {
                 **_nous_shared_shape(shared), "agent_key": None, "agent_key_expires_at": None,
+                "portal_base_url": portal,
                 "tls": {"insecure": False, "ca_bundle": None}}
             refreshed = refresh_nous_oauth_from_state(
                 state, timeout_seconds=timeout_seconds, force_refresh=True,
@@ -814,11 +852,17 @@ def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[
 
 def _refresh_access_token(
     *, client: httpx.Client, portal_base_url: str, client_id: str, refresh_token: str,
+    scope: Optional[str] = None,
 ) -> dict[str, Any]:
     response = client.post(
         f"{portal_base_url}/api/oauth/token",
         headers={"x-nous-refresh-token": refresh_token},
-        data={"grant_type": "refresh_token", "client_id": client_id})
+        data={"grant_type": "refresh_token", "client_id": client_id, **({"scope": scope} if scope else {})})
+    if scope and response.status_code == 400 and _oauth_error_code(response) == "invalid_scope":
+        # A Portal that will not widen a refresh (RFC 6749 §6) refuses the scope without redeeming
+        # the token: refresh as before; the login keeps the scope it has.
+        return _refresh_access_token(
+            client=client, portal_base_url=portal_base_url, client_id=client_id, refresh_token=refresh_token)
     if response.status_code == 200:
         payload = response.json()
         if "access_token" not in payload:
@@ -839,6 +883,12 @@ def _refresh_access_token(
             f"Nous Portal's edge firewall challenged the token refresh (HTTP {response.status_code}, "
             f"x-vercel-mitigated={mitigated}). Credentials kept; try again shortly.",
             provider="nous", code="upstream_blocked", retryable=True,
+            retry_after=parse_retry_after_seconds(response.headers))
+    if response.status_code == 429:
+        from agent.retry_utils import parse_retry_after_seconds
+        raise AuthError(
+            "Nous Portal rate-limited the token refresh (HTTP 429). Credentials kept; try again shortly.",
+            provider="nous", code=MODEL_RATE_LIMITED_CODE, retryable=True,
             retry_after=parse_retry_after_seconds(response.headers))
     from hermes_cli.auth import _OAUTH_GRANT_DEAD_CODES
     try:
@@ -875,6 +925,14 @@ def _refresh_access_token(
     raise _nous_err(description, code, relogin=relogin)
 
 
+def _oauth_error_code(response: httpx.Response) -> Optional[str]:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), str) else None
+
+
 def _refresh_nous_or_quarantine(
     *, client: httpx.Client, auth_store: dict[str, Any], state: dict[str, Any],
     portal_base_url: str, client_id: str, refresh_token: str, reason: str,
@@ -884,7 +942,7 @@ def _refresh_nous_or_quarantine(
     try:
         return _refresh_access_token(
             client=client, portal_base_url=portal_base_url, client_id=client_id,
-            refresh_token=refresh_token)
+            refresh_token=refresh_token, scope=nous_refresh_scope(state.get("scope")))
     except AuthError as exc:
         if _is_terminal_nous_refresh_error(exc):
             _quarantine_nous_oauth_state(state, exc, reason=reason)
@@ -955,9 +1013,18 @@ def _healed_nous_inference_url(refreshed: dict[str, Any]) -> str:
 
 
 def _nous_http_client(timeout_seconds: float, verify: Any) -> httpx.Client:
-    return httpx.Client(
-        timeout=httpx.Timeout(timeout_seconds), headers={"Accept": "application/json"},
-        verify=verify)
+    """Plaintext loopback requests go direct; HTTPS and remote HTTP keep environment proxies."""
+    # The plugin publication worker imports auth without HTTPX installed.
+    factory = httpx.Client
+    if isinstance(factory, type) and hasattr(factory, "_transport_for_url"):
+        class _LoopbackDirectClient(factory):
+            def _transport_for_url(self, url: httpx.URL) -> httpx.BaseTransport:
+                if url.scheme == "http" and is_loopback_host(url.host):
+                    return self._transport
+                return super()._transport_for_url(url)
+
+        factory = _LoopbackDirectClient
+    return factory(timeout=httpx.Timeout(timeout_seconds), headers={"Accept": "application/json"}, verify=verify)
 
 
 def _model_priority(mid: str) -> tuple:
@@ -1067,7 +1134,8 @@ def refresh_nous_oauth_from_state(
                     relogin=True)
             refreshed = _refresh_access_token(
                 client=client, portal_base_url=state["portal_base_url"],
-                client_id=state["client_id"], refresh_token=refresh_token_value)
+                client_id=state["client_id"], refresh_token=refresh_token_value,
+                scope=nous_refresh_scope(state.get("scope")))
             _apply_nous_refreshed_tokens(
                 state, refreshed, refresh_token_value,
                 inference_base_url=_healed_nous_inference_url(refreshed))
@@ -1113,25 +1181,8 @@ def _nous_effective_routing(state: dict[str, Any]) -> tuple[str, str, str, str]:
     The stored inference URL is re-validated network-provenance (persisted); the effective one
     layers the runtime-only ``NOUS_INFERENCE_BASE_URL`` override on top and is never persisted.
     """
-    from hermes_cli.auth import _NOUS_PORTAL_ALLOWED_HOSTS, _optional_base_url
-    portal_url = (_optional_base_url(state.get("portal_base_url")) or DEFAULT_NOUS_PORTAL_URL).rstrip("/")
-    # A persisted/stale portal_base_url is where the refresh token gets POSTed — reject any host
-    # outside the allowlist so a poisoned value can't exfiltrate the bearer, healing to the
-    # default. Trusted operator env overrides bypass this network-value gate.
-    env_portal_override = _nous_portal_env_override()
-    if env_portal_override:
-        portal_url = env_portal_override.rstrip("/")
-    else:
-        parsed_portal_url = urlparse(portal_url)
-        portal_host, scheme = parsed_portal_url.hostname, parsed_portal_url.scheme
-        trusted_scheme = scheme == "https" or (
-            scheme == "http" and portal_host in {"localhost", "127.0.0.1"})
-        if not portal_host or portal_host not in _NOUS_PORTAL_ALLOWED_HOSTS or not trusted_scheme:
-            logger.warning(
-                "auth: ignoring invalid portal_base_url %r "
-                "(host %r or scheme not allowed), using default",
-                portal_url, portal_host)
-            portal_url = DEFAULT_NOUS_PORTAL_URL
+    from hermes_cli.auth import _optional_base_url
+    portal_url = _nous_portal_base_url(state)
     # A guest never falls back to the paid host: the gateway cross-refuses an anonymous JWT there
     # (400 naming the welcome host), so an absent or disallowed URL heals to the welcome literal.
     from hermes_cli.anon_auth import is_guest_state
@@ -1256,14 +1307,16 @@ class _NousRuntimeResolve:
         # Persist immediately so validation failures cannot drop rotated refresh tokens.
         self.persist("post_refresh_access_token")
 
-    def ensure_usable_access_token(self, client: httpx.Client) -> None:
-        """Merge from the shared store / refresh until the access token is a usable invoke JWT."""
+    def ensure_usable_access_token(self, client: Callable[[], httpx.Client]) -> None:
+        """Merge from the shared store / refresh until the access token is a usable invoke JWT.
+
+        ``client`` builds the HTTP client on first call: only a refresh or exchange needs one."""
         from hermes_cli.anon_auth import is_guest_state, refresh_guest_state
         if is_guest_state(self.state):
             # Guest seam: the anon_ credential is the refresh material; re-exchange instead of
             # redeeming a rotating refresh token. Quarantine never applies to a guest.
             if self.force_refresh or self.invoke_jwt_status() is not None:
-                refresh_guest_state(self.state, client, purpose="inference")
+                refresh_guest_state(self.state, client(), purpose="inference")
                 self.access_token = self.state["access_token"]
                 self.stored_inference_base_url = self.state.get("inference_base_url") or self.stored_inference_base_url
                 self.inference_base_url = _nous_inference_env_override() or self.stored_inference_base_url
@@ -1286,7 +1339,7 @@ class _NousRuntimeResolve:
                 self.persist("post_shared_merge_access_unusable")
                 self.skip_refresh_if_peer_rotated()
             if self.force_refresh or invoke_jwt_status is not None:
-                self.refresh(client, invoke_jwt_status)
+                self.refresh(client(), invoke_jwt_status)
 
 
 def resolve_nous_runtime_credentials(
@@ -1342,7 +1395,10 @@ def _resolve_nous_runtime_credentials(
         _oauth_trace(
             "nous_runtime_credentials_start", sequence_id=run.sequence_id,
             refresh_token_fp=_token_fingerprint(state.get("refresh_token")))
-        with _nous_http_client(timeout_seconds or 15.0, verify) as client:
+        with ExitStack() as stack:
+            # Built on first use: a stored key that is still usable needs no network, and a new
+            # client (TLS context) on every per-turn resolution was most of its cost.
+            client = functools.cache(lambda: stack.enter_context(_nous_http_client(timeout_seconds or 15.0, verify)))
             run.ensure_usable_access_token(client)
             _assert_nous_inference_jwt_usable(state, access_token=run.access_token)
             _select_nous_invoke_jwt(
@@ -1613,9 +1669,9 @@ def _nous_device_code_login(
     on_verification: Optional[Callable[[str, str], None]] = None) -> dict[str, Any]:
     """Run the Nous device-code flow and return full OAuth state without persisting."""
     from hermes_cli.auth import (
-        PROVIDER_REGISTRY, _coerce_ttl_seconds, _is_remote_session, _optional_base_url,
-        _poll_for_token, _print_device_code_instructions, _request_device_code,
-        _tls_state_from_verify, format_auth_error, refresh_nous_oauth_from_state)
+        PROVIDER_REGISTRY, _can_open_graphical_browser, _coerce_ttl_seconds, _is_remote_session, _optional_base_url,
+        _poll_for_token, _print_device_code_instructions, _request_device_code, _tls_state_from_verify,
+        format_auth_error, refresh_nous_oauth_from_state)
     pconfig = PROVIDER_REGISTRY["nous"]
     portal_base_url = (
         portal_base_url or os.getenv("HERMES_PORTAL_BASE_URL") or os.getenv("NOUS_PORTAL_BASE_URL")
@@ -1624,12 +1680,11 @@ def _nous_device_code_login(
         inference_base_url or os.getenv("NOUS_INFERENCE_BASE_URL")
         or pconfig.inference_base_url).rstrip("/")
     client_id = client_id or pconfig.client_id
-    scope = scope or pconfig.scope
+    scope = scope or nous_install_scope(pconfig.scope)
     verify: bool | str = False if insecure else (ca_bundle if ca_bundle else True)
-    if _is_remote_session():
-        open_browser = False
-    print(f"Starting Hermes login via {pconfig.name}...")
-    print(f"Portal: {portal_base_url}")
+    use_separate_device = open_browser and (_is_remote_session() or not _can_open_graphical_browser())
+    open_browser = open_browser and not use_separate_device
+    print(f"Starting Hermes login via {pconfig.name}...\nPortal: {portal_base_url}")
     if insecure:
         print("TLS verification: disabled (--insecure)")
     elif ca_bundle:
@@ -1641,10 +1696,11 @@ def _nous_device_code_login(
         user_code = str(device_data["user_code"])
         expires_in = int(device_data["expires_in"])
         interval = int(device_data["interval"])
-        _print_device_code_instructions(
-            verification_url, user_code, open_browser=open_browser, failure_dash="—")
-        # Out-of-band consumer (e.g. the TUI gateway, whose stdout is a JSON-RPC pipe): fired AFTER
-        # the print/browser block and BEFORE polling so it can render the link while we wait.
+        _print_device_code_instructions(verification_url, user_code, open_browser=open_browser, failure_dash="—")
+        if use_separate_device:
+            print("  Open this URL on a separate device (phone or laptop).\n"
+                  "  The verification page may block requests from server IPs.")
+        # Out-of-band consumer (e.g. the TUI gateway, whose stdout is a JSON-RPC pipe): BEFORE polling, to show the link.
         if on_verification is not None:
             with suppress(Exception):
                 on_verification(verification_url, user_code)
@@ -1722,7 +1778,7 @@ def step_up_nous_billing_scope(
     auth_state = _nous_device_code_login(
         portal_base_url=prior.get("portal_base_url") or None,
         inference_base_url=prior.get("inference_base_url") or None,
-        client_id=prior.get("client_id") or pconfig.client_id, scope=" ".join(requested),
+        client_id=prior.get("client_id") or pconfig.client_id, scope=nous_install_scope(" ".join(requested)),
         open_browser=open_browser, timeout_seconds=timeout_seconds, on_verification=on_verification)
     _save_active_provider_state("nous", auth_state)
     _mirror_nous_state_best_effort(auth_state)
@@ -1894,8 +1950,8 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
         _write_shared_nous_state(auth_state, renewal=False)
         handoff = drain()  # a replaced free tier hands its apps over once both saves land
         _sync_nous_pool_from_auth_store()
-        from hermes_cli.anon_auth import settle_after_upgrade
-        settle_after_upgrade(auth_state)  # a config left on the free tier's route moves to the account
+        from hermes_cli.anon_auth import settle_before_model_picker
+        settle_before_model_picker(auth_state)  # a config left on the free tier's route moves to the account
         print()
         print("Login successful!")
         print(f"  Auth state: {saved_to}")
@@ -1929,10 +1985,16 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
         from hermes_cli.auth_error_copy import sign_in_failure_lines
         logger.debug("nous login failed: %r", exc)
         print()
-        for line in sign_in_failure_lines(exc, service_host=_portal_host(getattr(args, "portal_url", None))):
+        host = _portal_host(getattr(args, "portal_url", None)) or "portal.nousresearch.com"
+        for line in sign_in_failure_lines(exc, service_host=host):
             print(line)
         raise SystemExit(1)
 
 
 def _portal_host(portal_url: Optional[str]) -> str:
-    return urlparse(portal_url or DEFAULT_NOUS_PORTAL_URL).hostname or "portal.nousresearch.com"
+    """The host a Portal URL names, scheme or not; blank means the default Portal, "" is unreadable."""
+    url = (portal_url or "").strip() or DEFAULT_NOUS_PORTAL_URL
+    try:
+        return urlparse(url if "//" in url else f"//{url}").hostname or ""
+    except ValueError:  # e.g. an unclosed IPv6 bracket
+        return ""

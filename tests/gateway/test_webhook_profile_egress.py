@@ -72,6 +72,30 @@ async def test_routed_profile_delivers_via_its_own_adapter_and_home_channel(prof
 
 
 @pytest.mark.asyncio
+async def test_only_direct_delivery_masks_the_asking_session(profile_homes, monkeypatch):
+    from agent.secret_scope import get_secret
+    from gateway import session_context as sc
+
+    monkeypatch.setenv("HERMES_SESSION_ID", "stale")
+    monkeypatch.setattr(sc, "_session_context_engaged", False)
+    target = _target()
+    adapter = _webhook(_Runner({}, {"sec": {Platform.SLACK: target}}, profile_homes))
+    seen = []
+
+    async def send(*args, **kwargs):
+        seen.append((sc.get_session_env("HERMES_SESSION_ID"), get_secret("GH_TOKEN")))
+        return SendResult(success=True)
+
+    target.send.side_effect = send
+    route = {"deliver": "slack", "profile": "sec"}
+    with sc.scoped_current_session_id("asking"):
+        await adapter._handle_deliver_only("notice", {}, route, "alert", "test", "id", "sec")
+        await adapter._deliver_cross_platform("slack", "reply", route)
+    assert seen == [("", "sec-token"), ("asking", "sec-token")]
+    assert sc.session_context_engaged()
+
+
+@pytest.mark.asyncio
 async def test_delivery_fails_closed_instead_of_crossing_profiles(profile_homes):
     """Neither direction may borrow: a secondary route without the platform must not use the default
     bot, and a default-bound route must not use a platform parked only on a secondary."""

@@ -14,14 +14,38 @@ def _resolved_key(path: Path) -> str:
         return str(path)
 
 
-def store_lock_path(auth_path: Path) -> Path:
+def same_dir(left: Path, right: Path) -> bool:
+    """Whether two directory paths lead, now, to one directory.
+
+    Compared by device and inode of two ``os.stat()`` calls: the answer resolving both paths
+    gives, without ``Path.resolve()``'s lstat of every path component. Every credential read in a
+    profile asks it (``auth._global_auth_file_path``: is the active home the root?), dozens of
+    times per turn. While either path cannot be stat'ed (a home not created yet) the resolved
+    paths are compared, as before. Nothing is remembered: a re-pointed link answers at once."""
+    try:
+        a, b = os.stat(left), os.stat(right)
+    except OSError:
+        return _resolved_key(left) == _resolved_key(right)
+    if not (a.st_ino and b.st_ino):  # no file id on this filesystem: compare resolved paths
+        return _resolved_key(left) == _resolved_key(right)
+    return os.path.samestat(a, b)
+
+
+def store_lock_path(auth_path: Path, *, append_suffix: bool = False) -> Path:
     """The lock file for *auth_path*, beside the file ``utils.files.atomic_replace`` writes into (a symlink's
-    target), so every home whose ``auth.json`` links one shared store takes one lock. Only when no lock exists there
+    target), so every home whose store links one shared file takes one lock. Only when no lock exists there
     and we cannot create one (a read-only shared directory) does it stay beside the link: such a store still saves
     (the temp is staged beside the link, ``utils.files.mkstemp_beside``), and there is no shared lock to agree on. An
-    existing shared lock is always the one taken, writable or not, so homes never split onto separate locks."""
-    link_lock = auth_path.with_suffix(".lock")
-    shared = Path(os.path.realpath(auth_path)).with_suffix(".lock") if auth_path.is_symlink() else link_lock
+    existing shared lock is always the one taken, writable or not, so homes never split onto separate locks.
+
+    ``append_suffix=False`` (default) maps ``auth.json`` → ``auth.lock``; ``append_suffix=True`` maps
+    ``config.yaml`` → ``config.yaml.lock`` / ``.env`` → ``.env.lock``.
+    """
+    def _to_lock(path: Path) -> Path:
+        return path.with_name(path.name + ".lock") if append_suffix else path.with_suffix(".lock")
+
+    link_lock = _to_lock(auth_path)
+    shared = _to_lock(Path(os.path.realpath(auth_path))) if auth_path.is_symlink() else link_lock
     if shared == link_lock or shared.exists() or os.access(shared.parent, os.W_OK):
         return shared
     return link_lock

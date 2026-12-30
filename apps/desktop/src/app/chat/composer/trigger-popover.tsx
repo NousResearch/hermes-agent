@@ -8,6 +8,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { cn } from '@/lib/utils'
 
 import { CompletionDrawerEmpty } from './completion-drawer'
@@ -60,7 +61,7 @@ const GROUP_HEADER_CLASS =
 // The skin is shared with the attach menu; only position and the viewport cap are
 // this component's.
 const PORTAL_DRAWER_CLASS = cn(
-  'fixed z-(--z-modal-popover) w-80 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain p-1 text-popover-foreground',
+  'fixed z-(--z-modal-popover) w-80 max-w-[calc(100vw/var(--browser-ui-scale,1)-1rem)] overflow-y-auto overscroll-contain p-1 text-popover-foreground',
   composerPanelCard
 )
 
@@ -143,11 +144,16 @@ function useAnchoredDrawer(
     }
 
     const block = anchorBlock(anchor)
-    const blockRect = block.getBoundingClientRect()
+    const blockRect = layoutRect(block)
     const gap = remToPx(0.25)
     const edge = remToPx(0.5)
-    const viewportWidth = document.documentElement.clientWidth
-    const viewportHeight = document.documentElement.clientHeight
+    const { height: viewportHeight, width: viewportWidth } = layoutViewport(
+      {
+        height: document.documentElement.clientHeight,
+        width: document.documentElement.clientWidth
+      },
+      drawer
+    )
     const width = Math.max(0, Math.min(remToPx(20), viewportWidth - edge * 2))
     const contentHeight = drawer.scrollHeight
     const maxDrawerHeight = remToPx(22)
@@ -180,8 +186,10 @@ function useAnchoredDrawer(
     // Capture catches the composer's own scroller and the floating window's, not
     // just the page's. Repositioning while open mirrors what an anchored menu does.
     window.addEventListener('scroll', measure, true)
+    const unsubscribeZoom = onBrowserZoomSettled(measure)
 
     return () => {
+      unsubscribeZoom()
       window.removeEventListener('resize', measure)
       window.removeEventListener('scroll', measure, true)
     }
@@ -212,7 +220,8 @@ interface ComposerTriggerPopoverProps {
   items: readonly Unstable_TriggerItem[]
   kind: '@' | '/' | ':'
   loading: boolean
-  onHover: (index: number) => void
+  /** `moved`: the user moved the pointer on this row, rather than the list opening or scrolling under it. */
+  onHover: (index: number, moved?: boolean) => void
   onPick: (item: Unstable_TriggerItem) => void
   placement?: DrawerPlacement
   /** The `@kind:` browse the list is filtered to, when there is one. Rendered
@@ -294,8 +303,8 @@ export function ComposerTriggerPopover({
 
     // Keep scrolling local to the drawer. `scrollIntoView` may also move the
     // transcript or window because it operates on every scrollable ancestor.
-    const listRect = list.getBoundingClientRect()
-    const highlightedRect = highlighted.getBoundingClientRect()
+    const listRect = layoutRect(list)
+    const highlightedRect = layoutRect(highlighted)
     const visibleTop = listRect.top + list.clientTop
     const visibleBottom = visibleTop + list.clientHeight
     const topDelta = highlightedRect.top - visibleTop
@@ -319,6 +328,7 @@ export function ComposerTriggerPopover({
   const drawer = (
     <div
       className={PORTAL_DRAWER_CLASS}
+      data-modal-inert=""
       data-slot="composer-completion-drawer"
       data-state="open"
       onMouseDown={event => event.preventDefault()}
@@ -378,6 +388,12 @@ export function ComposerTriggerPopover({
                     // not leave a marker behind for a later items refresh.
                     hoverIndexRef.current = index === activeIndex ? -1 : index
                     onHover(index)
+                  }}
+                  onMouseMove={event => {
+                    if (event.movementX || event.movementY) {
+                      hoverIndexRef.current = index === activeIndex ? -1 : index
+                      onHover(index, true)
+                    }
                   }}
                   type="button"
                 >

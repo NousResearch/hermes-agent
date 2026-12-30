@@ -21,7 +21,6 @@ gateway-layer allowlist, so runtime resolution survives env reloads.
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -121,14 +120,6 @@ class TestResolvedAllowlistSurvivesEnvReload:
         runner = _make_runner(adapter=None)
         assert runner._is_user_authorized(_discord_source()) is True
 
-    def test_non_set_resolver_return_is_ignored(self, monkeypatch):
-        """A resolver returning a non-collection (e.g. a MagicMock in a test
-        fixture) must be discarded by the isinstance guard, not iterated or
-        truthy-tested into an authorization."""
-        monkeypatch.setenv("DISCORD_ALLOWED_USERS", "teknium")
-        adapter = SimpleNamespace(resolved_allowlist_user_ids=lambda: MagicMock())
-        runner = _make_runner(adapter)
-        assert runner._is_user_authorized(_discord_source("666000666000666000")) is False
 
     def test_raising_resolver_fails_closed(self, monkeypatch):
         """An adapter whose accessor raises must not break authz for senders

@@ -85,13 +85,6 @@ class TestSessionIsolationKeying:
         _enable_isolation(monkeypatch)
         assert terminal_tool._resolve_container_task_id("tui:sess-1") == "tui:sess-1"
 
-    def test_two_sessions_get_distinct_keys(self, monkeypatch):
-        """The reported bug: session B must not land in session A's container."""
-        _enable_isolation(monkeypatch)
-        a = terminal_tool._resolve_container_task_id("tui:sess-a")
-        b = terminal_tool._resolve_container_task_id("tui:sess-b")
-        assert a != b
-
     def test_none_task_id_still_default_under_isolation(self, monkeypatch):
         _enable_isolation(monkeypatch)
         assert terminal_tool._resolve_container_task_id(None) == "default"

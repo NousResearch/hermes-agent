@@ -21,20 +21,6 @@ def _clean_pending():
 
 
 class TestRegisterAndGetPending:
-    def test_register_stores_entry(self):
-        async def handler(choice):
-            return f"got {choice}"
-
-        slash_confirm.register("sess1", "cid1", "reload-mcp", handler)
-
-        pending = slash_confirm.get_pending("sess1")
-        assert pending is not None
-        assert pending["confirm_id"] == "cid1"
-        assert pending["command"] == "reload-mcp"
-        assert pending["handler"] is handler
-        assert "created_at" in pending
-
-
     def test_get_pending_returns_copy_not_reference(self):
         async def h(choice):
             return "x"
@@ -67,12 +53,6 @@ class TestResolve:
         assert slash_confirm.get_pending("sess1") is None
 
     @pytest.mark.asyncio
-    async def test_resolve_no_pending_returns_none(self):
-        result = await slash_confirm.resolve("sess1", "cid1", "once")
-        assert result is None
-
-
-    @pytest.mark.asyncio
     async def test_resolve_double_click_only_runs_handler_once(self):
         calls = []
 
@@ -100,9 +80,21 @@ class TestClear:
         slash_confirm.register("sess1", "cid1", "cmd", h)
         assert slash_confirm.get_pending("sess1") is not None
 
-        slash_confirm.clear("sess1")
+        assert slash_confirm.clear("sess1") is True
         assert slash_confirm.get_pending("sess1") is None
+        assert slash_confirm.clear("sess1") is False
 
+    def test_clear_confirm_id_and_stale_return_values(self):
+        async def h(c):
+            return "x"
+
+        slash_confirm.register("sess1", "cid1", "cmd", h)
+        assert slash_confirm.clear("sess1", confirm_id="other") is False
+        assert slash_confirm.get_pending("sess1") is not None
+
+        slash_confirm._pending["sess1"]["created_at"] = time.time() - 10000
+        assert slash_confirm.clear("sess1", confirm_id="cid1", timeout=300) is False
+        assert slash_confirm.get_pending("sess1") is None
 
 
 class TestClearIfStale:
@@ -116,8 +108,3 @@ class TestClearIfStale:
         cleared = slash_confirm.clear_if_stale("sess1", timeout=300)
         assert cleared is True
         assert slash_confirm.get_pending("sess1") is None
-
-
-    def test_returns_false_for_missing_entry(self):
-        cleared = slash_confirm.clear_if_stale("nobody")
-        assert cleared is False

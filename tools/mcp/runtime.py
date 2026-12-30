@@ -17,7 +17,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from hermes_cli.process_identity import is_owner_death_supervisor, release_process_groups
+import psutil
+
+from hermes_cli.process_identity import release_process_groups
 from hermes_constants import get_hermes_home
 from tools.context import is_interrupted
 from tools.mcp.models import ServerSpec
@@ -42,13 +44,7 @@ _orphan_stdio_pid_servers: dict[int, str] = {}
 _stdio_pgids: dict[int, int] = {}
 _stdio_starttimes: dict[int, int] = {}
 
-_NON_MCP_CHILD_CMDLINE_MARKERS: tuple[str, ...] = (
-    "tui_gateway.slash_worker",
-    "tui_gateway.entry",
-    "-dorg.eclipse.equinox.launcher",
-    "eclipse.jdt.ls",
-    "org.eclipse.equinox.launcher_",
-)
+_STDIO_SPAWN_ID = "HERMES_MCP_SPAWN_ID"
 
 
 class _LockCookie:
@@ -165,6 +161,40 @@ def _signal_reconnect(server: Any) -> bool:
     return True
 
 
+def _can_proactively_wake(server: Any) -> bool:
+    if getattr(server, "_in_connect_attempt", False) is True:
+        return False
+    if isinstance(getattr(server, "_auth_park", None), tuple):
+        return False
+    if isinstance(getattr(server, "_header_auth_park", None), str):
+        return False
+    if getattr(server, "_park_quiet", False) is True:
+        return False
+    park_reason = getattr(server, "_park_reason", None)
+    return not (isinstance(park_reason, str) and "permanent" in park_reason)
+
+
+def _wake_if_disconnected(server: Any) -> bool:
+    """Wake a server task only if it is still disconnected and wake-eligible when the loop runs."""
+    event = getattr(server, "_reconnect_event", None)
+    if event is None:
+        return False
+
+    def _wake() -> None:
+        if getattr(server, "session", None) is not None and _server_is_ready(server):
+            return
+        if not _can_proactively_wake(server):
+            return
+        event.set()
+
+    loop = _store.loop
+    if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
+        loop.call_soon_threadsafe(_wake)
+    else:
+        _wake()
+    return True
+
+
 def reconnect_mcp_server(server_name: str) -> bool:
     with _store.lock:
         server = _store.servers.get(_resolve_server_key(server_name))
@@ -196,38 +226,124 @@ def wake_disconnected_mcp_servers(*, timeout: float = 15.0) -> list[str]:
     return [name for name in results if name is not None]
 
 
-def _wait_for_server_session_ready(srv: Any, *, old_session: Any = None, timeout: float = 15.0) -> bool:
-    iterations = max(1, int(max(float(timeout), 0.0) / 0.25))
+def _failure_seq(srv: Any) -> int:
+    seq = getattr(srv, "_connect_failure_seq", 0)
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) else 0
+
+
+def _server_is_ready(srv: Any) -> bool:
+    ready = getattr(srv, "_ready", None)
+    is_set = getattr(ready, "is_set", None)
+    return bool(is_set()) if callable(is_set) else True
+
+
+def _wait_for_server_session_ready(
+    srv: Any,
+    *,
+    old_session: Any = None,
+    timeout: float = 15.0,
+    stop_on_failure_after: Optional[int] = None,
+    abort_event: Optional[threading.Event] = None,
+) -> bool:
+    step = 0.05
+    iterations = max(1, int(max(float(timeout), 0.0) / step))
     for i in range(iterations):
         session = getattr(srv, "session", None)
-        ready = getattr(srv, "_ready", None)
-        try:
-            is_ready = bool(ready.is_set()) if hasattr(ready, "is_set") else True
-        except Exception:
-            is_ready = True
-        if session is not None and session is not old_session and is_ready:
+        if session is not None and session is not old_session and _server_is_ready(srv):
             return True
+        if abort_event is not None and abort_event.is_set():
+            return False
+        if stop_on_failure_after is not None and _failure_seq(srv) > stop_on_failure_after:
+            return False
+        shutdown = getattr(srv, "_shutdown_event", None)
+        if isinstance(shutdown, asyncio.Event) and shutdown.is_set():
+            return False
         if i < iterations - 1:
-            time.sleep(0.25)
+            time.sleep(step)
     return False
 
 
-def _signal_reconnect_and_wait(server_name: str, srv: Any, *, op_description: str, timeout: float = 15.0) -> bool:
+def _wake_if_disconnected_and_wait(
+    server_name: str,
+    srv: Any,
+    *,
+    op_description: str,
+    timeout: float = 5.0,
+    stop_on_failure: bool = True,
+) -> bool:
+    """Conditional wake for on-demand revival: accept an already-ready session, join an
+    in-progress connect, refuse ineligible parks on the loop, and wake only transient parks."""
+    if getattr(srv, "session", None) is not None and _server_is_ready(srv):
+        return True
+    loop = _store.loop
+    if loop is None or not loop.is_running():
+        return False
+    start_failure_seq = _failure_seq(srv) if stop_on_failure else None
+    blocked = threading.Event()
+
+    def _wake() -> None:
+        if getattr(srv, "session", None) is not None and _server_is_ready(srv):
+            return
+        if getattr(srv, "_in_connect_attempt", False) is True:
+            return
+        if not _can_proactively_wake(srv):
+            blocked.set()
+            return
+        reconnect_event = getattr(srv, "_reconnect_event", None)
+        if hasattr(reconnect_event, "set"):
+            reconnect_event.set()
+
+    logger.info("MCP server '%s': %s requesting conditional wake", server_name, op_description)
+    loop.call_soon_threadsafe(_wake)
+    return _wait_for_server_session_ready(
+        srv,
+        old_session=None,
+        timeout=timeout,
+        stop_on_failure_after=start_failure_seq,
+        abort_event=blocked,
+    )
+
+
+def _signal_reconnect_and_wait(
+    server_name: str,
+    srv: Any,
+    *,
+    op_description: str,
+    timeout: float = 15.0,
+    stop_on_failure: bool = False,
+) -> bool:
     loop = _store.loop
     if loop is None or not loop.is_running():
         return False
 
+    old_session = (
+        getattr(srv, "session", None)
+        if (_server_is_ready(srv) and getattr(srv, "_in_connect_attempt", False) is not True)
+        else None
+    )
+    start_failure_seq = _failure_seq(srv) if stop_on_failure else None
+
     def _request_reconnect() -> None:
-        ready, reconnect_event = getattr(srv, "_ready", None), getattr(srv, "_reconnect_event", None)
+        if getattr(srv, "_in_connect_attempt", False) is True:
+            return
+        cur_session = getattr(srv, "session", None)
+        if cur_session is not None and cur_session is not old_session and _server_is_ready(srv):
+            return
+        ready = getattr(srv, "_ready", None)
         if hasattr(ready, "clear"):
             ready.clear()
+        reconnect_event = getattr(srv, "_reconnect_event", None)
         if hasattr(reconnect_event, "set"):
             reconnect_event.set()
 
-    old_session = getattr(srv, "session", None)
     logger.info("MCP server '%s': %s requesting transport reconnect", server_name, op_description)
     loop.call_soon_threadsafe(_request_reconnect)
-    return _wait_for_server_session_ready(srv, old_session=old_session, timeout=timeout)
+    return _wait_for_server_session_ready(
+        srv,
+        old_session=old_session,
+        timeout=timeout,
+        stop_on_failure_after=start_failure_seq,
+    )
 
 
 def _ensure_mcp_loop():
@@ -238,13 +354,18 @@ def _ensure_mcp_loop():
         loop = _store.loop = asyncio.new_event_loop()
         loop.set_exception_handler(_mcp_loop_exception_handler)
         _store.thread = threading.Thread(target=loop.run_forever, name="mcp-event-loop", daemon=True)
+        # A second profile must not replace the loop between start() and
+        # run_forever(). The first callback needs no store lock.
+        ready = threading.Event()
+        loop.call_soon(ready.set)
         _store.thread.start()
+        ready.wait()
 
 
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
     
     with _store.lock:
-        if only_if_idle and (_store.servers or _store.connecting):
+        if only_if_idle and (_store.servers or _store.connecting or _store.loop_borrowers):
             logger.debug("Leaving MCP event loop running; active servers are registered or connecting")
             return False
         loop, thread = _store.loop, _store.thread
@@ -297,6 +418,21 @@ def _stop_mcp_loop_if_idle() -> bool:
     return _stop_mcp_loop(only_if_idle=True)
 
 
+@contextmanager
+def borrowed_mcp_loop() -> Generator[None]:
+    """The MCP loop for a connection that registers no server. The last borrower out stops an idle loop:
+    stopping it earlier cancels every other connection still running on it."""
+    with _store.lock:
+        _store.loop_borrowers += 1
+    try:
+        _ensure_mcp_loop()
+        yield
+    finally:
+        with _store.lock:
+            _store.loop_borrowers -= 1
+        _stop_mcp_loop_if_idle()
+
+
 async def _drain_mcp_loop_tasks(*, timeout: Optional[float] = None) -> None:
     if timeout is None:
         timeout = _models._MCP_LOOP_DRAIN_TIMEOUT
@@ -347,41 +483,46 @@ def _snapshot_child_pids() -> set[int]:
     except (FileNotFoundError, OSError, ValueError):
         pass
     try:
-        import psutil
-
         return {c.pid for c in psutil.Process(my_pid).children()}
     except Exception:
         return set()
 
 
-def _filter_mcp_children(pids: set[int]) -> set[int]:
-    if not pids:
-        return pids
-    try:
-        import psutil
-    except ImportError:
-        return pids
-    kept: set[int] = set()
-    for pid in pids:
-        try:
-            argv = psutil.Process(pid).cmdline()
-        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
-            continue
-        if is_owner_death_supervisor(argv):
-            continue
-        if not any(marker in arg for arg in argv[1:] for marker in _NON_MCP_CHILD_CMDLINE_MARKERS):
-            kept.add(pid)
-    return kept
+def _stdio_spawn_pids(before: set[int], spawn_id: str) -> set[int]:
+    """The SDK returns streams, not a PID. Only this transport received this spawn ID."""
+    pending = _snapshot_child_pids() - before
+    matched = set()
+    # Linux can expose an empty environment during exec. Share one retry budget
+    # across the original candidates; never widen the snapshot or infer ownership.
+    for delay in (0, 0.005, 0.02, 0.05):
+        if not pending:
+            break
+        if delay:
+            time.sleep(delay)
+        retry = set()
+        for pid in pending:
+            try:
+                env = psutil.Process(pid).environ()
+            except (psutil.Error, OSError, SystemError):
+                continue
+            if not env:
+                retry.add(pid)
+            elif env.get(_STDIO_SPAWN_ID) == spawn_id:
+                matched.add(pid)
+        pending = retry
+    return matched if len(matched) == 1 else set()
 
 
 def _clear_connect_cooldowns(keys=None) -> None:
     if keys is None:
         _store.connect_retry_after.clear()
         _store.connect_failures.clear()
+        _store.connect_retry_identity.clear()
     else:
         for key in keys:
             _store.connect_retry_after.pop(key, None)
             _store.connect_failures.pop(key, None)
+            _store.connect_retry_identity.pop(key, None)
 
 
 def _reregister_orphaned_adopters() -> None:
@@ -548,10 +689,6 @@ def _signal_mcp_process(
 
 def _kill_windows_process_tree(pid: int, sig: int) -> None:
     try:
-        import psutil
-    except ImportError:
-        return
-    try:
         descendants = psutil.Process(pid).children(recursive=True)
     except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
         return
@@ -644,8 +781,16 @@ def _apply_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str, 
 
 
 def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
+    from tools.mcp import handlers as _registration  # health: allow PLC0415 -- avoid registration<->runtime cycle
     from tools.mcp import transport as _config  # health: allow PLC0415 -- avoid config<->runtime cycle
     from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid discovery<->runtime cycle
+    from tools.registry import current_session_tool_scope, session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    if current_session_tool_scope() is not None:
+        # config.yaml lists the profile's servers. A session tool scope owns only the editor's
+        # servers, which are never in it: reconcile the profile, not the session (#143502).
+        with session_tool_scope(None):
+            return reconcile_mcp_servers_with_config()
 
     with _discovery._owner_secret_scope():
         servers = _config._load_mcp_config()
@@ -694,7 +839,8 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         shutdown_mcp_servers(scope=scope, names=set(teardown))
     for key in lazy:
         _discovery._forget_lazy_server(key)
-    added = _discovery._awaiting_connect(wanted, scope)
+    _registration.reconcile_adopter_utilities(servers, scope)
+    added = _discovery._awaiting_connect(wanted, scope, servers)
     if added:
         _discovery.discover_mcp_tools()
     elif teardown:
@@ -726,13 +872,6 @@ def refresh_live_mcp_server_tools() -> None:
         _run_on_mcp_loop(_refresh_all, timeout=30.0)
     except Exception:
         logger.debug("MCP live tool refresh skipped", exc_info=True)
-
-
-def discovery_pass_lease_seconds() -> float:
-    return float(
-        _models._MCP_DISCOVERY_PASS_MAX_SEC
-        + _models._MCP_DISCOVERY_LOCK_MAX_RETRIES * _models._MCP_DISCOVERY_LOCK_RETRY_DELAY_S
-    )
 
 
 def visible_mcp_server_names(scope: Optional[str] = None) -> set[str]:

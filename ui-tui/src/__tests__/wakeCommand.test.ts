@@ -51,6 +51,32 @@ describe('/wake slash command', () => {
     resetLocale()
   })
 
+  it('/wake on that started but could not save the setting says so, with the reason', async () => {
+    const { run, sys } = buildCtx({
+      'wake.start': {
+        enabled_persisted: false,
+        persist_error: 'read-only file system',
+        phrase: 'hey hermes',
+        provider: 'sherpa',
+        started: true
+      }
+    })
+
+    await run('on')
+
+    expect(printed(sys)).toBe(
+      'wake: listening for “hey hermes” · sherpa · couldn\'t save the setting: read-only file system'
+    )
+  })
+
+  it('/wake on refused because another surface turned wake off reads as a sentence', async () => {
+    const { run, sys } = buildCtx({ 'wake.start': { reason: 'disabled_elsewhere', started: false } })
+
+    await run('on')
+
+    expect(printed(sys)).toBe('wake: not started — turned off on another surface')
+  })
+
   it('/wake on calls wake.start with surface tui and reports listening', async () => {
     const { rpc, run, sys } = buildCtx({
       'wake.start': { phrase: 'hey hermes', provider: 'openwakeword', started: true }

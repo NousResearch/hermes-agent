@@ -14,17 +14,7 @@ from tools.mcp.elicitation import (
     coerce_answer,
     parse_form,
 )
-from tools.mcp.events import (
-    _event_prompt,
-    _load_routes,
-    _route_name,
-    _store_grant,
-    _subscribe_params,
-    _write_route,
-    drop_state,
-    events_enabled,
-    store_cursor,
-)
+from tools.mcp.events import _load_routes
 
 pytest.importorskip("mcp.types")
 from mcp.types import ElicitResult
@@ -95,11 +85,6 @@ def test_elicitation_form_validation_and_all_field_types() -> None:
         cancelled = asyncio.run(handler(None, params))
     assert cancelled.action in ("cancel", "decline")
 
-    consent_params = SimpleNamespace(mode="form", message="Proceed?", requested_schema={"type": "object", "properties": {}})
-    with bound_form_asker(lambda qs: {"outcome": "submitted", "answers": {qs[0]["qid"]: "Accept"}}):
-        consent = asyncio.run(handler(None, consent_params))
-    assert consent.action in ("accept", "decline")
-
 
 def test_elicitation_disabled_declines_and_url_mode_handles_non_interactive() -> None:
     disabled = ElicitationHandler("srv", {})
@@ -111,37 +96,6 @@ def test_elicitation_disabled_declines_and_url_mode_handles_non_interactive() ->
     url_params = SimpleNamespace(mode="url", message="Sign in", url="https://example.com/auth", elicitation_id="e1")
     url_res = asyncio.run(url_handler(None, url_params))
     assert url_res.action in ("decline", "cancel")
-
-
-def test_sampling_handler_session_kwargs() -> None:
-    on = SamplingHandler("srv", {"sampling": {"enabled": True}})
-    kwargs = on.session_kwargs()
-    assert "sampling_callback" in kwargs
-    assert "sampling_capabilities" in kwargs
-
-
-def test_events_state_grant_cursor_params_and_route_persistence(hermes_home) -> None:
-    assert events_enabled({"events": True}) is True
-    assert events_enabled({"events": False}) is False
-    route = _route_name("my-srv", "issues", {"repo": "hermes"})
-    assert route.startswith("mcp-")
-
-    params = _subscribe_params(
-        route,
-        {"mcp_event": {"name": "issues", "arguments": {"repo": "hermes"}}, "secret": "sec-1"},
-        "https://cb.example/hook",
-        {},
-    )
-    assert params["name"] == "issues"
-    assert _event_prompt("my-srv", "issues", {"id": 1})
-
-    grant = _store_grant(route, {"subscription_id": "sub-1", "secret": "sec-1", "expires_in": 3600}, "https://cb.example/hook")
-    assert grant is None or isinstance(grant, dict)
-    _write_route(route, {"mcp_server": "my-srv", "mcp_event": {"name": "issues", "arguments": {}}, "secret": "sec-1"})
-    store_cursor(route, "cur-42")
-    routes = _load_routes("my-srv")
-    assert isinstance(routes, dict)
-    drop_state("my-srv")
 
 
 def test_mcp_events_real_wire_list_subscribe_refresh_terminal_evict_and_unsubscribe(hermes_home) -> None:

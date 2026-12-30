@@ -1,6 +1,6 @@
 import './panel.css'
 
-import type { ReactNode } from 'react'
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 import { ActionsContextMenu, ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
@@ -9,7 +9,8 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { RowButton } from '@/components/ui/row-button'
 import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
-import { translateNow } from '@/i18n'
+import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { translateNow, useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -197,7 +198,7 @@ export function PanelList({
 
 interface PanelListRowProps {
   active: boolean
-  // Leading status dot color class (e.g. 'bg-emerald-500'); omit for none.
+  // Leading status dot color class (e.g. 'bg-ds-success'); omit for none.
   dotClassName?: string
   // Leading codicon glyph name (used when there's no lead/dot).
   icon?: string
@@ -410,17 +411,75 @@ export function PanelMeta({ className, rows }: { className?: string; rows: Panel
 }
 
 // Monospace content block (job prompt, etc.) — mirrors the inspector's
-// input/output <pre> blocks: subtle bg, no border.
+// input/output <pre> blocks: subtle bg, no border. A block taller than its
+// collapsed frame gets an Expand/Collapse control instead of leaving its tail
+// trapped behind an inner scroll (HADESK-575); short prompts render whole.
 export function PanelBlock({ children, className }: { children: ReactNode; className?: string }) {
+  const { t } = useI18n()
+  const [expanded, setExpanded] = useState(false)
+  const [overflowing, setOverflowing] = useState(false)
+  const blockRef = useRef<HTMLPreElement>(null)
+  const expandedRef = useRef(expanded)
+  expandedRef.current = expanded
+  const renderedChildren = useRef(children)
+
+  // Only the collapsed frame exposes real overflow: expanded is at natural
+  // height, where scrollHeight === clientHeight and would read as "fits". A
+  // re-measure therefore waits for the next collapsed layout, and the layout
+  // effect below runs it whenever the prompt or expanded state changes.
+  const measure = useCallback(() => {
+    const element = blockRef.current
+
+    if (!element || expandedRef.current) {
+      return
+    }
+
+    setOverflowing(element.scrollHeight > element.clientHeight + 1)
+  }, [])
+
+  useResizeObserver(measure, blockRef)
+
+  // Both callers keep one block mounted while the selected job changes, so a
+  // new prompt must reopen collapsed and re-measure. Layout effects run before
+  // paint, so the previous job's expanded frame never flashes.
+  useLayoutEffect(() => {
+    if (renderedChildren.current !== children) {
+      renderedChildren.current = children
+      setExpanded(false)
+    }
+
+    measure()
+  }, [children, expanded, measure])
+
+  const showToggle = overflowing || expanded
+
   return (
-    <pre
-      className={cn(
-        'panel-block max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-foreground/5 p-2.5 text-[0.68rem] leading-relaxed text-foreground/80',
-        className
+    <div className="min-w-0">
+      <pre
+        className={cn(
+          'panel-block whitespace-pre-wrap break-words rounded bg-foreground/5 p-2.5 text-[0.68rem] leading-relaxed text-foreground/80',
+          // `overflow-x-auto` stays on when expanded so a caller that does not
+          // wrap cannot bleed past the panel's inline edge; with no height cap
+          // there is nothing to scroll vertically.
+          expanded ? 'max-h-none overflow-x-auto' : 'max-h-48 overflow-auto',
+          className
+        )}
+        ref={blockRef}
+      >
+        {children}
+      </pre>
+      {showToggle && (
+        <Button
+          aria-expanded={expanded}
+          className="mt-1"
+          onClick={() => setExpanded(value => !value)}
+          size="inline"
+          variant="textStrong"
+        >
+          {expanded ? t.common.collapse : t.common.expand}
+        </Button>
       )}
-    >
-      {children}
-    </pre>
+    </div>
   )
 }
 
@@ -430,7 +489,7 @@ const PILL_TONE: Record<PanelPillTone, string> = {
   bad: 'bg-destructive/10 text-destructive',
   good: 'bg-primary/10 text-primary',
   muted: 'bg-foreground/10 text-muted-foreground',
-  warn: 'bg-amber-500/10 text-amber-600 dark:text-amber-300'
+  warn: 'bg-ds-warning/10 text-ds-warning'
 }
 
 export function PanelPill({ children, tone = 'muted' }: { children: ReactNode; tone?: PanelPillTone }) {

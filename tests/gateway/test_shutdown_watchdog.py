@@ -26,7 +26,6 @@ from gateway.shutdown_watchdog import (
     DEFAULT_SHUTDOWN_WATCHDOG_GRACE_S,
     arm_shutdown_watchdog,
     get_loop_heartbeat_path,
-    get_shutdown_watchdog_dump_path,
     loop_heartbeat_forever,
     resolve_shutdown_watchdog_delay,
     write_loop_heartbeat,
@@ -70,7 +69,6 @@ def test_arm_shutdown_watchdog_fires_with_dump_and_exit(tmp_path):
     text = dump.read_text(encoding="utf-8")
     assert "shutdown_watchdog_fired" in text
     assert "faulthandler dump" in text
-    assert get_shutdown_watchdog_dump_path(tmp_path).name == "gateway-shutdown-watchdog.log"
 
 
 

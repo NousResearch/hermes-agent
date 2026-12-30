@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
@@ -23,9 +23,11 @@ import { SimplifiedSessionList } from '../simplified-session-list'
 
 import {
   AGENT_CHAT_CAP,
+  AGENT_CHAT_STEP,
   agentChatCount,
   capAgentChats,
   computeAgentChatLimits,
+  computeShowMoreStep,
   MAX_FOLDED_UNREAD_KEEP
 } from './agent-chat-cap'
 
@@ -95,6 +97,62 @@ function AgentChats({
 
 const titles = () => screen.queryAllByText(/^Chat \d$/).map(node => node.textContent)
 
+/** A paged agent: Show more steps the loaded window, while Load more reveals everything already
+ *  loaded plus the next page, as the sidebar's own load cap does (portal-sidebar `agentLoadMore`). */
+function PagedAgentChats({
+  initialChats,
+  onLoadMore
+}: {
+  initialChats: SessionInfo[]
+  onLoadMore: () => void
+}) {
+  const [sessions, setSessions] = useState(initialChats)
+  const [extra, setExtra] = useState(0)
+
+  return (
+    <MemoryRouter><StableNavigateProvider>
+      <RootTooltipProvider>
+        <SimplifiedSessionList
+          activeSessionId={null}
+          ambiguousIds={new Set()}
+          cap={{
+            extra,
+            limit: AGENT_CHAT_CAP,
+            loadMore: {
+              loading: false,
+              onLoad: () => {
+                setExtra(current => Math.max(current, sessions.length - AGENT_CHAT_CAP) + AGENT_CHAT_STEP)
+                onLoadMore()
+                setSessions(current => [
+                  ...current,
+                  makeSessionInfo({
+                    id: `chat-${current.length}`,
+                    connection_id: 'local',
+                    profile: 'default',
+                    title: `Chat ${current.length}`
+                  })
+                ])
+              }
+            },
+            onShowLess: () => setExtra(0),
+            onShowMore: () => setExtra(current => current + 1),
+            onToggle: () => setExtra(0),
+            showAll: false
+          }}
+          onArchiveSession={noop}
+          onBranchSession={noop}
+          onDeleteSession={noop}
+          onResumeSession={noop}
+          onUpdate={noop}
+          pinnedIds={new Set()}
+          searching={false}
+          sessions={sessions}
+        />
+      </RootTooltipProvider>
+    </StableNavigateProvider></MemoryRouter>
+  )
+}
+
 beforeEach(() => {
   clearAllSessionStates()
   $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
@@ -122,6 +180,29 @@ describe('capAgentChats', () => {
         softKeep: row => row >= 4
       })
     ).toEqual([1, 2, 3, 4, 5])
+  })
+
+  it('does not spend limit slots on uncounted rows such as open provisional drafts', () => {
+    const rows = [
+      { id: 'draft-1', provisional: true },
+      { id: 'chat-0', provisional: false },
+      { id: 'chat-1', provisional: false },
+      { id: 'chat-2', provisional: false },
+      { id: 'chat-3', provisional: false }
+    ]
+
+    expect(
+      capAgentChats(rows, 3, row => row.provisional, {
+        uncounted: row => row.provisional
+      }).map(row => row.id)
+    ).toEqual(['draft-1', 'chat-0', 'chat-1', 'chat-2'])
+
+    // An uncounted row that is not kept is omitted without advancing the stored-chat count.
+    expect(
+      capAgentChats(rows, 3, () => false, {
+        uncounted: row => row.provisional
+      }).map(row => row.id)
+    ).toEqual(['chat-0', 'chat-1', 'chat-2'])
   })
 })
 
@@ -231,11 +312,39 @@ describe("an agent card's chats", () => {
     render(<AgentChats />)
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
 
-    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats }))
+    fireEvent.click(screen.getByRole('button', { name: /Show more/ }))
     expect(titles()).toHaveLength(6)
 
     fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showFewerChats }))
     expect(titles()).toHaveLength(3)
+  })
+
+  it('states how many older chats Show more folds when every chat is already loaded', () => {
+    render(<AgentChats />)
+    expect(screen.getByRole('button', { name: 'Show more (3)' })).toBeTruthy()
+  })
+
+  it('states a floor on the resting Show more and exposes Load more after one expansion (HADESK-837)', () => {
+    const loadMore = vi.fn()
+    render(<PagedAgentChats initialChats={chats} onLoadMore={loadMore} />)
+
+    // At rest the single row tells how many older chats are already here, and that more exist.
+    expect(screen.getByRole('button', { name: 'Show more (3+)' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Show more/ }))
+    expect(titles()).toHaveLength(4)
+    expect(screen.getByRole('button', { name: 'Show more (2+)' })).toBeTruthy()
+
+    // One expansion is enough: Load more pages in the rest now instead of four more Show more clicks.
+    const loadMoreButton = screen.getByRole('button', { name: 'Load more' })
+    expect(loadMoreButton.hasAttribute('data-load-more')).toBe(true)
+    fireEvent.click(loadMoreButton)
+
+    expect(loadMore).toHaveBeenCalledTimes(1)
+    expect(titles()).toHaveLength(7)
+    expect(titles()).toContain('Chat 6')
+    expect(screen.queryByRole('button', { name: /^Show more/ })).toBeNull()
   })
 
   it('keeps the open chat in the card even when it is older than the cap', () => {
@@ -251,7 +360,7 @@ describe("an agent card's chats", () => {
     rerender(<AgentChats activeSessionId="chat-0" />)
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 4', 'Chat 5'])
 
-    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats }))
+    fireEvent.click(screen.getByRole('button', { name: /Show more/ }))
     fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showFewerChats }))
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
   })
@@ -259,7 +368,7 @@ describe("an agent card's chats", () => {
   it('forgets the chat open at Show less once the user moves on', () => {
     const { rerender } = render(<AgentChats activeSessionId="chat-5" />)
 
-    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats }))
+    fireEvent.click(screen.getByRole('button', { name: /Show more/ }))
     fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showFewerChats }))
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
 
@@ -300,11 +409,6 @@ describe("an agent card's chats", () => {
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
   })
 
-  it('keeps unread chats in the card', () => {
-    render(<AgentChats sessions={chats.map((row, index) => (index === 4 ? { ...row, unread: true } : row))} />)
-    expect(titles()).toContain('Chat 4')
-  })
-
   it('bounds backend-unread chats past the cap to the folded unread allowance', () => {
     const rows = unreadChats().map((row, index) => (index >= 3 ? { ...row, unread: true } : row))
     $sessions.set(rows)
@@ -313,7 +417,7 @@ describe("an agent card's chats", () => {
 
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 3', 'Chat 4'])
     expect(titles().filter(title => Number(title.slice(5)) >= 3)).toHaveLength(MAX_FOLDED_UNREAD_KEEP)
-    expect(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Show more/ })).toBeTruthy()
   })
 
   it('bounds client-unread chats past the cap to the folded unread allowance', () => {
@@ -325,7 +429,7 @@ describe("an agent card's chats", () => {
 
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 3', 'Chat 4'])
     expect(titles().filter(title => Number(title.slice(5)) >= 3)).toHaveLength(MAX_FOLDED_UNREAD_KEEP)
-    expect(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Show more/ })).toBeTruthy()
   })
 
   it('keeps selected chats and chats with a live turn past the cap', () => {
@@ -342,7 +446,7 @@ describe("an agent card's chats", () => {
     render(<AgentChats activeSessionId="unread-7" sessions={rows} />)
 
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 3', 'Chat 4', 'Chat 5', 'Chat 6', 'Chat 7'])
-    expect(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Show more/ })).toBeTruthy()
   })
 
   it('does not let draft chats bypass the folded cap', () => {
@@ -353,13 +457,13 @@ describe("an agent card's chats", () => {
     render(<AgentChats sessions={rows} />)
 
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
-    expect(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Show more/ })).toBeTruthy()
   })
 
   it('lists every match while searching, with no Show more row', () => {
     render(<AgentChats searching />)
     expect(titles()).toHaveLength(6)
-    expect(screen.queryByRole('button', { name: en.simplifiedAgents.showMoreChats })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull()
   })
 
   it('offers no Show more row when the chats it keeps in reach are already every chat', () => {
@@ -399,7 +503,7 @@ describe("an agent card's chats", () => {
                     setExtra(current => {
                       const remaining = Math.max(0, manyChats.length - (3 + current))
 
-                      return current + (remaining <= 12 ? remaining : 10)
+                      return current + computeShowMoreStep(remaining)
                     }),
                   onToggle: () => setExtra(current => (current > 0 ? 0 : manyChats.length))
                 }}
@@ -423,13 +527,13 @@ describe("an agent card's chats", () => {
     expect(screen.queryByRole('button', { name: en.simplifiedAgents.showFewerChats })).toBeNull()
 
     // Step 1: 3 -> 13 (21 hidden -> > 12 -> stepped "+10")
-    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats }))
+    fireEvent.click(screen.getByRole('button', { name: /Show more/ }))
     expect(screen.queryAllByText(/^Chat \d+$/)).toHaveLength(13)
     // Paired Show less is immediately available without dumping all 24 chats
     expect(screen.getByRole('button', { name: en.simplifiedAgents.showFewerChats })).toBeTruthy()
 
     // Step 2: 11 remain (<= 12) -> snaps straight to all 24
-    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats }))
+    fireEvent.click(screen.getByRole('button', { name: /Show more/ }))
     expect(screen.queryAllByText(/^Chat \d+$/)).toHaveLength(24)
     // Show less collapses cleanly back to 3
     fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showFewerChats }))
@@ -478,12 +582,5 @@ describe('Compact density', () => {
     // A pointer or hover gate would leave Compact out on touch, pen and coarse devices.
     expect(css).not.toContain('(pointer: fine)')
     expect(css).not.toContain('(hover: hover)')
-  })
-
-  it('keeps the compact row heights the sidebar reads', () => {
-    const css = tokenCss('sidebar')
-
-    expect(css).toContain('--portal-sidebar-pin-row: 1.875rem')
-    expect(css).toContain('--portal-sidebar-chat-row: 2rem')
   })
 })

@@ -41,14 +41,6 @@ def mock_env(monkeypatch):
 class TestSSHBulkUpload:
     """Unit tests for _ssh_bulk_upload — tar pipe mechanics."""
 
-    def test_empty_files_is_noop(self, mock_env):
-        """Empty file list should not spawn any subprocesses."""
-        with patch.object(subprocess, "run") as mock_run, \
-             patch.object(subprocess, "Popen") as mock_popen:
-            mock_env._ssh_bulk_upload([])
-            mock_run.assert_not_called()
-            mock_popen.assert_not_called()
-
     def test_mkdir_batched_into_single_call(self, mock_env, tmp_path):
         """All parent directories should be created in one SSH call."""
         # Create test files

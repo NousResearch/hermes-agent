@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import uuid
@@ -184,6 +185,24 @@ def _msvc_identity() -> dict[str, str] | None:
         return None
 
 
+def _env_lookup(env: Mapping[str, str], name: str) -> str | None:
+    if name in env:
+        return env[name]
+    upper = name.upper()
+    for key, value in env.items():
+        if key.upper() == upper:
+            return value
+    return None
+
+
+def _resolve_probe_command(command: list[str], env: Mapping[str, str]) -> list[str]:
+    # Win32 CreateProcessW searches the caller's PATH, not child env["PATH"], so bare
+    # compiler names added by prepare_windows_environment must resolve against child PATH.
+    child_path = _env_lookup(env, "PATH")
+    executable = shutil.which(command[0], path=child_path) if child_path is not None else shutil.which(command[0])
+    return [executable, *command[1:]] if executable else command
+
+
 def native_cache_path(cache: Path, env: Mapping[str, str]) -> Path:
     """Partition built wheels by observed native inputs, not just the OS label.
 
@@ -197,35 +216,49 @@ def native_cache_path(cache: Path, env: Mapping[str, str]) -> Path:
             "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "WindowsSDKVersion", "VCToolsVersion",
             "WindowsSdkDir", "INCLUDE", "LIB", "LIBPATH", "OPENSSL_DIR", "OPENSSL_LIB_DIR",
             "OPENSSL_INCLUDE_DIR", "OPENSSL_STATIC"}
-    selected = {key: value for key, value in env.items() if key in keys or key.startswith("CC_")}
+    canonical_keys = {key.upper(): key for key in keys}
+    selected = {}
+    for key, value in env.items():
+        canonical = canonical_keys.get(key.upper())
+        if canonical is not None:
+            selected[canonical] = value
+        elif key.upper().startswith("CC_"):
+            selected[key] = value
     identity = {"recipe": 1, "target": target, "host": platform.platform(),
                 "libc": platform.libc_ver(), "inputs": selected, "probes": [], "openssl": {}}
     commands = [["rustc", "-vV"]]
+    missing: list[str] = []
     if target.startswith("win32"):
-        if env.get("VCToolsVersion"):
+        if _env_lookup(env, "VCToolsVersion"):
             commands.append(["cl", "/Bv"])
-            complete = bool(env.get("WindowsSDKVersion"))
+            complete = bool(_env_lookup(env, "WindowsSDKVersion"))
+            if not complete:
+                missing.append("WindowsSDKVersion")
         else:
             # No developer environment (win32-x64 builds never run VsDevCmd): rustc's cc
             # crate finds MSVC through vswhere, so identify the toolchain the same way.
             msvc = _msvc_identity()
             identity["msvc"] = msvc
             complete = msvc is not None
+            if not complete:
+                missing.append("msvc")
     else:
-        commands.extend([[env.get("CC") or "cc", "--version"], [env.get("CXX") or "c++", "--version"]])
+        commands.extend([[_env_lookup(env, "CC") or "cc", "--version"], [_env_lookup(env, "CXX") or "c++", "--version"]])
         complete = True
-    commands.extend([[value, "--version"] for key, value in selected.items() if key.startswith("CC_")])
+    commands.extend([[value, "--version"] for key, value in selected.items() if key.upper().startswith("CC_")])
     if target.startswith("darwin"):
         commands.extend([["xcrun", "--show-sdk-path"], ["xcrun", "--show-sdk-build-version"]])
-    openssl = env.get("OPENSSL_DIR")
-    if openssl or env.get("OPENSSL_LIB_DIR") or env.get("OPENSSL_INCLUDE_DIR"):
-        roots = {"include": Path(env["OPENSSL_INCLUDE_DIR"]) if env.get("OPENSSL_INCLUDE_DIR")
-                 else Path(openssl or "") / "include",
-                 "lib": Path(env["OPENSSL_LIB_DIR"]) if env.get("OPENSSL_LIB_DIR")
-                 else Path(openssl or "") / "lib"}
+    openssl = _env_lookup(env, "OPENSSL_DIR")
+    openssl_lib = _env_lookup(env, "OPENSSL_LIB_DIR")
+    openssl_inc = _env_lookup(env, "OPENSSL_INCLUDE_DIR")
+    if openssl or openssl_lib or openssl_inc:
+        roots = {"include": Path(openssl_inc) if openssl_inc else Path(openssl or "") / "include",
+                 "lib": Path(openssl_lib) if openssl_lib else Path(openssl or "") / "lib"}
         for kind, root in roots.items():
             files = sorted(path for path in root.rglob("*") if path.is_file()) if root.is_dir() else []
-            complete = complete and bool(files)
+            if not files:
+                complete = False
+                missing.append(f"openssl/{kind}")
             for path in files:
                 with path.open("rb") as stream:
                     identity["openssl"][f"{kind}/{path.relative_to(root).as_posix()}"] = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -233,17 +266,25 @@ def native_cache_path(cache: Path, env: Mapping[str, str]) -> Path:
         commands.append(["openssl", "version", "-a"])
         if target == "win32-arm64":
             complete = False  # The provider must identify the linked static libraries.
+            missing.append("OPENSSL_DIR")
     for command in commands:
+        resolved = _resolve_probe_command(command, env)
         try:
-            result = subprocess.run(command, env=dict(env), capture_output=True, text=True, encoding="utf-8",
+            result = subprocess.run(resolved, env=dict(env), capture_output=True, text=True, encoding="utf-8",
                                     errors="replace", timeout=30, stdin=subprocess.DEVNULL, check=False)
             output = result.stdout + result.stderr
             # cl /Bv reports its identity and exits 2 when no source is supplied.
             valid = result.returncode in ((0, 2) if command == ["cl", "/Bv"] else (0,)) and bool(output.strip())
             identity["probes"].append([command, output])
-            complete = complete and valid
-        except (OSError, subprocess.TimeoutExpired):
+            if not valid:
+                complete = False
+                missing.append(f"{command[0]} (rc={result.returncode})")
+        except (OSError, subprocess.TimeoutExpired) as error:
             complete = False
+            missing.append(f"{command[0]} ({type(error).__name__})")
+    if not complete:
+        print(f"warning: native cache identity incomplete ({', '.join(missing)}); using fresh partition",
+              file=sys.stderr, flush=True)
     # Build-owned locations move across runners; their bytes and relative layout
     # identify them. Keep external compiler/SDK paths significant.
     encoded = json.dumps(identity, sort_keys=True)

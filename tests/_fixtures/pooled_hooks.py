@@ -5,6 +5,7 @@ Driven through environment variables rather than ``-p <plugin>`` CLI flags so
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import random
@@ -17,7 +18,14 @@ _SHUFFLE_SEED_ENV = "HERMES_TEST_SHUFFLE_SEED"
 _FILE_STATS: dict[str, dict[str, Any]] = {}
 
 
+@functools.cache
 def _report_path() -> Path | None:
+    """Read once, at the first hook (collection), before any test runs.
+
+    A test that empties ``os.environ`` (``patch.dict(os.environ, ..., clear=True)``) would
+    otherwise switch its own file's accounting off: its results go unrecorded, the file reads
+    as unfinished, and any other red in the batch drags it into a solo retry as a fake flake.
+    """
     raw = os.environ.get(_REPORT_PATH_ENV, "").strip()
     return Path(raw) if raw else None
 

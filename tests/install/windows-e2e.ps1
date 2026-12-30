@@ -111,6 +111,10 @@ param(
 
     [string]$SetupExeUrl = "https://hermes-assets.nousresearch.com/Hermes-Setup.exe",
 
+    # AutoHotkey v2, portable zip. The workflow passes a file:// URL to the copy its prepare job
+    # fetched once for the run.
+    [string]$AhkZipUrl = "https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.19/AutoHotkey_2.0.19.zip",
+
     # Driver dependencies come from the current checkout lockfile.
     [string]$DriverNode = $env:HERMES_E2E_NODE
 )
@@ -474,11 +478,17 @@ function Write-LogGroup([string]$Title, [string]$LogPath) {
 
 # A download the leg needs, fetched again on failure. Each try is a new request: GitHub's release
 # CDN answers a stale cached redirect with 618 (jwt:expired), and only a fresh one gets a new token.
+# A file:// URL is an input the workflow already fetched for the whole run: copied, not downloaded.
+# Each try is bounded, so a dead network fails the leg in minutes instead of riding the job timeout.
 function Invoke-DownloadWithRetry([string]$Uri, [string]$OutFile) {
-    $delays = @(10, 30)
+    if ($Uri -like 'file:*') {
+        Copy-Item -LiteralPath ([System.Uri]$Uri).LocalPath -Destination $OutFile -Force
+        return
+    }
+    $delays = @(5, 15, 30, 60)
     for ($try = 1; ; $try++) {
         try {
-            Invoke-WebRequest -Uri $Uri -OutFile $OutFile
+            Invoke-WebRequest -Uri $Uri -OutFile $OutFile -TimeoutSec 300
             return
         } catch {
             Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
@@ -1030,7 +1040,7 @@ function Invoke-PhaseInstallGui {
     $ahkExe = Join-Path $AhkDir "AutoHotkey64.exe"
     if (-not (Test-Path -LiteralPath $ahkExe)) {
         $zip = Join-Path $WorkRoot "ahk.zip"
-        Invoke-DownloadWithRetry "https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.19/AutoHotkey_2.0.19.zip" $zip
+        Invoke-DownloadWithRetry $AhkZipUrl $zip
         Expand-Archive -Path $zip -DestinationPath $AhkDir -Force
     }
     Assert-True (Test-Path -LiteralPath $ahkExe) "AutoHotkey64.exe available"

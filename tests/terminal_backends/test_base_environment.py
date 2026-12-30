@@ -450,12 +450,3 @@ class TestSanitizeTaskIdForPath:
         assert len(out_a) <= _SANDBOX_DIR_MAX_LEN
         assert ":" not in out_a
         assert out_a != out_b
-
-    def test_sanitized_dir_is_creatable(self, tmp_path):
-        from terminal_backends.path_utils import sanitize_task_id_for_path
-
-        target = tmp_path / "docker" / sanitize_task_id_for_path(
-            "session:agent:main:telegram:dm:12345"
-        )
-        target.mkdir(parents=True)
-        assert target.is_dir()

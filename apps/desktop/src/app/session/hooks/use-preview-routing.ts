@@ -5,7 +5,6 @@ import { gatewayEventCompletedFileDiff } from '@/lib/gateway-events'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import {
-  $previewTabs,
   beginPreviewServerRestart,
   closeAgentPreview,
   completePreviewServerRestart,
@@ -19,8 +18,10 @@ import { $activeSessionId, $currentCwd } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import {
   $focusedRuntimeId,
+  $sessionStates,
   $sessionTiles,
   previewScopeForRuntime,
+  runtimeSessionOwner,
   storedSessionIdForRuntimeId
 } from '@/store/session-states'
 
@@ -57,6 +58,23 @@ function previewCloserForEvent(sessionId: string | undefined): PreviewOwner {
   return sessionId
     ? { profile: previewScopeForRuntime(sessionId), runtimeId: sessionId, sessionId: previewOwnerForEvent(sessionId) }
     : previewOwnerForEvent(sessionId)
+}
+
+/** Only refresh an already-open live preview when a file changes; never open one
+ *  unprompted. (Preview links are surfaced from the tool row into the status
+ *  stack — see tool-fallback.tsx.) */
+function reloadPagesAfterFileEdit(event: GatewayEvent): void {
+  if (gatewayEventCompletedFileDiff(event)) {
+    requestPreviewReload(previewScopeForRuntime(event.session_id || $focusedRuntimeId.get() || undefined))
+  }
+}
+
+/** The preview target an agent named, resolved for the chat that ran the tool: in that chat's
+ *  folder and on its own machine, not the main pane's folder on the window's machine (#170532). */
+function resolveEventTarget(target: string, sessionId: string | undefined, fallbackCwd: string) {
+  const cwd = (sessionId && $sessionStates.get()[sessionId]?.cwd) || $currentCwd.get() || fallbackCwd
+
+  return normalizeOrLocalPreviewTarget(target, cwd || undefined, sessionId ? { sessionId } : undefined)
 }
 
 export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestGateway }: PreviewRoutingOptions) {
@@ -109,7 +127,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
         const target = typeof url === 'string' ? url.trim() : ''
 
         if (target && (!event.session_id || sessionIsOnScreen(event.session_id))) {
-          void normalizeOrLocalPreviewTarget(target, $currentCwd.get() || currentCwd || undefined).then(
+          void resolveEventTarget(target, event.session_id, currentCwd).then(
             async resolved => {
               if (!resolved) {
                 return
@@ -122,13 +140,18 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
               const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url) : resolved.url
               const reached = url === resolved.url ? resolved : { ...resolved, label: resolved.label || target, url }
 
+              const runtimeOwner = event.session_id ? runtimeSessionOwner(event.session_id) : undefined
+              const ownerConnectionId =
+                runtimeOwner && typeof runtimeOwner === 'object' ? runtimeOwner.connectionId : undefined
+
               openPreview(
                 renderedHtmlTarget(trimmedLabel ? { ...reached, label: trimmedLabel } : reached),
                 previewOwnerForEvent(event.session_id),
                 // The runtime that ran the tool, should its stored id lag.
                 event.session_id || undefined,
                 // Its profile: another profile's pinned Browser is not its to navigate.
-                event.session_id ? previewScopeForRuntime(event.session_id) : undefined
+                event.session_id ? previewScopeForRuntime(event.session_id) : undefined,
+                ownerConnectionId
               )
             }
           )
@@ -156,7 +179,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
           return
         }
 
-        void normalizeOrLocalPreviewTarget(target, $currentCwd.get() || currentCwd || undefined).then(
+        void resolveEventTarget(target, event.session_id, currentCwd).then(
           async resolved => {
             const candidates = [target]
 
@@ -193,12 +216,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
         return
       }
 
-      // Only refresh an already-open live preview when a file changes; never
-      // open one unprompted. (Preview links are surfaced from the tool row into
-      // the status stack — see tool-fallback.tsx.)
-      if ($previewTabs.get().some(tab => tab.target.kind === 'url') && gatewayEventCompletedFileDiff(event)) {
-        requestPreviewReload()
-      }
+      reloadPagesAfterFileEdit(event)
     },
     [baseHandleGatewayEvent, currentCwd]
   )

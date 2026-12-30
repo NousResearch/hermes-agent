@@ -78,6 +78,37 @@ export function saveMcpServerTools(
   })
 }
 
+/** Whether the server has a stored sign-in. After a failed new one, that is the one still in use. A gateway
+ *  without this route deleted it before the new sign-in started, so its refusal means no. */
+export async function hasStoredMcpSignIn(name: string, profile?: ProfileScope): Promise<boolean> {
+  try {
+    const result = await window.hermesDesktop.api<{ stored?: boolean }>({
+      ...capabilityScoped(profile),
+      path: `/api/mcp/servers/${encodeURIComponent(name)}/auth`
+    })
+
+    return result.stored === true
+  } catch {
+    return false
+  }
+}
+
+export function signOutMcpServer(name: string, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return window.hermesDesktop.api<{ ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/mcp/servers/${encodeURIComponent(name)}/sign-out`,
+    method: 'POST'
+  })
+}
+
+export function deleteMcpServer(name: string, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return window.hermesDesktop.api<{ ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/mcp/servers/${encodeURIComponent(name)}`,
+    method: 'DELETE'
+  })
+}
+
 /** Replace the whole `mcp_servers` map (the mcp.json editor's save). Unlike
  *  `saveHermesConfig`, this REPLACES rather than deep-merges, so deletes,
  *  re-enables (dropping `enabled: false`), and removed nested fields persist. */

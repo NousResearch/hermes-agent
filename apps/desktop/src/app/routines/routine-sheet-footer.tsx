@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { Tip } from '@/components/ui/tooltip'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { firstRunText, nextFirstRun } from '@/lib/routine-first-run'
@@ -28,10 +29,13 @@ interface RoutineSheetFooterProps {
   confirmingDelete: boolean
   onConfirmDelete: (confirming: boolean) => void
   onDelete: () => void
+  /** Create the new routine paused: same checks as Create, one request, nothing armed. */
+  onSavePaused: () => void
+  pausedOnly: boolean
 }
 
 /** The sheet's footer, on the sheet's own opaque fill so nothing scrolled under it shows through.
- *  New: when it first runs, then Cancel, Create in chat, Create routine. Edit: Delete routine, Cancel,
+ *  New: when it first runs, then Cancel, Create in chat, Save paused, Create routine. Edit: Delete routine, Cancel,
  *  Save & update routine; Delete swaps the row for its confirmation (rev 1407:9605). */
 export function RoutineSheetFooter(props: RoutineSheetFooterProps) {
   // Toasts rise from this corner: they rest above whichever footer is showing, never over its buttons.
@@ -50,11 +54,11 @@ export function RoutineSheetFooter(props: RoutineSheetFooterProps) {
   )
 }
 
-function CreateFooter({ draft, ready, saving, source }: RoutineSheetFooterProps) {
+function CreateFooter({ draft, onSavePaused, pausedOnly, ready, saving, source }: RoutineSheetFooterProps) {
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
   const now = Date.now()
-  const first = nextFirstRun(draft.pick, now)
+  const first = pausedOnly ? null : nextFirstRun(draft.pick, now)
   const when = first ? firstRunText(first, locale, now) : ''
 
   return (
@@ -84,8 +88,17 @@ function CreateFooter({ draft, ready, saving, source }: RoutineSheetFooterProps)
             <Codicon name="comment-discussion" />
             {copy.createInChat}
           </Button>
+          {/* After a paused attempt, even implicit submission must retry paused, never arm a second copy. */}
+          {!pausedOnly && (
+            <Tip label={copy.savePausedHint}>
+              <Button disabled={!ready || saving} onClick={onSavePaused} type="button" variant="secondary">
+                <Codicon name="debug-pause" />
+                {copy.savePaused}
+              </Button>
+            </Tip>
+          )}
           <Button disabled={!ready} form={ROUTINE_FORM_ID} loading={saving} type="submit">
-            {t.cron.createAction}
+            {pausedOnly ? copy.savePaused : t.cron.createAction}
           </Button>
         </span>
       </div>

@@ -29,6 +29,9 @@ export const ESCAPE_PRIORITY = {
   // A redesign sheet below wide (app/shell/shell-sheet.ts): it opens over a page, so Esc closes the
   // sheet before the page under it.
   sheet: 45,
+  // A chat link's hover/focus info card (the GitHub pull-request card): a transient tooltip over the
+  // transcript, so Esc dismisses it before the sheet or page under it and never also stops the turn.
+  linkCard: 47,
   // The sidebar's hover/focus subagent popover (HADESK-284): a transient tooltip over whatever page or
   // sheet is open, so Esc dismisses it first and never also stops the turn behind it.
   subagentPopover: 48,

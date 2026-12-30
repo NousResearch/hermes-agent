@@ -6,6 +6,7 @@ import { getMemoryStatus } from '@/hermes'
 import { useI18n } from '@/i18n'
 import type { MemoryLayersTranslations } from '@/i18n/types_memory_layers'
 import { $memoryStatusRevision } from '@/store/memory-status'
+import { openPendingMemoryDialog } from '@/store/pending-memory'
 import type { MemoryProviderStatus, MemoryStatusResponse } from '@/types/hermes'
 
 import { isExternalMemoryProvider } from '../helpers'
@@ -38,8 +39,10 @@ function providerRow(status: MemoryStatusResponse | null, name: unknown): null |
   }
 
   const trimmed = name.trim()
+  const found = status?.providers.find(row => row.name === trimmed)
 
-  return { name: trimmed, status: status?.providers.find(row => row.name === trimmed)?.status }
+  // "needs setup" would be a guess for a provider the backend has not loaded: show no readiness until it is saved.
+  return { name: trimmed, status: found?.not_loaded && found.status === 'needs_config' ? undefined : found?.status }
 }
 
 /** `active` is what GET /api/memory reports (the saved provider); `selected`
@@ -109,6 +112,8 @@ function builtinPill(m: MemoryLayersTranslations, builtin?: BuiltinToggles) {
 
 interface MemoryLayersSummaryProps {
   builtin?: BuiltinToggles
+  /** Opens the write-approval review for this profile's pending memory queue. */
+  onReviewPending?: () => void
   onRetry?: () => void
   provider?: string
   status: MemoryStatusResponse | null
@@ -118,7 +123,14 @@ interface MemoryLayersSummaryProps {
 /** Which memory provider is active (and, in Settings, which one is selected
  *  but not saved yet), plus the built-in MEMORY.md / USER.md layer that no
  *  provider replaces (#145175). */
-export function MemoryLayersSummary({ builtin, onRetry, provider, status, statusFailed }: MemoryLayersSummaryProps) {
+export function MemoryLayersSummary({
+  builtin,
+  onReviewPending,
+  onRetry,
+  provider,
+  status,
+  statusFailed
+}: MemoryLayersSummaryProps) {
   const { t } = useI18n()
   const m = t.settings.memoryLayers
   const { active, selected } = memoryProviderRows(status, provider)
@@ -137,6 +149,19 @@ export function MemoryLayersSummary({ builtin, onRetry, provider, status, status
           action={<ProviderName m={m} row={active} />}
           description={activeDescription(m, active)}
           title={m.activeProvider}
+        />
+      ) : null}
+      {status?.pending_count && status.pending_count > 0 ? (
+        <ListRow
+          action={
+            onReviewPending ? (
+              <Button onClick={onReviewPending} size="xs" type="button" variant="textStrong">
+                {m.pendingMemory.pendingRowAction}
+              </Button>
+            ) : null
+          }
+          description={m.pendingMemory.pendingRowDesc(status.pending_count)}
+          title={m.pendingMemory.title}
         />
       ) : null}
       {statusFailed ? (
@@ -213,6 +238,7 @@ export function MemoryLayersPanel({ builtin, profile: requestedProfile, provider
     <MemoryLayersSummary
       builtin={builtin}
       onRetry={() => setAttempt(n => n + 1)}
+      onReviewPending={() => openPendingMemoryDialog(profile)}
       provider={provider}
       status={status}
       statusFailed={failed}

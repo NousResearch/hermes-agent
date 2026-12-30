@@ -27,8 +27,8 @@ async def queued(agent):
     return task
 
 
-async def settle(agent, task, outcome):
-    await agent._project({'session_id': 's', 'type': 'message.complete', 'admission_id': 'ours',
+async def settle(agent, task, outcome, admission_id='ours'):
+    await agent._project({'session_id': 's', 'type': 'message.complete', 'admission_id': admission_id,
                           'payload': {'outcome': outcome, 'text': ''}})
     return await asyncio.wait_for(task, 2)
 
@@ -41,58 +41,58 @@ async def test_cancel_targets_queued_acp_admission_not_the_running_generation():
     await agent.cancel('s')
     methods = [call.args[0] for call in agent._gateway.rpc.await_args_list]
     assert methods == ['prompt.cancel']
-    assert agent._gateway.rpc.await_args.kwargs == {'session_id': 's', 'admission_id': 'ours'}
+    assert agent._gateway.rpc.await_args.kwargs == {'session_id': 's', 'admission_ids': ['ours']}
     assert (await settle(agent, task, 'cancelled')).stop_reason == 'cancelled'
 
 
 @pytest.mark.asyncio
-async def test_cancel_interrupts_only_when_our_admission_is_the_one_running():
+async def test_cancel_fails_closed_on_stale_generation_without_escalating_to_interrupt():
+    from hermes_cli.gateway_client import GatewayRPCError
+
     agent = agent_with_queued_prompt()
     task = await queued(agent)
 
     async def rpc(method, **params):
         if method == 'prompt.cancel':
+            if 'admission_ids' in params:
+                raise GatewayRPCError('invalid_params')
             raise GatewayClientError('stale_generation')
-        if method == 'prompt.receipt':
-            return {'admission_id': 'ours', 'status': 'started', 'execution_generation': 8}
         return {}
     agent._gateway.rpc.side_effect = rpc
     await agent.cancel('s')
-    calls = {call.args[0]: call.kwargs for call in agent._gateway.rpc.await_args_list}
-    assert calls['session.interrupt'] == {'session_id': 's', 'execution_generation': 8}
+    methods = [call.args[0] for call in agent._gateway.rpc.await_args_list]
+    assert 'session.interrupt' not in methods
     assert (await settle(agent, task, 'cancelled')).stop_reason == 'cancelled'
 
 
 @pytest.mark.asyncio
-async def test_cancel_during_submit_is_applied_when_admission_id_arrives():
+async def test_cancel_during_submit_cancels_inflight_input_id_immediately():
     agent = agent_with_queued_prompt()
     submit_started = asyncio.Event()
     release_submit = asyncio.Event()
     calls = []
+    submitted_input_id = None
 
     async def rpc(method, **params):
+        nonlocal submitted_input_id
         calls.append((method, params))
         if method == 'prompt.submit':
+            submitted_input_id = params['input_id']
             submit_started.set()
             await release_submit.wait()
-            return {'admission_id': 'ours'}
+            return {'admission_id': '', 'status': 'terminal', 'outcome': 'cancelled'}
         if method == 'prompt.cancel':
-            return {'admission_id': 'ours', 'status': 'terminal', 'outcome': 'cancelled'}
+            return {'admission_id': '', 'status': 'terminal', 'outcome': 'cancelled'}
         return {}
 
     agent._gateway.rpc.side_effect = rpc
     task = asyncio.create_task(agent.prompt([TextContentBlock(type='text', text='hello')], 's'))
     await asyncio.wait_for(submit_started.wait(), 2)
     await agent.cancel('s')
-    assert [method for method, _ in calls] == ['prompt.submit']
+    assert ('prompt.cancel', {'session_id': 's', 'input_ids': [submitted_input_id]}) in calls
 
     release_submit.set()
-    for _ in range(20):
-        if any(method == 'prompt.cancel' for method, _ in calls):
-            break
-        await asyncio.sleep(0)
-    assert ('prompt.cancel', {'session_id': 's', 'admission_id': 'ours'}) in calls
-    assert (await settle(agent, task, 'cancelled')).stop_reason == 'cancelled'
+    assert (await asyncio.wait_for(task, 2)).stop_reason == 'cancelled'
 
 
 @pytest.mark.asyncio
@@ -100,6 +100,7 @@ async def test_cancel_without_an_acp_prompt_leaves_other_surfaces_turn_alone():
     agent = agent_with_queued_prompt()
     await agent.cancel('s')
     agent._gateway.rpc.assert_not_awaited()
+
 
 @pytest.mark.asyncio
 async def test_deferred_cancel_failure_cleans_mapping_before_next_submit():
@@ -110,12 +111,14 @@ async def test_deferred_cancel_failure_cleans_mapping_before_next_submit():
     second_release = asyncio.Event()
     calls = []
     submits = 0
+    input_ids = []
 
     async def rpc(method, **params):
         nonlocal submits
         calls.append((method, params))
         if method == 'prompt.submit':
             submits += 1
+            input_ids.append(params['input_id'])
             if submits == 1:
                 first_started.set()
                 await first_release.wait()
@@ -124,7 +127,10 @@ async def test_deferred_cancel_failure_cleans_mapping_before_next_submit():
             await second_release.wait()
             return {'admission_id': 'second'}
         if method == 'prompt.cancel':
-            if params['admission_id'] == 'first':
+            if (
+                params.get('admission_id') == 'first'
+                or input_ids[0] in (params.get('input_ids') or ())
+            ):
                 raise GatewayClientError('cancel_failed')
             return {'admission_id': 'second', 'status': 'terminal', 'outcome': 'cancelled'}
         return {}
@@ -134,10 +140,10 @@ async def test_deferred_cancel_failure_cleans_mapping_before_next_submit():
     first = asyncio.create_task(
         agent.prompt([TextContentBlock(type='text', text='first')], 's'))
     await asyncio.wait_for(first_started.wait(), 2)
-    await agent.cancel('s')
-    first_release.set()
     with pytest.raises(GatewayClientError, match='cancel_failed'):
-        await asyncio.wait_for(first, 2)
+        await agent.cancel('s')
+    first_release.set()
+    assert (await settle(agent, first, 'cancelled', admission_id='first')).stop_reason == 'cancelled'
     assert 's' not in agent._admissions
 
     second = asyncio.create_task(
@@ -145,41 +151,25 @@ async def test_deferred_cancel_failure_cleans_mapping_before_next_submit():
     await asyncio.wait_for(second_started.wait(), 2)
     await agent.cancel('s')
     second_release.set()
+    assert (await settle(agent, second, 'cancelled', admission_id='second')).stop_reason == 'cancelled'
 
-    for _ in range(20):
-        if any(method == 'prompt.cancel' and params.get('admission_id') == 'second'
-               for method, params in calls):
-            break
-        await asyncio.sleep(0)
-
-    cancelled = [params['admission_id'] for method, params in calls if method == 'prompt.cancel']
-    assert cancelled == ['first', 'second']
-
-    # The target assertion is the contract under test. Retire the synthetic
-    # second prompt explicitly rather than manufacturing a terminal event.
-    second.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await second
+    cancelled_inputs = [
+        iid for method, params in calls
+        if method == 'prompt.cancel'
+        for iid in (params.get('input_ids') or ())
+    ]
+    assert cancelled_inputs == input_ids
     assert 's' not in agent._admissions
 
 
 @pytest.mark.asyncio
-async def test_interrupt_completion_race_rechecks_exact_admission():
+async def test_stale_generation_from_prompt_cancel_never_escalates_to_session_interrupt():
     agent = agent_with_queued_prompt()
-    receipts = iter([
-        {'admission_id': 'ours', 'status': 'started', 'execution_generation': 8},
-        {'admission_id': 'ours', 'status': 'terminal', 'outcome': 'completed',
-         'execution_generation': 8},
-    ])
     calls = []
 
     async def rpc(method, **params):
         calls.append((method, params))
         if method == 'prompt.cancel':
-            raise GatewayClientError('stale_generation')
-        if method == 'prompt.receipt':
-            return next(receipts)
-        if method == 'session.interrupt':
             raise GatewayClientError('stale_generation')
         return {}
 
@@ -188,7 +178,4 @@ async def test_interrupt_completion_race_rechecks_exact_admission():
 
     assert calls == [
         ('prompt.cancel', {'session_id': 's', 'admission_id': 'ours'}),
-        ('prompt.receipt', {'session_id': 's', 'admission_id': 'ours'}),
-        ('session.interrupt', {'session_id': 's', 'execution_generation': 8}),
-        ('prompt.receipt', {'session_id': 's', 'admission_id': 'ours'}),
     ]

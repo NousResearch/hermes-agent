@@ -506,8 +506,8 @@ def _extract_docx(path: str) -> str:
         root = _zip_xml(zf, "word/document.xml")
     w = f"{{{_NS_W}}}"
     breaks = {f"{w}tab": "\t", f"{w}br": "\n", f"{w}cr": "\n"}
-    # A run with w:vanish is hidden text Word never displays: drop it like hidden XLSX sheets, so the
-    # model reads what a human reviewer sees, not a channel only extractors see (arXiv:2611.05806).
+    # A run with w:vanish is hidden text Word does not display: leave it out, so the model reads what a
+    # human reviewer sees, not a channel only extractors see (arXiv:2611.05806), and say so at the end.
     # Collected document-wide: a hidden text box holds its own w:p, which root.iter visits again.
     hidden = {n for run in root.iter(f"{w}r") if _run_is_hidden(run, w) for n in run.iter()}
     lines: list[str] = []
@@ -520,6 +520,8 @@ def _extract_docx(path: str) -> str:
             (n.text or "") if n.tag == f"{w}t" else breaks.get(n.tag, "")
             for n in para.iter() if n not in hidden and n not in guide)
         lines.extend(text.split("\n"))
+    if any(n.tag == f"{w}t" and (n.text or "").strip() for n in hidden):
+        lines.append("[This document also contains text marked hidden in Word; it is not shown here.]")
     return _joined(lines, "DOCX contains no extractable text")
 
 

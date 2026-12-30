@@ -61,6 +61,7 @@ def test_docx_hidden_runs_are_not_extracted(tmp_path):
     )
     text = extract_document_text(str(doc))
     assert "Approve the invoice for March." in text and "4411" not in text
+    assert "marked hidden in Word" in text  # the reader is told something was left out
 
 
 def test_docx_xlsx_extraction_xxe_refusal_and_phonetic_exclusion(tmp_path, monkeypatch):

@@ -67,6 +67,16 @@ class TestBuildSSHCommand:
                       "ServerAliveInterval=15", "ServerAliveCountMax=3"):
             assert flag in cmd
 
+    def test_scp_reads_no_option_from_the_destination(self, monkeypatch):
+        """The single-file upload ends scp's options before its paths, like the ssh commands do."""
+        env = SSHEnvironment(host="h", user="-Eoption-shaped", port=2222)
+        ran: list[list[str]] = []
+        monkeypatch.setattr(ssh_env, "run_capture", lambda cmd, timeout: (
+            ran.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")))
+        env._scp_upload("/src/f.txt", "/dst/f.txt")
+        [scp] = [cmd for cmd in ran if cmd[0] == "scp"]
+        assert scp[scp.index("--") + 1:] == ["/src/f.txt", "-Eoption-shaped@h:/dst/f.txt"]
+
     def test_controlmaster_gated_off_on_windows(self, monkeypatch):
         """#73927: Windows OpenSSH has no Unix-domain ControlMaster, so the
         ControlPath/ControlMaster/ControlPersist options must be omitted —

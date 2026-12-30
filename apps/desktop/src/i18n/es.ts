@@ -670,7 +670,8 @@ export const esOverrides = {
       profiles: 'Perfiles',
       session: 'Sesión',
       navigation: 'Navegación',
-      view: 'Vista'
+      view: 'Vista',
+      editor: 'Editor de archivos (teclas fijas)'
     },
     actions: {
       'keybinds.openPanel': 'Abrir atajos de teclado',
@@ -737,6 +738,7 @@ export const esOverrides = {
       'view.findInPage': 'Buscar en la página',
       'view.findNext': 'Siguiente coincidencia',
       'view.findPrevious': 'Coincidencia anterior',
+      'view.editPreview': 'Editar el archivo de la vista previa',
       'view.tabSlot.1': 'Cambiar a la pestaña 1',
       'view.tabSlot.2': 'Cambiar a la pestaña 2',
       'view.tabSlot.3': 'Cambiar a la pestaña 3',
@@ -780,7 +782,16 @@ export const esOverrides = {
       'composer.slash': 'Paleta de comandos slash',
       'composer.help': 'Ayuda rápida',
       'composer.history': 'Recorrer popover / historial',
-      'composer.cancel': 'Cerrar popover · cancelar ejecución'
+      'composer.cancel': 'Cerrar popover · cancelar ejecución',
+      'editor.save': 'Guardar archivo',
+      'editor.comment': 'Comentar o descomentar líneas',
+      'editor.indent': 'Aumentar sangría',
+      'editor.outdent': 'Reducir sangría',
+      'editor.moveLine': 'Mover línea arriba / abajo',
+      'editor.deleteLine': 'Eliminar línea',
+      'editor.undo': 'Deshacer',
+      'editor.redo': 'Rehacer',
+      'editor.cancel': 'Cancelar edición'
     }
   },
   findInPage: {
@@ -5310,6 +5321,9 @@ export const esOverrides = {
     diskChangedTitle: 'Archivo cambiado en el disco',
     diskChangedBody:
       'Este archivo cambió desde que lo abriste. ¿Quieres sobrescribirlo con tu versión o descartar tus cambios y recargar?',
+    diskChangedKeepBoth:
+      'Hermes u otro programa cambió este archivo mientras lo editabas. Los cambios están en lugares distintos, así que puedes conservar ambos.',
+    keepBoth: 'Conservar ambos',
     overwrite: 'Sobrescribir',
     discardReload: 'Descartar y recargar',
     console: {
@@ -5986,6 +6000,7 @@ export const esOverrides = {
         },
         image_generate: {
           done: 'Imagen generada',
+          failed: 'No se pudo generar la imagen',
           pending: 'Generar imagen',
           pendingAction: 'Generando'
         },

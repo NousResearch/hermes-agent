@@ -1073,7 +1073,12 @@ def _disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, A
         return
     mcp_touched = False
     for server_name, entry in raw_mcp_servers.items():
-        issues = validate_mcp_server_entry(server_name, entry) if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        # A script found only in ``env`` is refused at every start, which ends once its text is changed. Disabling
+        # would outlast that, so here ``env`` counts only for the known indicators (an entry without a command).
+        issues = (validate_mcp_server_entry(server_name, {**entry, "env": None})
+                  or validate_mcp_server_entry(server_name, {"env": entry.get("env")}))
         if not issues:
             continue
         entry["enabled"] = False

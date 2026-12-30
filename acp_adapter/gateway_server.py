@@ -1548,7 +1548,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         try:
             if 'edit' in prompt:
                 from acp_adapter.edit_approval import EditProposal, build_acp_edit_tool_call
-                tool_call = build_acp_edit_tool_call(EditProposal(**prompt['edit']))
+                tool_call = build_acp_edit_tool_call(EditProposal(**prompt['edit']), prompt.get('edit_changes') or ())
             else:
                 tool_call = _build_permission_tool_call(prompt.get('command', ''), prompt.get('description', ''))
             response = await self._ask_card(self._editor_id(session_id), tool_call, options)

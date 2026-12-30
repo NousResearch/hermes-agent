@@ -12,6 +12,7 @@ import operator
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -389,24 +390,109 @@ def _remove_existing(path: Path) -> None:
         path.unlink()
 
 
+def _updated_regular_file_mode(previous_mode: int, source_mode: int) -> int:
+    """Keep each recipient access class while taking executable intent from the source."""
+    executable_classes = 0
+    for class_mask, execute_bit in ((0o700, 0o100), (0o070, 0o010), (0o007, 0o001)):
+        if previous_mode & class_mask:
+            executable_classes |= execute_bit
+    return (previous_mode & 0o666) | (source_mode & executable_classes)
+
+
+def _installed_stat(path: Path) -> os.stat_result | None:
+    """``lstat`` of an installed entry; ``None`` when there is none or its directory may not be searched."""
+    try:
+        return path.lstat()
+    except OSError:
+        return None
+
+
+def _chown(path: Path, uid: int, gid: int) -> bool:
+    try:
+        os.chown(path, uid, gid, follow_symlinks=False)
+    except OSError:
+        return False
+    return True
+
+
+def _may_read(uid: int, gid: int, mode: int) -> bool:
+    """Whether account *uid* can read an entry of group *gid* that it does not own. *mode*'s group bits decide
+    for a member of the group, the others' bits for anyone else."""
+    needed = 0o5 if stat.S_ISDIR(mode) else 0o4
+    by_group, by_others = (mode >> 3) & needed == needed, mode & needed == needed
+    if uid == 0 or by_group == by_others:
+        return uid == 0 or by_others
+    import pwd  # POSIX only
+    try:
+        account = pwd.getpwuid(uid)
+        return by_group if gid in os.getgrouplist(account.pw_name, account.pw_gid) else by_others
+    except (KeyError, OSError):
+        return False  # an account this host does not know may be on either side
+
+
+def _keep_installed_access(new: Path, old: Path, *, drop: int = 0) -> bool:
+    """Give the staged *new* the group, owner and access bits of the installed *old*; ``False`` when *old*
+    is missing, a link or another kind of entry. The owner keeps full access to directories, which the swap
+    and the next update need. *drop* names mode bits the entry loses in any case."""
+    was, now = _installed_stat(old), new.lstat()
+    if was is None or stat.S_IFMT(was.st_mode) != stat.S_IFMT(now.st_mode):
+        return False
+    mode = stat.S_IMODE(was.st_mode) & ~drop
+    if now.st_gid != was.st_gid and not _chown(new, -1, was.st_gid):
+        # The group bits were for the old group. The updater's group had, and keeps, the access of everyone else.
+        mode = mode & ~(stat.S_ISGID | stat.S_IRWXG) | (mode & stat.S_IRWXO) << 3
+    # Between the chowns: the first can clear setgid, and after the second *new* may not be ours to change.
+    new.chmod(mode | stat.S_IRWXU if stat.S_ISDIR(now.st_mode)
+              else _updated_regular_file_mode(mode, stat.S_IMODE(now.st_mode)))
+    if (now.st_uid != was.st_uid and not _chown(new, was.st_uid, -1)
+            and not _may_read(was.st_uid, was.st_gid, stat.S_IFMT(now.st_mode) | mode)):
+        raise DistributionError(
+            f"{old} belongs to another account; replacing it could lock that account out. "
+            "Run the update as that account."
+        )
+    return True
+
+
+def _settle_access(new: Path, old: Path | None, folder: os.stat_result) -> None:
+    """:func:`_keep_installed_access` for the staged *new* and everything in it. Entries that were not
+    installed keep their source mode; in a setgid *folder* they join its group, as if created there."""
+    if old is None or not _keep_installed_access(new, old):
+        old = None  # nothing below was installed; a link here must not be followed
+        if folder.st_mode & stat.S_ISGID:
+            _chown(new, -1, folder.st_gid)
+            if new.is_dir():
+                new.chmod(stat.S_IMODE(new.lstat().st_mode) | stat.S_ISGID)
+    if new.is_dir():
+        for child in new.iterdir():
+            _settle_access(child, old / child.name if old is not None else None, new.lstat())
+
+
 def _replace_entry(src: Path, dest: Path) -> None:
     """Replace *dest* with *src* wholesale so files retired upstream disappear and
     file<->directory transitions cannot raise or leave stale content behind.
 
-    A directory is copied beside *dest* and swapped in, so a copy or swap that fails
+    The entry is copied beside *dest* and swapped in, so a copy or swap that fails
     part-way (a Windows file lock, say) leaves the existing *dest* in place. Both the
-    copy and the old tree sit in ``DIST_SWAP_DIR``, which skill scanners skip."""
-    if not src.is_dir():
-        _remove_existing(dest)
-        shutil.copy2(src, dest)
-        return
+    staged copy and the old entry sit in ``DIST_SWAP_DIR``, which skill scanners skip."""
     holder = dest.parent / DIST_SWAP_DIR
     token = uuid.uuid4().hex
-    staging = holder / f"{dest.name}.staging-{token}"
-    backup = holder / f"{dest.name}.old-{token}"
+    outer = None
+    if dest.name.casefold() == DIST_SWAP_DIR or os.path.lexists(holder):
+        # The name is taken by *dest*, by the user's own file or by an earlier update's leftover, which may be
+        # another account's. Scanners skip only the exact name.
+        outer = dest.parent / f"{DIST_SWAP_DIR}-{token}"
+        outer.mkdir()
+        holder = outer / DIST_SWAP_DIR
+    label = dest.name[:32]
+    staging = holder / f"{label}.staging-{token}"
+    backup = holder / f"{label}.old-{token}"
     holder.mkdir(exist_ok=True)
     try:
-        shutil.copytree(src, staging)
+        if src.is_dir():
+            shutil.copytree(src, staging)
+        else:
+            shutil.copy2(src, staging)
+        _settle_access(staging, dest, dest.parent.stat())
         if os.path.lexists(dest):
             dest.rename(backup)
         try:
@@ -418,9 +504,12 @@ def _replace_entry(src: Path, dest: Path) -> None:
         with contextlib.suppress(OSError):
             _remove_existing(backup)  # the new tree is in place; a locked leftover must not fail the install
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            _remove_existing(staging)
         with contextlib.suppress(OSError):
             holder.rmdir()  # kept while it still holds a leftover
+            if outer is not None:
+                outer.rmdir()
 
 
 def _shipped_cron_store(entries: list[tuple[Path, tuple[str, ...]]]) -> Optional[Path]:
@@ -579,7 +668,9 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     A top-level owned directory, and an owned container (``_is_container``), is merged per
     authored root. ``cron/jobs.json`` is special: it is one multi-record runtime store, so
     shipped definitions merge by job id instead of replacing the file."""
-    from hermes_cli.config_backend import drop_other_access, path_write_lock, require_file_tooling
+    from hermes_cli.config_backend import (
+        drop_other_access, keeps_other_access, path_write_lock, require_file_tooling,
+    )
     require_file_tooling("Profile distribution install")
     entries = list(_owned_entries(staged, manifest))
     for _, rel in entries:
@@ -616,6 +707,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
         if replace:
             shutil.copymode(shipped, prepared)
             drop_other_access(prepared)
+            _keep_installed_access(prepared, config, drop=0 if keeps_other_access(config) else stat.S_IRWXO)
         _preflight_distribution(target, entries, manifest, installing, Path(tmp))
         fresh = not target.exists()
         if installing and fresh:
@@ -672,7 +764,8 @@ def _copy_non_config_entries(entries, target: Path) -> None:
         _real_dir(target, _CRON_STORE_REL[:-1])
         _merge_cron_store(cron_store, target)
 
-    for src, rel_parts in entries:
+    # The shipped manifest goes last: it has no ``source``, which a retry after a failure here needs.
+    for src, rel_parts in sorted(entries, key=lambda entry: entry[1] == (MANIFEST_FILENAME,)):
         if rel_parts == _CRON_STORE_REL:
             continue
         if len(rel_parts) == 1:

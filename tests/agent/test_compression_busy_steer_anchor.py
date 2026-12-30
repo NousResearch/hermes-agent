@@ -14,10 +14,8 @@ from agent.compaction.context_compressor import (
     COMPRESSION_CONTINUATION_USER_CONTENT,
     SUMMARY_PREFIX,
 )
-from agent.compaction.conversation_compression import (
-    _compressed_has_busy_steer,
-    _ensure_compressed_has_user_turn,
-)
+from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
+from agent.compaction.transcript_anchors import _compressed_has_busy_steer
 from agent.prompt_builder import STEER_MARKER_OPEN, format_steer_marker
 import itertools
 

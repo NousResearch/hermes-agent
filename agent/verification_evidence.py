@@ -10,11 +10,12 @@ import shlex
 import sqlite3
 import tempfile
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.redact import redact_for_egress
 from hermes_constants import get_hermes_home
 from utils.path_containment import is_within
 
@@ -484,7 +485,8 @@ def _find_ad_hoc_match(command: str, root: str | Path | None, exit_code: int = 0
 
 
 def _summarize_output(output: str) -> str:
-    text = (output or "").strip()
+    # Before the cut: a credential cut in two is no longer recognised.
+    text = redact_for_egress(output or "", urls=True).strip()
     if len(text) <= _MAX_OUTPUT_SUMMARY_CHARS:
         return text
     head = _MAX_OUTPUT_SUMMARY_CHARS // 3
@@ -622,7 +624,7 @@ def record_terminal_result(
     verify_commands = list(facts.get("verifyCommands") or [])
     if _find_canonical_match(command, verify_commands, int(exit_code), attributed=False):
         _UNATTRIBUTED_RUNS.pop(key, None)
-        _UNATTRIBUTED_RUNS[key] = (command, _utc_now())
+        _UNATTRIBUTED_RUNS[key] = (redact_for_egress(command, urls=True), _utc_now())
         while len(_UNATTRIBUTED_RUNS) > _MAX_UNATTRIBUTED_RUNS:
             _UNATTRIBUTED_RUNS.pop(next(iter(_UNATTRIBUTED_RUNS)))
     return None
@@ -666,7 +668,8 @@ def record_verify_run(
 def _insert_evidence(evidence: VerificationEvidence) -> dict[str, Any]:
     """Insert a classified evidence row and repoint the workspace state."""
     created_at = _utc_now()
-    e = evidence
+    # The row stays on disk and ``verification.status`` hands it to clients. Commands were matched before this.
+    e = replace(evidence, command=redact_for_egress(evidence.command, urls=True))
     _UNATTRIBUTED_RUNS.pop((e.session_id, e.root), None)
     with _DB_LOCK, _transaction() as conn:
         cur = conn.execute(

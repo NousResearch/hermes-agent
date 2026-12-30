@@ -15,9 +15,12 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
+from agent.redact import redact_for_egress
+from agent.redaction.cut import clean_cut
 from agent.verify.recipes import Recipe
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 from terminal_backends.local import build_subprocess_env
@@ -89,7 +92,10 @@ class VerifyResult:
 
 
 def _tail(text: str, limit: int = _TAIL_CHARS) -> str:
-    return text[-limit:] if len(text) > limit else text
+    if len(text) <= limit:
+        return text
+    # Not through a credential: the ledger masks the tail, and there a value without its name looks like any word.
+    return text[clean_cut(text, len(text) - limit, partial(redact_for_egress, urls=True), keep="tail"):]
 
 
 def _phase_env() -> dict[str, str]:

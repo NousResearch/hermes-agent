@@ -217,7 +217,8 @@ def test_a_kept_local_build_of_a_pinned_backend_keeps_its_own_dependencies(tmp_p
         '[build-system]\nrequires = ["backend==2.0", "tool==2.0+vendor"]\n', encoding="utf-8")
     cache = tmp_path / "cache" / "archive-v0"
     for name, version, requires in (("backend", "2.0", "helper==2"), ("backend", "2.0.0+vendor", "helper==1"),
-                                    ("helper", "2", ""), ("helper", "1", ""), ("helper", "0.9", ""),
+                                    ("backend", "2.0_vendor", "helper==0.9"),
+                                    ("helper", "2", ""), ("helper", "1", ""), ("helper", "0.9", ""), ("helper", "0.8", ""),
                                     ("tool", "2.0+vendor", ""), ("tool", "2.0+other", "")):
         info = cache / f"{name}-{version}" / f"{name}-{version}.dist-info"
         info.mkdir(parents=True)
@@ -228,7 +229,8 @@ def test_a_kept_local_build_of_a_pinned_backend_keeps_its_own_dependencies(tmp_p
     prune_uv_cache_to_lock(cache.parent, repo)
 
     assert {bucket.name for bucket in cache.iterdir()} == {
-        "backend-2.0", "backend-2.0.0+vendor", "helper-2", "helper-1", "tool-2.0+vendor"}
+        "backend-2.0", "backend-2.0.0+vendor", "backend-2.0_vendor",  # the last is not a PEP 440 spelling
+        "helper-2", "helper-1", "helper-0.9", "tool-2.0+vendor"}
 
 
 def test_a_pin_with_only_a_local_build_matching_still_reads_every_cached_version(tmp_path):
@@ -288,7 +290,7 @@ def test_prune_drops_superseded_versions_of_locked_dists(tmp_path):
     # Not a layout uv is known to write there, whatever version the name seems to start with.
     for unknown in ("wheels-v7/pypi/app-dep/2026.3.metadata", "wheels-v7/pypi/app-dep/1234-cache",
                     "wheels-v7/pypi/app-dep/2026.3", "sdists-v10/pypi/native-dep/0.2.4-not-a-wheel",
-                    "sdists-v10/index/package/revision"):
+                    "sdists-v10/index/package/revision", "sdists-v10/index/pypi/revision"):
         (cache / unknown).mkdir(parents=True)
         paths[cache / unknown] = True
 

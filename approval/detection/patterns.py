@@ -19,6 +19,7 @@ from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_pa
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
+from approval.detection.container_flags import drop_rm_flag
 from approval.detection.env_split import _env_split_payload
 from approval.detection.fetch_exec import (
     _PIPE_PATH_PREFIX_RE,
@@ -1897,7 +1898,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     ]
     capped: list[str] = []
     for command_variant in _command_detection_variants(command, capped=capped):
-        command_lower = _lower_preserving_flags(command_variant)
+        command_lower = drop_rm_flag(_lower_preserving_flags(command_variant))
         masked_lower: str | None = None
         for pattern_re, description in patterns:
             if description in _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS or description == _PS_PIPE_ALIAS_DESCRIPTION:

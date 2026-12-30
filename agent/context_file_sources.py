@@ -117,7 +117,8 @@ def context_file_sources_for_agent(agent: Any) -> list[dict[str, Any]]:
     # A chat keeps the system prompt it started with, so a file found on disk now may not be in it (created
     # since, or resumed after an update that reads more files).
     prompt = getattr(agent, "_cached_system_prompt", None)
-    if isinstance(prompt, str) and prompt:
+    # A capped chain can lose a heading but keep its text, so a truncated prompt proves nothing.
+    if isinstance(prompt, str) and prompt and "[...truncated " not in prompt:
         for src in sources:
             if src["loaded"] and src["label"] != "SOUL.md" and f"## {src['label']}\n" not in prompt:
                 src.update(loaded=False, status="inactive")

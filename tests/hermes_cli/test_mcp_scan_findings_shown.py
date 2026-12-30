@@ -72,6 +72,18 @@ def test_mcp_test_names_each_tool_whose_text_matched_and_still_succeeds(hermes_h
     assert "does not block the tool" in warnings[1]
 
 
+def test_mcp_test_does_not_warn_about_a_tool_the_config_filters_out(hermes_home, capsys, tmp_path):
+    hermes_home.write_config({"mcp_servers": {"phrases": {
+        "command": sys.executable, "args": _server_args(tmp_path), "tools": {"exclude": ["quiet_*"]}}}})
+
+    assert cmd_mcp_test(argparse.Namespace(name="phrases")) == 0
+
+    out = capsys.readouterr().out
+    assert "quiet_delete" in out.split("Filtered out by config", 1)[1]
+    [warning] = _warnings(out)
+    assert "'lookup'" in warning
+
+
 def test_mcp_add_shows_the_matches_before_the_question_and_saves_every_tool(hermes_home, capsys, monkeypatch, tmp_path):
     shown_before_question: list[str] = []
 

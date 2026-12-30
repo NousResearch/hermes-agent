@@ -1327,14 +1327,14 @@ def cmd_mcp_test(args):
     _success(f"Tools discovered: {len(tools)}")
     for dropped_name, reason in sorted(dropped.items()):
         _warning(f"Skipped tool '{dropped_name}': its definition is invalid ({reason})")
-    _print_filtered_tools(name, _resolve_mcp_server_config(cfg), tools)
-    _print_text_findings(findings)
+    _print_filtered_tools(name, _resolve_mcp_server_config(cfg), tools, findings)
     print()
     return 0
 
 
-def _print_filtered_tools(name: str, cfg: dict, tools: list[tuple[str, str]]) -> None:
-    """The tools a server offers, split the way registration splits them. *cfg* has its ``${VAR}`` rendered."""
+def _print_filtered_tools(name: str, cfg: dict, tools: list[tuple[str, str]], findings: dict[str, list[str]]) -> None:
+    """The tools a server offers, split the way registration splits them. *cfg* has its ``${VAR}`` rendered.
+    *findings* are shown for the kept tools only: the text of a filtered-out tool never reaches the model."""
     from tools.mcp.handlers import _make_tool_filter  # health: allow PLC0415 -- the call layer is needed only once a probe connected
 
     tools_filter = cfg.get("tools") or {}
@@ -1347,6 +1347,7 @@ def _print_filtered_tools(name: str, cfg: dict, tools: list[tuple[str, str]]) ->
     if kept:
         print()
         _print_tools(kept, 36, 55)
+        _print_text_findings({tool[0]: findings[tool[0]] for tool in kept if tool[0] in findings})
     if hidden:
         print()
         _info("Filtered out by config (the agent won't get these):")

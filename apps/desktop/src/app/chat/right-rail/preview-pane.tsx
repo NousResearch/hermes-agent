@@ -79,7 +79,7 @@ import {
 import { usePreviewConsoleResize } from './preview-console-resize'
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
-import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
+import { usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
 import { LocalFilePreview, PreviewEmptyState, PreviewFileActions, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { guestId, usePreviewGuestOffscreen } from './preview-guest-offscreen'
@@ -87,12 +87,14 @@ import { usePreviewGuestTabs } from './preview-guest-tabs'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { watchPreviewPageUse } from './preview-page-hold'
+import { readPreviewPageText } from './preview-page-text'
 import { pageRectInPane, usePageZoom } from './preview-page-zoom'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
 import { PreviewSignIn, usePreviewSignIn } from './preview-sign-in'
 import { PreviewStartPage } from './preview-start-page'
 import { useKeptTabLocation } from './preview-tab-location'
+import { readPreviewView } from './preview-view'
 import { visitRecorder, watchVisitedPages } from './preview-visits'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
 
@@ -961,15 +963,16 @@ export function PreviewPane({
         throw new Error('preview webview is not ready')
       }
 
+      const started = Date.now()
+
       const text = await withPreviewDeadline(
-        signal => runPreviewGuestScript(webview, 'document.body ? document.body.innerText : ""', signal),
+        signal => readPreviewPageText(webview, signal),
         lifetime.signal
       )
 
-      return {
-        text: typeof text === 'string' ? text : '',
-        ...guestPage(webview)
-      }
+      const page = { text, ...guestPage(webview) }
+
+      return { ...page, view: await readPreviewView(webview, tabId, started, lifetime.signal) }
     })
 
     return () => {
@@ -1450,6 +1453,7 @@ export function PreviewPane({
   return (
     <aside
       className="relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-transparent text-muted-foreground"
+      data-preview-pane=""
       onKeyDown={onPaneKeyDown}
       // Buttons 3/4 are a mouse's back/forward. Chromium delivers them to
       // the renderer as a normal mouse event inside the app's own chrome (the

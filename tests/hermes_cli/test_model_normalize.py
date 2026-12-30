@@ -193,6 +193,20 @@ def test_context_pin_written_for_an_ollama_name_follows_the_model(base_url, acti
     assert ("context_length" not in model_selection_config_updates(picked, model_cfg)) is applies
 
 
+@pytest.mark.parametrize("endpoint, active, applies", [
+    ({"base_url": "http://127.0.0.1:11434/v1"}, "muse:latest", True),
+    ({"base_url": "https://proxy.example.com/v1"}, "ollama/muse:latest", True),
+    ({"base_url": "https://proxy.example.com/v1"}, "muse:latest", False),  # the proxy serves both as two models
+    ({}, "muse:latest", True),  # the address is the provider entry's
+])
+def test_audio_flag_beside_an_ollama_name_follows_the_model(endpoint, active, applies):
+    from agent.media_input import lookup_supports_audio
+
+    cfg = {"model": {"default": "ollama/muse:latest", "provider": "box", "supports_audio": True, **endpoint},
+           "providers": {"box": {"api": "http://127.0.0.1:11434/v1"}}}
+    assert lookup_supports_audio("custom", active, cfg, requested_provider="box") is (True if applies else None)
+
+
 class TestColonProviderPrefixIsStrippedLikeSlash:
     """Issue #64787: ``-m openai-codex:gpt-5.6-sol`` (Hermes's own ``provider:model`` switch syntax)
     reached the Codex wire with the prefix attached and got HTTP 400. A matching ``provider:`` prefix

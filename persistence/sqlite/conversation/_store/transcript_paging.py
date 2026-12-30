@@ -305,7 +305,7 @@ def get_messages_page(
         )
     if include_inactive:
         # A released copy's body comes back whole, also on a preview page: the slicing is SQL-side.
-        rows = with_released_bodies(holder._read_all, rows, session_ids)
+        rows = with_released_bodies(holder, rows, session_ids)
     return (
         [_row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True) for row in rows],
         has_more,

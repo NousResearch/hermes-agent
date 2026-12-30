@@ -383,8 +383,8 @@ def get_anchored_view(
             bookend_start_rows = _bookend("<", window_rows[0]["id"], "ASC")
             # End rows come back DESC for the LIMIT cap; flip to ASC.
             bookend_end_rows = list(reversed(_bookend(">", window_rows[-1]["id"], "DESC")))
-        bookend_start_rows = with_released_bodies(holder._read_all, bookend_start_rows, [session_id])
-        bookend_end_rows = with_released_bodies(holder._read_all, bookend_end_rows, [session_id])
+        bookend_start_rows = with_released_bodies(holder, bookend_start_rows, [session_id])
+        bookend_end_rows = with_released_bodies(holder, bookend_end_rows, [session_id])
 
     def _hydrate(row) -> dict[str, Any]:
         return _row_to_message_dict(holder, row, warn_context="get_anchored_view", summary_flag=False)
@@ -712,7 +712,7 @@ def _finalize_search_matches(
                 sql = _CONTEXT_WINDOW_SQL.format(ids=",".join("?" for _ in contexts))
                 with holder._read_ctx() as conn:
                     rows = conn.execute(sql, list(contexts)).fetchall()
-                rows = with_released_bodies(holder._read_all, rows, sorted({row["session_id"] for row in rows}))
+                rows = with_released_bodies(holder, rows, sorted({row["session_id"] for row in rows}))
                 for row in rows:
                     contexts[row["match_id"]].append(row)
             except Exception:  # health: allow BLE001 -- context is optional; a failed read drops it

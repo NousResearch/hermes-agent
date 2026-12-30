@@ -21,18 +21,27 @@ from persistence.sqlite.conversation._store.search import get_anchored_view, sea
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.conversation._store.superseded_bodies import release_superseded_bodies
 from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
+from persistence.sqlite.conversation._store.uid_rows import backfill_uid_rows, uid_source
 
 SID = "sess1"
 TAIL = "zebrafish tail turn"
 
 
-@pytest.fixture
-def db(tmp_path: Path):
+def _drop_uid_index(db: StoreHolder) -> None:
+    db._execute_write(lambda conn: conn.execute("DROP INDEX idx_messages_session_any_uid"))
+
+
+@pytest.fixture(params=["uid index", "uid side table"])
+def db(tmp_path: Path, request):
     handle = StoreHolder(tmp_path / "state.db")
     create_session(handle, SID, source="test")
     for i in range(4):
         append_message(handle, SID, role="user" if i % 2 == 0 else "assistant", content=f"old turn {i}")
     append_message(handle, SID, role="user", content=TAIL)
+    if request.param == "uid side table":
+        _drop_uid_index(handle)
+        backfill_uid_rows(handle)
+    assert handle._read_retrying_ioerr(uid_source) is not None
     try:
         yield handle
     finally:
@@ -61,6 +70,20 @@ def test_repeated_compactions_keep_at_most_two_bodies_per_carried_message(db: St
     assert [m["content"] for m in get_messages(db, SID)][-1] == TAIL
     assert [m["content"] for m in get_messages(db, SID, include_compacted=True)].count(TAIL) == 1
     assert len(search_messages(db, "zebrafish")) == 1
+
+
+def test_release_waits_for_the_uid_lookup_and_then_catches_up(db: StoreHolder) -> None:
+    db._execute_write(lambda conn: conn.execute("DROP TABLE IF EXISTS message_uid_rows"))
+    for trigger in ("insert", "update", "delete"):
+        db._execute_write(lambda conn, t=trigger: conn.execute(f"DROP TRIGGER IF EXISTS messages_uid_rows_{t}"))
+    db._execute_write(lambda conn: conn.execute("DROP INDEX IF EXISTS idx_messages_session_any_uid"))
+    for generation in range(3):
+        _compact(db, generation)
+    assert _query(db, "SELECT COUNT(*) FROM messages WHERE content = ?", TAIL) == [(4,)]
+
+    backfill_uid_rows(db)
+    _compact(db, 3)
+    assert _query(db, "SELECT COUNT(*) FROM messages WHERE content = ?", TAIL) == [(2,)]
 
 
 def test_search_context_reads_a_released_neighbour(db: StoreHolder) -> None:

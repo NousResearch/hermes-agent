@@ -1032,7 +1032,7 @@ def resolve_active_row_id(holder: StoreHolder, session_id: str, row_id: int) -> 
         return row_id
     # An older copy may have given up its body to a later one (``release_superseded_bodies``).
     origin = with_released_bodies(
-        holder._read_all, holder._read_all("SELECT * FROM messages WHERE id = ?", (row_id,)), [session_id])[0]
+        holder, holder._read_all("SELECT * FROM messages WHERE id = ?", (row_id,)), [session_id])[0]
     clones = holder._read_all(
         "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND id > ? AND role = ? "
         "AND content IS ? AND timestamp = ?",
@@ -1398,7 +1398,7 @@ def get_messages_around(holder: StoreHolder, session_id: str, around_message_id:
         after_rows = conn.execute(
             f"SELECT m.* FROM messages m WHERE session_id = ? AND id > ?{visible} ORDER BY id ASC LIMIT ?",
             (session_id, around_message_id, window)).fetchall()
-    window_rows = with_released_bodies(holder._read_all, (*reversed(before_rows), anchor, *after_rows), [session_id])
+    window_rows = with_released_bodies(holder, (*reversed(before_rows), anchor, *after_rows), [session_id])
     window_msgs = [_row_to_message_dict(holder, r, warn_context="get_messages_around", summary_flag=False)
                    for r in window_rows]
     return {"window": window_msgs, "messages_before": len(before_rows), "messages_after": len(after_rows)}
@@ -1473,7 +1473,7 @@ def _fetch_conversation_rows(holder: StoreHolder, session_ids: list[str], active
     sql = _lineage_rows_sql(columns, session_ids, _DISPLAY_ACTIVE_CLAUSE if with_compacted else active_clause)
     if with_compacted:
         return _display_set(holder, sql, session_ids)
-    return with_released_bodies(holder._read_all, holder._read_all(sql, tuple(session_ids)), session_ids)
+    return with_released_bodies(holder, holder._read_all(sql, tuple(session_ids)), session_ids)
 
 
 _REMOVED_IDENTITY_COLUMNS = (

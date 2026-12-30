@@ -503,7 +503,7 @@ class SessionPortability:
                 f"{active_clause} ORDER BY session_id, id",
                 chunk,
             )
-            for row in with_released_bodies(holder._read_all, rows, chunk):
+            for row in with_released_bodies(holder, rows, chunk):
                 messages_by_session[row["session_id"]].append(
                     _row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True)
                 )

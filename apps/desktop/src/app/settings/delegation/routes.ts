@@ -124,6 +124,19 @@ const TEXT_FIELDS: readonly TextField[] = [
   'service_tier'
 ]
 
+/** Normalize a route's `fallback_providers` (list, or a legacy single non-empty mapping) to a list. */
+export function routeFallbackList(value: DelegationModelRoute['fallback_providers']): unknown[] {
+  if (Array.isArray(value)) {
+    return value
+  }
+
+  if (value && Object.keys(value).length > 0) {
+    return [value]
+  }
+
+  return []
+}
+
 /** The stored route for `draft`: edited fields replace, blank optional fields drop, unknown keys stay. An edited
  *  route names the route it came from (`original_name`), so the server keeps its stored key through a rename. */
 export function routeFromDraft(draft: ModelRouteDraft, previous?: DelegationModelRoute): DelegationModelRoute {
@@ -146,9 +159,9 @@ export function routeFromDraft(draft: ModelRouteDraft, previous?: DelegationMode
   }
 
   // Unedited, the stored value is already in `next`. Emptying a chain writes `[]`; emptying nothing changes nothing.
-  const stored = previous?.fallback_providers
+  const stored = routeFallbackList(previous?.fallback_providers)
 
-  if (draft.fallbacks && (draft.fallbacks.length > 0 || (stored?.length ?? 0) > 0)) {
+  if (draft.fallbacks && (draft.fallbacks.length > 0 || stored.length > 0)) {
     next.fallback_providers = draft.fallbacks
   }
 

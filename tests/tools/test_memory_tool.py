@@ -682,6 +682,112 @@ class TestMemoryStoreCharLimitOnLoad:
         assert "exceeds" not in caplog.text
 
 
+class TestZeroCharLimit:
+    """char_limit == 0 means "unlimited" (e.g. an external memory provider where the
+    .md file is a benign local cache). The add/replace/patch/apply_batch budget checks
+    must treat 0 as unlimited, not as an impossibly tight ceiling that rejects every
+    write — while the destructive-edit safeguard (snapshot + disk-change check) stays
+    armed for every dropped entry, since no size signal remains."""
+
+    @pytest.fixture()
+    def unlimited_store(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("tools.memory_tool.get_memory_dir", lambda: tmp_path)
+        s = MemoryStore(memory_char_limit=0, user_char_limit=0)
+        s.load_from_disk()
+        return s
+
+    def test_add_not_budget_blocked_with_zero_limit(self, unlimited_store, tmp_path):
+        # Regression: a pre-existing entry made the budget check's new_total > 0
+        # always fire, so every add was refused as over-budget. With 0 = unlimited
+        # the new entry must succeed. (add is append-only and skips the drift guard.)
+        (tmp_path / "MEMORY.md").write_text("prior session fact")
+        result = unlimited_store.add("memory", "new fact, " * 80)
+        assert result["success"] is True
+
+    def test_replace_not_budget_blocked_with_zero_limit(self, unlimited_store):
+        unlimited_store.add("memory", "x" * 600)
+        result = unlimited_store.replace("memory", "x" * 600, "y" * 800)
+        assert result["success"] is True
+
+    def test_patch_not_budget_blocked_with_zero_limit(self, unlimited_store):
+        unlimited_store.add("memory", "base fact with key")
+        result = unlimited_store.patch("memory", "key", "expanded key " + ("k" * 600))
+        assert result["success"] is True
+
+    def test_remove_not_drift_blocked_with_zero_limit(self, unlimited_store):
+        unlimited_store.add("memory", "first fact")
+        unlimited_store.add("memory", "second fact")
+        result = unlimited_store.remove("memory", "first fact")
+        assert result["success"] is True
+        assert unlimited_store.memory_entries == ["second fact"]
+
+    def test_apply_batch_not_budget_blocked_with_zero_limit(self, unlimited_store):
+        # Same class of bug as add/replace: the batch final-budget check had no
+        # limit > 0 guard, so a non-empty batch was always rejected at char_limit=0.
+        result = unlimited_store.apply_batch("memory", [{"action": "add", "content": "z" * 900}])
+        assert result["success"] is True
+
+    def test_bipolar_drift_guard_finite_vs_zero_limit(self, tmp_path, monkeypatch):
+        # Paired probe: a finite limit still refuses a rewrite beside an oversized
+        # (possibly externally glued) entry; at limit == 0 the same write proceeds —
+        # the refusal keys on size alone, and the snapshot is kept in BOTH cases.
+        monkeypatch.setattr("tools.memory_tool.get_memory_dir", lambda: tmp_path)
+        drifted = "existing entry\n§\n" + "x" * 800
+        (tmp_path / "MEMORY.md").write_text(drifted, encoding="utf-8")
+
+        finite_store = MemoryStore(memory_char_limit=500, user_char_limit=300)
+        result_finite = finite_store.replace("memory", "existing entry", "updated entry")
+        assert result_finite["success"] is False
+        assert "drift_backup" in result_finite
+
+        unlimited_store = MemoryStore(memory_char_limit=0, user_char_limit=0)
+        result_unlimited = unlimited_store.replace("memory", "existing entry", "updated entry")
+        assert result_unlimited["success"] is True
+        # The destructive-edit safeguard is unconditional at limit 0: the rewrite of a
+        # dropped entry keeps its snapshot even though nothing can be over budget.
+        assert Path(result_unlimited["drift_backup"]).read_text(encoding="utf-8") == drifted
+
+    def test_zero_limit_on_load_does_not_warn(self, tmp_path, monkeypatch, caplog):
+        import logging
+        monkeypatch.setattr("tools.memory_tool.get_memory_dir", lambda: tmp_path)
+        (tmp_path / "MEMORY.md").write_text("x" * 600, encoding="utf-8")
+        with caplog.at_level(logging.WARNING):
+            store = MemoryStore(memory_char_limit=0, user_char_limit=0)
+            store.load_from_disk()
+        assert "exceeds" not in caplog.text
+
+    def test_negative_limit_is_clamped_to_zero_unlimited(self, tmp_path, monkeypatch, caplog):
+        # One consistent rule: zero is the ONLY unlimited sentinel; a negative limit
+        # is a config error, clamped to 0 with a warning before it reaches the checks.
+        import logging
+        monkeypatch.setattr("tools.memory_tool.get_memory_dir", lambda: tmp_path)
+        with caplog.at_level(logging.WARNING):
+            store = MemoryStore(memory_char_limit=-5, user_char_limit=-1)
+        assert store.memory_char_limit == 0 and store.user_char_limit == 0
+        assert "negative" in caplog.text
+        store.load_from_disk()
+        assert store.add("memory", "z" * 900)["success"] is True
+
+    def test_unlimited_displayed_in_success_usage_via_public_ops(self, unlimited_store):
+        result = unlimited_store.add("memory", "short fact")
+        assert result["success"] is True
+        assert result["usage"] == "unlimited — 10 chars"
+
+    def test_unlimited_displayed_in_error_usage_via_public_ops(self, unlimited_store):
+        unlimited_store.add("memory", "fact one")
+        result = unlimited_store.apply_batch("memory", [{"action": "explode", "old_text": "fact"}])
+        assert result["success"] is False
+        assert result["usage"] == "8/unlimited"
+
+    def test_unlimited_displayed_in_prompt_header(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("tools.memory_tool.get_memory_dir", lambda: tmp_path)
+        (tmp_path / "MEMORY.md").write_text("fact one", encoding="utf-8")
+        store = MemoryStore(memory_char_limit=0, user_char_limit=0)
+        store.load_from_disk()
+        block = store.format_for_system_prompt("memory")
+        assert "[unlimited — 8 chars]" in block
+
+
 class TestMemoryStoreSnapshot:
     def test_snapshot_frozen_at_load(self, store):
         assert store.format_for_system_prompt("memory") is None  # empty store
@@ -979,6 +1085,41 @@ class TestExternalDriftGuard:
 
         assert result["success"] is True
         assert Path(result["drift_backup"]).read_text(encoding="utf-8") == drifted
+
+    def test_removing_an_entry_with_glued_free_text_keeps_a_snapshot_unlimited(self, tmp_path, monkeypatch):
+        """char_limit == 0 (unlimited): the size signal is gone, so the destructive-edit
+        safeguard covers EVERY dropped entry — deleting an entry that may hold glued
+        free text keeps its snapshot exactly as under a finite limit."""
+        monkeypatch.setattr("tools.memory_tool.get_memory_dir", lambda: tmp_path)
+        store = MemoryStore(memory_char_limit=0, user_char_limit=0)
+        store.load_from_disk()
+        store.add("memory", "User likes brevity.")
+        drifted = self._plant_drift(store).read_text(encoding="utf-8")
+
+        result = store.remove("memory", "User likes")
+
+        assert result["success"] is True
+        assert Path(result["drift_backup"]).read_text(encoding="utf-8") == drifted
+
+    def test_outside_save_during_an_unlimited_removal_is_kept(self, tmp_path, monkeypatch):
+        """At limit == 0 the final disk-change check still guards a destructive edit:
+        an outside save racing the removal refuses the write instead of dropping text."""
+        import utils.files
+        monkeypatch.setattr("tools.memory_tool.get_memory_dir", lambda: tmp_path)
+        store = MemoryStore(memory_char_limit=0, user_char_limit=0)
+        store.load_from_disk()
+        store.add("memory", "User likes brevity.")
+        path = self._plant_drift(store)
+        stage = utils.files.mkstemp_beside
+
+        def outside_save(*args, **kwargs):
+            with path.open("a", encoding="utf-8") as f:
+                f.write(" outside")
+            return stage(*args, **kwargs)
+
+        monkeypatch.setattr(utils.files, "mkstemp_beside", outside_save)
+        result = store.remove("memory", "User likes")
+        assert result["success"] is False and "changed" in result["error"]
 
     @pytest.mark.parametrize("target", ["memory", "user"])
     def test_full_remove_and_add_replaces_an_oversized_entry(self, store, target):

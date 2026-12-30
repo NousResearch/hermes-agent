@@ -23,6 +23,8 @@ Start with built-in memory. A preference you use every day belongs in your profi
 
 The limits are defaults, not fixed values. Change one with `hermes config set memory.memory_char_limit <number>` (or `memory.user_char_limit`). If you lower a limit below what the file already holds, new additions are blocked until the file is back under the limit.
 
+Set a limit to `0` for no size budget (unlimited) — useful when an external memory provider holds the long notes and the file is only a local cache. Negative values are invalid and are treated as `0`. Unlimited never refuses a write over size, but safeguards against losing externally hand-edited text stay active: a write that drops or rewrites an entry still keeps a snapshot of the file first.
+
 ## Where the files live, by profile
 
 - **Default profile:** `~/.hermes/memories/`.

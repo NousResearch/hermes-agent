@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
+import { getOverlayState, patchOverlayState, resetOverlayState, SENSITIVE_PROMPTS } from '../app/overlayStore.js'
 import { rememberServerRequest, resetServerRequestsForTests } from '../app/serverRequestStore.js'
 import {
   applyVoiceRecordResponse,
@@ -199,6 +199,23 @@ describe('dismissSensitivePrompt', () => {
     expect(getOverlayState().sudo).toBeNull()
     expect(sys).toHaveBeenCalled()
     expect(respond).toHaveBeenCalledWith({ value: '' })
+  })
+
+  it.each(SENSITIVE_PROMPTS)('%s: a decline of a replaced card neither goes out nor closes the new card', key => {
+    resetOverlayState()
+    resetServerRequestsForTests()
+    const card = { backend: '', displayName: '', envVar: '', hint: '', origin: '', prompt: '', site: '' }
+    patchOverlayState({ [key]: { ...card, requestId: 'srq-old' } })
+    const respond = openRequest('srq-old', key)
+    const rendered = getOverlayState()
+    patchOverlayState({ [key]: { ...card, requestId: 'srq-new' } })
+    const sys = vi.fn()
+
+    dismissSensitivePrompt(rendered, vi.fn(), sys)
+
+    expect(getOverlayState()[key]?.requestId).toBe('srq-new')
+    expect(respond).not.toHaveBeenCalled()
+    expect(sys).not.toHaveBeenCalled()
   })
 
   it('clears a secret overlay even when its request already expired (nothing left to answer)', () => {

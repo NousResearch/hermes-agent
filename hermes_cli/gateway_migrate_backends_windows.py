@@ -909,7 +909,8 @@ def task_writable(name: str) -> Optional[bool]:
     try:
         try:
             from hermes_platform.resolver.windows_system import system_tool
-            powershell = system_tool("powershell")
+            # The subfolder is spelled out: a process started before an update may hold a resolver that only joins names.
+            powershell = system_tool(r"WindowsPowerShell\v1.0\powershell.exe")
         except ImportError:  # partly updated install without the resolver: run it by name
             powershell = None
         res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _TASK_SD], executable=powershell,

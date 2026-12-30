@@ -45,7 +45,8 @@ def _iter_process_table() -> list[tuple[int, str]]:
         from hermes_cli._subprocess_compat import bounded_probe_run
         try:
             from hermes_platform.resolver.windows_system import system_tool
-            wmic = system_tool("wmic")
+            # The subfolder is spelled out: a process started before an update may hold a resolver that only joins names.
+            wmic = system_tool(r"wbem\WMIC.exe")
         except ImportError:  # partly updated install without the resolver: run it by name
             wmic = "wmic"
         result = bounded_probe_run(

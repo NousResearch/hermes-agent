@@ -30,6 +30,7 @@ from agent.agent_init_fallback import (
     walk_init_fallback_chain)
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
+from agent.child_identity import ChildIdentity, bind_child_identity
 from agent.iteration_budget import IterationBudget, normalize_budget_warning_ratio
 from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
@@ -45,9 +46,7 @@ from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.agent_init_memory_provider import _memory_provider_init_kwargs, resolve_memory_provider
 from agent.agent_init_session import _publish_session_id, stand_in_interface
 from agent.think_scrubber import StreamingThinkScrubber
-from agent.tool_guardrails import (
-    ToolCallGuardrailConfig, ToolCallGuardrailController
-)
+from agent.tool_guardrails import ToolCallGuardrailConfig, ToolCallGuardrailController
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
 from hermes_cli.model_normalize import startup_model
 from hermes_cli.route_identity import normalize_route_base_url, provider_bound_base_url
@@ -1976,7 +1975,7 @@ def init_agent(
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
     side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
-    tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
+    tool_result_metadata_callback: Optional[Callable[..., dict]] = None, child_identity: Optional[ChildIdentity] = None,
 ):
     from agent.safe_worker_policy import safe_worker_enabled
 
@@ -2059,6 +2058,7 @@ def init_agent(
         agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
         checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
         persistence=persistence)
+    bind_child_identity(agent, child_identity)  # before memory, bind_host and on_session_start read it
 
     # Load config once for memory, skills, and compression sections
     try:

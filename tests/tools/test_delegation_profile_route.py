@@ -606,9 +606,9 @@ def test_profile_child_gets_only_tools_both_the_parent_and_the_profile_have(two_
     def build(**config):
         _set_config(coder, **config)
         with patch("agent.subagents.spawn._get_max_spawn_depth", return_value=2):
-            child, built = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
+            _, built = _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
         return (_select_tool_names(built["enabled_toolsets"], built["disabled_toolsets"], quiet_mode=True),
-                built["enabled_toolsets"], child._delegate_role)
+                built["enabled_toolsets"], built["child_identity"].role)
 
     tools, toolsets, role = build()
     assert {"terminal", "write_file", "x_search", "delegate_task"} <= tools

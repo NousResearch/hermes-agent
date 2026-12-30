@@ -444,7 +444,6 @@ def _pin_capture(fork: Any, capture: Any) -> None:
     fork._cached_system_prompt_static = capture.system_prompt_static
     fork.tools = copy.deepcopy(capture.tools)
     fork.valid_tool_names = {tool["function"]["name"] for tool in fork.tools}
-    fork._prompt_cache_fork_tag = PLUGIN_FORK_TASK
 
 
 def _called_tool(tc: dict) -> Optional[str]:
@@ -529,7 +528,7 @@ def _run_bound_job(job: _ForkJob) -> None:
             return
         with thread_scoped_silence():
             fork, _rt, routed = build_cache_parity_fork(parent, job.task_cfg, max_iterations=job.max_iterations,
-                                                        write_origin=job.origin)
+                                                        write_origin=job.origin, cache_fork_tag=PLUGIN_FORK_TASK)
             refusal = None if routed else _agent_provider_refusal(parent)
             if refusal is None and not routed and runtime_key(parent) != capture.runtime:
                 refusal = "runtime_changed"

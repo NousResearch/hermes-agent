@@ -1323,8 +1323,10 @@ def _run_summary_phase(
     try:
         lease.start_refresher()
         memory_context = _pre_compress_memory_context(agent, messages, checkpoint_required)
+        from agent.edge_working_memory import edge_compaction_focus_topic
+        effective_focus = edge_compaction_focus_topic(agent, focus_topic, messages)
         compress_fn, compress_kwargs = _resolve_compress_call(
-            agent, approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, memory_context=memory_context,
+            agent, approx_tokens=approx_tokens, focus_topic=effective_focus, force=force, memory_context=memory_context,
             bypass_cooldown=bypass_cooldown, fresh_summary=fresh_summary,
         )
         messages_before_compression = copy.deepcopy(messages)
@@ -1778,6 +1780,8 @@ def compress_context(
                 from tools.vision_tools_history_budget import forget_compacted_attachments
                 forget_compacted_attachments(compressed)
             _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
+            from agent.edge_working_memory import edge_apply_post_compaction_scratchpad
+            edge_apply_post_compaction_scratchpad(agent, messages_before_compression, compressed)
             refresh_if_seeded(agent)
         _emit_compression_attempt_telemetry(
             agent, started_at=attempt.started_at, commit_status=lifecycle.commit_status, split_status=split_status,

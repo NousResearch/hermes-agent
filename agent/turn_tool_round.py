@@ -316,6 +316,8 @@ def stage_tool_call_message(
     # case the follow-up turn after tools is empty. Mute only when EVERY tool call is
     # post-response housekeeping; substantive tools keep output on.
     if turn_content and agent._has_content_after_think_block(turn_content):
+        from agent.edge_working_memory import edge_absorb_tool_round
+        edge_absorb_tool_round(agent, turn_content)
         agent._last_content_with_tools = turn_content
         agent._last_content_tools_all_housekeeping = _line_is_reply
         if _all_housekeeping and agent._has_stream_consumers():

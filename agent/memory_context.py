@@ -768,7 +768,8 @@ def request_context_increment(agent: Any, state: TurnRecall, messages: list[Any]
     recall = judged_recall(agent, scratch, rows, idx, row, None, raw)
     api_content = row.get("api_content")
     if not isinstance(api_content, str) or not api_content:
-        return "" if compose_user_api_content(row.get("content") or "", recall, plugin) is None else None
+        from agent.edge_working_memory import edge_turn_injection_block
+        return "" if compose_user_api_content(row.get("content") or "", recall, plugin, edge_turn_injection_block(agent)) is None else None
     extension = stamp_extension(scratch, row, api_content, recall, raw)
     if extension is None:
         return ""
@@ -811,20 +812,20 @@ def build_memory_context_block(raw_context: str) -> str:
 
 
 def compose_multimodal_context_part(
-    ext_prefetch_cache: str, plugin_user_context: str,
+    ext_prefetch_cache: str, plugin_user_context: str, edge_user_context: str = "",
 ) -> Optional[str]:
-    """The ephemeral context of one turn (``pre_llm_call`` context, then the fenced memory prefetch) as one
-    text block; ``None`` when nothing is injected. The string sidecar appends it to ``content``;
+    """The ephemeral context of one turn (edge working memory, ``pre_llm_call`` context, then the fenced memory
+    prefetch) as one text block; ``None`` when nothing is injected. The string sidecar appends it to ``content``;
     a multimodal (list) turn carries it as a durable text part (#71998)."""
     fenced = build_memory_context_block(ext_prefetch_cache) if ext_prefetch_cache else ""
-    # The plugin context first and Hermes' recall last: recall is then the newest fence the row carries (a fence the
-    # plugin returned can only precede it), and a transport that must cut the row reserves it (owned_recall_tail).
-    injections = [part for part in (plugin_user_context, fenced) if part]
+    # Edge working memory first, plugin context second, Hermes' recall last: recall stays the newest fence the
+    # row carries (owned_recall_tail), so any transport that trims the row reserves it.
+    injections = [part for part in (edge_user_context, plugin_user_context, fenced) if part]
     return "\n\n".join(injections) if injections else None
 
 
 def compose_user_api_content(
-    content: Any, ext_prefetch_cache: str, plugin_user_context: str
+    content: Any, ext_prefetch_cache: str, plugin_user_context: str, edge_user_context: str = "",
 ) -> Optional[str]:
     """Compose the API-bound content of the current turn's string user message.
 
@@ -833,16 +834,20 @@ def compose_user_api_content(
     injected, no imitated memory block) or is not a string (list content takes the text-part path)."""
     if not isinstance(content, str):
         return None
-    injection = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context)
+    injection = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context, edge_user_context)
     sent = relabel_imitated_memory_block(content)
     if injection is None:
         return None if sent == content else sent
     return sent + "\n\n" + injection
 
 
-def with_ephemeral_context(content: Any, ext_prefetch_cache: str, plugin_user_context: str) -> Any:
+def with_ephemeral_context(
+    content: Any, ext_prefetch_cache: str, plugin_user_context: str, edge_user_context: str = "",
+) -> Any:
     """``content`` with the turn's ephemeral context appended (a text part for multimodal content)."""
-    if isinstance(content, list) and (part := compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context)):
+    if isinstance(content, list) and (
+        part := compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context, edge_user_context)
+    ):
         return [*content, {"type": "text", "text": part}]
-    composed = compose_user_api_content(content, ext_prefetch_cache, plugin_user_context)
+    composed = compose_user_api_content(content, ext_prefetch_cache, plugin_user_context, edge_user_context)
     return content if composed is None else composed

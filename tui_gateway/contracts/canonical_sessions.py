@@ -51,6 +51,9 @@ class CanonicalCreateParams(ProfileParams):
     cwd_explicit: bool | None = None
     # Wall-clock budget per run in seconds (the classic CLI's `--run-budget`).
     run_budget: float | None = None
+    # Edge-native working-memory mode overrides (the classic CLI's `--edge-mode` / `--local-context-budget`).
+    edge_mode: bool | None = None
+    local_context_budget: int | None = None
     # The classic CLI's `-v`: the session agent's status lines are not quieted.
     verbose: bool = False
     # A shell-launched client's allowlisted environment (HERMES_* behaviour values, toolchain PATH/venv),

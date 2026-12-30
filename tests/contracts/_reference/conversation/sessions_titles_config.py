@@ -381,6 +381,17 @@ class SessionTitlesConfigMixin:
         if row is not None:
             row["system_prompt"] = system_prompt
 
+    def update_edge_working_memory(self, session_id: SessionId, working_memory: Optional[str]) -> None:
+        scope = self._backend.scope
+        row = self._table(scope).get(session_id)
+        if row is not None:
+            row["edge_working_memory"] = working_memory
+
+    def get_edge_working_memory(self, session_id: SessionId) -> Optional[str]:
+        scope = self._backend.scope
+        row = self._table(scope).get(session_id)
+        return None if row is None else row.get("edge_working_memory")
+
     # ── prompt refresh epochs ─────────────────────────────────────────────
     # ``None`` keys the profile-wide epoch, a session id that session's own.
 

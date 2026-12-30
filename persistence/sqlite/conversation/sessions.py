@@ -50,13 +50,15 @@ from ._store.sessions import (
     INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
     backfill_null_session_profiles, backfill_repo_roots,
     clear_session_activity_labels, count_empty_sessions, create_session, declared_scope_identity, delete_empty_sessions,
-    delete_session, delete_session_if_empty, delete_sessions, discard_unadmitted_session, end_session, get_session,
+    delete_session, delete_session_if_empty, delete_sessions, discard_unadmitted_session, end_session,
+    get_edge_working_memory, get_session,
     get_session_delete_targets, get_session_list_row, get_session_model_config_value, list_recent_sessions_bounded,
     list_sessions_rich, patch_session_model_config, promote_to_session_reset, publish_session_git_metadata,
     reopen_session, resolve_session_id, retire_undrained_queue_rows, search_sessions, session_count,
     session_count_by_source, session_count_ge, session_lifecycle_statuses, session_unread, set_session_archived,
     set_session_hidden, set_session_pinned, set_session_read, set_session_yolo, touch_session_activity,
-    unarchive_recoverable_session, update_session_cwd, update_session_meta, update_session_model,
+    unarchive_recoverable_session, update_edge_working_memory, update_session_cwd, update_session_meta,
+    update_session_model,
     update_session_runtime_lock, update_session_tool_names, update_system_prompt,
 )
 from ._store.telegram import list_unlinked_telegram_sessions_for_user
@@ -229,6 +231,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         tool_names=row.get("tool_names"),
         prompt_cache_clock=row.get("prompt_cache_clock"),
         project_id=row.get("project_id"),
+        edge_working_memory=row.get("edge_working_memory"),
         fork_after_row_id=(
             fid
             if isinstance(
@@ -630,6 +633,16 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder, session_id):
             update_system_prompt(holder, session_id, system_prompt)
+
+    def update_edge_working_memory(self, session_id: SessionId, working_memory: Optional[str]) -> None:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            update_edge_working_memory(holder, session_id, working_memory)
+
+    def get_edge_working_memory(self, session_id: SessionId) -> Optional[str]:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            return get_edge_working_memory(holder, session_id)
 
     def request_prompt_refresh(self, session_id: Optional[SessionId] = None) -> int:
         holder = self._store.holder()

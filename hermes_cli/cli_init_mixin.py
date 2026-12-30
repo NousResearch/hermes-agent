@@ -66,6 +66,8 @@ def _gateway_launch(cli):
             "pass_session_id": getattr(cli, "pass_session_id", False) or None,
             "ignore_rules": getattr(cli, "ignore_rules", False) or None,
             "run_budget": getattr(cli, "_explicit_run_budget", None),
+            "edge_mode": getattr(cli, "_explicit_edge_mode", None),
+            "local_context_budget": getattr(cli, "_explicit_local_context_budget", None),
             "verbose": getattr(cli, "verbose", False) or None,
             "skills": _explicit_launch_skills(cli)}
 
@@ -210,12 +212,16 @@ class CLIInitMixin:
         self._last_input_mode_recovery = self._last_termios_drift_check = None  # None = never; monotonic epoch is arbitrary
         self._input_mode_recovery_notice_shown = self._termios_drift_notice_shown = False
 
-    def _init_model_routing(self, model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget, checkpoints, pass_session_id, ignore_rules):
+    def _init_model_routing(
+        self, model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget, checkpoints,
+        pass_session_id, ignore_rules, *, edge_mode=None, local_context_budget=None,
+    ):
         """Resolve model/provider/base_url, turn limits, toolsets, checkpoints, prompt/personality, reasoning + routing config."""
         self._init_model_and_provider(model, provider, api_key, base_url)
         self._init_turn_limits(max_turns, run_budget)
         self._init_toolsets(toolsets)
-        self._init_checkpoints_and_rules(checkpoints, pass_session_id, ignore_rules)
+        self._init_checkpoints_and_rules(checkpoints, pass_session_id, ignore_rules,
+                                         edge_mode=edge_mode, local_context_budget=local_context_budget)
         self._init_prompt_and_reasoning(reasoning)
 
     def _init_model_and_provider(self, model, provider, api_key, base_url):
@@ -377,8 +383,25 @@ class CLIInitMixin:
         # refuses an unknown picked name at session.create and reports a stale profile one with the session
         # (``_adopt_gateway_toolsets``), so this process never discovers plugins to tell them apart (PLG-7).
 
-    def _init_checkpoints_and_rules(self, checkpoints, pass_session_id, ignore_rules):
+    def _init_checkpoints_and_rules(self, checkpoints, pass_session_id, ignore_rules, *, edge_mode=None, local_context_budget=None):
         from cli import CLI_CONFIG
+        agent_cfg = CLI_CONFIG.get("agent", {})
+        if not isinstance(agent_cfg, dict):
+            agent_cfg = {}
+        self._explicit_edge_mode = edge_mode
+        self._explicit_local_context_budget = local_context_budget
+        raw_edge = agent_cfg.get("edge_mode", False)
+        self.edge_mode = bool(edge_mode) if edge_mode is not None else (
+            raw_edge if isinstance(raw_edge, bool) else is_truthy_value(raw_edge)
+        )
+        raw_budget = local_context_budget if local_context_budget is not None else agent_cfg.get("local_context_budget", 4000)
+        if isinstance(raw_budget, bool):
+            self.local_context_budget = 4000
+        else:
+            try:
+                self.local_context_budget = max(256, int(raw_budget))
+            except (TypeError, ValueError, OverflowError):
+                self.local_context_budget = 4000
         cp_cfg = CLI_CONFIG.get("checkpoints", {})
         if isinstance(cp_cfg, bool):
             cp_cfg = {"enabled": cp_cfg}

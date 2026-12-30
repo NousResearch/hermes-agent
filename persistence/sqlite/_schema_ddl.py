@@ -130,9 +130,10 @@ SCHEMA_VERSION = 35
 
 # Columns a read-only open may find missing (a store its gateway, still on the previous release, has not
 # reconciled). ``turn_started_at`` only says when a running turn started, so a reader answers NULL instead of
-# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0.
+# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0; ``edge_working_memory``
+# is the opt-in edge-mode scratchpad, absent (NULL) on pre-upgrade stores.
 READER_OPTIONAL_COLUMNS = {
-    "sessions": frozenset({"turn_started_at", "compression_count"}),
+    "sessions": frozenset({"turn_started_at", "compression_count", "edge_working_memory"}),
     "session_admissions": frozenset({"started_at"}),
 }
 
@@ -271,6 +272,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     transcript_revision INTEGER NOT NULL DEFAULT 0,
     prompt_cache_clock TEXT,
     project_id TEXT,
+    edge_working_memory TEXT,
     FOREIGN KEY (parent_session_id) REFERENCES sessions(id),
     FOREIGN KEY (system_prompt_hash) REFERENCES system_prompts(hash)
 );

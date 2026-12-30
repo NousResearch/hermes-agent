@@ -328,6 +328,7 @@ class SessionExportRow:
     transcript_revision: int
     prompt_cache_clock: Optional[str]
     project_id: Optional[str]
+    edge_working_memory: Optional[str]
     last_active: Optional[float] = None
     reset_from: Optional[SessionId] = None
     branched_from: Optional[SessionId] = None

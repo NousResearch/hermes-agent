@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
+from agent.edge_fault_damper import edge_apply_dispatch_block, edge_post_commit_tool_result, edge_tool_result_budget
 from agent.subagents.effect_fence import has_fence as has_effect_fence, refusal as fenced_refusal
 from agent.subagents.progress import delegate_spinner_label
 
@@ -41,20 +42,13 @@ from agent import plugin_live_notes, session_worktrees
 from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
-from agent.inline_tool_executors import (
-    InlineToolContext, ToolRoute, apply_transform_tool_result,
-    emit_on_tool_start, emit_terminal_post_tool_call, resolve_tool_executor, tool_hook_ids, tool_route,
-)
+from agent.inline_tool_executors import InlineToolContext, ToolRoute, apply_transform_tool_result, emit_on_tool_start, emit_terminal_post_tool_call, resolve_tool_executor, tool_hook_ids, tool_route
 from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use, tag_turn_row
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
-from agent.tool_dispatch_helpers import (
-    _NEVER_PARALLEL_TOOLS, _TerminalPostClaim, _blocked_tool_result, _bound_post_claim, _is_destructive_command,
-    _refused_request_result, _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block,
-    make_tool_result_message, untrusted_bridge_entry,
-)
+from agent.tool_dispatch_helpers import _NEVER_PARALLEL_TOOLS, _TerminalPostClaim, _blocked_tool_result, _bound_post_claim, _is_destructive_command, _refused_request_result, _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block, make_tool_result_message, untrusted_bridge_entry
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
 from tools.arg_coercion import coerce_tool_args
@@ -138,6 +132,8 @@ def _budget_for_agent(agent) -> BudgetConfig:
     can't push the request past the model's limit (#23767). Falls back to the default budget when the
     context length isn't resolvable.
     """
+    if edge_budget := edge_tool_result_budget(agent):
+        return edge_budget
     try:
         ctx = getattr(getattr(agent, "context_compressor", None), "context_length", None)
         return budget_for_context_window(int(ctx) if ctx else None)
@@ -702,6 +698,8 @@ def _dispatch_authorized_once(
     if block_body is None and (block_body := _pruned_arguments_block(ref.name, ref.args)) is not None:
         block_error_type = block_body["error"]
 
+    block_body, block_error_type = edge_apply_dispatch_block(agent, ref.name, ref.args, block_body, block_error_type)
+
     guardrail_decision = None
     if block_body is None:
         guardrail_decision = agent._tool_guardrails.before_call(ref.name, ref.args)
@@ -1156,7 +1154,7 @@ def _commit_tool_result(
     _status_suffix = " (error)" if is_error else ""
     agent._touch_activity(f"tool completed: {function_name} ({tool_duration:.1f}s){_status_suffix}")
 
-    persisted_result = _spill_tool_result(ref, function_result, budget)
+    persisted_result = edge_post_commit_tool_result(agent, function_name, function_args, function_result, _spill_tool_result(ref, function_result, budget), budget, blocked=blocked, observed=observed, guardrail=guardrail)
     _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
     note_tool_result(agent, function_name, tool_call_id, function_result, persisted_result)
     if not blocked:  # which checkouts the conversation works in (the composer's branch list)

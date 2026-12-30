@@ -225,6 +225,10 @@ class ConcurrentBatchLanding:
         if held.observation is None or row is None:
             return
         name, args, result, failed, call_id = held.observation
+        # Concurrent slots defer observation until call order; record the edge fault damper here too.
+        from agent.edge_fault_damper import edge_record_tool_result_for_damper
+        from agent.edge_working_memory import edge_mode_truncate_string_tool_result
+        edge_record_tool_result_for_damper(self.agent, name, args, result if isinstance(result, str) else "")
         # A note lands on an envelope in place: observe a copy, so ``result`` shows whether it added output.
         subject = result if isinstance(result, str) else copy.deepcopy(result)
         observed = self.agent._append_guardrail_observation(name, args, subject, failed=failed, tool_call_id=call_id)
@@ -234,6 +238,8 @@ class ConcurrentBatchLanding:
         # failed rewrite must leave whole, and no other call's id plus a suffix may name the same file.
         spill_ref = replace(held.ref, call_id=f"{call_id}_observed_{uuid4().hex}")
         spilled = te._spill_tool_result(spill_ref, observed, self.budget)
+        if isinstance(spilled, str):
+            spilled = edge_mode_truncate_string_tool_result(self.agent, spilled, budget=self.budget, tool_name=name)
         _hinted, rebuilt = te._tool_result_row(self.agent, held.ref, spilled, held.subdir_hints, held.facts)
         if held.notices:
             plugin_live_notes.append_notices(rebuilt, held.notices)

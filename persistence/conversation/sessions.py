@@ -170,11 +170,13 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "compression_count",
     "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
-    "tool_names", "transcript_revision", "prompt_cache_clock", "project_id",
+    "tool_names", "transcript_revision", "prompt_cache_clock", "project_id", "edge_working_memory",
 )
 
 #: The columns a ``compact_rows`` listing does not read.
-COMPACT_EXCLUDED_COLUMNS: frozenset[str] = frozenset({"system_prompt", "system_prompt_hash", "git_metadata_generation"})
+COMPACT_EXCLUDED_COLUMNS: frozenset[str] = frozenset({
+    "system_prompt", "system_prompt_hash", "git_metadata_generation", "edge_working_memory",
+})
 
 #: The ``model_config`` key of the YOLO flag.
 YOLO_KEY = "yolo_mode"
@@ -482,6 +484,8 @@ class SessionRecord:
     prompt_cache_clock: Optional[str] = None
     #: Explicit tri-state project membership: ``None`` (folder-infer), ``""`` (explicitly detached), or a project id.
     project_id: Optional[str] = None
+    #: Edge-mode working-memory scratchpad markdown; ``None`` when unused or ``edge_mode`` is off.
+    edge_working_memory: Optional[str] = None
     #: Durable message row id of the last inherited message copied when this branch was created (0 if empty).
     fork_after_row_id: Optional[int] = None
     #: Epoch seconds the running turn started; ``None`` while idle, on an ended row, and on a store without the column.
@@ -1064,6 +1068,14 @@ class SessionRepository(Protocol):
 
     def update_system_prompt(self, session_id: SessionId, system_prompt: Optional[str]) -> None:
         """Store the system prompt snapshot byte for byte; ``None`` clears it."""
+        ...
+
+    def update_edge_working_memory(self, session_id: SessionId, working_memory: Optional[str]) -> None:
+        """Store the edge-mode working-memory scratchpad text; ``None`` clears it."""
+        ...
+
+    def get_edge_working_memory(self, session_id: SessionId) -> Optional[str]:
+        """Return the stored edge-mode working-memory scratchpad, or ``None`` when unset or absent."""
         ...
 
     def request_prompt_refresh(self, session_id: Optional[SessionId] = None) -> int:

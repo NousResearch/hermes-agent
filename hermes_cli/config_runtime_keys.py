@@ -35,6 +35,10 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "agent.personalities": "hermes_cli/personality.py available_personalities()",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
     "agent.reasoning_effort": "hermes_constants.py resolve_reasoning_config() and every surface's session build",
+    "agent.edge_mode": "agent/edge_working_memory.py init_edge_agent_state()",
+    "agent.local_context_budget": "agent/edge_working_memory.py init_edge_agent_state()",
+    "agent.edge_context_flush_ratio": "agent/edge_working_memory.py init_edge_agent_state()",
+    "agent.edge_max_consecutive_tool_failures": "agent/edge_working_memory.py init_edge_agent_state()",
     "display.busy_ack_enabled": "gateway/run.py _DISPLAY_ENV_BRIDGE",
     "display.busy_text_mode": "gateway/run.py _DISPLAY_ENV_BRIDGE",
     **{f"terminal.{key}": "hermes_cli/terminal_env.py TERMINAL_CONFIG_ENV_MAP" for key in (

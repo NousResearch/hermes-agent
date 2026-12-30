@@ -247,6 +247,26 @@ What gets imported from OpenClaw:
 
 ---
 
+## Edge-Native mode (local SLM optimization)
+
+Hermes supports an Edge-Native mode designed to optimize performance and context handling when running with local Small Language Models (SLMs). 
+
+### Key Configuration Parameters (`agent` config block)
+- `agent.edge_mode`: Boolean flag enabling or disabling edge-native optimizations (default: `False`).
+- `agent.local_context_budget`: Integer token budget constraint for edge execution context.
+- `agent.edge_context_flush_ratio`: Float ratio determining the context flush threshold cap (default: `0.82`).
+- `agent.edge_max_consecutive_tool_failures`: Integer limit for consecutive tool failures before aborting (`0` = off).
+
+### CLI Flags
+- `--edge-mode`: Enable edge-native mode for the CLI run (overrides `agent.edge_mode`).
+- `--local-context-budget`: Set the token budget for local context management.
+
+### Architecture & Memory Features
+- **Working Memory**: Scratchpad `edge_working_memory` persistable via `SessionRepository`.
+- **Sidecar Replay**: `api_content` sidecar replay mechanism for structured prompt injection.
+
+---
+
 ## Contributing
 
 We welcome contributions! See the [Contributing Guide](https://hermesagent.com/docs/developer-guide/contributing) for development setup, code style, and PR process.

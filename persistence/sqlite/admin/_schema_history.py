@@ -223,6 +223,8 @@ SCHEMA_HISTORY: dict[str, _TableHistory] = {
         ('35 2026-12-26T12:00Z feat/gateway-turn-started-at', (('+', 'turn_started_at', 'last_activity_provenance'),)),
         # Durable compressor compaction count (#146153), restored when a compressor binds to a resumed session.
         ('36 2026-12-28T12:00Z fix/compression-count-durable', (('+', 'compression_count', 'compression_overload_streak'),)),
+        # Edge-mode working memory scratchpad (NULL when unused or edge_mode is off).
+        ('37 2026-12-30T09:00Z feat/edge-scratchpad-memory', (('+', 'edge_working_memory', 'project_id'),)),
         ),
     ),
     "messages": _TableHistory(

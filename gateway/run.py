@@ -3715,9 +3715,9 @@ class GatewayRunner(
         ("compression", "proactive_prune_tokens"),
         ("compression", "proactive_prune_min_result_chars"),
         ("compression", "proactive_prune_min_reclaim_tokens"),
-        ("compression", "min_tail_user_messages"), ("agent", "disabled_toolsets"),
-        ("memory", "provider"), ("checkpoints", "enabled"), ("checkpoints", "max_snapshots"),
-        ("checkpoints", "max_total_size_mb"), ("checkpoints", "max_file_size_mb"))
+        ("compression", "min_tail_user_messages"), ("agent", "disabled_toolsets"), ("agent", "edge_mode"), ("agent", "local_context_budget"),
+        ("memory", "provider"), ("checkpoints", "enabled"), ("checkpoints", "max_snapshots"), ("agent", "edge_context_flush_ratio"),
+        ("checkpoints", "max_total_size_mb"), ("checkpoints", "max_file_size_mb"), ("agent", "edge_max_consecutive_tool_failures"))
 
     @staticmethod
     def _init_cached_agent_for_turn(agent: Any, interrupt_depth: int) -> None:

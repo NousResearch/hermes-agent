@@ -1609,8 +1609,9 @@ def _unstamped_request_context(
     ``recall_state`` the measured row adds exactly ``request_context_increment`` (the recall a stamped string row still lacks,
     else nothing); when that is undecidable (an unstamped row that composes live) or without the state, the whole composition
     is counted as before."""
+    from agent.edge_working_memory import edge_turn_injection_block
     from agent.memory_context import compose_multimodal_context_part, request_context_increment
-    ctx = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context) or ""
+    ctx = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context, edge_turn_injection_block(agent)) or ""
     if not ctx or not (0 <= current_turn_user_idx < len(messages)):
         return ctx
     row = messages[current_turn_user_idx]

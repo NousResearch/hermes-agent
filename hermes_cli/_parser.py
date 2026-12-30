@@ -22,7 +22,7 @@ PRE_ARGPARSE_INHERITED_FLAGS: list[tuple[str, bool]] = [("--profile", True), ("-
 # snapshot lacks AND derivation regresses.
 _VALUE_FLAGS_FALLBACK: frozenset[str] = frozenset({
     "-z", "--oneshot", "-m", "--model", "--provider", "--reasoning", "-t", "--toolsets",
-    "-r", "--resume", "-s", "--skills", "--usage-file", "--in", "--cpu-profile",
+    "-r", "--resume", "-s", "--skills", "--usage-file", "--in", "--cpu-profile", "--local-context-budget",
 })
 _OPTIONAL_VALUE_FLAGS_FALLBACK: frozenset[str] = frozenset({"-c", "--continue"})
 
@@ -209,6 +209,10 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
               help="Include the session ID in the agent's system prompt")
     inherited(parser, "--checkpoints", action="store_true", default=False,
               help="Enable filesystem checkpoints before destructive file operations (use /rollback to restore)")
+    inherited(parser, "--edge-mode", action="store_true", default=None,
+              help="Enable edge-native mode for local SLMs (overrides agent.edge_mode)")
+    inherited(parser, "--local-context-budget", type=int, default=None, metavar="TOKENS",
+              help="Token cap for edge-mode compaction trigger (overrides agent.local_context_budget)")
     inherited(parser, "--ignore-user-config", action="store_true", default=False,
               help=f"Ignore {_cfg_path()} and fall back to built-in defaults (credentials in .env are still loaded)")
     inherited(parser, "--ignore-rules", action="store_true", default=False,
@@ -304,6 +308,10 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
         "hooks_auto_accept: in config.yaml)."))
     inherited(chat_parser, "--checkpoints", action="store_true", default=SUPPRESS,
               help="Enable filesystem checkpoints before destructive file operations (use /rollback to restore)")
+    inherited(chat_parser, "--edge-mode", action="store_true", default=SUPPRESS,
+              help="Enable edge-native mode for local SLMs (overrides agent.edge_mode)")
+    inherited(chat_parser, "--local-context-budget", type=int, default=SUPPRESS, metavar="TOKENS",
+              help="Token cap for edge-mode compaction trigger (overrides agent.local_context_budget)")
     add("--max-turns", type=int, default=None, metavar="N",
         help="Maximum tool-calling iterations per conversation turn (default: unlimited, or agent.max_turns in config)")
     add("--run-budget", type=float, default=None, metavar="SECONDS", dest="run_budget", help=(

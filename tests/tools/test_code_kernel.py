@@ -1046,6 +1046,26 @@ class TestCellStdoutSpill(unittest.TestCase):
         body = Path(result["stdout_spill_path"]).read_text(encoding="utf-8")
         self.assertEqual(body.count("\u6f22"), 2_000_000)
 
+    def test_a_print_loop_stops_growing_the_kernel_and_loses_nothing_the_host_reads(self):
+        """The kernel kept every printed character until the cell ended. What it drops must still be counted,
+        and the text behind each cut must still be there to hide a secret the cut goes through."""
+        secret = "ghp_" + "Ab3dEf9hIjKlMnOpQrStUvWxYz0123456789"
+        with _kernel_config():
+            result = _run(
+                "import sys\n"
+                f"sys.stdout.write('x' * 4_999_987 + ' ' + 'ghp_' + {secret[4:]!r} + ' ')\n"
+                "for _ in range(7_000): sys.stdout.write('y' * 1_000)\n"
+                "for _ in range(7_500): sys.stderr.write('e' * 1_000)\n"
+                "kept = len(sys.stdout.getvalue())")
+            kept = int(_run("print(kept)")["output"])
+        self.assertIn("6500000 chars of stderr omitted", result["output"])
+        self.assertLess(kept, 5_100_000)  # 12 MB printed
+        saved = Path(result["stdout_spill_path"]).read_text(encoding="utf-8")
+        self.assertGreater(len(saved), 4_999_000)
+        self.assertNotIn(secret[:8], saved)
+        self.assertIn("spill capped", saved[-60:])
+        self.assertTrue(result["stdout_spill_capped"], result)
+
     def test_cell_spill_path_survives_sys_exit_teardown(self):
         """A cell that spills and then sys.exit()s kills its kernel, which rmtree()s the
         tmpdir the runner wrote to. The advertised spill path must still resolve."""

@@ -139,6 +139,23 @@ def _move_to_terminal_cwd(new_cwd):
     _PYTHONPATH_BLOCK = moved
 
 
+# Up to the last cut (only the local runner saves a file), and the 8192 characters behind it that the
+# host needs to spot a secret the cut went through.
+_KEEP_LIMIT = max(_CAPTURE_LIMIT, globals().get("_SPILL_CAP", 0)) + 8192
+
+
+class _CappedText(io.StringIO):
+    """Captured cell text that stops growing at _KEEP_LIMIT and counts what it drops: a print loop
+    must not fill the memory with text nobody reads."""
+    dropped = 0
+
+    def write(self, text):
+        room = max(_KEEP_LIMIT - self.tell(), 0)
+        super().write(text if len(text) <= room else text[:room])
+        self.dropped += max(len(text) - room, 0)
+        return len(text)
+
+
 def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
 
@@ -193,9 +210,9 @@ def _starting_directory():
 
 
 def run_cell(request, execution_count):
-    """Exec one cell; returns (response payload, FULL stdout text)."""
+    """Exec one cell; returns (response payload, stdout text up to _KEEP_LIMIT)."""
     global _LAST_TERMINAL_CWD
-    out, err = io.StringIO(), io.StringIO()
+    out, err = _CappedText(), _CappedText()
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
     # the last cell, so a fix that "still fails" is not mistaken for a wrong fix.
@@ -224,7 +241,7 @@ def run_cell(request, execution_count):
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
     if stderr_clipped:
-        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) - _CAPTURE_LIMIT)
+        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) + err.dropped - _CAPTURE_LIMIT)
     return {
         "stale_modules": stale_modules,
         "id": request.get("id", ""), "status": status,

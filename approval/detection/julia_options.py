@@ -24,13 +24,26 @@ _SHORT_OPTIONS_WITH_ARG = "HLJCtpOgP"
 OPTIONS_WITH_ARG = frozenset({f"-{char}" for char in _SHORT_OPTIONS_WITH_ARG} | {f"--{name}" for name in _LONG_OPTIONS_WITH_ARG})
 
 
-# Newer than Julia 1.11. A shortened name that only these make ambiguous (`--e`: eval, experimental) still runs on
-# 1.10 and 1.11; a version that knows them rejects it.
-_ADDED_AFTER_1_11 = frozenset({
-    "code-coverage-mode", "compress-sysimage", "experimental", "gc-sweep-always-full", "hard-heap-limit",
-    "heap-target-increment", "module", "target-sanitize", "task-metrics", "timeout-for-safepoint-straggler",
-    "trace-compile-timing", "trace-dispatch", "trace-eval", "trim",
-})
+# Options newer than Julia 1.0, by release, newest first. A shortened name that only these make ambiguous still runs on
+# the releases without them (`--e`: eval, on 1.12 also experimental); a release that knows them rejects it.
+_ADDED_LATER = (
+    # after 1.12
+    frozenset({
+        "code-coverage-mode", "compress-sysimage", "gc-sweep-always-full", "hard-heap-limit", "heap-target-increment",
+        "target-sanitize", "trace-eval",
+    }),
+    # 1.12
+    frozenset({
+        "experimental", "module", "task-metrics", "timeout-for-safepoint-straggler", "trace-compile-timing",
+        "trace-dispatch", "trim",
+    }),
+    # 1.1 to 1.10 (1.11 added none)
+    frozenset({
+        "bug-report", "debug-info", "gcthreads", "heap-size-hint", "help-hidden", "image-codegen", "interactive",
+        "min-optlevel", "output-asm", "permalloc-pkgimg", "pkgimages", "rr-detach", "strip-ir", "strip-metadata",
+        "threads", "warn-scope",
+    }),
+)
 
 
 def _full_name(name: str) -> str:
@@ -38,9 +51,10 @@ def _full_name(name: str) -> str:
     if not name or name in _LONG_OPTIONS:
         return name
     matches = [option for option in _LONG_OPTIONS if option.startswith(name)]
-    for known in ([option for option in matches if option not in _ADDED_AFTER_1_11], matches):
-        if len(known) == 1:
-            return known[0]
+    for added in (frozenset(), *_ADDED_LATER):
+        matches = [option for option in matches if option not in added]
+        if len(matches) == 1:
+            return matches[0]
     return name
 
 

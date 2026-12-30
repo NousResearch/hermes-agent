@@ -27,6 +27,12 @@ class TestJuliaInlineScriptExecution:
             ("julia --threads 4 --eval 'println(1)'", "script execution via -e/-c flag"),
             # `--experimental` is newer than 1.11, where `--e` still means `--eval`.
             ("julia --e 'println(1)'", "script execution via -e/-c flag"),
+            # Accepted up to 1.7, up to 1.8, only by 1.0, only by 1.12 and up to 1.12, in this order; others reject them.
+            ("julia --st no -e 'println(1)'", "script execution via -e/-c flag"),
+            ("julia --in no -e 'println(1)'", "script execution via -e/-c flag"),
+            ("julia --wa no -e 'println(1)'", "script execution via -e/-c flag"),
+            ("julia --ta yes -e 'println(1)'", "script execution via -e/-c flag"),
+            ("julia --ha no -e 'println(1)'", "script execution via -e/-c flag"),
             ("julia --heap 4G -e 'println(1)'", "script execution via -e/-c flag"),
             # A value that looks like an option is still the value.
             ("julia --trace-compile -qt -e 'println(1)'", "script execution via -e/-c flag"),
@@ -73,6 +79,8 @@ class TestJuliaInlineScriptExecution:
             "julia -m Example --eval x",
             "julia -mExample run",
             "julia --module=Example -e x",
+            "julia --st -e script.jl",
+            "julia --strip-m script.jl -e foo",
             # A value attached inside a bundle is not searched for option letters.
             "julia -qLhelper.jl script.jl",
             "julia -qCnative script.jl",

@@ -384,6 +384,7 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     stopVoicePlayback.mockClear()
 
     await act(async () => {
+      monitorCalls.at(-1)?.onDoubtOpen?.()
       monitorCalls.at(-1)?.onDoubt?.(new Blob(['x'], { type: 'audio/webm' }))
       await new Promise(resolve => setTimeout(resolve, 20))
     })

@@ -239,7 +239,7 @@ def test_a_non_string_server_type_does_not_stop_commands(portable_home):
 
 
 @pytest.mark.parametrize("broken", [{"text": "{"}, {"remote": {"type": "sse"}}], ids=["file", "entry"])
-def test_a_broken_portable_plugin_does_not_affect_another_ones_header_refs(portable_home, broken):
+def test_a_broken_portable_plugin_does_not_affect_another_ones_header_refs(portable_home, monkeypatch, broken):
     home, names = portable_home / "hermes", ["PORTABLE_REMOTE_BEARER", "PORTABLE_ROTATED_BEARER"]
     os.utime(_install_portable(home, name="first"), ns=(1, 1))
     os.utime(_install_portable(home, name="second", bearer=names[1]), ns=(1, 1))
@@ -248,13 +248,44 @@ def test_a_broken_portable_plugin_does_not_affect_another_ones_header_refs(porta
     second = _install_portable(home, name="second", bearer="PORTABLE_REMOTE_WORKSPACE")
     os.utime(second, ns=(2, 2))
     assert _kept_from_commands(names) == names[:1]
-    # Read for the first time while the other one is broken, then broken itself.
+    # A name first read while the other one is broken outlives its own file breaking.
+    monkeypatch.setenv("PORTABLE_LATER_BEARER", VALUE)
+    names[1] = "PORTABLE_LATER_BEARER"
     os.utime(_install_portable(home, name="second", bearer=names[1]), ns=(3, 3))
     assert _kept_from_commands(names) == names
     os.utime(_install_portable(home, name="second", text="{"), ns=(4, 4))
     assert _kept_from_commands(names) == names
     shutil.rmtree(second.parent)
     assert _kept_from_commands(names) == names[:1]
+
+
+def test_a_broken_server_entry_does_not_keep_the_refs_of_one_removed_beside_it(portable_home):
+    home, names = portable_home / "hermes", ["PORTABLE_REMOTE_BEARER", "PORTABLE_ROTATED_BEARER"]
+    mcp = _install_portable(home)
+    document = json.loads(mcp.read_text(encoding="utf-8"))
+    servers = document["mcpServers"]
+    servers["other"] = {**servers["remote"], "headers": {"Authorization": f"Bearer ${{{names[1]}}}"}}
+    mcp.write_text(json.dumps(document), encoding="utf-8")
+    assert _kept_from_commands(names) == names
+    del servers["other"]
+    servers["remote"]["type"] = "sse"
+    mcp.write_text(json.dumps(document), encoding="utf-8")
+    assert _kept_from_commands(names) == names[:1]
+
+
+def test_a_passing_read_error_of_mcp_json_is_retried(portable_home, monkeypatch):
+    from hermes_cli import agent_plugins
+    _install_portable(portable_home / "hermes")
+    real, failures = agent_plugins.read_regular_text, [OSError("temporary read failure")]
+
+    def read(path, *args, **kwargs):
+        if Path(path).name == "mcp.json" and failures:
+            raise failures.pop()
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(agent_plugins, "read_regular_text", read)
+    assert _kept_from_commands(MCP_REFS) == []
+    assert _kept_from_commands(MCP_REFS) == MCP_REFS
 
 
 def test_a_permanently_unsupported_server_entry_is_read_once(portable_home, monkeypatch):

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-21T20:05:50Z",
+  "updated_at": "2026-12-30T14:01:34Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -204,6 +204,38 @@
         {
           "id": "nvidia/nemotron-3.5-lightning:free",
           "description": "free"
+        },
+        {
+          "id": "z-ai/glm-5.3:tee",
+          "description": "secure enclave (tee) serving of glm-5.3"
+        },
+        {
+          "id": "z-ai/glm-5.3-flash:tee",
+          "description": "secure enclave (tee) serving of glm-5.3-flash"
+        },
+        {
+          "id": "moonshotai/kimi-k3.1-pro:tee",
+          "description": "secure enclave (tee) serving of kimi-k3.1-pro"
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214:tee",
+          "description": "secure enclave (tee) serving of deepseek-v4.1-flash-1214"
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1017:tee",
+          "description": "secure enclave (tee) serving of deepseek-v4.1-flash-1017"
+        },
+        {
+          "id": "google/gemma-4-31b-it:tee",
+          "description": "secure enclave (tee) serving of gemma-4-31b"
+        },
+        {
+          "id": "qwen/qwen4-35b-a3b:tee",
+          "description": "secure enclave (tee) serving of qwen4-35b-a3b"
+        },
+        {
+          "id": "tencent/hy4.1-flash:tee",
+          "description": "secure enclave (tee) serving of hy4.1-flash"
         }
       ]
     },
@@ -345,6 +377,30 @@
         },
         {
           "id": "amazon/ergo-1.0"
+        },
+        {
+          "id": "z-ai/glm-5.3:tee"
+        },
+        {
+          "id": "z-ai/glm-5.3-flash:tee"
+        },
+        {
+          "id": "moonshotai/kimi-k3.1-pro:tee"
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214:tee"
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1017:tee"
+        },
+        {
+          "id": "google/gemma-4-31b-it:tee"
+        },
+        {
+          "id": "qwen/qwen4-35b-a3b:tee"
+        },
+        {
+          "id": "tencent/hy4.1-flash:tee"
         }
       ]
     }

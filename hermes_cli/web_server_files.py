@@ -1,6 +1,7 @@
 """Managed-files policy for the dashboard file browser: root resolution, path containment, entry metadata.
 """
 
+import asyncio
 import errno
 import logging
 import mimetypes
@@ -54,6 +55,33 @@ def _decoded_candidate(raw: str, *, cwd: str | None = None) -> Path | None:
     if dot_segments(decoded) > dot_segments(raw):
         return None
     return _resolve_fs_candidate(decoded, cwd=cwd)
+
+
+def _attachment_read_path(raw: str) -> str:
+    """A native URL path used as a query item can arrive still quoted (#103425).
+
+    Only retry a missing absolute name. Keep the literal spelling for writes, file:
+    URLs and already resolved paths by calling this only on fresh attachment reads.
+    The caller still resolves and checks the chosen path against its own policy.
+    """
+    if "%" not in raw or re.search(r"%(?:00|2f|5c|3a)", raw, re.IGNORECASE):
+        return raw
+    path = Path(raw)
+    if not path.is_absolute() or ".." in path.parts or os.path.lexists(path):
+        return raw
+    try:
+        decoded = urllib.parse.unquote(raw, errors="strict")
+    except UnicodeDecodeError:
+        return raw
+    if decoded != decoded.strip() or any(part in (".", "..") for part in re.split(r"[\\/]", decoded)):
+        return raw
+    return decoded if Path(decoded).is_file() else raw
+
+
+async def _attachment_query_path(raw: str) -> str:
+    if "%" not in raw:
+        return raw
+    return await asyncio.to_thread(_attachment_read_path, raw)
 
 
 def _file_url_path(url: str) -> str:

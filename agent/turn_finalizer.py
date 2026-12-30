@@ -139,6 +139,7 @@ def _stamp_unsaved(agent, result: dict, saved) -> None:
 def _resolve_budget_fallback(
     agent, *, final_response, api_call_count, interrupted, failed, messages, _turn_exit_reason,
     _pending_verification_response, _pending_verification_response_previewed, logger,
+    current_turn_user_idx=None, active_system_prompt=None,
 ) -> tuple[Any, Any, bool, Any]:
     """Iteration-budget exhaustion. Returns ``(final_response, _turn_exit_reason,
     preserved_verification_fallback, interrupted)``."""
@@ -180,7 +181,11 @@ def _resolve_budget_fallback(
                 # The summary request carries ``messages`` (including any staged steer) directly through
                 # ``_interruptible_api_call`` without ``perform_api_call``: close staging before dispatch.
                 note_model_dispatch(agent)
-                final_response = agent._handle_max_iterations(messages, api_call_count)
+                # The turn's anchor and prompt: the summary rebuilds the loop's projection of the same rows.
+                final_response = agent._handle_max_iterations(
+                    messages, api_call_count, current_turn_user_idx=current_turn_user_idx,
+                    active_system_prompt=active_system_prompt,
+                )
                 if len(messages) > _pre_summary_len and messages[-1].get("role") == "assistant":
                     note_model_response(agent)
             except InterruptedError:
@@ -655,7 +660,7 @@ def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
     _turn_exit_reason, _pending_verification_response=None,
-    _pending_verification_response_previewed=False,
+    _pending_verification_response_previewed=False, current_turn_user_idx=None, active_system_prompt=None,
 ):
     """Run the post-loop finalization and return the turn ``result`` dict."""
     from agent.conversation_loop import logger
@@ -670,7 +675,7 @@ def finalize_turn(
         _turn_exit_reason=_turn_exit_reason,
         _pending_verification_response=_pending_verification_response,
         _pending_verification_response_previewed=_pending_verification_response_previewed,
-        logger=logger,
+        logger=logger, current_turn_user_idx=current_turn_user_idx, active_system_prompt=active_system_prompt,
     )
 
     _restore_unsubmitted_corrections(agent, messages, interrupted)

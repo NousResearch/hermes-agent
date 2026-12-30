@@ -11,12 +11,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from agent.memory_context import TurnRecall
 
+from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
 from agent.codex_headers import replays_arguments_as_written
+from agent.compaction.media import apply_cached_image_shrinks, evict_stale_outbound_tool_images
 from agent.delegation_context import is_delegated_child_context
+from agent.image_eviction_policy import outbound_retired_image_ids
 from agent.image_replay import shorten_attachment_notes
 from agent.message_sanitization import _sanitize_messages_surrogates
 from agent.message_metadata import RECALL_SPANS
@@ -91,28 +94,23 @@ def plan_request_cache(agent: Any, api_messages: Any, tools: Any) -> Any:
         ),
     )
 
-def assemble_api_request(
-    agent: Any, *, messages: Any, current_turn_user_idx: Any, _ext_prefetch_cache: Any,
-    _plugin_user_context: Any, active_system_prompt: Any,
-    pending_moa_prepared_request: Any, request_logger: Any, _turn_recall: Optional[TurnRecall] = None,
-) -> AssembledRequest:
-    """Assemble the request in the original order. ORDER IS LOAD-BEARING: cache breakpoints
-    are injected only after whitespace normalization, the orphan sweep, thinking-only drop /
-    user merge and surrogate stripping, so the same row's bytes never vary across turns."""
-    from agent.conversation_loop import (
-        _CODEX_INCOMPLETE_NUDGE, _apply_context_engine_selection, _canonicalize_api_tool_calls,
-        _clone_message_for_send, _midturn_request_pressure_tokens, _pressure_with_real_floor,
-    )
-    from agent.model_metadata import (
-        estimate_messages_tokens_rough,
-        estimate_native_anthropic_messages_tokens_rough,
-        estimate_tokens_rough,
-    )
+def project_wire_messages(
+    agent: Any, messages: Any, *, current_turn_user_idx: Any, ext_prefetch_cache: Any,
+    plugin_user_context: Any, active_system_prompt: Any, recall_state: Optional[TurnRecall] = None,
+    select: Optional[Callable[[list], list]] = None,
+) -> tuple[list, str]:
+    """The one wire projection of history for a request: :func:`build_api_messages`, the
+    prefills, an optional request-only ``select`` hook, then the closing send-time passes.
+    The loop (``select`` = context-engine selection) and the iteration-limit summary both
+    build here, so the summary's prefix is the loop's byte for byte (a diverging early row
+    defeats prefix caching and replayed signed thinking). Returns ``(rows, effective_system)``.
+    ORDER IS LOAD-BEARING: the closing passes run after the last replacement hook."""
+    from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE, _canonicalize_api_tool_calls, _clone_message_for_send
 
     api_messages, effective_system = build_api_messages(
         agent, messages, current_turn_user_idx=current_turn_user_idx,
-        ext_prefetch_cache=_ext_prefetch_cache, plugin_user_context=_plugin_user_context,
-        active_system_prompt=active_system_prompt, recall_state=_turn_recall,
+        ext_prefetch_cache=ext_prefetch_cache, plugin_user_context=plugin_user_context,
+        active_system_prompt=active_system_prompt, recall_state=recall_state,
     )
 
     # Ephemeral prefill messages go right after the system prompt, API-call-time only.
@@ -130,33 +128,21 @@ def assemble_api_request(
             api_messages.insert(sys_offset + idx, _clone_message_for_send(pfm))
             api_messages[sys_offset + idx].pop(RECALL_SPANS, None)  # request-only marks come from this request, never config
 
-    # Per-turn context selection hook: an engine may select/replace context for THIS
-    # call only — request-only, fail-open, and independent of should_compress().
-    _sel_incoming = (
-        messages[current_turn_user_idx] if 0 <= current_turn_user_idx < len(messages) else None
-    )
-    api_messages = _apply_context_engine_selection(
-        agent, api_messages, messages, _sel_incoming, logger=request_logger
-    )
+    if select is not None:
+        api_messages = select(api_messages)
 
-    # Context selection may replace the request with a fresh clone of canonical history.
+    # A selection hook may replace the request with a fresh clone of canonical history.
     # Re-apply durable rejection suppression and cached image shrinks after that final replacement hook.
-    from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-    from agent.compaction.media import apply_cached_image_shrinks
-
     apply_rejected_thinking_suppression(agent, api_messages)
     apply_cached_image_shrinks(agent, api_messages)
 
     # Runs unconditionally (not gated on context_compressor) so orphaned tool
-    # results from session loading or manual message edits are always caught.
+    # results from session loading, manual edits or compaction are always caught.
     api_messages = agent._sanitize_api_messages(api_messages)
     # Send-path vision eviction (#89296): compression only strips stale screenshots
     # when prune fires, and the Anthropic adapter's keep-window never sees
     # OpenAI-style tool-result image_url parts. The per-call clone is rewritten in
     # place; persisted history is untouched.
-    from agent.compaction.media import evict_stale_outbound_tool_images
-    from agent.image_eviction_policy import outbound_retired_image_ids
-
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
 
     # One-time repeated-heal notice goes out via the status/warning callback, NEVER
@@ -194,6 +180,37 @@ def assemble_api_request(
     # Strip lone surrogates (U+D800-U+DFFF) that some Ollama-served models emit;
     # they crash json.dumps() inside the OpenAI SDK and trigger the 3-retry cycle.
     _sanitize_messages_surrogates(api_messages)
+    return api_messages, effective_system
+
+
+def assemble_api_request(
+    agent: Any, *, messages: Any, current_turn_user_idx: Any, _ext_prefetch_cache: Any,
+    _plugin_user_context: Any, active_system_prompt: Any,
+    pending_moa_prepared_request: Any, request_logger: Any, _turn_recall: Optional[TurnRecall] = None,
+) -> AssembledRequest:
+    """Assemble the request in the original order. ORDER IS LOAD-BEARING: cache breakpoints
+    are injected only after whitespace normalization, the orphan sweep, thinking-only drop /
+    user merge and surrogate stripping, so the same row's bytes never vary across turns."""
+    from agent.conversation_loop import (
+        _apply_context_engine_selection, _midturn_request_pressure_tokens, _pressure_with_real_floor,
+    )
+    from agent.model_metadata import (
+        estimate_messages_tokens_rough,
+        estimate_native_anthropic_messages_tokens_rough,
+        estimate_tokens_rough,
+    )
+
+    # Per-turn context selection hook: an engine may select/replace context for THIS
+    # call only — request-only, fail-open, and independent of should_compress().
+    _sel_incoming = (
+        messages[current_turn_user_idx] if 0 <= current_turn_user_idx < len(messages) else None
+    )
+    api_messages, effective_system = project_wire_messages(
+        agent, messages, current_turn_user_idx=current_turn_user_idx,
+        ext_prefetch_cache=_ext_prefetch_cache, plugin_user_context=_plugin_user_context,
+        active_system_prompt=active_system_prompt, recall_state=_turn_recall,
+        select=lambda rows: _apply_context_engine_selection(agent, rows, messages, _sel_incoming, logger=request_logger),
+    )
 
     _empty_retry_suffix = add_empty_response_retry_hint(agent, api_messages)
 

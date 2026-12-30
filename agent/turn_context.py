@@ -1909,11 +1909,11 @@ def build_api_messages(
     # calls/results) are live and must never be rewritten between iterations. The
     # expiry clock is the turn's admission time, frozen in _reset_per_turn_agent_state.
     # Without an anchor (compaction found no surviving user row) there is no provable
-    # persisted prefix, so nothing is canonicalized. The clock is stamped once per turn in
-    # _reset_per_turn_agent_state; a caller that skipped the prologue fails loudly here
-    # rather than silently un-freezing it.
-    turn_now = agent._current_turn_timestamp
+    # persisted prefix, so nothing is canonicalized and the clock is not read. The clock is
+    # stamped once per turn in _reset_per_turn_agent_state; a caller that skipped the prologue
+    # but names a prefix fails loudly here rather than silently un-freezing it.
     split = current_turn_user_idx if has_current else 0
+    turn_now = agent._current_turn_timestamp if split else None
     canonical_messages = memory_context.canonical_request_rows(messages, split, turn_now)
     # Disambiguate folded calls sharing a provider ID via distinct durable occurrence UIDs
     # BEFORE PERSISTENCE_ONLY_MESSAGE_FIELDS strips TOOL_CALL_UIDS / TOOL_CALL_UID below.
@@ -1939,15 +1939,8 @@ def build_api_messages(
     replay_for_agent(agent, api_messages)
     replay_newest_clips(agent, api_messages)  # and the newest message's audio files and videos
 
-    # Reuse route-scoped image shrinks from an earlier 413/400 recovery on this agent so later
-    # tool iterations and replayed turns keep a stable prompt-cache prefix without re-rejecting.
-    from agent.compaction.media import apply_cached_image_shrinks
-    apply_cached_image_shrinks(agent, api_messages)
-
-    # A provider-rejected Anthropic signature is suppressed outside canonical history and
-    # survives fresh request construction / process resume via session model_config.
-    from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-    apply_rejected_thinking_suppression(agent, api_messages)
+    # Route-scoped image shrinks and rejected-thinking suppression run in the closing passes
+    # (turn_request_assembly.project_wire_messages), after the last request-replacement hook.
 
     # Final system message = cached prompt + ephemeral additions (API-time only).
     # Plugin/recall context goes into the user message, never the system prompt: the

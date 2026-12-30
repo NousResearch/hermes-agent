@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useRef, useState } from 'react'
 
 import type { AgentStarter, CatalogProfile } from '@/api/profiles'
 import { Badge } from '@/components/ui/badge'
@@ -167,6 +167,47 @@ function RecipeCards({ recipe, starters }: { recipe: AgentRecipe; starters: read
   )
 }
 
+interface NewCopyProps {
+  recipe: AgentRecipe
+  /** The copy already here, when there is one. */
+  setup: Setup | undefined
+  next: Setup
+  blocker: Problem | undefined
+  modelKey: ReactNode
+}
+
+/** What the name dialog says besides the name. A first Add has shown the release in the sheet. */
+function NewCopy({ recipe, setup, next, blocker, modelKey }: NewCopyProps) {
+  return (
+    <>
+      {setup && <NewCopyReview next={next} recipe={recipe} setup={setup} />}
+      {blocker ? <DialogProblem {...blocker} /> : setup && modelKey}
+    </>
+  )
+}
+
+/** What a further copy brings. It gets the listed release, which can ask for more than the copy already here. */
+function NewCopyReview({ recipe, setup, next }: { recipe: AgentRecipe; setup: Setup; next: Setup }) {
+  const copy = useMarketCopy()
+  const pack = useAppPackCopy()
+  const { version } = recipe
+  const known = new Set(setup.items.map(identityOf))
+  if (version === setup.installedVersion && next.items.every(item => known.has(identityOf(item)))) {
+    return null
+  }
+  return (
+    <div className="market-new-copy">
+      {version && <p>{setup.installedVersion ? pack.versions(setup.installedVersion, version) : `v${version}`}</p>}
+      {recipe.tier === 'community' && <p role="note">{copy.caution}</p>}
+      <RequiredItems setup={next} />
+      <OptionalSetup setup={next} />
+    </div>
+  )
+}
+
+const identityOf = ({ kind, name, ref, required }: Setup['items'][number]) =>
+  JSON.stringify([kind, name, ref, Boolean(required)])
+
 /** A successful add can precede the next roster read. Never retry the POST on a chat failure. */
 function copiesOf(id: string, listed: readonly CatalogProfile[], created: readonly CatalogProfile[]) {
   const copies = listed.filter(row => row.id === id)
@@ -268,6 +309,49 @@ function CopyNotes({ setup, warnings, isNew }: CopyNotesProps) {
   )
 }
 
+interface Problem {
+  message: string
+  retry?: () => void
+  retrying?: boolean
+}
+
+/** Why nothing can be added now, and whether asking again can help. */
+function useProblem(market: Market, next: Setup, refused: boolean): Problem | undefined {
+  const copy = useMarketCopy()
+  if (next.outdated || refused) {
+    return { message: copy.outdated }
+  }
+  if (market.error) {
+    return { message: copy.offline, retry: market.refresh }
+  }
+  return next.failed ? { message: next.failure, retry: next.retry, retrying: next.retrying } : undefined
+}
+
+/** Calls `onRecover` once the machine is back. What failed meanwhile then says nothing any more. */
+function useRecovery(trouble: boolean, onRecover: () => void) {
+  const [troubled, setTroubled] = useState(trouble)
+  if (trouble !== troubled) {
+    setTroubled(trouble)
+    if (!trouble) {
+      onRecover()
+    }
+  }
+}
+
+function DialogProblem({ message, retry, retrying }: Problem) {
+  const copy = useMarketCopy()
+  return (
+    <p className="market-problem" role="alert">
+      {message}{' '}
+      {retry && (
+        <Button disabled={retrying} onClick={retry} size="inline" type="button" variant="textStrong">
+          {copy.retry}
+        </Button>
+      )}
+    </p>
+  )
+}
+
 function CopyProblem({ market, outdated }: { market: Market; outdated: boolean }) {
   const copy = useMarketCopy()
   if (!outdated && !market.error) {
@@ -295,6 +379,37 @@ interface DetailsProps {
   onClose: () => void
 }
 
+interface SheetBodyProps extends Omit<CopyLeadProps, 'installed'> {
+  installed: CatalogProfile | undefined
+  isNew: boolean
+  starters: readonly AgentStarter[]
+  scroll: RefObject<HTMLDivElement | null>
+}
+
+function SheetBody({ recipe, installed, isNew, setup, review, starters, scroll, busy, setBusy }: SheetBodyProps) {
+  return (
+    <div className="market-scroll" data-sheet-scroll="" ref={scroll}>
+      <Header
+        installed={Boolean(installed)}
+        recipe={recipe}
+        version={installed && !isNew ? (installed.version ?? setup.installedVersion) : recipe.version}
+      />
+      {review?.open && <div className={cn('market-body', SHEET_INSET.x)}>{review.body}</div>}
+      {/* Hidden, not removed: a half-typed key and the open cards are still there afterwards. */}
+      <div className={cn('market-body', SHEET_INSET.x)} hidden={review?.open}>
+        {installed && (
+          <CopyLead busy={busy} installed={installed} recipe={recipe} review={review} setBusy={setBusy} setup={setup} />
+        )}
+        <RecipeCards key={`about:${installed?.name}`} recipe={recipe} starters={starters} />
+        {/* An older machine cannot set up an added copy. Its items then only say what the agent declares. */}
+        {(!installed || !setup.managed) && !installed?.recalled && <OptionalSetup setup={setup} />}
+        {!installed && <Routines busy={busy} recipe={recipe} setBusy={setBusy} setup={setup} />}
+        <ToolAccess granted={setup.toolsets} installed={Boolean(installed)} loading={setup.waiting} recipe={recipe} />
+      </div>
+    </div>
+  )
+}
+
 /** One release of an agent on one machine. Keyed by both, so nothing read for another one is left. */
 export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: DetailsProps) {
   const copy = useMarketCopy()
@@ -318,18 +433,18 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
 
   const copies = copiesOf(recipe.id, market.installed, created)
   const installed = copies.find(row => row.name === selected) ?? copies[0]
+  /** Added while this sheet was open. */
+  const isNew = created.some(row => row.name === installed?.name)
   const starters = useStarters(recipe, installed, market.connectionId)
   const setup = useMarketSetup(recipe, installed?.name, market, busy, setBusy)
-  // What failed while the machine was in trouble says nothing once it is back.
-  const trouble = Boolean(market.error || setup.failed)
-  const [troubled, setTroubled] = useState(trouble)
-  if (trouble !== troubled) {
-    setTroubled(trouble)
-    if (!trouble) {
-      setError(undefined)
-      setRefused(false)
-    }
-  }
+  // The page keeps showing the copy that is here. Only the dialog looks at the release a new one gets.
+  const preview = useMarketSetup(recipe, undefined, market, busy, setBusy, Boolean(installed) && naming.open)
+  const next = installed ? preview : setup
+  const blocker = useProblem(market, next, refused)
+  useRecovery(Boolean(market.error || setup.failed || (naming.open && next.failed)), () => {
+    setError(undefined)
+    setRefused(false)
+  })
   const { recalled } = installed ?? {}
   const setupItems = recalled ? [] : setup.items
   const review = useUpdateReview(
@@ -370,14 +485,14 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   }
 
   async function add({ title, id }: AgentName) {
-    if (busy || market.loading || market.error || setup.blocked) {
+    if (busy || market.loading || market.error || next.blocked || refused) {
       return
     }
     setBusy(true)
     setError(undefined)
     try {
       const result = await market.add(recipe.id, id, title, {
-        ...setup.release,
+        ...next.release,
         ...(market.modelKey && useKey ? { use_model_key: true } : {})
       })
       setAgentStarters(market.connectionId, result.name, recipe.starters)
@@ -393,9 +508,10 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
         return
       }
       const answer = refusal(reason)
-      if (answer?.status === 400 && setup.refusesMinimum) {
+      if (answer?.status === 400 && next.refusesMinimum) {
         setRefused(true)
-        setNaming(old => ({ ...old, open: false }))
+        // A further copy says so in its dialog. The copy already here is fine.
+        setNaming(old => ({ ...old, open: old.open && Boolean(installed) }))
         return
       }
       const why = errorPageText(reason) ?? (unanswered(reason) ? pack.noAnswer : (answer?.detail ?? ''))
@@ -421,19 +537,8 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
 
   function askName(taken: boolean) {
     setError(undefined)
+    setRefused(false)
     setNaming({ open: true, taken })
-  }
-
-  function problem() {
-    if (setup.outdated || refused) {
-      return { message: copy.outdated }
-    }
-    if (market.error) {
-      return { message: copy.offline, retry: market.refresh }
-    }
-    if (setup.failed) {
-      return { message: setup.failure, retry: setup.retry, retrying: setup.retrying }
-    }
   }
 
   const failure = error && !naming.open && (
@@ -444,7 +549,6 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   const modelKey = <ModelKeyOption checked={useKey} disabled={busy} modelKey={market.modelKey} onChange={setUseKey} />
 
   function renderFooter() {
-    const blocker = problem()
     if (!installed) {
       return (
         <AddFooter
@@ -477,13 +581,7 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
         copyName={copyName}
         installed={installed}
         market={market}
-        notes={
-          <CopyNotes
-            isNew={created.some(row => row.name === installed.name)}
-            setup={setup}
-            warnings={warnings[installed.name]}
-          />
-        }
+        notes={<CopyNotes isNew={isNew} setup={setup} warnings={warnings[installed.name]} />}
         onAnother={() => askName(suggestion.title !== recipe.name)}
         onChat={() => void chat()}
         onSelect={show}
@@ -500,38 +598,20 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
 
   return (
     <>
-      <div className="market-scroll" data-sheet-scroll="" ref={scroll}>
-        <Header
-          installed={Boolean(installed)}
-          recipe={recipe}
-          version={
-            installed && !created.some(row => row.name === installed.name)
-              ? (installed.version ?? setup.installedVersion)
-              : recipe.version
-          }
-        />
-        {review?.open && <div className={cn('market-body', SHEET_INSET.x)}>{review.body}</div>}
-        {/* Hidden, not removed: a half-typed key and the open cards are still there afterwards. */}
-        <div className={cn('market-body', SHEET_INSET.x)} hidden={review?.open}>
-          {installed && (
-            <CopyLead
-              busy={busy}
-              installed={installed}
-              recipe={recipe}
-              review={review}
-              setBusy={setBusy}
-              setup={setup}
-            />
-          )}
-          <RecipeCards key={`about:${installed?.name}`} recipe={recipe} starters={starters} />
-          {/* An older machine cannot set up an added copy. Its items then only say what the agent declares. */}
-          {(!installed || !setup.managed) && !recalled && <OptionalSetup setup={setup} />}
-          {!installed && <Routines busy={busy} recipe={recipe} setBusy={setBusy} setup={setup} />}
-          <ToolAccess granted={setup.toolsets} installed={Boolean(installed)} loading={setup.waiting} recipe={recipe} />
-        </div>
-      </div>
+      <SheetBody
+        busy={busy}
+        installed={installed}
+        isNew={isNew}
+        recipe={recipe}
+        review={review}
+        scroll={scroll}
+        setBusy={setBusy}
+        setup={setup}
+        starters={starters}
+      />
       {renderFooter()}
       <NameDialog
+        blocked={market.loading || next.blocked || Boolean(blocker)}
         busy={busy}
         error={error}
         // Once added, the copy itself has the name. The closing dialog says nothing about that.
@@ -549,7 +629,9 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
         suggestion={suggestion}
         taken={naming.taken}
       >
-        {installed && modelKey}
+        {naming.open && (
+          <NewCopy blocker={blocker} modelKey={modelKey} next={next} recipe={recipe} setup={installed && setup} />
+        )}
       </NameDialog>
     </>
   )

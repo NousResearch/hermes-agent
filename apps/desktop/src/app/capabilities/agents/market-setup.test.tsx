@@ -1158,6 +1158,7 @@ it('refetches and isolates routine toggle state when switching copies', async ()
   )
 })
 
+const sheet = () => screen.getAllByRole('dialog', { hidden: true }).find(node => node.matches('.market-detail'))
 const need = (extra: Partial<CatalogRequirement>): CatalogRequirement => ({
   kind: 'env',
   name: 'TEAM_KEY',
@@ -1265,4 +1266,63 @@ it('drops the warning about a missing key once that key is saved, and keeps the 
   await click('Refresh')
   await waitFor(() => expect(screen.queryByText(missing)).toBeNull())
   expect(screen.getByText(model)).toBeTruthy()
+})
+
+it('reviews the new release before adding another copy of an older agent', async () => {
+  const preview = Promise.withResolvers<CatalogSetup>()
+  const read = (name: string | null) => (name === 'copy-a' ? { ...setup(name), version: '1.0' } : preview.promise)
+  mount(['copy-a'], read, queryClient, connectionId, undefined, { ...entry, mcpServers: [wire(false)] } as typeof entry)
+  await screen.findByText('v1.0')
+  await screen.findByRole('heading', { name: /^Optional setup/ })
+  const behind = sheet()!.textContent
+  await click('Add another copy')
+  const dialog = within(screen.getByRole('dialog', { name: 'Add another copy' }))
+  const add = dialog.getByRole<HTMLButtonElement>('button', { name: 'Add agent' })
+  // Neither the button nor Enter adds a release that has not been checked.
+  expect(add.disabled).toBe(true)
+  fireEvent.submit(dialog.getByRole('textbox'))
+  expect(posts()).toEqual([])
+  preview.resolve({
+    ...setup(null),
+    requirements: [wire(false), need({ kind: 'env', name: 'NEW_KEY', status: 'unknown', missing_env: [] })]
+  })
+  await waitFor(() => expect(add.disabled).toBe(false))
+  expect(dialog.getByText('Installed 1.0 → Available 2.0')).toBeTruthy()
+  expect(dialog.getByText('NEW_KEY')).toBeTruthy()
+  fireEvent.click(dialog.getByRole('button', { name: 'MCP servers' }))
+  expect(dialog.getByText('https://notes.example.com/v2/mcp')).toBeTruthy()
+  // The page behind still shows the installed copy.
+  expect(sheet()!.textContent).toBe(behind)
+  fireEvent.click(add)
+  await waitFor(() => expect(posts()).toHaveLength(1))
+  expect(posts()[0].body).toMatchObject({ id, expected_version: '2.0', expected_sha: tutor.sha })
+})
+
+it('keeps the dialog small when the copy already runs the listed release', async () => {
+  mount(['copy-a'])
+  await screen.findByRole('heading', { name: /^Optional setup/ })
+  await click('Add another copy')
+  const dialog = within(screen.getByRole('dialog', { name: 'Add another copy' }))
+  await waitFor(() => expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Add agent' }).disabled).toBe(false))
+  expect(dialog.queryByText(/→/)).toBeNull()
+  expect(dialog.queryByRole('button', { name: 'Optional plugins' })).toBeNull()
+})
+
+it('can check the new release again when that failed', async () => {
+  let broken = true
+  mount(['copy-a'], name => {
+    if (!name && broken) {
+      throw new Error('500: Internal Server Error')
+    }
+    return setup(name)
+  })
+  await screen.findByRole('heading', { name: /^Optional setup/ })
+  await click('Add another copy')
+  const dialog = within(screen.getByRole('dialog', { name: 'Add another copy' }))
+  const add = dialog.getByRole<HTMLButtonElement>('button', { name: 'Add agent' })
+  await dialog.findByText('Couldn’t check the latest status.')
+  expect(add.disabled).toBe(true)
+  broken = false
+  fireEvent.click(dialog.getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(add.disabled).toBe(false))
 })

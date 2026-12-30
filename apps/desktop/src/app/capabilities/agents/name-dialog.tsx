@@ -25,13 +25,15 @@ interface NameFormProps {
   suggestion: AgentName
   isTaken: (id: string) => boolean
   busy: boolean
+  /** The release to add is not checked yet, or cannot be added. */
+  blocked: boolean
   error?: string
   children?: ReactNode
   onCancel: () => void
   onSubmit: (name: AgentName) => void
 }
 
-function NameForm({ suggestion, isTaken, busy, error, children, onCancel, onSubmit }: NameFormProps) {
+function NameForm({ suggestion, isTaken, busy, blocked, error, children, onCancel, onSubmit }: NameFormProps) {
   const copy = useMarketCopy()
   const { t } = useI18n()
   const field = useId()
@@ -46,7 +48,7 @@ function NameForm({ suggestion, isTaken, busy, error, children, onCancel, onSubm
   function submit(event: FormEvent) {
     event.preventDefault()
     setSubmitted(true)
-    if (!busy && !invalid) {
+    if (!busy && !blocked && !invalid) {
       onSubmit({ title, id })
     }
   }
@@ -80,7 +82,7 @@ function NameForm({ suggestion, isTaken, busy, error, children, onCancel, onSubm
         <Button disabled={busy} onClick={onCancel} type="button" variant="ghost">
           {t.common.cancel}
         </Button>
-        <Button loading={busy} type="submit">
+        <Button disabled={blocked} loading={busy} type="submit">
           {copy.add}
         </Button>
       </DialogFooter>

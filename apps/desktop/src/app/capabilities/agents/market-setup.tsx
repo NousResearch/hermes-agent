@@ -123,13 +123,14 @@ function useOutdated(
   market: Market,
   route: Market['setupRoute'],
   installed: boolean,
-  noSetupRoute: boolean
+  noSetupRoute: boolean,
+  active: boolean
 ) {
   // The gateway checks this too, but answers with the same error as for a broken package.
   const hermes = useQuery({
     queryKey: ['market-hermes', route?.connectionId],
     queryFn: async () => (await getStatus(route)).version,
-    enabled: Boolean(requiresHermes && route && !installed),
+    enabled: Boolean(active && requiresHermes && route && !installed),
     networkMode: 'always',
     retry: false,
     gcTime: 0
@@ -151,7 +152,9 @@ export function useMarketSetup(
   profile: string | undefined,
   market: Market,
   busy: boolean,
-  onBusyChange: (busy: boolean) => void
+  onBusyChange: (busy: boolean) => void,
+  /** Off for a preview that nobody looks at yet. */
+  active = true
 ) {
   const copy = useMarketCopy()
   const labels = useAppPackCopy()
@@ -162,7 +165,9 @@ export function useMarketSetup(
   const { setupRoute: source } = market
   const owner = source && profile ? { ...source, profile } : null
   const route = owner ?? source
-  const enabled = Boolean(route && (!owner || isAppPackOwner(owner)) && !market.receiptsPending && !market.error)
+  const enabled = Boolean(
+    active && route && (!owner || isAppPackOwner(owner)) && !market.receiptsPending && !market.error
+  )
   const key = [route?.connectionId, profile, source?.profile, id, version, sha]
   // The normal setup GET is stateless. Carry a pending restart or uncertain
   // outcome through the installer's automatic read, not across a later check.
@@ -218,7 +223,8 @@ export function useMarketSetup(
     market,
     route,
     Boolean(profile),
-    failed && missingRoute(query.error)
+    failed && missingRoute(query.error),
+    active
   )
   const failure = unanswered(query.error) ? labels.noAnswer : labels.refreshError
 

@@ -767,12 +767,29 @@ export function useAppPack({
     void run(item, () => actions.configure(target, item))
   }
 
+  function renderEdit(item: AppPackDependency) {
+    if (!valid || failed || item.status !== 'ready' || (item.kind !== 'env' && item.kind !== 'plugin')) {
+      return null
+    }
+    return (
+      <div className="app-pack-actions">
+        <Button
+          aria-label={`${t.skills.edit}: ${itemTitle(item)}`}
+          disabled={disabled}
+          onClick={() => edit(valid, item)}
+          variant="secondary"
+        >
+          {t.skills.edit}
+        </Button>
+      </div>
+    )
+  }
+
   /** One item's setup on this copy. */
   function card(item: AppPackDependency) {
     const key = keyOf(item)
     // It can fill a screen, so it comes last and closed.
     const long = item.kind === 'plugin' && (item.description?.length ?? 0) > 160
-    const editable = valid && !failed && item.status === 'ready' && (item.kind === 'env' || item.kind === 'plugin')
     const replacing = panel?.kind === 'credentials' && panel.replace && panel.id === credentialKey(item)
     const actionable = valid && !failed && (item.status !== 'ready' || replacing) && controls(valid, item)
     return (
@@ -795,18 +812,7 @@ export function useAppPack({
         ) : (
           actionable
         )}
-        {editable && !replacing && (
-          <div className="app-pack-actions">
-            <Button
-              aria-label={`${t.skills.edit}: ${itemTitle(item)}`}
-              disabled={disabled}
-              onClick={() => edit(valid, item)}
-              variant="secondary"
-            >
-              {t.skills.edit}
-            </Button>
-          </div>
-        )}
+        {!replacing && renderEdit(item)}
         {long && <PluginDetails item={item} />}
       </SetupCard>
     )

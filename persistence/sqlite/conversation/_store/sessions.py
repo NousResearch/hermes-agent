@@ -385,16 +385,25 @@ class _HasDbPath(Protocol):
 def _own_profile_name(holder: _HasDbPath) -> Optional[str]:
     """The profile owning THIS store, from ``db_path`` alone (``<root>/state.db`` → default,
     ``<root>/profiles/<name>/state.db`` → name): a gateway serving a NON-launch profile opens that
-    profile's store. None outside the profile tree — NULL beats a fabricated owner."""
+    profile's store. None outside the profile tree — NULL beats a fabricated owner. A shared holder has the
+    resolved path, so for a ``state.db`` linked to another disk the owner is the one profile holding that link."""
     try:
         from hermes_constants import PROFILE_ID_RE, get_default_hermes_root
         root = get_default_hermes_root().resolve()
-        parent = Path(holder.db_path).resolve().parent
-        if parent == root:
-            return "default"
-        is_profile_dir = parent.parent == root / "profiles"
-        if is_profile_dir and PROFILE_ID_RE.fullmatch(parent.name):
-            return parent.name
+        path = Path(holder.db_path)
+        target = path.resolve()
+
+        def named(folder: Path) -> Optional[str]:
+            if folder == root:
+                return "default"
+            return folder.name if folder.parent == root / "profiles" and PROFILE_ID_RE.fullmatch(folder.name) else None
+        if owner := named(path.parent.resolve()) or named(target.parent):
+            return owner
+        links = [link for link in (root / "state.db", *(root / "profiles").glob("*/state.db"))
+                 if link.is_symlink() and link.resolve() == target]
+        links = [link for link in links if link.parent / link.readlink() not in links]  # a link to an owner's own link
+        if len(links) == 1:
+            return named(links[0].parent)
     except Exception:  # health: allow BLE001 -- an underivable profile is None
         logger.debug("own-profile derivation failed", exc_info=True)
     return None

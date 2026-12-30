@@ -95,6 +95,47 @@ class TestSubfolderCwdReadsTheProject:
         assert (root / "note.txt").read_text(encoding="utf-8") == "root original\n"
         assert (sub / "note.txt").read_text(encoding="utf-8") == "sub edited\n"
 
+    def test_restore_dot_from_the_subfolder_cwd_selects_that_folder_only(self, mgr, project):
+        root, sub, memo = project
+        sibling = root / "other" / "keep.txt"
+        sibling.parent.mkdir()
+        sibling.write_text("sibling original\n", encoding="utf-8")
+        _take_before_write(mgr, memo)
+        memo.write_text("edited\n", encoding="utf-8")
+        sibling.write_text("sibling edited\n", encoding="utf-8")
+        hash_ = mgr.list_checkpoints(str(sub))[0]["hash"]
+
+        result = mgr.restore(str(sub), hash_, file_path=".")
+
+        assert result["success"] is True, result
+        assert memo.read_text(encoding="utf-8") == "original\n"
+        assert sibling.read_text(encoding="utf-8") == "sibling edited\n"  # never the project root
+
+    def test_directory_selection_resolves_below_the_subfolder_cwd(self, mgr, project):
+        _root, sub, memo = project
+        nested = sub / "sub2"
+        nested.mkdir()
+        (nested / "a.txt").write_text("nested original\n", encoding="utf-8")
+        _take_before_write(mgr, memo)
+        hash_ = mgr.list_checkpoints(str(sub))[0]["hash"]
+
+        for selection in ("sub2", "pkg/sub2"):  # cwd-relative, and the root path /rollback diff prints
+            (nested / "a.txt").write_text("nested edited\n", encoding="utf-8")
+            result = mgr.restore(str(sub), hash_, file_path=selection)
+            assert result["success"] is True, result
+            assert (nested / "a.txt").read_text(encoding="utf-8") == "nested original\n"
+
+    def test_restore_normalizes_windows_separators_to_gits_posix_names(self, mgr, project):
+        _root, sub, memo = project
+        _take_before_write(mgr, memo)
+        memo.write_text("edited\n", encoding="utf-8")
+        hash_ = mgr.list_checkpoints(str(sub))[0]["hash"]
+
+        result = mgr.restore(str(sub), hash_, file_path="pkg\\memo.txt")
+
+        assert result["success"] is True, result
+        assert memo.read_text(encoding="utf-8") == "original\n"
+
     def test_a_subfolder_cwd_does_not_see_another_project(self, mgr, project, tmp_path):
         _root, sub, memo = project
         other = tmp_path / "other" / "pkg"

@@ -212,22 +212,31 @@ def _validate_file_path(file_path: str, working_dir: str) -> Optional[str]:
 # Path / hash helpers
 # ---------------------------------------------------------------------------
 
-def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out: str) -> str:
-    """``file_path`` from a project-subfolder cwd, as the checkpoint's root-relative name.
+def _tree_has(candidate: str, tree_paths: set[str]) -> bool:
+    name = candidate.rstrip("/")  # a file, or a folder's files
+    return bool(name) and name != "." and (
+        name in tree_paths or any(p.startswith(name + "/") for p in tree_paths))
 
-    A name that exists there as printed by ``/rollback diff`` wins (a copied path always restores
-    that file); else the cwd-relative reading is used when it exists (``memo.txt`` in ``project/pkg``
-    names ``pkg/memo.txt``). Anything else is left root-relative, git's own reading.
-    """
+
+def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out: str) -> str:
+    """A selection from a subfolder chat, as the checkpoint's root-relative name: one that exists
+    there as printed by ``/rollback diff`` wins, else the cwd-relative reading (POSIX separators)."""
+    raw = file_path.replace("\\", "/")  # git lists and takes POSIX names on every platform
+    if cwd_dir == abs_dir:
+        return raw  # the project root itself: git's own reading
     tree_paths = {record.split("\t", 1)[1] for record in ls_tree_out.split("\x00") if "\t" in record}
-    if file_path in tree_paths:
-        return file_path
-    from_cwd = os.path.normpath(os.path.join(os.path.relpath(cwd_dir, abs_dir), file_path))
-    if from_cwd in tree_paths:
+    if raw.startswith(":"):
+        return raw  # pathspec magic: root-relative, as git reads it
+    rel = Path(os.path.relpath(cwd_dir, abs_dir)).as_posix()
+    text = PurePosixPath(raw).as_posix()
+    if text == ".":
+        return rel  # the chat's own folder, never the project root
+    if _tree_has(text, tree_paths):
+        return text
+    from_cwd = (PurePosixPath(rel) / text).as_posix()
+    if _tree_has(from_cwd, tree_paths):
         return from_cwd
-    if file_path.startswith(":") or not {"*", "?", "["} & set(file_path):
-        return file_path
-    return from_cwd  # a glob typed in the subfolder selects what is below it
+    return from_cwd if {"*", "?", "["} & set(text) else text
 
 
 def _normalize_path(path_value: str) -> Path:
@@ -1339,9 +1348,7 @@ class CheckpointManager:
     ) -> dict:
         """Restore files to a checkpoint state.
 
-        ``file_path`` is relative to the chat's cwd; a name that exists in the
-        checkpoint as printed by ``/rollback diff`` (relative to the project
-        root a subfolder chat's checkpoints are filed under) selects that file.
+        ``file_path`` is relative to the chat's cwd; a name as ``/rollback diff`` prints it wins.
 
         With ``safe=True`` (full-directory restores only), files the user
         hand-edited after Hermes' last write — per the agent-write ledger —
@@ -1367,8 +1374,7 @@ class CheckpointManager:
         if hash_err:
             return {"success": False, "error": hash_err}
 
-        # The chat's cwd may be a subdirectory of the project root the checkpoint was filed under:
-        # ``file_path`` is validated against it, then resolved onto the checkpoint's names below.
+        # ``file_path`` is validated against the chat's cwd, then resolved onto the checkpoint's names.
         cwd_dir = str(_normalize_path(working_dir))
         abs_dir = self.checkpoint_dir_for(working_dir)
 
@@ -1625,12 +1631,8 @@ class CheckpointManager:
         return self.checkpoint_dir_for(str(path if path.is_dir() else path.parent))
 
     def checkpoint_dir_for(self, directory: str) -> str:
-        """The project directory a chat's ``cwd`` checkpoints under.
-
-        Creation files a file's snapshot under its nearest marker project root
-        (``get_working_dir_for_path``); reads asked with a chat's cwd resolve the same root here, so
-        a chat working in a project subfolder lists, diffs and restores the checkpoints its edits made.
-        """
+        """The project directory a chat's ``cwd`` is checkpointed under: the same nearest-marker
+        resolution creation files a snapshot under (``get_working_dir_for_path``)."""
         candidate = _normalize_path(directory)
 
         # An explicitly checkpointed root owns its ledger even when an

@@ -409,6 +409,115 @@ async def test_status_command_default_route_keeps_runtime_endpoint_and_context_p
 
 
 @pytest.mark.asyncio
+async def test_status_names_cached_agent_custom_provider_from_requested_provider():
+    """A cached agent's named custom provider keeps its entry name in /status instead of the bare
+    billing class custom (the live-agent display path)."""
+    session_entry = SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-1",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+    runner = _make_runner(session_entry)
+    runner._agent_cache[session_entry.session_key] = (
+        SimpleNamespace(
+            model="muse-glimmer-1.5-30b",
+            provider="custom",
+            requested_provider="custom:wolverine",
+            base_url="http://10.245.246.143:9000/v1",
+            api_key="sk-local",
+            context_compressor=_engine(12_000, 200_000),
+        ),
+        "sig",
+    )
+    config = {
+        "model": {"default": "muse-glimmer-1.5-30b", "provider": "custom:Wolverine"},
+        "custom_providers": [
+            {"name": "Widow", "base_url": "http://10.245.133.66:9000/v1", "model": "muse-glimmer-1.5-30b"},
+            {"name": "Wolverine", "base_url": "http://10.245.246.143:9000/v1", "model": "muse-glimmer-1.5-30b"},
+        ],
+    }
+    with patch("gateway.run._load_gateway_config", return_value=config):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `muse-glimmer-1.5-30b` (custom:wolverine)" in result
+    assert "**Model:** `muse-glimmer-1.5-30b` (custom)" not in result
+
+
+@pytest.mark.asyncio
+async def test_status_custom_display_keeps_internal_provider_for_context_lookup():
+    """Naming the entry in /status must not change the provider handed to context resolution."""
+    session_entry = SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-1",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+    runner = _make_runner(session_entry)
+    agent = SimpleNamespace(
+        model="muse-glimmer-1.5-30b",
+        provider="custom",
+        requested_provider="custom:wolverine",
+        base_url="http://10.245.246.143:9000/v1",
+        api_key="sk-local",
+        context_compressor=None,
+    )
+    runner._running_agents[session_entry.session_key] = agent
+    runner._resolve_route_context = AsyncMock(return_value=None)
+    with patch("gateway.run._load_gateway_config", return_value={}):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `muse-glimmer-1.5-30b` (custom:wolverine)" in result
+    route = runner._resolve_route_context.await_args.args[2]
+    assert route["provider"] == "custom"
+    assert route["base_url"] == "http://10.245.246.143:9000/v1"
+    assert "requested_provider" not in route
+
+
+@pytest.mark.asyncio
+async def test_status_recovers_custom_provider_from_agent_endpoint():
+    """Without a requested_provider, /status recovers the entry owning the agent's base_url,
+    preferring one that serves the displayed model, and leaves an unmatched bare custom alone."""
+    session_entry = SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-1",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+    config = {
+        "custom_providers": [
+            {"name": "Widow", "base_url": "http://10.245.133.66:9000/v1", "model": "muse-glimmer-1.5-30b"},
+            {"name": "Wolverine", "base_url": "http://10.245.246.143:9000/v1", "model": "muse-glimmer-1.5-30b"},
+        ],
+    }
+    for base_url, expected in (
+        ("http://10.245.246.143:9000/v1", "custom:wolverine"),
+        ("http://10.245.133.66:9000/v1", "custom:widow"),
+        ("http://127.0.0.1:9/v1", "custom"),
+    ):
+        runner = _make_runner(session_entry)
+        agent = SimpleNamespace(
+            model="muse-glimmer-1.5-30b",
+            provider="custom",
+            base_url=base_url,
+            api_key="sk-local",
+            context_compressor=_engine(12_000, 200_000),
+        )
+        runner._running_agents[session_entry.session_key] = agent
+        with patch("gateway.run._load_gateway_config", return_value=config):
+            result = await runner._handle_message(_make_event("/status"))
+        assert f"**Model:** `muse-glimmer-1.5-30b` ({expected})" in result
+        if expected == "custom":
+            assert "(custom:widow)" not in result and "(custom:wolverine)" not in result
+        else:
+            assert "**Model:** `muse-glimmer-1.5-30b` (custom)" not in result
+
+
+@pytest.mark.asyncio
 async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
     session_key = build_session_key(_make_source())
     session_entry = SessionEntry(

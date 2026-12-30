@@ -289,6 +289,33 @@ def _job_holding(parent, tools, own_tools):
     return job
 
 
+@pytest.mark.parametrize("deferred", [False, True])
+def test_a_fork_keeps_its_turns_launch_credentials_until_it_ends(forks, consented, monkeypatch, deferred):
+    """The fork outlives the ACP turn that asked for it, more so when it waits for an idle machine."""
+    from gateway.session_acp_launch import ACP_LAUNCH_BINDING, active_launch_env, turn_scope
+    from gateway.session_context import clear_session_vars, set_session_vars
+
+    launch, turn_over = {"client": "buzz-acp", "env": {"BUZZ_PRIVATE_KEY": "fixture"}}, threading.Event()
+    authority = SimpleNamespace(sessions={"s": SimpleNamespace(route="route", acp_launch_binding=("id", launch))})
+    forks.script = lambda fork: {"final_response": str(turn_over.wait(10) and active_launch_env() == launch), "messages": []}
+    held: list = []
+    if deferred:
+        monkeypatch.setattr(plugin_session_fork, "_should_defer", lambda parent, task_cfg: True)
+        monkeypatch.setattr(review_idle_queue.QUEUE, "enqueue", lambda *a, dispatch, **k: held.append(dispatch))
+    parent = _agent()
+    tokens = set_session_vars(platform="acp", session_key="route")
+    try:
+        with turn_scope(authority, SimpleNamespace(session_id="s"), {ACP_LAUNCH_BINDING: "id"}):
+            handle = _ctx(consented).fork_session(issue_side_question_token(parent, [], "turn-1"), "q")
+        turn_over.set()
+        for dispatch in held:
+            dispatch()
+        assert _settled(handle).result == "True"
+        assert active_launch_env() is None
+    finally:
+        clear_session_vars(tokens)
+
+
 _HELD = ("cw_offer", "delegate_task", "a2a_call", "meet_join", "mcp_srv_lookup", "message_agent")
 
 

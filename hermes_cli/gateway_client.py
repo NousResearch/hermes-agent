@@ -5,6 +5,7 @@ import asyncio
 from collections import deque
 from contextlib import asynccontextmanager, contextmanager, suppress
 import contextvars
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -330,7 +331,7 @@ _BINDING_REJECTED = "PermissionError: bootstrap binding rejected"
 
 
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
-                    refuse_restart_wait=False, via=None) -> str:
+                    refuse_restart_wait=False, via=None, acp_launch_env=None) -> str:
     from hermes_cli.gateway_runtime import control_home_for
     from hermes_cli.gateway_runtime_discovery import DiscoveryError, _identify_response
     # A served secondary's ticket is minted by the multiplexer's socket, bound to the secondary.
@@ -339,7 +340,9 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
     # authenticated user) instead of the socket UID; the owner's peer gate stays the boundary.
     # ``restart_wait``: the owner refuses the socket at admission if a restart wait has opened by then.
     # ``via``: how the caller came by this dial (the dashboard relaying a signed-in client's chat).
-    newer = {**({"restart_wait": "refuse"} if refuse_restart_wait else {}), **({"via": via} if via else {})}
+    # ``acp_launch_env``: this editor process's own launch credentials, held for its turns only.
+    newer = {**({"restart_wait": "refuse"} if refuse_restart_wait else {}), **({"via": via} if via else {}),
+             **({"acp_launch_env": acp_launch_env} if acp_launch_env is not None else {})}
     params = {"profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "purpose": purpose,
               **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}), **newer}
     request = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n"
@@ -382,7 +385,8 @@ def outside_restart_wait():
 
 
 @asynccontextmanager
-async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None):
+async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None,
+                          acp_launch_env=None, exclude_inherited_prefixes: tuple[str, ...] = ()):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
     ``sessions_only``: a gateway this call has to start serves sessions only (no messaging platform,
@@ -402,6 +406,9 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
     from hermes_cli.gateway_runtime_discovery import DiscoveryError
 
     remote = "" if endpoint is not None else os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip()
+    # An explicit URL ignores them: they never leave this machine, and the turns run without them.
+    if acp_launch_env is not None and (endpoint is not None or subject is not None):
+        raise GatewayClientError("ACP launch credentials require the private local gateway connection")
     protocols = None
     if endpoint is not None:
         ticket = await asyncio.to_thread(_session_ticket, gateway_profile_home(get_hermes_home()), endpoint,
@@ -420,8 +427,11 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
         # cron/kanban work or admission), and the next client starts a fresh one.
         if sessions_only is None:
             sessions_only = os.environ.get("HERMES_SINGLE_QUERY_SESSION") == "1"
-        result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True,
-                                                    sessions_only=sessions_only)
+        start = partial(ensure_gateway_runtime, home, idle_exit=True, sessions_only=sessions_only)
+        if exclude_inherited_prefixes:
+            # A daemon this viewer starts must not adopt the harness identity as its own.
+            start = partial(start, exclude_inherited_prefixes=exclude_inherited_prefixes)
+        result = refused or await asyncio.to_thread(start)
         if not attachable(result) or (_REFUSE_RESTART_WAIT.get() and result.state != "ready"):
             detail = getattr(result, "detail", None)
             if result.reason_code == "runtime_exited" and detail:
@@ -433,6 +443,8 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
         endpoint = result.endpoint
         try:
             policy: dict = {"refuse_restart_wait": True} if _REFUSE_RESTART_WAIT.get() else {}
+            if acp_launch_env is not None:
+                policy["acp_launch_env"] = acp_launch_env
             ticket = await asyncio.to_thread(_session_ticket, home, endpoint, **policy)
         except DiscoveryError as exc:
             # The control socket refused the ticket: the verdict discovery gives the same refusal.

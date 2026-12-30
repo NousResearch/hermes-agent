@@ -73,12 +73,17 @@ def admission_fingerprint(*, canonical_target: str, payload: Any) -> str:
 
 
 REPLY_SURFACES = frozenset({"desktop", "cli", "tui"})
+#: The owner's stamp on an ACP input: which launch credentials it holds in memory for the turn.
+ACP_LAUNCH_BINDING = "acp_launch_binding_v1"
 
 
 def retry_input(payload: Any) -> Any:
     """An upgrade between send and retry can change both the owner's client stamp and the
     negotiated fields (reply format, ``hud_origin``). Keep the first admission's values but omit them from its digest.
-    HUD and live voice carry distinct user intent and still participate in the comparison."""
+    HUD and live voice carry distinct user intent and still participate in the comparison.
+    The launch binding is the owner's stamp too: another gateway holds the same credentials under another ID."""
+    if isinstance(payload, dict) and ACP_LAUNCH_BINDING in payload:
+        payload = {key: value for key, value in payload.items() if key != ACP_LAUNCH_BINDING}
     surface = payload.get("surface_v1") if isinstance(payload, dict) else None
     if not isinstance(surface, dict) or not surface:
         return payload

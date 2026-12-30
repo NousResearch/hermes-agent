@@ -25,6 +25,7 @@ from collections.abc import Collection
 from typing import Any, Callable, Dict, List, Optional
 
 from approval import notify_lease
+from gateway.session_acp_launch import keep_launch
 from hermes_cli import backend_retirement
 from home_retirement import in_use_while
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -1246,6 +1247,7 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
     classify = _batch_status if is_batch else (lambda r: r.get("status") or "completed")
     crash_result = _batch_crash if is_batch else _single_crash
     never_started = record.get("_never_started")
+    runner = keep_launch(runner)
     try:
         lease = notify_lease.acquire(record["session_key"])
     except Exception as exc:  # health: allow BLE001 -- the slot is released; the caller gets the rejection

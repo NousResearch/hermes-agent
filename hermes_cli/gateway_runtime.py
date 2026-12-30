@@ -563,17 +563,20 @@ def _awaited_since(service, asked_at: float) -> float:
 
 def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = None,
                            idle_exit: bool = False, sessions_only: bool = False,
-                           replace_existing: bool = True) -> GatewayDiscovery:
+                           replace_existing: bool = True,
+                           exclude_inherited_prefixes: tuple[str, ...] = ()) -> GatewayDiscovery:
     """``_ensure_gateway_runtime`` under the request's ``lock_decision`` for *profile_home*: the
     discoveries it runs for the resolved owner home reuse that decision. Update rollback sets
     ``replace_existing=False``: it may restore an absent gateway, never stop a new owner."""
     with lock_decision(profile_home) as repair:
         return _ensure_gateway_runtime(profile_home, timeout=timeout, idle_exit=idle_exit,
-                                       sessions_only=sessions_only, repair=repair, replace_existing=replace_existing)
+                                       sessions_only=sessions_only, repair=repair, replace_existing=replace_existing,
+                                       exclude_inherited_prefixes=exclude_inherited_prefixes)
 
 
 def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, idle_exit: bool,
-                            sessions_only: bool, repair: bool, replace_existing: bool) -> GatewayDiscovery:
+                            sessions_only: bool, repair: bool, replace_existing: bool,
+                            exclude_inherited_prefixes: tuple[str, ...]) -> GatewayDiscovery:
     """Ensure once; pending remains pending at deadline.
 
     ``timeout`` None: :data:`DEFAULT_ENSURE_TIMEOUT`, extended while the pending start's owner keeps
@@ -695,8 +698,9 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                 else:
                     from hermes_cli.gateway_runtime_start import spawn_unmanaged_gateway, stdio_log_size
                     child_home, child_offset = target, stdio_log_size(target)
+                    options = {"exclude_inherited_prefixes": exclude_inherited_prefixes} if exclude_inherited_prefixes else {}
                     child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit,
-                                                    **_spawn_mode(sessions_only))
+                                                    **_spawn_mode(sessions_only), **options)
                 requested = True
             # Never raises: an exhausted budget gets one more sample (top of loop) before its verdict.
             time.sleep(min(delay, max(0.0, deadline - time.monotonic())))

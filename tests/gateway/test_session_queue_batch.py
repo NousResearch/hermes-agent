@@ -85,6 +85,19 @@ async def test_an_opening_observation_never_shares_a_batch_as_head_or_follower(o
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bindings,together", [((None, 'one'), False), (('one', None), False),
+                                               (('one', 'two'), False), (('one', 'one'), True)])
+async def test_only_prompts_with_the_same_launch_binding_share_a_batch(bindings, together):
+    """A joined turn runs with its head's launch credentials, so every prompt in it must carry them."""
+    pending = [_row('a', 'first'), _row('b', 'second')]
+    for row, binding in zip(pending, bindings):
+        if binding is not None:
+            row['payload']['acp_launch_binding_v1'] = binding
+
+    assert len(await ready_batch(None, None, _live(), pending)) == (2 if together else 0)
+
+
+@pytest.mark.asyncio
 async def test_plain_prompts_still_batch_together():
     """The regression guard: the boundary is the quote, not every local prompt."""
     pending = [_row('a', 'first'), _row('b', 'second')]

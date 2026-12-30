@@ -238,7 +238,7 @@ def _answer_value(kind, response):
     return response[field] if keys == {field} and isinstance(response[field], str) else None
 
 
-async def gate_answer(authority, actor, ref, generation, prompt_id, response, kind, live_answer):
+async def gate_answer(authority, actor, ref, generation, prompt_id, response, kind, live_answer, *, acp_launch_env=None):
     """``respond`` past authorization: the reply to one answer. *live_answer* is the in-memory
     waiter's path (``PendingControls.respond`` under the running generation)."""
     value = _answer_value(kind, response)
@@ -256,10 +256,10 @@ async def gate_answer(authority, actor, ref, generation, prompt_id, response, ki
     # A tracked task owns the answer, shielded: a cancelled caller frees neither the prompt's turn nor
     # its retry before a failed answer's reopen ran (``keyed_turn`` alone would let the retry commit first).
     return await asyncio.shield(track_mutation(authority, _answer_restored(
-        authority, actor, ref, generation, prompt_id, value, kind, live_answer)))
+        authority, actor, ref, generation, prompt_id, value, kind, live_answer, acp_launch_env)))
 
 
-async def _answer_restored(authority, actor, ref, generation, prompt_id, value, kind, live_answer):
+async def _answer_restored(authority, actor, ref, generation, prompt_id, value, kind, live_answer, acp_launch_env):
     # One answer at a time per prompt: a failed answer's reopen must not interleave with a retry's commit.
     async with keyed_turn(_restored_turns, (ref.session_id, prompt_id)):
         result = await _ledger_call(lambda: _restored_answer(authority, ref.session_id, prompt_id, kind=kind,
@@ -271,7 +271,7 @@ async def _answer_restored(authority, actor, ref, generation, prompt_id, value, 
         if verdict != 'accepted':
             return {'status': 'already_resolved', 'prompt_id': prompt_id}
         try:
-            await _admit_restored_answer(authority, actor, ref, record, value)
+            await _admit_restored_answer(authority, actor, ref, record, value, acp_launch_env)
         except Exception:
             committed = await _ledger_call(lambda: _release_unadmitted(
                 authority, ref.session_id, prompt_id, actor.subject))
@@ -282,7 +282,7 @@ async def _answer_restored(authority, actor, ref, generation, prompt_id, value, 
         return {'status': 'resolved', 'prompt_id': prompt_id}
 
 
-async def _admit_restored_answer(authority, actor, ref, record, value):
+async def _admit_restored_answer(authority, actor, ref, record, value, acp_launch_env):
     """Queue a restored question's answer as the person's next input, keyed by the prompt id: a retry
     replays this exact admission, and a different answer after it was admitted changes nothing. A
     skipped question (blank) adds nothing."""
@@ -293,7 +293,8 @@ async def _admit_restored_answer(authority, actor, ref, record, value):
     text = f'(Reply to your question: {question})\n{value}' if question else value
     try:
         await authority.submit(actor, Submission(request_id=_RESTORED_REQUEST_PREFIX + record['prompt_id'], ref=ref,
-                                                 payload={'text': text}, intent='queue'))
+                                                 payload={'text': text}, intent='queue'),
+                               **({'acp_launch_env': acp_launch_env} if acp_launch_env else {}))
     except AuthorityRefusal as exc:
         if exc.reason != 'admission_conflict' or exc.field != ADMITTED_REQUEST_CONFLICT['field']:
             raise  # only a request-id conflict proves this answer was already admitted

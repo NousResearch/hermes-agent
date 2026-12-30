@@ -204,7 +204,9 @@ buzz-acp
 ```
 
 `BUZZ_API_TOKEN` is needed only when the relay enforces token authentication.
-Do not commit or paste the private key or API token.
+Do not commit or paste the private key or API token. The bridge's `BUZZ_*`
+variables also reach the terminal commands of the turns it submits, so the agent
+can run the `buzz` CLI as this identity.
 
 For a persistent server deployment, run `buzz-acp` under a service manager as
 the same operating-system user that owns the intended Hermes home. Setup,

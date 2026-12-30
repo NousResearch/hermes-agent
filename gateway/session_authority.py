@@ -24,7 +24,7 @@ from gateway.session_contract import (
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
-from gateway import session_input_cancel, session_queue_hold, session_queued_controls
+from gateway import session_acp_launch, session_input_cancel, session_queue_hold, session_queued_controls
 from gateway.session_live_listing import execution_state, masked_pending, running_turn_started_at, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
@@ -156,6 +156,7 @@ class LiveSession:
     detaching: int = 0
     parked: set = field(default_factory=set)  # subscriptions an archive parked (session_viewer_close.park_viewers)
     viewer_revision: int = 0  # an attach invalidates startup's prepared close, even after a live handoff
+    acp_launch_binding: tuple | None = field(default=None, repr=False)  # (id, credentials): session_acp_launch
     # Set while a plugin's turn waits for the session's background work (run_plugin_injection
     # ``admission_turn_scope``): a person's input queued behind it sets it and ends that wait.
     background_wait: threading.Event | None = None
@@ -1054,7 +1055,7 @@ class SessionAuthority:
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
-                     resumes_hold=False, stops=None):
+                     resumes_hold=False, stops=None, acp_launch_env=None):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -1082,10 +1083,10 @@ class SessionAuthority:
                 return session_input_cancel.cancelled_input_receipt(self, actor, request) or await self._submit(
                     actor, request, stops=stops, queue_only=queue_while_restarting is True, _kanban_card=_kanban_card,
                     replaces=replaces, supersedes=supersedes, api_target=api_target, hosted=hosted,
-                    resumes_hold=resumes_hold, _trace=received)
+                    resumes_hold=resumes_hold, _trace=received, acp_launch_env=acp_launch_env)
 
     async def _submit(self, actor, request, *, stops, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
-                      api_target=None, hosted=None, resumes_hold=False, _trace=None):
+                      api_target=None, hosted=None, resumes_hold=False, _trace=None, acp_launch_env=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
@@ -1098,14 +1099,13 @@ class SessionAuthority:
         from gateway.session_surface import admit_surface
         from gateway.session_display import admit_display
         from gateway.session_cli_turn import admit_cli_turn
-        finite = admit_finite(request.payload)
         store = authority_persistence(self)
         def replayed():
             # The exact durable identity (authenticated principal + target + request id); the
             # attachment fields it yields still pass the full payload-digest comparison below.
             return admission_row(store.admissions.find(principal_id=actor.subject, session_id=request.ref.session_id,
                                                        request_id=request.request_id))
-        payload = {'text': request.payload['text'], **finite, **admit_surface(request.payload),
+        payload = {'text': request.payload['text'], **admit_finite(request.payload), **admit_surface(request.payload),
                    **admit_display(request.payload), **admit_cli_turn(request.payload)}
         live = self.sessions[request.ref.session_id]
         source, attachments = live.source, request.payload.get('attachments')
@@ -1117,9 +1117,8 @@ class SessionAuthority:
             # principal remains the admission/retry identity across owner restarts.
             # Operator provenance is about who was authorized at this boundary, not
             # whether the bound session happens to use the LOCAL transport.
-            payload['local_operator_v1'] = {
-                'profile_id': self.profile_id, 'session_id': request.ref.session_id,
-                'principal_id': actor.subject}
+            payload['local_operator_v1'] = {'profile_id': self.profile_id, 'session_id': request.ref.session_id,
+                                            'principal_id': actor.subject}
         lifts = bool(resumes_hold) and live.hold_stops == stops  # a Stop before this enqueue stores its hold first
         session_queue_hold.start_write(live, request.request_id, stops)
         def admit():
@@ -1129,6 +1128,7 @@ class SessionAuthority:
             with capture_lease():
                 payload.update(admit_attachments(attachments, admitted=replayed))
                 try:
+                    binding = session_acp_launch.bind_admission(self, request.ref, actor, acp_launch_env, payload, replayed)
                     row, created = store.admissions.admit(
                         epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                         request_id=request.request_id, payload=payload,
@@ -1139,6 +1139,7 @@ class SessionAuthority:
                     release_refused_capture(self, request, payload)
                     raise
             if created:
+                session_acp_launch.pin(live, binding)  # before the turn is scheduled
                 session_queue_hold.store_overtaken(self, live, request.ref, request.request_id)
             return admission_row(row), created, decision.kept
 
@@ -1155,8 +1156,7 @@ class SessionAuthority:
             session_queue_hold.retire(self, request.ref, request.request_id, stops=stops)
             return self._wake_full_fifo(request.ref, exc)
         # A media capture copies and fsyncs files, a refused one collects them: keep both off the store pool.
-        hop = None if attachments is not None else store.aio.call
-        return await tracked_write(self, admit, then=admitted, ordered=True, runner=hop,
+        return await tracked_write(self, admit, then=admitted, ordered=True, runner=None if attachments is not None else store.aio.call,
                                    after=partial(self._schedule_admitted, request.ref), refused=refused)
 
     async def receipt(self, actor, ref, admission_id):
@@ -1556,7 +1556,7 @@ class SessionAuthority:
         from gateway.session_prompt_restore import open_clarify
         open_clarify(self, session_id, generation, entry, timeout_s=timeout_s)
 
-    async def respond(self, actor, ref, generation, prompt_id, response, *, kind="approval"):
+    async def respond(self, actor, ref, generation, prompt_id, response, *, kind="approval", acp_launch_env=None):
         capability = {"approval": "session:approve", "clarify": "session:respond"}.get(kind)
         if capability is None:
             raise AuthorityRefusal("invalid_params")
@@ -1577,7 +1577,7 @@ class SessionAuthority:
 
         from gateway.session_prompt_restore import gate_answer  # an answer is taken once, across restarts too
         return await gate_answer(self, actor, ref, generation, prompt_id, response, kind,
-                                 lambda: self.with_running_generation_async(ref.session_id, generation, answer))
+                                 lambda: self.with_running_generation_async(ref.session_id, generation, answer), acp_launch_env=acp_launch_env)
 
     async def _claim_next(self, ref, live):
         # False asks the pump to re-read after a queued head changed during preflight.

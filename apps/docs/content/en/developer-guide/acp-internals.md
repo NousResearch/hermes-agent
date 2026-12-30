@@ -15,6 +15,7 @@ Key implementation files:
 - `acp_adapter/gateway_reply.py`
 - `acp_adapter/gateway_commands.py`
 - `acp_adapter/gateway_session_meta.py`
+- `acp_adapter/launch_env.py`
 - `acp_adapter/catalog.py`
 - `acp_adapter/history.py`
 - `acp_adapter/permissions.py`
@@ -34,6 +35,33 @@ hermes acp / hermes-acp / python -m acp_adapter
 ```
 
 Stdout is reserved for ACP JSON-RPC transport. Human-readable logs go to stderr.
+
+### ACP launch credentials
+
+The ACP viewer can carry a reviewed producer's inherited launch environment to
+the owner over the authenticated local control socket, using its one-use
+connection ticket. The client name selects a policy in `acp_adapter/launch_env.py`;
+the owner independently validates the producer and its environment names.
+`buzz-acp` is the first producer: its policy requires `BUZZ_PRIVATE_KEY` and
+`BUZZ_RELAY_URL`, permits every other `BUZZ_*` name, and excludes Desktop ownership
+stamps and any value that is over 4,096 characters or not UTF-8. Over 16 KB in total,
+nothing is handed over. A gateway that a registered client starts never inherits these
+names, even then.
+Unregistered clients cannot use the handoff to supply arbitrary variables.
+
+The owner binds the values in memory to the ACP session and makes them available
+to local terminal subprocesses of turns submitted by that viewer; a sandboxed or remote
+terminal backend, a session another client created and a session run by a managed worker
+get none. A background delegate or plugin session fork that such a turn starts keeps
+them until it ends, also after the turn; the turn that delivers its result has none.
+The durable
+turn records only a binding identifier. A queued turn whose credentials were
+lost in a gateway restart fails rather than using another identity and asks the user
+to send the message again. The first admitted turn that carries credentials sets the
+session's, and the session refuses new turns that arrive with different values: start a
+new session for those.
+A gateway from before this handoff runs the turn without the credentials until it
+is restarted. The session's ACP toolset and approval behavior stay the same.
 
 ### Gateway terminal projection
 

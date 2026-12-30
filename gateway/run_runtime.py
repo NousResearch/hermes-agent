@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 import logging
+import os
 from pathlib import Path
 import sys
 import threading
@@ -41,6 +42,25 @@ def reserved_profile_homes(runner):
     return homes
 
 
+def _refuse_foreign_store(runner, home, scope):
+    """*home* may only be served from its own store, and a database file by one profile. The store file itself may be
+    a link to another disk: it is the profile's own by where it is named, not by where its bytes are."""
+    from gateway.session_persistence import authority_persistence
+    from persistence_assembly import store_location
+    location = store_location(scope)
+    if (Path(location).parent.resolve() if location is not None else scope.profile_dir) != home:
+        raise RuntimeError(f'session authority database does not belong to the reserved profile {home}')
+    if location is None:
+        return
+    for other in runner.session_authorities:
+        if (handle := authority_persistence(other)) is None or (taken := store_location(handle.scope)) is None:
+            continue
+        with suppress(FileNotFoundError):
+            if os.path.samefile(location, taken):
+                raise RuntimeError(f'{location} is the same file as {taken}, which another profile already uses; '
+                                   'give this profile a database of its own')
+
+
 async def _build_profile_authority(runner, name, home, *, register):
     """One profile's authority against its own ``state.db``; raises when that store is unusable."""
     from gateway.run import _profile_runtime_scope
@@ -53,12 +73,8 @@ async def _build_profile_authority(runner, name, home, *, register):
     with _profile_runtime_scope(home, hydrate_secrets=False):
         if persistence is None:
             raise RuntimeError(_store_open_failure(runner, home))
-        from persistence_assembly import open_persistence, store_location
-        location = store_location(persistence.scope)
-        owner = (persistence.scope.profile_dir if location is None
-                 else (await asyncio.to_thread(Path(location).resolve)).parent)
-        if owner != home:
-            raise RuntimeError(f'session authority database does not belong to the reserved profile {home}')
+        from persistence_assembly import open_persistence
+        await asyncio.to_thread(_refuse_foreign_store, runner, home, persistence.scope)
         registry.add(home, None, name=name)
         # The authority reads and writes through its own reference on its store, held until it retires: the stop
         # closes the runner's handles while startup recovery may still read through the authority, and the store

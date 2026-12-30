@@ -169,6 +169,42 @@ def test_retention_bounds_terminal_history_but_preserves_inflight(monkeypatch, t
     assert executions.latest_execution("live")["status"] == "running"
 
 
+def test_retention_rotates_terminal_rows_into_jsonl_archive(monkeypatch, tmp_path):
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 2)
+    written = []
+    for index in range(5):
+        row = executions.create_execution(f"arch-{index}", source="builtin")
+        executions.finish_execution(row["id"], success=(index % 2 == 0), error=None if index % 2 == 0 else "boom")
+        written.append(row["id"])
+
+    kept = executions.list_executions(limit=100)
+    kept_ids = {row["id"] for row in kept}
+    assert len(kept_ids) == 2
+    archive = executions.execution_archive_path()
+    assert archive.exists()
+    archived = [json.loads(line) for line in archive.read_text(encoding="utf-8").splitlines()]
+    archived_ids = {row["id"] for row in archived}
+    assert archived_ids == set(written) - kept_ids
+    assert all(row["status"] in ("completed", "failed") for row in archived)
+    assert len(archived) == 3
+
+
+def test_retention_keeps_rows_when_archive_cannot_be_written(monkeypatch, tmp_path):
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 1)
+    blocker = tmp_path / "cron" / "not-a-dir"
+    blocker.parent.mkdir(parents=True, exist_ok=True)
+    blocker.write_text("file where the archive dir belongs", encoding="utf-8")
+    monkeypatch.setattr(executions, "execution_archive_path", lambda: blocker / "executions-archive.jsonl")
+    for index in range(3):
+        row = executions.create_execution(f"keep-{index}", source="builtin")
+        executions.finish_execution(row["id"], success=True)
+
+    # Nothing was exported, so nothing may be deleted; the ledger keeps the over-cap history.
+    assert len(executions.list_executions(limit=100)) == 3
+
+
 def test_recently_finished_long_running_execution_survives_retention(
     monkeypatch, tmp_path
 ):

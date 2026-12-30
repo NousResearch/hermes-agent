@@ -605,10 +605,11 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
     return _ok(rid, {"status": "queued"})
 
 
-def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
+def _drain_queued_prompt(rid, sid: str, session: dict, *, unready_error: str | None = None) -> bool:
     """Fire every queued next-turn prompt as ONE turn if any is waiting and the session is idle (FIFO, split only
     at a sender change). True when dispatched: the caller skips lower-priority follow-ups this cycle (the user's
-    message wins)."""
+    message wins). ``unready_error``: why the agent is still missing (a build wait that gave up), the error the
+    admission gate ends the turn with if it is."""
     with _session_turn_admission(session) as admitted:
         if not admitted or session.get("_closing") or not session.get("queued_prompt") or session.get("running"):
             return False
@@ -617,6 +618,7 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
         session["running"] = True
         # The exception release below frees only this claim.
         session["_turn_claim"] = claim = TurnClaim(session)  # ty: ignore[unresolved-reference]  # server globals
+        claim.unready_error = unready_error
         # Each queuer's transport is pinned so the drained turn reaches every client that sent part of it — but
         # ATTACHED, not rebound: a mid-turn prompt from a second client used to silence the first for the
         # whole drained turn. A peer that disconnected while its prompt sat in the queue is skipped: the
@@ -638,7 +640,7 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     batch, texts = _ac_resolve_batch(session, batch)
     if not batch:
         _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
-        return _drain_queued_prompt(rid, sid, session)  # a different sender may still be queued
+        return _drain_queued_prompt(rid, sid, session, unready_error=unready_error)  # a different sender may still be queued
     text = _ac_batch_text(texts)
     human_text = text
     # Results that arrived while the user waited ride the same turn, labelled as the messaging gateway labels a

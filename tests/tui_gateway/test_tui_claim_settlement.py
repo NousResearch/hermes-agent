@@ -25,6 +25,7 @@ from tests.tui_gateway.test_compute_host_turn_protocol import _wait
 from tests.tui_gateway.test_compute_host_turn_protocol import turn_env as turn_env_fixture
 from tests.tui_gateway.test_tui_claim_bound_stop import _WAIT_S, _idle, _stop, _wait_for
 from tests.tui_gateway.test_tui_claim_bound_stop import stop_window as stop_window_fixture
+from tests.tui_gateway.test_tui_gateway_server import _session as _base_session
 
 stop_window, turn_env = stop_window_fixture, turn_env_fixture
 
@@ -497,3 +498,200 @@ def test_stopped_slash_loop_turn_undoes_only_the_override_its_command_armed(stop
     assert agent.runs == []
     assert restores == [("moa", "base-model --provider base")]
     assert session["one_turn_model_restore"] is once
+
+
+class _RecordingSupervisor:
+    """The compute host as the parent sees it: the frames it was sent, in order."""
+
+    def __init__(self):
+        self.sent: list[tuple] = []
+
+    def submit_turn(self, frame, *, on_complete=None):
+        self.sent.append(("turn.start", frame["text"], [*frame["attached_images"], *frame["attached_media"]]))
+        return frame["request_id"]
+
+    def interrupt(self, _sid, *, request_id=None, stop=True):
+        self.sent.append(("interrupt",))
+
+    def has_pending_turn(self, _sid):
+        return False
+
+
+@pytest.fixture
+def isolated_window(monkeypatch):
+    """A turn-isolated (lazy) session whose first ``turn.start`` frame pauses while it is built: the window
+    between the turn's claim and its send."""
+    session = _base_session(agent_ready=threading.Event())
+    session["agent"] = None
+    server._sessions["sid"] = session
+    supervisor = _RecordingSupervisor()
+    entered, release = threading.Event(), threading.Event()
+    real_frame = server._compute_host_turn_frame
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"dashboard": {"turn_isolation": True}})
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda _cfg=None: supervisor)
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+    monkeypatch.setattr(server, "_emit", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "_session_cwd", lambda _s: "/")
+
+    def frame(rid, sid, sess, text, **kw):
+        if text == "old":
+            entered.set()
+            assert release.wait(_WAIT_S)
+        return real_frame(rid, sid, sess, text, **kw)
+
+    monkeypatch.setattr(server, "_compute_host_turn_frame", frame)
+    try:
+        yield session, supervisor, entered, release
+    finally:
+        release.set()
+        server._sessions.pop("sid", None)
+
+
+@pytest.mark.parametrize("path", ["submit", "drain"])
+def test_isolated_stop_before_turn_start_never_sends_the_stopped_prompt(isolated_window, path):
+    """Turn isolation: a Stop after the turn is claimed but before its ``turn.start`` is written cancels it in
+    the parent. The stopped prompt (and its attachment) never reaches the child, the cancelled claim is settled
+    there, and the prompt queued after the Stop is sent alone with its own attachment."""
+    session, supervisor, entered, release = isolated_window
+    result: dict = {}
+    if path == "submit":
+        session["attached_images"] = ["old.png"]
+        worker = threading.Thread(target=lambda: result.update(_submit("old")), daemon=True)
+    else:
+        with session["history_lock"]:
+            server._enqueue_prompt(session, "old", None, image_paths=["old.png"])
+        worker = threading.Thread(target=server._drain_queued_prompt, args=("r", "sid", session), daemon=True)
+    worker.start()
+    assert entered.wait(_WAIT_S)
+    assert _stop()["result"]["status"] == "interrupted"
+    with session["history_lock"]:
+        server._enqueue_prompt(session, "next", None, image_paths=["next.png"])
+    release.set()
+    worker.join(_WAIT_S)
+    assert not worker.is_alive()
+
+    assert supervisor.sent == [("interrupt",), ("turn.start", "next", ["next.png"])], supervisor.sent
+    if path == "submit":
+        assert result["result"]["status"] == "cancelled", result
+    assert session.get("queued_prompt") is None
+    assert session["running"] is True, "the follow-up's isolated turn is in flight"
+
+
+def test_isolated_stop_after_turn_start_reaches_the_child_behind_the_frame(isolated_window, monkeypatch):
+    """The other order: a Stop while the frame is being sent waits for the send, so the child is told about the
+    starting turn before the interrupt that cancels it."""
+    _session, supervisor, _entered, release = isolated_window
+    sending, sent = threading.Event(), threading.Event()
+    real_submit = supervisor.submit_turn
+
+    def slow_submit(frame, **kw):
+        sending.set()
+        assert sent.wait(_WAIT_S)
+        return real_submit(frame, **kw)
+
+    monkeypatch.setattr(supervisor, "submit_turn", slow_submit)
+    release.set()
+    worker = threading.Thread(target=lambda: _submit("old"), daemon=True)
+    worker.start()
+    assert sending.wait(_WAIT_S)
+    stopper = threading.Thread(target=_stop, daemon=True)
+    stopper.start()
+    stopper.join(0.2)
+    assert stopper.is_alive(), "the Stop overtook the turn.start it is meant to cancel"
+    sent.set()
+    worker.join(_WAIT_S)
+    stopper.join(_WAIT_S)
+    assert [f[0] for f in supervisor.sent] == ["turn.start", "interrupt"], supervisor.sent
+
+
+def test_post_stop_drain_after_a_failed_save_waits_for_the_build(deferred_build, monkeypatch):
+    """The save fails on the RPC thread while the user presses Stop and queues a follow-up, before any build has
+    started. The RPC answers at once; the follow-up is not consumed as a missing-agent error but waits for the
+    build this drain starts, and runs once it is ready."""
+    agent, session, emitted = deferred_build
+    builds: list[str] = []
+    monkeypatch.setattr(server, "_start_agent_build", lambda sid, _s: builds.append(sid))
+
+    def failing_save(rid, *_a, **_kw):
+        assert _stop()["result"]["status"] == "interrupted"
+        with session["history_lock"]:
+            server._enqueue_prompt(session, "second", None)
+            server._release_active_session_slot(session)
+        return server._err(rid, 5072, "storage down")
+
+    monkeypatch.setattr(server, "_persist_session_row_for_submit", failing_save)
+    assert _submit("first")["error"]["code"] == 5072
+    assert session["running"] is False and session.get("queued_prompt"), "the follow-up was consumed unready"
+    _wait_for(lambda: builds == ["sid"], "the drain to start the build the failed save never started")
+    session["agent"] = agent
+    session["agent_ready"].set()
+
+    _wait_for(lambda: agent.runs and _idle(session), "the follow-up to run once the build finished")
+    assert agent.runs == [("second", False)]
+    assert not any(event == "message.complete" and payload.get("status") == "error" for event, payload in emitted)
+
+
+def test_post_stop_drain_that_outwaits_the_build_ends_with_the_retryable_timeout(deferred_build, monkeypatch):
+    agent, session, _emitted = deferred_build
+    monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 0.5)  # the Stop is noticed after the queueing
+    monkeypatch.setattr(server, "_agent_build_wait_cap", lambda: 1.0)
+    assert _submit("first")["result"]["status"] == "streaming"
+    assert _stop()["result"]["status"] == "interrupted"
+    with session["history_lock"]:
+        server._enqueue_prompt(session, "second", None)
+
+    _wait_for(lambda: _idle(session) and not session.get("queued_prompt"), "the follow-up to give up on the build")
+    turn = session["inflight_turn"]
+    assert turn["user"] == "second", "the timed-out follow-up is not replayable"
+    assert "timed out after 1s" in turn["error"] and "retry once the session is ready" in turn["error"], turn
+    assert turn["error_surface"]["retryable"] is True
+    assert agent.runs == []
+
+
+def test_stop_during_build_failure_settlement_drains_the_prompt_queued_after_it(deferred_build, monkeypatch):
+    """The build fails (no Stop yet); while its terminal error is emitted the user presses Stop and queues a
+    follow-up. The failure settles as cancelled and the follow-up is drained, not stranded."""
+    _agent, session, _emitted = deferred_build
+    monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 60.0)
+    real_emit_error = server._emit_terminal_turn_error
+    stopped: list[bool] = []
+
+    def emit_error(sid, sess, *a, **kw):
+        if not stopped:
+            stopped.append(True)
+            assert _stop()["result"]["status"] == "interrupted"
+            with sess["history_lock"]:
+                server._enqueue_prompt(sess, "second", None)
+        return real_emit_error(sid, sess, *a, **kw)
+
+    monkeypatch.setattr(server, "_emit_terminal_turn_error", emit_error)
+    assert _submit("first")["result"]["status"] == "streaming"
+    session["agent_error"] = "MCP init boom"
+    session["agent_ready"].set()
+
+    _wait_for(lambda: stopped and _idle(session) and not session.get("queued_prompt"),
+              "the follow-up queued during failure settlement to drain")
+    assert session["inflight_turn"]["user"] == "second", "the follow-up never reached its turn"
+
+
+def test_stop_before_the_turn_worker_starts_drains_the_prompt_queued_after_it(stop_window, monkeypatch):
+    """Past the gate, a Stop lands and a follow-up is queued, then the worker fails to start: the stopped turn is
+    released unrun and the follow-up runs instead of waiting behind it."""
+    agent, session, _emitted, pause = stop_window
+    pause.release.set()
+    real_start = server._start_session_work
+    failed: list[bool] = []
+
+    def start(target, **kw):
+        if not failed and kw.get("name", "").startswith("prompt-turn-"):
+            failed.append(True)
+            assert _stop()["result"]["status"] == "interrupted"
+            with session["history_lock"]:
+                server._enqueue_prompt(session, "second", None)
+            raise RuntimeError("can't start new thread")
+        return real_start(target, **kw)
+
+    monkeypatch.setattr(server, "_start_session_work", start)
+    assert _submit("first")["result"]["status"] == "streaming"
+    _wait_for(lambda: agent.runs and _idle(session) and not session.get("queued_prompt"), "the follow-up to run")
+    assert [p for p, _ in agent.runs] == ["second"], agent.runs

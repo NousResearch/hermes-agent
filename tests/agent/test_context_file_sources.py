@@ -59,6 +59,20 @@ def test_manifest_matches_what_the_prompt_actually_loads(project, tmp_path_facto
     assert statuses["CLAUDE.md"] == "shadowed" and "claude rules" not in prompt
 
 
+def test_file_missing_from_the_chats_frozen_prompt_is_not_reported_loaded(project, monkeypatch):
+    """A resumed chat keeps its stored prompt; the listing must not claim a file it never received."""
+    from types import SimpleNamespace
+
+    from agent.context_file_sources import context_file_sources_for_agent
+
+    monkeypatch.setattr("agent.runtime_cwd.resolve_context_cwd", lambda **_kw: project)
+    (project / "CLAUDE.md").write_text("claude rules")
+    agent = SimpleNamespace(platform="cli", _cached_system_prompt="stored before the file existed")
+    assert _by_label(context_file_sources_for_agent(agent))["CLAUDE.md"]["loaded"] is False
+    agent._cached_system_prompt = build_context_files_prompt(cwd=str(project), skip_soul=True)
+    assert _by_label(context_file_sources_for_agent(agent))["CLAUDE.md"]["status"] == "loaded"
+
+
 def test_truncated_and_suppressed_statuses_follow_the_builder(project, monkeypatch, tmp_path_factory):
     import agent.prompt_builder as pb
 

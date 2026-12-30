@@ -1187,7 +1187,8 @@ export const koOverrides = {
       profiles: '프로필',
       session: '세션',
       navigation: '이동',
-      view: '보기'
+      view: '보기',
+      editor: '파일 편집기(고정 키)'
     },
     actions: {
       'keybinds.openPanel': '키보드 단축키 열기',
@@ -1296,6 +1297,15 @@ export const koOverrides = {
       'composer.help': '빠른 도움말',
       'composer.history': '팝오버 / 기록 순환',
       'composer.cancel': '팝오버 닫기 · 실행 취소',
+      'editor.save': '파일 저장',
+      'editor.comment': '줄 주석 처리 / 해제',
+      'editor.indent': '줄 들여쓰기',
+      'editor.outdent': '줄 내어쓰기',
+      'editor.moveLine': '줄 위 / 아래로 이동',
+      'editor.deleteLine': '줄 삭제',
+      'editor.undo': '실행 취소',
+      'editor.redo': '다시 실행',
+      'editor.cancel': '편집 취소',
       'nav.back': '뒤로 가기',
       'nav.forward': '앞으로 가기',
       'agents.new': '새 프로필 (프로필 페이지)',

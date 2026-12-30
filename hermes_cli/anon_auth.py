@@ -865,8 +865,11 @@ def parse_welcome_refusal(body: Any) -> Optional[dict[str, Any]]:
     reason = body.get("reason")
     if not isinstance(reason, str) or reason not in WELCOME_REFUSAL_REASONS:
         return None
-    wait = parse_retry_after_seconds(body.get("retry_after"))
-    retry_after = int(wait) if wait is not None and wait <= _MAX_REFUSAL_WAIT_S else 0
+    try:  # a number only: the ``Retry-After`` header grammar (mapping, HTTP date) would outrank the real header
+        wait = float(body.get("retry_after"))
+    except (TypeError, ValueError, OverflowError):
+        wait = 0.0
+    retry_after = int(wait) if 0 < wait <= _MAX_REFUSAL_WAIT_S else 0
     raw_alternates = body.get("alternates")
     alternates = [str(a) for a in raw_alternates if isinstance(a, str) and a] if isinstance(raw_alternates, list) else []
     upgrade_url = body.get("upgrade_url")

@@ -1,5 +1,8 @@
 """Tests for agent.error_classifier — structured API error classification."""
 
+import time
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from types import SimpleNamespace
 
 import pytest
@@ -1870,6 +1873,19 @@ class TestNousWelcomeTier:
         ctx = result.error_context
         assert ctx["welcome_refusal"]["retry_after"] == 30
         assert ctx["reset_at"] > 0
+
+    @pytest.mark.parametrize("hint,wait", [
+        ({"Retry-After": "835"}, 5), (format_datetime(datetime.now(UTC) + timedelta(seconds=835), usegmt=True), 5),
+        (float("inf"), 5), (835, 835), ("835", 835),
+    ], ids=["mapping", "http-date", "infinite", "number", "numeric-string"])
+    def test_only_a_numeric_body_wait_overrides_the_header(self, hint, wait):
+        err = self._refusal("rate_limited", retry_after=5, alternates=["a/one:free"])
+        err.body["retry_after"] = hint
+        before = time.time()
+        ctx = classify_api_error(err, provider="nous", api_key=make_jwt(), model="nous/welcome").error_context
+        assert ctx["welcome_refusal"] == {
+            "reason": "rate_limited", "retry_after": wait, "alternates": ["a/one:free"], "upgrade_url": ""}
+        assert before + wait <= ctx["reset_at"] <= time.time() + wait
 
     def test_retry_after_zero_carries_no_reset(self):
         result = classify_api_error(self._refusal("at_capacity", retry_after=0), provider="nous", api_key=make_jwt())

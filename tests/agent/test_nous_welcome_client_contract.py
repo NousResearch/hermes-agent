@@ -179,7 +179,7 @@ class TestRefusalCopy:
 
     @pytest.mark.parametrize("hint,seconds", [
         (158, 158), ("158", 158), (158.9, 158), (30 * 86400, 30 * 86400), (-5, 0), (None, 0), ("soon", 0),
-        (float("inf"), 0), (float("nan"), 0), ("1e999", 0), (10**400, 0), (1e300, 0)])
+        (float("inf"), 0), (float("nan"), 0), ("1e999", 0), (10**400, 0), (1e300, 0), ({"Retry-After": "835"}, 0)])
     def test_an_unusable_wait_leaves_the_rest_of_the_refusal(self, hint, seconds):
         assert anon_auth.parse_welcome_refusal(
             {"reason": "rate_limited", "retry_after": hint, "alternates": ["a/one:free"], "upgrade_url": "https://u"}

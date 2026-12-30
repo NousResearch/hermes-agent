@@ -748,10 +748,6 @@
     flex-wrap: wrap;
   }
 
-  .library-compare-pane {
-    height: 34vh;
-  }
-
   .library-lightbox {
     padding-inline: 0.75rem;
   }
@@ -955,6 +951,7 @@
   min-width: 0;
 }
 
+/* A narrow preview gives the name its own row under the buttons, and the path one over the actions. */
 .library-pane .library-preview-head {
   flex-wrap: wrap;
 }
@@ -966,4 +963,24 @@
 
 .library-pane .library-preview-steps {
   margin-inline-start: auto;
+}
+
+.library-pane :is(.library-preview-meta dl, .library-preview-path) {
+  flex-basis: 100%;
+}
+
+@media (max-width: 639.98px) {
+  /* Compact (breakpoints.ts): the same, and two stacked images fit one screen. */
+  .library-preview-title {
+    flex-basis: 100%;
+    order: 1;
+  }
+
+  .library-preview-steps {
+    margin-inline-start: auto;
+  }
+
+  .library-compare-pane {
+    height: 28vh;
+  }
 }

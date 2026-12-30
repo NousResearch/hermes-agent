@@ -73,8 +73,8 @@ export function useItemImageSrc(
   return state
 }
 
-/** About two rows of cards ahead, so an image is there by the time it is scrolled to. */
-const THUMB_SEEN = { rootMargin: '320px', rootSelector: '.library-filmstrip, .library-stage' }
+/** About one row of cards ahead, so an image is there by the time it is scrolled to. */
+const THUMB_SEEN = { rootMargin: '160px', rootSelector: '.library-filmstrip, .library-stage' }
 
 interface ThumbProps {
   item: ArtifactRecord

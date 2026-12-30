@@ -7,6 +7,7 @@ methods so a subclass (the local session adapter) can opt out of ledgering.
 """
 import asyncio
 import functools
+import inspect
 import logging
 import weakref
 from typing import Any, Awaitable, Callable, Optional
@@ -17,14 +18,49 @@ from persistence.authority.coordination import is_peer_wait
 logger = logging.getLogger("gateway.platforms.base")
 
 
+async def _outbound_policy_refusal(adapter: Any, source: Any) -> Optional[str]:
+    """The sending adapter's outbound-policy verdict for *source*'s chat: a refusal reason, or
+    None to allow. An adapter without the hook allows everything (no platform has a policy until
+    one is written); a hook that RAISES refuses the send, because a policy that cannot be
+    evaluated must not silently let the message out."""
+    hook = getattr(adapter, "outbound_policy_refusal", None)
+    if not callable(hook):
+        return None
+    try:
+        verdict = hook(source)
+        if inspect.isawaitable(verdict):
+            verdict = await verdict
+    except Exception:
+        logger.warning("[%s] Outbound policy check failed; refusing the send",
+                       type(adapter).__name__, exc_info=True)
+        return "outbound policy check failed"
+    if verdict is None:
+        return None
+    reason = str(verdict).strip()
+    return reason or None
+
+
 async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_content: str,
                          send: Callable[[Any, Optional[str], dict[str, Any]], Awaitable[Any]], *,
                          metadata: Optional[dict[str, Any]] = None,
                          is_ephemeral_response: bool = False) -> "tuple[Any, Any]":
     """Use the current delivery adapter and ledger the routing used by the same send. A row saved
     without a send (``ledger_attempted``) resolves the same routing, or a relay replay of it
-    would have no tenant to send to."""
+    would have no tenant to send to.
+
+    The delivery adapter's outbound policy is consulted FIRST: a chat the platform refuses to
+    write in gets NO obligation row and NO send, and the refusal comes back as a permanent
+    failure (``raw_response['permanent']``), so the ledger settles it (``mark_refused``) instead
+    of redelivering a reply the platform will never accept."""
     delivery_adapter = adapter._final_delivery_adapter(event.source)
+    refusal = await _outbound_policy_refusal(delivery_adapter, event.source)
+    if refusal:
+        from gateway.platforms.base import SendResult
+        logger.warning("[%s] Outbound policy refused the reply for chat %s: %s",
+                       getattr(delivery_adapter, "name", type(delivery_adapter).__name__),
+                       getattr(event.source, "chat_id", ""), refusal)
+        return (SendResult(success=False, error=refusal, raw_response={"permanent": True}),
+                delivery_adapter)
     send_metadata = delivery_adapter._final_delivery_metadata(event.source, metadata or {})
     obligation_id = await adapter._record_delivery_obligation(
         event, session_key, text_content, delivery_adapter, is_ephemeral_response,

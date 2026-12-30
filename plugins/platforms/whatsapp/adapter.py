@@ -2,6 +2,7 @@
 client; messages are polled over a local HTTP API and responses are posted back through it."""
 
 import asyncio
+import json
 import logging
 import mimetypes
 import os
@@ -32,6 +33,104 @@ def _wenv(name: str, default: str = "") -> str:
     return get_scoped_secret(name, default)
 
 logger = logging.getLogger(__name__)
+
+# --- Outbound policy: which chats may receive an AI reply ------------------------
+#
+# The platform's own rule about writing in a PERSONAL chat (``@lid`` / ``@s.whatsapp.net``)
+# as opposed to a group (``@g.us``). Off by default: unset means allow, so upstream behaviour
+# is unchanged and only an operator who turns it on gets the gate.
+#
+# Inputs (env vars and an optional policy file; no hardcoded paths):
+#   WHATSAPP_DM_OUTBOUND_POLICY      "deny" refuses personal chats; "allow"/unset allows them.
+#   WHATSAPP_DM_OUTBOUND_EXCEPTIONS  comma-separated chat ids or bare identities that stay allowed.
+#   WHATSAPP_POLICY_FILE              a policy file with ``dm_outbound_policy=`` and
+#                                     ``dm_outbound_exceptions=`` lines.
+#
+# The Node bridge reads the same inputs (scripts/whatsapp-bridge/dm_outbound_policy.js), so the
+# gateway-side gate and the bridge-side gate can never disagree about the same chat.
+# ---------------------------------------------------------------------------
+_DM_OUTBOUND_POLICY_ENV = "WHATSAPP_DM_OUTBOUND_POLICY"
+_DM_OUTBOUND_EXCEPTIONS_ENV = "WHATSAPP_DM_OUTBOUND_EXCEPTIONS"
+_POLICY_FILE_ENV = "WHATSAPP_POLICY_FILE"
+# A personal chat: a one-to-one conversation, in either identity namespace WhatsApp uses.
+_PERSONAL_CHAT_SUFFIXES = ("@lid", "@s.whatsapp.net")
+
+
+def _policy_values(raw: Any) -> list[str]:
+    """Split a comma-separated policy list into lowercase, non-empty items."""
+    return [item.strip().lower() for item in str(raw or "").split(",") if item.strip()]
+
+
+def _read_policy_file(path: str) -> dict[str, str]:
+    """``key=value`` pairs from the policy file (best effort: an unreadable file has no policy)."""
+    values: dict[str, str] = {}
+    if not path:
+        return values
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except OSError:
+        return values
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            values[key.strip().lower()] = value.strip()
+    return values
+
+
+def _dm_outbound_policy() -> "tuple[str, frozenset[str]]":
+    """The outbound DM policy: ``("deny" | "allow", exceptions)``.
+
+    The env var wins over the policy file's ``dm_outbound_policy=``; the exception lists of both
+    are unioned, so a chat named by either stays writable."""
+    file_values = _read_policy_file(_wenv(_POLICY_FILE_ENV))
+    mode = str(_wenv(_DM_OUTBOUND_POLICY_ENV) or file_values.get("dm_outbound_policy", "")).strip().lower()
+    exceptions = set(_policy_values(_wenv(_DM_OUTBOUND_EXCEPTIONS_ENV)))
+    exceptions.update(_policy_values(file_values.get("dm_outbound_exceptions", "")))
+    return ("deny" if mode == "deny" else "allow"), frozenset(exceptions)
+
+
+def _is_personal_chat(chat_id: str) -> bool:
+    """True for a one-to-one chat (``@lid`` / ``@s.whatsapp.net``); a group (``@g.us``) or any
+    other target is not one."""
+    chat = str(chat_id or "").strip().lower()
+    return chat.endswith(_PERSONAL_CHAT_SUFFIXES)
+
+
+def _bridge_failure(status: int, body: str) -> "SendResult":
+    """A non-200 bridge reply as a SendResult: the error text stays useful (the JSON ``error``
+    field when the bridge sent one, the raw body otherwise) and the bridge's own ``permanent``
+    marker survives in ``raw_response`` — that marker is what tells the delivery ledger the
+    refusal is final instead of a transient failure worth retrying."""
+    raw: dict[str, Any] = {}
+    error = str(body or "")
+    try:
+        data = json.loads(body) if body else None
+    except (TypeError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        raw.update(data)
+        message = data.get("error") or data.get("message")
+        if message:
+            error = str(message)
+    raw.setdefault("status", status)
+    return SendResult(success=False, error=error, raw_response=raw)
+
+
+def _dm_outbound_exception(chat_id: str, exceptions: "frozenset[str] | set[str]") -> bool:
+    """Whether *chat_id* is on the exceptions list. An exception matches the full chat id
+    (``123456789@lid``) and the bare identity (``123456789``), in either namespace: the same
+    person reaches the agent as a LID and as a phone JID."""
+    chat = str(chat_id or "").strip().lower()
+    if not chat or not exceptions:
+        return False
+    identity = chat.split("@", 1)[0]
+    for value in exceptions:
+        if value == chat:
+            return True
+        if value.split("@", 1)[0] == identity:
+            return True
+    return False
+
 
 # Owner-typed inbound text is prefixed at MessageEvent construction so transcripts stay disambiguated before silent_ingest.
 _OWNER_REPLY_PREFIX = "[owner reply] "
@@ -376,6 +475,7 @@ from gateway.platforms.helpers import cancel_task, chat_ordered_work, spoken_men
 from gateway.platforms.helpers import bypasses_chat_order
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import caption_is_command
+from gateway.session import SessionSource
 from utils import env_int
 
 
@@ -619,6 +719,8 @@ _BRIDGE_PASSTHROUGH_ENV = (
     "WHATSAPP_MENTION_PATTERNS", "WHATSAPP_FREE_RESPONSE_CHATS", "WHATSAPP_DEBUG",
     "WHATSAPP_FORWARD_OWNER_MESSAGES", "WHATSAPP_MAX_MESSAGE_LENGTH",
     "WHATSAPP_CHUNK_DELAY_MS", "WHATSAPP_SEND_TIMEOUT_MS",
+    # The outbound DM policy: the bridge refuses a personal chat the gateway would refuse too.
+    "WHATSAPP_DM_OUTBOUND_POLICY", "WHATSAPP_DM_OUTBOUND_EXCEPTIONS", "WHATSAPP_POLICY_FILE",
 )
 # Everything a bridge bakes in at startup and never re-reads: the passthrough env plus the keys
 # _bridge_env() resolves itself (mode mirrors the --mode argv). Adoption must verify all of it,
@@ -1236,14 +1338,45 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     async def _bridge_unavailable(self) -> Optional[str]:
         return "Not connected" if not self._running or not self._http_session else (await self._check_managed_bridge_exit() or None)
 
+    async def outbound_policy_refusal(self, source: Optional[SessionSource]) -> Optional[str]:
+        """Refuse an AI reply to a personal chat when the platform policy says so.
+
+        Groups (``@g.us``) and every other target stay writable; a personal chat
+        (``@lid`` / ``@s.whatsapp.net``) is refused only when the policy is ``deny`` and the
+        chat is not on the exceptions list. The policy is off by default, so an unconfigured
+        gateway sends exactly what it sent before."""
+        mode, exceptions = _dm_outbound_policy()
+        if mode != "deny":
+            return None
+        chat_id = to_whatsapp_jid(str(getattr(source, "chat_id", "") or ""))
+        if not _is_personal_chat(chat_id):
+            return None
+        if _dm_outbound_exception(chat_id, exceptions):
+            return None
+        return ("outbound WhatsApp messages to personal chats are denied by policy "
+                f"({_DM_OUTBOUND_POLICY_ENV}=deny)")
+
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        """A refusal the bridge marked permanent (this chat is not a legal outbound target)
+        is final: neither a retry nor the plain-text fallback can fix it, and re-sending would
+        only ask the bridge to refuse again."""
+        raw = getattr(result, "raw_response", None)
+        return isinstance(raw, dict) and bool(raw.get("permanent"))
+
     async def _post_bridge_message(self, path: str, payload: dict[str, Any], *, timeout: float) -> SendResult:
-        """POST to the bridge; 200 → SendResult(messageId, raw_response), else the error text."""
+        """POST to the bridge; 200 → SendResult(messageId, raw_response), else the error text.
+
+        A non-200 body that carries ``permanent: true`` (the bridge's own refusal: this chat is
+        not a legal outbound target) keeps that marker in ``raw_response``, so the delivery
+        ledger settles the obligation instead of redelivering a reply the bridge will refuse
+        again."""
         try:
             async with self._bridge_req("post", path, timeout, json=payload) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     return SendResult(success=True, message_id=data.get("messageId"), raw_response=data)
-                return SendResult(success=False, error=await resp.text())
+                body = await resp.text()
+                return _bridge_failure(resp.status, body)
         except Exception as e:
             return SendResult(success=False, error=str(e))
 
@@ -1263,7 +1396,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                     payload["replyTo"] = reply_to  # Reply-to on the first chunk only.
                 result = await self._post_bridge_message("send", payload, timeout=30)
                 if not result.success:
-                    return SendResult(success=False, error=result.error)
+                    # Keep the bridge's raw_response: its ``permanent`` marker says the refusal is
+                    # final, and the delivery ledger reads it to settle the row instead of retrying.
+                    return SendResult(success=False, error=result.error, raw_response=result.raw_response)
                 last_message_id = result.message_id
                 if last_message_id:
                     sent_message_ids.append(str(last_message_id))

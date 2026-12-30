@@ -39,6 +39,8 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // Sessions sidebar and profile rail.
   'hermes.desktop.agentShell.v1',
   'hermes.desktop.agentsGroupedByWorkspace',
+  // Agents hidden from the chat list; each entry names its connection and profile.
+  'hermes.desktop.hiddenSidebarAgents.v1',
   'hermes.desktop.profileColors',
   'hermes.desktop.profileOrder',
   'hermes.desktop.profileRailVisible',

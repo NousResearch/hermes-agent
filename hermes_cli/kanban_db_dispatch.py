@@ -2685,8 +2685,8 @@ def run_daemon(
             # Re-resolved every tick (config load is mtime-cached) so operator
             # edits apply without a restart.
             caps = resolve_dispatch_caps(max_spawn)
-            with contextlib.closing(_kbc.connect()) as conn:
-                res = dispatch_once(conn, failure_limit=failure_limit, **caps)
+            from hermes_cli import kanban_global_dispatch as _kgd
+            res = _kgd.run_daemon_tick(caps, failure_limit, dispatch_once, _kbc.connect)
             if on_tick is not None:
                 with contextlib.suppress(Exception):
                     on_tick(res)

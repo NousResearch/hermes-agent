@@ -432,6 +432,14 @@ model:
 # Disable this only when every review is performed manually from the dashboard.
 kanban:
   review_dispatch: true
+  # Cross-board dispatch strategy (opt-in; restart to apply):
+  #   board           - default: tick each board in enumeration order; every
+  #                     board draws from the shared max_in_progress budget.
+  #   global_priority - select the highest-priority eligible cards across ALL
+  #                     active boards (priority DESC, oldest first) for the
+  #                     shared budget. Per-board max_spawn, per-profile caps,
+  #                     review reservation and reclaim semantics are preserved.
+  # dispatch_strategy: global_priority
 
 # =============================================================================
 # Terminal Tool Configuration

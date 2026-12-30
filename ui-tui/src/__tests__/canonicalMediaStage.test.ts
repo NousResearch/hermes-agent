@@ -20,7 +20,13 @@ it('stages a local clip into the profile image cache with its mime and keeps the
   try {
     const staged = await stageMediaPath(`${clip} what happens?`, {} as never, { sid: 's', profileHome: dir } as never)
 
-    expect(staged).toMatchObject({ attached: true, kind: 'video', mime: 'video/mp4', name: 'clip.mp4', remainder: 'what happens?' })
+    expect(staged).toMatchObject({
+      attached: true,
+      kind: 'video',
+      mime: 'video/mp4',
+      name: 'clip.mp4',
+      remainder: 'what happens?'
+    })
     expect(dirname(staged.path)).toBe(join(dir, 'cache', 'images'))
     expect(await readFile(staged.path, 'utf8')).toBe('mp4 bytes')
   } finally {
@@ -56,7 +62,10 @@ it("a remote owner's stream verdict wins: an audio-only .mp4 is staged as audio,
 
     expect(staged).toMatchObject({ kind: 'audio', mime: 'audio/mp4', path: '/owner/media/voice.mp4' })
   } finally {
-    for (const [key, value] of [['HERMES_CWD', saved.cwd], ['HERMES_TUI_GATEWAY_URL', saved.url]] as const) {
+    for (const [key, value] of [
+      ['HERMES_CWD', saved.cwd],
+      ['HERMES_TUI_GATEWAY_URL', saved.url]
+    ] as const) {
       value === undefined ? delete process.env[key] : (process.env[key] = value)
     }
 

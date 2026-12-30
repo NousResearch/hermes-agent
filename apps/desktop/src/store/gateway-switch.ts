@@ -1,9 +1,10 @@
 import { atom } from 'nanostores'
 
+import { resetLibraryItemsCapability } from '@/api/library-items'
 import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import { resetPromptHistoryCache } from '@/app/chat/composer/prompt-history'
 import { resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
-import { resetLibraryItemsCapability, resetSidebarBatchCapability } from '@/hermes'
+import { resetSidebarBatchCapability } from '@/hermes'
 import { resetGithubPrPreviews } from '@/lib/github-pr-links'
 import { resetLinearIssuePreviews } from '@/lib/linear-issue-links'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'

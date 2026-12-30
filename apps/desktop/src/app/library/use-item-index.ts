@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo } from 'react'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
-import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import { type IndexedChat, mergeChatItems } from '@/app/artifacts/item-index-snapshot'
 import { $activeConnectionId } from '@/store/connections'
 import { $itemHistory, EMPTY_HISTORY, loadOlderItems, refreshAllItems } from '@/store/item-history'
 import { $itemIndex, INDEXED_CHAT_WINDOW, ownerIndex, ownerItems, ownerKeyOf, peekOwnerIndex } from '@/store/item-index'
@@ -67,11 +67,21 @@ export function useItemIndex({ autoRefresh = true }: { autoRefresh?: boolean } =
     return () => window.removeEventListener('focus', refreshIfStale)
   }, [autoRefresh, owner])
 
-  // A chat in both is the recent window's: that copy follows the live stream.
-  const snapshot = useMemo(
-    () => ({ ...index.snapshot, chats: { ...older.chats, ...index.snapshot.chats } }),
-    [index.snapshot, older.chats]
-  )
+  const snapshot = useMemo(() => {
+    const chats = { ...older.chats, ...index.snapshot.chats }
+
+    // Before the first transcript read, the recent entry contains only what just streamed.
+    // A completed read has a marker and replaces history, including any removed items.
+    for (const [key, recent] of Object.entries(index.snapshot.chats)) {
+      const prior = older.chats[key]
+
+      if (prior && recent.marker === null) {
+        chats[key] = { ...recent, title: prior.title, items: mergeChatItems(prior.items, recent.items) }
+      }
+    }
+
+    return { ...index.snapshot, chats }
+  }, [index.snapshot, older.chats])
 
   // Until this window has listed the chats, a full recent window is taken to have older ones behind it.
   const olderExist =

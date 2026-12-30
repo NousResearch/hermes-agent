@@ -408,6 +408,29 @@ def test_server_named_only_by_the_challenge_is_found_for_a_refresh(hermes_home, 
     assert not any(secret.encode() in request.content for request in srv.discovery for secret in (srv.SECRET, str(grant[0])))
 
 
+@pytest.mark.parametrize("server_recorded", [True, False], ids=["saved_server", "challenge_only"])
+@pytest.mark.parametrize("listed", [{"authorization_servers": []}, {}], ids=["empty_list", "omitted_field"])
+def test_resource_metadata_listing_no_server_counts_as_no_answer(hermes_home, monkeypatch, listed, server_recorded) -> None:
+    """The saved server is asked then, and the resource's challenge when the file names none either."""
+    prm = {"resource": _MetadataElsewhereServer.MCP_URL, "authorization_servers": [f"{_AS1}/"]}
+    srv = _signed_in(hermes_home, monkeypatch, f"{_AS1}/", _AS1, challenge_prm=prm)
+    srv.save_as_before_the_record(_OTHER)
+    if not server_recorded:
+        srv.forget_the_server()
+    handle = srv._handle
+
+    def listing_no_server(request):
+        if request.url.path.startswith("/.well-known/oauth-protected-resource"):
+            return srv.httpx2.Response(200, json={"resource": srv.MCP_URL, **listed})
+        return handle(request)
+
+    monkeypatch.setattr(srv, "_handle", listing_no_server)
+    srv.discovery.clear()
+    srv.connect()
+    _assert_refreshed_at(srv, _AS1)
+    assert any(request.url.path == "/mcp" for request in srv.discovery) is not server_recorded
+
+
 @pytest.mark.parametrize("configured_client", [True, False], ids=["configured_client", "registered_client"])
 @pytest.mark.parametrize("access", ["expired", "rejected"])
 def test_cancelled_discovery_starts_over_with_the_next_request(hermes_home, monkeypatch, access, configured_client) -> None:

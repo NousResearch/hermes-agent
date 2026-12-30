@@ -106,6 +106,10 @@ def _fetch_picker_live_models(
     )
 
     if callable(api_key):
+        if not cache:
+            return _fetch_picker_live_models(
+                materialize_probe_api_key(api_key), api_url, native_catalog_provider,
+                preserve_native_models, headers, timeout, api_mode, cache=False)
         # Let the catalog cache decide whether any token or network I/O is needed.
         return cached_fetch_api_models(
             api_key, api_url, timeout=timeout, headers=headers, api_mode=api_mode,
@@ -746,7 +750,7 @@ def _load_slow_catalog_in_background(
 def _discover_endpoint_models(
     api_key: Any, api_url: str, native_catalog_provider: str, has_explicit_models: bool, *,
     headers: dict | None, api_mode: str | None, probe_live: bool, discovery_allowed: bool,
-    fast_custom_probe: bool, is_current: bool = True) -> tuple[list | None, bool]:
+    fast_custom_probe: bool, is_current: bool = True, cache: bool = True) -> tuple[list | None, bool]:
     """Return ``(models, native_catalog_empty)`` for a custom endpoint row.
 
     ``probe_live`` runs the native-aware picker fetch; otherwise, when discovery is allowed, a
@@ -771,7 +775,7 @@ def _discover_endpoint_models(
         try:
             live_models = _fetch_picker_live_models(
                 api_key, api_url, native_catalog_provider, has_explicit_models,
-                headers=headers, timeout=timeout, api_mode=api_mode)
+                headers=headers, timeout=timeout, api_mode=api_mode, cache=cache)
             is_native = isinstance(live_models, _NativePickerModelList)
             if is_native and has_explicit_models:
                 return None, False

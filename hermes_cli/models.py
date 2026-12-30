@@ -1458,6 +1458,93 @@ def _custom_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]
     return fetch_api_models(api_key, base_url, api_mode=api_mode) or None
 
 
+def _named_custom_entry(provider: str) -> Optional[tuple[dict[str, Any], dict[str, Any]]]:
+    """``(resolved runtime entry, raw config entry)`` for a named custom provider, or None.
+
+    Resolution goes through the runtime's named-custom resolver, so disabled entries, alias
+    spellings (``custom:<key>`` / display name) and supported address keys (``base_url`` /
+    ``api`` / ``url``) all agree with what inference would use.
+    """
+    try:
+        from hermes_cli.config import load_config
+        from hermes_cli.runtime_provider_custom import _select_named_custom_provider
+    except Exception:
+        return None
+    try:
+        cfg = load_config()
+        found = (_select_named_custom_provider(provider, config=cfg, resolve_credentials=False)
+                 if isinstance(cfg, dict) else None)
+    except Exception:
+        found = None
+    if not found:
+        return None
+    resolved, path = found
+    if not isinstance(resolved, dict):
+        return None
+    entry: Any = resolved
+    if path:
+        try:
+            section, key = path
+            if section == "providers":
+                raw = (cfg.get("providers") or {}).get(key)
+            elif section == "custom_providers":
+                raw = (cfg.get("custom_providers") or [])[key]
+            else:
+                raw = None
+        except Exception:
+            raw = None
+        if isinstance(raw, dict):
+            entry = raw
+    return resolved, entry if isinstance(entry, dict) else resolved
+
+
+def _named_custom_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
+    """Catalog for a named custom provider (``custom:<key>``), resolved as the runtime resolves it.
+
+    The entry comes from the runtime's named-entry resolver, so its own endpoint (``base_url`` /
+    ``api`` / ``url``) and its own scoped credential are used — never the global ``model.*``
+    endpoint/key, or another provider's. Discovery follows the picker's endpoint path, which also
+    handles ``discover_models: false``, keyless native Ollama and the declared ``models:`` shapes
+    parsed by :func:`_declared_model_ids`. A missing entry yields an empty catalog instead of
+    falling through to unrelated config.
+    """
+    try:
+        from hermes_cli.model_switch import _declared_model_ids, _entry_models_discovered, _models_config_is_allowlist
+        from hermes_cli.model_switch_providers import _discover_endpoint_models, _discover_flag
+        from hermes_cli.runtime_provider_custom import _named_entry_probe_key, _rp
+    except Exception:
+        return None
+    found = _named_custom_entry(normalized)
+    if found is None:
+        return []
+    resolved, entry = found
+    base_url = str(resolved.get("base_url") or "").strip()
+    if not base_url:
+        return []
+    models_cfg = entry.get("models")
+    declared = _declared_model_ids(models_cfg)
+    if not _discover_flag(entry):
+        return declared
+    probe_entry = {**entry, "provider_key": resolved.get("provider_key") or entry.get("provider_key") or ""}
+    try:
+        api_key = _named_entry_probe_key(_rp(), probe_entry, base_url) or ""
+    except Exception:
+        api_key = ""
+    headers = resolved.get("extra_headers")
+    has_explicit_models = _models_config_is_allowlist(models_cfg, _entry_models_discovered(entry))
+    try:
+        discovered, _native_catalog_empty = _discover_endpoint_models(
+            api_key, base_url, normalized, has_explicit_models,
+            headers=headers if isinstance(headers, dict) else None,
+            api_mode=resolved.get("api_mode"),
+            probe_live=bool(api_key) or not has_explicit_models,
+            discovery_allowed=True, fast_custom_probe=False, is_current=True,
+            cache=not force_refresh)
+    except Exception:
+        discovered = None
+    return list(discovered) if discovered is not None else declared
+
+
 def _bedrock_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
     # Live discovery keyed by the resolved AWS region so EU/AP users see eu.*/ap.* ids.
     try:
@@ -1525,7 +1612,8 @@ _OPENCODE_FREE_EXCLUDED_MODELS = frozenset(
 
 
 def _catalog_fetcher(normalized: str):
-    """The built-in fetcher for *normalized*, else its profile's ``picker_catalog`` hook, else None."""
+    """The built-in fetcher for *normalized*, else its profile's ``picker_catalog`` hook, else the
+    named-custom resolver for ``custom:<key>`` routes, else None."""
     fetcher = _PROVIDER_CATALOG_FETCHERS.get(normalized)
     if fetcher is not None:
         return fetcher
@@ -1534,7 +1622,11 @@ def _catalog_fetcher(normalized: str):
 
     profile = get_provider_profile(normalized)
     hook = profile.picker_catalog if isinstance(profile, ProviderProfile) else None
-    return (lambda _normalized, force_refresh: hook(force_refresh)) if hook is not None else None
+    if hook is not None:
+        return lambda _normalized, force_refresh: hook(force_refresh)
+    if normalized.startswith("custom:"):
+        return _named_custom_catalog
+    return None
 
 
 def _profile_live_catalog(normalized: str) -> Optional[list[str]]:
@@ -1646,10 +1738,14 @@ def _configured_relay_base_url(provider: str, *, respect_opt_in: bool = True) ->
         from providers import get_provider_profile
 
         profile = get_provider_profile(normalized)
-        # Its own catalog source handles model.base_url; own profile only (a providers: entry resolves to custom's).
+        # Its own catalog source handles model.base_url (including named custom routes, which
+        # resolve their own entry's endpoint and credential).
+        own_profile = (
+            normalized in (getattr(profile, "name", None), *(getattr(profile, "aliases", ()) or ()))
+            or (normalized.startswith("custom:") and getattr(profile, "name", None) == "custom")
+        )
         if respect_opt_in and (normalized in _RELAY_AWARE_CATALOG_FETCHERS or (
-                normalized in (getattr(profile, "name", None), *(getattr(profile, "aliases", ()) or ()))
-                and getattr(profile, "relay_aware_catalog", False))):
+                own_profile and getattr(profile, "relay_aware_catalog", False))):
             return ""
         profile_url = getattr(profile, "base_url", "")
         registry_url = getattr(PROVIDER_REGISTRY.get(normalized), "inference_base_url", "")
@@ -1864,6 +1960,25 @@ def _credential_fingerprint(provider: str) -> str:
     if provider == "anthropic":  # route extra_headers (anthropic-workspace-id) at every endpoint discovery may probe
         from hermes_cli.runtime_provider import anthropic_catalog_headers_identity
         parts.append(anthropic_catalog_headers_identity(_get_model_config_dict()))
+    if provider.startswith("custom:"):
+        named = _named_custom_entry(provider)
+        if named is None:
+            parts.append("named_custom=missing")
+        else:
+            resolved, entry = named
+            key_env = str(entry.get("key_env") or entry.get("api_key_env") or "").strip()
+            parts += [
+                f"named_custom.base_url={resolved.get('base_url', '')}",
+                f"named_custom.api_mode={resolved.get('api_mode') or ''}",
+                "named_custom.headers=" + json.dumps(resolved.get("extra_headers") or {}, sort_keys=True, default=str),
+                f"named_custom.api_key={entry.get('api_key', '')}",
+                f"named_custom.key_env={key_env}",
+                f"named_custom.key_cmd={entry.get('key_cmd', '')}",
+                "named_custom.models=" + json.dumps(entry.get("models"), sort_keys=True, default=str),
+                f"named_custom.discover_models={entry.get('discover_models', True)!r}",
+            ]
+            if key_env:
+                parts.append(f"{key_env}={_provider_env(key_env)}")
     if provider == "ollama":
         provider_cfg = _get_provider_config_dict("ollama")
         key_env = provider_cfg.get("key_env") or provider_cfg.get("api_key_env") or ""

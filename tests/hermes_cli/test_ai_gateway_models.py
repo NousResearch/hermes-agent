@@ -24,6 +24,12 @@ def _mock_urlopen(payload):
     return ctx
 
 
+def _chat_item(mid, pricing=None):
+    """A live-catalog language model with tool-use support."""
+    return {"id": mid, "type": "language", "tags": ["tool-use"],
+            "pricing": pricing or {"input": "0.001", "output": "0.002"}}
+
+
 def _reset_caches():
     models_module._ai_gateway_catalog_cache = None
     models_pricing._pricing_cache.clear()
@@ -90,7 +96,7 @@ def test_fetch_ai_gateway_models_filters_against_live_catalog():
     live_ids = preferred[:3]  # only first three exist live
     payload = {
         "data": [
-            {"id": mid, "pricing": {"input": "0.001", "output": "0.002"}}
+            _chat_item(mid)
             for mid in live_ids
         ]
     }
@@ -101,14 +107,68 @@ def test_fetch_ai_gateway_models_filters_against_live_catalog():
     assert result[0][1] == "recommended"
 
 
+def test_fetch_ai_gateway_models_includes_uncurated_live_models():
+    """Every model the live catalog returns is shown; the curated list only orders them."""
+    _reset_caches()
+    curated_id = VERCEL_AI_GATEWAY_MODELS[0][0]
+    uncurated = "acme/brand-new-model"
+    payload = {
+        "data": [
+            _chat_item(curated_id),
+            _chat_item(uncurated),
+        ]
+    }
+    with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen(payload)):
+        result = fetch_ai_gateway_models(force_refresh=True)
+
+    assert [mid for mid, _ in result] == [curated_id, uncurated]
+
+
+def test_fetch_ai_gateway_models_falls_back_to_disk_cache_on_error():
+    """A failed live fetch returns the last good live list (disk cache), not the static 15."""
+    _reset_caches()
+    curated_id = VERCEL_AI_GATEWAY_MODELS[0][0]
+    uncurated = "acme/brand-new-model"
+    payload = {
+        "data": [
+            _chat_item(curated_id),
+            _chat_item(uncurated),
+        ]
+    }
+    with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen(payload)):
+        first = fetch_ai_gateway_models(force_refresh=True)
+
+    _reset_caches()
+    with patch("hermes_cli.models._urlopen_model_catalog_request", side_effect=OSError("network")):
+        second = fetch_ai_gateway_models(force_refresh=True)
+
+    assert second == first
+
+
+def test_fetch_ai_gateway_models_keeps_only_language_tool_models():
+    """Only language models with tool-use support are shown (per the AI Gateway docs)."""
+    _reset_caches()
+    payload = {
+        "data": [
+            _chat_item("acme/chat"),
+            {"id": "acme/no-tools", "type": "language", "tags": [], "pricing": {"input": "0.001", "output": "0.002"}},
+            {"id": "acme/image", "type": "image", "tags": ["tool-use"], "pricing": {"input": "0.001", "output": "0.002"}},
+        ]
+    }
+    with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen(payload)):
+        result = fetch_ai_gateway_models(force_refresh=True)
+
+    assert [mid for mid, _ in result] == ["acme/chat"]
+
+
 def test_fetch_ai_gateway_models_tags_free_models():
     _reset_caches()
     first_id = VERCEL_AI_GATEWAY_MODELS[0][0]
     second_id = VERCEL_AI_GATEWAY_MODELS[1][0]
     payload = {
         "data": [
-            {"id": first_id, "pricing": {"input": "0.001", "output": "0.002"}},
-            {"id": second_id, "pricing": {"input": "0", "output": "0"}},
+            _chat_item(first_id),
+            _chat_item(second_id, {"input": "0", "output": "0"}),
         ]
     }
     with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen(payload)):
@@ -125,8 +185,8 @@ def test_free_moonshot_model_auto_promoted_to_top_even_if_not_curated():
     unlisted_free_moonshot = "moonshotai/kimi-coder-free-preview"
     payload = {
         "data": [
-            {"id": first_curated, "pricing": {"input": "0.001", "output": "0.002"}},
-            {"id": unlisted_free_moonshot, "pricing": {"input": "0", "output": "0"}},
+            _chat_item(first_curated),
+            _chat_item(unlisted_free_moonshot, {"input": "0", "output": "0"}),
         ]
     }
     with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen(payload)):
@@ -141,8 +201,8 @@ def test_paid_moonshot_does_not_get_auto_promoted():
     first_curated = VERCEL_AI_GATEWAY_MODELS[0][0]
     payload = {
         "data": [
-            {"id": first_curated, "pricing": {"input": "0.001", "output": "0.002"}},
-            {"id": "moonshotai/some-paid-variant", "pricing": {"input": "0.001", "output": "0.002"}},
+            _chat_item(first_curated),
+            _chat_item("moonshotai/some-paid-variant"),
         ]
     }
     with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen(payload)):

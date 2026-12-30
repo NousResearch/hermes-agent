@@ -28,6 +28,7 @@ from tools.mcp import runtime as _lifecycle
 from tools.mcp import runtime as _loop
 from tools.mcp import runtime as _runtime
 from tools.mcp import transport as _config
+from tools.mcp.config_values import configured_args
 from tools.mcp.models import (
     MCPRuntimeStore,
     _caller_policy_key,
@@ -496,7 +497,7 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
     N-process spawn burst (RAM/CPU spike, EMFILE risk) on every backend boot.
     """
     stdio_specs = [
-        (cfg["command"], _config._configured_args(cfg))
+        (cfg["command"], configured_args(cfg))
         for cfg in new_servers.values()
         if isinstance(cfg, dict) and cfg.get("command")
     ]

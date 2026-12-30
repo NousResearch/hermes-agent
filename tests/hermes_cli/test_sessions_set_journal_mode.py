@@ -5,6 +5,7 @@ open never live-downgrades; this command is the sanctioned offline path and must
 process holds the file — or while it cannot prove the file is quiet at all.
 """
 import argparse
+from contextlib import closing
 import sqlite3
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import pytest
 
 from hermes_cli.sessions_cmd import cmd_sessions
 from persistence.sqlite.admin._doctor import _refusal
+from sqlite_support import apply_wal_with_fallback, is_sqlite_wal_reset_vulnerable
 
 
 def _wal_store(path):
@@ -113,3 +115,29 @@ def test_set_journal_mode_reports_unusable_db_paths_without_a_traceback(kind, tm
 
     assert cmd_sessions(_args("delete", db=str(bad))) == 1
     assert "✗" in capsys.readouterr().out
+
+@pytest.mark.parametrize(("configured", "target", "message"), [
+    ("delete", "wal", "normal opens keep an existing WAL database in WAL"),
+    ("wal", "delete", "the next open may enable WAL again if supported"),
+])
+def test_set_journal_mode_explains_what_the_next_open_can_do(
+    configured, target, message, tmp_path, monkeypatch, capsys
+):
+    if is_sqlite_wal_reset_vulnerable():
+        pytest.skip("this SQLite cannot enable WAL through Hermes")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(f"database:\n  journal_mode: {configured}\n")
+    db = tmp_path / "state.db"
+    if target == "delete":
+        _wal_store(db)
+    else:
+        with closing(sqlite3.connect(db, isolation_level=None)) as conn:
+            conn.execute("CREATE TABLE t(x)")
+            conn.execute("INSERT INTO t VALUES (1), (2), (3)")
+
+    assert cmd_sessions(_args(target, force=False)) == 0
+    assert message in capsys.readouterr().out
+    assert db.read_bytes()[18:20] == (b"\x02\x02" if target == "wal" else b"\x01\x01")
+    with closing(sqlite3.connect(db, isolation_level=None)) as conn:
+        assert apply_wal_with_fallback(conn) == "wal"
+        assert conn.execute("SELECT count(*) FROM t").fetchone()[0] == 3

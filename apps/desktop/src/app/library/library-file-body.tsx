@@ -1,6 +1,11 @@
 import { type SyntheticEvent, useEffect, useMemo, useRef, useState } from 'react'
 
-import { MarkdownPreview, pdfDataUrlToBlob, PreviewSelectAllScroller, SourceView } from '@/app/chat/right-rail/preview-file'
+import {
+  MarkdownPreview,
+  pdfDataUrlToBlob,
+  PreviewSelectAllScroller,
+  SourceView
+} from '@/app/chat/right-rail/preview-file'
 import { Button } from '@/components/ui/button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -106,9 +111,7 @@ function useItemFile<T>({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>, re
 
     setState({ error: null, value: null })
     pathHere(path, origin)
-      .then(here =>
-        here ? reader.disk(here) : readItemFile(path, { owner, sessionId: item.sessionId }, reader.owner)
-      )
+      .then(here => (here ? reader.disk(here) : readItemFile(path, { owner, sessionId: item.sessionId }, reader.owner)))
       .then(
         value => live && setState({ error: null, value }),
         error => live && setState({ error: error instanceof Error ? error.message : String(error), value: null })
@@ -330,7 +333,9 @@ function MediaBody({ chat, item, kind, onOpenExternal }: FileBodyProps) {
 
     pathHere(item.value, origin)
       .then(here =>
-        here ? mediaStreamUrl(here) : resolveMediaPlaybackSrc(item.value, { connectionId, profile }, item.sessionId, true)
+        here
+          ? mediaStreamUrl(here)
+          : resolveMediaPlaybackSrc(item.value, { connectionId, profile }, item.sessionId, true)
       )
       .then(
         src => live && setMedia({ failed: !src, src }),

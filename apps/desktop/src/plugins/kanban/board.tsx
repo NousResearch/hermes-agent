@@ -106,7 +106,8 @@ import {
   shortId,
   useDefaultAssignee,
   useKanban,
-  useOrchestration
+  useOrchestration,
+  useProfileLabel
 } from './ui'
 
 // ── optimistic board edits (reconciled by the follow-up refresh) ─────────────
@@ -168,6 +169,8 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
   const attached = task.assignee || (task.status === 'ready' ? fallback : task.status === 'triage' ? orchestrator : '')
 
   const meta = columnMeta(task.status)
+  const label = useProfileLabel()
+  const attachedLabel = label(attached)
 
   return (
     <div className="flex items-center gap-2 whitespace-nowrap text-[0.625rem] text-(--ui-text-tertiary)">
@@ -179,22 +182,22 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
             task.status === 'review'
               ? k.reviewChecking
               : task.assignee
-                ? k.attachedTip(attached)
+                ? k.attachedTip(attachedLabel)
                 : task.status === 'triage'
-                  ? k.orchestratorTip(attached)
-                  : k.autoAssignTip(attached)
+                  ? k.orchestratorTip(attachedLabel)
+                  : k.autoAssignTip(attachedLabel)
           }
         >
           <span className="inline-flex min-w-0 cursor-help items-center gap-1 font-medium" style={{ color: meta.tone }}>
-            <Avatar name={attached} size="1.125rem" />
+            <Avatar label={attachedLabel} name={attached} size="1.125rem" />
             <span className="truncate">
               {!task.assignee && '→ '}
-              {attached}
+              {attachedLabel}
             </span>
           </span>
         </Tip>
       ) : task.assignee ? (
-        <Avatar name={task.assignee} size="1.125rem" />
+        <Avatar label={label(task.assignee)} name={task.assignee} size="1.125rem" />
       ) : null}
       {arc === 'running' && (
         <Tip label={k.arcRunning}>
@@ -382,6 +385,7 @@ function Column({
   const label = columnLabel(k, column.name)
   const locked = isLockedTarget(column.name)
   const byProfile = useValue($lanesByProfile)
+  const profileLabel = useProfileLabel()
 
   // The dashboard's "lanes by profile": sub-group Running by assignee so a
   // fleet's in-flight work reads per-worker. Null = flat (off, or trivial).
@@ -484,8 +488,8 @@ function Column({
           ? lanes.map(([assignee, tasks]) => (
               <div className="flex flex-col gap-2" key={assignee}>
                 <div className="flex items-center gap-1.5 px-1 pt-1 text-[0.625rem] text-(--ui-text-quaternary)">
-                  {assignee !== UNASSIGNED_LANE && <Avatar name={assignee} size="0.875rem" />}
-                  {assignee}
+                  {assignee !== UNASSIGNED_LANE && <Avatar label={profileLabel(assignee)} name={assignee} size="0.875rem" />}
+                  {assignee === UNASSIGNED_LANE ? assignee : profileLabel(assignee)}
                   <span className="tabular-nums">{tasks.length}</span>
                 </div>
                 {tasks.map(task => (
@@ -603,6 +607,7 @@ function NewTaskDialog({
   const qc = useQueryClient()
   const scope = useKanbanScope()
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
+  const profileLabel = useProfileLabel()
   // Title-only creates must RUN: "auto" resolves to the orchestration default
   // (ultimately the active profile), applied at create time. Never silently
   // unassigned — parking a card is the explicit choice, not the default.
@@ -795,12 +800,12 @@ function NewTaskDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={NO_PARENT}>{k.defaultOption(resolvedDefault)}</SelectItem>
+                <SelectItem value={NO_PARENT}>{k.defaultOption(profileLabel(resolvedDefault))}</SelectItem>
                 {(roster?.profiles ?? [])
                   .filter(profile => profile.name !== resolvedDefault)
                   .map(profile => (
                     <SelectItem key={profile.name} value={profile.name}>
-                      {profile.name}
+                      {profileLabel(profile.name)}
                     </SelectItem>
                   ))}
                 <SelectItem value={PARKED}>{k.parkedOption}</SelectItem>
@@ -927,6 +932,7 @@ function FilterMenu({
   const k = useKanban()
   const active = Boolean(assignee || tenant || archived)
   const lanesByProfile = useValue($lanesByProfile)
+  const profileLabel = useProfileLabel()
 
   const check = (on: boolean) => (on ? <Codicon className="ml-auto" name="check" size="0.8rem" /> : null)
 
@@ -949,8 +955,8 @@ function FilterMenu({
         </DropdownMenuItem>
         {board.assignees.map(name => (
           <DropdownMenuItem key={name} onSelect={() => onAssignee(name)}>
-            <Avatar name={name} size="0.875rem" />
-            {name}
+            <Avatar label={profileLabel(name)} name={name} size="0.875rem" />
+            {profileLabel(name)}
             {check(assignee === name)}
           </DropdownMenuItem>
         ))}
@@ -1007,6 +1013,7 @@ function SelectionBar({
   const qc = useQueryClient()
   const scope = useKanbanScope()
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
+  const profileLabel = useProfileLabel()
 
   const finish = (failed: Array<{ error?: string; id: string }>) => {
     void rereadBoards(scope)
@@ -1085,8 +1092,8 @@ function SelectionBar({
                 key={profile.name}
                 onSelect={() => bulk.mutate({ assignee: profile.name, reclaim_first: true })}
               >
-                <Avatar name={profile.name} size="0.875rem" />
-                {profile.name}
+                <Avatar label={profileLabel(profile.name)} name={profile.name} size="0.875rem" />
+                {profileLabel(profile.name)}
               </DropdownMenuItem>
             ))}
             <DropdownMenuSeparator />

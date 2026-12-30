@@ -84,7 +84,8 @@ import {
   shortId,
   StatusMenu,
   useDefaultAssignee,
-  useKanban
+  useKanban,
+  useProfileLabel
 } from './ui'
 
 /**
@@ -94,7 +95,11 @@ import {
  * prose with the payload folded in; unknown kinds fall back to kind + compact
  * key=value detail so new backend events still say something.
  */
-function eventText(event: KanbanEvent, k: KanbanText): { detail?: string; label: string } {
+function eventText(
+  event: KanbanEvent,
+  k: KanbanText,
+  labelOf: (id?: null | string) => string
+): { detail?: string; label: string } {
   let p: Record<string, unknown> = {}
 
   if (typeof event.payload === 'string' && event.payload) {
@@ -121,7 +126,7 @@ function eventText(event: KanbanEvent, k: KanbanText): { detail?: string; label:
 
   switch (event.kind) {
     case 'created':
-      return { label: k.evtCreated(col('status') ?? '', str('assignee') ?? '') }
+      return { label: k.evtCreated(col('status') ?? '', labelOf(str('assignee'))) }
     case 'status': {
       const reason = str('reason')
 
@@ -134,11 +139,11 @@ function eventText(event: KanbanEvent, k: KanbanText): { detail?: string; label:
     case 'assigned': {
       const assignee = str('assignee')
 
-      return { label: assignee ? k.evtAssignedTo(assignee) : k.evtUnassigned }
+      return { label: assignee ? k.evtAssignedTo(labelOf(assignee)) : k.evtUnassigned }
     }
 
     case 'commented':
-      return { label: k.evtCommentBy(str('author') ?? k.someone) }
+      return { label: k.evtCommentBy(labelOf(str('author')) || k.someone) }
 
     case 'claimed':
       return { label: str('source_status') === 'review' ? k.evtClaimedReview : k.evtClaimedWorker }
@@ -308,6 +313,7 @@ function AssigneeMenu({
   const k = useKanban()
   const scope = useKanbanScope()
   const { data: roster } = useQuery({ queryKey: profilesKey(scope), queryFn: fetchProfiles, staleTime: 60_000 })
+  const labelOf = useProfileLabel()
 
   return (
     <DropdownMenu>
@@ -318,8 +324,8 @@ function AssigneeMenu({
         >
           {current ? (
             <>
-              <Avatar name={current} size="0.875rem" />
-              <span className="truncate">{current}</span>
+              <Avatar label={labelOf(current)} name={current} size="0.875rem" />
+              <span className="truncate">{labelOf(current)}</span>
             </>
           ) : (
             <span className="text-(--ui-text-quaternary)">{k.unassigned}</span>
@@ -330,8 +336,8 @@ function AssigneeMenu({
       <DropdownMenuContent align="start">
         {(roster?.profiles ?? []).map(profile => (
           <DropdownMenuItem key={profile.name} onSelect={() => onReassign(profile.name)}>
-            <Avatar name={profile.name} size="0.875rem" />
-            {profile.name}
+            <Avatar label={labelOf(profile.name)} name={profile.name} size="0.875rem" />
+            {labelOf(profile.name)}
             {profile.name === current && <Codicon className="ml-auto" name="check" size="0.8rem" />}
           </DropdownMenuItem>
         ))}
@@ -701,6 +707,7 @@ function FeedTabs({
   running: boolean
 }) {
   const k = useKanban()
+  const labelOf = useProfileLabel()
   const [tab, setTab] = useState<'activity' | 'comments' | 'log' | 'runs'>('comments')
 
   const hasLog = !!log?.exists && !!log.content
@@ -734,7 +741,7 @@ function FeedTabs({
               {detail.comments.map(comment => (
                 <li className="flex flex-col gap-0.5" key={comment.id}>
                   <div className="flex items-baseline gap-2 text-[0.75rem]">
-                    <span className="font-medium text-(--ui-text-secondary)">{comment.author}</span>
+                    <span className="font-medium text-(--ui-text-secondary)">{labelOf(comment.author)}</span>
                     <span className="text-[0.625rem] text-(--ui-text-quaternary)">{ago(comment.created_at)}</span>
                   </div>
                   <TaskMarkdown text={comment.body} />
@@ -749,7 +756,7 @@ function FeedTabs({
         <ScrollFade deps={detail.events.length} max="7rem">
           <ul className="flex flex-col gap-1">
             {detail.events.map(event => {
-              const { detail: extra, label } = eventText(event, k)
+              const { detail: extra, label } = eventText(event, k, labelOf)
 
               return (
                 <li className="flex items-baseline gap-2 text-[0.6875rem]" key={event.id}>
@@ -778,7 +785,7 @@ function FeedTabs({
                     <Badge size="xs" variant={failed ? 'destructive' : 'muted'}>
                       {run.outcome ?? run.status}
                     </Badge>
-                    {run.profile && <span className="text-(--ui-text-tertiary)">{run.profile}</span>}
+                    {run.profile && <span className="text-(--ui-text-tertiary)">{labelOf(run.profile)}</span>}
                     {duration(run.started_at, run.ended_at) && (
                       <span className="text-(--ui-text-quaternary)">{duration(run.started_at, run.ended_at)}</span>
                     )}
@@ -858,6 +865,7 @@ export function TaskDrawer({
   const task = detail?.task
   const running = task?.status === 'running'
   const defaultAssignee = useDefaultAssignee()
+  const labelOf = useProfileLabel()
 
   const { data: log } = useQuery({
     enabled: query => !!id && routedToScope(query),
@@ -1162,7 +1170,7 @@ export function TaskDrawer({
                       </MetaRow>
                     ) : null
                   )}
-                {task.created_by && <MetaRow label={k.metaCreatedBy}>{task.created_by}</MetaRow>}
+                {task.created_by && <MetaRow label={k.metaCreatedBy}>{labelOf(task.created_by)}</MetaRow>}
                 {ago(task.created_at) && <MetaRow label={k.metaCreated}>{ago(task.created_at)}</MetaRow>}
                 {running && task.worker_pid ? <MetaRow label={k.metaWorkerPid}>{task.worker_pid}</MetaRow> : null}
                 <EstimateSection id={task.id} />

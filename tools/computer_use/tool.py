@@ -656,6 +656,7 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``approval.gate``'s shared gate,
     so a computer_use grant is one store entry like any terminal pattern. Scope key ``cua:<action>:<mode>``:
     foreground delivery is a visible focus change, so a background ``session`` grant must NOT cover it (#67052).
+    The clipboard is asked every time: what it holds changes, so no saved grant can speak for the next secret.
     """
     from approval.gate import _run_approval_gate
 
@@ -667,7 +668,7 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
         subject=f"computer_use `{action}` requires approval", noun="desktop actions",
         advice="Find an alternative approach that avoids driving the desktop.",
         autoapprove_log_prefix="computer_use action in non-interactive non-gateway context",
-        fail_closed_when_no_human=True,
+        fail_closed_when_no_human=True, once_only=action.startswith("clipboard_"),
         no_human_block_message=(f"BLOCKED: computer_use `{action}` requires approval but no interactive user or "
                                 "gateway is present to approve it."),
     )

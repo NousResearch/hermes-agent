@@ -37,6 +37,16 @@ def test_nobody_to_ask_means_the_clipboard_and_menus_stay_untouched(monkeypatch,
     assert _handle(monkeypatch, backend, args)["ok"] is True and len(backend.calls) == 1
 
 
+def test_a_saved_approval_never_covers_the_clipboard(monkeypatch):
+    for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE", "HERMES_CRON_SESSION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("approval.gate.is_approved", lambda session_key, pattern_key: True)
+    backend = _Desk()
+    for args in ({"action": "clipboard_read"}, {"action": "clipboard_write", "text": "x"}):
+        assert "BLOCKED" in _handle(monkeypatch, backend, args)["error"] and backend.calls == []
+    assert _handle(monkeypatch, backend, MENU)["ok"] is True  # other actions keep their saved approvals
+
+
 def test_shell_text_blocked_in_type_cannot_go_through_the_clipboard(monkeypatch):
     monkeypatch.setattr(tool, "_request_approval", lambda action, a: None)
     backend = _Desk()

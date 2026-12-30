@@ -64,7 +64,7 @@ def _format_live_review_output(sid: str, session: Optional[dict], arg: str) -> s
         with _session_profile_runtime_scope(session):
             result = start_review(agent, snapshot, arg or "")
     except ValueError as exc:
-        return str(exc)
+        return safe_error_text(exc)
     except Exception as exc:
         return f"/review failed to start: {safe_error_text(exc)}"
     finally:

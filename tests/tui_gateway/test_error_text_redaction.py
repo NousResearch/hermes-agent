@@ -150,6 +150,34 @@ def test_failed_side_agent_hides_the_credential(client, session):
     assert text.startswith("error: 401 for key") and BODY not in text
 
 
+@pytest.mark.parametrize("result, shown", [
+    ({"failed": True, "final_response": FORMS["url query"]}, False),
+    ({"failed": True, "partial": True, "final_response": FORMS["url query"]}, True),
+    ({"final_response": FORMS["url query"]}, True),
+], ids=["failed", "partial", "answered"])
+def test_only_a_failed_side_agent_reply_is_masked(client, monkeypatch, result, shown):
+    from agent import background_review, side_question
+
+    fork = types.SimpleNamespace(run_conversation=lambda **_k: result)
+    monkeypatch.setattr(background_review, "build_cache_parity_fork", lambda *_a, **_k: (fork, {}, False))
+    monkeypatch.setattr(background_review, "release_cache_parity_fork", lambda *_a, **_k: None)
+    texts = {"background": server._final_response_text(result), "btw": side_question._answer_via_fork(None, "why?", [])}
+
+    assert all(text.startswith("401 for url") for text in texts.values()), texts
+    assert [BODY in text for text in texts.values()] == [shown, shown]
+
+
+@pytest.mark.parametrize("error", [ValueError, RuntimeError])  # start_review reports a refused start as ValueError
+def test_failed_review_start_hides_the_credential(client, session, monkeypatch, error):
+    def fail(*_a, **_k):
+        raise error(LEAK)
+
+    session["agent"] = types.SimpleNamespace(_session_messages=[])
+    monkeypatch.setattr("agent.review_engine.start_review", fail)
+    text = server._format_live_review_output("sid", session, "")
+    assert "401 for key" in text and BODY not in text
+
+
 def test_failed_commands_and_model_switch_hide_the_credential(client, session, monkeypatch):
     def fail(*_a, **_k):
         raise RuntimeError(LEAK)
@@ -159,7 +187,6 @@ def test_failed_commands_and_model_switch_hide_the_credential(client, session, m
     session["history"] = [{"role": "user", "content": "hi"}]
     session["pending_model_switch"] = {"raw": "m2"}
     session["agent_ready"].set()
-    monkeypatch.setattr("agent.review_engine.start_review", fail)
     monkeypatch.setattr(server, "_dispatch_plugin_in_profile_scope", fail)
     monkeypatch.setattr(server, "_apply_model_switch", fail)
     monkeypatch.setattr(server, "_session_info", lambda *_a, **_k: {"model": "m"})
@@ -169,7 +196,6 @@ def test_failed_commands_and_model_switch_hide_the_credential(client, session, m
         "model switch": next(f["params"]["payload"]["text"] for f in client.frames
                              if f["params"]["type"] == "notification.show"),
         "plugin command": server.handle_request(slash)["result"]["output"],
-        "review": server._format_live_review_output("sid", session, ""),
         "refine": server._format_live_refine_output("sid", session, ""),
     }
     assert all("401 for key" in text for text in shown.values()), shown

@@ -160,6 +160,9 @@ def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[di
         answer = (result or {}).get("final_response", "") or ""
         if not answer and result and result.get("error"):
             raise RuntimeError(str(result["error"]))
+        if result and result.get("failed") and not result.get("partial"):
+            from agent.redact import redact_for_egress
+            answer = redact_for_egress(answer, urls=True, keep_phone_numbers=True)  # the provider's own error text
         return answer.strip()
     finally:
         clear_thread_tool_whitelist()

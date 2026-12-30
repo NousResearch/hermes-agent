@@ -99,7 +99,12 @@ export function useDiskConflict(options: {
     }
 
     const next = { baseline: disk?.text ?? '', draft: merged }
-    mergesRef.current.push({ after: next, before: { baseline, draft: draftRef.current } })
+
+    // The other program may have written exactly this text: then there is no edit to undo.
+    if (merged !== draftRef.current) {
+      mergesRef.current.push({ after: next, before: { baseline, draft: draftRef.current } })
+    }
+
     // Before the edit: its change event compares the draft with the baseline.
     baselineRef.current = next.baseline
     editorRef.current.applyText(merged)
@@ -121,7 +126,11 @@ export function useDiskConflict(options: {
     onChange(value)
   }
 
-  return { conflict, editorRef, keepBoth, raiseConflict, savingRef, setConflict, trackMerges }
+  const forgetMerges = () => {
+    mergesRef.current = []
+  }
+
+  return { conflict, editorRef, forgetMerges, keepBoth, raiseConflict, savingRef, setConflict, trackMerges }
 }
 
 export function DiskConflictNotice({ conflict, onDiscard, onKeepBoth, onOverwrite }: {

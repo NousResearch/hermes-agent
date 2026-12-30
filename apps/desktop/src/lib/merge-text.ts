@@ -129,22 +129,24 @@ export function lineChanges(from: string, to: string): LineChange[] | null {
   return spans?.map(span => ({ from: span.fromA, lines: b.slice(span.fromB, span.toB), to: span.toA })) ?? null
 }
 
-/** How many of `lines` from `at` on, stepping by `step`, repeat `block`: as a whole, or its last line alone. */
+/** How many of `lines` from `at` on, stepping by `step`, go on repeating the near end of `block`: its last
+ *  lines when stepping forward, its first when stepping back. Any number of them counts, because a change can
+ *  hold a repeated part beside an unrelated edit. */
 function repeats(lines: string[], at: number, step: 1 | -1, block: string[]): number {
-  const nth = (index: number) => block.at(step === 1 ? index % block.length : -1 - (index % block.length))
-  const edge = block.at(step === 1 ? -1 : 0)
-  let whole = 0
-  let alone = 0
+  let longest = 0
 
-  while (block.length > 0 && lines[at + whole * step] === nth(whole)) {
-    whole++
+  // Two rounds of the longest part already show how every shorter one goes on.
+  for (let size = 1; size <= block.length && longest < 2 * block.length; size++) {
+    let count = 0
+
+    while (lines[at + count * step] === block.at(step === 1 ? (count % size) - size : size - 1 - (count % size))) {
+      count++
+    }
+
+    longest = Math.max(longest, count)
   }
 
-  while (block.length > 0 && lines[at + alone * step] === edge) {
-    alone++
-  }
-
-  return Math.max(whole, alone)
+  return longest
 }
 
 /** Every line a change may be said to touch. In a run of equal lines (closing braces, blank lines) nobody

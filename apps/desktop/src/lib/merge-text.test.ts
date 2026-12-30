@@ -63,6 +63,8 @@ it.each<[string, string, string, string, null | string]>([
   ['a line moved to two places', 'x\na\nb\nc\nd\n', 'a\nb\nc\nd\nx\n', 'a\nb\nx\nc\nd\n', null],
   ['a line moved here and removed there', 'x\na\nb\nc\nd\n', 'a\nb\nc\nd\nx\n', 'a\nT\nc\nd\n', null],
   ['one of several equal lines removed on both sides', 'run\n}\n}\n}\n\nend\n', 'M\n}\n}\n\nend\n', 'run\n}\n}\n\nT\n', null],
+  ['one pair added on both sides beside other edits', 's\np\nw\ne\n', 's\np\nw\np\nw\nM\n', 'T\np\nw\np\nw\ne\n', null],
+  ['one pair removed on both sides beside other edits', 's\np\nw\np\nw\ne\n', 's\np\nw\nM\n', 'T\np\nw\ne\n', null],
   ['the same new text', 'a\nb\n', 'M\nb\n', 'M\nb\n', 'M\nb\n'],
   ['no final newline', 'a\nb\nc', 'a\nb\nM', 'T\nb\nc', 'T\nb\nM'],
   ['appending to a file without a final newline', 'a\nb\nc', 'M\nb\nc', 'a\nb\nc\nT\n', 'M\nb\nc\nT\n'],

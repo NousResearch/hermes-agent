@@ -90,6 +90,16 @@ it('offers only the two old choices once the changes touch, also when that happe
   expect(editor.state.doc.toString()).toBe('a\nb\nc\nmine')
 })
 
+it('settles the question when the other program wrote exactly the same text', async () => {
+  const editor = await editWhileDiskChanges('a\nb\n', 'a\nb\nmine')
+  fireEvent.click(await button(/Keep both/))
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+
+  act(() => editor.dispatch({ changes: { from: 0, insert: 'more ' } }))
+  fireEvent.click(await button(/Save/))
+  await waitFor(() => expect(disk).toBe('more a\nb\nmine'))
+})
+
 it.each([
   ['deleted', null],
   ['binary', 'T\0\nb\nc\n'],

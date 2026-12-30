@@ -372,6 +372,64 @@ def test_a_caller_that_joined_a_read_made_with_a_cached_old_token_reads_for_itse
     assert wire.requests == [("a", PORTAL_1), ("b", PORTAL_1)]
 
 
+def test_session_usage_does_not_show_its_own_retry_once_a_newer_read_overtook_it(wire, monkeypatch):
+    """The poll joined a read of another account, so it reads for itself. It is still a poll: what it shows is
+    checked like any other poll's answer, in what is left of the one wait."""
+    from hermes_cli import auth
+    clock = _hand_clock(monkeypatch)
+    home = get_hermes_home()
+    _persist_login(home, "a")
+    _fetch(10)  # the resolver now holds account A's token
+    _persist_login(home, "b")
+    wire.requests.clear()
+    (sid,) = _live_sessions(1, monkeypatch, "account")
+    waiting = _record_waiters(monkeypatch)
+    budgets: list[float] = []
+    real_fetch = account_usage_nous._fetch_portal_account
+
+    def recording_fetch(timeout, **kwargs):
+        budgets.append(timeout)
+        return real_fetch(timeout, **kwargs)
+
+    monkeypatch.setattr(account_usage_nous, "_fetch_portal_account", recording_fetch)
+    poller, release_poll = _start_held_poll(wire)
+    shown: list[str] = []
+    joiner = threading.Thread(name="joiner", target=lambda: shown.append(_credits_text(sid)))
+    joiner.start()
+    wait_until(lambda: "joiner" in waiting, what="session.usage waits on the poll in flight")
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    release_retry = wire.hold = threading.Event()
+    release_poll.set()
+    wait_until(lambda: len(wire.requests) == 2, what="the retry is on the wire, with $77.77")
+    clock.now += 4
+    wire.balances["b"] = 80.0
+    assert _total(_fetch(10)) == 80.0
+    release_retry.set()
+    poller.join(10)
+    joiner.join(10)
+    assert "$80.00" in shown[0], shown
+    assert "$77.77" not in shown[0], shown
+    assert budgets == [10, 10, 6]  # the poll, its retry, and the remembered read, all in the first wait
+    assert _total(_fetch(10, max_age=60)) == 80.0
+    assert wire.requests == [("a", PORTAL_1), ("b", PORTAL_1), ("b", PORTAL_1)]
+
+
+def test_an_explicit_fresh_read_answers_with_what_it_read(wire):
+    _persist_login(get_hermes_home(), "a")
+    release = wire.hold = threading.Event()
+    answers: list[float] = []
+    fresh = threading.Thread(target=lambda: answers.append(_total(_fetch(10))))
+    fresh.start()
+    wait_until(lambda: wire.requests, what="the fresh read is on the wire")
+    wire.balances["a"] = 80.0
+    assert _total(_fetch(10)) == 80.0
+    release.set()
+    fresh.join(10)
+    assert answers == [30.34]
+    assert _total(_fetch(10, max_age=60)) == 80.0
+    assert len(wire.requests) == 2
+
+
 # ── a read that something newer has overtaken ────────────────────────────────────────────────────
 
 @MODES

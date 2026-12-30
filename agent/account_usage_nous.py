@@ -241,8 +241,8 @@ def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False, ma
     since an older one may be stuck) instead of starting another, so, while reads succeed, any number of
     callers cost one portal request per ``max_age`` for each account and read mode, plus one per mode when a
     read shows that the account changed. A poll reads again, within what is left of its ``timeout``, when the
-    read it joined turns out to belong to another account, or when its answer has been overtaken meanwhile
-    (``PortalReads.is_obsolete``). A failure is no account's data and is shared.
+    read it joined turns out to belong to another account, or when its answer, that second read's included, has
+    been overtaken meanwhile (``PortalReads.is_obsolete``). A failure is no account's data and is shared.
 
     ``timeout`` covers the whole call: also saying who is signed in, which can wait on the config lock."""
     from hermes_cli.nous_account import get_nous_portal_account_info, stored_token_account_info
@@ -265,7 +265,8 @@ def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False, ma
     account = _wait(future, left())
     answered: Optional[PortalRead] = getattr(account, "portal_read", None)
     if joined and getattr(account, "source", None) != "error" and (answered is None or answered.identity != identity):
-        return _fetch_portal_account(left(), stored_token_only=stored_token_only)
+        account = _fetch_portal_account(left(), stored_token_only=stored_token_only)
+        answered = getattr(account, "portal_read", None)
     if answered is not None and READS.is_obsolete(answered):
         return _fetch_portal_account(left(), stored_token_only=stored_token_only, max_age=max_age)
     return account

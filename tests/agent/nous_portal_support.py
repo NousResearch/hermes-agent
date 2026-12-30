@@ -194,11 +194,14 @@ def _persist_login(home, user: str, portal_url: str = PORTAL_1) -> str:
 
 
 class _Wire:
-    """The portal's answers: ``balances`` by user. ``hold`` keeps the next request from ending, and its answer
+    """The portal's answers: ``balances`` by user, and today's allowance on a window plan (``used_bp``, None for
+    any other plan). ``hold`` keeps the next request from ending, and its answer
     is the balance from when it was sent."""
 
     def __init__(self) -> None:
         self.balances = {"a": 30.34, "b": 77.77}
+        self.used_bp: int | None = None
+        self.resets_at_ms = int(time.time() * 1000) + 3_600_000
         self.requests: list[tuple[str, str | None]] = []  # (user of the token, portal)
         self.hold: threading.Event | None = None
 
@@ -206,6 +209,8 @@ class _Wire:
         from hermes_cli.auth_constants import _decode_jwt_claims
         user = _decode_jwt_claims(access_token)["sub"]
         total = self.balances.get(user, 1.0)
+        window = None if self.used_bp is None else {"gauges": [
+            {"id": "day", "scope": "all", "label": "today", "used_bp": self.used_bp, "resets_at_ms": self.resets_at_ms}]}
         hold, self.hold = self.hold, None
         self.requests.append((user, portal_base_url))
         if hold is not None:
@@ -214,7 +219,7 @@ class _Wire:
                 "paid_service_access": {"allowed": True, "subscription_credits_remaining": 0.0,
                                         "effective_at_ms": 1_000 + len(self.requests),  # moves with every request
                                         "purchased_credits_remaining": total, "total_usable_credits": total},
-                "subscription": {"plan": "Pro", "current_period_end": "2026-07-01"}}
+                "subscription": {"plan": "Pro", "current_period_end": "2026-07-01"}, "usage_window": window}
 
 
 @pytest.fixture

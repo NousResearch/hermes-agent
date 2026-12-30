@@ -34,6 +34,7 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.login_files import is_home_secret_file, mask_unfinished_fields
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redact_credential_stores import (
@@ -1400,6 +1401,7 @@ def _redact_userinfo_passwords(text: str) -> str:
 def _redact_credential_store_lines(text: str, *, mask_nonreusable: bool) -> str:
     """``secret_file``-only credential-store pass (agent/redact_credential_stores.py)."""
     mask = _mask_token_nonreusable if mask_nonreusable else _mask_token
+    text = mask_unfinished_fields(text, _mask_token_nonreusable, _is_numeric_secret_key)
     return redact_credential_store_lines(text, mask, lambda k, v: _should_redact_assignment(k, v, check_keyword=True))
 
 
@@ -1686,10 +1688,7 @@ def _is_secret_file_arg(arg: str) -> bool:
         return True
     if parts[-1] in HOME_CREDENTIAL_FILES or parts[-2:] in ([".aws", "credentials"], [".aws", "config"]):
         return True
-    # ``config.yaml`` plus the ``config.yaml.good.<stamp>`` / ``.corrupt.<stamp>`` copies Hermes
-    # writes under ``backups/config/`` — same contents, same secrets.
-    if parts[-1] not in ("config.yaml", "auth.json", "auth.json.corrupt", ".anthropic_oauth.json") \
-            and not parts[-1].startswith(("config.yaml.good.", "config.yaml.corrupt.")):
+    if not is_home_secret_file(parts):
         return False
     return hermes_home or ".hermes" in parts[:-1] or _is_under_hermes_home(path)
 

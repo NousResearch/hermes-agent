@@ -10,6 +10,7 @@ older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topi
 - ``process_env``: tells commands that print a running process's environment (``ps e``, ``/proc/<pid>/environ``).
 - ``exact_stream``: masks registered exact secret values (vault, secret sources, the sudo
   password) in output as it streams, before any output cap can cut a value in two.
+- ``login_files``: names the credential files of a Hermes home and masks a field in them that has no end.
 - ``prefix_matcher``: compiles the key-prefix patterns.
 - ``gates``: the exact pre-gates that skip a pattern which cannot match a text.
 - ``tool_results``: masks known key formats in the result of an MCP, web, browser or plugin tool,

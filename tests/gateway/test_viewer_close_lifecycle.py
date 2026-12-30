@@ -92,6 +92,95 @@ async def test_last_viewer_close_commits_memory_and_finalizes_on_the_owner(tmp_p
         'session_id': 'chat', 'platform': 'cli', 'reason': 'cli_close', 'session_key': route})]
 
 
+@pytest.fixture
+def sudo_asks(monkeypatch):
+    """``sudo_asks(route)`` prepares one sudo command in that session: whether it asked for the password."""
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from terminal_backends import sudo
+    from tools import terminal_tool
+    monkeypatch.delenv('SUDO_PASSWORD', raising=False)
+    monkeypatch.delenv('HERMES_INTERACTIVE', raising=False)
+    monkeypatch.setattr(sudo, '_sudo_password_cache', {})
+    asked = []
+    terminal_tool.set_sudo_password_callback(lambda: asked.append(1) or 'typed-sudo-TEST')
+
+    def run(route):
+        asked.clear()
+        tokens = set_session_vars(session_key=route)
+        try:
+            sudo._transform_sudo_command('sudo true')
+        finally:
+            clear_session_vars(tokens)
+        return bool(asked)
+
+    yield run
+    terminal_tool.set_sudo_password_callback(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason', ['cli_close', 'new_session', 'tui_close', 'ws_orphan_reap'])
+async def test_the_last_close_forgets_the_typed_sudo_password(tmp_path, monkeypatch, sudo_asks, reason):
+    from approval.gate import enable_session_yolo, is_session_yolo_enabled
+    monkeypatch.setattr('approval.gate._session_yolo', set())
+    db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    viewer, subscription = await _open(db, authority, tmp_path)
+    other = _viewer(authority, tmp_path)
+    second = await _call(other, 'session.resume', session_id='chat')
+    route = authority.sessions['chat'].route
+    assert [sudo_asks(route), sudo_asks('another-session')] == [True, True]
+    enable_session_yolo(route)
+
+    # Another viewer still has it open, then a viewer leaves without closing: the conversation goes on.
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription, end_reason=reason)
+    assert not sudo_asks(route)
+    await _call(other, 'session.detach', session_id='chat', subscription_id=second['subscription_id'])
+    assert not sudo_asks(route)
+
+    again = await _call(other, 'session.resume', session_id='chat')
+    await _call(other, 'session.detach', session_id='chat', subscription_id=again['subscription_id'], end_reason=reason)
+    assert session_row(db, 'chat')['end_reason'] == reason
+    await _call(other, 'session.resume', session_id='chat')
+    assert authority.sessions['chat'].route == route
+    assert sudo_asks(route) and not sudo_asks('another-session')
+    assert is_session_yolo_enabled(route)  # only the password goes: the session stays resumable as it was
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operation', ['reset', 'delete'])
+async def test_reset_and_delete_forget_the_typed_sudo_password(tmp_path, monkeypatch, sudo_asks, operation):
+    db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    authority.runner._evict_cached_agent = lambda route, **kwargs: None
+    viewer, _subscription = await _open(db, authority, tmp_path)
+    route = authority.sessions['chat'].route
+    assert [sudo_asks(route), sudo_asks('another-session')] == [True, True]
+    row = session_row(db, 'chat')
+    await _call(viewer, 'session.mutate', session_id='chat', request_id=operation, operation=operation, payload={},
+                expected_revision=row['runtime_revision'], expected_generation=row['runtime_generation'])
+    assert sudo_asks(route) and not sudo_asks('another-session')
+
+
+@pytest.mark.asyncio
+async def test_pruning_a_retired_session_forgets_the_sudo_password_typed_after_its_resume(
+        tmp_path, monkeypatch, sudo_asks):
+    from gateway.session_mutations import retire_live_sessions
+    from gateway.session_retirement import _retire_restored
+    db, authority, _calls = await _owner(tmp_path, monkeypatch)
+    viewer, subscription = await _open(db, authority, tmp_path)
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=subscription, end_reason='cli_close')
+    assert 'chat' not in authority.sessions
+    again = await _call(viewer, 'session.resume', session_id='chat')
+    live = authority.sessions['chat']
+    assert sudo_asks(live.route)
+    await _call(viewer, 'session.detach', session_id='chat', subscription_id=again['subscription_id'])
+    live.retire_timer.cancel()
+    _retire_restored(authority, 'chat', live)  # what the timer runs
+    assert 'chat' not in authority.sessions
+    assert not sudo_asks(live.route)  # out of memory, not ended
+
+    retire_live_sessions(authority, ['chat'])
+    assert sudo_asks(live.route)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('reason', ['new_session', 'tui_close'])  # classic CLI /new; Ink resume switch or close
 async def test_a_viewer_new_resets_the_session_on_the_owner_after_finalize(tmp_path, monkeypatch, reason):

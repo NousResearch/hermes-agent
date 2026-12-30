@@ -402,6 +402,11 @@ async def settle_viewer_close(authority, session_id):
     platform = (row.source if row is not None else None) or (live.source.platform.value if live.source else '')
     from gateway.session_vault_prompt import release_unlocks
     release_unlocks(session_id)
+    # Only the password: the full ``clear_session`` would also drop /yolo and approvals of an orphan close,
+    # which stays resumable. ImportError: this process still holds the module from before an update.
+    with contextlib.suppress(ImportError):
+        from terminal_backends.sudo import forget_session_sudo_password
+        forget_session_sudo_password(live.route)
     await _run_close_lifecycle(authority, live, target, platform, close.reason, close.reset_to)
     if not live.subscribers:  # ended: no viewer is left to replay to; a resume refetches history
         live.event_stream.release()

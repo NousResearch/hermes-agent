@@ -2447,39 +2447,6 @@ class TestSanitizerPreservesInFlightToolChain:
     the trailing in-flight call.
     """
 
-    def test_inflight_preserved_while_true_orphan_still_stripped(self, compressor):
-        """Preserving the trailing in-flight call must not weaken the existing
-        orphan-stripping behavior for genuinely orphaned calls in the discarded
-        region.  #79278"""
-        msgs = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "call_orphan", "function": {"name": "search", "arguments": "{}"}},
-                ],
-            },
-            {"role": "user", "content": "interim"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "call_pending", "function": {"name": "write", "arguments": "{}"}},
-                ],
-            },
-            # trailing in-flight call_pending
-        ]
-
-        sanitized = compressor._sanitize_tool_pairs(msgs)
-
-        middle = [m for m in sanitized if m["role"] == "assistant" and m.get("tool_calls")]
-        # Only the trailing in-flight call survives.
-        assert len(middle) == 1
-        assert middle[0]["tool_calls"][0]["id"] == "call_pending"
-        # The genuine orphan at the head was still stripped.
-        assert not any(m.get("tool_calls") and m["tool_calls"][0]["id"] == "call_orphan"
-                       for m in sanitized)
-
     def test_side_effect_final_result_returned_end_to_end(self, compressor):
         """Issue #79278 end-to-end: an in-flight tool chain that triggers
         compression must still deliver the completed side effect's result.

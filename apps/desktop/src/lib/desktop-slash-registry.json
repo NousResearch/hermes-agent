@@ -68,6 +68,7 @@
   "/redraw": "terminal",
   "/refine": null,
   "/reload": "advanced",
+  "/research": null,
   "/reset": null,
   "/restart": "messaging",
   "/resume": null,

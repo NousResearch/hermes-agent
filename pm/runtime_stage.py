@@ -20,7 +20,8 @@ def stage_runtime(uv: Path, python: Path, destination: Path, *,
     """
     from pm.environment import PythonEnvironment  # noqa: TID251
     from pm.packages import uv_cache_dir
-    from pm.runtime import runtime_environment
+    from pm.environments import site_packages
+    from pm.runtime import _isolated_python_command, runtime_environment
 
     project = project or Path(__file__).resolve().parent
     destination = destination.absolute()
@@ -42,8 +43,10 @@ def stage_runtime(uv: Path, python: Path, destination: Path, *,
         else:
             environment.install_wheelhouse(snapshot, wheelhouse, timeout=600)
     checked = subprocess.run(
-        [str(environment.executable), "-I", "-B", "-c",
-         "import packaging, tomli_w, truststore; from ruamel.yaml import YAML"],
+        _isolated_python_command(
+            environment.executable, site_packages(environment.destination),
+            "import packaging, tomli_w, truststore; from ruamel.yaml import YAML",
+        ),
         env=env, capture_output=True, text=True, timeout=30,
         check=False,
     )

@@ -1,4 +1,4 @@
-"""Live Windows proof for PM under ``LongPathsEnabled = 0`` (#130242, #130232).
+"""Live Windows proofs for PM under ``LongPathsEnabled = 0`` (#130242, #130232, #179121).
 
 Runs ONLY on a real Windows host whose registry value
 ``HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled`` is 0
@@ -22,7 +22,9 @@ import json
 import ntpath
 import os
 import shutil
+import subprocess
 import sys
+import venv
 from pathlib import Path
 
 import pytest
@@ -166,3 +168,50 @@ def test_store_lifecycle_beyond_max_path_with_long_paths_disabled(tmp_path):
 
     _remove_entry(store, entry_name)
     assert not _verbatim(store_root / entry_name).exists(), "removal left bytes beyond MAX_PATH"
+
+
+def test_pm_runtime_imports_from_site_packages_beyond_max_path(tmp_path, monkeypatch):
+    """PM startup must load package files through a verbatim site-packages root (#179121)."""
+    if _long_paths_enabled():
+        pytest.skip("requires LongPathsEnabled=0 to prove the default Windows policy")
+
+    from pm import runtime
+
+    # Keep the venv interpreter and site-packages directory below MAX_PATH while the
+    # YAML package initializer itself crosses it, matching the reported import shape.
+    target_site_length = 245
+    suffix_length = len(r"\Lib\site-packages")
+    root_length = target_site_length - suffix_length
+    extra_length = root_length - len(str(tmp_path)) - 1
+    if not 1 <= extra_length <= 240:
+        pytest.skip("temporary root leaves no safe path-length budget for the fixture")
+    environment = tmp_path / ("v" * extra_length)
+    site = environment / "Lib" / "site-packages"
+    package_dir = site / "ruamel" / "yaml"
+    initializer = package_dir / "__init__.py"
+    assert len(str(environment / "Scripts" / "python.exe")) < MAX_PATH
+    assert len(str(package_dir)) < MAX_PATH < len(str(initializer))
+
+    venv.EnvBuilder(with_pip=False).create(environment)
+    _verbatim(package_dir).mkdir(parents=True)
+    _verbatim(initializer).write_text("class YAML: pass\n", encoding="utf-8")
+    for name in ("packaging.py", "tomli_w.py", "truststore.py"):
+        (site / name).write_text("# isolated PM import probe\n", encoding="utf-8")
+    probe = tmp_path / "import_pm_yaml.py"
+    probe.write_text("from ruamel.yaml import YAML\nassert YAML\n", encoding="utf-8")
+    python = environment / "Scripts" / "python.exe"
+
+    baseline = subprocess.run(
+        [str(python), "-I", "-B", str(probe)], capture_output=True, text=True, timeout=30,
+        check=False,
+    )
+    assert baseline.returncode != 0, "plain import unexpectedly crossed MAX_PATH"
+
+    assert runtime._validate(python, runtime.runtime_environment()) == ""
+
+    monkeypatch.setattr(runtime, "_resident_runtime", lambda: None)
+    monkeypatch.setattr(runtime, "runtime_python", lambda **_: python)
+    command = runtime.runtime_command(probe)
+    checked = subprocess.run(command, env=runtime.runtime_environment(), capture_output=True,
+                             text=True, timeout=30, check=False)
+    assert checked.returncode == 0, checked.stderr

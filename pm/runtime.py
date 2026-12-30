@@ -33,6 +33,26 @@ def runtime_environment() -> dict[str, str]:
     return env
 
 
+def _isolated_python_command(python: Path, site_packages: Path, code: str,
+                             args: tuple[str, ...] = ()) -> list[str]:
+    """Run isolated PM code with the dependency directory's Windows long-path spelling.
+
+    A venv can be valid while a file inside ``site-packages`` crosses MAX_PATH. Python's
+    normal site initialization then treats an unreadable package initializer as absent.
+    Loading the site directory through its verbatim spelling lets importlib reach those
+    files without changing the machine-wide LongPathsEnabled setting.
+    """
+    command = [str(python), "-I", "-B", "-c", code, *args]
+    if os.name != "nt":
+        return command
+    launcher = (
+        "import site,sys; site.addsitedir(sys.argv.pop(1)); "
+        "source=sys.argv.pop(1); exec(compile(source,'<pm-runtime>','exec'))"
+    )
+    return [str(python), "-I", "-S", "-B", "-c", launcher,
+            str(long_root(site_packages)), code, *args]
+
+
 def _python(environment: Path) -> Path:
     from pm.environments import venv_python
 
@@ -112,9 +132,13 @@ def _resident_runtime() -> tuple[Path, Path] | None:
 
 def _validate(python: Path, env: dict[str, str]) -> str:
     try:
+        from pm.environments import site_packages
+
         checked = subprocess.run(
-            [str(python), "-I", "-B", "-c",
-             "import packaging, tomli_w, truststore; from ruamel.yaml import YAML"],
+            _isolated_python_command(
+                python, site_packages(python.parent.parent),
+                "import packaging, tomli_w, truststore; from ruamel.yaml import YAML",
+            ),
             env=env, capture_output=True, text=True, timeout=30,
             check=False,
         )
@@ -282,13 +306,24 @@ def runtime_command(script: Path, args: tuple[str, ...] | list[str] = (), *,
     resident = _resident_runtime()
     if resident is None:
         python = runtime_python(bootstrap=bootstrap, cache=cache)
+        if os.name == "nt":
+            from pm.environments import site_packages
+
+            launcher = (
+                "import runpy,sys; script=sys.argv.pop(1); sys.argv[0]=script; "
+                "runpy.run_path(script,run_name='__main__')"
+            )
+            return _isolated_python_command(
+                python, site_packages(python.parent.parent), launcher, (str(script), *args),
+            )
         return [str(python), "-I", "-B", str(script), *args]
     python, site = resident
     launcher = (
         "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
         "script=sys.argv.pop(1); sys.argv[0]=script; runpy.run_path(script,run_name='__main__')"
     )
-    return [str(python), "-I", "-S", "-B", "-c", launcher, str(site), str(script), *args]
+    return [str(python), "-I", "-S", "-B", "-c", launcher,
+            str(long_root(site)), str(script), *args]
 
 
 def run_cli(argv: list[str]) -> int:

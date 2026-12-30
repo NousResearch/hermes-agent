@@ -111,6 +111,17 @@ def test_a_queued_child_has_no_start_time_on_the_roster():
     assert subagent_row({**record, "status": "running"})["started_at"] == 5.0
 
 
+def test_the_roster_row_projects_the_route_label():
+    """The gateway subagent.list row carries the child's route identity when one is set, and a
+    null for unrouted children, matching the event payload's additive-field contract."""
+    from gateway.session_ancillary import subagent_row
+
+    routed = {"subagent_id": "sa-1", "status": "running", "route_label": "stackr"}
+    unrouted = {"subagent_id": "sa-2", "status": "running"}
+    assert subagent_row(routed)["route_label"] == "stackr"
+    assert subagent_row(unrouted)["route_label"] is None
+
+
 @pytest.fixture(autouse=True)
 def _no_registry_leaks(monkeypatch):
     monkeypatch.setattr("agent.subagents.live_log.create_live_transcripts", lambda *a, **k: (None, [], []))

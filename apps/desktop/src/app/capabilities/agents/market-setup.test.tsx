@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
-import type { CatalogPluginReport, CatalogProfile, CatalogSetup } from '@/api/profiles'
+import type { CatalogPluginReport, CatalogSetup } from '@/api/profiles'
 import * as hermes from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -162,16 +162,15 @@ afterEach(() => {
   $connectionsRegistry.set(original.registry)
 })
 
-it('leads with starters, discloses cost before Add and keeps the draft without installing anything', async () => {
+it('discloses cost before Add and installs nothing by itself', async () => {
   mount()
   const sheet = within(await screen.findByRole('dialog'))
-  await sheet.findByText('Uses credits per image.')
+  await sheet.findByText(/Paid service charges may apply\./)
   expect(sheet.getByText('Draw scenes')).toBeTruthy()
   expect(sheet.queryByRole('button', { name: 'Review plugin' })).toBeNull()
   expect(posts()).toEqual([])
-  await click(paper.starters[0].label)
   await click('Add agent')
-  await button('Open draft')
+  await button('Start chat')
   await click('Skip for now')
   await sheet.findByText('Skipped')
   expect(posts()).toEqual([
@@ -214,11 +213,11 @@ it.each([
   // The same card is in the featured row and in the list.
   fireEvent.click(screen.getAllByRole('button', { name: paper.title })[0])
   const add = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add agent' })
-  expect(within(screen.getByRole('dialog')).getByText(version)).toBeTruthy()
+  expect(within(screen.getByRole('dialog')).getByText(`v${version}`)).toBeTruthy()
   expect(add().disabled).toBe(true)
   listed.resolve()
   await waitFor(() => expect(add().disabled).toBe(false))
-  expect(within(screen.getByRole('dialog')).getByText('1.0')).toBeTruthy()
+  expect(within(screen.getByRole('dialog')).getByText('v1.0')).toBeTruthy()
   fireEvent.click(add())
   await waitFor(() => expect(posts()).toHaveLength(1))
   expect(posts()[0].body).toMatchObject({ id, expected_version: '1.0' })
@@ -227,70 +226,7 @@ it.each([
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
-it('keeps a name typed before the machine’s release loads, but only for that agent and sheet', async () => {
-  const own = { ...entry, version: '1.0', bundled: true, repo: '', sha: '' }
-  queryClient.setQueryData(['public-catalog', 'agents'], parseAgentCatalog([{ ...own, version: '2.0' }, tutor]))
-  const listed = Promise.withResolvers<void>()
-  const read = (name: string | null) => ({ ...setup(name), version: '1.0' })
-  mount([], read, queryClient, connectionId, undefined, own, { url: '/', listed: listed.promise })
-  const box = () => screen.queryByRole<HTMLInputElement>('textbox', { name: 'Agent name' })
-  const open = (title: string) => fireEvent.click(screen.getAllByRole('button', { name: title })[0])
-  const rename = async (value: string) => {
-    await click('Rename')
-    fireEvent.change(box()!, { target: { value } })
-  }
-  const close = async () => {
-    await click('Close')
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  }
-  open(paper.title)
-  await rename('Evening Digest')
-  await close()
-  open(tutor.title)
-  await button('Rename')
-  expect(box()).toBeNull()
-  await close()
-  open(paper.title)
-  await button('Rename')
-  expect(box()).toBeNull()
-  await rename('Breakfast Digest')
-  expect(within(screen.getByRole('dialog')).getByText('2.0')).toBeTruthy()
-  listed.resolve()
-  await within(screen.getByRole('dialog')).findByText('1.0')
-  expect(box()?.value).toBe('Breakfast Digest')
-  await click('Add agent')
-  await waitFor(() => expect(posts()).toHaveLength(1))
-  expect(posts()[0].body).toMatchObject({ id, display_name: 'Breakfast Digest', expected_version: '1.0' })
-})
-
 const nameBox = () => screen.queryByRole<HTMLInputElement>('textbox', { name: 'Agent name' })
-
-it.each(['Cancel', 'Escape'])(
-  'ends a first rename with %s, keeps the sheet open and adds the default name',
-  async way => {
-    mount()
-    await click('Rename')
-    const input = nameBox()!
-    expect(input.matches(':focus')).toBe(true)
-    expect(input.closest('.market-person')).toBeTruthy()
-    fireEvent.change(input, { target: { value: '!' } })
-    expect(screen.getByRole('alert').closest('.market-person')).toBeTruthy()
-    if (way === 'Cancel') {
-      await click('Cancel')
-    } else {
-      fireEvent.keyDown(input, { key: 'Escape' })
-    }
-    expect(nameBox()).toBeNull()
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getByRole('dialog').getAttribute('data-state')).toBe('open')
-    await click('Rename')
-    expect(nameBox()?.value).toBe(paper.title)
-    await click('Cancel')
-    await click('Add agent')
-    await waitFor(() => expect(posts()).toHaveLength(1))
-    expect(posts()[0].body).toMatchObject({ name: id, display_name: paper.title })
-  }
-)
 
 it.each(['Cancel', 'Escape'])('returns from another copy to the existing one with %s', async way => {
   mount(['copy-a'])
@@ -301,34 +237,11 @@ it.each(['Cancel', 'Escape'])('returns from another copy to the existing one wit
   } else {
     fireEvent.keyDown(nameBox()!, { key: 'Escape' })
   }
-  expect(nameBox()).toBeNull()
+  await waitFor(() => expect(nameBox()).toBeNull())
   expect(await button('Start chat')).toBeTruthy()
   expect(screen.getByText('Added · copy-a')).toBeTruthy()
   await click('Add another copy')
   expect(nameBox()?.value).toBe(paper.title)
-})
-
-it('drops a selected starter when the open copy is recalled, and keeps it dropped', async () => {
-  const profile = 'copy-a'
-  mount([profile])
-  const receipt = (extra: Partial<CatalogProfile>) => {
-    act(() => {
-      queryClient.setQueryData(['market-agents', connectionId, `${connectionId}::work`], {
-        entries: [entry],
-        installed: [{ id, name: profile, version: '2.0', ...extra }]
-      })
-    })
-  }
-  await button('Start chat')
-  receipt({ starters: [...paper.starters] })
-  await click(paper.starters[0].label)
-  await button('Open draft')
-  receipt({ recalled: 'Security problem' })
-  await button('Start chat')
-  expect(screen.queryByText(paper.starters[0].label)).toBeNull()
-  receipt({ starters: [...paper.starters] })
-  expect((await button(paper.starters[0].label)).getAttribute('aria-pressed')).toBe('false')
-  expect(await button('Start chat')).toBeTruthy()
 })
 
 function simulateReview(onInstall: () => void) {
@@ -776,7 +689,7 @@ it('keeps the disclosure visible and never treats a failed preview as permission
   expect((await button('Add agent')).disabled).toBe(true)
   mismatch = false
   await click('Try again')
-  await screen.findByText('Uses credits per image.')
+  await screen.findByText(/Paid service charges may apply\./)
   expect((await button('Add agent')).disabled).toBe(false)
   expect(posts()).toEqual([])
 })
@@ -843,9 +756,12 @@ it('rejects another receipt, then retries without dropping unknown MCP disclosur
   invalid = false
   await click('Try again')
   await screen.findByText('Notes server')
-  expect(screen.getByText('Not checked')).toBeTruthy()
+  const server = screen.getByText('Notes server').closest('li')!
+  // What the agent cannot work without is beside its chat button.
+  expect(server.closest('[data-sheet-footer]')).toBeTruthy()
+  expect(within(server).getByText('Not checked')).toBeTruthy()
   expect(screen.getByText('Credentials needed')).toBeTruthy()
-  expect(screen.getByText('0 of 3 set up')).toBeTruthy()
+  expect(screen.getAllByText('0 of 1 set up')).toHaveLength(3)
   expect(posts()).toEqual([])
 })
 
@@ -875,14 +791,16 @@ it('says what an installed MCP server runs or contacts next to its setup, and wh
   expect(within((await row('wire'))!).getByRole('button', { name: 'Configure' })).toBeTruthy()
 
   expect(screen.queryByText('Can access this device or its browser.')).toBeNull()
-  const granted = screen.getByText('Tools it gets · 2').closest('section')!
-  expect(within(granted).getByText('Web search and reading')).toBeTruthy()
-  expect(screen.getByText('Intended tools')).toBeTruthy()
+  expect(screen.getByText('2 allowed on this device')).toBeTruthy()
+  const granted = screen.getByText('Allowed on this device').nextElementSibling!
+  expect(Array.from(granted.children, chip => chip.textContent)).toContain('Web search and reading')
+  expect(granted.children).toHaveLength(2)
+  expect(screen.getByText(`Listed by the author · ${entry.toolsets.length}`)).toBeTruthy()
 })
 
 it('shows device access when the machine grants it, even to an agent that lists no such tool', async () => {
-  mount([], name => ({ ...setup(name), toolsets: ['terminal', 'web'] }))
-  await screen.findByText('Tools it gets · 2')
+  mount(['copy-a'], name => ({ ...setup(name), toolsets: ['terminal', 'web'] }))
+  await screen.findByText('2 allowed on this device')
   expect(entry.toolsets).not.toContain('terminal')
   expect(screen.getByText('Can access this device or its browser.')).toBeTruthy()
 })

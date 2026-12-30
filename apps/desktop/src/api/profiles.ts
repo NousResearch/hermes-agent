@@ -151,13 +151,19 @@ export interface AgentCatalogRow {
   featured?: number
 }
 
+/** The selected model's key, when a new agent does not get it by itself and it can be copied. `name` is its
+ *  variable, or null for a key written in the config. Never the key. */
+export interface CatalogModelKey {
+  name: string | null
+}
+
 export function getCatalogProfiles(scope: ProfileScope, options?: { includeEntries?: boolean }) {
   const scoped = capabilityScoped(scope)
   const connectionId = scoped.connectionId ?? $apiRequestScope.get().connectionId
   const sinceRevision = startersWriteRevision()
   const path =
     options?.includeEntries === false ? '/api/profiles/catalog?include_entries=false' : '/api/profiles/catalog'
-  return hermesApi<{ installed: CatalogProfile[]; entries?: AgentCatalogRow[] }>({
+  return hermesApi<{ installed: CatalogProfile[]; entries?: AgentCatalogRow[]; model_key?: CatalogModelKey | null }>({
     ...scoped,
     path,
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
@@ -172,7 +178,12 @@ export interface CatalogRelease {
   expected_sha?: string
 }
 
-export function installCatalogProfile(body: CatalogProfile & CatalogRelease, scope: ProfileScope) {
+export interface CatalogAddOptions extends CatalogRelease {
+  /** Only on the user's choice for this one Add. Older gateways refuse the field. */
+  use_model_key?: true
+}
+
+export function installCatalogProfile(body: CatalogProfile & CatalogAddOptions, scope: ProfileScope) {
   return hermesApi<{ name: string; warnings: string[] }>({
     ...capabilityScoped(scope),
     path: '/api/profiles/catalog',

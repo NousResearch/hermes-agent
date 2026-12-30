@@ -3,14 +3,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLayoutEffect, useRef } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
-import { type AgentStarter, type CatalogRelease, getProfiles, installCatalogProfile } from '@/api/profiles'
+import { type CatalogAddOptions, getProfiles, installCatalogProfile } from '@/api/profiles'
 import { agentMachine } from '@/app/agent-settings/landing'
 import { startSimplifiedAgentSession } from '@/app/chat/sidebar/simplified-new-session-model'
 import { useI18n } from '@/i18n'
 import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { dropMarketSkips } from '@/lib/market-skip-prefs'
 import { setAgentStarters } from '@/store/agent-starters'
-import { $freshDraftKey, stashSessionDraft } from '@/store/composer'
 import { $activeConnectionId } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { openGatewayForAgent } from '@/store/gateway'
@@ -19,14 +18,18 @@ import { currentNewChatIntent, freshSessionServed, refreshProfiles } from '@/sto
 
 import { CAPABILITY_PROFILES_KEY, type CapabilityScope } from '../scope-selector'
 
+import { AgentNameTaken } from './catalog'
+import { missingRoute } from './gateway-support'
 import { useMarketCopy } from './market-copy'
 import { useMarketReceipts } from './use-market-receipts'
+
+const NAME_TAKEN = /\b409\b.*name already exists/i
 
 export function useMarketAgents(scope: CapabilityScope) {
   const { t } = useI18n()
   const copy = useMarketCopy()
   const client = useQueryClient()
-  const { owner, setupRoute, machineId, machine, queryKey, receipts } = useMarketReceipts(scope)
+  const { owner, setupRoute, machineId, machine, remoteName, queryKey, receipts } = useMarketReceipts(scope)
   const { connectionId } = owner
   const namesKey = [...queryKey, 'names']
   const names = useQuery({
@@ -39,13 +42,7 @@ export function useMarketAgents(scope: CapabilityScope) {
   })
 
   const pending = useRef(new Set<string>())
-  async function add(
-    id: string,
-    name: string,
-    displayName?: string,
-    release?: CatalogRelease,
-    starters?: readonly AgentStarter[]
-  ) {
+  async function add(id: string, name: string, displayName?: string, options?: CatalogAddOptions) {
     if (scope.resolving) {
       throw new Error(copy.offline)
     }
@@ -55,14 +52,17 @@ export function useMarketAgents(scope: CapabilityScope) {
     const key = `${machineId}::${name}`
     const known = client.getQueryData<string[]>(namesKey)
     if (pending.current.has(key) || known?.some(existing => existing.toLowerCase() === name)) {
-      throw new Error(copy.taken)
+      throw new AgentNameTaken(copy.taken)
     }
 
     pending.current.add(key)
     try {
       const title = displayName?.trim()
       const profile = title ? { id, name, display_name: title } : { id, name }
-      const result = await installCatalogProfile({ ...profile, ...release }, owner)
+      const result = await installCatalogProfile({ ...profile, ...options }, owner).catch((error: unknown) => {
+        // Someone else took the name after the list was read.
+        throw NAME_TAKEN.test(error instanceof Error ? error.message : '') ? new AgentNameTaken(copy.taken) : error
+      })
       if (!PROFILE_ID_ARG_RE.test(result.name) || result.name === 'default') {
         throw new Error(copy.offline)
       }
@@ -70,8 +70,9 @@ export function useMarketAgents(scope: CapabilityScope) {
       if (connectionId) {
         dropMarketSkips(connectionId, result.name, client)
       }
-      const recipeStarters =
-        starters ?? client.getQueryData<typeof receipts.data>(queryKey)?.entries?.find(row => row.name === id)?.starters
+      const recipeStarters = client
+        .getQueryData<typeof receipts.data>(queryKey)
+        ?.entries?.find(row => row.name === id)?.starters
       if (recipeStarters !== undefined) {
         setAgentStarters(connectionId, result.name, recipeStarters)
       }
@@ -113,7 +114,7 @@ export function useMarketAgents(scope: CapabilityScope) {
     }
   }, [page])
 
-  async function chat(name: string, draft?: string) {
+  async function chat(name: string) {
     if (scope.resolving || !PROFILE_ID_ARG_RE.test(name) || name === 'default') {
       throw new Error(copy.offline)
     }
@@ -128,27 +129,10 @@ export function useMarketAgents(scope: CapabilityScope) {
       return false
     }
 
-    // Observe the rotation before requesting a session: the controller may serve it
-    // immediately. Only the first key owned by this request can receive the draft.
-    let intent: number | undefined
-    let seeded = false
-    const stop = draft
-      ? $freshDraftKey.listen(key => {
-          const revision = currentNewChatIntent()
-          if (!seeded && revision !== before && (intent === undefined || revision === intent)) {
-            seeded = true
-            stashSessionDraft(key, draft, [])
-          }
-        })
-      : undefined
-    try {
-      startSimplifiedAgentSession({ connectionId, profile: name })
-      intent = currentNewChatIntent()
-      await freshSessionServed()
-      return currentNewChatIntent() === intent && (!draft || seeded)
-    } finally {
-      stop?.()
-    }
+    startSimplifiedAgentSession({ connectionId, profile: name })
+    const intent = currentNewChatIntent()
+    await freshSessionServed()
+    return currentNewChatIntent() === intent
   }
 
   return {
@@ -158,9 +142,14 @@ export function useMarketAgents(scope: CapabilityScope) {
     installed: receipts.data?.installed.filter(row => PROFILE_ID_ARG_RE.test(row.name) && row.name !== 'default') ?? [],
     names: names.data ?? [],
     loading: receipts.isPending || names.isPending,
+    /** The machine's gateway is too old for the Marketplace. */
+    outdated: missingRoute(receipts.error),
+    /** Absent on an older gateway, null when a new agent needs no key of its own. */
+    modelKey: receipts.data?.model_key,
     error: receipts.error?.message ?? names.error?.message ?? null,
     connectionId,
     machine,
+    remoteName,
     refresh: () => {
       void receipts.refetch()
       void names.refetch()

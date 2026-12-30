@@ -6,7 +6,7 @@ import { useSearchParams } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { ErrorState } from '@/components/ui/error-state'
-import { Sheet, SheetContent, useSheetExitPayload } from '@/components/ui/sheet'
+import { Sheet, SheetCloseButton, SheetContent, useSheetExitPayload } from '@/components/ui/sheet'
 import { useI18n } from '@/i18n'
 
 import { PageStickySecondaryControls } from '../../page-search-shell'
@@ -52,6 +52,7 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
   const [selection, setView] = useState<AgentRecipe | null>(null)
   const [busy, setBusy] = useState(false)
   const root = useRef<HTMLDivElement>(null)
+  const opener = useRef<{ id?: string; element?: HTMLElement }>(undefined)
   const [params, setParams] = useSearchParams()
   const slug = params.get('agent')
   const linked = slug === null ? undefined : entriesById.get(slug)
@@ -296,26 +297,46 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
         open={view !== null}
       >
         <SheetContent
-          className="market-detail w-full gap-0 sm:max-w-lg"
-          onEscapeKeyDown={event => {
-            // The sheet hears Escape before the name field does. There it only ends the rename.
-            if (event.target instanceof HTMLElement && event.target.id === 'agent-name') {
-              event.preventDefault()
+          className="market-detail outline-none"
+          data-page-surface=""
+          onCloseAutoFocus={event => {
+            event.preventDefault()
+            const active = document.activeElement
+            const { id, element } = opener.current ?? {}
+            // Start chat has already given the focus to the composer.
+            if (active && active !== document.body) {
+              return
             }
+            // Adding an agent replaces the button on its card.
+            const card = `[data-entry-id="${CSS.escape(id ?? '')}"] [aria-haspopup="dialog"]`
+            const target = element?.isConnected ? element : root.current?.querySelector<HTMLElement>(card)
+            target?.focus({ preventScroll: true })
           }}
           onExitComplete={release}
-          showCloseButton={!busy}
+          onOpenAutoFocus={event => {
+            // Its first control can be far down. Start at the top, so the name and description are read.
+            event.preventDefault()
+            const active = document.activeElement
+            opener.current = { id: view?.id, element: active instanceof HTMLElement ? active : undefined }
+            if (event.currentTarget instanceof HTMLElement) {
+              event.currentTarget.focus({ preventScroll: true })
+            }
+          }}
+          showCloseButton={false}
+          size="extraWide"
         >
           {payload && (
             <AgentDetails
               busy={busy}
-              key={JSON.stringify([market.connectionId, payload.id])}
+              key={JSON.stringify([market.connectionId, payload.id, payload.version, payload.sha])}
               market={market}
               onClose={dismiss}
+              open={view !== null}
               recipe={payload}
               setBusy={setBusy}
             />
           )}
+          {!busy && <SheetCloseButton aria-label={t.common.close} asDialogClose className="market-close" />}
         </SheetContent>
       </Sheet>
     </>

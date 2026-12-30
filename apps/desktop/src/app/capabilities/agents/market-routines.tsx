@@ -18,7 +18,6 @@ import { useRoutinesCopy } from '../../routines/routines-copy'
 
 import { useAppPackCopy } from './app-pack-copy'
 import { type AppPackOwner, isAppPackOwner } from './app-pack-install'
-import { useMarketCopy } from './market-copy'
 import { scheduleLabel, useScheduleWords } from './schedule-label'
 
 interface MarketRoutinesProps {
@@ -41,7 +40,6 @@ function formatSchedule(live: CronJob | undefined, decl: AgentRoutineDecl, words
  *  this only toggles existing jobs strictly on `owner` and falls back to Routines if one is missing. */
 export function MarketRoutines({ owner, routines, busy, onBusyChange }: MarketRoutinesProps) {
   const { t } = useI18n()
-  const copy = useMarketCopy()
   const pack = useAppPackCopy()
   const routineCopy = useRoutinesCopy()
   const words = useScheduleWords()
@@ -111,16 +109,13 @@ export function MarketRoutines({ owner, routines, busy, onBusyChange }: MarketRo
   const showLink = !query.isPending && (query.isError || rows.some(row => !row.live))
 
   return (
-    <section>
-      <h3>
-        {copy.scheduled} · {routines.length}
-      </h3>
+    <>
       {error && (
         <p className="text-destructive" role="alert">
           {error}
         </p>
       )}
-      <ul className="market-preview">
+      <ul className="market-rows">
         {rows.map(({ decl, live }) => {
           const name = live ? routineTitle(live) : decl.name
           const paused = live ? routinePaused(live) : true
@@ -146,7 +141,7 @@ export function MarketRoutines({ owner, routines, busy, onBusyChange }: MarketRo
               <span>
                 {formatSchedule(live, decl, words)} · {pack.delivery}: {target}
               </span>
-              {decl.description && <p title={decl.description}>{decl.description}</p>}
+              {decl.description && <p>{decl.description}</p>}
             </li>
           )
         })}
@@ -168,6 +163,6 @@ export function MarketRoutines({ owner, routines, busy, onBusyChange }: MarketRo
           </Button>
         </div>
       )}
-    </section>
+    </>
   )
 }

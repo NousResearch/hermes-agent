@@ -18,6 +18,7 @@ import { deferred } from '@/test/deferred'
 import type { CapabilityScope } from '../scope-selector'
 
 import { paper, rows } from './agent-fixtures'
+import { AgentNameTaken } from './catalog'
 import { useMarketAgents } from './use-market-agents'
 import { useMarketAgentCount } from './use-market-receipts'
 
@@ -166,23 +167,18 @@ it('follows an ambient registry owner and refreshes its directory after provisio
   )
 })
 
-it('seeds only the requested new draft before the composer reads it, never the outgoing chat', async () => {
+it('opens an empty new chat with the copy and leaves the outgoing draft alone', async () => {
   const open = vi.spyOn(gateway, 'openGatewayForAgent').mockResolvedValue()
   vi.spyOn(gateway, 'ensureGatewayForAgent').mockResolvedValue(true)
   const { result } = mount()
   const previous = freshDraftScope()
   stashSessionDraft(previous, 'keep editing', [])
-  const starter = 'Turn these notes into a short update.'
-  expect(await result.current.chat(recipe.name, starter)).toBe(true)
+  expect(await result.current.chat(recipe.name)).toBe(true)
   expect(open).toHaveBeenCalledWith('local', recipe.name, expect.anything())
   expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'local', profile: recipe.name })
-  expect(takeSessionDraft(previous).text).toBe('keep editing')
-  const first = freshDraftScope()
-  expect(takeSessionDraft(first).text).toBe(starter)
-  await result.current.chat(recipe.name)
-  expect(freshDraftScope()).not.toBe(first)
-  expect(takeSessionDraft(first).text).toBe(starter)
+  expect(freshDraftScope()).not.toBe(previous)
   expect(takeSessionDraft(freshDraftScope()).text).toBe('')
+  expect(takeSessionDraft(previous).text).toBe('keep editing')
 })
 
 it('does not replace a draft if the machine fails or the user leaves during the dial', async () => {
@@ -195,7 +191,7 @@ it('does not replace a draft if the machine fails or the user leaves during the 
   const { result, unmount } = mount()
   const previous = freshDraftScope()
   await expect(result.current.chat(recipe.name)).rejects.toThrow('offline')
-  const pending = result.current.chat(recipe.name, 'stale starter')
+  const pending = result.current.chat(recipe.name)
   unmount()
   await act(async () => {
     slow.resolve()
@@ -301,4 +297,16 @@ it('caches the recipe’s starters optimistically on add before any refetch', as
   await result.current.add(recipe.id, recipe.name, 'Morning Paper')
   expect($agentStarters.get()[agentStartersKey('local', recipe.name)]).toEqual(paper.starters)
   expect($agentStarters.get()[agentStartersKey('office', recipe.name)]).toBeUndefined()
+})
+
+it.each([
+  ['a name another client took', '409: {"detail":"A profile with that name already exists."}', true],
+  ['a changed release', '409: {"detail":"Agent setup or release changed. Review this agent again."}', false]
+])('tells %s apart when the machine refuses an Add', async (_what, message, taken) => {
+  const { api, result } = mount()
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  api.mockRejectedValueOnce(new Error(message))
+  const error = await result.current.add(recipe.id, recipe.name).catch((reason: unknown) => reason)
+  expect(error instanceof AgentNameTaken).toBe(taken)
+  expect((error as Error).message).toBe(taken ? 'That name is in use. Choose another.' : message)
 })

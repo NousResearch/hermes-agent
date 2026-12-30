@@ -1113,7 +1113,7 @@ function ModelFamilyRow({
   // these so they never disagree.
   const preset = controller.presetFor(provider.slug, family.id)
   const effEffort = isCurrent ? current.effort : (preset.effort ?? '')
-  const modelEffort = caps?.configured_effort || defaultEffort
+  const modelEffort = ((activeId && provider.capabilities?.[activeId]) || caps)?.configured_effort || defaultEffort
   const effFast = isCurrent ? current.fast : (preset.fast ?? false)
   const effTier = isCurrent ? current.serviceTier : preset.serviceTier
 

@@ -1403,22 +1403,23 @@ async def login_device(name, server_url, oauth_config):
         raise RuntimeError("Device OAuth response has invalid fields") from None
     except httpx.HTTPError:
         raise RuntimeError("Device OAuth network request failed") from None
-    previous = storage.snapshot()
-    try:
-        if provider.context.client_info is not None:
-            await storage.set_client_info(provider.context.client_info)
-        if provider.context.oauth_metadata is not None:
-            known, server = provider._hermes_metadata_label()
-            storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known,
-                                        served_from=provider._hermes_metadata_served_from)
-        bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
-        await storage.set_tokens(tokens)
-        if not provider._hermes_configured_client_refused:
-            bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer(),
-                                   secret=cfg.get("client_secret"))
-    except OSError:
-        storage.restore(previous)
-        raise
+    with storage._binding_lock():  # a provider that is discovering metadata sees all of the new sign-in or none
+        previous = storage.snapshot()
+        try:
+            if provider.context.client_info is not None:
+                await storage.set_client_info(provider.context.client_info)
+            if provider.context.oauth_metadata is not None:
+                known, server = provider._hermes_metadata_label()
+                storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known,
+                                            served_from=provider._hermes_metadata_served_from)
+            bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
+            await storage.set_tokens(tokens)
+            if not provider._hermes_configured_client_refused:
+                bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer(),
+                                       secret=cfg.get("client_secret"))
+        except OSError:
+            storage.restore(previous)
+            raise
     get_manager().evict(name)
 
 

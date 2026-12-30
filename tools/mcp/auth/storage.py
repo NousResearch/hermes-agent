@@ -16,6 +16,7 @@ import stat
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partialmethod
 from pathlib import Path
@@ -367,6 +368,16 @@ class HermesTokenStorage:
                         f"Timed out waiting for the MCP OAuth client binding lock ({lock_path})"):
             yield
 
+    @contextmanager
+    def holding(self, tokens: Any) -> Iterator[bool]:
+        """Under the lock that every save, removal and adoption of tokens takes: whether the token file still has
+        the pair *tokens*. When another sign-in, refresh or removal replaced it, nothing decided for *tokens*
+        applies to these files."""
+        with self._binding_lock():
+            data = _read_json(self._tokens_path())
+            stored = (data.get("access_token"), data.get("refresh_token") or None) if isinstance(data, dict) else None
+            yield stored == (tokens.access_token, tokens.refresh_token or None)
+
     def _state_paths(self) -> tuple[Path, Path, Path]:
         return self._tokens_path(), self._client_info_path(), self._meta_path()
 
@@ -474,32 +485,35 @@ class HermesTokenStorage:
         """Set the authorization-server issuer stamped on future token writes."""
         self._bound_issuer = str(issuer) if issuer else None
 
-    def stamp_issuer(self, issuer: str) -> None:
+    def stamp_issuer(self, issuer: str, tokens: Any) -> None:
         """Backfill ``hermes_issuer`` onto a pre-binding token file: adopt the currently discovered
-        issuer once instead of forcing a re-login, so the *next* read is protected."""
+        issuer once instead of forcing a re-login, so the *next* read is protected. Only while the file
+        has the pair *tokens*: ``loaded_issuer`` speaks for the grant the caller holds."""
         try:
-            data = _read_json(self._tokens_path())
-            if data is None or data.get("hermes_issuer"):
-                return
-            data["hermes_issuer"] = str(issuer)
-            _write_json(self._tokens_path(), data)
+            with self.holding(tokens) as held:
+                data = _read_json(self._tokens_path()) if held else None
+                if data is None or data.get("hermes_issuer"):
+                    return
+                data["hermes_issuer"] = str(issuer)
+                _write_json(self._tokens_path(), data)
         except OSError as exc:
             logger.debug("Could not stamp issuer on tokens for %s: %s", self._server_name, exc)
             return
         self.loaded_issuer = str(issuer)
 
-    def strip_refresh_token(self) -> None:
+    def strip_refresh_token(self, tokens: Any) -> None:
         """Drop the refresh token (and its issuer record) from disk, keeping the access token: the
         unexpired access token may still be used, but a refresh token must never go to a different
-        issuer than the one that granted it."""
+        issuer than the one that granted it. Only while the file has the pair *tokens*."""
         try:
-            data = _read_json(self._tokens_path())
-            if data is None or not data.get("refresh_token"):
-                return
-            data.pop("refresh_token", None)
-            data.pop("hermes_issuer", None)
-            self.loaded_issuer = None
-            _write_json(self._tokens_path(), data)
+            with self.holding(tokens) as held:
+                data = _read_json(self._tokens_path()) if held else None
+                if data is None or not data.get("refresh_token"):
+                    return
+                data.pop("refresh_token", None)
+                data.pop("hermes_issuer", None)
+                self.loaded_issuer = None
+                _write_json(self._tokens_path(), data)
         except OSError as exc:
             logger.warning("Could not strip refresh token for %s: %s", self._server_name, exc)
             return

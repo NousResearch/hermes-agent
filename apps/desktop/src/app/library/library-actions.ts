@@ -14,7 +14,10 @@ import { openSessionFromPicker } from '../open-session'
 export function chatOfItem(chats: Record<string, IndexedChat>, item: ArtifactRecord): IndexedChat | undefined {
   const profile = item.profile || 'default'
 
-  return Object.values(chats).find(chat => chat.sessionId === item.sessionId && chat.profile === profile)
+  const found = Object.values(chats).filter(chat => chat.sessionId === item.sessionId && chat.profile === profile)
+
+  // Two machines can hold the same chat id and agent: the owner is the one listing this very record.
+  return found.length > 1 ? (found.find(chat => chat.items.includes(item)) ?? found[0]) : found[0]
 }
 
 /** Open the item's chat on the machine and profile that own it, not on whichever is in front. */

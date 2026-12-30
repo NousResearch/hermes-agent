@@ -245,6 +245,62 @@ it('can browse a single timeline, switch to a grid without losing search', async
   expect(await screen.findAllByRole('button', { name: /^shot-2/ })).toHaveLength(10)
 })
 
+// The same file in two chats, and the same link on two machines whose chats share an id and agent.
+it.each([
+  { label: 'All chats', option: 'First draft', rows: ['brief.md First draft', 'guide First draft'] },
+  { label: 'All agents', option: 'design', rows: ['brief.md First draft', 'guide Laptop copy'] },
+  { label: 'All machines', option: 'studio', rows: ['brief.md Second draft', 'guide Second draft'] }
+])('filters by source before listing repeated items once: $label', async ({ label, option, rows }) => {
+  const chat = (id: string, title: string, profile: string, connection_id: string, last_active: number) => ({
+    id,
+    title,
+    profile,
+    connection_id,
+    last_active,
+    message_count: 1
+  })
+  listAllProfileSessions.mockResolvedValue({
+    sessions: [
+      chat('art', 'Laptop copy', 'design', 'local', 30),
+      chat('next', 'Second draft', 'writer', 'studio', 20),
+      chat('art', 'First draft', 'design', 'studio', 10)
+    ]
+  })
+  getSessionMessages.mockImplementation(async (id: string, scope: { connectionId: string }) => {
+    const local = scope.connectionId === 'local'
+    const content = `${local ? '' : 'MEDIA:/out/brief.md and '}https://example.com/guide`
+    return {
+      session_id: id,
+      messages: [{ role: 'assistant', timestamp: local ? 3000 : id === 'next' ? 2000 : 1000, content }]
+    }
+  })
+  Element.prototype.scrollIntoView ??= () => undefined
+  const listed = () =>
+    screen
+      .queryAllByRole('row')
+      .slice(1)
+      .map(row => {
+        const text = row.textContent ?? ''
+        const title = ['First draft', 'Second draft', 'Laptop copy'].find(name => text.includes(name))
+        return `${text.includes('brief.md') ? 'brief.md' : 'guide'} ${title}`
+      })
+      .sort()
+  mount()
+  await screen.findByRole('button', { name: 'brief.md' })
+  fireEvent.click(screen.getByRole('button', { name: 'List' }))
+  await waitFor(() => expect(listed()).toEqual(['brief.md Second draft', 'guide Laptop copy']))
+
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: option }))
+  await waitFor(() => expect(listed()).toEqual(rows))
+
+  if (option === 'First draft') {
+    fireEvent.click(screen.getAllByRole('button', { name: /First draft/ })[0]!)
+    expect(setSessionOwnerHint).toHaveBeenCalledWith('art', { connectionId: 'studio', profile: 'design' })
+  }
+})
+
 it('closes a preview whose image went away, and opens the next image on the stage', async () => {
   mount('/?tab=image')
 

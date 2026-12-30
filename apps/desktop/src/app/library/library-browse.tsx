@@ -6,11 +6,11 @@ import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { ownerItems } from '@/store/item-index'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
-import { chatOfItem } from './library-actions'
 import { useLibraryCopy } from './library-copy'
 
 export type LibraryView = 'grouped' | 'list' | 'grid'
@@ -28,24 +28,27 @@ export function activeFilters(filters: Browse) {
   return [filters.profile, filters.chat, filters.connection, filters.days].filter(Boolean).length
 }
 
+/** The chats the agent, machine and chat filters leave. */
+function sourceChats(chats: Record<string, IndexedChat>, { profile, connection, chat: key }: Browse) {
+  return Object.fromEntries(
+    Object.entries(chats).filter(
+      ([, chat]) =>
+        (!profile || chat.profile === profile) &&
+        (!connection || chat.connectionId === connection) &&
+        (!key || chat.key === key)
+    )
+  )
+}
+
 export function browseItems(items: ArtifactRecord[], chats: Record<string, IndexedChat>, filters: Browse) {
   if (filters === initialBrowse) {
     return items
   }
   const since = filters.days ? Date.now() - Number(filters.days) * 86_400_000 : 0
-  const kept = items.filter(item => {
-    if ((since && item.timestamp < since) || (filters.profile && (item.profile || 'default') !== filters.profile)) {
-      return false
-    }
-    if (!filters.connection && !filters.chat) {
-      return true
-    }
-    const source = chatOfItem(chats, item)
-    return (
-      (!filters.connection || source?.connectionId === filters.connection) &&
-      (!filters.chat || source?.key === filters.chat)
-    )
-  })
+  // `items` keeps only the newest mention of a repeated file or link, so a source lists its own.
+  const listed =
+    filters.profile || filters.connection || filters.chat ? ownerItems({ chats: sourceChats(chats, filters) }) : items
+  const kept = listed.filter(item => !since || item.timestamp >= since)
   // The index is already newest first. Never sort the shared snapshot in place.
   if (filters.sort === 'oldest') {
     kept.sort((a, b) => a.timestamp - b.timestamp)

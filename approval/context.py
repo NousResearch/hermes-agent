@@ -9,9 +9,12 @@ import contextvars
 import logging
 import os
 import re
+import sys
 from typing import Any
 
+from agent.delegation_context import is_delegated_child_process_context
 from agent.i18n import t
+from approval import preapproved
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
 from gateway.session_finite import finite_turn_required, hermes_launched_turn
@@ -554,3 +557,23 @@ def _get_approval_transport_config() -> tuple[str, str | None]:
         # prompt on a built-in surface the operator may not be watching.
         return "config-error", None
     return selected or "builtin", "builtin" if fallback == "builtin" else None
+
+
+def attended_install_approval(approval_callback, is_cli: bool, is_gateway: bool, is_ask: bool, *,
+                              local_viewer, notify) -> bool:
+    """Require an answer path for the attended-only install advisory.
+
+    The gate's presence decision already subtracts finite, cron, webhook and
+    background admissions. A local notifier alone is not an attached viewer.
+    """
+    from agent.turn_facade import detached_fork_origin  # health: allow PLC0415 -- turn facade imports runtime transport modules
+
+    if detached_fork_origin() or is_delegated_child_process_context() or preapproved.is_active(get_current_session_key()):
+        return False
+    if _is_unattended_platform_approval_context() and not is_ask:
+        return False
+    if (is_gateway or is_ask) and (_get_session_platform() == "local" or is_local_interactive_session()):
+        return bool(local_viewer())
+    if is_cli and (approval_callback is not None or bool(sys.stdin and sys.stdin.isatty())):
+        return True
+    return bool((is_gateway or is_ask) and notify(get_current_session_key()))

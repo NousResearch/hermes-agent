@@ -45,6 +45,7 @@ from approval.detection.patterns import (
     _SCAN_INCOMPLETE_DESCRIPTION, _approval_key_aliases, _check_sudo_stdin_guard, detect_content_rule_keys,
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
+from approval.detection.interactive_installs import INSTALL_DESCRIPTION, detect_interactive_install
 from approval.detection.remote_vcs import detect_remote_writes
 from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal_field
 from approval.floors import (
@@ -542,9 +543,9 @@ def _approval_scope(session_key: str, pattern_key: str) -> str | None:
     """``'permanent'``, ``'session'`` or None for one key, from ONE read of both stores, so the
     decision and its provenance label cannot disagree when a grant is revoked concurrently.
     Accepts the canonical key and the legacy regex-derived key so existing command_allowlist
-    entries survive key migrations. The scan-incomplete key is never pre-approved: only a human
-    may approve that finding, once, so a hand-edited command_allowlist or session entry is ignored."""
-    if pattern_key == _SCAN_INCOMPLETE_DESCRIPTION:
+    entries survive key migrations. Scan-incomplete and the attended install advisory use human-only
+    one-run decisions, so hand-edited category grants cannot silently replace that consent."""
+    if pattern_key in {_SCAN_INCOMPLETE_DESCRIPTION, INSTALL_DESCRIPTION}:
         return None
     aliases = _approval_key_aliases(pattern_key)
     with _lock:
@@ -565,7 +566,7 @@ def is_approved(session_key: str, pattern_key: str) -> bool:
 def _is_permanently_approved(pattern_key: str) -> bool:
     """Permanent approval only, with compatibility for migrated pattern keys (never the
     scan-incomplete key, see :func:`_approval_scope`)."""
-    if pattern_key == _SCAN_INCOMPLETE_DESCRIPTION:
+    if pattern_key in {_SCAN_INCOMPLETE_DESCRIPTION, INSTALL_DESCRIPTION}:
         return False
     aliases = _approval_key_aliases(pattern_key)
     with _lock:
@@ -1379,8 +1380,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     owner override reduces every surface to once/deny and persists nothing. ``pending_body`` is a thunk, built only once a human is
     actually asked, so a smart APPROVE never pays for redacting a large script.
 
-    A key in ``SMART_MANUAL_ONLY_DESCRIPTIONS`` (osascript that can discard the operator's unsaved
-    work) skips the guardian: its APPROVE is not the consent of the person who owns that work
+    A manual-only key (osascript that can discard unsaved work, or the attended install advisory)
+    skips the guardian: its APPROVE is not the consent of the person who owns that work
     (#141346). The human answer then covers this one command; session/always are not offered.
 
     ``why`` is a thunk for what the asking chat's and profile's saved choices already say about the
@@ -1391,7 +1392,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     from agent.redact import redact_approval_display
 
     smart_denied = False
-    manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
+    manual_only = (not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
+                   or INSTALL_DESCRIPTION in pattern_keys)
     if smart and not manual_only:
         result, smart_denied = _smart_gate(spec, command, description, pattern_key, pattern_keys,
                                            session_key, human_present=is_cli or is_gateway or is_ask)
@@ -1850,6 +1852,10 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
 
     session_key = get_current_session_key()
     findings = _command_findings(command)
+    if (approval_context.attended_install_approval(approval_callback, is_cli, is_gateway, is_ask,
+                                                  local_viewer=_is_local_viewer_turn, notify=_gateway_notify_cb)
+            and detect_interactive_install(command)):
+        findings.append((INSTALL_DESCRIPTION, INSTALL_DESCRIPTION))
     scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
     pending = _pending_findings(findings, lambda key: scopes[key] is not None)
     if pending is None:

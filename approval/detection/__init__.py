@@ -14,6 +14,7 @@
 - ``grep_spans``: quoted grep operand spans (inert data, not commands).
 - ``config_set``: the ``hermes config set|unset`` approval-policy pattern.
 - ``fetch_exec``: download-then-run detection.
+- ``interactive_installs``: stateless package-install advisory for attended turns only.
 - ``pipe_launchers``: the launcher option table for the pipe-to-shell rule.
 - ``git_options``: git global-option grammar for the destructive-git rules.
 - ``powershell_options``: the option walk that finds PowerShell's ``-EncodedCommand`` spellings.

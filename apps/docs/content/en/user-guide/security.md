@@ -255,6 +255,16 @@ approvals:
 
 ### What Triggers Approval
 
+When a person is present to answer, direct package installations (`pip install`, `python -m pip install`,
+`uv pip install`, `pipx install`, `uv tool install`, and global npm/pnpm installs) also ask once before
+execution, including in Smart mode. Explicit pip dependency restoration (`-r`/`--requirement`, editable or
+explicit-target installs), dry runs and non-global npm/pnpm installs are outside this advisory. It does not
+infer whether a Python environment is a virtualenv or system-wide. Existing command allowlists, approval
+bypasses and isolated-backend rules are respected; `approvals.deny` and the hardline floor still win.
+Cron, finite `-q`/`-z` runs, webhooks, detached/delegated turns and preapproved-only chats retain their previous approval
+behavior. No downloaded-path tracking is introduced; the existing same-command download-and-execute
+rules still apply. This is a cooperative-mistake heuristic, not a sandbox or a security boundary.
+
 The following patterns trigger approval prompts (defined in `approval/gate.py`):
 
 | Pattern | Description |

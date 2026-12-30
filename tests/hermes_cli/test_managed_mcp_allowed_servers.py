@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 import textwrap
 import threading
@@ -318,3 +319,16 @@ def test_a_new_profile_gets_only_listed_servers(hermes_home, managed):
     assert list(yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))["mcp_servers"]) == ["approved"]
     env = (profile / ".env").read_text(encoding="utf-8")
     assert "tok-approved" in env and "tok-other" not in env
+
+
+def test_one_load_reads_the_list_once(hermes_home, managed, caplog):
+    """A managed file that stopped parsing is reported per load, not once more for every server."""
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    servers = {f"s{i}": {"command": "a"} for i in range(5)}
+    register_mcp_servers(servers)
+    managed("mcp:\n  allowed_servers: [approved\n# an unfinished edit\n")
+
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.managed_scope"):
+        register_mcp_servers(servers)
+
+    assert len([r for r in caplog.records if "failed to parse" in r.getMessage()]) == 1

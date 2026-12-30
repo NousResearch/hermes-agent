@@ -13,7 +13,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Iterable, Optional
 
 
 # Stale-module bridge: this module binds ``utils`` names at import time, so a fresh
@@ -273,13 +273,20 @@ def allowed_mcp_servers() -> Optional[frozenset[str]]:
     return frozenset(str(name) for name in raw) if isinstance(raw, list) else frozenset()
 
 
+def mcp_server_refusals(names: Iterable) -> dict:
+    """``{name: why it may not be added or started}`` for those of *names* the managed list leaves out,
+    all judged on one read of it."""
+    allowed = allowed_mcp_servers()
+    if allowed is None:
+        return {}
+    return {name: f"MCP server '{name}' is not in the list of servers your administrator allows "
+                  f"(mcp.allowed_servers in {os.path.join(str(configured_managed_dir()), 'config.yaml')})"
+            for name in names if str(name) not in allowed}
+
+
 def mcp_server_refusal(name: object) -> Optional[str]:
     """Why the MCP server *name* may not be added or started under the managed list, else None."""
-    allowed = allowed_mcp_servers()
-    if allowed is None or str(name) in allowed:
-        return None
-    return (f"MCP server '{name}' is not in the list of servers your administrator allows "
-            f"(mcp.allowed_servers in {os.path.join(str(configured_managed_dir()), 'config.yaml')})")
+    return mcp_server_refusals([name]).get(name)
 
 
 def is_env_managed(name: str) -> bool:

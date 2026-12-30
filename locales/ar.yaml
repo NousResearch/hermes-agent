@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "الاستخدام: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ تم استيراد الملف التعريفي '{name}' في {path}"
+      left_out: "لم يُنسخ من config.yaml المشترك (اضبطه بنفسك إذا احتجت إليه): {settings}"
       wrapper_created: "تم إنشاء الغلاف: {path}"
       use_it: "لاستخدامه: hermes -p {name}"
     stop:

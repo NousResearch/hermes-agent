@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "用法：/backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 已导入配置档 '{name}' 到 {path}"
+      left_out: "未从共享的 config.yaml 复制（如有需要请自行设置）：{settings}"
       wrapper_created: "已创建包装脚本：{path}"
       use_it: "使用方式：hermes -p {name}"
     stop:

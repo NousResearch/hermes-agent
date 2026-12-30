@@ -40,6 +40,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_WELCOME_URL, NOUS_INFERENCE_INVOKE_SCOPE, WELCOME_CLAIM_FLAG,
     _decode_jwt_claims, httpx)
+from hermes_cli.login_inheritance import inherits_default_logins
 from hermes_constants import get_hermes_home, profile_cli_selector
 
 logger = logging.getLogger("hermes_cli.auth")
@@ -675,7 +676,7 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
                 logger.debug("Nous identity adopted from the shared store")
                 return state
             if profile_state:
-                if not shared:
+                if not shared and inherits_default_logins():  # else hidden, not absent: it may hold a newer token
                     _write_shared_nous_state(profile_state, renewal=False)
                 return profile_state
             # A caller queued on these locks behind a mint that just failed waits out its cooldown.

@@ -13,6 +13,7 @@ import { fmtDateTime } from '@/lib/time'
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
+import { ItemSourceButton } from './item-source-button'
 import { itemTypeTag } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { useLibraryPreviewCopy } from './library-preview-copy'
@@ -146,6 +147,7 @@ export function PreviewMeta({ chat, item, onDownload, onOpenChat, onOpenExternal
       <div className="library-preview-actions">
         <CopyButton appearance="icon" buttonSize="icon" label={copy.copyPath} text={item.value} title={copy.copyPath} />
         <ShowItemInFolder chat={chat} className="size-8" item={item} />
+        <ItemSourceButton className="size-8" item={item} />
         <ItemHistoryButton chat={chat} item={item} size="icon" />
         <Tip label={copy.download}>
           <Button aria-label={copy.download} onClick={() => onDownload(item)} size="icon" variant="ghost">

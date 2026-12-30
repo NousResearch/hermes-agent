@@ -908,6 +908,11 @@ class SQLiteSessionRepository:
                       for sid, row in segments.items()},
             last_replies={SessionId(sid): reply for sid, reply in replies.items()})
 
+    def latest_outcomes(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        holder = self._store.holder()
+        with refusals(holder):
+            return {SessionId(sid): text for sid, text in stored_reads.latest_outcomes(holder, session_ids).items()}
+
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:
         holder = self._store.holder()
         with refusals(holder):

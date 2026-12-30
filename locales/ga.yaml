@@ -2993,6 +2993,7 @@ cli:
     import:
       usage: "Úsáid: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Iompórtáladh an phróifíl '{name}' ag {path}"
+      left_out: "Níor cóipeáladh ón config.yaml comhroinnte (socraigh féin iad más gá): {settings}"
       wrapper_created: "Cruthaíodh clúdach: {path}"
       use_it: "Úsáid é: hermes -p {name}"
     stop:

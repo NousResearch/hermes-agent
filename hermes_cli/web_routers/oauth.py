@@ -16,11 +16,12 @@ from typing import Any, Callable, Dict, Optional
 from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli.auth_constants import _codex_err
+from hermes_cli.login_inheritance import login_inherited_from_root
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_oauth import (  # session registry re-exported: tests and callers use these names
     _drop_oauth_session, _external_process_cli_command, _gc_oauth_sessions, _new_oauth_session, _oauth_profile_name,
     _oauth_sessions, _oauth_sessions_lock, _profile_cli_command, _scoped_card, _start_poller, _track_oauth_setup, _truncate_token,
-    is_hermes_minted_anthropic_oauth, login_inherited_from_root, own_credential_pool,
+    is_hermes_minted_anthropic_oauth, own_credential_pool,
 )
 from hermes_cli.web_models import OAuthStartBody, OAuthSubmitBody
 from hermes_cli.web_routers import oauth_cli_login, oauth_pkce

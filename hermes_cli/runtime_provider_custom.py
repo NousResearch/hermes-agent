@@ -801,6 +801,49 @@ def is_routable_provider(provider: Optional[str]) -> bool:
         return False
 
 
+def provider_removed(provider: str) -> bool:
+    """True only when a new chat naming *provider* is certain to fail with "Unknown provider". A client drops
+    a user's saved pick on this answer and its next message goes to the default model, so every doubt is False
+    (or raises): an entry that is switched off or incomplete, a file that does not read, a provider plugin
+    that is here but not serving. Reads no credential; never derived from the picker's rows, which fold
+    several entries on one endpoint into one (``model_switch_providers._lap_user_provider_rows``)."""
+    from hermes_cli.config import get_config_path
+    from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+    from hermes_cli.left_core_migration import provider_install_hint
+    rp = _rp()
+    name = _normalize_custom_provider_name(provider)
+    if name in {"", "auto", "custom", "moa", *_LLAMACPP_ALIASES, *_DIRECT_API_BASE_URLS, *rp._VERTEX_NAMES}:
+        return False
+    if not get_config_path().is_file():
+        return False
+    ConfigStore.active().read(ConfigLayer.RAW, on_error=OnReadError.RAISE, readonly=True)
+    config = rp.load_config()
+    keyed, listed = config.get("providers") or {}, config.get("custom_providers") or []
+    if not isinstance(keyed, dict) or not isinstance(listed, list) or not all(isinstance(e, dict) for e in listed):
+        return False
+    entries = [(v.get("name") if isinstance(v, dict) else "", k) for k, v in keyed.items()]
+    entries += [(e.get("name"), e.get("provider_key")) for e in listed]
+    if any(name in custom_provider_aliases(label or "", str(key or "")) for label, key in entries):
+        return False
+    try:
+        rp.auth_mod.resolve_provider(provider)
+        return False
+    except rp.AuthError as exc:
+        if exc.code != "invalid_provider":
+            raise
+    return not (provider_install_hint(name) or _provider_plugin_not_serving(name))
+
+
+def _provider_plugin_not_serving(name: str) -> bool:
+    """Whether this home has a provider plugin that could be *name*: its directory (switched off, say), or any
+    that failed to load, since a plugin that did not run never says which names it serves."""
+    from hermes_constants import get_hermes_home
+    from providers import plugin_load_errors
+    plugins = get_hermes_home() / "plugins"
+    folder = name.replace("/", "_").replace("\\", "_")
+    return bool(plugin_load_errors()) or any((d / folder).is_dir() for d in (plugins, plugins / "model-providers"))
+
+
 # ── runtime builders ───────────────────────────────────────────────────────────────────────
 
 

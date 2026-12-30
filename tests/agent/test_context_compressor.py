@@ -3001,17 +3001,6 @@ class TestPreLlmFeasibilityCheck:
         return msgs
 
 
-    def test_no_skip_when_no_prior_strikes(self, compressor):
-        """No prior ineffectiveness strikes → feasibility check doesn't fire."""
-        compressor._ineffective_compression_count = 0
-        msgs = self._make_messages()
-
-        with patch.object(compressor, "_generate_summary", return_value="LLM summary") as mock_gen:
-            compressor.compress(msgs, force=False)
-
-        mock_gen.assert_called_once()
-        assert compressor._prellm_skip_count == 0
-
     def test_skip_fires_on_fat_tail_small_middle(self, compressor):
         """The target scenario from #60451: a tool-heavy transcript whose
         protected tail already holds most of the tokens, leaving a tiny

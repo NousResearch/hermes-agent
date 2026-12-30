@@ -240,6 +240,25 @@ class ApiErrorSummaryMixin:
             return ""
         return str(value)
 
+    @staticmethod
+    def _openrouter_upstream_text(error: dict[str, Any]) -> str:
+        """``message: provider: reason``, masked, for an OpenRouter error object; "" for any other. Its message says
+        only "Provider returned error"; ``metadata`` has the upstream's name and its own body (JSON or text)."""
+        message = ApiErrorSummaryMixin._coerce_api_error_detail(error.get("message"))
+        metadata = error.get("metadata")
+        if not message or not isinstance(metadata, dict) or not {"raw", "provider_name"} & metadata.keys():
+            return ""
+        name, raw = metadata.get("provider_name"), metadata.get("raw")
+        try:
+            raw = unwrap_error_list(json.loads(raw))
+        except (ValueError, TypeError, RecursionError):
+            pass
+        reason = ApiErrorSummaryMixin._coerce_api_error_detail(raw.get("error") or raw if isinstance(raw, dict) else raw)
+        name = hidden_head(name.strip(), 60, redact_sensitive_text) if isinstance(name, str) else ""
+        # On its own lines while it is masked: some rules need the start of a line ("password=...").
+        text = ":\n".join(part for part in (message, name, reason) if part)
+        return " ".join(hidden_head(text, 300, redact_sensitive_text).split())
+
     @_BindsAgentProvider
     def _summarize_api_error(error: Exception, provider: Optional[str] = None) -> str:
         """Extract a human-readable one-liner from an API error.
@@ -281,7 +300,10 @@ class ApiErrorSummaryMixin:
         # JSON body errors from OpenAI/Anthropic SDKs
         body = unwrap_error_list(getattr(error, "body", None))
         if isinstance(body, dict):
-            msg = body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else body.get("message")
+            err = body["error"] if isinstance(body.get("error"), dict) else body
+            if upstream := ApiErrorSummaryMixin._openrouter_upstream_text(err):
+                return f"{prefix}{upstream}"
+            msg = err.get("message")
             if msg:
                 msg = hidden_head(ApiErrorSummaryMixin._coerce_api_error_detail(msg), 300, redact_sensitive_text)
                 return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg}")
@@ -305,6 +327,8 @@ class ApiErrorSummaryMixin:
                 if isinstance(payload, dict):
                     err = payload.get("error")
                     if isinstance(err, dict) and err.get("message"):
+                        if upstream := ApiErrorSummaryMixin._openrouter_upstream_text(err):
+                            return f"{prefix}{upstream}"
                         return hidden_head(f"{prefix}{err['message']}", len(prefix) + 300, redact_sensitive_text)
                     if payload.get("message"):
                         return hidden_head(f"{prefix}{payload['message']}", len(prefix) + 300, redact_sensitive_text)

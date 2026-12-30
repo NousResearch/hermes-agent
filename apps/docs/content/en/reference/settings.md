@@ -574,6 +574,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
+| `discord.allow_all_mentions_in_direct_sends` | `false` |  |  | [Discord](../user-guide/messaging/discord.md) |
 | `discord.allow_any_attachment` | `false` |  |  | [Discord](../user-guide/messaging/discord.md) |
 | `discord.allowed_channels` | empty |  |  | [Discord](../user-guide/messaging/discord.md) |
 | `discord.approval_mentions` | `false` |  |  | [Advanced settings](./advanced-settings.md) |

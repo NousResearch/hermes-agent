@@ -3,6 +3,8 @@
 import json
 import shlex
 
+import pytest
+
 from agent.redact import redact_sensitive_text
 
 
@@ -50,3 +52,43 @@ def test_egress_bearer_sweep_folds_scheme_case():
     for scheme in ("Bearer", "BEARER", "bEaReR"):
         out = redact_for_egress(f"token: {scheme} {token}")
         assert token not in out, out
+
+
+@pytest.mark.parametrize("scheme", ["Bearer ", "Token ", "Basic ", 'Digest username="al\\ice", response="', ""])
+def test_quoted_authorization_is_masked_at_every_depth_and_field_order(scheme):
+    secret = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+    value = scheme + secret + ('"' if scheme.startswith("Digest") else "")
+    dump = {"headersObj": {"Authorization": value}, "model": "example", "headers": [
+        {"name": "Host", "value": "api.example.com"}, {"name": "Authorization", "value": value},
+        {"value": value, "comment": "a } b", "name": "proxy-authorization"},
+        {"key": "Authorization", "description": {"name": "x"}, "value": value}],
+        "vary": ["Authorization"], "multiValueHeaders": [{"name": "Authorization", "value": value}, {"Authorization": [value, value]}]}
+    text = json.dumps(dump)
+    for depth in range(3):
+        masked = redact_sensitive_text(text, force=True, code_file=True)
+        assert secret not in masked and redact_sensitive_text(masked, force=True, code_file=True) == masked
+        for _ in range(depth):
+            masked = json.loads(masked)["output"]
+        restored = json.loads(masked)
+        assert restored["headersObj"]["Authorization"].startswith(scheme.split(" ")[0])
+        assert restored["headers"][0] == dump["headers"][0] and restored["model"] == "example"
+        text = json.dumps({"output": text})
+
+
+@pytest.mark.parametrize("text", [
+    '{"Authorization": "Bearer ${API_TOKEN}"}', '{"Authorization": "Bearer YOUR_API_KEY"}', '{"authorization": "required"}',
+    '{"Authorization": "Bearer token required for v2 endpoints"}', '{"authorization": "https://auth.example.com/v2/Login"}',
+    '{"name": "Authorization", "description": "Send 9f8e7d6c5b4a39281706f5e4d3c2b1a0"}',
+    '{"authorization": "oauth2ClientCredentials"}', '{"Authorization": "Bearer test-token-123"}',
+    '{"Authorization": "AWS4-HMAC-SHA256 Credential=<KEY>/20260101/us-east-1, SignedHeaders=host, Signature=<SIG>"}',
+    '{"name": "Host", "value": "9f8e7d6c5b4a39281706f5e4d3c2b1a0"}, {"name": "Authorization"}'])
+def test_ordinary_authorization_text_is_unchanged(text):
+    assert redact_sensitive_text(text, force=True, code_file=True) == text
+
+
+@pytest.mark.parametrize("value", [
+    "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/s3, SignedHeaders=host, Signature=9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+    r"Basic Ym9iOnBhc3M\/", r"Bearer abc123\/def456", r"abc123def456\u003dghi789jkl012"])
+def test_no_part_of_a_credential_survives_a_masked_neighbour_or_a_json_escape(value):
+    masked = redact_sensitive_text(f'{{"Authorization": "{value}"}}', force=True)
+    assert json.loads(masked)["Authorization"].endswith("***") and value.split()[-1] not in masked

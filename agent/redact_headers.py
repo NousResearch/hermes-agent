@@ -8,6 +8,7 @@ mid-line log text and JSON-serialized request dumps.
 import re
 
 from agent.redaction.gates import COOKIE_LITERALS, CURL_HEADER_LITERALS, SECRET_HEADER_LITERALS, FoldedText
+from agent.redaction.quoted_authorization import redact_quoted_authorization
 
 # A header value that only names where the credential lives (a shell or env reference, a
 # template expression, a docs placeholder) holds no secret bytes. Masking it corrupts the
@@ -106,7 +107,7 @@ def redact_authorization_headers(text: str, mask) -> str:
             return m.group(0)
         return m.group(1) + (m.group(2) or "") + mask(m.group(3))
 
-    return _AUTH_HEADER_RE.sub(sub, text)
+    return redact_quoted_authorization(_AUTH_HEADER_RE.sub(sub, text), mask)
 
 
 # NOTE(perf): value loops here and in agent/redact.py are possessive where what follows cannot start inside a

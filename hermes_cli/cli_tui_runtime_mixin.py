@@ -185,7 +185,7 @@ class CLITuiRuntimeMixin:
                     # A turn-queuing command (/goal, /plan, a skill) takes the composer images via
                     # queue_slash_turn; a returned seed carries what is left; otherwise they go back
                     # on the composer instead of vanishing with the command.
-                    self._slash_submit_images, seed = list(submit_images) or None, None
+                    self._slash_submit_images, seed = list(submit_images), None
                     try:
                         seed = self._tui_run_slash_input(queued_text(user_input, original))
                     finally:  # a command that raises gives them back too

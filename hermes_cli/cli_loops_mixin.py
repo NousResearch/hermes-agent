@@ -71,10 +71,11 @@ def queued_text(text, source=None, *, literal=False):
 
 def queue_slash_turn(cli, msg, *, in_place=True) -> None:
     """Queue the agent turn a slash command asks for, with the images submitted on the same Enter (the
-    first queued turn takes them). ``in_place``: it runs where the command stood, before what waits behind."""
+    first queued turn takes them). ``in_place``: when the input loop runs the command (it sets the list,
+    maybe empty), that turn runs where the command stood, before what waits behind."""
     images, cli._slash_submit_images = getattr(cli, "_slash_submit_images", None), None
     entry = (msg, list(images)) if images else msg
-    if in_place and not cli._pending_input.empty():
+    if in_place and images is not None and not cli._pending_input.empty():
         cli._mutate_pending_input(lambda items: [entry, *items])
     else:
         cli._pending_input.put(entry)

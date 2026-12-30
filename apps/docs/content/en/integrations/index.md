@@ -121,7 +121,7 @@ Each platform's setup page walks through what to do once you're there.
 ## Plugins
 
 - **[Plugin System](../user-guide/features/plugins.md)** — Extend Hermes with custom tools, lifecycle hooks, and CLI commands without modifying core code. Plugins are discovered from `~/.hermes/plugins/`, project-local `.hermes/plugins/`, and pip-installed entry points.
-- **[Build a Plugin](../developer-guide/plugins/index.md)** — Step-by-step guide for creating Hermes plugins with tools, hooks, and CLI commands.
+- **[Write a Python plugin](../developer-guide/plugins/sdk-guide.md)** — Python SDK guide for creating Hermes plugins with tools, hooks, and CLI commands.
 
 ## Observability
 

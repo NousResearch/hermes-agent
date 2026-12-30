@@ -24,6 +24,7 @@ from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
 from agent.review_signals import restart_skill_review_count
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.turn_failure_copy import CODEX_RECONNECTING_NOTICE
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
@@ -1732,7 +1733,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 if agent._codex_streamed_text_parts and _request_is_current() and _writer_is_current():
                     # The retry streams the reply again: mark that and forget the first copy, as chat completions does.
                     agent._codex_streamed_text_parts.clear()
-                    notice = "⚠ Connection dropped; reconnecting…\n\n" if agent._warning_presentation_enabled() else ""
+                    notice = f"{CODEX_RECONNECTING_NOTICE}\n\n" if agent._warning_presentation_enabled() else ""
                     agent._fire_stream_delta(f"\n\n{notice}")
                     agent._reset_stream_delivery_tracking()
                 if not intercepted_events:  # zero-event attempt: never resend a pathological payload silently

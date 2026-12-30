@@ -509,7 +509,7 @@ def _current_account_identity(*, stored_token_only: bool = False) -> Optional[st
     if guest_without_free_tier(state):
         return None
     access_token = held_connectors_token(state, skew_seconds=60 if stored_token_only else None)
-    if not _nonblank(access_token):
+    if access_token is None or not access_token.strip():
         return None
     return _account_identity(access_token, _portal_base_url(state))
 

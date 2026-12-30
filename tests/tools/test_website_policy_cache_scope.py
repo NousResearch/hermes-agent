@@ -133,6 +133,19 @@ def test_unreadable_section_keeps_the_rules_read_last(tmp_path, broken):
 
 
 @pytest.mark.parametrize("broken", _BROKEN_CONFIGS)
+def test_explicit_config_path_raises_instead_of_using_older_rules(tmp_path, broken):
+    home = tmp_path / "profile"
+    config = home / "config.yaml"
+    _write_policy(home, enabled=True, domains=["blocked.test"])
+
+    with _profile(home):
+        assert website_policy.check_website_access("https://blocked.test") is not None
+        config.write_bytes(broken)
+        with pytest.raises((website_policy.WebsitePolicyError, UnicodeDecodeError)):
+            website_policy.check_website_access("https://blocked.test", config_path=config)
+
+
+@pytest.mark.parametrize("broken", _BROKEN_CONFIGS)
 def test_unreadable_section_never_borrows_another_profiles_rules(tmp_path, broken):
     first = tmp_path / "first"
     second = tmp_path / "second"

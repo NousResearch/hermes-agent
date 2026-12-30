@@ -145,10 +145,10 @@ def load_website_blocklist(config_path: Optional[Path] = None) -> dict[str, Any]
     return result
 
 
-def _policy_after_load_error(config_path: Optional[Path], problem: str, exc: Exception) -> dict[str, Any]:
-    """The rules this process last read from this config; an off policy when it never read any."""
-    last_good = _last_good_policies.get(str(config_path or get_hermes_home() / "config.yaml"))
-    logger.warning("%s (%s): %s", problem, "keeping the rules read last" if last_good else "failing open", exc)
+def _policy_after_load_error(exc: Exception) -> dict[str, Any]:
+    """The rules this process last read for the active profile; an off policy when it never read any."""
+    last_good = _last_good_policies.get(str(get_hermes_home() / "config.yaml"))
+    logger.warning("Website policy config error (%s): %s", "keeping the rules read last" if last_good else "failing open", exc)
     return last_good or _DEFAULT_WEBSITE_BLOCKLIST
 
 
@@ -189,12 +189,10 @@ def check_website_access(url: str, config_path: Optional[Path] = None) -> Option
         return None
     try:
         policy = load_website_blocklist(config_path)
-    except WebsitePolicyError as exc:
+    except Exception as exc:
         if config_path is not None:
             raise
-        policy = _policy_after_load_error(config_path, "Website policy config error", exc)
-    except Exception as exc:
-        policy = _policy_after_load_error(config_path, "Unexpected error loading website policy", exc)
+        policy = _policy_after_load_error(exc)
     if not policy.get("enabled"):
         return None
     for rule in policy.get("rules", []):

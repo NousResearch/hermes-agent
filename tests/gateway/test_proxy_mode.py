@@ -236,6 +236,25 @@ class TestRunAgentViaProxy:
     """Test the actual proxy HTTP forwarding logic."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("execution, sent", [
+        ({"tools_disabled": True}, {"tool_choice": "none"}), ({"tools_disabled": False}, {}), (None, {}),
+    ])
+    async def test_a_request_without_tools_stays_one_on_the_remote(self, monkeypatch, execution, sent):
+        """The remote runs the turn, so it has to be told; every other body is unchanged."""
+        from gateway.session_api_turn import api_execution
+        monkeypatch.setenv("GATEWAY_PROXY_URL", "http://host:8642")
+        session = _FakeSession(_FakeSSEResponse(sse_chunks=["data: [DONE]\n\n"]))
+        token = api_execution.set(execution)
+        try:
+            with patch("gateway.run._load_gateway_config", return_value={}), _patch_aiohttp(session):
+                await _make_runner()._run_agent(
+                    message="hi", context_prompt="", history=[], source=_make_source(), session_id="s")
+        finally:
+            api_execution.reset(token)
+        assert session.captured_json == {
+            "model": "hermes-agent", "messages": [{"role": "user", "content": "hi"}], "stream": True, **sent}
+
+    @pytest.mark.asyncio
     async def test_builds_correct_request(self, monkeypatch):
         monkeypatch.setenv("GATEWAY_PROXY_URL", "http://host:8642")
         monkeypatch.setenv("GATEWAY_PROXY_KEY", "test-key-123")

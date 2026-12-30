@@ -12,6 +12,7 @@
 
 import { isElementInHiddenPane, queryAllVisible, queryVisible } from '@/components/pane-shell/pane-visibility'
 import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
+import { isEditableTarget, overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
 import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
@@ -862,8 +863,9 @@ const composerTargetInHoveredZone = (surfaces: readonly HTMLElement[]): Composer
  *  Targets the pane under the pointer first (the tab-verb convention), then
  *  the active visible composer. Returns false when no visible chat surface is
  *  on screen (settings, library, profiles…), so the caller can fall back to the
- *  full model-picker dialog instead of dispatching into a hidden pill. */
-export const requestModelMenuToggle = (): boolean => {
+ *  full model-picker dialog instead of dispatching into a hidden pill. The
+ *  hotkey passes `now`: the next key is already meant for the menu's search. */
+export const requestModelMenuToggle = ({ now = false } = {}): boolean => {
   const surfaces = visibleModelMenuSurfaces()
 
   if (typeof document !== 'undefined' && surfaces.length === 0) {
@@ -875,7 +877,9 @@ export const requestModelMenuToggle = (): boolean => {
   const activeVisible = surfaces.some(el => el.dataset.composerTarget === active)
   const fallback = (surfaces[0]?.dataset.composerTarget as ComposerTarget | undefined) ?? active
 
-  dispatch<{ target: ComposerTarget }>(MODEL_MENU_EVENT, {
+  const send = now ? dispatchNow : dispatch
+
+  send<{ target: ComposerTarget }>(MODEL_MENU_EVENT, {
     target: hovered ?? (activeVisible ? active : fallback)
   })
 
@@ -919,6 +923,7 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   }
 
   const yieldsSeen = focusYields
+  const requestedFrom = document.activeElement
 
   // Skip when already focused: focus() runs the full focusing steps (forcing
   // layout) even on the active element, and during a session switch the DOM is
@@ -934,7 +939,7 @@ export const focusComposerInput = (el: HTMLElement | null) => {
       return
     }
 
-    if (!el.isConnected || isElementInHiddenPane(el) || document.activeElement === el) {
+    if (!el.isConnected || isElementInHiddenPane(el) || document.activeElement === el || overlayHoldsFocusFrom(el)) {
       return
     }
 
@@ -953,12 +958,18 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   }
 
   const retry = () => {
-    // Newer native-control or tab navigation, or a composer that gave the
-    // keyboard away since, wins over queued retries. A fresh explicit composer
-    // request still gets the synchronous focus call below.
+    // Newer native-control or tab navigation, a field the user has moved to, or
+    // a composer that gave the keyboard away since, wins over queued retries. A
+    // fresh explicit composer request still gets the synchronous focus call below.
     const active = document.activeElement
+    const movedToField = active !== requestedFrom && isEditableTarget(active)
 
-    if (focusYields !== yieldsSeen || active instanceof HTMLMediaElement || active?.closest('[role="tab"]')) {
+    if (
+      focusYields !== yieldsSeen ||
+      movedToField ||
+      active instanceof HTMLMediaElement ||
+      active?.closest('[role="tab"]')
+    ) {
       return
     }
 

@@ -5,6 +5,7 @@ A user message ending in ``[[user-terminal: <command>]]`` is answered instead wi
 on the user's computer (``device: "user"``), so a scenario can drive a remote agent's reach for the
 Desktop's computer; the turn's next request (the tool result) gets "done". A user message containing
 ``[[stream: N]]`` is answered with N lines streamed a few per second, for mid-reply scroll scenarios.
+``[[diagrams: N]]`` is answered with N Mermaid flowcharts, each followed by a "After diagram K." line.
 
 A user message containing ``[[tool-loop: <n>]]`` starts a slow working turn: each request after it is
 answered, after a 3 s "thinking" pause, with a line of text plus one local ``terminal`` call until <n>
@@ -18,7 +19,7 @@ every reply by <s> seconds.
 The first step without a command ends the turn, e.g. ``[[steps: Checking. > sleep 1 | All green.]]``.
 
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
-path, message count and last role so a scenario can assert a turn reached the model.
+path, model, message count and last role so a scenario can assert a turn reached the model it chose.
 
 A scenario can make the model call a tool: each ``rig-tool-call: {"name": "terminal",
 "arguments": {...}}`` in the user's message becomes one tool call of the reply; the turn's next
@@ -63,6 +64,7 @@ BG_TOOL_LOOP = re.compile(r"\[\[bg-tool-loop: (\d+)\]\]")
 BG_NOTICE = "[IMPORTANT: Background process"
 USER_TERMINAL = re.compile(r"\[\[user-terminal: (.+?)\]\]\s*$", re.DOTALL)
 STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
+DIAGRAMS = re.compile(r"\[\[diagrams: (\d+)\]\]")
 STEPS = re.compile(r"\[\[steps: (.+?)\]\]", re.DOTALL)
 STEP = re.compile(r"\s*(?:\{(?P<thought>[^}]*)\})?\s*(?P<text>[^>]*?)\s*(?:>(?P<commands>.*))?$", re.DOTALL)
 TOOL_CALL_MARK = "rig-tool-call:"
@@ -93,6 +95,15 @@ def scripted_tool_calls(msgs: list) -> list[dict]:
         calls.append({"id": f"call_rig_{len(calls)}", "type": "function",
                       "function": {"name": spec["name"], "arguments": json.dumps(spec.get("arguments", {}))}})
     return calls
+
+
+def _diagrams(count: int) -> str:
+    """``count`` flowcharts, a line of prose after each. Labels are new per reply, so no drawing is cached yet."""
+    stamp = int(time.time())
+    return "\n\n".join(
+        f"```mermaid\nflowchart TD\n  R{k}[Request {stamp}.{k}] --> G{k}{{Allowed?}}\n  G{k} -->|yes| S{k}[Service]\n"
+        f"  G{k} -->|no| X{k}[Refuse]\n  S{k} --> D{k}[(Store)]\n```\n\nAfter diagram {k}."
+        for k in range(1, count + 1))
 
 
 def _call(args: dict) -> dict:
@@ -143,15 +154,27 @@ def _fanout_call(req: dict, msgs: list) -> dict | None:
             "function": {"name": "delegate_task", "arguments": json.dumps({"tasks": tasks})}}
 
 
+def _step_script(text: str) -> str | None:
+    """A turn's steps: written in its message, or kept by its exact text in the run's ``steps.json``."""
+    found = STEPS.search(text)
+    if found:
+        return found.group(1)
+    named = os.path.join(os.path.dirname(LOG), "steps.json")
+    if not os.path.exists(named):
+        return None
+    with open(named, encoding="utf-8-sig") as file:
+        return json.load(file).get(text.strip())
+
+
 def scripted_step(msgs: list) -> tuple[list[dict], str, str] | None:
     """The calls, text and thought of the ``[[steps: ...]]`` step this request is for, if the turn has one."""
     last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
     if last_user is None:
         return None
-    script = STEPS.search(_text(msgs[last_user]))
+    script = _step_script(_text(msgs[last_user]))
     if not script:
         return None
-    steps = script.group(1).split(" | ")
+    steps = script.split(" | ")
     done = sum(1 for m in msgs[last_user + 1:] if m.get("role") == "assistant")
     step = STEP.match(steps[min(done, len(steps) - 1)])
     if not step:
@@ -218,7 +241,7 @@ class Handler(BaseHTTPRequestHandler):
         msgs = req.get("messages") or [{}]
         calls = scripted_tool_calls(msgs)
         with open(LOG, "a", encoding="utf-8") as log:
-            log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
+            log.write(json.dumps({"t": time.time(), "path": self.path, "model": req.get("model"), "messages": len(msgs),
                                   "last_role": msgs[-1].get("role"), "tools": bool(req.get("tools")),
                                   "tool_calls": len(calls)}) + "\n")
         last_user = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
@@ -237,6 +260,9 @@ class Handler(BaseHTTPRequestHandler):
             call, text = scripted
             return self._tool_reply(req, [call], text, usage)
         lines = STREAM.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
+        diagrams = DIAGRAMS.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
+        if diagrams:
+            return self._tool_reply(req, [], _diagrams(int(diagrams.group(1))), usage)
         if lines and req.get("stream"):
             return self._slow_stream(int(lines.group(1)), usage)
         text, step, first = _last_user(msgs)

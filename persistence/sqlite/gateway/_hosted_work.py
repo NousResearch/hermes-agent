@@ -131,12 +131,18 @@ def _guards(conn, tables):
             old_count = f"(SELECT COUNT(*) FROM {table} WHERE {key})" if operation == "INSERT" else "1"
             conn.execute(f"DROP TRIGGER IF EXISTS trg_{table}_budget_v2_{operation.lower()}")
             conn.execute(f"DROP TRIGGER IF EXISTS trg_{table}_budget_v3_{operation.lower()}")
-            conn.execute(f"DROP TRIGGER IF EXISTS trg_{table}_budget_v4_{operation.lower()}")
-            conn.execute(f"""CREATE TRIGGER trg_{table}_budget_v4_{operation.lower()}
+            name = f"trg_{table}_budget_v4_{operation.lower()}"
+            sql = f"""CREATE TRIGGER {name}
                 BEFORE {operation} ON {table} WHEN (
                     (({new_size})>({old_size}) AND ({total})-({old_size})+({new_size})>{MAX_STORE_BYTES})
                     OR ({old_count}=0 AND ({total}>{MAX_STORE_BYTES} OR {count}+1>{MAX_STORE_ROWS})))
-                BEGIN SELECT RAISE(ABORT, 'work record storage is full'); END""")
+                BEGIN SELECT RAISE(ABORT, 'work record storage is full'); END"""
+            # Recreate only a missing or changed trigger: every DROP/CREATE advances SQLite's schema cookie,
+            # which session-list watchers read as "rescan every session" (#167447).
+            installed = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)).fetchone()
+            if installed is None or installed[0] != sql:
+                conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+                conn.execute(sql)
         conn.execute(f"""CREATE TRIGGER IF NOT EXISTS trg_{table}_immutable_v2
             BEFORE UPDATE ON {table} WHEN
                 NEW.room_id!=OLD.room_id OR NEW.producer_gateway_id!=OLD.producer_gateway_id

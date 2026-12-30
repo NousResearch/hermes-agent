@@ -4,11 +4,12 @@ import {
   ThreadPrimitive,
   useExternalStoreRuntime
 } from '@assistant-ui/react'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { markReviewArrival, resetReviewEntrancesForTests } from '@/lib/review-entrance'
 import { $displayTimestamps } from '@/store/display-timestamps'
+import { $pendingMemoryDialog, closePendingMemoryDialog } from '@/store/pending-memory'
 
 import { stubThreadEnvironment } from '../test-utils'
 
@@ -301,7 +302,7 @@ describe('self-improvement review entrance (HADESK-590)', () => {
     expect(phase(container)).toBe('settled')
   })
 
-  it('reaches the review branch through the full Thread', () => {
+  it('reaches the review branch through the full thread', () => {
     function FullThread() {
       const runtime = useExternalStoreRuntime<ThreadMessage>({
         messages: [systemMessage('review-summary-1', REVIEW)],
@@ -320,6 +321,27 @@ describe('self-improvement review entrance (HADESK-590)', () => {
     const { container } = render(<FullThread />)
 
     expect(phase(container)).toBe('playing')
+  })
+
+  it('offers Review changes only when the review points at the pending-memory command', () => {
+    const { getByRole, unmount } = render(
+      <Chat
+        messages={[
+          systemMessage(
+            'memory-review-1',
+            'review:Memory review: 2 writes need approval — run /memory pending to review'
+          )
+        ]}
+      />
+    )
+
+    fireEvent.click(getByRole('button', { name: 'Review changes' }))
+    expect($pendingMemoryDialog.get().open).toBe(true)
+    closePendingMemoryDialog()
+    unmount()
+
+    const second = render(<Chat messages={[systemMessage('review-summary-1', REVIEW)]} />)
+    expect(second.queryByRole('button', { name: 'Review changes' })).toBeNull()
   })
 })
 

@@ -84,3 +84,21 @@ def test_foreground_created_skill_is_in_journey_before_first_use(tmp_path):
 
     assert "fresh-learn-skill" in skill_nodes
     assert "hand-written" not in skill_nodes
+
+
+def test_non_utf8_skill_keeps_whole_graph(tmp_path):
+    """One SKILL.md saved in a legacy encoding stays charted and does not take the rest down."""
+    skills = tmp_path / ".hermes" / "skills"
+    text = "---\nname: {0}\ndescription: Crème notes\nmetadata:\n  hermes:\n    related_skills: [{1}]\n---\n# {0}\n"
+    for name, related, encoding in (("legacy-notes", "plain-notes", "cp1252"), ("plain-notes", "legacy-notes", "utf-8")):
+        (skills / "notes" / name).mkdir(parents=True)
+        (skills / "notes" / name / "SKILL.md").write_bytes(text.format(name, related).encode(encoding))
+    (skills / ".usage.json").write_text('{"legacy-notes": {"use_count": 2}, "plain-notes": {"use_count": 1}}', encoding="utf-8")
+    token = set_hermes_home_override(tmp_path / ".hermes")
+    try:
+        graph = learning_graph.build_learning_graph()
+    finally:
+        reset_hermes_home_override(token)
+
+    assert {n["id"]: n["useCount"] for n in graph["nodes"]} == {"legacy-notes": 2, "plain-notes": 1}
+    assert graph["edges"] == [{"source": "legacy-notes", "target": "plain-notes"}]

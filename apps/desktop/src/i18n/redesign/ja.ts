@@ -3,7 +3,8 @@ import type { RedesignOverlay } from './types'
 // Japanese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const jaRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'この受信トレイには、このエージェントのルーティンがここに送った結果が表示されます。ルーティンの配信設定と最近の実行はルーティンで確認できます。',
+    emptyDesc:
+      'この受信トレイには、ルーティンがここに送った結果が表示されます。ルーティンの配信設定と最近の実行はルーティンで確認できます。',
     newResultsTitle: (count: number) => `ルーティンの新しい結果が ${count} 件あります`
   },
   sharedMetrics: {
@@ -510,6 +511,8 @@ export const jaRedesign: RedesignOverlay = {
       showAllCount: count => `${count} 件のチャットをすべて表示`
     },
     row: {
+      pinFailed: 'チャットをピン留めできませんでした',
+      unpinFailed: 'チャットのピン留めを解除できませんでした',
       ownedByProfile: profile => `エージェント: ${profile}`,
       copyIdFailed: 'チャット ID をコピーできませんでした',
       sessionActions: 'チャットの操作',
@@ -539,7 +542,7 @@ export const jaRedesign: RedesignOverlay = {
       '/export': 'エージェントの設定、スキル、テーマを共有用アーカイブに書き出す',
       '/import': '共有アーカイブを新しいエージェントとして読み込む',
       '/profile': 'アクティブなエージェントを切り替え',
-      '/suggestions': '提案されたルーティンを確認し、採用または却下',
+      '/suggestions': '提案されたルーティンを確認',
       '/blueprint': 'ブループリントからルーティンを設定',
       '/platform': '問題のあるメッセージングプラットフォームを一時停止、再開、一覧表示',
       '/clear': '新しいチャットを開始',

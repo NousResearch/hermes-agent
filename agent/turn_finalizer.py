@@ -16,12 +16,12 @@ from agent.codex_responses_adapter import _summarize_user_message_for_log
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
-from agent.context_compressor import _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
-from agent.review_signals import build_review_signals, skill_review_due
+from agent.review_signals import build_review_signals, restart_skill_review_count, skill_review_due
 from agent.served_model import result_model_fields
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
@@ -320,52 +320,6 @@ def _store_rewrite_on_tail(agent, messages, raw, final) -> None:
         if final != raw:
             tail.setdefault("api_content", raw)
     tail["content"] = final
-
-
-def _micro_compact_after_turn(agent, messages, final_response, logger, task_id) -> None:
-    """Post-turn micro-compaction: absorb the oldest uncompacted exchange into the
-    rolling summary before persist, amortizing compression across turns."""
-    try:
-        _compressor = getattr(agent, "context_compressor", None)
-        # Strict `is True` + callable gates: plugin context engines and MagicMock
-        # compressors pass duck checks and would wipe the transcript. Never run while
-        # compression.checkpoint_required is armed (no checkpoint hook here), nor for
-        # persistence-isolated agents (background review fork): that burns an aux-LLM
-        # call on a throwaway transcript and could compact the CANONICAL session rows.
-        if (
-            _compressor
-            and getattr(_compressor, '_micro_compact_enabled', False) is True
-            and callable(getattr(_compressor, '_micro_compact', None))
-            and final_response
-            and getattr(agent, "compression_checkpoint_required", False) is not True
-            and not getattr(agent, "_persist_disabled", False)
-        ):
-            _before = len(messages)
-            if callable(_adopt := getattr(_compressor, "adopt_main_credential", None)):
-                _adopt(agent)  # this turn may have rotated the agent's key; never summarize on the old copy
-            # A rotating compaction earlier in this turn may have moved the agent to a child session.
-            _compacted = _compressor._micro_compact(
-                messages, turn_session_id=getattr(agent, "_inflight_turn_session_id", None),
-            )
-            # Defrag rewrites the newest MICRO marker in place and pops _db_persisted;
-            # the compressor flags us to invalidate the flush-scan cursor, else the
-            # rewritten row is identity-skipped (stale).
-            if getattr(_compressor, "_flush_scan_cursor_invalidated", False):
-                _compressor._flush_scan_cursor_invalidated = False
-                agent._db_flush_scan_prefix = None
-            if isinstance(_compacted, list) and _compacted:
-                _spliced = _compacted is not messages  # no-op and defrag passes return the input
-                messages[:] = _compacted
-                if _spliced:
-                    # The splice summarized tool results away: a repeat read must serve them
-                    # again, not an "unchanged" stub pointing at a body that is gone (#32106).
-                    from agent.conversation_compression import _reset_read_dedup_caches
-
-                    _reset_read_dedup_caches(task_id, session_id=agent.session_id or "")
-            if _before != len(messages):
-                logger.info("Micro-compaction: %d -> %d messages", _before, len(messages))
-    except Exception as _mc_err:
-        logger.info("Micro-compaction failed: %s", _mc_err)
 
 
 def _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_reason, interrupted, logger) -> None:
@@ -758,11 +712,15 @@ def finalize_turn(
 
     # Sibling producers (``turn_recovery``, ``codex_runtime``) return ``completed=False`` for an
     # interrupted turn; the gateway stream gate and the API run status rely on that contract.
+    # At the iteration cap only a real answer completes: a text response, or the housekeeping
+    # reply recovered from this same turn (``fallback_prior_turn_content``).
     completed = (
         final_response is not None
         and not failed
         and not interrupted
-        and (api_call_count < agent.max_iterations or str(_turn_exit_reason).startswith("text_response("))
+        and (api_call_count < agent.max_iterations
+             or str(_turn_exit_reason).startswith("text_response(")
+             or (_turn_exit_reason == "fallback_prior_turn_content" and bool(str(final_response).strip())))
     )
 
     _rollback_interrupted_preflight_display(agent, interrupted)
@@ -788,7 +746,7 @@ def finalize_turn(
     # Persist only after the transcript tail is shaped and scaffolding removed. Each
     # sub-step runs in the same order as the original inline block, and the
     # stream-recovered ``final_response`` is rebound the moment it is computed — BEFORE
-    # the fallible tail-shaping / override / micro-compaction / persist calls — so a
+    # the fallible tail-shaping / override / persist calls — so a
     # raise in any of them can't drop text the user already saw (#95514, #8049).
     saved = False  # stays False when the step raises: those rows are not proven written either
 
@@ -807,8 +765,6 @@ def finalize_turn(
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
-        if not interrupted and not failed and not vetoed:
-            _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
         # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.
         explained = _turn_exit_reason == "session_persistence_failed" and bool(final_response)
         cause = agent._last_persistence_error_cause if explained else None
@@ -954,19 +910,25 @@ def finalize_turn(
     end_voice_turn_route(agent)
 
     if _should_review_skills and not interrupted:
-        agent._iters_since_skill = 0
+        restart_skill_review_count(agent)
+    from agent.background_review import with_owed_background_review
+    _should_review_memory, _should_review_skills = with_owed_background_review(
+        agent, _should_review_memory, _should_review_skills)
 
     _mirror_turn_to_memory(
         agent, original_user_message=original_user_message, final_response=final_response,
         interrupted=interrupted, messages=messages, review_memory=_should_review_memory,
         review_skills=_should_review_skills, vetoed=vetoed,
     )
+    from agent.title_generator import settle_title_from_answer
+    settle_title_from_answer(
+        agent, final_response, stopped=interrupted or failed or vetoed or _exit_failure is not None)
 
     # compression.prepare_ahead (default on): near the trigger, write the next compaction summary
     # between turns. No-op otherwise; never raises. Not after a vetoed turn (no model calls), nor after a
     # stopped one: Stop cancels the turn's pending pass and must not start a fresh summary request. ``stopped``
     # covers a Stop that landed after the loop, during cleanup, whose flags the settle step just cleared.
-    from agent.prepared_compaction import maybe_prepare
+    from agent.compaction.modes.prepared import maybe_prepare
     if not vetoed and not interrupted and not stopped:
         maybe_prepare(agent, messages, origin="turn-end")
 

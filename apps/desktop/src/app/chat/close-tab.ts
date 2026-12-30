@@ -4,6 +4,7 @@ import { $workspaceIsPage } from '@/app/routes'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { closeFocusedTreeTab } from '@/components/pane-shell/tree/close-focused-tab'
+import { isDockedGuestFocused } from '@/components/pane-shell/tree/focused-guest'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { requestFreshSession } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
@@ -81,7 +82,9 @@ export function closeWorkspaceTab(loadSessionIntoWorkspace?: LoadPromotedSession
  *   1. a focused remote bot screen → swallowed (belongs to the remote desktop),
  *   2. a focused local terminal → its active terminal tab,
  *   3. an open narrow overlay sheet (any side, tracked by `$narrowOverlayPaneIds`)
- *      → closes that overlay without reaching behind it to the chat,
+ *      → closes that overlay without reaching behind it to the chat — unless a
+ *      `<webview>` docked in the layout (outside the sheet) holds focus: the
+ *      ⌘W was typed in that page, so its tab closes instead,
  *   4. the hovered / focused layout zone (any closeable pane: chat strip,
  *      preview/page zone, side panel, bottom tool panel, or plugin pane) → its
  *      displayed tab (via `closeFocusedTreeTab`),
@@ -107,9 +110,13 @@ export function closeActiveTab(loadSessionIntoWorkspace?: LoadPromotedSession): 
   // authoritative overlay store rather than DOM focus so clicking an overlay tab
   // (which prevents focus), clicking plain text, or focusing a keep-alive body
   // (like Browser) all close the sheet instead of the chat behind it.
+  // The one exception is keyboard focus inside a DOCKED page: an edge hover
+  // reveals the sheet without moving focus, so pointer position must not
+  // steal a ⌘W typed in that page (#163609). A guest in the sheet still
+  // closes the sheet.
   const [narrowOverlay] = $narrowOverlayPaneIds.get()
 
-  if (narrowOverlay) {
+  if (narrowOverlay && !isDockedGuestFocused()) {
     togglePaneReveal(narrowOverlay, 'close')
 
     return true

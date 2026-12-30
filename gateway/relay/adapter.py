@@ -38,9 +38,10 @@ from gateway.relay.egress import (
     is_egress_decline,
     log_decline,
 )
+from gateway.relay.inbound_admission import admit_relay_delivery, mark_configured_bot
 from gateway.relay.media import RelayMediaClient
 from gateway.relay.transport import RelayCredentialsMissing, RelayTransport
-from datetime import UTC
+from datetime import UTC, datetime
 
 logger = logging.getLogger(__name__)
 # Native admission refusals a redelivery cannot change (sender, route or payload).
@@ -882,6 +883,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             self._seen_inbound[dedupe_key] = None
             self._evict_oldest(self._seen_inbound, self._SEEN_INBOUND_MAX)
         try:
+            mark_configured_bot(self, event.source)
             self._capture_ingress_scope(event)
             note_delivered(event.source)  # a delivered Discord message: its author is admitted here
             await self._remember_discord_labels(event.source)
@@ -898,8 +900,6 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
                 self._seen_inbound.pop(dedupe_key, None)
             raise
         if native:
-            from datetime import datetime
-            from gateway.relay.inbound_admission import admit_relay_delivery
             # The connector does not transmit a provider timestamp. Local arrival
             # time must not change the fingerprint of a retried provider identity.
             event.timestamp = datetime.fromtimestamp(0, UTC)
@@ -1016,8 +1016,8 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
 
     async def _localize_inbound_media(self, event) -> None:
         """Download connector attachments, retaining metadata for each surviving file."""
-        from gateway.relay.adapter_inbound_media import localize_inbound_media
-        await localize_inbound_media(event, self._get_media_client)
+        from gateway.relay.adapter_inbound_media import localize_for_route
+        await localize_for_route(self, event)
 
     def prime_routing_cache(self, event) -> None:
         """Fill cold scope/user egress caches for a restored turn; preserve newer live routing."""
@@ -1761,7 +1761,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             return shown
         return SendResult(
             success=False, message_id=shown.message_id, error=f"attachment not delivered: {result.reason}",
-            raw_response={"failure_notice_sent": bool(shown.success), "fallback": shown.raw_response},
+            raw_response={"failure_notice_sent": bool(shown.success), "fallback": shown.raw_response, "caption_sent": bool((shown.raw_response or {}).get("caption_sent"))},
         )
 
     # ── Phase 3 interactive: prompt + react ──────────────────────────────

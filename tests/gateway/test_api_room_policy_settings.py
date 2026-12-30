@@ -65,3 +65,11 @@ def test_dispatch_with_its_catalog_policy_is_admitted_and_bound(api, owner, monk
     finally:
         api_execution.reset(token)
     assert current_room_execution_policy() is None
+
+
+def test_the_internal_room_listener_runs_lent_turns_only(api, owner, monkeypatch):
+    """No api_server platform is running: an ordinary API turn stays off, queued ones included."""
+    monkeypatch.setattr(api, 'room_turns_only', True, raising=False)
+    with pytest.raises(AuthorityRefusal, match='runtime_draining'):
+        admit_api_turn(api, session_id='ordinary', user_message='hello', conversation_history=[])
+    assert owner.persistence.admissions.list(session_id='ordinary') == []

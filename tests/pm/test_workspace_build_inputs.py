@@ -413,3 +413,11 @@ def test_each_packaging_file_is_part_of_the_environment_stamp(tmp_path, monkeypa
     with (root / name).open("a", encoding="utf-8") as handle:
         handle.write("# packaging edit\n")
     assert Venv(root).expected_stamp([], plugin_dirs=[]) != before
+
+
+def test_generated_build_lists_each_package_once_by_its_top_level_name():
+    """setuptools compares every listed package with every other, and an editable install maps only the top ones."""
+    find = {"where": ["."], "include": ["agent", "agent.*", "tools", "tools.*", "vendored.*"]}
+    built = workspace._editable_build_document({"tool": {"setuptools": {"packages": {"find": find}}}})
+    assert built["tool"]["setuptools"]["packages"]["find"] == {
+        "where": ["."], "include": ["agent", "tools", "vendored.*"]}

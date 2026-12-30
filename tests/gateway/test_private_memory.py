@@ -410,6 +410,16 @@ def test_an_edit_from_a_withheld_chat_takes_the_memory_from_the_job(home, cron_s
     assert (cron_store.get_job(job["id"]).get("withhold_saved_memory") is True) is marked
 
 
+@pytest.mark.parametrize("toolsets,marked", [
+    (["file", "web"], False), (["file"], True), (["web", "file", "terminal"], True), (["web", "web", "file"], True),
+], ids=["reordered", "one-fewer", "one-more", "one-twice"])
+def test_an_edit_that_only_reorders_the_jobs_tools_keeps_the_memory(home, cron_store, monkeypatch, toolsets, marked):
+    _mode_off(monkeypatch)
+    job = cron_store.create_job(prompt="Water", schedule="every day at 8am", enabled_toolsets=["web", "file"])
+    _in_turn(True, {"action": "update", "job_id": job["id"], "schedule": "every 2h", "enabled_toolsets": toolsets})
+    assert (cron_store.get_job(job["id"]).get("withhold_saved_memory") is True) is marked
+
+
 def test_a_turn_inside_a_withheld_turn_is_withheld(home):
     from tools.cronjob_turn_proposals import memory_withheld, turn_job_proposals
 

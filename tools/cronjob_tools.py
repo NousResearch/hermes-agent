@@ -1101,6 +1101,13 @@ _WORK_AND_DELIVERY_FIELDS = (
     "enabled_toolsets", "deliver", "failure_deliver", "attach_to_session")
 
 
+def _changes_work_or_delivery(job: dict[str, Any], updates: dict[str, Any]) -> bool:
+    """Compared by value: a model re-sends fields it does not change, blank ones included, and toolsets in any order."""
+    def value(record: dict[str, Any], key: str) -> Any:
+        return sorted(_clean_str_list(record.get(key))) if key == "enabled_toolsets" else record.get(key) or None
+    return any(value(updates, key) != value(job, key) for key in _WORK_AND_DELIVERY_FIELDS if key in updates)
+
+
 def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
     updates: dict[str, Any] = {}
     for step in _UPDATE_STEPS:
@@ -1128,9 +1135,7 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
             shown_next_run, shown_inputs = consent.approve_job_edit(job, after, updates)
         except consent.ScheduleDeclined as declined:
             return declined.args[0]
-    # Compared by value: a model re-sends fields it does not change, blank ones included.
-    if turn_proposals.memory_withheld() and any(
-            (updates.get(key) or None) != (job.get(key) or None) for key in _WORK_AND_DELIVERY_FIELDS if key in updates):
+    if turn_proposals.memory_withheld() and _changes_work_or_delivery(job, updates):
         updates["withhold_saved_memory"] = True  # it now does what a chat without the owner's memory asked for
     with cron_jobs._jobs_lock():  # the job checked is the job saved: no pause or delete slips in between
         updated, refused = consent.save_edit(job, updates, asked=a["approve"], shown_next_run=shown_next_run,

@@ -1,7 +1,6 @@
 import { type ReactNode, useState } from 'react'
 
 import { useCloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
-import { machineStatusKind } from '@/app/settings/cloud-machines-state'
 import { CloudSignInPendingRow } from '@/app/settings/cloud-sign-in-pending'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
@@ -20,6 +19,7 @@ import { PORTAL_AGENTS_URL } from '@/lib/hermes-cloud-agents'
 import { ChevronDown, Cloud, ExternalLink, Loader2, RefreshCw, Search } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
+import { agentState, canOpen } from './light-agents'
 import { lightSetupCopy } from './light-setup-copy'
 import { usePortalSetup } from './use-portal-setup'
 
@@ -78,21 +78,6 @@ function AccountSwitcher({ portal }: { portal: Portal }) {
   )
 }
 
-function agentState(agent: DesktopCloudAgent) {
-  if (agent.dashboardGatewayState.toLowerCase() === 'down') {
-    return 'offline'
-  }
-  if (agent.status.toLowerCase() === 'sleeping') {
-    return 'sleeping'
-  }
-  const kind = machineStatusKind({ status: agent.status, isSleeping: false })
-  if (kind === 'error' || kind === 'stopped') {
-    return kind
-  }
-
-  return agent.dashboardUrl ? kind : 'starting'
-}
-
 interface AgentListProps {
   portal: Portal
   agents: DesktopCloudAgent[]
@@ -120,7 +105,7 @@ function AgentList({ portal, agents }: AgentListProps) {
       return []
     }
     const state = agentState(agent)
-    const available = state === 'running' || state === 'unknown'
+    const available = canOpen(agent)
     const checked = portal.picks.includes(agent)
     const label = state === 'offline' ? t.settings.backup.down : state === 'unknown' ? agent.status : status[state]
 
@@ -191,6 +176,18 @@ function AgentList({ portal, agents }: AgentListProps) {
   )
 }
 
+/** First run opens an agent by itself, with no list on screen. */
+function Connecting({ phase }: Pick<Portal, 'phase'>) {
+  const { t } = useI18n()
+
+  return phase === 'connecting' ? (
+    <p className="flex items-center gap-2 text-sm" role="status">
+      <Loader2 className="size-4 animate-spin" />
+      {t.common.connecting}
+    </p>
+  ) : null
+}
+
 export function PortalProgress({ portal, firstRun }: PickerProps) {
   const { locale, t } = useI18n()
   const copy = lightSetupCopy(locale)
@@ -213,7 +210,7 @@ export function PortalProgress({ portal, firstRun }: PickerProps) {
     )
   }
   if (!team) {
-    return null
+    return <Connecting phase={phase} />
   }
 
   const empty = team.agents.length === 0
@@ -295,7 +292,7 @@ interface PortalConnectProps {
 /** The same browser session works after startup and when the current server is offline. */
 export function LightPortalConnect({ children, disabled, onApplied }: PortalConnectProps) {
   const { t } = useI18n()
-  const portal = usePortalSetup(onApplied)
+  const portal = usePortalSetup({ onApplied })
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3">

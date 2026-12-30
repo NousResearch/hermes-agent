@@ -4,7 +4,9 @@
  * sign-in's portal-confirmed exchange.
  */
 
+import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 
 import { expect, test, vi } from 'vitest'
 
@@ -201,5 +203,152 @@ test('a cold-start deferral reaches the roster-ready hook once its listing confi
     await expect(runtime.machines.shouldDeferRoster(row)).resolves.toBe(false)
   } finally {
     vi.useRealTimers()
+  }
+})
+
+// Light has no local gateway to list machines: its Portal rows ask the Portal itself, or the ~5s roster
+// poll keeps every scale-to-zero agent awake.
+test('a sleeping Portal agent is not polled, and is again once the Portal lists it awake', async () => {
+  vi.useFakeTimers()
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'light-sleep-'))
+
+  try {
+    const row = { id: 'atlas', kind: 'cloud', url: 'https://atlas.example.test', portalAgentId: 'agt_1' }
+    const session = { accessToken: 'AT', refreshToken: 'RT', expiresAt: Math.floor(Date.now() / 1000) + 86_400, provider: 'nous' }
+    let signedIn = true
+    let ready = 0
+    let asked = 0
+    let answer: () => Promise<unknown> = async () => ({ agents: [{ id: 'agt_1', status: 'RUNNING', isSleeping: true }] })
+
+    const runtime = createHermesCloudRuntime({
+      userDataDir: () => home,
+      portalBaseUrl: () => 'https://portal.example.test',
+      normalizeUrl: url => new URL(url).href.replace(/\/+$/, ''),
+      nativeTokens: {
+        load: () => (signedIn ? (session as any) : null),
+        store: () => undefined,
+        clear: () => undefined,
+        urls: () => [],
+        coordinatedStore: () => undefined,
+        coordinatedClear: () => undefined
+      },
+      postJson: async () => ({}),
+      fetchJson: async () => {
+        asked++
+
+        return answer()
+      },
+      openExternal: async () => undefined,
+      localGateway: () => null,
+      onDeferredRosterReady: () => void ready++,
+      readRegistry: () => ({ connections: [row] }),
+      log: () => undefined
+    })
+    const defer = () => runtime.machines.shouldDeferRoster(row)
+
+    await expect(Promise.all([defer(), defer()])).resolves.toEqual([true, true])
+    await expect(defer()).resolves.toBe(true)
+    expect(asked).toBe(1)
+    // A gateway the user added by hand is not the Portal's to answer for.
+    await expect(runtime.machines.shouldDeferRoster({ id: 'box' } as object)).resolves.toBe(false)
+
+    answer = async () => ({ agents: [{ id: 'agt_1', status: 'RUNNING' }] })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(defer()).resolves.toBe(false)
+
+    // The Portal failing leaves the last answer good for its minute, then unknown, which is asleep.
+    answer = () => Promise.reject(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(50_000)
+    await expect(defer()).resolves.toBe(false)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await expect(defer()).resolves.toBe(true)
+
+    // A slow listing must not hold the roster; the late answer asks for a new one.
+    const slow = Promise.withResolvers<unknown>()
+    answer = async () => ({ agents: [{ id: 'agt_1', status: 'STOPPED' }] })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(defer()).resolves.toBe(true)
+    answer = () => slow.promise
+    await vi.advanceTimersByTimeAsync(60_000)
+    const before = ready
+    const waiting = defer()
+    await vi.advanceTimersByTimeAsync(1_500)
+    await expect(waiting).resolves.toBe(true)
+    expect(ready).toBe(before)
+    slow.resolve({ agents: [{ id: 'agt_1', status: 'RUNNING' }] })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(ready).toBe(before + 1)
+
+    // Setup's own listing counts at once, over an older one still in flight: it may be another account's.
+    const stale = Promise.withResolvers<unknown>()
+    answer = () => stale.promise
+    await vi.advanceTimersByTimeAsync(60_000)
+    const older = defer()
+    answer = async () => ({ agents: [{ id: 'agt_1', status: 'RUNNING', isSleeping: true }] })
+    await runtime.discover()
+    stale.resolve({ agents: [{ id: 'agt_9', status: 'RUNNING' }] })
+    await expect(older).resolves.toBe(true)
+    await expect(defer()).resolves.toBe(true)
+
+    // The Portal put another agent at the saved address: that is the one a read would wake.
+    answer = async () => ({ agents: [{ id: 'agt_2', status: 'RUNNING', isSleeping: true, dashboardUrl: `${row.url}/` }] })
+    await runtime.discover()
+    await expect(defer()).resolves.toBe(true)
+
+    // Even while the saved agent runs on at another address.
+    answer = async () => ({
+      agents: [
+        { id: 'agt_1', status: 'RUNNING', dashboardUrl: 'https://moved.example.test' },
+        { id: 'agt_2', status: 'RUNNING', isSleeping: true, dashboardUrl: row.url }
+      ]
+    })
+    await runtime.discover()
+    await expect(defer()).resolves.toBe(true)
+
+    // Two agents listed at one address: which of them a read reaches is unknown.
+    answer = async () => ({
+      agents: [
+        { id: 'agt_2', status: 'RUNNING', dashboardUrl: row.url },
+        { id: 'agt_1', status: 'RUNNING', isSleeping: true, dashboardUrl: row.url }
+      ]
+    })
+    await runtime.discover()
+    await expect(defer()).resolves.toBe(true)
+
+    // A discovery the user backed out of says nothing once a newer one has answered.
+    const abandoned = Promise.withResolvers<unknown>()
+    answer = () => abandoned.promise
+    const fetches = asked
+    const late = runtime.discover()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toBe(fetches + 1)
+    answer = async () => ({ agents: [{ id: 'agt_1', status: 'RUNNING', isSleeping: true, dashboardUrl: row.url }] })
+    await runtime.discover()
+    abandoned.resolve({ agents: [{ id: 'agt_1', status: 'RUNNING', dashboardUrl: row.url }] })
+    await late
+    await expect(defer()).resolves.toBe(true)
+
+    // Setup is told which agents it must leave to the user.
+    answer = async () => ({ agents: [{ id: 'agt_1', dashboardUrl: row.url }, { id: 'agt_2', dashboardUrl: row.url }] })
+    expect((await runtime.discover()).agents.map(agent => agent.keptOut)).toEqual([undefined, true])
+
+    // Another app can disconnect or save an agent after setup read the list: checked again before its login.
+    const handlers = new Map<string, (...args: any[]) => Promise<any>>()
+    registerHermesCloudIpc({ handle: (channel: string, handler: any) => void handlers.set(channel, handler) } as any, runtime, {} as any)
+    const signIn = vi.spyOn(runtime.agentAuth, 'signIn').mockResolvedValue({ baseUrl: row.url, connected: true })
+    const ask = (id: string, automatic?: boolean) => handlers.get('hermes:cloud:agent-sign-in')!(null, row.url, id, automatic)
+    await expect(ask('agt_2', true)).resolves.toMatchObject({ connected: false })
+    expect(signIn).not.toHaveBeenCalled()
+    await expect(ask('agt_1', true)).resolves.toMatchObject({ connected: true })
+    await expect(ask('agt_2')).resolves.toMatchObject({ connected: true })
+
+    // Signed out, the row must dial so it can say it needs a sign-in.
+    answer = async () => ({ agents: [{ id: 'agt_1', status: 'STOPPED' }] })
+    signedIn = false
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(defer()).resolves.toBe(false)
+  } finally {
+    vi.useRealTimers()
+    fs.rmSync(home, { force: true, recursive: true })
   }
 })

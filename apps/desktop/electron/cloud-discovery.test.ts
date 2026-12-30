@@ -163,5 +163,12 @@ test('trimCloudAgents drops malformed rows and defaults missing fields', () => {
   expect(trimCloudAgents({ agents: [null, { name: 'no id' }, { id: 'a' }] })).toEqual([
     { id: 'a', name: 'a', status: 'unknown', dashboardUrl: null, dashboardGatewayState: 'unknown' }
   ])
+  expect(trimCloudAgents({ agents: [{ id: 'a', isSleeping: true }, { id: 'b', isSleeping: false }] }).map(a => a.isSleeping)).toEqual([
+    true,
+    undefined
+  ])
+  // One address nothing can parse must not fail the whole list.
+  const addresses = ['http://', 'ftp://a.example', 'https://a.example/'].map((dashboardUrl, i) => ({ id: `${i}`, dashboardUrl }))
+  expect(trimCloudAgents({ agents: addresses }).map(a => a.dashboardUrl)).toEqual([null, null, 'https://a.example/'])
   expect(trimCloudAgents(null)).toEqual([])
 })

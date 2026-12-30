@@ -328,21 +328,23 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
    *   - a malformed / non-https row is skipped on its own;
    *   - two or more rows that normalize to the same URL fail closed: that URL
    *     is left out entirely, so no exchange can pick either agent for it.
+   *
+   * Answers whether the result counted.
    */
   function reconcileDiscovered(
     agents: Array<{ id: string; dashboardUrl: null | string }>,
     ticket: DiscoveryTicket = beginDiscovery()
-  ): void {
+  ): boolean {
     if (deps.registry.orgId() !== ticket.orgAtStart) {
       log('[cloud] dropped a discovery result that started under a different org')
 
-      return
+      return false
     }
 
     if (ticket.seq < lastReconciledSeq) {
       log('[cloud] dropped a discovery result older than one already applied')
 
-      return
+      return false
     }
 
     lastReconciledSeq = ticket.seq
@@ -394,6 +396,8 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
         deps.clearAgentTokens(url)
       }
     }
+
+    return true
   }
 
   /**

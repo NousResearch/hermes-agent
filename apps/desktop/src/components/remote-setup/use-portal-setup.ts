@@ -4,14 +4,25 @@ import { cancelCloudSignIn } from '@/app/settings/cloud-sign-in-link'
 import type { DesktopCloudAgent, DesktopCloudDiscoverResult, DesktopCloudStatus } from '@/global'
 import { useI18n } from '@/i18n'
 
+import { agentsToAdd, openOrder } from './light-agents'
 import { lightSetupCopy } from './light-setup-copy'
 
 type Team = Extract<DesktopCloudDiscoverResult, { agents: DesktopCloudAgent[] }> & Pick<DesktopCloudStatus, 'portalBaseUrl'>
 type Phase = 'idle' | 'loading' | 'browser' | 'personal' | 'connecting' | 'signing-out'
 
+/** Each try can take a full connection timeout; after these, or one that would not wake, the user
+ * sees the list and chooses. */
+const MAX_AUTO_OPENS = 3
+
+interface PortalSetupOptions {
+  /** First run: open an agent and save the whole account, instead of asking which agents to add. */
+  addAll?: boolean
+  onApplied?: () => void
+}
+
 /** Desktop's browser session is scoped to the team chosen in Portal. This
  * path must work before the app has *any* backend to make requests through. */
-export function usePortalSetup(onApplied?: () => void) {
+export function usePortalSetup({ addAll = false, onApplied }: PortalSetupOptions = {}) {
   const { locale, t } = useI18n()
   const [team, setTeam] = useState<Team | null>(null)
   const [picks, setPicks] = useState<DesktopCloudAgent[]>([])
@@ -78,46 +89,86 @@ export function usePortalSetup(onApplied?: () => void) {
     if (result.needsOrgSelection) {
       throw new Error('Choose a team in the browser')
     }
-    setTeam({ ...result, portalBaseUrl })
+
+    const found = { ...result, portalBaseUrl }
+    const opened = addAll ? await openFirst(found, signal) : 'none'
+    if (opened === 'yes') {
+      return finish()
+    }
+    setTeam(found)
+    if (opened === 'failed') {
+      setError(t.settings.gateway.cloudConnectFailed)
+    }
   })
 
-  const connect = () => run('connecting', async signal => {
+  async function openFirst(found: Team, signal: AbortSignal): Promise<'yes' | 'none' | 'failed'> {
+    let tries = 0
+    for (const agent of openOrder(found.agents)) {
+      setPhase('connecting')
+      // Failing to save is not this agent's fault, so it is no reason to contact another.
+      const failed = await openAgents(found, [agent], signal, true).catch(() => 'save' as const)
+      signal.throwIfAborted()
+      if (!failed) {
+        return 'yes'
+      }
+      tries++
+      if (failed === 'save' || agent.isSleeping || tries === MAX_AUTO_OPENS) {
+        break
+      }
+    }
+
+    return tries ? 'failed' : 'none'
+  }
+
+  function finish() {
+    setTeam(null)
+    setPicks([])
+    onApplied?.()
+  }
+
+  /** Connects to the picks, the first of which opens. Returns the pick that could not. */
+  async function openAgents(from: Team, chosen: DesktopCloudAgent[], signal: AbortSignal, automatic = false) {
     const desktop = window.hermesDesktop
-    const first = picks[0]
-    if (!first?.dashboardUrl || !team) {
-      return
-    }
 
-    const failed = (agent: DesktopCloudAgent) => {
-      const duplicate = team.agents.some(other => other !== agent && other.name === agent.name)
-      const name = agent.name && duplicate ? `${agent.name} · ${agent.id}` : agent.name || agent.id
-      setError(`${name}: ${t.settings.gateway.cloudConnectFailed}. ${lightSetupCopy(locale).refreshList}`)
-    }
-
-    for (const agent of picks) {
-      const result = agent.dashboardUrl ? await desktop.cloud.agentSignIn(agent.dashboardUrl, agent.id).catch(() => null) : null
+    for (const agent of chosen) {
+      const result = agent.dashboardUrl
+        ? await desktop.cloud.agentSignIn(agent.dashboardUrl, agent.id, ...(automatic ? [true] : [])).catch(() => null)
+        : null
       signal.throwIfAborted()
       if (!result?.connected) {
-        return failed(agent)
+        return agent
       }
     }
 
     const applied = await desktop.applyConnectionConfig({
       mode: 'cloud',
-      remoteUrl: first.dashboardUrl,
+      remoteUrl: chosen[0].dashboardUrl ?? '',
       remoteAuthMode: 'oauth',
-      cloudName: first.name,
-      cloudOrg: team.org?.id ?? '',
-      cloudSelection: picks
+      cloudName: chosen[0].name,
+      cloudOrg: from.org?.id ?? '',
+      cloudSelection: chosen,
+      ...(automatic ? { cloudAutomatic: true } : {}),
+      ...(addAll ? { cloudOthers: agentsToAdd(from.agents, chosen) } : {})
     })
-    if (!signal.aborted) {
-      if (applied && 'failedPick' in applied) {
-        return failed(picks[applied.failedPick])
-      }
-      setTeam(null)
-      setPicks([])
-      onApplied?.()
+
+    return applied && 'failedPick' in applied ? chosen[applied.failedPick] : null
+  }
+
+  const connect = () => run('connecting', async signal => {
+    if (!picks.length || !team) {
+      return
     }
+
+    const agent = await openAgents(team, picks, signal)
+    if (signal.aborted) {
+      return
+    }
+    if (!agent) {
+      return finish()
+    }
+    const duplicate = team.agents.some(other => other !== agent && other.name === agent.name)
+    const name = agent.name && duplicate ? `${agent.name} · ${agent.id}` : agent.name || agent.id
+    setError(`${name}: ${t.settings.gateway.cloudConnectFailed}. ${lightSetupCopy(locale).refreshList}`)
   })
 
   const back = () => {

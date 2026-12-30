@@ -20,6 +20,17 @@ const REGISTRY = {
 
 const originalDesktop = window.hermesDesktop
 
+it('treats an agent Light added from the Portal as a Cloud machine', async () => {
+  const api = transport()
+  vi.stubGlobal('navigator', { userActivation: { isActive: false } })
+  $connectionsRegistry.set({
+    ...REGISTRY,
+    connections: [{ id: 'owl', kind: 'cloud', label: 'Night owl', portalAgentId: 'agt_1', tokenPreview: null, tokenSet: false }]
+  } as unknown as DesktopConnectionsRegistry)
+  await hermesApi({ connectionId: 'owl', path: '/api/status' })
+  expect(api.mock.calls[0][0]).toMatchObject({ passive: true })
+})
+
 afterEach(() => {
   setConnectionAnswering('owl', false)
   $connectionsRegistry.set(null)

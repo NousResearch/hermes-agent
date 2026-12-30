@@ -18,7 +18,7 @@ import { usePortalSetup } from './use-portal-setup'
 export function LightWelcome() {
   const { locale, t } = useI18n()
   const copy = lightSetupCopy(locale)
-  const portal = usePortalSetup()
+  const portal = usePortalSetup({ addAll: true })
   const [remote, setRemote] = useState(false)
   const [stage, setStage] = useState<HTMLDivElement | null>(null)
   const otherLabel = useId()

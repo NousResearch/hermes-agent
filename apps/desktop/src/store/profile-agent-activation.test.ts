@@ -2,9 +2,11 @@
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { HermesConnection } from '@/global'
+import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
 
 import { deferred } from '../test/deferred'
+
+import { $connectionsRegistry } from './connection-registry-state'
 
 // Registry-agent activation (ensureGatewayAgent — the SDK ensureAgent door).
 // Two regressions pinned here:
@@ -75,7 +77,7 @@ const localConn = (over: Partial<HermesConnection> = {}): HermesConnection =>
 const getConnection = vi.fn<(profile?: string | null) => Promise<HermesConnection>>()
 
 const getConnectionFor =
-  vi.fn<(payload: { connectionId?: null | string; profile?: null | string }) => Promise<HermesConnection>>()
+  vi.fn<(payload: { connectionId?: null | string; profile?: null | string; wake?: boolean }) => Promise<HermesConnection>>()
 
 beforeEach(() => {
   const localStorage = window.localStorage
@@ -111,6 +113,17 @@ describe('ensureGatewayAgent → $connection / $activeGatewayProfile sync', () =
     expect($activeGatewayProfile.get()).toBe('research')
     expect($connection.get()?.mode).toBe('remote')
     expect($connection.get()?.profile).toBe('research')
+  })
+
+  it('wakes a Cloud agent from its first lookup, which the dial joins', async () => {
+    getConnectionFor.mockResolvedValue(agentConn())
+    $connectionsRegistry.set({
+      connections: [{ id: 'homelab', kind: 'cloud', label: 'Atlas', portalAgentId: 'agt_1' }]
+    } as unknown as DesktopConnectionsRegistry)
+
+    await ensureGatewayAgent('homelab', 'research').finally(() => $connectionsRegistry.set(null))
+
+    expect(getConnectionFor).toHaveBeenCalledWith({ connectionId: 'homelab', profile: 'research', wake: true })
   })
 
   it('leaves the prior connection intact when the descriptor fetch fails', async () => {

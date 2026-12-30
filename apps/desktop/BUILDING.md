@@ -56,8 +56,12 @@ home and app data directory. Test these paths separately:
 
 - **Sign in with Nous Portal** opens the system browser if needed. With no
   agents, open Portal and refresh the list manually. Signing in must not create
-  an agent. With more than ten agents, filter the list and check that earlier
-  selections survive. Connect and resume the first selected agent after restart.
+  an agent. With agents, the first that connects opens (awake ones are tried
+  first) and the rest are saved without a choice. Agents that are asleep or
+  stopped must get no requests until they are opened. If none can connect, the
+  list appears with each agent's state. Restart and check the same agent opens.
+- **Settings → Machines** still asks which agents to add. With more than ten,
+  filter the list and check that earlier selections survive.
 - The welcome screen shows all three choices without expanding anything. Before
   signing in, choose **Connect to a self-hosted agent**. Test an unreachable
   gateway URL, correct it, then connect. Disconnect the last saved connection.

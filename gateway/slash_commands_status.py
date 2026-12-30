@@ -150,6 +150,31 @@ def _route_usage_row(usage) -> dict:
             "api_call_count": usage.api_call_count}
 
 
+def _status_custom_display_provider(
+    model_name: str, provider_name: str, route: dict, user_config: dict
+) -> str:
+    """Name the configured entry behind a bare ``custom`` provider for /status display only.
+
+    The runtime route reports the billing class ``custom`` for every named endpoint; the entry
+    identity survives in the winning route's ``requested_provider`` or can be recovered from its
+    ``base_url``. Recovery only picks an entry configured for that endpoint (preferring the one
+    serving *model_name*), so same-URL entries are not mislabeled. Never changes the stored/billing
+    provider or the route used for context lookup; returns *provider_name* when nothing matches.
+    """
+    if provider_name.strip().lower() != "custom":
+        return provider_name
+    requested = _clean_str(route.get("requested_provider"))
+    if requested.lower() not in {"", "custom", "auto"}:
+        return requested
+    base_url = _clean_str(route.get("base_url"))
+    if not base_url:
+        return provider_name
+    from hermes_cli.runtime_provider_custom import routed_custom_identity
+    config = user_config if isinstance(user_config, dict) else None
+    recovered = _quiet_sync(lambda: routed_custom_identity(base_url, model_name, config=config))
+    return _clean_str(recovered) or provider_name
+
+
 def _status_model_route(
     status_agent, active_override: dict, persisted_route: dict, session_row: dict, session_entry, snapshot=None
 ):
@@ -168,12 +193,14 @@ def _status_model_route(
         routes.append((_clean_str(getattr(status_agent, "model", "")),
                        _clean_str(getattr(status_agent, "provider", "")),
                        {"base_url": _clean_str(getattr(status_agent, "base_url", "")),
-                        "api_key": _clean_str(getattr(status_agent, "api_key", ""))}))
+                        "api_key": _clean_str(getattr(status_agent, "api_key", "")),
+                        "requested_provider": _clean_str(getattr(status_agent, "requested_provider", ""))}))
     context_total = snapshot.context_window if snapshot is not None else 0
     routes.append((_clean_str(active_override.get("model")),
                    _clean_str(active_override.get("provider")),
                    {"base_url": _clean_str(active_override.get("base_url")),
-                    "api_key": _clean_str(active_override.get("api_key"))}))
+                    "api_key": _clean_str(active_override.get("api_key")),
+                    "requested_provider": _clean_str(active_override.get("requested_provider"))}))
     routes.append((_clean_str(persisted_route.get("model")),
                    _clean_str(persisted_route.get("billing_provider")), {}))
     row_route = (_clean_str(session_row.get("model")), _clean_str(session_row.get("billing_provider")), {})
@@ -187,9 +214,18 @@ def _status_model_route(
     model_cfg = model_cfg if isinstance(model_cfg, dict) else {}
     model_name = model_name or _resolve_gateway_model(user_config)
     provider_name = provider_name or _clean_str(model_cfg.get("provider"))
+    internal_provider = provider_name
+    if provider_name.strip().lower() == "custom":
+        requested = _clean_str(route.get("requested_provider"))
+        # Resolve a bare custom identity from the endpoint only once the config is available.
+        if requested.lower() in {"", "custom", "auto"} and _clean_str(route.get("base_url")):
+            user_config = user_config or _quiet_sync(_load_gateway_config, {})
+        provider_name = _status_custom_display_provider(model_name, provider_name, route, user_config)
+    route.pop("requested_provider", None)
     # No raw ``model.context_length`` pin here: the resolver applies it only while the displayed
     # route still matches the configured one (a session /model switch must not inherit it).
-    return model_name, provider_name, context_used, context_total, {"provider": provider_name, **route}
+    # The upgrade above is display-only: context lookup keeps the internal/billing provider.
+    return model_name, provider_name, context_used, context_total, {"provider": internal_provider, **route}
 
 
 def _routes_for_default(default_route: tuple[str, str], persisted_route: dict, session_row: dict):

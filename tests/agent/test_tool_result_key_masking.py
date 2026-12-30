@@ -369,7 +369,8 @@ def test_source_code_that_names_both_key_markers_is_kept(served_tools):
     for code in ([f'if (pem.startsWith("{begin}")) {{', f"  return new {name}(", "    options", "  );", "}",
                   f'if (pem.endsWith("{end}")) {{'],
                  [f'BEGIN = "{begin}"', f"decoder = {name}", "", f'END = "{end}"'],
-                 [f"# {begin}", f"from keys import {name}", f"# {end}"]):
+                 [f"# {begin}", f"from keys import {name}", f"# {end}"],
+                 [begin, "- PKCS8", "- OpenSSH", "- ECDSA", "- Ed25519", "- PKCS12", "- X509", "- PEM", "- EncryptedPKCS8", end]):
         assert _masked(json.dumps(code)) == json.dumps(code)
 
 
@@ -384,9 +385,13 @@ def test_documentation_of_a_credential_flag_is_kept(served_tools):
     flag = "--" + "token"
     word = "authentication" + "_token"
     for doc in ([[flag, "String"], ["-t", flag, "String[]"]], f'@click.option("{flag}", "{word}")',
-                f"@click.option('{flag}', '{word}', help='x')", f"  {flag}  Authentication token to use"):
+                f"@click.option('{flag}', '{word}', help='x')", f"  {flag}  Authentication token to use",
+                f"  {flag}  Use OAuth credentials"):
         assert _masked(json.dumps({"doc": doc})) == json.dumps({"doc": doc})
         assert isinstance(doc, list) or _masked(doc) == doc
+
+    nested = json.dumps({"commands": [{"options": [["-t", flag, "description"]]}]}, indent=8)
+    assert _masked(nested) == nested
 
     for text in (f"app {flag}  {OPAQUE} next", f"app {flag} Correcthorsebattery now", f'run("{flag}", "{OPAQUE}")'):
         assert _masked(text) != text

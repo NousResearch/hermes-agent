@@ -69,7 +69,7 @@ _PLAIN_WORDS_RE = re.compile(r'"[A-Z]?[a-z]+(?:[_-][a-z]+)*(?:\[\])?"')
 # The same inside one text: a flag with its aligned help sentence, and a declaration that names its parameter
 # (``@click.option("--token", "access_token")``).
 _DOCUMENTED_FLAG_RE = re.compile(
-    r"(?<![\w-])--[a-z][a-z-]*+(?=[ \t]{2,}[A-Z][a-z]+ [a-z]+\b)"
+    r"(?<![\w-])--[a-z][a-z-]*+(?=[ \t]{2,}[A-Z][a-z]+ [A-Za-z]+\b)"
     r"|(?<=\([\"'])--[a-z][a-z-]*+(?=([\"']),\s*\1[a-z]+(?:_[a-z]+){0,2}\1\s*[,)])")
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
 _JSON_DECODER = json.JSONDecoder()
@@ -178,12 +178,14 @@ def _key_body(lines: list[str], edges: set[int]) -> set[int]:
 
 
 def _whole_key_body(lines: list[str], base64: list[str | None], begin: int, end: int) -> list[int]:
-    """Everything between the two markers if it reads as one key, however short its lines are. Two search hits or
+    """Everything between the two markers if it reads as one key, with lines of one width that can be short. Two search hits or
     source code can quote the markers too: there only a line about as wide as a key's counts."""
     between = range(begin + 1, end)
     runs = [run for at in between if (run := base64[at]) is not None]
-    if len(runs) == len(between) and _KEY_RUN_RE.search("".join(runs)):
-        return list(between)
+    if len(runs) == len(between):
+        widths = {len(run) for run in [run for run in runs if run][:-1]}
+        if len(widths) == 1 and min(widths) >= 16 and _KEY_RUN_RE.search("".join(runs)):
+            return list(between)
     return [at for at in between if (wide := _KEY_RUN_RE.search(lines[at])) and len(wide.group()) >= 60]
 
 
@@ -205,7 +207,7 @@ def _mask_argument(match: re.Match[str]) -> str:
     crosses_object = re.search(r"[{}]", _JSON_STRING_RE.sub("", match.group("flag"))) is not None
     # Only the text just before the flag is looked at, so a long list stays linear.
     option_row = match.group("flag").startswith('"-') and _OPTION_ROW_START_RE.search(
-        match.string[max(0, match.start() - 40):match.start()])
+        match.string[max(0, match.start() - 400):match.start()])
     if value[0] != '"' or crosses_object or option_row and _PLAIN_WORDS_RE.fullmatch(value):
         return match.group()
     return _mask_flag_value(match, lambda _value: '"***"')

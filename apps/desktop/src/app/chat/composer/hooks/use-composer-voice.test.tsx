@@ -559,6 +559,32 @@ describe('useComposerVoice wake handoff ownership and engine gating', () => {
     expect(mocks.conversationLeases.at(-1)!()).toBeNull()
   })
 
+  it("leaves another owner's offer untouched when the live engine starts", async () => {
+    $voiceLiveStatus.set({
+      available: true,
+      engines: {
+        'gpt-live': { available: true, model: 'm', reason: null, source: null, voice: 'v' }
+      },
+      greeting: false,
+      mode: 'gpt-live',
+      model: 'm',
+      reason: null,
+      selected: 'gpt-live',
+      voice: 'v'
+    } as never)
+    vi.mocked(peekWakeUtteranceOffer).mockReturnValue(wakeOffer('other') as never)
+
+    const hook = renderComposer()
+    await act(async () => {
+      await hook.result.current.startConversation()
+    })
+
+    expect(hook.result.current.voiceConversationActive).toBe(true)
+    expect(cancelWakeUtteranceOffer).not.toHaveBeenCalled()
+    expect(takeWakeUtteranceOffer).not.toHaveBeenCalled()
+    expect(mocks.conversationLeases.at(-1)!()).toBeNull()
+  })
+
   it('releases an unclaimed offer when the call ends before consuming it', async () => {
     let pending: ReturnType<typeof wakeOffer> | null = wakeOffer()
     vi.mocked(peekWakeUtteranceOffer).mockImplementation(() => pending as never)

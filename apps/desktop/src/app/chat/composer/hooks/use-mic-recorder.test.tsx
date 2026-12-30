@@ -828,4 +828,59 @@ describe('useMicRecorder leased first-utterance take', () => {
     unmount()
     expect(onRelease).toHaveBeenCalledOnce()
   })
+
+  it('meters later continuation chunks in windows too', async () => {
+    const handoff = new WakeAudioHandoff({ retentionSamples: 16, now: () => 0 })
+    const lease = handoff.offer()!
+    const onSilence = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({
+        captureLease: lease,
+        onSilence,
+        silenceLevel: 0.075,
+        silenceMs: 25
+      })
+    })
+
+    // One 20 ms request inside 200 ms of silence: whole-chunk RMS is ~0.059,
+    // below the 0.075 speech threshold; a single metered window hears it.
+    const chunk = new Int16Array(3200)
+    for (let i = 1280; i < 1600; i++) {
+      chunk[i] = 2000
+    }
+
+    act(() => {
+      handoff.write(chunk)
+    })
+    await flush()
+
+    const recording = await stopTake(result.current.handle)
+
+    expect(onSilence).toHaveBeenCalledOnce()
+    expect(recording?.heardSpeech).toBe(true)
+  })
+
+  it('returns a truncated take when the active handoff ceiling clips live audio', async () => {
+    const handoff = new WakeAudioHandoff({ offerTtlMs: 5, retentionSamples: 8, utteranceCapMs: 5, now: () => 0 })
+    handoff.write(ramp(1, 8))
+    const lease = handoff.offer()!
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({ captureLease: lease })
+    })
+
+    act(() => {
+      handoff.write(ramp(9, 200))
+    })
+
+    const recording = await stopTake(result.current.handle)
+
+    expect(lease.truncated).toBe(true)
+    expect(recording?.truncated).toBe(true)
+    // 8-sample prefix + 80-sample active ceiling (5 ms at 16 kHz).
+    expect(recording?.durationMs).toBeCloseTo((88 / 16_000) * 1000)
+  })
 })

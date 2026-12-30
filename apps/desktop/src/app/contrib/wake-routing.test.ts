@@ -210,6 +210,16 @@ describe('routeWakeDetection', () => {
       expect(wakeMocks.releaseWakeUtteranceOffer).not.toHaveBeenCalled()
     }
   )
+
+  it('uses the stop-and-start fallback only when no client handoff exists', () => {
+    const before = $voiceConversationStartRequest.get()
+
+    routeWakeDetection({ profile: 'default' })
+
+    expect(wakeMocks.stopClientCapture).toHaveBeenCalledOnce()
+    expect(playWakeSound).toHaveBeenCalledOnce()
+    expect($voiceConversationStartRequest.get()).toBe(before + 1)
+  })
 })
 
 describe('useWakeWordAutoArm', () => {

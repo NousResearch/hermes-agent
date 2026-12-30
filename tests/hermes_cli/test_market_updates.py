@@ -258,10 +258,12 @@ def test_update_names_a_newly_required_key_the_copy_does_not_have(catalog, monke
     review = updates.preview_market_update(PULSE, COPY)
     assert review and review["can_apply"] and "owner-only" not in json.dumps(review)
     assert [c for c in review["changes"] if c.startswith("required key")] == listed
+    assert review["required_env"] == ["PULSE_FEED_KEY", "PULSE_HOST_KEY"]
     (home / ".env").write_text("PULSE_HOST_KEY=own-key\n")
     fresh = updates.preview_market_update(PULSE, COPY)
     assert fresh and fresh["token"] == review["token"]
     assert [c for c in fresh["changes"] if c.startswith("required key")] == listed[:1]
+    assert fresh["required_env"] == ["PULSE_FEED_KEY"]
     result = updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
     assert [w for w in result["warnings"] if "PULSE_" in w] == [
         "Set required environment variable PULSE_FEED_KEY before using this agent."

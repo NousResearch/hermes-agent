@@ -136,6 +136,7 @@ export function updatePreview(
     to: update.version,
     reviewId: update.token,
     changes: update.changes,
+    requiredEnv: update.required_env,
     preserved: update.preserved,
     conflicts: update.conflicts,
     retired: update.retired,

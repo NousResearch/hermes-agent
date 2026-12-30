@@ -572,7 +572,7 @@ it('shows old and new routine text, pauses by default and keeps one running only
   const steady = { ...weekly, id: 'daily', name: 'Daily', pauses: false, can_keep: false }
   render(<AppPack {...props} update={{ ...plain, routines: [weekly, steady] }} />)
   click(c.reviewUpdate)
-  for (const text of ['Old words', 'New words', /0 8 \* \* 1/, /\*\/5 \* \* \* \*/]) {
+  for (const text of ['Old words', 'New words', 'Every Monday at 8:00 AM', 'Every 5 minutes']) {
     expect(screen.getAllByText(text)).toHaveLength(2)
   }
   expect(screen.getByText(c.pauses)).toBeTruthy()
@@ -915,4 +915,27 @@ it('does not say Declined while the plugin is being installed after all', async 
   await waitFor(() => expect(status()).toBe('Loading…'))
   pending.reject(new Error('gone'))
   await waitFor(() => expect(status()).toBe(c.declined))
+})
+
+it.each([
+  ['a readable one as text only', '0 9 * * 1-5', 'Monday to Friday at 9:00 AM'],
+  ['one without a readable form as it is', '7 3 1-7 */2 0', '7 3 1-7 */2 0']
+])('shows a changed schedule: %s', (_what, schedule, text) => {
+  const row = { ...weekly, active: false, can_keep: false, before: {}, after: { schedule } }
+  render(<AppPack {...props} update={{ ...plain, routines: [row] }} />)
+  click(c.reviewUpdate)
+  expect(screen.getByRole('heading', { name: `Weekly report · ${c.schedule}` }).nextElementSibling?.textContent).toBe(
+    text
+  )
+})
+
+it.each([
+  ['from its own field', ['NEW_KEY'], ['SOUL.md', 'required key: NEW_KEY']],
+  ['from an older gateway', undefined, ['SOUL.md', 'required key: NEW_KEY']]
+])('names a newly required key as a setup requirement, %s', (_what, requiredEnv, changes) => {
+  render(<AppPack {...props} update={{ ...plain, changes, requiredEnv }} />)
+  click(c.reviewUpdate)
+  expect(screen.getByText(c.newRequirement).closest('section')!.textContent).toBe(`${c.newRequirement}NEW_KEY`)
+  expect(screen.getByText(c.changedFiles(1)).closest('section')!.textContent).not.toContain('NEW_KEY')
+  expect(screen.queryByText(/required key/)).toBeNull()
 })

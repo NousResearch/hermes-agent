@@ -192,8 +192,11 @@ def route_runtime(policy, frozen, model, key, *, fallback=True, backups=None):
     )
     from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _resolve_named_custom_runtime
     from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
-    from gateway.session_policy import KEYLESS, TYPED_ENDPOINT, typed_base_url
+    from gateway.session_policy import ALIAS_KEY, KEYLESS, SESSION_PINS, TYPED_ENDPOINT, typed_base_url
     block = frozen.get('model') or {}
+    if key is None and (frozen.get(SESSION_PINS) or {}).get(ALIAS_KEY):
+        from hermes_cli.model_switch import DirectAlias, direct_alias_api_key
+        key = direct_alias_api_key(DirectAlias(model, '', '', block.get('api_key') or '', block.get('key_env') or '')) or None
     provider = block.get('provider')
     request = json.loads(policy.request_json)
     launch_url = request.get('base_url')

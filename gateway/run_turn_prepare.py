@@ -299,8 +299,9 @@ class GatewayTurnPrepareMixin:
         primary route, ``set_pending_fallback``) is one turn's one-shot slot, so such a lookup must neither
         clear a pending notice nor leave one of its own for the next turn to consume."""
         from gateway.run import (
-            _credential_pool_for_provider, _resolve_gateway_model, _resolve_runtime_agent_kwargs,
+            _credential_pool_for_provider, _load_gateway_config, _resolve_gateway_model, _resolve_runtime_agent_kwargs,
         )
+        from hermes_cli.model_switch_providers import default_alias_request
         from hermes_cli.runtime_provider import _get_model_config
         from gateway.session_policy import policy_for_source
         # Every exit path starts clean: a stale notice must never attach to another session's next
@@ -371,7 +372,11 @@ class GatewayTurnPrepareMixin:
             ch = _channel_override(self, source)
             target = (override or {}).get("model") or (ch.model if ch and not ch.provider else None)
             runtime_kwargs, model = _resolve_runtime_agent_kwargs(target) if target else _resolve_runtime_agent_kwargs(), target or model
-            primary_route = unavailable_override or {"provider": _get_model_config().get("provider"), "model": model}
+            alias = None if target else default_alias_request(_load_gateway_config())
+            primary_route = unavailable_override or {
+                "provider": (alias and alias["requested"]) or _get_model_config().get("provider"),
+                "model": alias["target_model"] if alias else model,
+                **({"base_url": alias.get("explicit_base_url")} if alias else {})}
         # Private notice metadata must never reach an ``AIAgent(**runtime_kwargs)`` spread; the turn
         # runner surfaces it through the agent's one-shot fallback notice (#74349).
         notice = runtime_kwargs.pop("_fallback_notice", None)

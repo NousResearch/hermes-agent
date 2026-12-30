@@ -294,6 +294,12 @@ class GatewayAgentCacheMixin:
             )
         else:
             model = _resolve_gateway_model()
+        if not policy_model and model == _resolve_gateway_model():
+            # A default alias's agent runs the alias's model: unexpanded, every turn reads as a fallback and evicts it.
+            with suppress(Exception):
+                from gateway.run import _load_gateway_config
+                from hermes_cli.model_switch_providers import default_alias_request
+                model = (default_alias_request(_load_gateway_config()) or {"target_model": model})["target_model"]
         # Vendor prefix stripped on native providers, else the cached agent is evicted every turn,
         # destroying prompt caching.
         with suppress(Exception):

@@ -8,39 +8,63 @@
  * locale like `ar`, or a pack-only language falling back to English), so an untranslated key reads
  * the redesign's English rather than classic's. Keys the locale translates take only its own
  * overlay.
+ *
+ * English is in the boot graph; the other eight overlays are code-split and arrive with their base
+ * catalog through `loadRedesignOverlay` (`./registry` starts the load and re-resolves when it lands).
  */
 
 import { isRecord, mergeTranslations } from '@hermes/shared/i18n'
 
-import { isBundledLocale, TRANSLATIONS } from '../catalog'
+import { EN_CATALOG, isBundledLocale } from '../catalog'
+import { createLazyLocaleStore, type LazyLocaleLoaders } from '../lazy-store'
 import type { BundledLocale, Locale, Translations } from '../types'
 
-import { arRedesign } from './ar'
-import { deRedesign } from './de'
 import { enRedesign } from './en'
-import { esRedesign } from './es'
-import { frRedesign } from './fr'
-import { jaRedesign } from './ja'
-import { ruRedesign } from './ru'
 import type { RedesignOverlay } from './types'
-import { zhRedesign } from './zh'
-import { zhHantRedesign } from './zh-hant'
 
 export type { RedesignOverlay } from './types'
 
-export const REDESIGN_OVERLAYS: Record<BundledLocale, RedesignOverlay> = {
-  en: enRedesign,
-  zh: zhRedesign,
-  'zh-hant': zhHantRedesign,
-  ja: jaRedesign,
-  ar: arRedesign,
-  ru: ruRedesign,
-  fr: frRedesign,
-  de: deRedesign,
-  es: esRedesign
+const LOADERS: LazyLocaleLoaders<RedesignOverlay> = {
+  ar: load => load(() => import('./ar')).then(module => module.arRedesign),
+  de: load => load(() => import('./de')).then(module => module.deRedesign),
+  es: load => load(() => import('./es')).then(module => module.esRedesign),
+  fr: load => load(() => import('./fr')).then(module => module.frRedesign),
+  ja: load => load(() => import('./ja')).then(module => module.jaRedesign),
+  ru: load => load(() => import('./ru')).then(module => module.ruRedesign),
+  zh: load => load(() => import('./zh')).then(module => module.zhRedesign),
+  'zh-hant': load => load(() => import('./zh-hant')).then(module => module.zhHantRedesign)
 }
 
-/** The slice of `overlay` whose keys `base` still shows exactly as `english` does. */
+/** The one owner of these chunks' load state (in flight, loaded, failed). */
+const overlays = createLazyLocaleStore<RedesignOverlay>({ english: enRedesign, loaders: LOADERS })
+
+/** The overlay for a bundled locale when its chunk is already in memory, else `undefined`. */
+export function redesignOverlay(locale: Locale): RedesignOverlay | undefined {
+  return isBundledLocale(locale) ? overlays.get(locale) : undefined
+}
+
+export function isRedesignOverlayLoaded(locale: BundledLocale): boolean {
+  return overlays.isLoaded(locale)
+}
+
+/** The import and its one retry both failed: `./registry` renders the English overlay rather than
+ *  asking again until an explicit locale or shell change. */
+export function isRedesignOverlayFailed(locale: BundledLocale): boolean {
+  return overlays.isFailed(locale)
+}
+
+/** Load `locale`'s redesign overlay, single-flight; a settled load is a synchronous cache hit and
+ *  English never leaves memory. Resolves `undefined` when the chunk is failed. */
+export function loadRedesignOverlay(locale: BundledLocale): Promise<RedesignOverlay | undefined> {
+  return overlays.load(locale)
+}
+
+/** Forget failed imports so the next resolve tries the overlay again; whether there were any. */
+export function resetRedesignOverlays(): boolean {
+  return overlays.reset()
+}
+
+/** The slice of `overlay` whose keys `base` shows exactly as `english` does. */
 function untranslatedSlice(overlay: unknown, english: unknown, base: unknown): unknown {
   if (!isRecord(overlay)) {
     return base === english ? overlay : undefined
@@ -63,26 +87,28 @@ function untranslatedSlice(overlay: unknown, english: unknown, base: unknown): u
   return Object.keys(slice).length ? slice : undefined
 }
 
-const resolved = new Map<Locale, Translations>()
+/** The merge is keyed by the base object and this locale's overlay object: both change when a chunk
+ *  lands, and the previous entry held the English fallback for a locale that had not loaded yet. */
+const resolved = new Map<Locale, { base: Translations; overlay: RedesignOverlay | undefined; value: Translations }>()
 
 /** `base` (the bundled catalog for `locale`, or English) in the redesign's wording. Memoized per
- *  locale: both inputs are compiled in. */
+ *  (locale, base identity, overlay identity). */
 export function redesignCatalog(locale: Locale, base: Translations): Translations {
+  const own = redesignOverlay(locale)
   const cached = resolved.get(locale)
 
-  if (cached) {
-    return cached
+  if (cached && cached.base === base && cached.overlay === own) {
+    return cached.value
   }
 
-  const english = locale === 'en' ? enRedesign : untranslatedSlice(enRedesign, TRANSLATIONS.en, base)
-  const own = locale !== 'en' && isBundledLocale(locale) ? REDESIGN_OVERLAYS[locale] : undefined
+  const english = locale === 'en' ? enRedesign : untranslatedSlice(enRedesign, EN_CATALOG, base)
 
   const value = mergeTranslations<Translations>(
     mergeTranslations<Translations>(base, english as RedesignOverlay | undefined),
     own
   )
 
-  resolved.set(locale, value)
+  resolved.set(locale, { base, overlay: own, value })
 
   return value
 }

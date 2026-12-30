@@ -112,3 +112,18 @@ def test_worker_outbox_directory_is_portable_and_distinct_per_execution(tmp_path
     assert not set(first.name).intersection(':\\/<>"|?*'), first.name
     first.mkdir(parents=True)
     assert first.is_dir()
+
+
+@pytest.mark.parametrize('request_json', ['{bad', '[]', 'null'])
+def test_corrupt_request_json_is_refused_like_an_unsupported_managed_policy(tmp_path, request_json):
+    from dataclasses import replace
+    from gateway import session_managed_worker as smw
+    from gateway.session_policy import build_policy
+    from persistence.core.errors import AuthorityRefusal
+
+    opted = build_policy({'cwd': str(tmp_path), 'model': 'm', 'provider': 'custom', 'base_url': 'http://127.0.0.1:9/v1'},
+                         {'gateway': {'managed_workers': True}})
+    assert smw.policy_if_managed(opted) is opted
+
+    with pytest.raises(AuthorityRefusal, match='unsupported_managed_policy'):
+        smw.policy_if_managed(replace(opted, request_json=request_json))

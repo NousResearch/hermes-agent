@@ -85,6 +85,7 @@ import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } f
 import { LocalFilePreview, PreviewEmptyState, PreviewFileActions, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
+import { usePreviewGuestTabs } from './preview-guest-tabs'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { watchPreviewPageUse } from './preview-page-hold'
@@ -450,6 +451,7 @@ export function PreviewPane({
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
   const noteGuestReady = usePreviewGuestOffscreen(webviewRef, tabId)
+  usePreviewGuestTabs(webviewRef, tabId)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
@@ -1134,9 +1136,12 @@ export function PreviewPane({
     webview.setAttribute('partition', previewPartitionForTab(ownerSessionIdRef.current, tabId))
     startGuestAt(webview, initialUrl, $previewTabs.get().find(tab => tab.id === tabId)?.connectionId)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
+    // Without it `window.open` is null before anyone is asked. What actually opens is decided in the
+    // main process, per real click (electron/preview-guest-popups.ts).
+    webview.setAttribute('allowpopups', '')
 
     // The guest preload (main.ts installs it on this partition) forwards a
-    // clicked `_blank` anchor here. Admission is our side of the contract —
+    // Ctrl/Cmd+Shift-clicked link here. Admission is our side of the contract —
     // http/https only, so a guest page can never reach the local-file
     // opener — and the open itself goes through the audited
     // `hermes:openExternal` channel, never a popup side effect.

@@ -46,6 +46,10 @@ export const $adoptingDraftId = atom<null | string>(null)
 const withAdopting = (ids: ReadonlyArray<null | string>, adoptingId: null | string) =>
   adoptingId && ids.includes(null) ? [...ids, adoptingId] : ids
 
+/** Tab id to the tab whose page opened it: it sits beside that one, and shows wherever that one does.
+ *  Memory-only; the layout remembers the place once taken. */
+export const pageTabOpener = new Map<string, string>()
+
 export function latestSessionId(
   sessionId: null | string | undefined,
   rotated: ReadonlyMap<string, string>
@@ -333,7 +337,8 @@ export function drawerShowsTabAcrossChats(tab: PreviewTab, view: SplitDrawerView
 /** Every visible split chat's ALREADY-SHOWN tabs, with reference stability so
  *  unrelated layout edits do not re-mount panes. A brand-new preview opened by
  *  an unfocused background chat stays parked until its owner is focused so it
- *  cannot open a surprise column or take over a hidden tool panel. */
+ *  cannot open a surprise column or take over a hidden tool panel. A tab opened
+ *  by a mounted page is no surprise: it joins that page's strip. */
 export function createMountedPreviewTabs(
   tabsStore: ReadableAtom<PreviewTab[]>,
   focusedTabsStore: ReadableAtom<PreviewTab[]>
@@ -363,7 +368,7 @@ export function createMountedPreviewTabs(
       const next = tabs.filter(
         tab =>
           focusedIds.has(tab.id) ||
-          (mountedIds.has(tab.id) &&
+          ((mountedIds.has(tab.id) || mountedIds.has(pageTabOpener.get(tab.id) ?? '')) &&
             drawerShowsTabAcrossChats(tab, {
               activeRuntime,
               pending,

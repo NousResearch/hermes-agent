@@ -33,6 +33,7 @@ from gateway.platforms._shared import (
 
 from .attachment_notes import undelivered_attachment_note
 from .cards import card_spec_to_cards_v2, format_message as _format_message
+from .inbound_handoffs import InboundHandoffs
 
 
 def _adc_would_borrow_foreign_credentials() -> bool:
@@ -502,6 +503,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self._last_sender_by_chat: dict[str, str] = {}
         self._dedup = MessageDeduplicator()
         self._shutting_down = False
+        self._handoffs = InboundHandoffs()
         self._typing_messages: dict[str, str] = {}
         self._clarify_state, self._rate_limit_hits = {}, {}
         # Last inbound thread per space: DMs get a NEW thread per top-level message but users
@@ -590,13 +592,6 @@ class GoogleChatAdapter(BasePlatformAdapter):
 
     # -- loop bridge (Pub/Sub thread -> asyncio loop) ------------------------
     @staticmethod
-    def _log_background_failure(future: Any) -> None:
-        try:
-            future.result()
-        except Exception:
-            logger.exception("[GoogleChat] Background inbound processing failed")
-
-    @staticmethod
     def _loop_accepts_callbacks(loop: Optional[asyncio.AbstractEventLoop]) -> TypeGuard[asyncio.AbstractEventLoop]:
         return loop is not None and not bool(getattr(loop, "is_closed", lambda: False)())
 
@@ -620,7 +615,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
             logger.warning("[GoogleChat] Loop closed between check and submit")
             return
         if future is not None:
-            future.add_done_callback(self._log_background_failure)
+            self._handoffs.track(future)
 
     # -- bot identity --------------------------------------------------------
     def _bot_id_cache_path(self) -> _Path:
@@ -763,6 +758,11 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self._wire_plugin_handlers(None)
         return True
 
+    async def stop_inbound(self) -> None:
+        """Gateway drain: end the pull while the message handler is still installed (#180050)."""
+        self._shutting_down = True  # first: later callbacks nack, and the supervisor does not reopen the stream
+        await self._handoffs.finish(self._streaming_pull_future)
+
     async def disconnect(self) -> None:
         """Clean shutdown: stop accepting new messages, wait in-flight, close clients."""
         self._shutting_down = True
@@ -797,7 +797,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
             flow = pubsub_v1.types.FlowControl(max_messages=self._max_messages, max_bytes=self._max_bytes)
             try:
                 self._streaming_pull_future = future = self._subscriber.subscribe(
-                    self._subscription_path, callback=self._on_pubsub_message, flow_control=flow)
+                    self._subscription_path, callback=self._on_pubsub_message, flow_control=flow,
+                    await_callbacks_on_shutdown=True)
                 if attempt > 0:
                     logger.info("[GoogleChat] Pub/Sub stream reconnected after %d attempts", attempt)
                 attempt = 0

@@ -51,6 +51,7 @@ from approval.expired_rules import forget_session as _forget_expired_rules, rule
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _mirror_push_keys, _sudo_stdin_block_result, _user_deny_block_result,
+    _allowlist_advice,
 )
 from approval.gateway_wait import _await_gateway_decision, live_entries
 from approval.gate_cards import _kept_jobs, _kind_field
@@ -1125,14 +1126,15 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     if ctx.mode() != "deny":
         return None
 
-    def block(subject: str, noun: str = "dangerous commands",
-              advice: str = "Find an alternative approach that avoids this command.") -> dict:
+    def block(subject: str, advice: str, noun: str = "dangerous commands") -> dict:
         return {"approved": False, **policy_denial(ctx.block_message(subject, noun=noun, advice=advice))}
 
     pending = _unapproved_findings(command, _is_permanently_approved)
     if pending is not None:
         keys, description = pending
-        result = block(f"Command flagged as dangerous ({description})")
+        advice = "Find an alternative approach that avoids this command." + _allowlist_advice(
+            command, keys, _is_permanently_approved, remote_writes=not ctx.person_asked)
+        result = block(f"Command flagged as dangerous ({description})", advice)
         if ctx.name == "single_query":
             result.update(pattern_key=keys[0], description=description)
         return result

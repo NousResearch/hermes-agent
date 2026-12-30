@@ -163,6 +163,32 @@ def test_what_a_mirror_push_comes_with_needs_only_its_own_entry(context, verdict
         assert verdict(command, context)
 
 
+@pytest.mark.parametrize("marker", ["HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION"])
+@pytest.mark.parametrize("command, saved, entries", [
+    ("git push --mirror backup", (), (PUSH_ALL,)),
+    ("git push --prune backup", (), (MIRROR,)),
+    ("git push --prune backup", (PUSH_ALL,), (MIRROR,)),
+    ("git push --force --prune backup topic", (), (MIRROR, FORCE)),
+    ("git push --mirror backup && git switch -f main", (), (PUSH_ALL, SWITCH)),
+])
+def test_an_unattended_refusal_names_the_entries_that_allow_the_push(marker, command, saved, entries, cron, monkeypatch):
+    monkeypatch.delenv("HERMES_CRON_SESSION")
+    monkeypatch.setenv(marker, "1")
+    gate.load_permanent(set(saved))
+    advice = "add " + " and ".join(f"'{entry}'" for entry in entries) + " to command_allowlist in config.yaml"
+    refused = check_all_command_guards(command, "local")
+    assert refused["approved"] is False and advice in refused["message"]
+    gate.load_permanent(set(entries))
+    assert check_all_command_guards(command, "local")["approved"] is True
+
+
+def test_a_cron_refusal_names_every_entry_a_mirror_and_prune_push_needs(cron):
+    command = "git push --mirror --prune backup"
+    assert f"add '{MIRROR}' and '{PUSH_ALL}' to" in check_all_command_guards(command, "local")["message"]
+    gate.load_permanent({MIRROR, PUSH_ALL})
+    assert check_all_command_guards(command, "local")["approved"] is True
+
+
 def test_a_session_answer_for_the_push_entry_does_not_cover_a_mirror(verdict):
     from approval.context import get_current_session_key
     session = get_current_session_key()
@@ -171,3 +197,13 @@ def test_a_session_answer_for_the_push_entry_does_not_cover_a_mirror(verdict):
         assert not verdict("git push --mirror backup", "HERMES_INTERACTIVE")
     finally:
         gate.clear_session(session)
+
+
+def test_a_cron_refusal_names_the_entry_that_allows_only_forced_checkout(cron):
+    command = "cd app && git fetch origin main && git checkout -f FETCH_HEAD"
+    refused = check_all_command_guards(command, "local")
+    assert refused["approved"] is False and f"add '{CHECKOUT}' to command_allowlist" in refused["message"]
+    assert "command_allowlist" not in check_all_command_guards("git reset --hard", "local")["message"]
+    gate.load_permanent({CHECKOUT})
+    assert check_all_command_guards(command, "local")["approved"] is True
+    assert check_all_command_guards("git reset --hard", "local")["approved"] is False

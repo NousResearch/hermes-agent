@@ -3490,6 +3490,8 @@
     "redesign.agentCapability.tools.otherKeys",
     "redesign.agentCapability.tools.summary",
     "redesign.agentDirectory.addSection",
+    "redesign.agentDirectory.chat",
+    "redesign.agentDirectory.chatWith",
     "redesign.agentDirectory.createAgent",
     "redesign.agentDirectory.importAgent",
     "redesign.agentDirectory.sectionDialog.create",

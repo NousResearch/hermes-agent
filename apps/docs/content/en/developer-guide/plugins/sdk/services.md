@@ -1019,6 +1019,29 @@ Profile names on this machine and the profile serving this activation.
 Profiles(names: tuple[str, ...], active: str)
 ```
 
+## PromptCache [#prompt-cache]
+
+How long a session's cached prompt prefix lives, as Hermes last saw it. Times are epoch seconds.
+
+Before `warm_until` the whole prefix is warm, after `maybe_warm_until` it is gone, in between it may
+still be warm. `None` is an end Hermes can't name: a local server, for example, evicts under memory
+pressure and not by the clock. `ttl_seconds` is the lifetime of the cache tier.
+
+`confidence` says how good this is. `proven`: the reply named the tier. `declared`: Hermes asked for it,
+or the route caches by itself and Hermes assumes 30 minutes, which is documented for OpenAI only.
+`assumed`: no guarantee. `unknown`: nothing is known, or the next request writes the prompt anew.
+
+`from hermes_sdk import PromptCache` or `from hermes_sdk.services import PromptCache`
+
+```python
+PromptCache(
+    warm_until: float | None,
+    maybe_warm_until: float | None,
+    ttl_seconds: int | None,
+    confidence: Literal['proven', 'declared', 'assumed', 'unknown'],
+)
+```
+
 ## RedactionService [#redaction-service]
 
 Mask sensitive values before displaying or exporting text.
@@ -1464,6 +1487,23 @@ SessionReader.usage(session_id: str) -> SessionUsage | None
 ```
 
 See [`SessionUsage`](./services.md#session-usage).
+
+### SessionReader.prompt_cache [#session-reader-prompt-cache]
+
+The saved prompt-cache window for this session, even without a live agent or turn.
+
+`None` means the session is unknown, belongs to another profile, or has no saved window yet.
+A compaction, another model or a fallback that is standing in makes the window `unknown`.
+Compaction can continue a chat under a new ID: pass `lineage(session_id)[-1]`.
+
+A request or keep-alive counts once its reply is in. A provider may evict earlier than it says.
+Check `hasattr(services.sessions, "prompt_cache")` on older Hermes.
+
+```python
+SessionReader.prompt_cache(session_id: str) -> PromptCache | None
+```
+
+See [`PromptCache`](./services.md#prompt-cache).
 
 ### SessionReader.search [#session-reader-search]
 

@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         ClientInfo,
         ClientPresence,
         PostedMessage,
+        PromptCache,
         SessionHit,
         SessionInfo,
         SessionMessage,
@@ -346,6 +347,49 @@ class HostSessions:
             "cost_usd": cost,
         }
 
+    def prompt_cache(self, session_id: str) -> JsonRecord | None:
+        from agent.prompt_cache_clock import UNKNOWN, stored_cache_window
+        from agent.prompt_caching import TTL_SECONDS
+        from persistence.core.identity import SessionId
+
+        scope = self._scope()
+        if scope is None:
+            return None
+        target = SessionId(session_id)
+        with self._reader(scope) as reader:
+            record = reader.sessions.get(target) if reader.sessions.owns_session(target) else None
+            if record is None or record.prompt_cache_clock is None:
+                return None
+            generation = reader.usage.prompt_cache_generation(target)
+        config = record.model_config
+        saved_route = (config.get("provider"), config.get("base_url"), record.model)
+        # A fallback serves one turn: the row names its model, `gateway_runtime` the route the next turn returns to.
+        runtime = config.get("gateway_runtime")
+        if isinstance(runtime, dict) and runtime.get("fallback_active"):
+            saved_route = (runtime.get("provider"), runtime.get("base_url"), runtime.get("model"))
+        try:
+            window = stored_cache_window(
+                record.prompt_cache_clock, session_id=target, generation=generation,
+                saved_route=saved_route,
+            )
+        except (TypeError, ValueError):  # a malformed event that decoded as JSON
+            return None
+        if window is None or window["confidence"] not in ("proven", "declared", "assumed", UNKNOWN):
+            return None
+        # A rotating compaction closes the old row without changing its in-place generation.
+        if record.end_reason == "compression":
+            return {"warm_until": None, "maybe_warm_until": None, "ttl_seconds": None, "confidence": UNKNOWN}
+        warm_until, maybe_warm_until = window["guaranteed_until"], window["estimated_until"]
+        if any(value is not None and type(value) not in (int, float) for value in (warm_until, maybe_warm_until)):
+            return None
+        tier = window["tier"]
+        return {
+            "warm_until": warm_until,
+            "maybe_warm_until": maybe_warm_until,
+            "ttl_seconds": TTL_SECONDS.get(tier) if isinstance(tier, str) else None,
+            "confidence": window["confidence"],
+        }
+
     def search(self, query: str, limit: int = 20) -> list[JsonRecord]:
         from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
 
@@ -548,6 +592,14 @@ class _Sessions:
         with _store_error():
             row = self._ctx.sessions.usage(session_id)
         return None if row is None else _rebuilt(SessionUsage, row)
+
+    def prompt_cache(self, session_id: str) -> "PromptCache | None":
+        from hermes_sdk.services import PromptCache
+
+        self._check()
+        with _store_error():
+            row = self._ctx.sessions.prompt_cache(session_id)
+        return None if row is None else _rebuilt(PromptCache, row)
 
     def search(self, query: str, *, limit: int = 20) -> "tuple[SessionHit, ...]":
         from hermes_sdk.services import SessionHit

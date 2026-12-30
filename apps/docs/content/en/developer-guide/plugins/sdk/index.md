@@ -40,7 +40,7 @@ Public imports from `hermes_sdk` and its submodules.
 [`OAuthService`](./services.md#oauth-service), [`OAuthStatus`](./services.md#oauth-status),
 [`PolicyService`](./services.md#policy-service), [`PostedMessage`](./services.md#posted-message),
 [`ProcessRole`](./services.md#process-role), [`Profiles`](./services.md#profiles),
-[`RedactionService`](./services.md#redaction-service),
+[`PromptCache`](./services.md#prompt-cache), [`RedactionService`](./services.md#redaction-service),
 [`SecretsReader`](./services.md#secrets-reader), [`SecretsService`](./services.md#secrets-service),
 [`Services`](./services.md#services), [`SessionHit`](./services.md#session-hit),
 [`SessionInfo`](./services.md#session-info), [`SessionMessage`](./services.md#session-message),

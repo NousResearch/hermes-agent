@@ -29,6 +29,10 @@ def _masks(text: str) -> "Counter[str]":
     return Counter("***" if mask.startswith("***") else mask for mask in _MASK_RE.findall(text))
 
 
+def _plain(line: str) -> str:
+    return " ".join(line.split()).casefold()
+
+
 class _HiddenLine(NamedTuple):
     first: int  # raw lines first..last are shown as the one line ``shown``
     last: int
@@ -69,9 +73,11 @@ def _key_block_end(raw: list[str], start: int, following: list[str]) -> int:
 def _find_hidden(lines: list[str], content: str, view: str, spans: Optional[list[tuple[int, int]]]) -> Optional[str]:
     hidden = _hidden_lines(content, view)
     if spans is None:
-        # The agent can copy part of a line, so a line of its text only has to be in the shown one.
-        return next((mask for line in lines for at in hidden if line in at.shown and line not in at.raw
-                     for mask in _masks(line) if mask in at.masks), None)
+        # The agent can copy part of a line, or retype it with other spacing or capitals, so a line of its text
+        # only has to read like a part of the shown one.
+        places = [(_plain(at.shown), _plain(at.raw), at.masks) for at in hidden]
+        return next((mask for line in lines if (masks := _masks(line)) for shown, raw, hides in places
+                     if _plain(line) in shown and _plain(line) not in raw for mask in masks if mask in hides), None)
     for start, end in spans:
         first = content.count("\n", 0, start)
         region = content[start:end].split("\n")

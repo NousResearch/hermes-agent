@@ -799,6 +799,9 @@ def _run_write_gate(build_staging):
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
+    if record is None:
+        return tool_error("This skill write needs approval, but it could not be stored for review. "
+                          "Nothing was saved.", success=False)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
 

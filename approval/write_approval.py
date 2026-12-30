@@ -96,11 +96,12 @@ def _return_to_home_owner(pending: Path, subsystem: str) -> None:
                 os.fchown(parent, owner.st_uid, owner.st_gid)
 
 
-def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
+def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str) -> Optional[dict[str, Any]]:
     """Persist a pending write and return its record (``id`` + metadata). ``payload`` is the exact
     kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
-    Best-effort: on disk failure it logs and still returns a record — the write is lost, which is
-    the safe failure for an approval gate (nothing silently committed)."""
+    None when the record could not be saved (disk failure, or a pending folder another account owns):
+    the write is lost, which is the safe failure for an approval gate (nothing silently committed),
+    and the caller must report that instead of a staged write."""
     pid = uuid.uuid4().hex[:8]
     record = {
         "id": pid, "subsystem": subsystem, "action": payload.get("action", ""),
@@ -118,6 +119,7 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
         atomic_json_write(path, record)
     except Exception as e:  # pragma: no cover - disk failure path
         logger.error("Failed to stage pending %s write: %s", subsystem, e, exc_info=True)
+        return None
     return record
 
 

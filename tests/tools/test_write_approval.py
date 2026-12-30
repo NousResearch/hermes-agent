@@ -263,6 +263,47 @@ def test_staging_does_not_recreate_a_deleted_profile(hermes_home, monkeypatch):
     assert not home.exists()
 
 
+@pytest.mark.parametrize("path", ["memory", "memory batch", "background review", "skill"])
+def test_a_write_that_could_not_be_staged_is_reported_as_failed(hermes_home, monkeypatch, path):
+    """No tool may announce a pending record that was never saved, e.g. because ``pending`` belongs to another
+    account. The write itself stays blocked."""
+    from hermes_cli.observability import shared_metrics_loop
+    from tools.memory_tool import load_on_disk_store, memory_tool
+    from tools.skill_manager_tool import skill_manage
+    from tools.skill_provenance import reset_current_write_origin, set_current_write_origin
+
+    store = load_on_disk_store()
+    assert store.add("memory", "kept fact")["success"]
+    for subsystem in (wa.MEMORY, wa.SKILLS):
+        _set_approval(subsystem, path != "background review")  # the review stages removals with the gate off too
+    blocker = Path(hermes_home) / "pending"
+    blocker.write_text("not a folder", encoding="utf-8")
+    recorded = []
+    monkeypatch.setattr(shared_metrics_loop, "record_builtin_memory_call", lambda *a, **kw: recorded.append(kw))
+    write = {
+        "memory": lambda: memory_tool("add", content="new fact", store=store),
+        "memory batch": lambda: memory_tool(operations=[{"action": "add", "content": "new fact"}], store=store),
+        "background review": lambda: memory_tool("remove", old_text="kept fact", store=store),
+        "skill": lambda: skill_manage(action="create", name="demo",
+                                      content="---\nname: demo\ndescription: d\n---\n\n# Demo\n"),
+    }[path]
+    origin = set_current_write_origin("background_review" if path == "background review" else "foreground")
+    try:
+        failed = json.loads(write())
+        blocker.unlink()
+        staged = json.loads(write())
+    finally:
+        reset_current_write_origin(origin)
+
+    assert failed["success"] is False and failed["error"]
+    assert not {"staged", "proposal_staged", "pending_id"} & failed.keys()
+    assert staged["staged"] is True
+    assert wa.get_pending(wa.SKILLS if path == "skill" else wa.MEMORY, staged["pending_id"])
+    assert [r["failure_class"] for r in recorded] == ([] if path == "skill" else ["gate_refused", "staged"])
+    assert load_on_disk_store().memory_entries == ["kept fact"]
+    assert not (Path(hermes_home) / "skills" / "demo").exists()
+
+
 # ---------------------------------------------------------------------------
 # Shared command handler
 # ---------------------------------------------------------------------------

@@ -19,6 +19,8 @@ import {
   stopVoicePlayback,
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
+import { PRE_ROLL_MS } from '@/lib/voice-shared-mic'
+import { saysMoreThanWasHeard } from '@/lib/voice-silent-take'
 import { clearVoiceSpeechFailure, reportVoiceSpeechUnavailable } from '@/lib/voice-speech-failure'
 import { isVoiceStopCommand, isVoiceTaskCancel } from '@/lib/voice-stop-word'
 import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
@@ -143,6 +145,14 @@ function heardOwnReply(transcript: string, take: MicRecording, takeEndedAt: numb
   const audible = audibleSpeechBetween(heardAt - POST_PLAYBACK_ECHO_WINDOW_MS, heardAt)
 
   return Boolean(audible) && isTtsEcho(transcript, audible)
+}
+
+/** The transcript holds more words than the take has sound for: a caption speech-to-text made up for
+ *  a noise. A live-STT take also heard the pre-roll from before it opened. */
+function heardNobody(transcript: string, result: MicRecording, take: ListenTake | null): boolean {
+  const preRollMs = take?.timing.stt === 'stream' ? PRE_ROLL_MS : 0
+
+  return saysMoreThanWasHeard(transcript, result.soundMs === undefined ? undefined : result.soundMs + preRollMs)
 }
 
 /** `heardSpeech` comes from the level meter alone. When the meter died
@@ -644,10 +654,12 @@ export function useVoiceConversation({
             return
           }
 
-          // Silence, or the reply's own tail heard by a take that opened right
+          // Silence, a caption made up for a noise, or the reply's own tail heard by a take that opened right
           // after it finished playing over speakers (same echo guard as a barge
           // capture): re-listen instead of submitting.
-          if (!transcript || heardOwnReply(transcript, result, takeEndedAt)) {
+          const unspoken = !forceTranscribe && heardNobody(transcript, result, take)
+
+          if (!transcript || unspoken || heardOwnReply(transcript, result, takeEndedAt)) {
             resumeAfterEmptyTake(enabledRef.current)
 
             return

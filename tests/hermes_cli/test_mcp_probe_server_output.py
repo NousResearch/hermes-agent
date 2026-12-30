@@ -43,6 +43,12 @@ def test_servers_failing_side_by_side_each_quote_only_their_own_masked_output(he
     assert messages["hang"].endswith("  Authorization: Bearer ***")
 
 
+def test_a_configured_value_that_is_also_a_name_does_not_uncover_the_secret_after_it(hermes_home, tmp_path):
+    output = _failure(tmp_path, "names", f"import sys\nprint('{{\"access_token\": \"{SECRET}\"}} for prod_secret', file=sys.stderr)\nsys.exit(1)\n",
+                      TOKEN_TYPE="access_token", DB_PASSWORD="prod_secret")
+    assert " for ***" in output and SECRET not in output and "prod_secret" not in output
+
+
 def test_a_server_that_printed_nothing_keeps_the_plain_error(hermes_home, tmp_path):
     assert "The server wrote" not in _failure(tmp_path, "silent", "import sys\nsys.exit(1)\n")
 

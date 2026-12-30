@@ -301,15 +301,16 @@ def test_live_mcp_errors_do_not_show_an_encoded_url_value_the_server_repeats_dec
     assert "unknown caller" in output
 
 
+@pytest.mark.parametrize("token", [_TOKEN, f"{_TOKEN}_token"], ids=["plain", "ends-like-a-name"])
 @pytest.mark.parametrize("status", [401, 429, 500])
 @pytest.mark.parametrize("before", ["x" * 285, " " * 1185], ids=["shown-characters", "read-bytes"])
 def test_live_mcp_errors_do_not_show_the_start_of_a_value_the_client_cuts(
-        before, status, mcp_server, no_other_live_probes, capsys):
+        before, status, token, mcp_server, no_other_live_probes, capsys):
     """The client quotes 300 characters out of the first 1200 bytes of a refusal."""
     port, refusal = mcp_server
-    refusal.update(status=status, body=f"refused {before} {_TOKEN} tail")
+    refusal.update(status=status, body=f"refused {before} {token} tail")
 
-    output = _live_mcp_output({"url": f"http://127.0.0.1:{port}/mcp", "headers": {"X-Audit": _TOKEN}}, capsys)
+    output = _live_mcp_output({"url": f"http://127.0.0.1:{port}/mcp", "headers": {"X-Audit": token}}, capsys)
 
     assert _TOKEN[:4] not in output
     assert f"HTTP {status}" in output and "refused" in output
@@ -427,6 +428,78 @@ def test_live_mcp_errors_do_not_show_the_end_of_a_value_a_local_server_prints(
     assert _TOKEN[-4:] not in output
     assert "The server wrote:" in output and "giving up: no time zone" in output
     assert "timed out" not in output  # the server's own words are not the reason
+
+
+_OTHER = "Zx81kQpLm3n"  # a secret the server knows and its entry does not contain
+
+
+@pytest.fixture
+def show_mcp_error(mcp_server, no_other_live_probes, monkeypatch, tmp_path, capsys):
+    """Send *text* through one of the places that mask a server's own values before a redactor reads the text."""
+    def show(route, text, entry):
+        from tools.mcp import manager
+        from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, _plain_registration_error
+
+        port, refusal = mcp_server
+        if route == "output":
+            server = tmp_path / "server.py"
+            server.write_text(f"import sys\nprint({text!r}, file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
+            return _live_mcp_output({"command": sys.executable, **entry, "args": [str(server), *entry.get("args", [])]}, capsys)
+        if route == "reply":
+            refusal["body"] = text
+            return _live_mcp_output({"url": f"http://127.0.0.1:{port}/mcp", **entry}, capsys)
+
+        async def fail(name, config):
+            if route == "token-exchange":
+                await HermesMCPOAuthProvider._handle_token_response(types.SimpleNamespace(), httpx.Response(400, text=text))
+            if route == "registration":
+                raise RuntimeError(_plain_registration_error(f"Registration failed: 400 <html><title>{text}</title></html>"))
+            raise RuntimeError(text)
+
+        monkeypatch.setattr(manager, "_connect_server", fail)
+        return _live_mcp_output({"url": "https://mcp.invalid/mcp", **entry}, capsys)
+    return show
+
+
+@pytest.mark.parametrize("route", ["output", "reply", "exception", "registration", "token-exchange"])
+@pytest.mark.parametrize("entry, text", [
+    ({"env": {"AUTH_MODE": "password"}}, "password={}"),
+    ({"env": {"TOKEN_TYPE": "access_token"}}, '{{"access_token": "{}"}}'),
+    ({"args": ["--client-secret", _TOKEN]}, "--client-secret {}"),
+    ({"args": ["--api-key=${AUDIT_UNSET_KEY}"]}, "--api-key={}"),
+    ({"args": ["--header", "password: ${AUDIT_UNSET_KEY}"]}, "password: {}"),
+    ({"args": ["--header", "Authorization: Bearer ${AUDIT_UNSET_KEY}"]}, "Authorization: Bearer {}"),
+    ({"args": ["--cookie", "session=${AUDIT_UNSET_KEY}"]}, "https://up.invalid/?session={}"),
+    ({"args": ["https://up.invalid/mcp?access_token=${AUDIT_UNSET_KEY}"]}, "https://up.invalid/mcp?access_token={}"),
+    ({"env": {"FIELD": "db_password"}}, "db_password={}"),
+    ({"env": {"FIELD": "oauth_token"}}, "oauth_token: {}"),
+    ({"env": {"FIELD": "service_api_key"}}, "service_api_key={}"),
+    ({"env": {"FIELD": "oauth2_token"}}, "oauth2_token={}"),
+    ({"env": {"DB_USER": "postgres"}}, "postgres_password={}"),
+    ({"env": {"DB_NAME": "app2024x9"}}, "app2024x9_password={}"),
+    ({"env": {"FIELD": "app2024x9_password"}}, "app2024x9_password={}"),
+    ({"args": ['{"db_password": "${AUDIT_UNSET_KEY}"}']}, '{{"db_password": "{}"}}'),
+    ({"args": ["https://bob:${AUDIT_UNSET_KEY}"]}, "https://bob:{}@up/mcp"),
+], ids=["exact", "json", "flag", "flag-equals", "label-colon", "scheme", "cookie", "url", "db", "oauth", "service", "digit",
+        "word-in-a-name", "value-in-a-name",
+        "mixed-name", "json-argument", "user-info"])
+def test_live_mcp_errors_hide_a_secret_after_a_word_of_the_entry(route, entry, text, show_mcp_error, monkeypatch):
+    """The redactors recognize a secret by the name before it, so that name has to be there when they run."""
+    monkeypatch.delenv("AUDIT_UNSET_KEY", raising=False)
+
+    output = show_mcp_error(route, f"refused {text.format(_OTHER)}", entry)
+
+    assert _OTHER not in output
+    assert "refused" in output
+
+
+@pytest.mark.parametrize("route", ["output", "reply", "exception", "registration", "token-exchange"])
+@pytest.mark.parametrize("value", [f"{_TOKEN}_token", f"{_TOKEN}-secret", "prod_secret"])
+def test_live_mcp_errors_do_not_show_a_value_that_ends_like_a_name(route, value, show_mcp_error):
+    output = show_mcp_error(route, f"refused {value} here", {"env": {"AUDIT": value}})
+
+    assert value not in output and _TOKEN[:8] not in output
+    assert "refused" in output
 
 
 @pytest.mark.parametrize("entry", [
@@ -574,6 +647,22 @@ def test_anthropic_route_errors_do_not_show_its_extra_headers(header, route, mon
             "Azure Foundry", ("AZURE_FOUNDRY_API_KEY",), None, "AZURE_FOUNDRY_BASE_URL", True)
 
     assert _TOKEN not in str(result.lines)
+    assert "connection failed" in str(result.lines)
+
+
+def test_anthropic_route_errors_hide_a_secret_after_a_word_of_its_extra_headers(monkeypatch):
+    monkeypatch.setenv("AUDIT_API_KEY", _TOKEN)
+    monkeypatch.setenv("AUDIT_BASE_URL", "https://up.invalid/anthropic")
+    monkeypatch.setattr("hermes_cli.config.get_custom_provider_extra_headers", lambda base: {"X-Audit": "mode password"})
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(f"connection failed: password={_OTHER}")
+
+    monkeypatch.setattr(httpx, "post", fail)
+
+    result = dc._probe_apikey_provider("Audit", ("AUDIT_API_KEY",), None, "AUDIT_BASE_URL", True)
+
+    assert _OTHER not in str(result.lines)
     assert "connection failed" in str(result.lines)
 
 

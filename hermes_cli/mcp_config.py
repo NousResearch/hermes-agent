@@ -193,12 +193,17 @@ def _configured_secrets(config: Mapping[str, Any]) -> tuple[str, ...]:
 def _server_output(server: Any, config: Mapping[str, Any], caller_mask: Callable[[str], str] = str) -> str:
     """The last lines a stdio server's own process printed, masked like every probe string; ``""`` for none.
     *caller_mask* sees the whole output first, before a line or length limit cuts it."""
+    from hermes_cli.doctor_report import may_name_a_secret  # health: allow PLC0415 -- only a failed server needs it
     secrets = _configured_secrets(config)
+    names = tuple(filter(may_name_a_secret, secrets))  # the redactor needs them to find the secret of ``name=...``
 
     def mask(text: str) -> str:
         for secret in secrets:
+            text = text if secret in names else text.replace(secret, "***")
+        text = redact_mcp_probe_text(text)
+        for secret in names:
             text = text.replace(secret, "***")
-        return redact_mcp_probe_text(text)
+        return text
 
     text = caller_mask(strip_ansi(server.stderr_tail())).strip()
     lines = [line for line in hidden_tail(text, 2000, mask).splitlines() if line.strip()]

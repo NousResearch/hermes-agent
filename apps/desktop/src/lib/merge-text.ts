@@ -111,7 +111,7 @@ export function lineChanges(from: string, to: string): LineChange[] | null {
   const spans = changedSpans(a, b)
 
   // Among equal neighbours (blank lines, closing braces) a change fits several places. Always take the
-  // last one, so the same change made on both sides is recognized as the same.
+  // last one, so the same edit reads the same way every time.
   spans?.reduceRight((limit, span) => {
     const fitsOneLower = () =>
       span.fromA === span.toA ? a[span.toA] === b[span.fromB] : span.fromB === span.toB && a[span.fromA] === a[span.toA]
@@ -129,14 +129,45 @@ export function lineChanges(from: string, to: string): LineChange[] | null {
   return spans?.map(span => ({ from: span.fromA, lines: b.slice(span.fromB, span.toB), to: span.toA })) ?? null
 }
 
-const sameChange = (one: LineChange, other: LineChange) =>
-  one.from === other.from && one.to === other.to && one.lines.join('') === other.lines.join('')
+/** How many of `lines` from `at` on, stepping by `step`, repeat `block`: as a whole, or its last line alone. */
+function repeats(lines: string[], at: number, step: 1 | -1, block: string[]): number {
+  const nth = (index: number) => block.at(step === 1 ? index % block.length : -1 - (index % block.length))
+  const edge = block.at(step === 1 ? -1 : 0)
+  let whole = 0
+  let alone = 0
+
+  while (block.length > 0 && lines[at + whole * step] === nth(whole)) {
+    whole++
+  }
+
+  while (block.length > 0 && lines[at + alone * step] === edge) {
+    alone++
+  }
+
+  return Math.max(whole, alone)
+}
+
+/** Every line a change may be said to touch. In a run of equal lines (closing braces, blank lines) nobody
+ *  can tell which one was added or removed, so the change touches the whole run. */
+function reach(lines: string[], { from, lines: added, to }: LineChange): { from: number; to: number } {
+  const blocks = [lines.slice(from, to), added]
+
+  return {
+    from: from - Math.max(...blocks.map(block => repeats(lines, from - 1, -1, block))),
+    to: to + Math.max(...blocks.map(block => repeats(lines, to, 1, block)))
+  }
+}
 
 /**
- * `base` with the changes of both `mine` and `theirs`, or null when they cannot be told apart: they touch
- * the same or neighbouring lines, or add text at the same place. A change both sides made counts once.
+ * `base` with the changes of both `mine` and `theirs`, or null when they touch the same or neighbouring
+ * lines. That includes a change both sides made: one of them may have moved the text rather than removed it,
+ * and only the user knows what the two were meant to add up to.
  */
 export function mergeText(base: string, mine: string, theirs: string): null | string {
+  if (mine === theirs) {
+    return mine
+  }
+
   const ours = lineChanges(base, mine)
   const others = lineChanges(base, theirs)
 
@@ -145,26 +176,20 @@ export function mergeText(base: string, mine: string, theirs: string): null | st
   }
 
   const lines = splitLines(base)
+  const taken = others.map(change => reach(lines, change))
+
+  const apart = ours
+    .map(change => reach(lines, change))
+    .every(our => taken.every(other => our.to < other.from || other.to < our.from))
+
+  if (!apart) {
+    return null
+  }
+
   const merged: string[] = []
   let done = 0
 
-  while (ours.length > 0 || others.length > 0) {
-    const [our] = ours
-    const [other] = others
-    let change = our
-
-    if (!other || (our && our.to < other.from)) {
-      ours.shift()
-    } else if (!our || other.to < our.from) {
-      change = other
-      others.shift()
-    } else if (sameChange(our, other)) {
-      ours.shift()
-      others.shift()
-    } else {
-      return null
-    }
-
+  for (const change of [...ours, ...others].sort((one, other) => one.from - other.from)) {
     merged.push(lines.slice(done, change.from).join(''), change.lines.join(''))
     done = change.to
   }

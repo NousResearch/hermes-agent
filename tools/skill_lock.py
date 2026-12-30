@@ -257,11 +257,15 @@ _REWRITES = {
     "": re.compile(rf"{_OWN_OPERAND}|(?P<fd>{_FD_START}(?<!\\\s)[0-9]+(?=[<>]))|(?P<end>\n)"),
     "cmd": re.compile(
         rf"{_OWN_OPERAND}|(?P<fd>{_FD_START}[0-9](?=[<>]))|(?P<null>(?<=>)[ \t]*nul:?(?![^\s;&|()<>]))|(?P<end>\n)", re.IGNORECASE),
+    # `${name}` is a variable; any other brace opens or closes a block of commands.
     "powershell": re.compile(
         rf"{_OWN_OPERAND}|`."  # a backtick takes the meaning from the next character
-        r"|(?P<fd>(?<![^\s;&|()<>{])[1-6*](?=>))|(?P<null>(?<=>)[ \t]*\$null(?![^\s;&|()<>}]))|(?P<end>\n)", re.IGNORECASE),
+        r"|(?P<fd>(?<![^\s;&|()<>{])[1-6*](?=>))|(?P<null>(?<=>)[ \t]*\$null(?![^\s;&|()<>}]))|(?P<end>\n)"
+        r"|\$\{[^{}]*\}|(?P<open>\{)|(?P<close>\})", re.IGNORECASE),
 }
-_REWRITTEN = {"fd": " ", "null": "/dev/null", "end": ";"}
+# Characters no command text carries, so a quoted brace is not taken for one of a block.
+_BLOCK_OPEN, _BLOCK_CLOSE = "\x02", "\x03"
+_REWRITTEN = {"fd": " ", "null": "/dev/null", "end": ";", "open": f" {_BLOCK_OPEN} ", "close": f" {_BLOCK_CLOSE} "}
 
 
 def _rewrite_unquoted(command: str, shell: str) -> str:
@@ -301,9 +305,11 @@ _DESCRIPTOR = re.compile(r"[0-9]*-?")
 
 
 def _segments(tokens: list[str]) -> Iterable[tuple[list[str], list[str], str]]:
-    """Yield ``(argv, redirect_targets, separator_that_ended_it)`` per simple command."""
+    """Yield ``(argv, redirect_targets, separator_that_ended_it)`` per simple command. The commands of a
+    PowerShell block come before the command the block belongs to, which goes on after it."""
     argv: list[str] = []
     targets: list[str] = []
+    around: list[tuple[list[str], list[str]]] = []
     it = iter(tokens)
     for tok in it:
         if ">" in tok and set(tok) <= set("&>|0123456789"):
@@ -323,8 +329,19 @@ def _segments(tokens: list[str]) -> Iterable[tuple[list[str], list[str], str]]:
             yield argv, targets, tok
             argv, targets = [], []
             continue
+        if tok == _BLOCK_OPEN:
+            around.append((argv, targets))
+            argv, targets = [], []
+            continue
+        if tok == _BLOCK_CLOSE:
+            yield argv, targets, ""
+            argv, targets = around.pop() if around else ([], [])
+            if argv:  # the block is an argument (`-Path { ... }`), else the body of `if`, `&`, ...
+                argv.append("{}")
+            continue
         argv.append(tok)
     yield argv, targets, ""
+    yield from ((words, files, "") for words, files in around)  # blocks left open
 
 
 _XARGS_OPTIONS_WITH_ARG = frozenset({"-n", "-I", "-L", "-P", "-d", "-E", "-s", "-a"})
@@ -523,6 +540,27 @@ def _check_interpreter(verb: str, args: list[str], scope: _Scope) -> str | None:
     return None
 
 
+def _after_cmd_condition(argv: list[str]) -> list[str]:
+    """The command cmd runs after ``if [/i] [not] CONDITION``, ``else`` or ``for ... do``; a leading
+    ``@`` only keeps cmd from printing it."""
+    while argv:
+        argv = [argv[0].lstrip("@"), *argv[1:]]
+        if (head := argv[0].lower()) not in ("if", "else", "do"):
+            break
+        argv = argv[1:]
+        if head != "if":
+            continue
+        while argv and argv[0].lower() in ("/i", "not"):
+            argv = argv[1:]
+        if argv and argv[0].lower() in ("exist", "defined", "errorlevel", "cmdextversion"):
+            argv = argv[2:]
+        elif len(argv) > 1 and argv[1].lower() in ("==", "equ", "neq", "lss", "leq", "gtr", "geq"):
+            argv = argv[3:]
+        else:  # a==b
+            argv = argv[1:]
+    return argv
+
+
 def _check_windows_shell(verb: str, args: list[str], scope: _Scope) -> str | None:
     """``powershell -Command ...`` / ``cmd /c ...``: the words after the flag are that shell's command."""
     if verb not in ("powershell", "pwsh", "cmd") or scope.depth >= 3:
@@ -535,6 +573,7 @@ def _check_windows_shell(verb: str, args: list[str], scope: _Scope) -> str | Non
             # words are that command's arguments.
             if inner and (len(inner) == 1 or any(ch.isspace() for ch in inner[0])):
                 return _command_refusal(inner[0], scope.cwd, scope.locked, scope.record, scope.depth + 1, shell)
+            inner = _after_cmd_condition(inner) if shell == "cmd" else inner
             return _argv_refusal(inner, scope.cwd, scope.locked, scope.record, scope.depth + 1, scope.env) if inner else None
     return None
 
@@ -612,6 +651,8 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, she
                                if (r := _hit(path, locked, record))), None):
                 return reason
         argv = _strip_wrappers(argv)
+        if shell == "cmd":
+            argv = _after_cmd_condition(argv)
         if argv and (directory := _cd_target(argv, bool(shell))) is not None:
             cwd = _expand(directory, cwd, env)[0]
         elif argv and (reason := _argv_refusal(argv, cwd, locked, record, depth, env)):

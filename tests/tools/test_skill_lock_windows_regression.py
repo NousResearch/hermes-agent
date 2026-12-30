@@ -130,6 +130,28 @@ def test_windows_write_verbs_refused(locked_home, command):
     "cmd /c 'cd {skill} && type SKILL.md >$null'",
     "powershell -Command 'cd {skill}; Get-Content SKILL.md 2>log'",
     'powershell -Command "cd {skill}; Get-Content SKILL.md 1>nul"',
+    # a command inside a PowerShell block, or after a cmd condition
+    'powershell -Command "& {{Remove-Item -Recurse {skill}}}"',
+    'powershell -Command "if (Test-Path {target}) {{ Remove-Item {target} }}"',
+    'powershell -Command "try {{ Set-Content {target} x }} catch {{}}"',
+    'powershell -Command "if (Test-Path x) {{cd {skill}}}; Remove-Item SKILL.md"',
+    # ... and the command a block is an argument of, on both sides of the block
+    "powershell -Command 'dir outside | Move-Item -Path {{ $_.FullName }} -Destination {skill}'",
+    "powershell -Command 'dir outside | Copy-Item -LiteralPath {{ $_.FullName }} -Destination {skill}'",
+    "powershell -Command 'Set-Content -Value @{{a=1}} -Path {target}'",
+    "powershell -Command 'cd {skill}; dir | Rename-Item -NewName {{ $_.Name }}'",
+    'cmd /c "if exist {target} del {target}"',
+    "powershell -Command 'Remove-Item {target} `{{'",
+    "powershell -Command 'Copy-Item a`}}b {target}'",
+    "powershell -Command '& {{2>$null Remove-Item {target}}}'",
+    'cmd /c "for %f in (a b) do @del {target}"',
+    'cmd /c "@if exist x @del {target}"',
+    'cmd /c if exist {target} del {target}',
+    'cmd /c "if not exist x if /i a==b del {target}"',
+    'cmd /c "if a equ b del {target}"',
+    'cmd /c "if exist x (type x) else del {target}"',
+    'cmd /c "for %f in (a b) do del {target}"',
+    'cmd /c "if exist {skill} cd /d {skill} && del SKILL.md"',
 ])
 def test_windows_write_forms_refused(locked_home, command):
     assert _refusal(command, locked_home)
@@ -156,6 +178,9 @@ def test_windows_write_forms_refused(locked_home, command):
     "powershell -Command 'cd {skill}; Get-Content SKILL.md *> $NULL'",
     'cmd /c "copy {target} outside 2>&1"',
     'cp {target} outside 2>&1',
+    'powershell -Command "if (Test-Path {target}) {{ Get-Content {target} }}"',
+    'cmd /c "if exist {target} type {target}"',
+    'cmd /c "if exist {target} copy {target} outside"',
 ])
 def test_windows_reads_and_non_recursive_forms_allowed(locked_home, command):
     assert _refusal(command, locked_home) is None
@@ -211,3 +236,7 @@ def test_only_a_descriptor_written_against_a_redirection_is_dropped():
     assert _tokens('rm file2>log') == ['rm', 'file2', '>', 'log']
     assert _tokens(r'rm my\ 2>log') == ['rm', 'my 2', '>', 'log']
     assert _tokens('del 22>log', 'cmd') == ['del', '22', '>', 'log']
+
+
+def test_a_braced_powershell_variable_is_no_block():
+    assert _tokens('Copy-Item a ${env:TEMP}', 'powershell') == ['Copy-Item', 'a', '${env:TEMP}']

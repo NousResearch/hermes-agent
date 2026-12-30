@@ -101,8 +101,8 @@ _QUOTED_HOME_VARIABLE_RE = re.compile(
     r'"(\$(?P<brace>\{)?(?:HOME|HERMES_HOME|LOCALAPPDATA|APPDATA|USERPROFILE)(?(brace)\}))"(?=/)', re.IGNORECASE)
 
 
-def unquoted_home_variables(command: str) -> str:
-    """*command* with ``"$HOME"/x`` written ``$HOME/x``, and the homes folded again; unchanged without one.
+def unquoted_home_variables(command: str) -> str | None:
+    """*command* with ``"$HOME"/x`` written ``$HOME/x``, and the homes folded again; ``None`` without one.
 
     Both are one shell word, but the path rules spell the variable next to the slash, so the quoted
     spelling hid every protected path (#163151). For an extra look by those rules, not for rewriting the
@@ -110,7 +110,7 @@ def unquoted_home_variables(command: str) -> str:
     user's ``approvals.deny`` globs may contain them.
     """
     unquoted = _QUOTED_HOME_VARIABLE_RE.sub(r"\1", command)
-    return command if unquoted == command else _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(unquoted))
+    return None if unquoted == command else _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(unquoted))
 
 
 _MSYS_DRIVE_PATH_RE = re.compile(r"^([A-Za-z]):[/\\](.+)$")

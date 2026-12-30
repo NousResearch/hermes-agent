@@ -48,6 +48,15 @@ class TestQuotedHomeVariablePrefixIsTheSamePath:
     def test_same_verdict_and_rule_as_the_unquoted_spelling(self, quoted, unquoted):
         assert detect_dangerous_command(quoted) == detect_dangerous_command(unquoted)
 
+    @pytest.mark.parametrize("command", [
+        "git reset --hard; echo k >> {}/.ssh/authorized_keys",
+        "git reset --hard && cp /tmp/k {}/.bashrc",
+        "echo x > {}/app/.env; find /tmp/a -delete",
+    ])
+    def test_same_rule_first_when_another_rule_matches_too(self, command):
+        quoted, unquoted = (detect_dangerous_command(command.format(home)) for home in ('"$HOME"', "$HOME"))
+        assert quoted[0] is True and quoted == unquoted
+
 
 class TestQuotedPrefixLookalikesStayClean:
     @pytest.mark.parametrize("command", [

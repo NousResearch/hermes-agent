@@ -1864,22 +1864,24 @@ def _rule_matches(pattern_re, description: str, command_lower: str) -> bool:
     return any(_upload_flag_owned_by_curl_or_wget(owner_ranges, match.start()) for match in matches)
 
 
-def _unquoted_home_findings(variants, patterns):
-    """Matches of the path rules in *variants*, detection texts whose ``"$HOME"/x`` is read as ``$HOME/x``.
-    Path rules only: reading the texts with every rule doubled the scan, and a long script with one such
-    word ran out of its step budget. For the same reason this comes after every other text, and an upload
+def _is_home_path_rule(pattern_re) -> bool:
+    """Whether the rule names a path below a home variable. Every such rule is built from the shared path
+    fragments, so a new one is found here without being listed."""
+    return any(path in getattr(pattern_re, "pattern", "") for path in (r"\$home", _PROJECT_SENSITIVE_WRITE_TARGET))
+
+
+def _unquoted_home_uploads(texts, patterns):
+    """The upload rule over *texts* whose ``"$HOME"/x`` is read as ``$HOME/x``. It is the one path rule that
+    spends the step budget (to find the owner of the flag), so it comes after every other text, and an upload
     whose owner the budget no longer finds counts as one instead of ending the scan."""
-    path_rules = [(rule, description) for rule, description in patterns
-                  if any(path in getattr(rule, "pattern", "") for path in (r"\$home", _PROJECT_SENSITIVE_WRITE_TARGET))]
-    for variant in variants:
-        lowered = _lower_preserving_flags(variant)
-        for pattern_re, description in path_rules:
-            try:
-                found = _rule_matches(pattern_re, description, lowered)
-            except _parser_budget.ParserBudgetExceeded:
-                found = True
-            if found:
-                yield description
+    uploads = [pattern_re for pattern_re, description in patterns if description == _CREDENTIAL_UPLOAD_DESCRIPTION]
+    for text in texts:
+        try:
+            found = any(_rule_matches(pattern_re, _CREDENTIAL_UPLOAD_DESCRIPTION, text) for pattern_re in uploads)
+        except _parser_budget.ParserBudgetExceeded:
+            found = True
+        if found:
+            yield _CREDENTIAL_UPLOAD_DESCRIPTION
 
 
 def _output_option_write_findings(command: str):
@@ -1928,6 +1930,12 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
+        # Path rules read `"$HOME"/x` as `$HOME/x` in the same step: only the first match counts, so a later one
+        # would be covered by a remembered answer to another rule. Reading it with every rule doubled the scan.
+        unquoted = unquoted_home_variables(command_variant)
+        if unquoted is not None:
+            unquoted = _lower_preserving_flags(unquoted)
+            unquoted_homes.append(unquoted)
         for pattern_re, description in patterns:
             if description in _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS or description == _PS_PIPE_ALIAS_DESCRIPTION:
                 if masked_lower is None:
@@ -1939,14 +1947,14 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                     and _quoted_text_is_executed(command_variant, pattern_re)  # ty: ignore[invalid-argument-type]  # a regex row
                 ):
                     yield description
-            elif _rule_matches(pattern_re, description, command_lower):
+            elif _rule_matches(pattern_re, description, command_lower) or (
+                unquoted is not None and description != _CREDENTIAL_UPLOAD_DESCRIPTION
+                and _is_home_path_rule(pattern_re) and pattern_re.search(unquoted)
+            ):
                 yield description
-        unquoted = unquoted_home_variables(command_variant)
-        if unquoted != command_variant:
-            unquoted_homes.append(unquoted)
         if only is None:
             yield from _output_option_write_findings(command_variant)
-    yield from _unquoted_home_findings(unquoted_homes, patterns)
+    yield from _unquoted_home_uploads(unquoted_homes, patterns)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:

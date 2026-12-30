@@ -283,7 +283,8 @@ class TestGenerate:
         ("gpt-image-2", quality) for quality in ("low", "medium", "high")
     ] + [
         (model, quality)
-        for model in ("gpt-image-2.5-flare", "gpt-image-2.5-sunburst")
+        for model in ("gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
+                      "gpt-image-2.6-flare", "gpt-image-2.6-sunburst")
         for quality in ("auto", "low", "medium", "high", "xhigh", "max")
     ])
     @pytest.mark.parametrize("editing", [False, True])
@@ -363,3 +364,39 @@ class TestGenerate:
         assert result["image"].startswith(str(Path("/")))
         assert "example.com" not in result["image"]
         mock_save_url.assert_called_once()
+
+
+class TestModelShutdown:
+    """OpenAI answers a model it has shut down with a 400 whose ``param`` is ``model``."""
+
+    @staticmethod
+    def _client(sent):
+        class Refused(Exception):
+            status_code, param = 400, "model"
+
+        def call(**request):
+            image = request.get("image")
+            sent.append((request["model"], request["quality"], image.read() if image else None))
+            if request["model"] == "gpt-image-2":
+                raise Refused("The model 'gpt-image-2' does not exist.")
+            return _fake_response(b64=_b64_png())
+
+        return SimpleNamespace(images=SimpleNamespace(generate=call, edit=call))
+
+    @pytest.mark.parametrize("edit", [False, True])
+    def test_the_replacement_makes_the_image_at_the_same_quality(self, provider, tmp_path, edit):
+        source = tmp_path / "in.png"
+        source.write_bytes(bytes.fromhex(_PNG_HEX))
+        sent = []
+        with _patched_openai(self._client(sent)):
+            result = provider.generate("a cat", image_url=str(source) if edit else None)
+        assert result["success"] and result["model"] == "gpt-image-2.6-flare-medium"
+        body = source.read_bytes() if edit else None
+        assert sent == [("gpt-image-2", "medium", body), ("gpt-image-2.6-flare", "medium", body)]
+
+    def test_a_custom_endpoint_keeps_its_own_error(self, provider, monkeypatch):
+        monkeypatch.setenv("OPENAI_BASE_URL", "http://images.example/v1")
+        sent = []
+        with _patched_openai(self._client(sent)):
+            result = provider.generate("a cat")
+        assert result["success"] is False and [m for m, *_ in sent] == ["gpt-image-2"]

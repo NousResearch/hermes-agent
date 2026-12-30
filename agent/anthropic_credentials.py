@@ -453,6 +453,13 @@ def _read_claude_code_keychain_payload() -> Optional[dict[str, Any]]:
     raw = result.stdout.strip()
     if not raw:
         return None
+    if re.fullmatch(r"(?:[0-9A-Fa-f]{2})+", raw):
+        # ``-w`` prints the secret as bare hex once it holds any non-printable byte (non-ASCII text,
+        # a newline in pretty-printed JSON). JSON itself never looks like this: it opens with ``{``.
+        try:
+            raw = bytes.fromhex(raw).decode("utf-8")
+        except ValueError:
+            return None
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
@@ -566,7 +573,8 @@ def _oauth_http_error(exc: Any, *, what: str) -> AnthropicOAuthError:
 def _post_oauth_token(
     data: bytes, *, content_type: str, timeout: int, what: str, user_agent: str = _OAUTH_TOKEN_USER_AGENT
 ) -> dict[str, Any]:
-    """POST to the token endpoints in order; raise the last error if all fail."""
+    """POST to the token endpoints in order; if all fail raise the last error, except that the legacy host's
+    404 never replaces an earlier endpoint's outage (it would read as a lost login)."""
     import urllib.error
     import urllib.request
     last_error = None
@@ -578,9 +586,12 @@ def _post_oauth_token(
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode())
         except urllib.error.HTTPError as exc:
-            last_error = _oauth_http_error(exc, what=what)
-            logger.debug("Anthropic token %s failed at %s: %s", what, endpoint, last_error)
-            if last_error.relogin_required:
+            error = _oauth_http_error(exc, what=what)
+            logger.debug("Anthropic token %s failed at %s: %s", what, endpoint, error)
+            if error.status == 404 and last_error is not None:
+                continue
+            last_error = error
+            if error.relogin_required:
                 break  # a dead grant is dead at every endpoint; do not replay it
         except Exception as exc:
             last_error = exc

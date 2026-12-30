@@ -1,0 +1,21 @@
+name: equibles
+title: Equibles
+repo: https://github.com/equibles/equibles-integrations
+sha: 9e0155f425f900ca9fbf169ec1313a42e2777319
+subdir: hermes-equibles
+description: "Stock market data for research: live quotes and prices, financial statements, SEC filings with line citations, earnings call transcripts, analyst estimates, 13F and insider ownership, short interest, options and stock screens, each figure dated and sourced. Portable Agent Plugins v1 package (plugin.json + mcp.json), submitted by Equibles, which runs the service. Disclosure — hosted-only connector with no local code; every tool call goes to Equibles's MCP server at https://mcp.equibles.com/mcp with the user's EQUIBLES_API_KEY (a free key gives 100 requests a day; some data sets need a paid plan), and the answers reach the user's model provider. Ten tools write: eight change portfolios and watchlists in the user's Equibles account, two send Equibles a problem report or a suggestion. The package marks the server untrusted, so Hermes asks before its tools run. No telemetry in the package, no background process, no self-update. The tool list comes from the server at run time, so the pinned commit does not cover it."
+maintainer: Equibles
+tier: community
+category: tools
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/equibles/equibles-integrations/blob/9e0155f425f900ca9fbf169ec1313a42e2777319/hermes-equibles/README.md
+version: "1.0.0"
+platforms: []
+known_issues:
+  - "Every tool call needs EQUIBLES_API_KEY in the profile's .env file; create a free key at https://equibles.com/dashboard/apikeys."
+  - "Cron and other unattended runs cannot answer the approval prompt, so calls are refused there. The README has a config.yaml entry that trusts the server and leaves the writing tools out."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [EQUIBLES_API_KEY]

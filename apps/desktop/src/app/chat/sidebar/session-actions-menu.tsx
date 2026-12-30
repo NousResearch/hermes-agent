@@ -156,7 +156,7 @@ export async function renameSessionPreferringRpc(
   const resolvedOwner = ownerRoute ?? (matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined)
 
   const scope = $apiRequestScope.get()
-  const ambientOwner = matchesAmbientSessionOwner(resolvedOwner, scope.profile, resolvedProfile)
+  const ambientOwner = matchesAmbientSessionOwner(resolvedOwner, { connectionId: ambientOwnerConnectionId(), profile: scope.profile }, resolvedProfile)
 
   const runtimeId = ambientOwner
     ? resolveRuntimeIdForStored(storedSessionId)
@@ -463,20 +463,26 @@ function PortalMoveToProjectItems({
     </>
   )
 }
+/** The machine and profile this window acts for. */
+interface AmbientScope {
+  connectionId: string | undefined
+  profile: string | null
+}
+
 /** Whether a row is the ambient owner. An untagged row rides the ambient CONNECTION, but only
  *  when its own profile names the ambient profile: a search-only hit served by another profile is
  *  a different backend profile, never this window's owner — treating it as ambient let Rename
  *  resolve a same-id runtime from the active profile's tile and retitle the wrong chat (HADESK-608). */
 function matchesAmbientSessionOwner(
   ownerRoute: SessionOwnerRoute | undefined,
-  profile: string | null,
+  scope: AmbientScope,
   rowProfile?: string | null
 ): boolean {
   if (ownerRoute) {
-    return ownerRoute.connectionId === ambientOwnerConnectionId() && ownerRoute.profile === (profile || 'default')
+    return ownerRoute.connectionId === scope.connectionId && ownerRoute.profile === (scope.profile || 'default')
   }
 
-  return !rowProfile || normalizeProfileKey(rowProfile) === normalizeProfileKey(profile)
+  return !rowProfile || normalizeProfileKey(rowProfile) === normalizeProfileKey(scope.profile)
 }
 
 /** The redesign's list spans every profile and machine, so a row's terminal and project moves are
@@ -486,9 +492,9 @@ function sessionActionScope(
   ownerRoute: SessionOwnerRoute | undefined,
   profile: string | undefined,
   ambientOnly: boolean,
-  scopeProfile: string | null
+  scope: AmbientScope
 ) {
-  const ambient = !ambientOnly || matchesAmbientSessionOwner(ownerRoute, scopeProfile, profile)
+  const ambient = !ambientOnly || matchesAmbientSessionOwner(ownerRoute, scope, profile)
 
   return {
     profile: ownerRoute ?? profile,
@@ -572,11 +578,14 @@ function useSessionActions({
 }: SessionActions) {
   const { t } = useI18n()
   const r = t.sidebar.row
-  const scope = useStore($apiRequestScope)
+  // Two of these menus sit in every row and one in every tab, so each reads only what it shows:
+  // the whole scope and connection objects are republished by a chat switch that changes neither.
+  const scopeProfile = useStoreSelector($apiRequestScope, scope => scope.profile)
+  const scopeConnection = useStoreSelector($apiRequestScope, () => ambientOwnerConnectionId())
   const ambientOnly = useStore($sessionListSpansProfiles)
   const portal = usePortalShell()
 
-  const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, scope.profile)
+  const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, { connectionId: scopeConnection, profile: scopeProfile })
   const [renameOpen, setRenameOpen] = useState(false)
   // The rename item opens a Dialog. When a menu closes, Radix restores focus to
   // its trigger — for a sidebar row that trigger is the row's own <button>, so
@@ -586,7 +595,7 @@ function useSessionActions({
   // action leaves the restore alone (it's the correct behavior for them). Mirrors
   // the project menu's appearance-popover guard.
   const suppressCloseFocusRef = useRef(false)
-  const isRemote = useStore($connection)?.mode === 'remote'
+  const isRemote = useStoreSelector($connection, connection => connection?.mode === 'remote')
   // The row's finished-unread dot is cleared by opening the session (main or
   // tile) — this menu item is the explicit escape hatch for the rest. Read as
   // this row's own flag, so a click elsewhere re-renders no row's menus.

@@ -136,8 +136,12 @@ class _MovingAuthServer:
 
         asyncio.run(_get())
 
-    def login_wipe(self) -> None:  # what `hermes mcp login` clears before its flow
-        HermesTokenStorage(self.name).remove(keep_metadata=True)
+    def login_wipe(self) -> None:  # what a new sign-in starts from: no grant or client, the metadata kept
+        storage = HermesTokenStorage(self.name)
+        metadata = storage._meta_path().read_bytes() if storage._meta_path().exists() else None
+        storage.remove()
+        if metadata is not None:
+            storage._meta_path().write_bytes(metadata)
 
     def device_login(self) -> None:  # `hermes mcp login --flow device`: unlike the browser flow, no wipe first
         asyncio.run(login_device(self.name, self.MCP_URL, self._configured_oauth()))
@@ -707,6 +711,20 @@ def test_configured_client_metadata_cached_before_its_server_was_recorded(hermes
         srv.connect()
         storage.load_oauth_metadata()
         assert storage.loaded_metadata_server == (True, current), name
+
+
+def test_configured_client_evidence_survives_a_url_change(hermes_home, monkeypatch) -> None:
+    """A device sign-in from before bindings existed left only ``.meta.json`` to say where the configured
+    client belongs. After the entry's ``url`` changes, that document is not used to sign in, but it still
+    keeps the secret from the new URL's authorization server."""
+    as1, as2 = "https://as1.example.com", "https://as2.example.com"
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="moved_url")
+    srv.connect()
+    srv.forget_binding_as_before_the_fix()
+    srv.MCP_URL, srv.current = "https://mcp.example.com/mcp?team=2", as2
+    srv.connect()
+    assert srv.token_posts[-1] == (as2, "dcr-as2.example.com", False)
+    assert srv.secret_posts_outside(as1) == []
 
 
 def test_removing_a_server_that_never_signed_in_writes_nothing(hermes_home) -> None:

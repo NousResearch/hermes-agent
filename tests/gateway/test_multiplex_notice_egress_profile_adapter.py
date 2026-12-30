@@ -78,8 +78,10 @@ async def test_loop_wakeup_from_secondary_route_fires_through_its_own_bot(monkey
 
     fired = []
 
+    route = {"platform": "telegram", "chat_id": "42", "chat_type": "dm", "user_id": "42", "profile": "sec"}
+
     class _Mgr:
-        state = SimpleNamespace(ticks_fired=1)
+        state = SimpleNamespace(ticks_fired=1, route=route)
 
         def __init__(self, session_id=None):
             pass
@@ -100,7 +102,6 @@ async def test_loop_wakeup_from_secondary_route_fires_through_its_own_bot(monkey
     r.config.multiplex_profiles = True  # secondary profiles are served only by a multiplexing gateway
     r._running = True
     r._is_user_authorized_for_source = lambda source: True  # the loop's sender is still allowed
-    route = {"platform": "telegram", "chat_id": "42", "chat_type": "dm", "user_id": "42", "profile": "sec"}
     state = SimpleNamespace(awaiting_response=False, next_due_at=0, route=route)
 
     # `hermes pause`: loop wakeups are internal events that bypass the inbound estop gate, so the
@@ -129,8 +130,10 @@ async def test_routed_loop_wakeup_answers_through_the_bot_that_received_the_chat
     from hermes_cli import loops
     from gateway.session_identity import restore_identity
 
+    route = {"platform": "telegram", "chat_id": "42", "chat_type": "dm", "user_id": "42", "profile": "sec"}
+
     class _Mgr:
-        state = SimpleNamespace(ticks_fired=1)
+        state = SimpleNamespace(ticks_fired=1, route=route)
 
         def __init__(self, session_id=None):
             pass
@@ -163,7 +166,6 @@ async def test_routed_loop_wakeup_answers_through_the_bot_that_received_the_chat
         return source
 
     r._build_process_event_source = restored
-    route = {"platform": "telegram", "chat_id": "42", "chat_type": "dm", "user_id": "42", "profile": "sec"}
     await r._loop_wakeup_fire_one("sid", SimpleNamespace(awaiting_response=False, next_due_at=0, route=route),
                                   1e12, set())
 

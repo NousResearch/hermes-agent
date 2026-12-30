@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.turn_lineage import TURN_LINEAGE_ENV
 from gateway.action_handoff import bind_restart_record
 from gateway.config import GatewayConfig
 from gateway.run_runtime_listener import exit_on_invalid_api_port
@@ -226,6 +227,7 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
     """Build the SIGINT/SIGTERM handler; ``_signal_initiated_shutdown[0]`` records an unplanned signal."""
     from gateway.run import (_best_effort, _hermes_home, asyncio, logger, signal)
     planned_stop_seen = [False]
+    planned_restart = [False]  # the CLI's stop + start: drain as a restart, so clients and chats read one
 
     def shutdown_signal_handler(received_signal=None):
         # Planned --replace takeover (sibling marked this PID): exit 0 so systemd won't revive us.
@@ -235,7 +237,8 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
 
         # Planned stop: CLI marks first, else its SIGTERM looks like an external kill. SIGINT = Ctrl+C.
         def _planned_stop() -> bool:
-            from gateway.status import consume_planned_stop_marker_for_self
+            from gateway.status import consume_planned_stop_marker_for_self, planned_stop_marker_targets_self
+            planned_restart[0] = planned_stop_marker_targets_self(restart=True)  # before the consume unlinks it
             return consume_planned_stop_marker_for_self()
 
         # Fast (<10ms) sync snapshot: stdlib + /proc, no subprocesses (`ps aux` here once blocked ~3s).
@@ -289,7 +292,7 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
             # here, and a sibling-driven --replace takeover is not launchd-timed either, so both
             # keep the configured drain. _stop_impl uses this to cap the drain to the live budget.
             runner._stop_requested_by_signal = True
-        asyncio.create_task(runner.stop())
+        asyncio.create_task(runner.stop(restart=True) if planned_stop and planned_restart[0] else runner.stop())
     return shutdown_signal_handler
 
 
@@ -511,6 +514,8 @@ async def _start_gateway_start_control_socket(runner):
                            RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
         _control_server.private_handlers["replace-listener"] = replace_listener_verb(runner, _main_loop)
+        from gateway.room_link_listener import TARGET_VERB, target_verb
+        _control_server.private_handlers[TARGET_VERB] = target_verb(runner)
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
         _control_server.resolve_handler = resolve_profile_handler(_identify_runtime)
@@ -989,12 +994,17 @@ def _start_gateway_own_process_env() -> None:
     the caller. The gateway is never the headless ``hermes serve`` backend: dropping an inherited
     ``HERMES_SERVE_HEADLESS`` prevents ``mount_spa()`` from installing the headless 404 catch-all
     on the Webapp listener and stops the gateway's children from carrying the flag on (#158262).
+    Nor is it the child of a turn whose command started or restarted it: with the turn's stamp kept, a
+    cron script's own ``hermes -z`` would read as that turn's. ``HERMES_DELEGATED_CHILD_CONTEXT`` stays:
+    it fences writes to the board an inherited ``HERMES_KANBAN_DB`` still names, so the cron scripts of a
+    gateway a delegate runs directly do still read as a turn's.
     """
     from gateway.systemd_scope import drop_inherited_oom_preference
     drop_inherited_oom_preference()
     os.environ["HERMES_EXEC_ASK"] = "1"
     for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
         os.environ.pop(key, None)
+    os.environ.pop(TURN_LINEAGE_ENV, None)
 
 
 async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,

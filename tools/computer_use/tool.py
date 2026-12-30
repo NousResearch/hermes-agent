@@ -25,6 +25,7 @@ from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
+from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 from approval import preapproved
 from tools.computer_use import observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
@@ -670,7 +671,8 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     )
     if result.get("approved"):
         return None
-    return json.dumps({"error": result.get("message") or "denied by user", "action": action})
+    return json.dumps({"error": result.get("message") or "denied by user", "action": action,
+                       **({"policy_stop": True} if result.get("policy_stop") else {})})
 
 def _summarize_action(action: str, args: dict[str, Any]) -> str:
     fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""
@@ -1210,6 +1212,13 @@ def _do_program(backend, action, args, fence, session_id):
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
 
+def _do_host_call(backend, action, args, fence, session_id):
+    """In-process hosts only (``tab_switch``): run a callable inside this tool's lease, lock and fence. JSON tool
+    arguments cannot carry a callable, so for a model this is an unknown action."""
+    if not callable(run := args.get("run")):
+        return json.dumps({"error": f"unknown action {action!r}"})
+    return run(backend, fence, session_id)
+
 def _step_stops(payload: dict[str, Any]) -> bool:
     """A step that did not land, or whose verdict asks to escalate (suspected no-op), ends the batch: the single
     action would have handed that verdict to the model before any further input."""
@@ -1386,6 +1395,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
         summarize=lambda a, args, fg: f"focus {args.get('app', '')!r}" + (" (raise)" if args.get("raise_window") else "")),
     "run_steps": _ActionSpec(_do_batch),
     "program": _ActionSpec(_do_program),
+    "host_call": _ActionSpec(_do_host_call),
     "capture": _ActionSpec(_do_capture),
     "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),
@@ -1827,14 +1837,15 @@ def _write_private_bytes(path, data: bytes) -> None:
 
 def _cache_file(subdir: str, legacy: str, name: str, pattern: str = "", cap: int = 0):
     """Path for a new file under ``$HERMES_HOME/<subdir>`` (dir created owner-only, per #77579).
-    With ``pattern``/``cap``, first unlinks the oldest matching files so at most ``cap - 1`` remain
-    (best-effort)."""
+    With ``pattern``/``cap``, first unlinks matching files past the media-cache age (a CLI-only session has no
+    gateway sweep) and the oldest others so at most ``cap - 1`` remain (best-effort)."""
     from hermes_constants import get_hermes_dir  # lazy so tests can patch get_hermes_dir
     cache_dir = get_hermes_dir(subdir, legacy)
     _secure_dir_policy(cache_dir)
     with contextlib.suppress(Exception):
+        cutoff = time.time() - MEDIA_CACHE_MAX_AGE_HOURS * 3600
         files = sorted(cache_dir.glob(pattern), key=lambda p: p.stat().st_mtime) if pattern else []
-        for stale in files[: max(0, len(files) - (cap - 1))]:
+        for stale in files[: max(0, len(files) - (cap - 1), sum(p.stat().st_mtime < cutoff for p in files))]:
             stale.unlink(missing_ok=True)
     return cache_dir / name
 

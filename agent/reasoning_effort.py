@@ -39,8 +39,9 @@ CODEX_ASTRA_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6-astra", "gpt-6-astra-900k"})
 GPT62_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.2-astra", "gpt-6.2-sol"})
 GPT63_ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.3-astra"})
-#: GPT-6 Sol/Terra/Luna (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the prefix).
-GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna")
+#: GPT-6 Sol/Luna and GPT-6.1 Terra (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the
+#: prefix). 6.1 Terra takes ``none`` AND ``max`` (model page + live Responses API, 2026-10-27).
+GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra")
 #: GPT-6.1 Sol takes Astra's ``low..max`` ladder (``none`` 400s, live 2026-09-29) without Astra's
 #: account gating, so it stays in the static catalogs.
 NO_DISABLE_TIER_PREFIXES: tuple[str, ...] = ("gpt-6.1-sol",)
@@ -287,11 +288,45 @@ def _declared_model_efforts(entry: dict[str, Any], model: str) -> tuple[str, ...
     return _normalize_declared_efforts(model_cfg.get("reasoning_efforts"))
 
 
+def effort_declaring_entries(
+    provider: Optional[str], base_url: Optional[str], config: Optional[dict[str, Any]] = None,
+    compatible: Optional[list[dict[str, Any]]] = None,
+) -> list[dict[str, Any]]:
+    """The route's provider entries that declare ``reasoning_efforts`` for any model.
+
+    The part of :func:`declared_reasoning_efforts` that does not depend on the model, for a caller
+    that asks about many models of one route. *compatible*: ``get_compatible_custom_providers`` of
+    the same config, when the caller also asks about many routes.
+    """
+    from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+
+    cfg = config if config is not None else load_config_readonly()
+    entries = compatible if compatible is not None else get_compatible_custom_providers(cfg)
+    if base_url:
+        from hermes_cli.config_providers import _entries_for_route
+
+        entries = list(_entries_for_route(base_url, entries, cfg))
+    elif provider and provider.strip().lower() != "custom":
+        from hermes_cli.providers import custom_provider_aliases
+
+        wanted = custom_provider_aliases(provider, "")
+        entries = [
+            e for e in entries
+            if custom_provider_aliases(str(e.get("name") or ""), str(e.get("provider_key") or "")) & wanted
+        ]
+    return [
+        e for e in entries
+        if isinstance(e, dict) and isinstance(models := e.get("models"), dict)
+        and any(isinstance(m, dict) and m.get("reasoning_efforts") for m in models.values())
+    ]
+
+
 def declared_reasoning_efforts(
     provider: Optional[str] = None,
     model: Optional[str] = None,
     base_url: Optional[str] = None,
     config: Optional[dict[str, Any]] = None,
+    entries: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, ...]:
     """User-declared per-model effort vocabulary from config.yaml, or ``()`` when unset.
 
@@ -300,31 +335,14 @@ def declared_reasoning_efforts(
     legacy ``custom_providers[].models.<model>`` are one normalized list. An explicit
     ``reasoning_efforts: [...]`` is the only source here; absent/unreadable config stays ``()``
     so every caller keeps its current behavior. ``config`` is a caller's already-loaded snapshot
-    (the picker payload reads config once for every model).
+    (the picker payload reads config once for every model), ``entries`` its
+    :func:`effort_declaring_entries` of this route.
     """
     model = str(model or "").strip()
     if not model:
         return ()
     try:
-        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
-
-        cfg = config if config is not None else load_config_readonly()
-        entries = get_compatible_custom_providers(cfg)
-        if base_url:
-            from hermes_cli.config_providers import _entries_for_route
-
-            entries = list(_entries_for_route(base_url, entries, cfg))
-        elif provider and provider.strip().lower() != "custom":
-            from hermes_cli.providers import custom_provider_aliases
-
-            wanted = custom_provider_aliases(provider, "")
-            entries = [
-                e for e in entries
-                if custom_provider_aliases(str(e.get("name") or ""), str(e.get("provider_key") or "")) & wanted
-            ]
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
+        for entry in entries if entries is not None else effort_declaring_entries(provider, base_url, config):
             levels = _declared_model_efforts(entry, model)
             if levels:
                 return levels
@@ -336,26 +354,26 @@ def declared_reasoning_efforts(
 
 def declared_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
-    config: Optional[dict[str, Any]] = None,
+    config: Optional[dict[str, Any]] = None, entries: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, ...]:
     """The user's per-model ``reasoning_efforts`` as a wire set, or ``()`` when undeclared.
 
     ``none`` is the Thinking-off switch, not a template level: the server handles it before the
     template sees an effort, so a declaration that omits it still lets the user turn thinking off.
     """
-    declared = declared_reasoning_efforts(provider, model, base_url, config)
+    declared = declared_reasoning_efforts(provider, model, base_url, config, entries)
     return declared if not declared or "none" in declared else ("none", *declared)
 
 
 def explicit_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
-    config: Optional[dict[str, Any]] = None,
+    config: Optional[dict[str, Any]] = None, entries: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, ...]:
     """The levels a route's model EXPLICITLY declares: the user's per-model ``reasoning_efforts``,
     else the managed local catalog's chat-template list; ``()`` when neither names any (the route
     then takes the generic vocabulary). The entry clamp and the Desktop/``/reasoning`` level menus
     read this one answer, so a menu never offers a level the wire would remap."""
-    declared = declared_route_efforts(provider, model, base_url, config)
+    declared = declared_route_efforts(provider, model, base_url, config, entries)
     if declared:
         return declared
     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
@@ -393,7 +411,8 @@ def route_supported_efforts(
     ``max`` (codex runs it at ``max``; a model without ``max`` rejects it), so it is sent verbatim
     there."""
     if (provider or "").strip().lower() == "openai-codex":
-        supported = codex_supported_efforts(model)
+        from agent.codex_service_tiers import with_catalog_efforts
+        supported = with_catalog_efforts(codex_supported_efforts(model), model, base_url)
         extras: tuple[str, ...] = ()
         if api_mode == "codex_app_server" and "max" in supported:
             extras += ("ultra",)

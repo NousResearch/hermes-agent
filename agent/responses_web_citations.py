@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import string
+from collections.abc import Callable
 from typing import Any, TypedDict
 from urllib.parse import urlsplit
 
@@ -72,13 +73,16 @@ def _link(citation: WebCitation) -> str:
     return f"[{label}](<{citation['url']}>)"
 
 
-def project_web_citations(parts: list[dict[str, Any]]) -> tuple[str, dict[str, str]]:
+def project_web_citations(
+    parts: list[dict[str, Any]], *, clean_text: Callable[[str], str],
+) -> tuple[str, dict[str, str]]:
     """Replace exact marker spans; offer valid sources with ambiguous offsets separately.
 
     Offsets are scoped to one output-text part. Never slice human-readable
     content or infer a mapping from the order of markers and annotations.
-    Parts containing code/math are preserved verbatim; their sources can
-    still be offered below the answer without modifying the code or math.
+    For parts containing code or math, list sources below the answer instead
+    of inserting inline links. Clean unmatched transport markup only in the
+    original text, never in the Markdown generated from citation metadata.
     """
     chunks: list[str] = []
     fallback: dict[str, str] = {}
@@ -99,7 +103,7 @@ def project_web_citations(parts: list[dict[str, Any]]) -> tuple[str, dict[str, s
                 for url, link in links.items():
                     fallback.setdefault(url, link)
                 continue
-            chunks.extend((text[cursor:start], " (" + "; ".join(links.values()) + ")"))
+            chunks.extend((clean_text(text[cursor:start]), " (" + "; ".join(links.values()) + ")"))
             cursor = end
-        chunks.append(text[cursor:])
+        chunks.append(clean_text(text[cursor:]))
     return "".join(chunks), fallback

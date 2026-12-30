@@ -21,7 +21,7 @@ export interface CanonicalDriverStatus<Action extends { kind: string } = { kind:
   counts?: Record<string, number>
   pending_actions?: Action[]
   /** Each member of another gateway with a registered route, and its status (`ready` once joined). */
-  peer_routes?: { member_id: string; status: string }[]
+  peer_routes?: { member_id: string; status: string; reason?: null | string; connection_id?: null | string; queued?: null | number }[]
 }
 
 export interface CanonicalActivityLabels extends RoomStatusLabels {
@@ -93,6 +93,17 @@ export function CanonicalGroupCycle({ cycle, driver, members = [], labels, statu
 
   return <RoomCycleFooter cycle={{ kind: 'working', round: 0, members: [] }} labels={labels}
     text={busy.length ? `${labels.memberWorking}: ${busy.map(canonicalMemberName).join(', ')}` : labels.groupWorking} working={[]} />
+}
+
+/** The driver as the room's live state reads it: turns waiting for a machine that is offline are not
+ *  work in progress. The offline line says how many wait (canonical-group-peer-join.tsx). */
+export function withoutOfflineWaits<Driver extends CanonicalDriverStatus>(driver: Driver | undefined): Driver | undefined {
+  const offline = new Set(driver?.peer_routes?.filter(route => route.status === 'offline').map(route => route.member_id))
+
+  if (!driver?.member_activity?.length || !offline.size) {return driver}
+  const member_activity = driver.member_activity.filter(row => row.status !== 'queued' || !offline.has(row.member_id))
+
+  return { ...driver, member_activity, working: driver.working && member_activity.length > 0 }
 }
 
 const NO_LOG: RoomLogEvent[] = []

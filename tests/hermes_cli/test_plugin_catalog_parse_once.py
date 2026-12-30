@@ -39,6 +39,38 @@ def test_a_second_catalog_read_parses_only_the_edited_entry(tmp_path, monkeypatc
     assert {e.name: e.description for e in second} == {"alpha": "one", "beta": "two, edited", "gamma": "one"}
 
 
+def test_the_cached_live_removals_are_parsed_once_per_file_version(tmp_path, monkeypatch):
+    """A plugin load asks for the kill list once per installed plugin; each ask parsed the whole live catalog."""
+    import json
+
+    cache = tmp_path / "plugin-catalog.json"
+    monkeypatch.setattr(catalog, "_live_cache_path", lambda: cache)
+    monkeypatch.setattr(catalog, "load_removed_list", list)
+    parses: list[str] = []
+    real = catalog.json.loads
+    monkeypatch.setattr(catalog.json, "loads", lambda text: parses.append(text) or real(text))
+
+    def names():
+        return [entry.name for entry in catalog.cached_removed_entries()]
+
+    assert names() == []  # no live copy yet
+    cache.write_text(json.dumps({"entries": [], "removed": [{"name": "evil"}]}), encoding="utf-8")
+    assert [names(), names()] == [["evil"], ["evil"]] and len(parses) == 1
+
+    # A recall that arrives later blocks at the next ask, whatever was remembered.
+    cache.write_text(json.dumps({"entries": [], "removed": [{"name": "evil"}, {"name": "worse"}]}), encoding="utf-8")
+    assert names() == ["evil", "worse"]
+
+    # A read that fails is not remembered as "nothing was recalled".
+    cache.write_text(json.dumps({"entries": [], "removed": [{"name": "third"}]}), encoding="utf-8")
+    with monkeypatch.context() as broken:
+        broken.setattr(catalog, "_stale_live_cache", lambda _path: None)
+        assert names() == []
+    assert names() == ["third"]
+    cache.unlink()
+    assert names() == []
+
+
 def test_threads_reading_the_catalog_at_once_parse_each_entry_once(tmp_path, monkeypatch):
     """Gateway start reads the catalog on several threads at once (the launch recovery and one per served
     profile): a reader that reaches a file another thread is still parsing waits for it, never parses it again."""

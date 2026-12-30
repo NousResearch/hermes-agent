@@ -291,10 +291,12 @@ class _CaptureMixin:
                     exact_pids.add(pid)
                 elif any(app_lower in alias for alias in aliases):
                     partial_pids.add(pid)
+        if exact_pids:
+            # The named app is running: with no window of its own, a substring or title hit is another app's window.
+            return [w for w in windows if w.get("pid") in exact_pids]
         # Some X11 backends expose a title but no app name. Restrict the final fallback to nameless rows so
         # a localized app name is not overridden merely because its title happens to be in the caller's language.
-        tiers = ([w for w in windows if w.get("pid") in exact_pids],
-                 [w for w in windows if app_lower in _name(w)],
+        tiers = ([w for w in windows if app_lower in _name(w)],
                  [w for w in windows if w.get("pid") in partial_pids],
                  [w for w in windows if not _name(w).strip() and app_lower in str(w.get("title", "")).lower()])
         return next((matched for matched in tiers if matched), [])
@@ -412,11 +414,12 @@ class _CaptureMixin:
         return result.capture
 
     def read_ax(self, *, pid: int, window_id: int, query: str | None = None,
-                since: str | None = None, include_screenshot: bool = False) -> AXRead:
+                since: str | None = None, include_screenshot: bool = False, max_depth: int | None = None) -> AXRead:
         """Exact-window AX read. Only fresh, complete, token-bearing projections can arm input.
 
         Native diffs invalidate even unchanged tokens and omit unchanged rows. Request a new
         projection before input; never merge a diff into the action map or the notebook.
+        ``max_depth`` leaves out everything deeper, which the driver still reports as a complete walk.
         """
         self._clear_active_target()
         if any(type(i) is not int or i <= 0 for i in (pid, window_id)):
@@ -430,8 +433,10 @@ class _CaptureMixin:
                 if not isinstance(value, str) or not value.strip() or len(value) > 512:
                     raise ValueError(f"Invalid AX {key}")
                 args[key] = value
+        if max_depth is not None:  # rows are cheap at this depth, so the node bound must not cut the list short
+            args.update(max_depth=max_depth, max_elements=max(2000, args.get("max_elements", 0)))
         if not all(self._session.supports_input_property("get_window_state", k)
-                   for k in ("include_screenshot", "query", "since") if k in args):
+                   for k in ("include_screenshot", "query", "since", "max_depth") if k in args):
             raise ValueError("Unsupported native AX read")
         self.capture_listing, page = [], self.page_shown(target)
         out = self._call_capture_tool("get_window_state", args)

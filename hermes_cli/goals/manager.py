@@ -25,6 +25,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from home_retirement import per_home
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals import rotation
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
@@ -631,8 +632,8 @@ def _meta_key(session_id: str) -> str:
     return f"goal:{session_id}"
 
 
-_DB_CACHE: dict[str, Any] = {}
 _DB_BOOTSTRAP_LOCK = threading.Lock()
+_DB_CACHE: dict[str, Any] = per_home({}, _DB_BOOTSTRAP_LOCK, lambda db: _release_session_db(db))
 _DB_BOOTSTRAP_INFLIGHT: dict[str, threading.Event] = {}
 
 # How long a loop-thread caller waits for an ALREADY-RUNNING bootstrap before degrading to None.
@@ -868,9 +869,6 @@ def _session_waiting(session_id: str) -> bool:
         return False
 
 
-_JSON_OBJECT_RE = re.compile(r"\{.*?\}", re.DOTALL)
-
-
 def _goal_judge_setting(key: str, default, cast):
     """Resolve ``auxiliary.goal_judge.<key>``; non-positive/garbage falls back to ``default``
     rather than crashing the loop. ``load_config()`` is cached on (mtime, size) so this is cheap."""
@@ -906,13 +904,9 @@ def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
     try:
         data = json.loads(text)
     except Exception:
-        match = _JSON_OBJECT_RE.search(text)
-        if not match:
-            return None
-        try:
-            data = json.loads(match.group(0))
-        except Exception:
-            return None
+        from agent.subagents.output_schema import first_json_object
+
+        return first_json_object(text)
     return data if isinstance(data, dict) else None
 
 

@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
-from agent.compaction.prepared_compaction import PreparedCompaction, hand_over
+from agent.compaction.modes.prepared import PreparedCompaction, hand_over
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ def compress_request(payload):
     uses: ``--preview`` stays read-only and ``here [N]`` stays a boundary instead of becoming a
     focus topic. ``--aggressive`` has no canonical implementation and is refused before any write.
     """
-    from agent.compaction.conversation_compression_manual import CompressRequest, parse_compress_args
+    from agent.compaction.modes.manual import CompressRequest, parse_compress_args
     if set(payload) <= {'focus'}:
         request = parse_compress_args(payload.get('focus', ''))
     else:
@@ -51,7 +51,7 @@ def compress_preview_fields(messages, request) -> dict:
 async def prepare_compress(authority, live, payload, prepared):
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import restore_policy, policy_scope
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.agent_init import _parse_config_int
     from agent.message_metadata import data_use_requirement
     from agent.model_metadata import estimate_request_tokens_rough
@@ -92,7 +92,7 @@ async def prepare_compress(authority, live, payload, prepared):
         # No turn runs here, so no session floor is bound: the summary request needs one, as in _compress_context.
         # A repeat compaction's window leaves the earlier summary's row out, so only the floor carries its data_use.
         with policy_scope(policy, authority=authority), bind_session_data_use(data_use_requirement(head)):
-            from agent.conversation_compression import _pre_compress_memory_context
+            from agent.compaction.conversation_compression import _pre_compress_memory_context
             memory_context = _pre_compress_memory_context(resident, head, False) if resident is not None else ''
             engine = _plugin_engine(authority, policy, config, model, runtime, resident, snapshot['target'], owner)
             if engine is not None:
@@ -108,6 +108,15 @@ async def prepare_compress(authority, live, payload, prepared):
                 protect_first_n=options.get('protect_first_n', 3), protect_last_n=options.get('protect_last_n', 20),
                 min_tail_user_messages=max(1, _parse_config_int(options.get('min_tail_user_messages', 1), 1)),
                 custom_providers=config.get('custom_providers'))
+            if resident is not None:
+                # The resident agent's tools are the ones the model reading this summary can call. A process that
+                # loaded the host module before an update lacks the reader: unknown, so the pointers stay.
+                try:
+                    from agent.context_engine.host import callable_tool_names_reader
+                except ImportError:
+                    pass
+                else:
+                    compressor.bind_tool_names(callable_tool_names_reader(resident))
             _adopt_resident_prepared_summary(resident, compressor, snapshot['target'])
             # ``here N`` (a kept tail) asks for its own summary; a plain /compress splices the prepared one.
             compressed = compressor.compress(json.loads(json.dumps(head)), force=True, fresh_summary=bool(tail),
@@ -119,7 +128,7 @@ async def prepare_compress(authority, live, payload, prepared):
     owner.context_compressor = compressor
     owner.owned = resident is None and not isinstance(compressor, ContextCompressor)
     # The same report every native /compress prints ("Compressed: N → M messages").
-    from agent.compaction.manual_compression_feedback import summarize_manual_compression
+    from agent.compaction.ui.display import engine_outcome, summarize_manual_compression
     if compressed is None:
         if owner.owned:
             await asyncio.to_thread(_end_engine, owner, snapshot['target'], messages)
@@ -129,16 +138,21 @@ async def prepare_compress(authority, live, payload, prepared):
         row = None if record is None else {'system_prompt': record.system_prompt, 'tool_names': json.dumps(record.tool_pin)}
         tokens = _request_tokens(resident, messages, row)
         return {'status': 'noop', 'summary': summarize_manual_compression(
-            messages, messages, tokens, tokens, compression_state=compressor)}
+            messages, messages, tokens, tokens, compression_state=engine_outcome(compressor))}
     summary = summarize_manual_compression(messages, compressed, estimate_request_tokens_rough(messages),
-                                           estimate_request_tokens_rough(compressed), compression_state=compressor)
+                                           estimate_request_tokens_rough(compressed),
+                                           compression_state=engine_outcome(compressor))
     from agent.model_metadata import estimate_messages_tokens_rough
     hook = None if policy.safe_mode else {  # same rough basis as the agent path's compaction record
         'before_tokens': estimate_messages_tokens_rough(messages),
         'after_tokens': estimate_messages_tokens_rough(compressed), 'messages_removed': len(messages) - len(compressed)}
+    # The receipt transaction stores the kept rows' signed thinking as retired, as ``compress_context`` does (#139791).
+    from agent.anthropic_thinking_replay import thinking_retired_by_compaction
+    retired = thinking_retired_by_compaction(compressed)
     # The committed boundary is announced to the engine that compressed (``on_session_start``
     # with boundary_reason="compression"), as the agent path does after its own commit.
-    return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner)
+    return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner,
+                retired_thinking=sorted(retired))
 
 
 def _adopt_resident_prepared_summary(resident, compressor, session_id):
@@ -155,7 +169,7 @@ def _adopt_resident_prepared_summary(resident, compressor, session_id):
 def _engine_compress(engine, head, tail, messages, request, memory_context):
     """One forced ``compress()`` on a plugin engine; None when it changed nothing or would grow the
     conversation (the agent path refuses a growing result the same way)."""
-    from agent.conversation_compression import _supported_compression_kwargs
+    from agent.compaction.conversation_compression import _supported_compression_kwargs
     from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
     from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
     engine._last_compress_refused_would_grow = False
@@ -173,7 +187,7 @@ def _engine_compress(engine, head, tail, messages, request, memory_context):
 
 def _end_engine(owner, session_id, messages):
     """End a one-off engine's session, then close the SessionDB it was bound with."""
-    from agent.conversation_compression import close_context_engine_session_db
+    from agent.compaction.conversation_compression import close_context_engine_session_db
     try:
         owner.context_compressor.on_session_end(session_id, messages)
     except Exception:  # health: allow BLE001 -- releasing a one-off engine must not fail /compress
@@ -208,7 +222,7 @@ def _plugin_engine(authority, policy, config, model, runtime, resident, target, 
     gets the engine its frozen policy names, selected and bound the way agent init does, so a
     plugin engine compresses its own history instead of having it rewritten underneath it. That
     engine becomes ``owner``'s, which holds the plugin's SessionDB until ``_end_engine``."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     if resident is not None:
         engine = getattr(resident, 'context_compressor', None)
         return None if engine is None or isinstance(engine, ContextCompressor) else engine
@@ -234,7 +248,7 @@ def _plugin_engine(authority, policy, config, model, runtime, resident, target, 
     owner.context_compressor = engine
     bind = getattr(engine, 'bind_session_state', None)
     if callable(bind):
-        from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+        from agent.compaction.conversation_compression import context_engine_persistence, context_engine_session_db
         from gateway.session_persistence import authority_persistence
         store = authority_persistence(authority)
         bind(session_db=context_engine_session_db(owner, store), session_id=target,
@@ -253,7 +267,7 @@ async def finish_compress_engine(authority, prepared, result):
     hand-off. A cold session's engine was built for this compression only, so it gets the session
     end a resident agent's boundary eviction gives, committed or not. An exact retry (no
     ``engine_owner``) notifies nothing."""
-    from agent.conversation_compression import _notify_context_engine_compression_complete
+    from agent.compaction.conversation_compression import _notify_context_engine_compression_complete
     from gateway.run import _async_profile_runtime_scope
     owner = (prepared or {}).get('engine_owner')
     if owner is None or (result is None and not owner.owned):
@@ -276,7 +290,7 @@ async def finish_compress_engine(authority, prepared, result):
 async def fire_post_compaction_hook(authority, prepared, result):
     """``post_compaction`` for a committed ``/compress``: this path summarizes outside the agent's
     ``compress_context``, so it fires here, after the commit, in the session's profile."""
-    from agent.compaction.compaction_events import fire_post_compaction
+    from agent.compaction.ui.display import fire_post_compaction
     from gateway.run import _async_profile_runtime_scope
     target, previous = result['target_session_id'], result['previous_target_session_id']
     try:

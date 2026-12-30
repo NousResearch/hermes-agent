@@ -35,6 +35,8 @@ from typing import Any, Dict, List, Optional
 import hermes_yaml as yaml
 from datetime import UTC
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli._subprocess_compat import bounded_git_probe
+from hermes_cli.update_downgrade_guard import local_presence
 
 logger = logging.getLogger(__name__)
 
@@ -436,8 +438,27 @@ def resolved_removed_entries() -> list[RemovedEntry]:
 def cached_removed_entries() -> list[RemovedEntry]:
     """In-tree list UNION the last fetched live copy, with NO network round-trip — for the load-time and
     ``enable`` checks that run in every process and must never block on a dead catalog host."""
-    cached = _stale_live_cache(_live_cache_path()) or {}
-    return load_removed_list() + _removed_from_list(cached.get("removed"))
+    return load_removed_list() + _cached_live_removals(_live_cache_path())
+
+
+_LIVE_REMOVALS: dict[Path, tuple[tuple, list[RemovedEntry]]] = {}
+
+
+def _cached_live_removals(cache: Path) -> list[RemovedEntry]:
+    """The removals of the cached live copy, parsed once per version of the file: a profile's plugin load asks
+    once per installed plugin, and the document holds every catalog entry (megabytes) for a short list."""
+    from utils import file_cache_version
+    try:
+        version = file_cache_version(cache)
+    except OSError:
+        return []
+    held = _LIVE_REMOVALS.get(cache)
+    if held is None or held[0] != version:
+        data = _stale_live_cache(cache)
+        if data is None:  # unreadable now: never remembered, or a recalled plugin would load until the file changes
+            return []
+        held = _LIVE_REMOVALS[cache] = (version, _removed_from_list(data.get("removed")))
+    return list(held[1])
 
 
 def match_removed(
@@ -706,8 +727,6 @@ def in_tree_catalog_time() -> Optional[float]:
     resolved: Optional[float] = None
     if (root / ".git").exists():
         try:
-            from hermes_cli._subprocess_compat import bounded_git_probe
-
             # Path history needs missing trees on tree:0 clones. The shared probe disables
             # lazy fetch only for its child and bounds timeout cleanup on every platform.
             out = bounded_git_probe(
@@ -715,7 +734,7 @@ def in_tree_catalog_time() -> Optional[float]:
                 timeout=10,
             )
             resolved = float(out) if out else None
-        except Exception as exc:
+        except ValueError as exc:
             logger.debug("Plugin catalog: could not date the in-tree catalog: %s", exc)
         if resolved is None:
             # "History unreadable without network" must not collapse into "not a git checkout":
@@ -750,11 +769,37 @@ def _live_generated_time(data: dict[str, Any]) -> Optional[float]:
         return None
 
 
+def _has_commit(root: Path, commit: Any) -> Optional[bool]:
+    """Whether the git checkout at *root* contains *commit*; ``None`` when that cannot be told: no git
+    checkout, no commit named, or a depth-limited clone (``hermes update`` fills in its history)."""
+    if not isinstance(commit, str) or not _SHA_RE.match(commit) or not (root / ".git").exists():
+        return None
+
+    def git(args: list[str]) -> str:
+        return bounded_git_probe(["git", "-C", str(root), *args], timeout=10)
+
+    if git(["rev-parse", "--is-shallow-repository"]) != "false":
+        return None
+    # A commit never fetched here is not contained; asking merge-base for it is slow (see local_presence).
+    return local_presence(git, commit, ()) != "absent" and git(["merge-base", commit, "HEAD"]) == commit
+
+
+def _tree_is_newer(data: dict[str, Any]) -> Optional[bool]:
+    """Whether this checkout's catalog is newer than the published doc; ``None`` when that cannot be told.
+    A checkout that contains the commit the doc was built from has all its changes. Dates cannot say that:
+    ``generated_at`` is when the site was built, which can be hours after that commit, and local commits and
+    merges are dated today. They decide only for a doc or a clone without the commit."""
+    contained = _has_commit(get_catalog_dir().parent, data.get("source_commit"))
+    if contained is not None:
+        return contained
+    published, tree = _live_generated_time(data), in_tree_catalog_time()
+    return tree > published if tree is not None and published is not None else None
+
+
 def _prefer_in_tree_entry(tree: PluginCatalogEntry, live: PluginCatalogEntry, tree_is_newer: Optional[bool]) -> bool:
     """For one entry present in both sources with a different pin: the newer catalog wins. Newer is
-    decided by the checkout's catalog commit time vs the doc's ``generated_at`` when both resolve;
-    otherwise by the entries' ``version`` labels when both parse; otherwise the live doc wins (a release
-    install's in-tree copy is frozen at release time)."""
+    decided by :func:`_tree_is_newer` when it can tell; otherwise by the entries' ``version`` labels when
+    both parse; otherwise the live doc wins (a release install's in-tree copy is frozen at release time)."""
     if tree.sha == live.sha:
         return False
     if tree_is_newer is not None:
@@ -781,8 +826,8 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
     if not entries:
         return None
     in_tree = {e.name: e for e in load_catalog()}
-    live_t, tree_t = _live_generated_time(data), in_tree_catalog_time()
-    tree_is_newer = (tree_t > live_t) if (live_t is not None and tree_t is not None) else None
+    differs = any(e.name in in_tree and e.sha != in_tree[e.name].sha for e in entries)
+    tree_is_newer = _tree_is_newer(data) if differs else None
     raw_by_name = {str(raw.get("name")): raw for raw in raw_entries if isinstance(raw, dict)}
     return [in_tree[e.name] if e.name in in_tree and _prefer_in_tree_entry(in_tree[e.name], e, tree_is_newer)
             else _with_curated_fields(e, in_tree.get(e.name), raw_by_name.get(e.name) or {})
@@ -893,6 +938,15 @@ def find_catalog_entry_for_user(name: str) -> Optional[PluginCatalogEntry]:
 
 # ── Human summaries ──────────────────────────────────────────────────────────
 
+def shipped_name_note(entry: PluginCatalogEntry) -> Optional[str]:
+    """What the user must know when *entry* has the name of a plugin that ships with Hermes: they are two
+    plugins, and a ``cron.provider: chronos`` or ``plugins disable chronos`` names only one of them."""
+    from hermes_cli.plugin_identity import shipped_plugin
+    shipped = shipped_plugin(entry.name)
+    return (f"Hermes also ships its own plugin named '{entry.name}' ({shipped}); this entry installs another "
+            f"one, from {entry.repo}") if shipped else None
+
+
 def entry_capability_summary(entry: PluginCatalogEntry) -> str:
     """One paragraph shown at install/enable prompts: what the user is granting."""
     caps = entry.capabilities
@@ -907,6 +961,8 @@ def entry_capability_summary(entry: PluginCatalogEntry) -> str:
         bits.append(f"Platforms: {', '.join(entry.platforms)}.")
     if entry.requires_hermes:
         bits.append(f"Requires Hermes {entry.requires_hermes}.")
+    if note := shipped_name_note(entry):
+        bits.append(f"{note}.")
     if entry.known_issues:
         # #124058: informational — the catalog documents traps (unsupported
         # install-method/mode combinations); surface them at install prompts

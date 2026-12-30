@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
 
@@ -25,6 +26,7 @@ const reply = (text: string, isRunning = false) => (
 
 afterEach(() => {
   cleanup()
+  $diskPluginsScanPending.set(false)
   api.mockReset()
 })
 
@@ -62,6 +64,19 @@ describe('board transcript fallback', () => {
     await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
     expect(container.textContent).not.toContain(id)
     expect(screen.getByText('Read this.')).toBeTruthy()
+  })
+
+  it('waits for the renderer scan before requesting the text fallback', async () => {
+    $diskPluginsScanPending.set(true)
+    api.mockResolvedValue({ markdown: 'Board after scan' })
+    const { container } = render(reply(marker))
+    expect(container.querySelector('[data-directive-pending]')).not.toBeNull()
+    expect(api).not.toHaveBeenCalled()
+
+    act(() => $diskPluginsScanPending.set(false))
+    expect(await screen.findByText('Board after scan')).toBeTruthy()
+    expect(container.querySelector('[data-directive-pending]')).toBeNull()
+    expect(api).toHaveBeenCalledTimes(1)
   })
 
   it('discards a late board fallback from the previous profile', async () => {

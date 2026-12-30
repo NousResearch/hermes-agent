@@ -200,7 +200,7 @@ async def post_handoff_input(token: str, request: Request):
         return JSONResponse({"error": "invalid_payload"}, status_code=400, headers=_NO_STORE_HEADERS)
     res = await asyncio.to_thread(_apply_input_payload, sup, payload)
     if res.get("ok"):
-        sess.touch()
+        await asyncio.to_thread(sess.touch)
     return JSONResponse(res, status_code=200 if res.get("ok") else 400, headers=_NO_STORE_HEADERS)
 
 
@@ -234,7 +234,7 @@ async def post_handoff_secret(token: str, request: Request):
     )
     if res.get("ok"):
         sess.record_blind_fill(res.get("filled_fields", []), saved_to_vault=bool(res.get("saved_to_vault")))
-        sess.touch()
+        await asyncio.to_thread(sess.touch)
     return JSONResponse(res, status_code=200 if res.get("ok") else 400, headers=_NO_STORE_HEADERS)
 
 
@@ -298,7 +298,7 @@ async def ws_handoff_stream(websocket: WebSocket, token: str):
             if isinstance(msg, dict) and sess.is_active():
                 res = await asyncio.to_thread(_apply_input_payload, sup, msg)
                 if res.get("ok"):
-                    sess.touch()
+                    await asyncio.to_thread(sess.touch)
 
     sender = asyncio.create_task(_send_frames())
     receiver = asyncio.create_task(_recv_inputs())

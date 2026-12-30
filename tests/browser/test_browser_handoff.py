@@ -592,4 +592,80 @@ def test_screen_lease_composition_both_orders_stale_done_and_unrelated_browser(m
     assert fake_sl.holder == "agent"
 
 
+def test_expired_peer_no_deadlock_unrelated_target_preserves_screen_lease_and_concurrent_create(monkeypatch):
+    import sys
+    from browser.handoff import HandoffConflictError
+
+    fake_sl = _FakeScreenLeaseModule()
+    monkeypatch.setitem(sys.modules, "browser.screen_lease", fake_sl)
+
+    # 1. Expired peer on same target must NOT self-deadlock on create().
+    expired_s, _ = HANDOFF_REGISTRY.create(task_id="task-exp-1", target_id="target-EX", reason="Old", site="github.com")
+    expired_s.expires_at = time.monotonic() - 1.0
+    fresh_s, _ = HANDOFF_REGISTRY.create(task_id="task-exp-2", target_id="target-EX", reason="New", site="github.com")
+    assert expired_s.status == "expired"
+    assert fresh_s.is_active() is True
+    fresh_s.complete()
+    assert fake_sl.holder == "agent"
+
+    # 2. Unrelated target-T2 handoff must NOT overwrite or release another human's screen_lease on target-T1.
+    fake_sl.acquire("desktop-viewer-T1", target_id="target-T1", reason="manual T1")
+    ep_before = fake_sl.epoch
+    t2_sess, _ = HANDOFF_REGISTRY.create(task_id="task-t2", target_id="target-T2", reason="Login T2", site="stripe.com")
+    assert t2_sess.owns_screen_lease is False
+    assert fake_sl.holder == "human"
+    assert fake_sl.viewer_id == "desktop-viewer-T1"
+    assert fake_sl.target_id == "target-T1"
+    assert fake_sl.epoch == ep_before
+    t2_sess.touch()
+    t2_sess.complete()
+    assert fake_sl.holder == "human"
+    assert fake_sl.viewer_id == "desktop-viewer-T1"
+    assert fake_sl.epoch == ep_before
+    fake_sl.release("desktop-viewer-T1")
+
+    # 3. Concurrent cross-task same-target create() allows strictly one winner; concurrent same-task
+    # create() never leaves screen_lease released while a handoff stays active.
+    winners, conflicts = [], []
+    barrier = threading.Barrier(2)
+
+    def _worker(task_name: str):
+        barrier.wait()
+        try:
+            s, _ = HANDOFF_REGISTRY.create(task_id=task_name, target_id="target-RACE", reason="Race", site="github.com")
+            winners.append(s)
+        except HandoffConflictError:
+            conflicts.append(task_name)
+
+    t1 = threading.Thread(target=_worker, args=("race-a",))
+    t2 = threading.Thread(target=_worker, args=("race-b",))
+    t1.start(); t2.start(); t1.join(); t2.join()
+    assert len(winners) == 1
+    assert len(conflicts) == 1
+    assert fake_sl.holder == "human"
+    assert fake_sl.viewer_id == winners[0].handoff_id
+    winners[0].complete()
+    assert fake_sl.holder == "agent"
+
+    # Same-task concurrent supersede must keep HANDOFF_REGISTRY and screen_lease in exact sync.
+    same_sessions = []
+    barrier2 = threading.Barrier(2)
+
+    def _same_worker(reason_str: str):
+        barrier2.wait()
+        s, _ = HANDOFF_REGISTRY.create(task_id="same-task", target_id="target-SAME", reason=reason_str, site="github.com")
+        same_sessions.append(s)
+
+    t3 = threading.Thread(target=_same_worker, args=("r1",))
+    t4 = threading.Thread(target=_same_worker, args=("r2",))
+    t3.start(); t4.start(); t3.join(); t4.join()
+    active = HANDOFF_REGISTRY.active_for_task("same-task")
+    assert active is not None
+    assert fake_sl.holder == "human"
+    assert fake_sl.viewer_id == active.handoff_id
+    active.complete()
+    assert fake_sl.holder == "agent"
+
+
+
 

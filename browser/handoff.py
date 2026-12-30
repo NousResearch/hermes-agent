@@ -118,6 +118,7 @@ class HandoffSession:
     target_id: str = ""
     generation: int = 0
     screen_lease_epoch: Optional[int] = None
+    owns_screen_lease: bool = False
     status: str = "active"  # "active" | "completed" | "cancelled" | "expired"
     fields_filled: list[str] = field(default_factory=list)
     saved_to_vault: bool = False
@@ -164,7 +165,7 @@ class HandoffSession:
 
     def touch(self) -> None:
         """Refresh bridged ``browser.screen_lease`` activity while the human is interacting."""
-        if not self.is_active():
+        if not self.owns_screen_lease or not self.is_active():
             return
         sl = _screen_lease_module()
         if sl is None or not hasattr(sl, "touch"):
@@ -176,6 +177,8 @@ class HandoffSession:
             logger.debug("handoff screen_lease touch failed", exc_info=True)
 
     def _release_screen_lease(self) -> None:
+        if not self.owns_screen_lease:
+            return
         sl = _screen_lease_module()
         if sl is None or not hasattr(sl, "release"):
             return
@@ -291,6 +294,7 @@ class HandoffRegistry:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._create_lock = threading.Lock()
         self._by_id: dict[str, HandoffSession] = {}
         self._by_token_hash: dict[str, HandoffSession] = {}
         self._active_by_task: dict[str, HandoffSession] = {}
@@ -321,69 +325,90 @@ class HandoffRegistry:
         raw_token = secrets.token_urlsafe(32)
         token_hash = _hash_token(raw_token)
         handoff_id = f"ho_{secrets.token_hex(6)}"
-        now = time.monotonic()
         effective_home = (profile_home or "").strip() or str(get_hermes_home())
         effective_task = task_id or "default"
 
-        with self._lock:
-            self._prune_locked(now)
-            prev = self._active_by_task.get(effective_task)
+        # Serialize check -> optional screen_lease acquire -> commit on a dedicated lock distinct
+        # from ``self._lock`` so ``is_active()`` expiry callbacks never self-deadlock on ``_lock``
+        # and concurrent ``create()`` calls cannot race or invert screen_lease epochs.
+        with self._create_lock:
+            now = time.monotonic()
+            with self._lock:
+                self._prune_locked(now)
+                prev = self._active_by_task.get(effective_task)
+                peers = [
+                    (other_task, other_sess)
+                    for other_task, other_sess in self._active_by_task.items()
+                    if other_task != effective_task
+                ]
+
+            # Check peer expiry OUTSIDE ``self._lock`` so ``_on_session_settled`` cannot deadlock.
             if clean_target:
-                for other_task, other_sess in list(self._active_by_task.items()):
-                    if other_task != effective_task and other_sess.target_id == clean_target and other_sess.is_active(now=now):
+                for _other_task, other_sess in peers:
+                    if other_sess.target_id == clean_target and other_sess.is_active(now=now):
                         raise HandoffConflictError(
                             f"Another human handoff ({other_sess.handoff_id}) already controls target {clean_target}."
                         )
 
-        # Bridge with browser.screen_lease (#173122) when present: refuse if another human viewer
-        # already holds the same target (or unscoped profile browser), otherwise acquire atomically
-        # so screen_lease.assert_agent_may_act() blocks the agent and non-holder viewers stop streaming.
-        screen_lease_epoch: Optional[int] = None
-        sl = _screen_lease_module()
-        if sl is not None and hasattr(sl, "get") and hasattr(sl, "acquire"):
-            with _scoped_profile_home(effective_home):
-                cur = sl.get()
-                prev_id = prev.handoff_id if (prev is not None and prev.is_active(now=now)) else None
-                if _lease_is_human(cur) and getattr(cur, "viewer_id", None) != prev_id:
-                    if _targets_conflict(getattr(cur, "target_id", None), clean_target):
-                        raise HandoffConflictError(
-                            "Another human viewer already controls this browser via Browser Screen."
-                        )
-                acquired = sl.acquire(
-                    handoff_id,
-                    target_id=clean_target or None,
-                    reason=(reason or "browser_handoff").strip()[:200],
-                    idle_timeout_s=clamped_timeout,
-                )
-                screen_lease_epoch = getattr(acquired, "epoch", None)
+            prev_id = prev.handoff_id if (prev is not None and prev.is_active(now=now)) else None
 
-        with self._lock:
-            self._generation += 1
-            generation = self._generation
-            sess = HandoffSession(
-                handoff_id=handoff_id,
-                token_hash=token_hash,
-                task_id=effective_task,
-                session_id=session_id or "",
-                owner_user_id=str(owner_user_id or ""),
-                site=_site_label(site, fallback=site),
-                reason=(reason or "Complete sign-in or confirmation in the browser.").strip()[:500],
-                mode=clean_mode,
-                created_at=now,
-                expires_at=now + clamped_timeout,
-                profile_home=effective_home,
-                target_id=clean_target,
-                generation=generation,
-                screen_lease_epoch=screen_lease_epoch,
-            )
-            prev = self._active_by_task.get(sess.task_id)
-            self._by_id[handoff_id] = sess
-            self._by_token_hash[token_hash] = sess
-            self._active_by_task[sess.task_id] = sess
-        if prev is not None and prev is not sess:
-            prev.cancel(reason="superseded")
-        sess.add_settle_callback(self._on_session_settled)
-        return sess, raw_token
+            # Bridge with browser.screen_lease (#173122) when present:
+            # - Refuse if another human viewer already holds the same target (or unscoped profile).
+            # - If another human holds an UNRELATED target, leave their screen_lease untouched
+            #   (do not clobber or later release it).
+            # - Otherwise acquire atomically so screen_lease.assert_agent_may_act() blocks the
+            #   agent and non-holder viewers stop streaming.
+            screen_lease_epoch: Optional[int] = None
+            owns_screen_lease = False
+            sl = _screen_lease_module()
+            if sl is not None and hasattr(sl, "get") and hasattr(sl, "acquire"):
+                with _scoped_profile_home(effective_home):
+                    cur = sl.get()
+                    other_human_holds = _lease_is_human(cur) and getattr(cur, "viewer_id", None) != prev_id
+                    if other_human_holds:
+                        if _targets_conflict(getattr(cur, "target_id", None), clean_target):
+                            raise HandoffConflictError(
+                                "Another human viewer already controls this browser via Browser Screen."
+                            )
+                        # Unrelated target held by another human: do not overwrite their lease.
+                    else:
+                        acquired = sl.acquire(
+                            handoff_id,
+                            target_id=clean_target or None,
+                            reason=(reason or "browser_handoff").strip()[:200],
+                            idle_timeout_s=clamped_timeout,
+                        )
+                        screen_lease_epoch = getattr(acquired, "epoch", None)
+                        owns_screen_lease = True
+
+            with self._lock:
+                self._generation += 1
+                generation = self._generation
+                sess = HandoffSession(
+                    handoff_id=handoff_id,
+                    token_hash=token_hash,
+                    task_id=effective_task,
+                    session_id=session_id or "",
+                    owner_user_id=str(owner_user_id or ""),
+                    site=_site_label(site, fallback=site),
+                    reason=(reason or "Complete sign-in or confirmation in the browser.").strip()[:500],
+                    mode=clean_mode,
+                    created_at=now,
+                    expires_at=now + clamped_timeout,
+                    profile_home=effective_home,
+                    target_id=clean_target,
+                    generation=generation,
+                    screen_lease_epoch=screen_lease_epoch,
+                    owns_screen_lease=owns_screen_lease,
+                )
+                prev = self._active_by_task.get(sess.task_id)
+                self._by_id[handoff_id] = sess
+                self._by_token_hash[token_hash] = sess
+                self._active_by_task[sess.task_id] = sess
+            if prev is not None and prev is not sess:
+                prev.cancel(reason="superseded")
+            sess.add_settle_callback(self._on_session_settled)
+            return sess, raw_token
 
     def _on_session_settled(self, sess: HandoffSession) -> None:
         with self._lock:

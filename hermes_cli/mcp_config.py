@@ -1304,7 +1304,7 @@ def _declined_sign_in(name: str, config: dict, failure: BaseException | None) ->
     if isinstance(failure, SignInServerPublishesNothing):
         asyncio.run(storage.get_tokens())  # reads which server the token file names
         return failure.advice(storage.sign_in_servers())  # another login fails in the same way
-    waits, flow = "Hermes does not refresh it until its server's details are confirmed.", storage.declined_login_flow()
+    waits, flow = "The next use refreshes it if its server confirms its details.", storage.declined_login_flow()
     if isinstance(failure, OAuthRegistrationError) and not flow:
         return waits  # so does the same browser login
     return f"{waits} To replace it, run `{_profile_command(f'mcp login {shlex.quote(name)}{flow}', get_hermes_home())}`."

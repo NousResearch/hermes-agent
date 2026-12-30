@@ -297,7 +297,7 @@ def test_login_the_issuer_does_not_offer_leaves_the_sign_in_refreshable(hermes_h
     srv = _signed_in_before(hermes_home, monkeypatch, ELSEWHERE)
     srv.issuer_answers = dict.fromkeys((OAUTH, OIDC), changes)
     printed = _failed_login(srv, hermes_home, capsys)
-    assert "Server does not advertise" in printed and "Hermes refreshes it once the details of" in printed
+    assert "Server does not advertise" in printed and f"the next use tries to refresh it with the details that {ISSUER} publishes" in printed
     assert "does not publish" not in printed and "To replace it" not in printed
     srv.connect(srv.provider(flow="device"))
     assert srv.grants == ["refresh_token"]

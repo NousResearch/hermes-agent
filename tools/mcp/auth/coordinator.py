@@ -378,6 +378,12 @@ def bind_issuer_from_context(context: Any) -> None:
         storage.bind_issuer(issuer)
 
 
+def _same_issuer(a: str, b: str) -> bool:
+    """Whether two names of a server, as the SDK's models spell them, differ at most in a slash at the end. The
+    SDK's ``issuers_match`` allows that for a root only; device login accepts it after a path too."""
+    return a.rstrip("/") == b.rstrip("/")
+
+
 def _metadata_names_server(metadata: Any, advertised: str) -> bool:
     """Whether *metadata* is the advertised server's own document, in an issuer shape the sign-in flow
     accepts: the advertised issuer itself, its origin (``metadata_issued_by_origin``), or the Entra
@@ -443,17 +449,16 @@ def configured_secret_belongs_at(storage: HermesTokenStorage, client_id: str, is
     *label* says which server the metadata was fetched for: (True, the PRM-advertised server), (True, None)
     without PRM, (False, None) when that is unknown. A labelled document must come from the bound server
     itself: path-scoped servers on one host may all name that host as their issuer, so the issuer alone
-    cannot tell them apart. An unknown one must name the bound server exactly; the shapes that need the
+    cannot tell them apart. An unknown one must name the bound server (``_same_issuer``); the shapes that need the
     server to resolve (origin-issued, the Entra template, a path issuer without PRM) fail closed."""
-    from mcp.client.auth.utils import issuers_match  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
     bound = storage.configured_client_issuer(client_id)
     known, server = label
     if bound and server:
-        return issuers_match(server, bound)
+        return _same_issuer(server, bound)
     if bound:
-        return _issuer_names_server(issuer, bound) if known else issuers_match(issuer, bound)
+        return _same_issuer(issuer, bound) or (known and _issuer_names_server(issuer, bound))
     evidence = storage.configured_client_evidence(client_id)
-    return not evidence or issuers_match(evidence, issuer) or _issuer_names_server(evidence, issuer)
+    return not evidence or _same_issuer(evidence, issuer) or _issuer_names_server(evidence, issuer)
 
 
 def configured_client_owner_elsewhere(storage: HermesTokenStorage, client_id: str, issuer: str) -> str | None:
@@ -549,8 +554,10 @@ class SignInServerPublishesNothing(_SDKOAuthFlowError):
         if {url.rstrip("/") for url in self.servers} & {url.rstrip("/") for url in own}:
             return (f"The sign-in server {own[0]} does not publish its details in a form Hermes can use. The stored "
                     "sign-in is kept and not refreshed; the server's operator has to publish them.")
-        kept = f"The stored sign-in is kept; Hermes refreshes it once the details of {own[0]} are confirmed."
-        return kept + (f" A new sign-in has to wait until {' or '.join(self.servers)} publishes its details." if self.servers else "")
+        if not self.servers:
+            return f"The stored sign-in is kept, and the next use tries to refresh it with the details that {own[0]} publishes."
+        return (f"The stored sign-in is kept; Hermes refreshes it once the details of {own[0]} are confirmed. "
+                f"A new sign-in has to wait until {' or '.join(self.servers)} publishes its details.")
 
 
 def _config_fingerprint(oauth_config: Optional[dict]) -> str:
@@ -727,7 +734,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         if server:
             same = bool(now) and now.rstrip("/") == server.rstrip("/")
         elif now:
-            same = _metadata_names_server(declined, now)
+            same = _same_issuer(str(declined.issuer), now) or _metadata_names_server(declined, now)
         else:
             same = str(declined.issuer).rstrip("/") == issuer
         return None if same else (server or str(declined.issuer))

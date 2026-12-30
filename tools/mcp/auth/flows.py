@@ -1090,11 +1090,17 @@ def _device_oauth_metadata_cls():
 
 
 def issuer_named_in(response) -> str:
-    """The issuer that a document names, also when nothing else in it is usable."""
+    """The issuer that a document names, also when nothing else in it is usable, spelled as the SDK's model does
+    (host in lower case, no default port), so it compares with a saved one."""
+    from pydantic import AnyHttpUrl  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     try:
-        return str(response.json().get("issuer") or "").rstrip("/") if response.status_code == 200 else ""
+        named = str(response.json().get("issuer") or "") if response.status_code == 200 else ""
     except (ValueError, AttributeError):
         return ""
+    try:
+        return str(AnyHttpUrl(named)).rstrip("/") if named else ""
+    except ValueError:
+        return named  # no URL, so no server's name either
 
 
 def refresh_metadata(response) -> Any:

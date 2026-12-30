@@ -973,8 +973,7 @@ function insideInlineCode(text: string): (index: number) => boolean {
 /**
  * True when the `$` at `index` opens a currency amount rather than math.
  *
- * Two shapes, and the second is why this helper exists. The US shape `$5`
- * hugs its digits, so "followed by a digit" identifies it. Most of the rest
+ * The US shape `$5` hugs its digits, so "followed by a digit" identifies it. Most of the rest
  * of the world writes a currency PREFIX plus a space — `R$ 12.345` (BRL),
  * `US$ 1,200`, `AU$ 40`. Treating only the hugging shape as currency left
  * `R$ 12.345 … R$ 98.765` with two bare dollars on one line, so remark-math
@@ -992,6 +991,14 @@ function isCurrencyOpenerAt(text: string, index: number): boolean {
 
   if (/\d/u.test(text[index + 1] || '')) {
     return true
+  }
+
+  // A blank amount like `$____` is still a price. Leave identifiers
+  // (`$__name`) and the closing dollar in bold math (`__$x_{i}$__`) alone.
+  if (text.startsWith('__', index + 1)) {
+    const followsOperand = /[\p{L}\p{N}\p{Pe}]/u.test(text[index - 1] || '')
+
+    return !followsOperand && /^_{2,}(?![\p{L}\p{N}_])/u.test(text.slice(index + 1))
   }
 
   return /^[ \u00a0]\d/u.test(text.slice(index + 1, index + 3)) && /^[A-Za-z]$/u.test(text[index - 1] || '')
@@ -1094,6 +1101,13 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
     }
 
     out += `${text.slice(copiedThrough, cursor)}\\$`
+
+    // Escaping just the dollar still lets Markdown pair two blanks as emphasis.
+    while (text[cursor + 1] === '_') {
+      out += '\\_'
+      cursor += 1
+    }
+
     copiedThrough = cursor + 1
   }
 

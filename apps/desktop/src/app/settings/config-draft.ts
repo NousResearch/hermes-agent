@@ -1,9 +1,9 @@
 import { createContext, type RefObject } from 'react'
 
-import { type ProfileScope, saveHermesConfig } from '@/hermes'
+import { getHermesConfigRecord, type ProfileScope, saveHermesConfig } from '@/hermes'
 import type { HermesConfigRecord } from '@/types/hermes'
 
-import { diffConfig } from './helpers'
+import { diffConfig, isPlainObject, mergeConfig } from './helpers'
 
 /** An entry the user removed (Delete), stamped with the draft version that removed it. */
 export interface DraftRemoval {
@@ -29,6 +29,8 @@ export interface ConfigSettingsDraft {
    *  heading to), and how many are still open. An edit is compared against it, not the page. */
   ownedIntent: Record<string, { value: unknown; open: number }>
   queue: Promise<void>
+  /** What imported files set and no save has landed yet: see rebaseOnFile. */
+  imported?: HermesConfigRecord
 }
 
 /** Same config value (plain JSON data). */
@@ -154,6 +156,43 @@ function withoutEntry(patch: HermesConfigRecord, path: readonly string[]): Herme
     : patch
 }
 
+/** *config*'s own values for the keys *imported* sets (an edit made since the import wins). */
+function importedPart(config: HermesConfigRecord, imported: HermesConfigRecord): HermesConfigRecord {
+  const part: HermesConfigRecord = {}
+
+  for (const [key, asked] of Object.entries(imported)) {
+    const value = Object.hasOwn(config, key) ? config[key] : undefined
+
+    if (isPlainObject(value)) {
+      // A null (or a scalar edited over) never replaced this section.
+      if (isPlainObject(asked)) {
+        part[key] = importedPart(value, asked)
+      }
+    } else if (value !== undefined) {
+      part[key] = value
+    }
+  }
+
+  return part
+}
+
+/** Before an import is saved, reread the file and put the draft on it. A save sends only what
+ *  differs from the baseline, and a reset, another window or the CLI may have changed the file since
+ *  the page loaded it: against that old copy an imported value can look unchanged and never be sent.
+ *  Unsaved edits, removals and the import stay on top of what the file holds now. */
+export async function rebaseOnFile(pending: ConfigSettingsDraft) {
+  const current = await getHermesConfigRecord(pending.writeScope)
+  const { baseline, config, imported = {}, removals } = pending
+  const edited = mergeConfig(mergeConfig(current, diffConfig(baseline, config)), importedPart(config, imported))
+
+  pending.config = removals.reduce((next, { path }) => {
+    const recreated = entryAt(config, path)
+
+    return recreated ? withEntry(next, path, recreated.value) : withoutEntry(next, path)
+  }, edited)
+  pending.baseline = current
+}
+
 /** Write draft version *v* (*snapshot*) and advance the baseline; returns the patch it sent and
  *  throws (draft untouched, so the next save retries) when the backend refuses.
  *
@@ -187,6 +226,7 @@ export async function saveDraftSnapshot(
     diffConfig(pending.baseline, plain)
   )
 
+  const imported = pending.imported
   const result = await saveHermesConfig(patch, pending.writeScope, { unset })
 
   if (!result.ok) {
@@ -198,6 +238,11 @@ export async function saveDraftSnapshot(
   // field to its pre-save value diffs to nothing and the revert never reaches disk.
   pending.baseline = plain
   pending.savedVersion = v
+
+  if (pending.imported === imported) {
+    pending.imported = undefined
+  }
+
   pending.removals = pending.removals.filter(
     removal => removal.version > v && !isOwnedPath(pending.ownedKeys, removal.path)
   )

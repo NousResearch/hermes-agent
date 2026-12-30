@@ -50,6 +50,7 @@ import {
   setPendingRuntime,
   tabsOnSameMachine
 } from './preview-ownership'
+import { closingForAgent, holdPagesToAsk } from './preview-page-close'
 import { parseTabList, persistableTabs, savePageAddress, savePoppedTab, TABS_STORAGE_KEY, watchPageAddresses } from './preview-persistence'
 import { normalizeProfileKey } from './profile'
 import {
@@ -1681,7 +1682,7 @@ export function discardDraftAndCloseTab(tabId: string) {
  *  and joins the discard confirmation queue. */
 function closeRightRailTabs(requested: ReadonlySet<string>, { discardDrafts = false } = {}) {
   const current = $previewTabs.get()
-  const tabIds = discardDrafts ? requested : holdDraftedTabs(requested)
+  const tabIds = discardDrafts ? requested : holdPagesToAsk(holdDraftedTabs(requested))
 
   if (!current.some(tab => tabIds.has(tab.id))) {
     return
@@ -1851,13 +1852,13 @@ export function closeAgentPreview(owner: PreviewOwner, candidates: string[]): vo
   const { offscreen, ownOnly } = agentReach(who.sessionId, who.runtimeId)
   const visible = bucketTabsFor($previewTabs.get(), { ...who, ownOnly }, viewKey, viewKey)
 
-  updateTabs(offscreen, () => {
+  updateTabs(offscreen, () => closingForAgent(() => {
     if (candidates.length === 0) {
       closeRightRailTabs(new Set(visible.filter(tab => !tab.pinned).map(tab => tab.id)))
     } else if (!closeBrowserMatchingLiveUrlIn(visible, candidates)) {
       closePreviewMatchingTabs(dockedTabs(visible), candidates)
     }
-  })
+  }))
 }
 
 /** Artifact tabs can't outlive the registry they read from, so clearing it

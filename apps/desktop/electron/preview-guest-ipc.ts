@@ -3,6 +3,7 @@ import { app, BrowserWindow, ipcMain, webContents } from 'electron'
 import { notePreviewNavClaim } from './browser-nav-gestures'
 import { acceptPreviewCertificate, watchPreviewGuestCertificates } from './preview-guest-certificates'
 import { readPreviewGuestFrame } from './preview-guest-frames'
+import { allowPreviewLeave, watchPreviewGuestLeave } from './preview-guest-leave'
 import { notePreviewGuestHidden } from './preview-guest-offscreen'
 import { answerPreviewSignIn, watchPreviewGuestSignIn } from './preview-guest-sign-in'
 import {
@@ -62,6 +63,7 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
     if (contents.getType() === 'webview' && isPreviewGuestSession(contents.session)) {
       watchPreviewGuestSignIn(contents)
       watchPreviewGuestCertificates(contents)
+      watchPreviewGuestLeave(contents)
     }
   })
 
@@ -72,6 +74,10 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
       id,
       credentials ? { password: String(credentials.password), username: String(credentials.username) } : null
     )
+  )
+
+  ipcMain.handle('hermes:preview-leave:allow', (event, webContentsId: unknown) =>
+    allowPreviewLeave(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined)
   )
 
   ipcMain.handle('hermes:preview-certificate:accept', (event, webContentsId: unknown) =>

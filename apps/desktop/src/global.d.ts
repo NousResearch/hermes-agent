@@ -12,6 +12,7 @@ import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
+import type { PreviewLeaveEvent } from '../electron/preview-guest-leave'
 import type { PreviewSignInCredentials, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
@@ -586,6 +587,10 @@ declare global {
         id: number,
         credentials: null | PreviewSignInCredentials
       ) => Promise<void>
+      /** A page in this window's in-app Browser has unsaved changes and stayed where it was. */
+      onPreviewLeave?: (callback: (event: PreviewLeaveEvent) => void) => () => void
+      /** The user chose to leave: the page's next navigation is not asked about. */
+      allowPreviewLeave?: (webContentsId: number) => Promise<boolean>
       /** "Open anyway": trust the certificate this guest's page just failed on, until the app quits. */
       acceptPreviewCertificate?: (webContentsId: number) => Promise<boolean>
       /** Run the page reader in one embedded frame of this window's preview guest. */

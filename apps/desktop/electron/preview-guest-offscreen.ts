@@ -16,7 +16,7 @@
 
 import type { WebContents } from 'electron'
 
-type GuestCommand = 'back' | 'forward' | 'reload'
+import { type GuestCommand, noteGuestCommand } from './preview-guest-leave'
 
 const hiddenGuests = new Set<number>()
 const watchedGuests = new WeakSet<WebContents>()
@@ -65,6 +65,10 @@ export function commandFocusedGuest(command: GuestCommand, focused: null | undef
   }
 
   const history = focused.navigationHistory
+
+  if (command === 'reload' || (command === 'back' ? history.canGoBack() : history.canGoForward())) {
+    noteGuestCommand(focused, command)
+  }
 
   if (command === 'reload') {
     focused.reload()

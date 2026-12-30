@@ -42,8 +42,6 @@ import { PreviewAddressField } from './preview-address-field'
 import { type PageZoom, PageZoomMenuRow } from './preview-page-zoom'
 import { PreviewVaultButton } from './preview-vault-picker'
 
-export { normalizePreviewAddress } from './preview-address'
-
 interface PreviewBrowserBarProps {
   nativeControls?: boolean
   annotateMode?: boolean

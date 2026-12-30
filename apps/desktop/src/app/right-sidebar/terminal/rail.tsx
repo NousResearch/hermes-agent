@@ -25,11 +25,11 @@ import { toggleTerminalPane } from './reveal-focus'
 import { terminalHost, type TerminalHost } from './terminal-gateway'
 import {
   $activeTerminalId,
+  $listedTerminals,
   $terminalHostsMixed,
-  $terminals,
   closeAllTerminals,
   closeOtherTerminals,
-  closeTerminal,
+  closeTerminalsWithUndo,
   selectTerminal,
   type TerminalEntry
 } from './terminals'
@@ -49,7 +49,7 @@ const RAIL_ACTION =
 export function TerminalRail() {
   const redesigned = usePortalShell()
   const { t } = useI18n()
-  const terminals = useStore($terminals)
+  const terminals = useStore($listedTerminals)
   const activeId = useStore($activeTerminalId)
   const bindings = useStore($bindings)
   const toggleHint = bindings['view.showTerminal']?.[0]
@@ -163,9 +163,9 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
                   ? 'bg-(--chrome-action-hover) text-foreground'
                   : 'text-(--ui-text-secondary) hover:bg-(--chrome-action-hover) hover:text-foreground'
               )}
-              {...middleClickHandlers(() => closeTerminal(term.id))}
+              {...middleClickHandlers(() => closeTerminalsWithUndo([term.id]))}
               // ⌘-click closes (the pane-tab gesture); a plain click selects.
-              onClick={event => (isMetaClose(event) ? closeTerminal(term.id) : selectTerminal(term.id))}
+              onClick={event => (isMetaClose(event) ? closeTerminalsWithUndo([term.id]) : selectTerminal(term.id))}
               role="tab"
               type="button"
             >
@@ -196,7 +196,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
         </li>
       </ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem onSelect={() => closeTerminal(term.id)}>{t.common.close}</ContextMenuItem>
+        <ContextMenuItem onSelect={() => closeTerminalsWithUndo([term.id])}>{t.common.close}</ContextMenuItem>
         <ContextMenuItem disabled={!canCloseOthers} onSelect={() => closeOtherTerminals(term.id)}>
           {t.rightSidebar.terminalCloseOthers}
         </ContextMenuItem>
@@ -238,7 +238,7 @@ function TerminalTabClose({ horizontal, term }: TerminalTabCloseProps) {
           // a close as a tab press.
           event.preventDefault()
           event.stopPropagation()
-          closeTerminal(term.id)
+          closeTerminalsWithUndo([term.id])
         }}
         type="button"
       >

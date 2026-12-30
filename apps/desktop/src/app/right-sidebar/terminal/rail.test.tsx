@@ -11,7 +11,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import { $terminalTakeover } from '../store'
 
 import { TerminalRail } from './rail'
-import { $activeTerminalId, $terminals } from './terminals'
+import { $activeTerminalId, $closingTerminalIds, $listedTerminals, $terminals } from './terminals'
 
 describe('TerminalRail', () => {
   beforeEach(() => {
@@ -24,6 +24,7 @@ describe('TerminalRail', () => {
     cleanup()
     $shellChoice.set(null)
     $terminals.set([])
+    $closingTerminalIds.set(new Set())
     $activeTerminalId.set(null)
   })
 
@@ -50,23 +51,26 @@ describe('TerminalRail', () => {
     // Middle-click closes exactly the pressed tab.
     fireEvent.pointerDown(screen.getByRole('tab', { name: '2. zsh' }), { button: 1 })
     fireEvent.pointerUp(screen.getByRole('tab', { name: '2. zsh' }), { button: 1 })
-    expect($terminals.get().map(term => term.id)).toEqual(['term-1', 'term-3'])
+    expect($listedTerminals.get().map(term => term.id)).toEqual(['term-1', 'term-3'])
 
     // ⌘-click closes exactly the clicked tab.
     fireEvent.click(screen.getByRole('tab', { name: '2. bash' }), { metaKey: true })
-    expect($terminals.get().map(term => term.id)).toEqual(['term-1'])
+    expect($listedTerminals.get().map(term => term.id)).toEqual(['term-1'])
 
-    act(() => $terminals.set([...$terminals.get(), term2]))
+    act(() => {
+      $closingTerminalIds.set(new Set())
+      $terminals.set([$terminals.get()[0], term2])
+    })
 
     // A plain click only selects.
     fireEvent.click(screen.getByRole('tab', { name: '2. zsh' }))
     expect($activeTerminalId.get()).toBe('term-2')
-    expect($terminals.get().map(term => term.id)).toEqual(['term-1', 'term-2'])
+    expect($listedTerminals.get().map(term => term.id)).toEqual(['term-1', 'term-2'])
 
     // The context menu's Close targets the tab it was opened on, and only it.
     fireEvent.contextMenu(screen.getByRole('tab', { name: '2. zsh' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Close' }))
-    expect($terminals.get().map(term => term.id)).toEqual(['term-1'])
+    expect($listedTerminals.get().map(term => term.id)).toEqual(['term-1'])
   })
 
   it('redesigned pills keep an always-visible × on every tab, active or not', () => {
@@ -95,7 +99,9 @@ describe('TerminalRail', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close zsh' }))
 
-    expect($terminals.get().map(term => term.id)).toEqual(['term-1', 'term-3'])
+    expect($listedTerminals.get().map(term => term.id)).toEqual(['term-1', 'term-3'])
+    // The closed tab's own shell waits out the Undo window too.
+    expect($terminals.get()).toHaveLength(3)
     expect($activeTerminalId.get()).not.toBe('term-2')
   })
 

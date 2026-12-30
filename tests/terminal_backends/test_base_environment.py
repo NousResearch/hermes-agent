@@ -219,6 +219,36 @@ def test_a_do_nothing_editor_the_user_chose_still_amends(tmp_path, monkeypatch, 
         env.cleanup()
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("via_env", [False, True])
+def test_a_profiles_git_editor_does_not_bring_the_hang_back_in_the_background(tmp_path, monkeypatch, via_env):
+    """Background shells are login shells: ``export GIT_EDITOR=vim`` in a profile runs after the inherited environment."""
+    import time
+    from terminal_backends.local import LocalEnvironment
+    from terminal_backends.process_registry import ProcessRegistry
+
+    (tmp_path / "ed").write_text(f"#!/bin/sh\ntouch {tmp_path}/opened\nsleep 30\n")
+    (tmp_path / "ed").chmod(0o755)
+    for name in (".bash_profile", ".bashrc", ".profile"):
+        (tmp_path / name).write_text(f"export GIT_EDITOR={tmp_path}/ed\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    registry, env = ProcessRegistry(), LocalEnvironment(cwd=str(tmp_path), timeout=20)
+    command = "git init -q r; cd r; echo x > f; git add f; git -c user.email=a@b.invalid -c user.name=a commit"
+    try:
+        session = (registry.spawn_via_env(env, command, cwd=str(tmp_path)) if via_env
+                   else registry.spawn_local(command, cwd=str(tmp_path)))
+        deadline = time.monotonic() + 20
+        while not session.exited and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert session.exited and session.exit_code != 0
+        assert not (tmp_path / "opened").exists()
+    finally:
+        registry.kill_all()
+        env.cleanup()
+
+
 class TestAtomicSnapshotWrite:
     """Regression for #38249: concurrent terminal calls in one session both
     source AND rewrite the shared env snapshot. A non-atomic ``export -p >

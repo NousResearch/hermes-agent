@@ -550,7 +550,7 @@ export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
   // Global OS chord registered in main while HUD mode is up.
   { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] },
   // The file editor's own keymap (components/chat/code-editor.tsx), so these keys can be found.
-  { id: 'editor.save', category: 'editor', keys: ['mod+s'] },
+  { id: 'editor.save', category: 'editor', keys: ['mod+s', 'mod+enter'] },
   { id: 'editor.comment', category: 'editor', keys: ['mod+/'] },
   { id: 'editor.indent', category: 'editor', keys: ['tab', 'mod+]'] },
   { id: 'editor.outdent', category: 'editor', keys: ['shift+tab', 'mod+['] },

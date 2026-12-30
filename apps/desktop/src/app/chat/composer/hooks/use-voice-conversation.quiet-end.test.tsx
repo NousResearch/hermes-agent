@@ -15,16 +15,23 @@ interface TakeOptions {
   onSilence: () => void
 }
 
+interface BargeCallbacks {
+  onSpeech: (duringPlayback: boolean) => void
+  onUtterance: (audio: Blob | null) => void
+}
+
 const mocks = vi.hoisted(() => {
   const state = {
     heardSpeech: false,
     now: 1_000_000,
     onSilence: null as null | (() => void),
     resolveSpeech: null as null | ((outcome: 'done' | 'fallback') => void),
+    transcribeFails: false,
     transcript: ''
   }
 
   return {
+    bargeMonitor: vi.fn((_callbacks: BargeCallbacks) => vi.fn()),
     handle: {
       cancel: vi.fn(),
       start: vi.fn(async (options: TakeOptions) => {
@@ -52,7 +59,7 @@ vi.mock('./use-mic-recorder', async () => ({
   useMicRecorder: () => ({ handle: mocks.handle, levelStore: { get: () => 0, listen: () => () => {}, set: () => {} } })
 }))
 
-vi.mock('@/lib/voice-barge-in', () => ({ monitorSpeechDuringPlayback: vi.fn(() => vi.fn()) }))
+vi.mock('@/lib/voice-barge-in', () => ({ monitorSpeechDuringPlayback: mocks.bargeMonitor }))
 
 vi.mock('@/lib/voice-playback', () => ({
   markVoicePlaybackInterrupted: vi.fn(),
@@ -104,7 +111,13 @@ function renderCall(quietLimitMs: null | number) {
         onSubmit: async () => {
           response = { id: 'reply-1', pending: false, text: 'Hello back' }
         },
-        onTranscribeAudio: async () => mocks.state.transcript,
+        onTranscribeAudio: async () => {
+          if (mocks.state.transcribeFails) {
+            throw new Error('timed out')
+          }
+
+          return mocks.state.transcript
+        },
         pendingResponse: () => response,
         quietLimitMs: limitMs
       }),
@@ -144,6 +157,7 @@ describe('useVoiceConversation quiet limit', () => {
     vi.restoreAllMocks()
     vi.clearAllMocks()
     mocks.state.heardSpeech = false
+    mocks.state.transcribeFails = false
     mocks.state.transcript = ''
     mocks.state.onSilence = null
     $voicePlayback.set({ audioElement: null, messageId: null, sequence: 0, source: null, status: 'idle' })
@@ -257,6 +271,93 @@ describe('useVoiceConversation quiet limit', () => {
     await closeTake(6_000)
 
     expect(onQuietEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts the count over when the user was heard but the transcription failed', async () => {
+    const { hook, onQuietEnd } = renderCall(QUIET_LIMIT_MS)
+
+    hook.rerender({ busy: false, enabled: true })
+    await listening(1)
+    await closeTake(12_000)
+    await listening(2)
+    await closeTake(12_000)
+    await listening(3)
+    mocks.state.transcribeFails = true
+    await closeTake(10_000, 'Hello')
+
+    await listening(4)
+    expect(idleMs()).toBe(12_000)
+    await closeTake(12_000)
+    await listening(5)
+    await closeTake(12_000)
+    await listening(6)
+    expect(onQuietEnd).not.toHaveBeenCalled()
+    await closeTake(6_000)
+
+    expect(onQuietEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the count when a take nobody was heard in fails to transcribe', async () => {
+    const { hook } = renderCall(QUIET_LIMIT_MS)
+
+    hook.rerender({ busy: false, enabled: true })
+    await listening(1)
+    await closeTake(12_000)
+    await listening(2)
+    mocks.state.transcribeFails = true
+    mocks.state.now += 6_000
+    // "Send now" pressed in silence.
+    await act(async () => hook.result.current.stopTurn())
+
+    await listening(3)
+    expect(idleMs()).toBe(12_000)
+    await closeTake(6_000)
+    await listening(4)
+    expect(idleMs()).toBe(6_000)
+  })
+
+  it('listens again after a failed transcription that ended in a typed turn', async () => {
+    const { hook } = renderCall(QUIET_LIMIT_MS)
+
+    hook.rerender({ busy: false, enabled: true })
+    await listening(1)
+    hook.rerender({ busy: true, enabled: true })
+    mocks.state.transcribeFails = true
+    await closeTake(5_000, 'Hello')
+    expect(takes()).toBe(1)
+
+    hook.rerender({ busy: false, enabled: true })
+    await listening(2)
+  })
+
+  it.each([
+    ['its recording is missing', null],
+    ['its transcription fails', new Blob(['voice'], { type: 'audio/webm' })]
+  ])('starts the count over after a spoken interruption when %s', async (_why, audio) => {
+    const { hook, onQuietEnd } = renderCall(QUIET_LIMIT_MS)
+
+    hook.rerender({ busy: false, enabled: true })
+    await listening(1)
+    await closeTake(5_000, 'Hello')
+    hook.rerender({ busy: true, enabled: true })
+    await waitFor(() => expect(mocks.startSpeechStream).toHaveBeenCalled())
+
+    // The user talks over the answer; it is cut, and Hermes' turn ends while they still talk.
+    const barge = mocks.bargeMonitor.mock.calls.at(-1)?.[0] as BargeCallbacks
+    act(() => barge.onSpeech(true))
+    await act(async () => mocks.state.resolveSpeech?.('done'))
+    expect(hook.result.current.status).toBe('listening')
+    hook.rerender({ busy: false, enabled: true })
+    mocks.state.now += 25_000
+    mocks.state.transcribeFails = true
+    await act(async () => barge.onUtterance(audio))
+
+    await listening(2)
+    expect(idleMs()).toBe(12_000)
+    await closeTake(12_000)
+    await listening(3)
+    expect(idleMs()).toBe(12_000)
+    expect(onQuietEnd).not.toHaveBeenCalled()
   })
 
   it('listens once the work is done when the call began while Hermes worked, and ends from there', async () => {

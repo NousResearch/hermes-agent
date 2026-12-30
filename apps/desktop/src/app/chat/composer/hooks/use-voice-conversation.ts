@@ -398,8 +398,10 @@ export function useVoiceConversation({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     busyRef.current = busy
-    // Hermes' work is not quiet: the count stops with it and starts over when it is done.
-    quietRef.current.since = busy || statusRef.current !== 'listening' ? null : Date.now()
+    // Hermes' work is not quiet: the count stops with it and starts over when it is done. Nor is a
+    // user still being heard over it.
+    const waiting = !busy && statusRef.current === 'listening' && !bargeCapturePendingRef.current
+    quietRef.current.since = waiting ? Date.now() : null
   }, [busy])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -683,9 +685,15 @@ export function useVoiceConversation({
             return
           }
 
+          // Someone spoke, though their words are lost: they get the whole limit to say them again.
+          if (result.heardSpeech) {
+            quietRef.current.since = null
+          }
+
           notifyError(error, voiceCopy.transcriptionFailed)
 
-          if (enabledRef.current && !mutedRef.current && !busyRef.current) {
+          // Also when a typed turn is running: the listen waits for that work to be done.
+          if (enabledRef.current && !mutedRef.current) {
             pendingStartRef.current = true
           }
 

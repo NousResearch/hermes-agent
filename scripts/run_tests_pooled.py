@@ -422,6 +422,8 @@ def _handle_failed_batch_files(
                 summary["crashed"] = 1
             elif not summary.get("failed") and not summary.get("errors"):
                 summary["failed"] = 1
+            if junit_collector is not None and not batch_junit_xml:
+                summary["no_report"] = 1
             results.append(
                 FileOutcome(
                     fpath,

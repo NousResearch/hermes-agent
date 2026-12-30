@@ -851,12 +851,14 @@ async def test_aiohttp_dial_to_an_internal_address_is_refused(internal_server, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["proxy", "own-server", "allow_private_urls"])
+@pytest.mark.parametrize("route", ["proxy", "session-proxy", "own-server", "allow_private_urls"])
 async def test_aiohttp_dial_keeps_local_routes_the_user_set_up(internal_server, monkeypatch, route):
     port, hits = internal_server
     origin = f"http://127.0.0.1:{port}"
     if route == "proxy":
         body = await _aiohttp_download("http://files.example/x", {}, proxy=origin)
+    elif route == "session-proxy":
+        body = await _aiohttp_download("http://files.example/x", {"proxy": origin})
     elif route == "own-server":
         monkeypatch.setattr(socket, "getaddrinfo", lambda _h, p, *_a, **_k: [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", p))])
@@ -866,3 +868,12 @@ async def test_aiohttp_dial_keeps_local_routes_the_user_set_up(internal_server, 
         monkeypatch.setattr("utils.url_safety._global_allow_private_urls", lambda: True)
         body = await _aiohttp_download(f"{origin}/x", {})
     assert body == b"secret" and len(hits) == 1
+
+
+@pytest.mark.asyncio
+async def test_aiohttp_session_refuses_a_connector_that_would_skip_the_check():
+    import aiohttp
+    from utils.url_safety import create_ssrf_safe_aiohttp_session
+    async with aiohttp.TCPConnector() as plain:
+        with pytest.raises(ValueError, match="unchecked"):
+            create_ssrf_safe_aiohttp_session(connector=plain)

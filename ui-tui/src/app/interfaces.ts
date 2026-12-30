@@ -511,6 +511,7 @@ export interface InputHandlerActions {
   openBacktrack: () => void
   guardBusySessionSwitch: (what?: string) => boolean
   newSession: (msg?: string, title?: string) => void
+  refreshSession?: (sid: string) => void
   sys: (text: string) => void
 }
 

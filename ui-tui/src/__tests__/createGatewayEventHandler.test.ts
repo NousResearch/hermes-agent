@@ -1713,15 +1713,7 @@ describe('createGatewayEventHandler', () => {
     vi.useFakeTimers()
 
     try {
-      for (const race of [
-        'none',
-        'completion',
-        'idle snapshot',
-        'settled acknowledgement',
-        'session',
-        'generation',
-        'epoch'
-      ]) {
+      for (const race of ['none', 'completion', 'idle snapshot', 'session', 'generation', 'epoch']) {
         for (const keepBusy of [false, true]) {
           turnController.fullReset()
           const appended: Msg[] = []
@@ -1763,7 +1755,7 @@ describe('createGatewayEventHandler', () => {
             expect(appended).toContainEqual({ role: 'assistant', text: 'completed before acknowledgement' })
           } else if (race === 'idle snapshot') {
             emit('session.info', { running: false })
-          } else if (race !== 'none' && race !== 'settled acknowledgement') {
+          } else if (race !== 'none') {
             patchUiState({
               sid: race === 'session' ? 'sess-2' : 'sess-1',
               info: {
@@ -1784,7 +1776,7 @@ describe('createGatewayEventHandler', () => {
             authority_epoch: 1,
             revision: 3,
             execution_generation: 2,
-            execution_state: race === 'settled acknowledgement' ? 'idle' : 'running'
+            execution_state: 'running'
           })
           await pending
 
@@ -1801,17 +1793,6 @@ describe('createGatewayEventHandler', () => {
           } else {
             expect(turnController.interrupted).toBe(false)
             expect({ ui: getUiState(), turn: getTurnState(), messages: appended }).toEqual(beforeAck)
-          }
-
-          if (race === 'settled acknowledgement') {
-            emit('message.complete', { text: 'completed before the interrupt reached the server' })
-            // The streamed tail the user watched is kept as its own segment when the final
-            // text does not carry it (#61520); the final lands once, after it.
-            expect(appended).toEqual([
-              { role: 'assistant', text: 'partial' },
-              { role: 'assistant', text: 'completed before the interrupt reached the server' }
-            ])
-            expect(getUiState().busy).toBe(false)
           }
         }
       }

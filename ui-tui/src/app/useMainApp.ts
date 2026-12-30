@@ -970,15 +970,8 @@ export function useMainApp(gw: GatewayClient) {
   sysRef.current = sys
 
   const { dispatchSubmission, send, sendQueued, submit, submitLiteral } = useSubmission({
-    appendMessage,
-    composerActions,
-    composerRefs,
-    composerState,
-    gw,
-    setLastUserMsg,
-    slashRef,
-    submitRef,
-    sys
+    appendMessage, composerActions, composerRefs, composerState, gw,
+    refreshSession: session.resumeById, setLastUserMsg, slashRef, submitRef, sys
   })
 
   submitLiteralRef.current = submitLiteral
@@ -997,6 +990,7 @@ export function useMainApp(gw: GatewayClient) {
       guardBusySessionSwitch: session.guardBusySessionSwitch,
       newSession: session.newSession,
       openBacktrack: () => slashRef.current('/rewind', undefined, false),
+      refreshSession: session.resumeById,
       sys
     },
     composer: { actions: composerActions, liveInputRef, refs: composerRefs, state: composerState, suggestion: promptSuggestion },

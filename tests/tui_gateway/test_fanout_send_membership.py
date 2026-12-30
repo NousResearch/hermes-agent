@@ -12,12 +12,12 @@ from tui_gateway.transport import FanoutTransport, StdioTransport
 from tui_gateway.ws import WSTransport
 
 
-def _event(text, session_id="session"):
+def _event(text, session_id="session", event_type="message.delta"):
     return {
         "jsonrpc": "2.0",
         "method": "event",
         "params": {
-            "type": "message.delta",
+            "type": event_type,
             "session_id": session_id,
             "payload": {"text": text},
         },
@@ -158,16 +158,16 @@ async def test_detach_discards_unsent_tail_of_captured_batch(reattach):
     fanout = FanoutTransport(transport)
     reply = {"jsonrpc": "2.0", "id": "reply", "result": {"ok": True}}
     try:
-        assert fanout.write(_event("seed"))
+        assert fanout.write(_event("seed", event_type="notice"))
         await asyncio.wait_for(socket.entered["seed"].wait(), timeout=10)
-        assert fanout.write(_event("first"))
-        assert fanout.write(_event("stale-tail"))
+        assert fanout.write(_event("first", event_type="notice"))
+        assert fanout.write(_event("stale-tail", event_type="notice"))
         socket.released["seed"].set()
         await asyncio.wait_for(socket.entered["first"].wait(), timeout=10)
         assert fanout.detach(transport)
         if reattach:
             assert fanout.attach(transport)
-            assert fanout.write(_event("fresh"))
+            assert fanout.write(_event("fresh", event_type="notice"))
         response = asyncio.create_task(transport.write_async(reply))
         socket.released["first"].set()
         assert await asyncio.wait_for(response, timeout=10)
@@ -175,9 +175,9 @@ async def test_detach_discards_unsent_tail_of_captured_batch(reattach):
             lambda: _idle(fanout), what="captured fanout batch drained"
         )
         # A send already handed to the socket can finish, but its unsent sibling cannot.
-        expected = [_event("seed"), _event("first"), reply]
+        expected = [_event("seed", event_type="notice"), _event("first", event_type="notice"), reply]
         if reattach:
-            expected.append(_event("fresh"))
+            expected.append(_event("fresh", event_type="notice"))
         assert sorted(map(json.dumps, socket.frames)) == sorted(
             map(json.dumps, expected)
         )
@@ -210,21 +210,21 @@ async def test_sync_peer_discards_unsent_tail_of_captured_batch(reattach):
     transport = StdioTransport(lambda: stream, threading.Lock())
     fanout = FanoutTransport(transport)
     try:
-        assert fanout.write(_event("seed"))
+        assert fanout.write(_event("seed", event_type="notice"))
         await async_wait_until(entered["seed"].is_set, what="first stdio send")
-        assert fanout.write(_event("first"))
-        assert fanout.write(_event("stale-tail"))
+        assert fanout.write(_event("first", event_type="notice"))
+        assert fanout.write(_event("stale-tail", event_type="notice"))
         released["seed"].set()
         await async_wait_until(entered["first"].is_set, what="captured stdio batch")
         assert fanout.detach(transport)
         if reattach:
             assert fanout.attach(transport)
-            assert fanout.write(_event("fresh"))
+            assert fanout.write(_event("fresh", event_type="notice"))
         released["first"].set()
         await async_wait_until(lambda: _idle(fanout), what="stdio fanout drained")
-        expected = [_event("seed"), _event("first")]
+        expected = [_event("seed", event_type="notice"), _event("first", event_type="notice")]
         if reattach:
-            expected.append(_event("fresh"))
+            expected.append(_event("fresh", event_type="notice"))
         assert list(map(json.loads, stream.getvalue().splitlines())) == expected
         assert not stream.closed
     finally:

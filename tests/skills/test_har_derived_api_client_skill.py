@@ -474,11 +474,10 @@ def test_what_a_session_names_does_not_merge_endpoints(tmp_path, session, seen, 
     assert saved == {f"GET {url}": {"x-api-key": f"tok-TEST-{n}"} for n, url in enumerate(seen)}
 
 
-@pytest.mark.parametrize("field, base", [
-    *((field, f"https://api.example.com{path}") for field in ("session", "credentials") for path in ("", "/api-v2024", "/resources")),
-    ("session", "https://api.example.com/CustomerPortal"),
-])
-def test_a_base_url_below_a_login_field_stays_readable(tmp_path, field, base):
+@pytest.mark.parametrize("field", ["session", "credentials"])
+@pytest.mark.parametrize("path", ["", "/api-v2024", "/resources", "/CustomerPortal", "/OAuthService/getUserInfo"])
+def test_a_base_url_below_a_login_field_stays_readable(tmp_path, field, path):
+    base = f"https://api.example.com{path}"
     body = json.dumps({"next": f"{base}/items"})
     out = _summary(tmp_path / "out.har", [
         _entry(f"{_API}/me", {}, response=json.dumps({field: {"url": base}})), _entry(f"{_API}/a", {}, response=body)])

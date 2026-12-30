@@ -243,23 +243,34 @@ async def test_line_button_tap_reads_no_profile_file_on_the_loop(profile_home, m
     bot._client.reply.assert_awaited_once()
     assert opens == [], f"the event loop read the profile's files: {opens}"
 
+
 @pytest.mark.asyncio
-async def test_an_invalidated_preparation_falls_back_to_an_uncached_off_loop_bind(profile_home, monkeypatch):
-    """#178522: two concurrent config/env writes can invalidate prepare_profile_scope(); the admitted
-    turn must still run on a fresh uncached off-loop preparation and record nothing for later bodies."""
-    from gateway import profile_scope_prefetch as prefetch
+async def test_a_turn_starts_on_its_own_profile_while_settings_are_saved(profile_home, monkeypatch):
+    """#178522: saves landing during both preparation attempts must not fail the admitted turn. It runs on
+    its own profile's values, read off the loop, and records nothing for later bodies."""
     from agent.prepared_scopes import prepared_for
+    from gateway import run_profile_scope
+    from hermes_cli.config_backend import write_config_key
 
-    async def invalidated(_home, *, fresh=False):
-        raise prefetch._ScopeInvalidatedError("profile scope generation changed during preparation")
+    other = profile_home.parent / "writer"
+    other.mkdir()
+    (other / ".env").write_text("PROBE_TOKEN=writer-secret\n", encoding="utf-8")
+    real, saves = run_profile_scope.prepare_profile_runtime_scope, []
 
-    monkeypatch.setattr(prefetch, "prepare_profile_scope", invalidated)
+    def prepare_during_a_save(*args, **kwargs):
+        saves.append(1)
+        write_config_key(other / "config.yaml", "display.skin", f"skin-{len(saves)}")
+        return real(*args, **kwargs)
 
-    _WATCH.update(thread=threading.get_ident(), opens=[])
-    async with _async_profile_runtime_scope(profile_home):
-        opens, _WATCH["thread"] = list(_WATCH["opens"]), None
-        value = _reenter(profile_home)
+    monkeypatch.setattr(run_profile_scope, "prepare_profile_runtime_scope", prepare_during_a_save)
+    _WATCH.update(thread=threading.get_ident(), files=(str(profile_home / ".env"), str(profile_home / "config.yaml")), opens=[])
+    try:
+        async with _async_profile_runtime_scope(profile_home):
+            opens, _WATCH["thread"] = list(_WATCH["opens"]), None
+            assert get_secret("PROBE_TOKEN") == "coder-secret"
+            assert prepared_for(profile_home) is None
+    finally:
+        _WATCH["thread"] = None
 
-    assert value == "coder-secret"  # the turn still runs on the right profile's secrets
-    assert opens == [], f"the event loop read the profile's files preparing the fallback: {opens}"
-    assert prepared_for(profile_home) is None
+    assert len(saves) >= 2
+    assert opens == [], f"the event loop read the profile's files: {opens}"

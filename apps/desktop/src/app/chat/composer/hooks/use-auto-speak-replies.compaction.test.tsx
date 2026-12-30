@@ -47,7 +47,7 @@ it.each(['after an idle hour', 'during playback'])('does not repeat the last rep
     return true
   })
 
-  const $messages = atom<ChatMessage[]>([])
+  const $messages = atom<ChatMessage[]>(storedTurn(1, 'first'))
   const { pendingResponse, consumePendingResponse } = voiceReplyReaders(
     () => $messages.get(),
     's',
@@ -72,8 +72,10 @@ it.each(['after an idle hour', 'during playback'])('does not repeat the last rep
 
   const tail = storedTurn(7, 'kept')
   if (timing === 'during playback') {
-    // A streamed reply can be spoken before the first history refresh assigns its uid.
-    tail[1] = { id: 'assistant-stream-1', role: 'assistant', parts: [assistantTextPart('Done.')] }
+    // A streamed reply can be spoken before the first history refresh assigns its uid. Its
+    // completion names its stored row, written after the compaction that moved its turn.
+    const part = { ...assistantTextPart('Done.'), sourceRowId: 11 }
+    tail[1] = { id: 'assistant-stream-1', role: 'assistant', parts: [part] }
   }
 
   await act(async () => {
@@ -96,7 +98,8 @@ it.each(['after an idle hour', 'during playback'])('does not repeat the last rep
   expect(claimAmbientCue).not.toHaveBeenCalled()
   expect(spokenReplyOf('s')).toMatchObject({ id: compacted[1].id, messageUid: 'reply-kept', turnIndex: 0 })
 
-  // A later answer can have exactly the same words.
+  // A later answer can have exactly the same words, once the first one's speech claim ran out.
+  now += 60 * 60_000
   const next = storedTurn(12, 'another')
   await act(async () => {
     $messages.set([...compacted, ...next])

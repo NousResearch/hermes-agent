@@ -8,8 +8,9 @@
  * to say the same thing ("Done.").
  *
  * Compaction can replace every physical row and shift both ordinals. A
- * retained reply keeps its message UID. Until a live reply gets a UID, the
- * prompt's submission id identifies its turn across a history refresh.
+ * retained reply keeps its message UID. A live reply has none until its first
+ * history refresh: the stored row its completion named, else the user turn that
+ * owns it, carries it there.
  */
 
 import type { ChatMessagePart } from './chat-messages/types'
@@ -18,7 +19,10 @@ export interface SpokenReplyAnchor {
   id: string
   ordinal: number
   messageUid?: string
-  submissionId?: string
+  /** The stored row of the reply's last text. */
+  rowId?: number
+  /** The last text that was spoken. A refresh can fold a later answer into the same bubble. */
+  segmentText?: string
   /** User-turn index at mark time. Absent on anchors built before turn identity. */
   turnIndex?: number
 }
@@ -29,7 +33,6 @@ export interface SpokenReplyMessage {
   role: string
   parts?: readonly ChatMessagePart[]
   messageUid?: string
-  submissionId?: string
 }
 
 const NO_SESSION = '\0'
@@ -44,17 +47,24 @@ function sessionKey(sessionId: string | null | undefined): string {
   return sessionId ?? NO_SESSION
 }
 
+/** The stored identity of a row's last text: a tool bubble keeps the first row's UID, even when it
+ *  now includes a final answer. */
+export function spokenUid(message: Pick<SpokenReplyMessage, 'messageUid' | 'parts'> | undefined): string | undefined {
+  return message?.parts?.findLast(part => part.type === 'text')?.sourceMessageUid ?? message?.messageUid
+}
+
+const textOf = (part: ChatMessagePart | undefined): string | undefined =>
+  part?.type === 'text' && typeof part.text === 'string' ? part.text.trim() : undefined
+
 // A hidden user row (e.g. a widget intent) still starts a turn. Hidden assistant
 // rows don't count towards the visible reply ordinal.
 function replyAnchor(messages: readonly SpokenReplyMessage[], id: string): SpokenReplyAnchor | null {
   let ordinal = -1
   let turnIndex = -1
-  let submissionId: string | undefined
 
   for (const message of messages) {
     if (message.role === 'user') {
       turnIndex += 1
-      submissionId = message.submissionId
     }
 
     if (message.role !== 'assistant' || message.hidden) {
@@ -64,11 +74,16 @@ function replyAnchor(messages: readonly SpokenReplyMessage[], id: string): Spoke
     ordinal += 1
 
     if (message.id === id) {
-      // A tool bubble keeps the first row's UID, even when it now includes a final answer.
       const lastText = message.parts?.findLast(part => part.type === 'text')
-      const messageUid = lastText?.sourceMessageUid ?? message.messageUid
 
-      return { id, ordinal, turnIndex, messageUid, submissionId }
+      return {
+        id,
+        ordinal,
+        turnIndex,
+        messageUid: spokenUid(message),
+        rowId: lastText?.sourceRowId,
+        segmentText: textOf(lastText)
+      }
     }
   }
 
@@ -83,17 +98,15 @@ export function assistantTurnIndex(messages: readonly SpokenReplyMessage[], id: 
   return replyAnchor(messages, id)?.turnIndex ?? -1
 }
 
-/** A retained prompt can move, and a later prompt can reuse its old index while
- *  the cross-window claim still holds. Older transcripts have only the index. */
+/** Stable across a live-id rewrite, and the same in every window: only the sender knows its own
+ *  submission, and an older gateway never echoes it. Session-scoped so two chats' first turns do
+ *  not share a speech claim. */
 export function assistantTurnKey(
   sessionId: string | null | undefined,
   messages: readonly SpokenReplyMessage[],
   id: string
 ): string {
-  const anchor = replyAnchor(messages, id)
-  const turn = anchor?.submissionId ? `send:${anchor.submissionId}` : (anchor?.turnIndex ?? -1)
-
-  return `${sessionId ?? ''}:${turn}`
+  return `${sessionId ?? ''}:${assistantTurnIndex(messages, id)}`
 }
 
 // FNV-1a: a short, deterministic text fingerprint every window computes alike.
@@ -127,11 +140,10 @@ function sameReply(spoken: SpokenReplyAnchor, next: SpokenReplyAnchor): boolean 
     return false
   }
 
-  if (spoken.submissionId && next.submissionId) {
-    return spoken.submissionId === next.submissionId
+  if (spoken.rowId !== undefined && spoken.rowId === next.rowId) {
+    return true
   }
 
-  // Fall back to the pre-UID live-tail rules for older gateways.
   return spoken.turnIndex !== undefined && spoken.turnIndex >= 0
     ? spoken.turnIndex === next.turnIndex
     : spoken.ordinal === next.ordinal
@@ -153,8 +165,30 @@ export function absorbSpokenReplyRewrite(
     return spoken
   }
 
-  // A legacy ordinal-only anchor has no known owning user turn.
-  return spoken.turnIndex === undefined ? { ...next, turnIndex: undefined } : next
+  // What was spoken stays what was spoken, even when the row now holds more. A legacy ordinal-only
+  // anchor has no known owning user turn.
+  return {
+    ...next,
+    segmentText: spoken.segmentText,
+    ...(spoken.turnIndex === undefined && { turnIndex: undefined })
+  }
+}
+
+/** The parts of `reply` still to be spoken. A tool turn's progress text is spoken as its own bubble;
+ *  a refresh then folds it and the final answer into one, and only the answer is new. */
+export function unspokenParts(
+  spoken: SpokenReplyAnchor | null,
+  reply: { id: string; parts: ChatMessagePart[] }
+): ChatMessagePart[] {
+  if (spoken?.id !== reply.id) {
+    return reply.parts
+  }
+
+  const at = spoken.segmentText ? reply.parts.findLastIndex(part => textOf(part) === spoken.segmentText) : -1
+  const rest = reply.parts.slice(at + 1)
+
+  // Only an answer written after a further tool call: the spoken text itself may be split up.
+  return at >= 0 && rest.some(part => part.type === 'tool-call') ? rest : []
 }
 
 export function spokenReplyOf(sessionId: string | null | undefined): SpokenReplyAnchor | null {

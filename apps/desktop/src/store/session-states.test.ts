@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
 import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
-import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import { $layoutTree, noteActiveTreeGroup, removeTreePane } from '@/components/pane-shell/tree/store'
 import {
   $workspaceMode,
   forgetActivePane,
@@ -1818,6 +1818,22 @@ describe('rekeySessionTile (#98622 — pane identity across compression tip rota
 
     expect($sessionTiles.get()).toEqual([{ ...previous, storedSessionId: 'tip-new' }])
     expect(findGroupOfPane($layoutTree.get()!, paneId)).toMatchObject({ active: paneId, id: 'tile-group' })
+  })
+
+  it('keeps the tab in its slot and in front when the id changes under it (#170378)', () => {
+    const [before, chat, after] = ['other', 'tip-old', 'last'].map(tilePane)
+
+    $layoutTree.set(group(['workspace', before, chat, after], { active: chat, id: 'main' }))
+    $sessionTiles.set(['other', 'tip-old', 'last'].map(storedSessionId => ({ storedSessionId })))
+
+    rekeySessionTile('tip-old', 'tip-new')
+    // What the pane mirror does next: the old contribution goes, and its pane with it.
+    removeTreePane(chat)
+
+    expect($layoutTree.get()).toMatchObject({
+      active: tilePane('tip-new'),
+      panes: ['workspace', before, tilePane('tip-new'), after]
+    })
   })
 
   it('drops the stale tile when the new tip already has a tile (one pane per conversation)', () => {

@@ -215,6 +215,15 @@ export function forgetRememberedPane(paneId: string): void {
   }
 }
 
+/** A remembered pane whose id changed is still the pane its owners come back to. */
+export function replaceRememberedPane(from: string, to: string): void {
+  for (const [ownerKey, paneId] of rememberedActivePanes) {
+    if (paneId === from) {
+      rememberedActivePanes.set(ownerKey, to)
+    }
+  }
+}
+
 /** Test-only: clear all remembered panes. */
 export function resetRememberedActivePanes(): void {
   rememberedActivePanes.clear()

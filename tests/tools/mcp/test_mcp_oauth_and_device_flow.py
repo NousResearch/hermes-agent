@@ -409,10 +409,10 @@ def _device_login_scopes(hermes_home, cfg: OAuthServerConfig, configured=None, c
 
 
 @pytest.mark.parametrize(("configured", "challenge", "refresh_grant", "expected"), [
-    ("files:read", "tools:call", True, "files:read offline_access"),  # the user's scope beats the challenge
-    (None, "tools:call", True, "tools:call offline_access"),  # which beats the resource's own list
+    ("files:read", "tools:call", True, "files:read"),  # the user's own list is never widened
+    (None, "tools:call", True, "tools:call offline_access"),  # the challenge beats the resource's own list
     (None, None, True, "mcp:read mcp:write offline_access"),
-    ("files:read", None, False, "files:read"),
+    (None, None, False, None),
 ])
 def test_device_login_asks_for_offline_access_when_the_server_can_refresh(
         hermes_home, configured, challenge, refresh_grant, expected) -> None:
@@ -420,15 +420,11 @@ def test_device_login_asks_for_offline_access_when_the_server_can_refresh(
     assert _device_login_scopes(hermes_home, cfg, configured, challenge) == [expected] * 3
 
 
-@pytest.mark.parametrize(("configured", "path", "refused"), [
-    ("files:read", "/register", "offline_access"),
-    ("files:read", "/device/code", "offline_access"),
-    (None, "/device/code", "mcp:write"),
-])
-def test_device_login_drops_a_scope_it_added_when_the_server_refuses_it(hermes_home, configured, path, refused) -> None:
+@pytest.mark.parametrize(("path", "refused"), [("/register", "offline_access"), ("/device/code", "mcp:write")])
+def test_device_login_drops_a_scope_it_added_when_the_server_refuses_it(hermes_home, path, refused) -> None:
     cfg = OAuthServerConfig(scopes_supported=["offline_access"], refused_scopes=((path, refused),))
-    scopes = _device_login_scopes(hermes_home, cfg, configured)
-    assert scopes[-2:] == [configured] * 2 and len(scopes) == 4  # one retry, then the scope really sent is saved
+    scopes = _device_login_scopes(hermes_home, cfg)
+    assert scopes[-2:] == [None] * 2 and len(scopes) == 4  # one retry, then the scope really sent is saved
 
     asked = OAuthServerConfig(scopes_supported=["offline_access"], refused_scopes=((path, "offline_access"),))
     with pytest.raises(RuntimeError, match="HTTP 400"):  # the user's own request: refused once, not rewritten

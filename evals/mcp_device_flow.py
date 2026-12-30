@@ -60,7 +60,8 @@ def oauth_fixture(mode="success"):
             if self.path == "/prm" or "oauth-protected-resource" in self.path:
                 prm = {"resource": base + ("/wrong" if mode == "resource" else "/mcp"),
                        "authorization_servers": ([base + "/wrong", base] if mode == "multi_issuer" else [base])}
-                if mode in {"offline_unscoped", "offline_challenge"}:
+                if mode in {"offline_unscoped", "offline_challenge", "offline_norefresh", "offline_refused_register",
+                            "offline_refused_device"}:
                     prm["scopes_supported"] = ["mcp:read"]
                 if mode == "offline_refused_unscoped":
                     prm["scopes_supported"] = ["mcp:read", "mcp:write"]
@@ -147,12 +148,11 @@ def run_cli(repo, mode):
     with tempfile.TemporaryDirectory(prefix="hermes-device-wire-") as directory, oauth_fixture(mode) as (base, wire):
         home = Path(directory)
         oauth = {"flow": "device", "cimd": False, "scope": "fixture.read", "timeout": 15}
-        if mode == "offline_refused_configured":
+        if mode in {"offline_refused_configured", "offline_configured_refresh"}:
             oauth["scope"] = "fixture.read offline_access"
-        if mode in {"offline_unscoped", "offline_challenge", "offline_refused_unscoped"}:
-            # No user-configured scope: the request scope must still cover what
-            # the authorization server advertises.
-            oauth.pop("scope")
+        if mode in {"offline_unscoped", "offline_challenge", "offline_norefresh",
+                    "offline_refused_unscoped", "offline_refused_register", "offline_refused_device"}:
+            oauth.pop("scope")  # Hermes may only choose a scope when the user listed none
         if mode == "preregistered":
             oauth.update(client_id="fixture-client", client_secret="fixture-client-secret")
         config = {"mcp_servers": {"fixture": {"url": base + "/mcp", "auth": "oauth", "oauth": oauth}}}

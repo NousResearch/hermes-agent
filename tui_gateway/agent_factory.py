@@ -708,6 +708,8 @@ def _make_agent(
             # The resolved provider's request body (a custom entry's extra_body), as the CLI/cron/gateway pass it.
             request_overrides=runtime.get("request_overrides"),
             prefill_messages=_load_prefill_messages() or None, **_agent_cbs(sid))
+    agent.reasoning_started_callback = lambda: _emit("reasoning.started", sid, {})  # ty: ignore[unresolved-reference] -- bound from server.py
+    agent.turn_finishing_callback = lambda: _emit("turn.finishing", sid, {})  # ty: ignore[unresolved-reference] -- bound from server.py
     if context_cwd_is_launch_artifact is None:
         context_cwd_is_launch_artifact = _context_cwd_is_launch_artifact(session)
     agent._context_cwd_is_launch_artifact = bool(context_cwd_is_launch_artifact)

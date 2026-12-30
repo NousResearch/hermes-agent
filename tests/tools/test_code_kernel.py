@@ -224,6 +224,29 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertIn("7", after["output"])
         self.assertEqual(after["kernel"]["reused"], True)
 
+    def test_earlier_cell_source_stays_readable(self):
+        """inspect.getsource and tracebacks read code defined in an earlier cell, and the
+        traceback starts at the cell, not at the runner's exec call."""
+        with _kernel_config():
+            _run("def f(x):\n    return 1 / x\n")
+            _run("def g():\n    return 2\n")
+            src = _run("import inspect\nprint(inspect.getsource(f))")
+            boom = _run("f(0)")
+        self.assertEqual(src["status"], "success", src)
+        self.assertIn("return 1 / x", src["output"])
+        self.assertIn("return 1 / x", boom["error"])
+        self.assertNotIn("hermes_kernel_runner", boom["error"])
+
+    def test_text_separators_in_a_string_do_not_shift_cached_source(self):
+        """``compile`` counts only LF, CRLF and CR as line ends; the cached source must agree."""
+        with _kernel_config():
+            for sep in ("\u2028", "\x0c", "\x85"):
+                _run(f"label = 'a{sep}b'\r\ndef g():\n    return 1 / 0\n")
+                boom = _run("import inspect\nprint(inspect.getsource(g))\ng()")
+                self.assertIn("def g():\n    return 1 / 0", boom["output"])
+                self.assertIn("return 1 / 0", boom["error"])
+
+
 class TestEditedModuleWarning(unittest.TestCase):
     """A module the kernel already imported keeps its old code after an edit on disk; the cell
     that runs next must say so instead of letting a correct fix look like it failed."""
@@ -354,6 +377,25 @@ class TestKernelLifecycle(unittest.TestCase):
         self.assertEqual(fresh["kernel"]["reused"], False)
         self.assertIn("respawned", fresh["output"])
 
+    def test_cell_stdin_is_at_eof_not_the_request_pipe(self):
+        """A cell and the children it spawns read EOF from stdin, as on the per-call path:
+        the kernel's request pipe must not be where a stdin read blocks until the timeout."""
+        code = (
+            "import subprocess, sys\n"
+            "r = subprocess.run([sys.executable, '-c', 'import sys; print(repr(sys.stdin.read()))'],\n"
+            "                   capture_output=True, text=True)\n"
+            "print('child read', r.stdout.strip())\n"
+            "try:\n"
+            "    input()\n"
+            "except EOFError:\n"
+            "    print('input at EOF')\n"
+        )
+        with _kernel_config(timeout=5):
+            result = _run(code)
+        self.assertEqual(result["status"], "success", result)
+        self.assertIn("child read ''", result["output"])
+        self.assertIn("input at EOF", result["output"])
+
     def test_subprocess_fd_output_reaches_the_result(self):
         code = (
             "import subprocess, sys\n"
@@ -426,6 +468,34 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
             other = self._run_as("conv-b", "print(x + 1)", task_id="turn-1")
         self.assertEqual(other["status"], "error", other)
         self.assertIn("NameError", other.get("error", ""))
+
+    def test_one_session_id_in_two_profiles_is_two_kernels(self):
+        """Restored profiles can hold the same session id; each keeps its own variables and home."""
+        from approval.gate import clear_session
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        def run(home, code, **kwargs):
+            token = set_hermes_home_override(home)
+            try:
+                return self._run_as("same-id", code, task_id="turn", **kwargs)
+            finally:
+                reset_hermes_home_override(token)
+
+        show = "import os\nprint(globals().get('held', 'nothing'), os.environ['HERMES_HOME'])"
+        with tempfile.TemporaryDirectory() as root, _kernel_config():
+            home_a, home_b = Path(root, "a"), Path(root, "b")
+            home_a.mkdir()
+            home_b.mkdir()
+            run(home_a, "held = 'from-a'")
+            other = run(home_b, show)
+            run(home_b, "held = 'from-b'", reset=True)
+            back = run(home_a, show)
+            self.assertEqual(other["output"].strip().split(maxsplit=1), ["nothing", str(home_b)], other)
+            self.assertFalse(other["kernel"]["reused"])
+            self.assertEqual(back["output"].strip().split(maxsplit=1), ["from-a", str(home_a)], back)
+            self.assertTrue(back["kernel"]["reused"])
+            clear_session("same-id")  # the caller may not be bound to either profile
+            self.assertEqual(len(_KERNELS), 0)
 
     def test_delegated_children_get_their_own_kernels(self):
         """A delegated child runs in a COPY of the parent's context and
@@ -724,6 +794,36 @@ class TestInScriptToolErrors(unittest.TestCase):
         self.assertEqual(failed["status"], "success", failed)
         self.assertEqual(failed["tool_errors"], [{"tool": "write_file", "error": "Refusing to overwrite a.py: never read"}])
         self.assertNotIn("tool_errors", clean)
+
+    def test_a_secret_in_an_ignored_error_is_hidden_like_the_output(self):
+        token = "ghp_" + "Qz7" * 12
+        with _kernel_config(), patch("agent.redact._REDACT_ENABLED", True):
+            result = _run(f"from hermes_tools import read_file\nprint(read_file('/nonexistent/{token}.txt')['error'])",
+                          enabled_tools=["read_file"])
+        self.assertIn("File not found", result["tool_errors"][0]["error"])
+        self.assertNotIn(token, json.dumps(result))
+
+    def test_an_ignored_error_follows_the_calling_profiles_setting(self):
+        """The kernel's serving thread has no profile; the launch profile's setting is not the cell's."""
+        from agent.redact import resolve_profile_policy
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        token = "ghp_" + "Qz7" * 12
+        cell = f"from hermes_tools import read_file\nread_file('/nonexistent/{token}.txt')"
+        for launch, calling in ((False, True), (True, False)):
+            with (tempfile.TemporaryDirectory() as home, _kernel_config(),
+                  patch("agent.redact._REDACT_ENABLED", launch),
+                  patch("agent.redact._ENV_POLICY_BY_HOME", {}), patch("agent.redact._CONFIG_POLICY_BY_HOME", {})):
+                Path(home, "config.yaml").write_text(f"security:\n  redact_secrets: {str(calling).lower()}\n")
+                scope = set_hermes_home_override(home)
+                try:
+                    resolve_profile_policy(home)
+                    result = _run(cell, enabled_tools=["read_file"])
+                finally:
+                    reset_hermes_home_override(scope)
+                shutdown_all_kernels()
+            self.assertIn("File not found", result["tool_errors"][0]["error"])
+            self.assertEqual(token in json.dumps(result), not calling, result)
 
 
 class TestPerCellRpcAuthority(unittest.TestCase):

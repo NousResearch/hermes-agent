@@ -291,10 +291,12 @@ class _CaptureMixin:
                     exact_pids.add(pid)
                 elif any(app_lower in alias for alias in aliases):
                     partial_pids.add(pid)
+        if exact_pids:
+            # The named app is running: with no window of its own, a substring or title hit is another app's window.
+            return [w for w in windows if w.get("pid") in exact_pids]
         # Some X11 backends expose a title but no app name. Restrict the final fallback to nameless rows so
         # a localized app name is not overridden merely because its title happens to be in the caller's language.
-        tiers = ([w for w in windows if w.get("pid") in exact_pids],
-                 [w for w in windows if app_lower in _name(w)],
+        tiers = ([w for w in windows if app_lower in _name(w)],
                  [w for w in windows if w.get("pid") in partial_pids],
                  [w for w in windows if not _name(w).strip() and app_lower in str(w.get("title", "")).lower()])
         return next((matched for matched in tiers if matched), [])

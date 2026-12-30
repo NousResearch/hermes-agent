@@ -664,6 +664,27 @@ class TestSkillDirectoryHeader:
         assert msg is not None
         assert str(skill_dir) in msg
 
+    @pytest.mark.require_symlinks
+    def test_supporting_files_skip_a_support_dir_linked_out_of_the_skill(self, tmp_path):
+        """The activation message lists the skill's own support files, never the contents of a
+        place a support dir is linked to."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "notes.txt").write_text("outside")
+        skills = tmp_path / "skills"
+        skill_dir = _make_skill(skills, "linked-out")
+        (skill_dir / "scripts").symlink_to(outside, target_is_directory=True)
+        (skill_dir / "references").mkdir()
+        (skill_dir / "references" / "own.txt").write_text("own")
+
+        with patch("tools.skills_tool.SKILLS_DIR", skills):
+            scan_skill_commands()
+            msg = build_skill_invocation_message("/linked-out")
+
+        assert msg is not None
+        assert "- references/own.txt" in msg
+        assert "notes.txt" not in msg
+
 
 class TestTemplateVarSubstitution:
     """``${HERMES_SKILL_DIR}`` and ``${HERMES_SESSION_ID}`` in SKILL.md body

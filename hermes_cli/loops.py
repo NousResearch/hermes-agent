@@ -575,6 +575,11 @@ class LoopManager:
         s = self._state
         return {"status": s.status if s else None, "stopped": False, "reason": "tick claim lost", "message": ""}
 
+    def judges_tick(self, last_response: str) -> bool:
+        """Whether ``complete_tick(last_response)`` can call the --until judge: only then does the
+        caller need the session's model route."""
+        return bool(self._state is not None and self._state.until and (last_response or "").strip())
+
     def complete_tick(self, last_response: str) -> dict[str, Any]:
         """Evaluate the finished wakeup turn and schedule what's next.
 
@@ -594,7 +599,7 @@ class LoopManager:
                               f"✓ Loop finished after {ticks} — task complete.")
 
         # 2. Evidence-based --until judge (reuses the /goal judge; fail-open).
-        if s.until and (last_response or "").strip():
+        if self.judges_tick(last_response):
             try:
                 from hermes_cli.goals import judge_goal
 

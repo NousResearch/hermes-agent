@@ -52,6 +52,15 @@ export const arCapabilities = {
         refusedProtected: (name: string) =>
           `لا يمكن لـ ${name} استخدام هذا المجلد: فهو يحتوي على إعدادات Hermes أو مفاتيحه أو بيانات الإضافات. اختر مجلدًا لا يحتويها.`,
         loadFailed: (name: string) => `تعذّر تحميل المجلدات المشتركة مع ${name}.`
+      },
+      leftoverAccess: {
+        title: 'ما زال هناك وصول محفوظ',
+        message: (name: string, ids: string) =>
+          `تمت إزالة ${name}، لكن الوصول إلى مجلدات أو صفحات ما زال محفوظًا لـ: ${ids}. لا توجد إضافة مثبتة معروفة تستخدمه.`,
+        uncertain: 'قد يكون تابعًا لإضافة أخرى.',
+        clear: 'مسح الوصول',
+        cleared: 'تم مسح الوصول المحفوظ.',
+        clearFailed: 'تعذّر مسح الوصول المحفوظ'
       }
     },
     tabSkills: 'المهارات',
@@ -109,6 +118,9 @@ export const arCapabilities = {
     steerQueued: 'في انتظار نقطة التحقق التالية',
     stopRequested: 'تم طلب الإيقاف',
     requestRejected: 'لم يقبل الوكيل الفرعي الطلب',
+    requestUnconfirmed: 'لم يتأكد التسليم. تحقّق من تقدّم الوكيل الفرعي قبل إرسال الطلب مجددًا.',
+    steerUnavailable: 'لا يدعم Hermes الذي يشغّل هذه المحادثة توجيه الوكلاء الفرعيين. حدّثه حيث تعمل هذه المحادثة.',
+    stopUnavailable: 'لا يدعم Hermes الذي يشغّل هذه المحادثة إيقاف وكيل فرعي واحد. حدّثه حيث تعمل هذه المحادثة، أو أوقف الدور بالكامل.',
     delegation: index => `التفويض ${index}`,
     workers: count => `${count} عامل`,
     workersActive: count => `${count} نشط`,

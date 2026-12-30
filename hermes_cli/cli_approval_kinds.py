@@ -112,6 +112,11 @@ _CARDS["schedule_edit"] = replace(
     _CARDS["schedule"], title_key="cli.tui.approval_title_schedule_edit", batch_title_key="", batch_keys={},
     timeout_key="cli.approval.schedule_edit_timeout",
     outcome_keys=MappingProxyType({**_COMMAND_OUTCOME_KEYS, "deny": "cli.approval.schedule_edit_outcome_deny"}))
+# One paid job (approval/spend_card.py): the description is its price; once or deny only.
+_CARDS["spend"] = replace(
+    _CARDS["schedule_edit"], icon="💳", title_key="cli.tui.approval_title_spend", label_key="cli.approval.spend_label",
+    timeout_key="cli.approval.spend_timeout",
+    outcome_keys=MappingProxyType({**_COMMAND_OUTCOME_KEYS, "deny": "cli.approval.spend_outcome_deny"}))
 
 
 def approval_card(kind: str | None) -> ApprovalCard:

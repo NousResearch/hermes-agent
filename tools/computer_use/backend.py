@@ -182,6 +182,13 @@ class ComputerUseBackend(ABC):
         """Set an element's value directly, such as a pop-up menu selection."""
         ...
 
+    def point(self, *, x: int, y: int, scope: str = "window", delivery_mode: Optional[str] = None,
+              bring_to_front: bool = False) -> ActionResult:
+        """Point at ``(x, y)`` without clicking. Optional backend capability: subclasses that do not
+        override it report ``unsupported_action`` rather than failing instantiation."""
+        return ActionResult(ok=False, action="point", code="unsupported_action",
+                            message="point is not supported by this computer_use backend.")
+
     def wait(self, seconds: float) -> ActionResult:  # default implementation
         """Sleep for up to 30 seconds."""
         slept = max(0.0, min(seconds, 30.0))

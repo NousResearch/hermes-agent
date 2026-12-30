@@ -348,6 +348,27 @@ class _InputMixin:
             result.code = result.code or "hover_unavailable"
         return result
 
+    def point(self, *, x: int, y: int, scope: str = "window", delivery_mode: Optional[str] = None,
+              bring_to_front: bool = False) -> ActionResult:
+        """Move a cursor to ``(x, y)`` without clicking. ``window`` reuses the synthetic window hover
+        gesture; ``desktop`` moves the physical OS pointer and must be foreground-approved by the caller."""
+        if scope == "window":
+            return self.move_cursor(x, y)
+        if scope != "desktop":
+            return _refuse("point", f"Unknown point scope {scope!r}; use 'window' or 'desktop'.",
+                           code="invalid_point_scope")
+        desktop_target = {"kind": "desktop"}
+        if not (self._gesture_supported("move_cursor", "target", "x", "y")
+                and self._session.supports_input_value("move_cursor", "target", desktop_target)):
+            return _refuse("point", "Desktop pointer targeting is unavailable on the connected cua-driver.",
+                           code="unsupported_action")
+        args: dict[str, Any] = {"target": desktop_target, "x": x, "y": y}
+        if self._session.supports_input_value("move_cursor", "delivery_mode", "foreground"):
+            args["delivery_mode"] = "foreground"
+        if self.input_fence is not None:
+            self.input_fence()
+        return self._action("move_cursor", args)
+
     def drag_path(self, path: list[list[int]], fence: Callable[[], None]) -> ActionResult:
         """Hold once across validated window pixels. The caller owns approval and the live focus fence."""
         refusal, target = self._target_args("drag_path", need_window=True)

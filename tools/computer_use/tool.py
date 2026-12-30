@@ -79,6 +79,17 @@ def _reject_unsafe(action: str, args: dict[str, Any]) -> Optional[str]:
     if args.get("bring_to_front") and args.get("delivery_mode") != "foreground":
         return json.dumps({"error": "bring_to_front requires delivery_mode='foreground'",
                            "code": "bring_to_front_requires_foreground"})
+    if action == "point":
+        if not _is_point(args.get("coordinate")):
+            return json.dumps({"error": "point requires `coordinate`: [x, y] in captured window pixels",
+                               "code": "invalid_point_coordinate"})
+        scope = args.get("scope") or "window"
+        if scope not in ("window", "desktop"):
+            return json.dumps({"error": f"point scope must be 'window' or 'desktop', not {scope!r}",
+                               "code": "invalid_point_scope"})
+        if scope == "desktop" and args.get("delivery_mode") != "foreground":
+            return json.dumps({"error": "point scope='desktop' moves the physical OS pointer and requires delivery_mode='foreground' consent.",
+                               "code": "desktop_point_requires_foreground"})
     if action == "run_steps":
         steps = _batch_steps(args)
         if isinstance(steps, str):
@@ -91,7 +102,7 @@ def _reject_unsafe(action: str, args: dict[str, Any]) -> Optional[str]:
 # so delivery mode and targeting come from the batch alone and nothing new reaches the driver.
 _MAX_BATCH_STEPS = 16
 _INDEX_KEYS = frozenset({"element", "from_element", "to_element"})
-_STEP_KEYS = frozenset({"action", "element", "coordinate", "button", "modifiers", "from_element", "to_element",
+_STEP_KEYS = frozenset({"action", "element", "coordinate", "scope", "button", "modifiers", "from_element", "to_element",
                         "from_coordinate", "to_coordinate", "direction", "amount", "text", "keys", "value"})
 _BATCH_SHARED_KEYS = ("delivery_mode", "app", "pid", "window_id")
 
@@ -107,6 +118,7 @@ def _is_point(v: Any, partial: bool = False) -> bool:
 _STEP_KEY_CHECKS: dict[str, Callable[[Any, str], bool]] = {
     "element": lambda v, a: _is_int(v), "from_element": lambda v, a: _is_int(v), "to_element": lambda v, a: _is_int(v),
     "coordinate": lambda v, a: _is_point(v, partial=a == "scroll"),
+    "scope": lambda v, a: a == "point" and v in ("window", "desktop"),
     "from_coordinate": lambda v, a: _is_point(v), "to_coordinate": lambda v, a: _is_point(v),
     "button": lambda v, a: v in ("left", "right", "middle"),
     "modifiers": lambda v, a: isinstance(v, list) and all(isinstance(m, str) and m for m in v),
@@ -115,7 +127,8 @@ _STEP_KEY_CHECKS: dict[str, Callable[[Any, str], bool]] = {
     "text": lambda v, a: isinstance(v, str), "keys": lambda v, a: isinstance(v, str) and bool(_parse_key_combo(v)[0]),
     "value": lambda v, a: isinstance(v, (str, int, float)) and not isinstance(v, bool),
 }
-_STEP_REQUIRED = {"type": ("text",), "key": ("keys",), "set_value": ("element", "value"), "scroll": ("direction",)}
+_STEP_REQUIRED = {"type": ("text",), "key": ("keys",), "set_value": ("element", "value"), "scroll": ("direction",),
+                  "point": ("coordinate",)}
 
 def _step_shape_error(step: dict[str, Any]) -> Optional[str]:
     action = step["action"]
@@ -699,6 +712,11 @@ def _scroll_xy(args: dict[str, Any]) -> dict[str, Any]:
 def _do_click(backend, action, args, button=None, count=1, **delivery):
     return backend.click(element=args.get("element"), **_xy(args), button=button or args.get("button") or "left",
                          click_count=count, modifiers=args.get("modifiers"), **delivery)
+
+def _do_point(backend, action, args, **delivery):
+    x, y = args["coordinate"]
+    return backend.point(x=x, y=y, scope=args.get("scope") or "window", **delivery)
+
 
 def _do_drag(backend, action, args, **delivery):
     src, dst = args.get("from_coordinate"), args.get("to_coordinate")
@@ -1376,6 +1394,9 @@ _ACTIONS: dict[str, _ActionSpec] = {
     "double_click": _input(partial(_do_click, count=2), summarize=_summarize_click),
     "right_click": _input(partial(_do_click, button="right"), summarize=_summarize_click),
     "middle_click": _input(partial(_do_click, button="middle"), summarize=_summarize_click),
+    "point": _input(_do_point, summarize=lambda a, args, fg: (
+        f"point {args.get('scope') or 'window'} at {tuple(args['coordinate'])}"
+        if args.get("coordinate") else "point (missing coordinate)") + fg),
     "drag": _input(_do_drag, summarize=lambda a, args, fg: "drag {} → {}{}".format(*(
         # CuaDriverBackend.drag's precedence: both elements (index 0 included), else the coordinate pair.
         (args["from_element"], args["to_element"])

@@ -40,7 +40,6 @@ import {
   type IndexedChat,
   type ItemIndexSnapshot,
   MAX_CONSECUTIVE_INCREMENTAL_READS,
-  MAX_ITEMS_PER_CHAT,
   mergeChatItems,
   mergeSnapshots,
   sessionMarker
@@ -249,6 +248,18 @@ export function forgetItemIndexOwner(connectionId: string): void {
   for (const key of chatWriteEpochs.keys()) {
     if (key.startsWith(prefix)) {
       chatWriteEpochs.set(key, (chatWriteEpochs.get(key) ?? 0) + 1)
+      preLiveConfirmed.delete(key)
+      liveWriteEpochs.delete(key)
+    }
+  }
+  for (const key of preLiveConfirmed.keys()) {
+    if (key.startsWith(prefix)) {
+      preLiveConfirmed.delete(key)
+    }
+  }
+  for (const key of liveWriteEpochs.keys()) {
+    if (key.startsWith(prefix)) {
+      liveWriteEpochs.delete(key)
     }
   }
   const { [owner]: _forgotten, ...rest } = $itemIndex.get()
@@ -274,6 +285,8 @@ export function removeIndexedChats(sessionIds: Iterable<string>): void {
 
     for (const chat of doomed) {
       chatWriteEpochs.set(chat.key, (chatWriteEpochs.get(chat.key) ?? 0) + 1)
+      preLiveConfirmed.delete(chat.key)
+      liveWriteEpochs.delete(chat.key)
     }
 
     setSnapshot(owner, current => {
@@ -335,8 +348,21 @@ const inFlight = new Map<string, Promise<void>>()
 // Match browser HTTP/1.1 per-origin connection concurrency so a cold Library
 // scan overlaps transcript reads across chats without saturating the gateway.
 const REFRESH_CONCURRENCY = 6
+interface ConfirmedChatBase {
+  incrementalReads: number
+  indexedCount: number
+  items: ArtifactRecord[]
+  lastRowId: number
+}
+
 const chatReadsInFlight = new Map<string, Promise<SingleFlightOutcome>>()
 const chatWriteEpochs = new Map<string, number>()
+const liveWriteEpochs = new Map<string, number>()
+// Pre-live transcript-backed baseline per chat key so an in-session post-turn
+// `ensureChatIndexed` reconciles incrementally from `lastRowId` and still drops
+// any unconfirmed live items; cleared on cold reopen so persisted `needsFullRead`
+// still reconciles from offset 0 across restarts (#173596).
+const preLiveConfirmed = new Map<string, ConfirmedChatBase>()
 function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
   const connectionId = ownerKeyOf(row.connection_id ?? owner)
   const profile = row.profile || 'default'
@@ -460,9 +486,14 @@ async function indexChatSingleFlight(
   const readStartedAt = Date.now()
   const readEpoch = (chatWriteEpochs.get(key) ?? 0) + 1
   chatWriteEpochs.set(key, readEpoch)
+  const readLiveEpoch = liveWriteEpochs.get(key) ?? 0
   const removalSnapshot = captureSessionTombstoneGenerations()
 
-  const cursorBefore = incrementalCursorFor(ownerIndex(owner).snapshot.chats[key], reconcileFull)
+  const heldSnapshot = ownerIndex(owner).snapshot.chats[key]
+  const preLiveBase = preLiveBaseFor(key, heldSnapshot, reconcileFull)
+  const cursorBefore = preLiveBase
+    ? { indexedCount: preLiveBase.indexedCount, lastRowId: preLiveBase.lastRowId }
+    : incrementalCursorFor(heldSnapshot, reconcileFull)
   const run = (async (): Promise<SingleFlightOutcome> => {
     const result = await readChat(row, cursorBefore)
 
@@ -474,7 +505,16 @@ async function indexChatSingleFlight(
       return { failures: [], status: 'discarded' }
     }
 
-    return commitSingleFlightResult({ key, marker, owner, readStartedAt, result, row })
+    return commitSingleFlightResult({
+      key,
+      marker,
+      owner,
+      preLiveBase,
+      readLiveEpoch,
+      readStartedAt,
+      result,
+      row
+    })
   })().finally(() => {
     if (chatReadsInFlight.get(key) === run) {
       chatReadsInFlight.delete(key)
@@ -484,6 +524,20 @@ async function indexChatSingleFlight(
   chatReadsInFlight.set(key, run)
 
   return run
+}
+
+function preLiveBaseFor(
+  key: string,
+  heldBefore: IndexedChat | undefined,
+  reconcileFull: boolean
+): ConfirmedChatBase | undefined {
+  if (reconcileFull || !heldBefore?.needsFullRead) {
+    return undefined
+  }
+
+  const base = preLiveConfirmed.get(key)
+
+  return base && base.incrementalReads < MAX_CONSECUTIVE_INCREMENTAL_READS ? base : undefined
 }
 
 function incrementalCursorFor(
@@ -497,8 +551,7 @@ function incrementalCursorFor(
     heldBefore.indexedCount === undefined ||
     heldBefore.lastRowId === undefined ||
     (heldBefore.incrementalReads ?? 0) >= MAX_CONSECUTIVE_INCREMENTAL_READS ||
-    heldBefore.needsFullRead ||
-    heldBefore.items.length >= MAX_ITEMS_PER_CHAT
+    heldBefore.needsFullRead
   ) {
     return undefined
   }
@@ -523,15 +576,70 @@ function shouldDiscardInFlightRead(args: {
   )
 }
 
+function resolveCommittedItems(
+  held: IndexedChat | undefined,
+  sourceItems: ArtifactRecord[] | undefined,
+  title: string,
+  result: Awaited<ReturnType<typeof readChat>>
+): ArtifactRecord[] {
+  if (!result.incremental || !held || !sourceItems) {
+    return result.artifacts
+  }
+
+  const baseItems = held.title !== title ? sourceItems.map(item => ({ ...item, sessionTitle: title })) : sourceItems
+
+  return mergeChatItems(baseItems, result.artifacts)
+}
+
+function buildCommittedChat(args: {
+  held: IndexedChat | undefined
+  key: string
+  marker: string
+  owner: string
+  preLiveBase?: ConfirmedChatBase
+  readLiveEpoch: number
+  result: Awaited<ReturnType<typeof readChat>>
+  row: SessionInfo
+}): IndexedChat {
+  const { held, key, marker, owner, preLiveBase, readLiveEpoch, result, row } = args
+  const liveLandedDuringRead = (liveWriteEpochs.get(key) ?? 0) !== readLiveEpoch
+  const usePreLive = Boolean(preLiveBase && result.incremental && !liveLandedDuringRead)
+  const items = resolveCommittedItems(
+    held,
+    usePreLive ? preLiveBase?.items : held?.items,
+    artifactSessionTitle(row),
+    result
+  )
+  const missingHeldCursor = !preLiveBase && (held?.indexedCount === undefined || held?.lastRowId === undefined)
+  const baseCursorInvalidated = result.incremental && Boolean(held) && (liveLandedDuringRead || missingHeldCursor)
+
+  if (!baseCursorInvalidated) {
+    preLiveConfirmed.delete(key)
+  }
+
+  const prevIncrementalReads = preLiveBase?.incrementalReads ?? held?.incrementalReads ?? 0
+  const cursor = baseCursorInvalidated
+    ? { needsFullRead: true }
+    : {
+        incrementalReads: result.incremental && held ? prevIncrementalReads + 1 : 0,
+        indexedCount: result.indexedCount,
+        lastRowId: result.lastRowId
+      }
+
+  return indexedFromRow(owner, row, items, marker, cursor)
+}
+
 function commitSingleFlightResult(args: {
   key: string
   marker: string
   owner: string
+  preLiveBase?: ConfirmedChatBase
+  readLiveEpoch: number
   readStartedAt: number
   result: Awaited<ReturnType<typeof readChat>>
   row: SessionInfo
 }): SingleFlightOutcome {
-  const { key, marker, owner, readStartedAt, result, row } = args
+  const { key, marker, owner, preLiveBase, readLiveEpoch, readStartedAt, result, row } = args
   let discarded = false
 
   setSnapshot(owner, current => {
@@ -548,32 +656,16 @@ function commitSingleFlightResult(args: {
       return current
     }
 
-    const title = artifactSessionTitle(row)
-    const baseItems =
-      result.incremental && held
-        ? held.title !== title
-          ? held.items.map(item => ({ ...item, sessionTitle: title }))
-          : held.items
-        : null
-    const items = baseItems ? mergeChatItems(baseItems, result.artifacts) : result.artifacts
-    // If provisional live items invalidated the base cursor mid-flight, record that a full read is
-    // still owed: the marker now matches the row, so only `needsFullRead` makes the next refresh
-    // reconcile from offset 0 instead of trusting an append-only tail read.
-    const baseCursorInvalidated =
-      result.incremental && held && (held.indexedCount === undefined || held.lastRowId === undefined)
-    const chat = indexedFromRow(
-      owner,
-      row,
-      items,
+    const chat = buildCommittedChat({
+      held,
+      key,
       marker,
-      baseCursorInvalidated
-        ? { needsFullRead: true }
-        : {
-            incrementalReads: result.incremental && held ? (held.incrementalReads ?? 0) + 1 : 0,
-            indexedCount: result.indexedCount,
-            lastRowId: result.lastRowId
-          }
-    )
+      owner,
+      preLiveBase,
+      readLiveEpoch,
+      result,
+      row
+    })
 
     return { ...current, chats: { ...current.chats, [chat.key]: chat } }
   })
@@ -753,12 +845,29 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
   }
   const liveKey = held?.key ?? chatKey(owner, profile, chat.sessionId)
 
+  liveWriteEpochs.set(liveKey, (liveWriteEpochs.get(liveKey) ?? 0) + 1)
+
   setSnapshot(owner, current => {
     const key = liveKey
     const base = current.chats[key]
-    // Invalidate any cached row position so the transcript stays the authority: a streamed item that
-    // the transcript never confirms must not survive the next append-only tail read, and the entry
-    // keeps the row's marker, so `needsFullRead` alone forces that next read from offset 0.
+    if (
+      base &&
+      base.marker !== null &&
+      base.indexedCount !== undefined &&
+      base.lastRowId !== undefined &&
+      !base.needsFullRead &&
+      !preLiveConfirmed.has(key)
+    ) {
+      preLiveConfirmed.set(key, {
+        incrementalReads: base.incrementalReads ?? 0,
+        indexedCount: base.indexedCount,
+        items: base.items,
+        lastRowId: base.lastRowId
+      })
+    }
+    // Invalidate any persisted row position so a cold reopen still reconciles from offset 0 (#173596),
+    // while `preLiveConfirmed` lets an in-session post-turn read reconcile incrementally from `lastRowId`
+    // and drop any unconfirmed live items without rescanning from row 0.
     const next: IndexedChat = base
       ? {
           ...base,
@@ -822,6 +931,8 @@ export function _resetItemIndexForTests(): void {
   inFlight.clear()
   chatReadsInFlight.clear()
   chatWriteEpochs.clear()
+  liveWriteEpochs.clear()
+  preLiveConfirmed.clear()
   hydrated.clear()
   $itemIndex.set({})
 }

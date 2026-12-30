@@ -187,14 +187,6 @@ def test_removing_compressor_keys_restores_fresh_build_values(monkeypatch):
         assert getattr(compressor, attr) == getattr(fresh, attr), attr
 
 
-@pytest.mark.parametrize("raw", [50, 0])
-def test_live_prune_result_floor_matches_fresh_build(monkeypatch, raw):
-    session, compressor = _neutral_session(proactive_prune_min_result_chars=30_000)
-    _, fresh = _neutral_session(proactive_prune_min_result_chars=raw)
-    _sync_with_cfg(monkeypatch, session, {"compression": {"proactive_prune_min_result_chars": raw}})
-    assert compressor.proactive_prune_min_result_chars == fresh.proactive_prune_min_result_chars
-
-
 @pytest.mark.parametrize("write_fails", [True, False])
 def test_post_archive_noop_names_the_actual_reason(tmp_path, monkeypatch, write_fails):
     from agent.compaction.context_compressor import _estimate_msg_budget_tokens

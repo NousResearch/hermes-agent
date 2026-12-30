@@ -1,8 +1,28 @@
 import { type RefObject, useEffect, useRef } from 'react'
 
+import { $activeConnectionId } from '@/store/connections'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import { isTabClosing } from '@/store/session-open-intent'
+import { isSessionRemovalPending } from '@/store/session-removal'
+
 /** How long a just-selected row keeps itself in view while the sidebar settles: the agents list
  *  shares its height with the sections under it, which grow and shrink as the new chat loads. */
 const SETTLE_MS = 2000
+
+// Whether the selected agent is only the one left in front by a closed tab. Any later change to what
+// selects an agent (the focused chat, or the window's own agent behind a draft) settles it again.
+let selectedByTabClose = false
+
+for (const store of [$focusedStoredSessionId, $activeGatewayProfile, $activeConnectionId]) {
+  store.listen(() => {
+    selectedByTabClose = isTabClosing()
+  })
+}
+
+/** Nobody chose the selected agent: a closed tab left it in front, or the chat in front is being
+ *  archived or deleted, whose row (and with it its agent) goes before its tab does. */
+const selectedByRemoval = (): boolean => selectedByTabClose || isSessionRemovalPending($focusedStoredSessionId.get())
 
 /** The nearest ancestor that scrolls vertically: the sidebar's own list, never the window. */
 function scrollerOf(el: HTMLElement): HTMLElement | null {
@@ -34,14 +54,15 @@ export function revealInScroller(el: HTMLElement, scroller = scrollerOf(el)): vo
 
 /** A row that becomes the selected agent scrolls itself into the sidebar's view: a new agent
  *  sorts wherever its name lands, often below the fold, and opening its chat used to leave the
- *  selected row out of sight. Already-visible rows do not move, and the list stops following
- *  the row the moment the user scrolls it themselves. */
+ *  selected row out of sight. Already-visible rows do not move, a row nobody chose
+ *  (`selectedByRemoval`) leaves the list still, and the list stops following the row the moment the
+ *  user scrolls it themselves. */
 export function useRevealWhenSelected<T extends HTMLElement>(selected: boolean): RefObject<null | T> {
   const ref = useRef<null | T>(null)
 
   useEffect(() => {
     const el = ref.current
-    const scroller = el && selected ? scrollerOf(el) : null
+    const scroller = el && selected && !selectedByRemoval() ? scrollerOf(el) : null
 
     if (!el || !scroller) {
       return

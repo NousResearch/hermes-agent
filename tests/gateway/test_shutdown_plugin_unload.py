@@ -200,7 +200,7 @@ async def test_gateway_shutdown_isolates_stalled_profile_from_real_hosted_profil
             # Unresolved plugin teardown must prevent destructive SessionDB close.
             from gateway.run import GatewayRunner
 
-            fake_db = MagicMock()
+            fake_db = SimpleNamespace(close=MagicMock())
             runner._session_db = fake_db
             runner.session_store = SimpleNamespace(_db=None)
             monkeypatch.setattr(GatewayRunner, "_shutdown_executor", lambda _self, drain_timeout=0.0: 0)
@@ -694,4 +694,77 @@ def test_foreign_loop_task_settlement_honors_coordinator_deadline_when_executor_
         other_loop.close()
         pool.shutdown(wait=True)
         coord_loop.close()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_rebased_shutdown_settles_owners_and_retained_release_lifecycle_before_db_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Combined-head acceptance: ordinary owners A/B and _on_released lifecycles settle with distinct receipts."""
+    from gateway.run import GatewayRunner
+
+    plugins_mod._reset_plugin_managers_for_tests()
+    mgr_a, ctx_a = _make_profile_ctx(tmp_path, "owner-a")
+    mgr_b, ctx_b = _make_profile_ctx(tmp_path, "owner-b")
+
+    order_a: list[str] = []
+    order_b: list[str] = []
+    # Mirrors SDK activation ordering: retained-lifecycle _on_released registered before on_unload,
+    # so reverse-order teardown runs on_unload first and releases retained resources second.
+    ctx_a._on_released(lambda: order_a.append("released"))
+    ctx_a.on_unload(lambda: order_a.append("unload"))
+    ctx_b._on_released(lambda: order_b.append("released"))
+    ctx_b.on_unload(lambda: order_b.append("unload"))
+
+    results: list[plugins_mod.PluginShutdownResult] = []
+    real_shutdown = plugins_mod.ashutdown_all_plugins
+
+    async def _capture_shutdown(*args: object, **kwargs: object) -> plugins_mod.PluginShutdownResult:
+        res = await real_shutdown(*args, **kwargs)
+        results.append(res)
+        return res
+
+    runner, _adapter = make_restart_runner()
+    monkeypatch.setattr(plugins_mod, "ashutdown_all_plugins", _capture_shutdown)
+    monkeypatch.setattr(
+        GatewayShutdownMixin,
+        "_stop_kill_tool_subprocesses_off_loop",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr("agent.auxiliary_client.shutdown_cached_clients", lambda: None)
+
+    ctx = _make_stop_ctx()
+    try:
+        await runner._stop_release_runtime_state(ctx)
+
+        assert len(results) == 1
+        res = results[0]
+        # Distinct positive receipts per cached profile owner; _on_released is not a separate manager.
+        assert res.settled == (mgr_a.scope_key, mgr_b.scope_key)
+        assert res.timed_out == ()
+        assert res.failed == ()
+        assert res.unresolved_count == 0
+        assert ctx.plugin_shutdown_unresolved == 0
+        assert order_a == ["unload", "released"]
+        assert order_b == ["unload", "released"]
+
+        # Positive storage-readiness gate: settled plugin ownership allows SessionDB close.
+        fake_db = SimpleNamespace(close=MagicMock())
+        runner._session_db = fake_db
+        runner.session_store = SimpleNamespace(_db=None)
+        monkeypatch.setattr(GatewayRunner, "_shutdown_executor", lambda _self, drain_timeout=0.0: 0)
+        monkeypatch.setattr(runner, "_active_cron_job_count", lambda: 0)
+        monkeypatch.setattr(runner, "_active_api_worker_count", lambda: 0)
+        monkeypatch.setattr(
+            GatewayRunner, "_delegation_ledger_ops_live", staticmethod(lambda _b: 0)
+        )
+        monkeypatch.setattr(
+            GatewayRunner, "close_all_session_db_handles", lambda _self: None
+        )
+        monkeypatch.setattr("persistence_assembly.close_all_stores", lambda: 0)
+
+        runner._stop_quiesce_and_close_session_dbs(0.0, ctx)
+        fake_db.close.assert_called_once()
+    finally:
         plugins_mod._reset_plugin_managers_for_tests()

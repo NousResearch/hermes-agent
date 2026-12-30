@@ -121,3 +121,34 @@ it('words a rate limit that names its reset as a usage quota, and one that names
   expect(reset.title).toBe('ChatGPT or Codex Subscription usage limit reached')
   expect(reset.body).toBe('Your ChatGPT or Codex Subscription usage limit has reset. Retry to send it again.')
 })
+
+// What agent/turn_recovery.py::_fair_share_copy sends for a Nous model at its fair-share limit.
+const GUIDANCE =
+  'Available now with /model: a/one:free, b/two:free.\n\nFor a higher limit: https://portal.example/upgrade'
+
+it.each([
+  { offset: 3600, state: 'a reset still ahead' },
+  { offset: -60, state: 'a reset already passed' },
+  { state: 'no reset named' },
+  { state: 'a tool that may have run', toolsMayHaveRun: true }
+])('adds the rate-limit guidance to the card with $state', ({ offset, toolsMayHaveRun }) => {
+  const wire = {
+    layer: 'provider',
+    code: 'rate_limit',
+    provider_label: 'Nous Portal',
+    retryable: !toolsMayHaveRun,
+    ...(offset === undefined ? {} : { resets_at: Math.floor(Date.now() / 1000) + offset }),
+    ...(toolsMayHaveRun ? { tools_may_have_run: true } : {})
+  }
+
+  const plain = parseErrorSurface(wire)
+  const guided = parseErrorSurface({ ...wire, message: GUIDANCE })
+
+  for (const { assistant } of Object.values(TRANSLATIONS)) {
+    const { body, title } = errorCardText(assistant.thread, plain)
+
+    expect(errorCardText(assistant.thread, guided)).toEqual({ body: `${body}\n\n${GUIDANCE}`, title })
+  }
+
+  expect(errorCardActions(guided)).toEqual(errorCardActions(plain))
+})

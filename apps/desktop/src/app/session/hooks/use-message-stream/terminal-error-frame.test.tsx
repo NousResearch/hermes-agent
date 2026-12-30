@@ -2,7 +2,9 @@ import { act, cleanup } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
-import { chatMessageText } from '@/lib/chat-messages'
+import { TRANSLATIONS } from '@/i18n'
+import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import { errorCardText } from '@/lib/error-surface-copy'
 
 import { seedSubmitTurn } from '../use-prompt-actions/submit'
 
@@ -53,6 +55,35 @@ describe('terminal error message.complete frames', () => {
     expect(bubble?.error).toBe('invalid model slug')
     expect(getState().busy).toBe(false)
     expect(getState().awaitingResponse).toBe(false)
+  })
+
+  it.each([
+    { resets_at: 4_000_000_000, retryable: true },
+    { retryable: false, tools_may_have_run: true }
+  ])('draws the same rate-limit guidance live and after a reload (%o)', async fields => {
+    const message = 'Available now with /model: a/one:free.\n\nFor a higher limit: https://portal.example/upgrade'
+    const error = 'HTTP 429: This model is at its fair-share limit.'
+    const error_surface = { code: 'rate_limit', layer: 'provider', message, provider: 'nous', ...fields }
+
+    mountStream()
+    await start()
+    await completeWithError({ error, error_surface, text: `Rate limited.\n\n${message}` })
+
+    const reloaded = toChatMessages([
+      { content: 'hi', role: 'user', timestamp: 1 },
+      {
+        content: 'Your request was not processed.',
+        display_kind: 'failed_turn',
+        display_metadata: { error, error_surface },
+        role: 'assistant',
+        timestamp: 2
+      }
+    ]).find(row => row.error)
+
+    for (const card of [lastAssistant(), reloaded]) {
+      expect(card?.error).toBe(error)
+      expect(errorCardText(TRANSLATIONS.en.assistant.thread, card?.errorSurface).body).toContain(message)
+    }
   })
 
   it('keeps the visible reply when an aborted stream ends with an empty error frame', async () => {

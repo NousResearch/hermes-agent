@@ -1311,7 +1311,7 @@ def max_retries_exhausted_result(
     agent._persist_session(messages, conversation_history)
     _billing_block = None
     _billing_unverified = False
-    _free_tier_kind = ""
+    _free_tier_kind = _guidance = ""
     if _is_billing:
         _billing_unverified = classified.billing_unverified
         _final_response = _billing_terminal_label(_final_summary, _billing_unverified)
@@ -1335,7 +1335,8 @@ def max_retries_exhausted_result(
         elif _outage := _welcome_outage_copy(agent, base_url, classified):
             _final_response, _free_tier_kind = _outage, "outage"
         else:
-            _final_response += _fair_share_copy(provider, api_error)
+            _guidance = _fair_share_copy(provider, api_error)
+            _final_response += _guidance
     if _is_thinking_timeout:
         # Thinking-timeout guidance overrides stream-drop guidance, which would wrongly
         # suggest splitting large file writes.
@@ -1357,6 +1358,8 @@ def max_retries_exhausted_result(
         "billing_unverified": _billing_unverified,
         # Present only for billing walls: (provider, billing_url, is_nous, message).
         "billing_block": _billing_block,
+        # The way forward on its own, for an error card that does not show ``final_response``.
+        "failure_guidance": _guidance.strip(),
     })
     # Retry-exhaustion after partial delivery (#119001): the text was already
     # shown, so keep it as the reply (marked failed) instead of an error-only

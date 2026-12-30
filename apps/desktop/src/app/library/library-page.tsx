@@ -344,7 +344,22 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   // A file found by its text need not match the search by name, so it can be missing from `rows`.
   const foundFiles = useMemo(() => inside.scan?.hits.map(hit => hit.item) ?? [], [inside.scan])
-  const previewed = usePreviewedItem(preview, images, rows, foundFiles)
+
+  // The machine each item came from: a chat copied to another one names the same file, and id, twice.
+  const machineOf = useMemo(() => {
+    const machine = new Map<ArtifactRecord, string>()
+
+    for (const chat of Object.values(chats)) {
+      for (const item of chat.items) {
+        machine.set(item, chat.connectionId)
+      }
+    }
+
+    return machine
+  }, [chats])
+  const itemKey = useCallback((item: ArtifactRecord) => `${machineOf.get(item) ?? ''}\n${item.id}`, [machineOf])
+
+  const previewed = usePreviewedItem(preview, images, rows, foundFiles, itemKey)
   const beside = usePreviewBeside() && previewed !== null
 
   const closePreview = useCallback(() => {
@@ -354,9 +369,9 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const openPreview = useCallback(
     (item: ArtifactRecord, returnId = item.id) => {
       returnTo.current = { id: returnId, top: scrollNode?.scrollTop ?? 0 }
-      setPreview(item.id)
+      setPreview(itemKey(item))
     },
-    [scrollNode]
+    [itemKey, scrollNode]
   )
 
   // The previewed item left the Library (a refresh dropped its chat): close it here, so neither view
@@ -542,7 +557,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       onDownload={download}
       onOpenChat={openChat}
       onOpenExternal={openFileExternal}
-      onPreview={setPreview}
+      onPreview={item => setPreview(itemKey(item))}
       previewed={previewed}
     />
   )

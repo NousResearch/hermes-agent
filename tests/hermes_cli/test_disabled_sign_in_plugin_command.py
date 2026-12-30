@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 import hermes_yaml as yaml
+from tests.plugins.config_backends.stub_plane import StubPlane, remote_env
 
 _POSIX = pytest.mark.platforms("linux", "macos")  # runs the printed line through /bin/sh
 
@@ -53,6 +54,11 @@ _HOMES = {
     "custom-root": "team's hermes",
     "named-under-custom-root": "team's hermes/profiles/work",
     "nested-custom-home": ".hermes/team",
+    # folders ``-p`` would resolve to another home, or refuse
+    "mixed-case-folder": ".hermes/profiles/Alice",
+    "folder-named-default": "team's hermes/profiles/default",
+    "reserved-folder": ".hermes/profiles/test",
+    "shell-text-folder": ".hermes/profiles/my work; exit 3 #$(exit 4)",
 }
 _DECOY = "other install"  # the installation the operator's shell points at
 
@@ -65,8 +71,8 @@ def operator(tmp_path):
         for home in (root, f"{root}/profiles/work", f"{root}/profiles/other"):
             (user / home).mkdir(parents=True)
         (user / root / "active_profile").write_text("other\n", encoding="utf-8")
-    (user / ".hermes/team").mkdir()
     for home in _configs(user):
+        (user / home).mkdir(exist_ok=True)
         (user / home / "config.yaml").write_text(yaml.safe_dump(_DISABLED), encoding="utf-8")
     shim = tmp_path / "bin" / "hermes"
     shim.parent.mkdir()
@@ -87,9 +93,9 @@ def _run(argv, user: Path, **extra) -> subprocess.CompletedProcess:
     return subprocess.run(argv, env=env, cwd=user, capture_output=True, text=True, timeout=120, check=False)
 
 
-def _gate(user: Path, home: Path) -> subprocess.CompletedProcess:
+def _gate(user: Path, home: Path, **extra) -> subprocess.CompletedProcess:
     return _run([sys.executable, "-c", _GATE], user, HERMES_HOME=str(home),
-                HERMES_DASHBOARD_OAUTH_CLIENT_ID="agent:test-instance")
+                **{"HERMES_DASHBOARD_OAUTH_CLIENT_ID": "agent:test-instance", **extra})
 
 
 @_POSIX
@@ -135,27 +141,72 @@ def test_a_list_the_administrator_pins_names_their_file_and_no_command(operator,
 
 
 @_POSIX
-def test_the_disabled_password_plugin_hint_is_pinned_too(operator):
+@pytest.mark.parametrize("lock", [None, "tenant"])
+@pytest.mark.parametrize("plugin", ["dashboard_auth/nous", "basic"])
+def test_a_list_from_remote_config_names_it_and_no_command(operator, plugin, lock):
+    """The profile's local config.yaml is not read there, and a shell without this deployment's environment would
+    edit that file and report success. Following the printed step instead lets the next launch start."""
+    home = operator / ".hermes/profiles/work"
+    creds = {"dashboard": {"basic_auth": {"username": "ops", "password": "example"}}} if plugin == "basic" else {}
+    with StubPlane() as plane:
+        env = remote_env(plane) | ({"HERMES_DASHBOARD_OAUTH_CLIENT_ID": ""} if creds else {})
+        plane.upper = {"plugins": {"disabled": [plugin]}, **creds}
+        plane.upper_locks = [{"path": "plugins.disabled", "level": lock}] if lock else []
+        refused = _gate(operator, home, **env)
+
+        assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
+        assert "plugins.disabled in Remote Config" in refused.stderr
+        assert str(home / "config.yaml") not in refused.stderr
+        assert "plugins enable" not in refused.stderr
+        assert ("the tenant level of Remote Config" in refused.stderr) == bool(lock)
+        assert ("Remote Config (profile 'work' level)" in refused.stderr) == (not lock)
+
+        edited = plane.upper if lock else plane.profile("work")["values"]
+        edited["plugins"] = {"disabled": []}
+        assert "GATE PASSED" in _gate(operator, home, **env).stdout
+
+
+_USERNAME, _PASSWORD = "HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"
+
+
+@_POSIX
+@pytest.mark.parametrize(("stored", "env", "configured"), [
+    ({"username": "ops", "password": "example"}, {}, True),
+    ({}, {_USERNAME: "ops", _PASSWORD: "example"}, True),
+    ({}, {_USERNAME: "ops", f"{_PASSWORD}_HASH": "example"}, True),
+    ({"username": "ops"}, {_PASSWORD: "example"}, True),
+    ({"username": "ops"}, {_PASSWORD: " "}, False),
+    ({}, {_PASSWORD: "example"}, False),
+])
+def test_the_disabled_password_plugin_hint_is_pinned_too(operator, stored, env, configured):
+    """Its credentials may come from config, the environment, or one from each; without both, enabling it
+    would not help, so nothing is said."""
     home = operator / ".hermes/profiles/work"
     (home / "config.yaml").write_text(yaml.safe_dump({
-        "plugins": {"disabled": ["basic", "dashboard_auth/nous"]},
-        "dashboard": {"basic_auth": {"username": "ops", "password": "example"}}}), encoding="utf-8")
+        "plugins": {"disabled": ["basic", "dashboard_auth/nous"]}, "dashboard": {"basic_auth": stored}}),
+        encoding="utf-8")
 
-    refused = _gate(operator, home)
+    refused = _gate(operator, home, **env)
 
-    assert f"`HERMES_HOME={shlex.quote(str(operator / '.hermes'))} hermes -p work plugins enable basic`" in refused.stderr
-    assert str(home / "config.yaml") in refused.stderr
+    assert "GATE PASSED" not in refused.stdout and refused.returncode != 0
+    command = f"`HERMES_HOME={shlex.quote(str(operator / '.hermes'))} hermes -p work plugins enable basic`"
+    assert (command in refused.stderr) == configured
+    assert ("'basic' dashboard-auth plugin" in refused.stderr) == configured
+    assert "example" not in refused.stderr
 
 
-def test_the_step_says_which_windows_shell_the_command_is_for(monkeypatch):
-    from types import SimpleNamespace
-
+@_POSIX
+def test_the_step_is_a_posix_command_on_a_posix_host():
     from hermes_cli import web_server
 
-    monkeypatch.setattr(web_server, "sys", SimpleNamespace(platform="win32"))
-    assert web_server._plugin_enable_step("x").startswith("Run in PowerShell: `& { ")
-    monkeypatch.setattr(web_server, "sys", SimpleNamespace(platform="linux"))
     assert web_server._plugin_enable_step("x").startswith("Run `HERMES_HOME=")
+
+
+@pytest.mark.platforms("windows")
+def test_the_step_says_which_windows_shell_the_command_is_for():
+    from hermes_cli import web_server
+
+    assert web_server._plugin_enable_step("x").startswith("Run in PowerShell: `& { ")
 
 
 def test_the_powershell_command_pins_the_root_and_puts_the_session_value_back():
@@ -166,6 +217,14 @@ def test_the_powershell_command_pins_the_root_and_puts_the_session_value_back():
     pin, restore = line.index("$env:HERMES_HOME='"), line.index("finally { $env:HERMES_HOME = $was }")
     assert line.startswith("& { $was = $env:HERMES_HOME; try { ") and pin < restore
     assert "team''s hermes'; hermes -p work plugins enable x }" in line
+
+
+def test_the_powershell_command_pins_a_folder_that_is_no_profile_name_itself():
+    from hermes_cli.web_server import _command_for_home
+
+    line = _command_for_home(Path("C:/hermes/profiles/it's; exit"), "plugins enable x", powershell=True)
+
+    assert "profiles/it''s; exit'; hermes plugins enable x }" in line.replace("\\", "/")
 
 
 @pytest.mark.platforms("windows")

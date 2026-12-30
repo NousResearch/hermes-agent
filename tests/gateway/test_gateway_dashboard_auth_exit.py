@@ -127,7 +127,7 @@ def test_the_refusal_names_a_sign_in_plugin_the_config_disables(
 
     monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:test-instance")
     with (get_hermes_home() / "config.yaml").open("a", encoding="utf-8") as config:
-        config.write(f"plugins:\n  disabled: [{disabled}, disk-cleanup]\n")
+        config.write(f"plugins:\n  disabled: [{disabled}, disk-cleanup, dashboard_auth/drain, dashboard_auth/session_token]\n")
     discover_plugins(force=True)
 
     code, err = _run_gateway_through_the_listener(monkeypatch, capsys)
@@ -135,4 +135,6 @@ def test_the_refusal_names_a_sign_in_plugin_the_config_disables(
     assert code == 78, "only a config edit can clear this"
     assert "plugins enable dashboard_auth/nous`" in err
     assert str(get_hermes_home() / "config.yaml") in err
+    assert "plugins enable dashboard_auth/session_token`" in err
     assert "disk-cleanup" not in err, "a plugin that provides no sign-in is not the reason"
+    assert "dashboard_auth/drain" not in err, "the drain credential never signs anyone in"

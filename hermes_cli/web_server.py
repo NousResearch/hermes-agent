@@ -1089,15 +1089,20 @@ def _no_auth_provider_message(host: str) -> str:
     try:
         from hermes_cli.config import load_config as _load_cfg
         from hermes_cli.plugins_cmd import _BASIC_AUTH_PLUGIN_KEYS
+        from plugins.dashboard_auth._shared import resolve_env_or_cfg
 
         cfg = _load_cfg()
         ba = (cfg.get("dashboard") or {}).get("basic_auth") or {}
         disabled = (cfg.get("plugins") or {}).get("disabled") or []
-        has_creds = bool(ba.get("username")) and bool(ba.get("password_hash") or ba.get("password"))
+        # The provider takes each setting from its env var first (plugins/dashboard_auth/basic).
+        username, password_hash, password = (
+            resolve_env_or_cfg(f"HERMES_DASHBOARD_BASIC_AUTH_{key.upper()}", ba.get(key))
+            for key in ("username", "password_hash", "password"))
+        has_creds = bool(username and (password_hash or password))
         if has_creds and (set(disabled) & _BASIC_AUTH_PLUGIN_KEYS):
             fix_hint = (
                 "The 'basic' dashboard-auth plugin is in "
-                f"plugins.disabled in {_disabled_list_source()} but dashboard.basic_auth is "
+                f"plugins.disabled in {_disabled_list_source()} but its username and password are "
                 f"configured.\n{_plugin_enable_step('basic')}\n\n"
             ) + fix_hint
     except Exception:
@@ -1112,21 +1117,33 @@ def _no_auth_provider_message(host: str) -> str:
 
 
 def _disabled_list_source() -> Path | str:
-    """The config file whose ``plugins.disabled`` applies: the administrator's when they manage that key."""
+    """Where the ``plugins.disabled`` that applies is kept: the administrator's file when they manage that key,
+    Remote Config when this home's config comes from there, else the home's config file."""
     from hermes_cli import managed_scope
     from hermes_cli.config import _managed_source, get_config_path
-    return _managed_source("config.yaml") if managed_scope.is_key_managed("plugins.disabled") else get_config_path()
+    from hermes_cli.config_backend import supports_file_tooling
+    if managed_scope.is_key_managed("plugins.disabled"):
+        return _managed_source("config.yaml")
+    return get_config_path() if supports_file_tooling() else "Remote Config"
 
 
 def _plugin_enable_step(key: str) -> str:
     """How to turn plugin *key* back on for this process's own home."""
+    from hermes_cli.config_backend import get_config_backend
     from hermes_cli.config_store import managed_key_refusal
     from hermes_constants import get_hermes_home
 
     if refusal := managed_key_refusal("plugins.disabled", "change"):
         return refusal
+    home, backend = get_hermes_home(), get_config_backend()
+    if not backend.supports_file_tooling():
+        # No command: a lock refuses it, and in a shell without this deployment's environment it edits a
+        # local config.yaml nobody reads and still reports success.
+        level = backend.locked(home, "plugins.disabled")
+        where = f"the {level} level of Remote Config, which locks it" if level else backend.destination(home)
+        return f"Set plugins.disabled without {key} at {where}, then restart this gateway or dashboard."
     powershell = sys.platform == "win32"
-    command = _command_for_home(get_hermes_home(), f"plugins enable {key}", powershell=powershell)
+    command = _command_for_home(home, f"plugins enable {key}", powershell=powershell)
     return f"Run {'in PowerShell: ' if powershell else ''}`{command}`, then restart this gateway or dashboard."
 
 
@@ -1134,12 +1151,24 @@ def _command_for_home(home: Path, args: str, *, powershell: bool) -> str:
     """``hermes ARGS`` that acts on *home* from any shell. The profile is named because a bare ``hermes``
     follows the sticky ``hermes profile use`` one, and the root is pinned even when it is the standard one:
     ``-p`` resolves against the HERMES_HOME the operator's shell may export for another installation.
+    A ``profiles/`` folder that ``-p`` would refuse or resolve elsewhere (``Alice``, ``default``) is pinned
+    itself; no sticky profile applies to such a HERMES_HOME (``main._apply_profile_override``).
     PowerShell has no per-command environment, so that form puts the session's value back."""
     from hermes_cli.gateway_migrate_backends_plan import pin_hermes_home
+    from hermes_cli.profiles import validate_profile_name
     from hermes_constants import profile_layout_name, profile_layout_root
 
-    command = pin_hermes_home(
-        profile_layout_root(home), f"hermes -p {profile_layout_name(home) or 'default'} {args}", powershell=powershell)
+    name = profile_layout_name(home)
+    root, command = profile_layout_root(home), f"hermes -p {name or 'default'} {args}"
+    if name is not None:
+        try:
+            validate_profile_name(name)
+            is_profile_id = name != "default"
+        except ValueError:
+            is_profile_id = False
+        if not is_profile_id:
+            root, command = home, f"hermes {args}"
+    command = pin_hermes_home(root, command, powershell=powershell)
     if not powershell:
         return command
     return f"& {{ $was = $env:HERMES_HOME; try {{ {command} }} finally {{ $env:HERMES_HOME = $was }} }}"
@@ -1147,13 +1176,14 @@ def _command_for_home(home: Path, args: str, *, powershell: bool) -> str:
 
 def _disabled_sign_in_plugins() -> list[str]:
     """Keys of the bundled sign-in plugins ``plugins.disabled`` turns off. ``basic`` is left to the hint
-    that also checks for a stored password (#54489)."""
+    that also checks for a configured password (#54489); ``drain`` is a service credential that signs nobody in."""
     from hermes_cli.plugins import config_disabled_plugins_nowait
     from hermes_cli.plugins_cmd import _BASIC_AUTH_PLUGIN_KEYS
     from hermes_cli.plugins_manifest import manifest_key
 
+    left_out = _BASIC_AUTH_PLUGIN_KEYS | {"dashboard_auth/drain"}
     keys = [manifest_key(p.manifest) for p in config_disabled_plugins_nowait() if p.manifest.source == "bundled"]
-    return sorted(key for key in keys if key.startswith("dashboard_auth/") and key not in _BASIC_AUTH_PLUGIN_KEYS)
+    return sorted(key for key in keys if key.startswith("dashboard_auth/") and key not in left_out)
 
 
 def _sign_in_plugin_load_gaps() -> list[str]:

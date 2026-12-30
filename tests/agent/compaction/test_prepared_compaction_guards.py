@@ -1,7 +1,7 @@
 """Regression tests for prepared-compaction guards:
-- local single-GPU backend skip,
-- pre-summary tool-result prune waste gate (with checkpoint_required and session-store controls),
-- overflow prepared-summary splice reuse gated on the confirmed input window.
+- local single-GPU backend skip (provider names and default local ports),
+- overhead-preserving pre-summary tool-result prune waste gate (with checkpoint_required,
+  large provider-vs-rough overhead, and prose controls).
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.modes import prepared as pc
-from agent.compaction.modes.prepared import PreparedCompaction, PreparedSummary, prefix_identities
+from agent.compaction.modes.prepared import PreparedCompaction
 from agent.model_metadata import estimate_messages_tokens_rough
 
 
@@ -49,7 +49,6 @@ def _prose_messages(n_turns: int = 20, chars: int = 6_000) -> list[dict]:
 class _StubCompressor(ContextCompressor):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Shared mutable list survives copy.copy(compressor) in prepared worker passes.
         self.calls: list[int] = []
 
     def _generate_summary(
@@ -59,14 +58,16 @@ class _StubCompressor(ContextCompressor):
         return self._with_summary_prefix(f"Summary #{len(self.calls)}")
 
 
-def _make_compressor(msgs: list[dict], *, session_db: object = None) -> _StubCompressor:
+def _make_compressor(msgs: list[dict], *, session_db: object = None, last_prompt_tokens: int | None = None) -> _StubCompressor:
     raw = estimate_messages_tokens_rough(msgs)
-    threshold = int(raw / 0.94)
+    prompt = last_prompt_tokens if last_prompt_tokens is not None else raw
+    threshold = int(prompt / 0.94)
     with patch("agent.compaction.context_compressor.get_model_context_length", return_value=threshold * 2):
         cc = _StubCompressor(model="test/model", threshold_percent=0.50, quiet_mode=True)
         cc.context_length = threshold * 2
     cc.threshold_tokens = threshold
-    cc.last_prompt_tokens = raw
+    cc.last_prompt_tokens = prompt
+    cc.proactive_prune_tokens = int(threshold * 0.85)
     cc._session_id = "sess-guard"
     cc._session_db = session_db
     cc.prepared_compaction = PreparedCompaction()
@@ -95,6 +96,8 @@ def test_local_single_gpu_route_skips_speculative_prepare():
         ("ollama", "http://127.0.0.1:11434/v1"),
         ("llama.cpp", "http://127.0.0.1:8080/v1"),
         ("custom", "http://127.0.0.1:11434/v1"),
+        ("custom", "http://127.0.0.1:8080/v1"),
+        ("custom", "http://localhost:1234/v1"),
     ):
         cc = _make_compressor(msgs)
         assert pc.maybe_prepare(_make_agent(cc, provider=provider, base_url=base_url), msgs, origin="turn-end") is None
@@ -108,16 +111,23 @@ def test_local_single_gpu_route_skips_speculative_prepare():
     assert len(cc_remote.calls) == 1
 
 
-def test_prune_waste_gate_skips_tool_heavy_but_keeps_prose_and_checkpoint_controls():
+def test_prune_waste_gate_skips_tool_heavy_and_preserves_controls():
     tool_msgs = _tool_heavy_messages()
-    # With session store available, _project_instead_of_summary will absorb the 50% crossing -> skip bg LLM
+    # Multi-turn tool-batch with prior completed turns' tool outputs -> skip redundant bg LLM
     cc_tool = _make_compressor(tool_msgs, session_db=object())
-    assert pc.maybe_prepare(_make_agent(cc_tool), tool_msgs, origin="turn-end") is None
+    assert pc.maybe_prepare(_make_agent(cc_tool), tool_msgs, origin="tool-batch") is None
     assert len(cc_tool.calls) == 0
+
+    # Control 0: turn-end (manual /compress may splice it) -> MUST still run bg prepare
+    cc_te = _make_compressor(tool_msgs, session_db=object())
+    t_te = pc.maybe_prepare(_make_agent(cc_te), tool_msgs, origin="turn-end")
+    assert t_te is not None
+    t_te.join(5.0)
+    assert len(cc_te.calls) == 1
 
     # Control 1: checkpoint_required suppresses proactive prune -> MUST still run bg prepare
     cc_ckpt = _make_compressor(tool_msgs, session_db=object())
-    t_ckpt = pc.maybe_prepare(_make_agent(cc_ckpt, checkpoint_required=True), tool_msgs, origin="turn-end")
+    t_ckpt = pc.maybe_prepare(_make_agent(cc_ckpt, checkpoint_required=True), tool_msgs, origin="tool-batch")
     assert t_ckpt is not None
     t_ckpt.join(5.0)
     assert len(cc_ckpt.calls) == 1
@@ -125,41 +135,15 @@ def test_prune_waste_gate_skips_tool_heavy_but_keeps_prose_and_checkpoint_contro
     # Control 2: prose-heavy transcript (0% tool outputs) -> MUST still run bg prepare
     prose_msgs = _prose_messages()
     cc_prose = _make_compressor(prose_msgs, session_db=object())
-    t_prose = pc.maybe_prepare(_make_agent(cc_prose), prose_msgs, origin="turn-end")
+    t_prose = pc.maybe_prepare(_make_agent(cc_prose), prose_msgs, origin="tool-batch")
     assert t_prose is not None
     t_prose.join(5.0)
     assert len(cc_prose.calls) == 1
 
-
-def test_overflow_reuses_ready_prepared_summary_only_when_it_fits_confirmed_window():
-    msgs = _prose_messages()
-    cc = _make_compressor(msgs)
-    working, _p, start, end = cc._plan_compaction_window(msgs)
-    ready = PreparedSummary(
-        session_id="sess-guard",
-        compress_start=start,
-        compress_end=end,
-        identities=prefix_identities(working, end),
-        summary=cc._with_summary_prefix("Prepared summary"),
-        body="Prepared summary",
-    )
-
-    # Normal confirmed window (fits): splices without calling _generate_summary
-    assert cc.prepared_compaction is not None
-    cc.prepared_compaction._entry = ready
-    out = cc.compress(msgs, current_tokens=cc.last_prompt_tokens, bypass_cooldown=True)
-    assert len(cc.calls) == 0
-    assert estimate_messages_tokens_rough(out) < cc.context_length
-
-    # Tight confirmed window clamp (spliced tail exceeds confirmed window): refuses splice & runs inline summary
-    cc2 = _make_compressor(msgs)
-    assert cc2.prepared_compaction is not None
-    cc2.prepared_compaction._entry = ready
-    cc2.context_length = 8_000
-    cc2.threshold_tokens = 4_000
-    cc2.compaction_session.rebase(cc2.compaction_session.policy.__class__(
-        enabled=True, context_length=8_000, threshold=4_000, tail_budget=2_000,
-        protect_first_n=3, protect_last_n=5, max_attempts=3, abort_on_failure=False, input_window=8_000,
-    ))
-    cc2.compress(msgs, current_tokens=cc2.last_prompt_tokens, bypass_cooldown=True)
-    assert len(cc2.calls) == 1
+    # Control 3: huge provider overhead (system prompt + tools dominate last_prompt_tokens)
+    # so pruning tool_msgs reclaims <12% of threshold -> MUST still run bg prepare
+    cc_overhead = _make_compressor(tool_msgs, session_db=object(), last_prompt_tokens=900_000)
+    t_ov = pc.maybe_prepare(_make_agent(cc_overhead), tool_msgs, origin="tool-batch")
+    assert t_ov is not None
+    t_ov.join(5.0)
+    assert len(cc_overhead.calls) == 1

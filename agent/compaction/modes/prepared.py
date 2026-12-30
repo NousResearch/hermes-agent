@@ -506,6 +506,8 @@ def _worker_copy(compressor: Any) -> Any:
 
 
 _LOCAL_SINGLE_GPU_PROVIDERS = frozenset({"ollama", "ollama-launch", "llama.cpp", "lmstudio"})
+_LOCAL_SINGLE_GPU_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_LOCAL_SINGLE_GPU_PORTS = frozenset({11434, 1234, 8080})
 
 
 @runtime_checkable
@@ -525,12 +527,17 @@ class _PrunablePreparedEngine(Protocol):
     _session_id: str
     protect_last_n: int
     context_length: int
+    last_prompt_tokens: int
+    proactive_prune_tokens: int
+    proactive_prune_min_result_chars: int
+    proactive_prune_min_reclaim_tokens: int
 
     def _prune_old_tool_results(
         self,
         messages: list[dict[str, Any]],
         protect_tail_count: int,
         protect_tail_tokens: int | None = None,
+        min_prune_chars: int = 8000,
     ) -> tuple[list[dict[str, Any]], int]: ...
 
 
@@ -541,20 +548,41 @@ def _is_local_single_gpu_route(agent: Any) -> bool:
         if provider in _LOCAL_SINGLE_GPU_PROVIDERS:
             return True
     if isinstance(agent, _BaseUrlHost):
-        base_url = str(agent.base_url or "").strip().lower()
-        if ":11434" in base_url:
-            return True
+        base_url = str(agent.base_url or "").strip()
+        if base_url:
+            from urllib.parse import urlsplit
+
+            parsed = urlsplit(base_url)
+            host = (parsed.hostname or "").lower()
+            try:
+                port = parsed.port
+            except ValueError:
+                port = None
+            if port == 11434 or (host in _LOCAL_SINGLE_GPU_HOSTS and port in _LOCAL_SINGLE_GPU_PORTS):
+                return True
     return False
 
 
-def _prune_absorbs_prepare_band(agent: Any, compressor: Any, messages: list[dict[str, Any]], threshold: int) -> bool:
-    """True when deterministic tool-result pruning alone drops *messages* below the prepare band floor.
+def _running_turn_start(messages: list[dict[str, Any]]) -> int:
+    """Index of the newest user message (the running turn that ``prune_tool_results_only`` spares)."""
+    for idx in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[idx], dict) and messages[idx].get("role") == "user":
+            return idx
+    return 0
 
-    Only consulted when pre-summary tool-result projection can actually run at the crossing (not under
-    ``checkpoint_required``, and with a session store when the engine requires one), so a background
-    summary is never skipped when the crossing will still need an LLM summary.
+
+def _prune_absorbs_prepare_band(
+    agent: Any, compressor: Any, messages: list[dict[str, Any]], threshold: int, *, origin: str,
+) -> bool:
+    """True when deterministic tool-result pruning of *prior* turns alone drops the overhead-preserving
+    projected prompt below the prepare band floor during a ``tool-batch`` pass.
+
+    Skipped on ``turn-end`` (where the user may invoke manual ``/compress``, which does not run
+    pre-summary projection) and spares the running turn to match ``prune_tool_results_only``.
     """
-    if threshold <= 0 or not messages or not isinstance(compressor, _PrunablePreparedEngine):
+    if origin != "tool-batch" or threshold <= 0 or not messages or not isinstance(compressor, _PrunablePreparedEngine):
+        return False
+    if int(compressor.proactive_prune_tokens or 0) <= 0:
         return False
     from agent.compaction.turn.admission import compaction_config
 
@@ -562,18 +590,30 @@ def _prune_absorbs_prepare_band(agent: Any, compressor: Any, messages: list[dict
         return False
     if compressor.prune_needs_session_store and not (compressor._session_db is not None and compressor._session_id):
         return False
+    turn_start = _running_turn_start(messages)
+    if turn_start <= 0:
+        return False
     from agent.compaction.policy import compute_tail_budget
     from agent.model_metadata import estimate_messages_tokens_rough
 
+    before = estimate_messages_tokens_rough(messages)
+    # Match prune_tool_results_only: protect BOTH protect_last_n AND the entire running turn.
+    protect_count = max(max(0, int(compressor.protect_last_n or 0)), len(messages) - turn_start)
     pruned_msgs, pruned_n = compressor._prune_old_tool_results(
         messages,
-        protect_tail_count=max(0, int(compressor.protect_last_n or 0)),
+        protect_tail_count=protect_count,
         protect_tail_tokens=compute_tail_budget(int(compressor.context_length or 0), threshold),
+        min_prune_chars=max(1, int(compressor.proactive_prune_min_result_chars or 8000)),
     )
     if not pruned_n:
         return False
     after = estimate_messages_tokens_rough(pruned_msgs)
-    return after < int(threshold * (1.0 - PREPARE_BAND_RATIO))
+    reclaimed = before - after
+    min_reclaim = max(1, int(compressor.proactive_prune_min_reclaim_tokens or 0))
+    if reclaimed < min_reclaim:
+        return False
+    projected = max(after, int(compressor.last_prompt_tokens or 0) - reclaimed)
+    return projected < int(threshold * (1.0 - PREPARE_BAND_RATIO))
 
 
 def _blocked_for_platform(agent: Any, origin: str) -> bool:
@@ -1011,7 +1051,9 @@ class PreparedCompaction:
                 from agent.compaction.route_plan import route_plan_for_agent
 
                 if _prune_absorbs_prepare_band(
-                    agent, compressor, messages, route_plan_for_agent(agent, compressor=compressor).threshold_tokens
+                    agent, compressor, messages,
+                    route_plan_for_agent(agent, compressor=compressor).threshold_tokens,
+                    origin=origin,
                 ):
                     return None
                 plan = self._plan_summary(compressor, messages)

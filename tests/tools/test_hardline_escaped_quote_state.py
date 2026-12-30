@@ -248,3 +248,49 @@ def test_an_inline_script_after_an_escaped_quote_prompts(command, description):
 
 def test_an_inline_script_named_in_escaped_quotes_is_data():
     assert detect_dangerous_command(r'git commit -m "doc: \"a; python3 -c x\""') == (False, None, None)
+
+
+# Only the program a launcher starts can take a script; `watch -x` starts it without a shell.
+@pytest.mark.parametrize("command", [
+    "watch -x grep -E 'halt|reboot' log",
+    "watch -n 5 --exec grep -E 'error|reboot' /var/log/syslog",
+    "watch -txn 5 grep -E 'halt|reboot' log",
+    "find . -type f -exec grep -l sh -c reboot {} +",
+    "strace rg -t sh -c reboot",
+    "strace -o trace grep sh -c reboot",
+    "dbus-run-session -- grep sh -c reboot",
+    "strace echo fish --command=reboot",
+    "strace echo bash -c reboot",
+    """rbash -c 'printf "%s\\n" "$@"' arg0 sh -c reboot""",
+    """busybox ash -c 'printf "%s\\n" "$@"' arg0 sh -c reboot""",
+    "script -q -O -creboot -c true",
+    "script --log-timing -creboot -c true",
+])
+def test_words_a_launcher_passes_on_as_data_are_not_a_script(command):
+    assert detect_hardline_command(command) == (False, None)
+
+
+@pytest.mark.parametrize("command", [
+    "watch -x sh -c reboot",
+    "watch -x reboot",
+    "watch -dx 'ls; reboot'",  # -d takes the x as its value: still a shell command
+    r"find . -exec grep x {} \; -exec sh -c 'reboot' \;",
+    r"find . -exec sudo sh -c 'reboot' \;",
+    "strace -f sh -c reboot",
+    "strace -f -o trace -- sh -c reboot",
+    "systemd-run -p A=b --slice foo timeout 5 bash -c reboot",
+    "bwrap --ro-bind / / --setenv A b sh -c reboot",
+    "setarch x86_64 sh -c reboot",
+    "systemd-run strace su -c reboot",
+    "nsenter -t $(pidof web) -n sh -c reboot",
+    "strace -f 2>log bash -c reboot",
+    "fd -Hx sh -c reboot",
+    "nsenter -t 1 -m chroot /host sh -c reboot",
+    "nsenter -t 1 -m -- chroot /host sh -c reboot",
+    r"find . -exec chroot /host sh -c reboot \;",
+    "watch -sx 'ls; reboot'",
+    "script -O log -c reboot",
+    "script --log-out log --command reboot",
+])
+def test_the_program_a_launcher_starts_is_found(command):
+    assert detect_hardline_command(command) == (True, "system shutdown/reboot")

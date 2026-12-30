@@ -355,12 +355,24 @@ _FIND_MODIFIED_ORDER_ERROR = (
     "-printf support; install ripgrep 14+ or use order='discovery'.")
 
 
+# Diagnostics that can interleave with filename-search output when stderr is merged
+# into stdout: the engines' own errors plus shell notices (``bash: warning: ...``).
+# File names may contain spaces, so the content-mode shape matcher cannot be used;
+# these prefixes are the boundary (see _split_tool_diagnostics).
+_FILENAME_SEARCH_DIAGNOSTIC_PREFIXES = (
+    "rg: ", "grep: ", "find: ", "bash: ", "sh: ")
+
+
+def _is_filename_search_diagnostic(line: str) -> bool:
+    return line.lstrip().startswith(_FILENAME_SEARCH_DIAGNOSTIC_PREFIXES)
+
+
 def _split_find_output(stdout: str, order: str) -> tuple[list[str], list[str]]:
-    """``(paths, diagnostics)`` from a bounded find run; ``find: `` lines are stderr."""
+    """``(paths, diagnostics)`` from a bounded find run; engine/shell diagnostics are stderr."""
     raw_files: list[str] = []
     diagnostics: list[str] = []
     for line in stdout.splitlines():
-        if line.startswith("find: "):
+        if _is_filename_search_diagnostic(line):
             diagnostics.append(line)
         elif order == "modified":
             parts = line.split(" ", 1)
@@ -1288,7 +1300,7 @@ class Searcher:
 
         dirs = []
         for line in stdout.strip().split('\n'):
-            if not line:
+            if not line or _is_filename_search_diagnostic(line):
                 continue
             parts = line.split(' ', 1)
             if len(parts) == 2 and parts[0].replace('.', '').isdigit():
@@ -1456,15 +1468,15 @@ class Searcher:
         stdout, limit_reason = _search_stdout_and_limit(result)
         # Files-mode transport mixes stderr into stdout, but file paths may contain
         # spaces — the content-mode shape matcher (_SEARCH_OUTPUT_RE) would drop
-        # them as "diagnostics". rg/grep diagnostic lines always begin with
-        # "rg: "/"grep: " (continuation lines only matter on the fail-closed path),
-        # so classify by that prefix instead.
+        # them as "diagnostics". Engine and shell diagnostic lines begin with a known
+        # prefix (continuation lines only matter on the fail-closed path), so classify
+        # by that prefix instead.
         stdout_lines = stdout.splitlines()
         diagnostics = "\n".join(
-            line for line in stdout_lines if line.lstrip().startswith(("rg: ", "grep: ")))
+            line for line in stdout_lines if _is_filename_search_diagnostic(line))
         all_files = [
             line for line in stdout_lines
-            if line and not line.lstrip().startswith(("rg: ", "grep: "))]
+            if line and not _is_filename_search_diagnostic(line)]
         # Permission-denied diagnostics are partial-success signals independent of
         # the exit code: exit 2 = traversal hit unreadable paths (degrade below),
         # exit 124 = timed out while ALSO skipping them (warning rides along).

@@ -51,6 +51,23 @@ vi.mock('@/lib/voice-live', async importOriginal => {
   }
 })
 
+// The capture's loudness meter: `level` is what the call's microphone hears.
+const meter = vi.hoisted(() => ({ level: null as ((level: number) => void) | null, stop: vi.fn() }))
+
+vi.mock('@/lib/voice-level-meter', () => ({
+  startVoiceLevelMeter: (_context: unknown, _source: unknown, onLevel: (level: number) => void) => {
+    meter.level = onLevel
+
+    return { ready: Promise.resolve(true), stop: meter.stop }
+  }
+}))
+
+class FakeAudioContext {
+  state = 'running'
+  close = async () => undefined
+  createMediaStreamSource = () => ({ connect: () => undefined, disconnect: () => undefined })
+}
+
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
 
 async function openCall(
@@ -91,6 +108,14 @@ async function openCall(
   }
 }
 
+/** The microphone hears a voice (or a noise as loud) for `ms`; no words arrive meanwhile. */
+function sound(ms: number) {
+  for (let passed = 0; passed < ms; passed += 500) {
+    act(() => meter.level?.(0.3))
+    pass(500)
+  }
+}
+
 const pass = (ms: number) => act(() => void vi.advanceTimersByTime(ms))
 
 /** Like `pass` for a call with work in flight: second by second, so each status change is rendered
@@ -104,11 +129,15 @@ async function advance(ms: number) {
 describe('useVoiceLiveConversation quiet limit', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.stubGlobal('AudioContext', FakeAudioContext)
   })
 
   afterEach(() => {
     cleanup()
     vi.useRealTimers()
+    vi.unstubAllGlobals()
+    meter.level = null
+    meter.stop.mockClear()
     transport.handlers.length = 0
     transport.closes.length = 0
     transport.connectMs = 0
@@ -165,6 +194,68 @@ describe('useVoiceLiveConversation quiet limit', () => {
     pass(2_000)
 
     expect(call.onQuietEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for the words of a user who starts talking just before the limit', async () => {
+    const call = await openCall(QUIET_LIMIT_MS)
+
+    // An engine that reports no speech start (GPT-Live): the words come after the voice.
+    act(() => call.handlers.onMicStream?.({} as MediaStream))
+    pass(29_000)
+    sound(3_000)
+    expect(call.onQuietEnd).not.toHaveBeenCalled()
+
+    act(() => call.handlers.onTranscript?.({ endMs: 32_000, speaker: 'user', startMs: 29_000, text: 'hello there' }))
+    pass(29_000)
+    expect(call.onQuietEnd).not.toHaveBeenCalled()
+    pass(2_000)
+
+    expect(call.onQuietEnd).toHaveBeenCalledTimes(1)
+    expect(meter.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for the words of a user who stopped talking just before the limit', async () => {
+    const call = await openCall(QUIET_LIMIT_MS)
+
+    act(() => call.handlers.onMicStream?.({} as MediaStream))
+    pass(28_000)
+    sound(1_000)
+    pass(2_000)
+    expect(call.onQuietEnd).not.toHaveBeenCalled()
+
+    // No words came of it.
+    pass(1_000)
+    expect(call.onQuietEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('hangs up on a sound that never becomes words, ten seconds late at most', async () => {
+    const call = await openCall(QUIET_LIMIT_MS)
+
+    act(() => call.handlers.onMicStream?.({} as MediaStream))
+    sound(39_000)
+    expect(call.onQuietEnd).not.toHaveBeenCalled()
+    sound(2_000)
+
+    expect(call.onQuietEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not wait for a sound too quiet to be speech', async () => {
+    const call = await openCall(QUIET_LIMIT_MS)
+
+    act(() => call.handlers.onMicStream?.({} as MediaStream))
+    pass(29_000)
+    act(() => meter.level?.(0.05))
+    pass(2_000)
+
+    expect(call.onQuietEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not meter the microphone of a call without a limit', async () => {
+    const call = await openCall(null)
+
+    act(() => call.handlers.onMicStream?.({} as MediaStream))
+
+    expect(meter.level).toBeNull()
   })
 
   it('does not count the time the voice talks', async () => {

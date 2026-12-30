@@ -1638,7 +1638,7 @@ export function useVoiceLiveConversation({
 
   // Only the user's turn counts toward the call's quiet limit (wake-call-quiet.ts).
   const userTurn = enabled && !muted && !busy && status === 'listening'
-  useQuietHangUp(userTurn ? quietLimitMs : null, floorRef, () => {
+  useQuietHangUp(quietLimitMs, userTurn, floorRef, micFeed.stream, () => {
     void end()
     onQuietEnd?.()
   })

@@ -142,7 +142,9 @@ export function useDirectiveClaimed(name: string | undefined): boolean {
  *  claimed directives to render as cards, and the ones a plugin may still claim
  *  (`pending`), in the order they were written. */
 export type ResolvedParagraphSegment =
-  { kind: 'prose'; text: string } | { kind: 'directive'; source: string } | { kind: 'pending' }
+  | { kind: 'prose'; text: string }
+  | { kind: 'directive'; source: string }
+  | { kind: 'pending' }
 
 /**
  * How a paragraph should render. Null means "as the plain `<p>` it always

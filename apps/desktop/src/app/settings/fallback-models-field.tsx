@@ -194,12 +194,6 @@ export function FallbackModelsField({
 
         const entry: FallbackEntry = { ...item.entry, ...patch }
 
-        // A provider without a model is an unfinished pick and is not saved: the settings stay
-        // with their owner until a model completes the pair.
-        if (!entry.provider || !hasModel(entry)) {
-          return { ...item, entry }
-        }
-
         const previous = item.owner
         const lowered = previous.toLowerCase()
 
@@ -219,11 +213,17 @@ export function FallbackModelsField({
 
         const sameProvider = entry.provider === previous || current?.slug === entry.provider || servesEndpoint
 
-        if (previous && sameProvider && (Boolean(entry._fallback_key_id) || Boolean(entry.api_key))) {
-          // Keep the stored provider spelling on confirmed same-provider reselection so the backend's
-          // endpoint check and env-ref restoration recognize the original row.
+        // Restore the saved spelling before typing starts: changing it mid-edit closes ModelSelect.
+        if (previous && sameProvider && (entry._fallback_key_id || entry.api_key)) {
           entry.provider = previous
-        } else if (previous && !sameProvider) {
+        }
+
+        // Keep the original endpoint until the new provider and model are both chosen.
+        if (!entry.provider || !hasModel(entry)) {
+          return { ...item, entry }
+        }
+
+        if (previous && !sameProvider) {
           // These overrides belong to the outgoing endpoint, not the new provider. A row that had
           // no provider yet has no endpoint to leave, so completing it keeps what was written.
           for (const key of [

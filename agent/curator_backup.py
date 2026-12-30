@@ -18,10 +18,11 @@ import shutil
 import tarfile
 from datetime import datetime, timezone, UTC
 from itertools import chain, count
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
+from pm.filesystem import is_junction
 from agent.skill_utils import is_excluded_skill_path
 from agent.curator import _read_config_section
 from hermes_cli.sizefmt import format_bytes
@@ -51,6 +52,31 @@ def _excluded_member(ti: tarfile.TarInfo) -> bool:
     parts = Path(ti.name).parts
     dir_parts = parts if ti.isdir() else parts[:-1]
     return any(p in _EXCLUDE_TOP_LEVEL for p in parts) or any(p in TRANSIENT_DIRS for p in dir_parts)
+
+
+def _is_dangling_junction(path: Path) -> bool:
+    """Return True when *path* is a Windows directory junction whose target is missing.
+
+    Only missing-target errors (``FileNotFoundError`` / ``NotADirectoryError``) classify a
+    junction as dangling; unrelated I/O errors (e.g. permission or device errors) return False
+    so ``tarfile`` still fails loudly rather than swallowing them.
+    """
+    if not is_junction(path):
+        return False
+    try:
+        os.stat(path)
+        return False
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+
+
+def _read_junction_target(path: Path) -> str:
+    try:
+        return os.readlink(path)
+    except OSError:
+        return ""
 
 # Snapshot id: UTC ISO with colons replaced by dashes (Windows-safe filename); optional ``-NN`` suffix for same-second snapshots.
 _ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z(-\d{2})?$")
@@ -131,15 +157,42 @@ def _count_skill_files(base: Path) -> int:
         return 0
 
 
-def _write_manifest(dest: Path, reason: str, archive_path: Path, skills_counted: int, cron_info: dict[str, Any]) -> None:
+def _write_manifest(
+    dest: Path,
+    reason: str,
+    archive_path: Path,
+    skills_counted: int,
+    cron_info: dict[str, Any],
+    skipped_junctions: Optional[list[dict[str, str]]] = None,
+) -> None:
     cron_jobs: dict[str, Any] = {"backed_up": bool(cron_info.get("backed_up", False)), "jobs_count": int(cron_info.get("jobs_count", 0))}
     if not cron_info.get("backed_up"):
         cron_jobs["reason"] = cron_info.get("reason", "not captured")
     if cron_info.get("parse_warning"):
         cron_jobs["parse_warning"] = cron_info["parse_warning"]
-    manifest = {"id": dest.name, "reason": reason, "created_at": datetime.now(UTC).isoformat(), "archive": archive_path.name,
-                "archive_bytes": archive_path.stat().st_size, "skill_files": skills_counted, "cron_jobs": cron_jobs}
+    manifest: dict[str, Any] = {"id": dest.name, "reason": reason, "created_at": datetime.now(UTC).isoformat(), "archive": archive_path.name,
+                                "archive_bytes": archive_path.stat().st_size, "skill_files": skills_counted, "cron_jobs": cron_jobs}
+    if skipped_junctions:
+        manifest["skipped_junctions"] = skipped_junctions
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def format_skipped_junctions_warning(snapshot_dir: Path) -> Optional[str]:
+    """Return a one-line restore-coverage warning when *snapshot_dir* skipped dangling junctions."""
+    skipped = _read_manifest(snapshot_dir).get("skipped_junctions")
+    if not isinstance(skipped, list) or not skipped:
+        return None
+    paths = [
+        item["path"]
+        for item in skipped
+        if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"]
+    ]
+    if not paths:
+        return None
+    return (
+        f"skipped {len(paths)} dangling junction(s) (not covered by restore): "
+        + ", ".join(paths)
+    )
 
 
 def _mkdir(path: Path, what: str, *, exist_ok: bool) -> bool:
@@ -201,15 +254,43 @@ def snapshot_skills(reason: str = "manual", *, protect_ids: Optional[set[str]] =
         return None
 
     archive = dest / _ARCHIVE_NAME
+    skipped_junctions: list[dict[str, str]] = []
+
+    def _snapshot_filter(ti: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
+        if _excluded_member(ti):
+            return None
+        if ti.isdir():
+            member_path = skills.joinpath(*PurePosixPath(ti.name).parts)
+            if _is_dangling_junction(member_path):
+                target = _read_junction_target(member_path)
+                record: dict[str, str] = {"path": ti.name, "reason": "dangling_junction"}
+                if target:
+                    record["target"] = target
+                skipped_junctions.append(record)
+                logger.warning(
+                    "Curator snapshot skipped dangling directory junction %r%s; "
+                    "it will not be covered by rollback",
+                    ti.name,
+                    f" (missing target: {target})" if target else " (target missing)",
+                )
+                return None
+        return ti
+
     try:
         with tarfile.open(archive, "w:gz", compresslevel=6) as tf:
             for entry in sorted(skills.iterdir()):
                 if entry.name not in _EXCLUDE_TOP_LEVEL:
                     # arcname relative to skills/ so extraction drops back in cleanly; the filter excludes nested paths too.
-                    tf.add(str(entry), arcname=entry.name, recursive=True,
-                           filter=lambda ti: None if _excluded_member(ti) else ti)
+                    tf.add(str(entry), arcname=entry.name, recursive=True, filter=_snapshot_filter)
         # Cron capture is additive and never fails the snapshot; the manifest records whether it happened so rollback can say "no cron data".
-        _write_manifest(dest, reason, archive, _count_skill_files(skills), _backup_cron_jobs_into(dest))
+        _write_manifest(
+            dest,
+            reason,
+            archive,
+            _count_skill_files(skills),
+            _backup_cron_jobs_into(dest),
+            skipped_junctions=skipped_junctions,
+        )
         _sync_snapshot(dest)
     except (OSError, tarfile.TarError) as e:
         logger.debug("Curator snapshot failed: %s", e, exc_info=True)
@@ -219,6 +300,15 @@ def snapshot_skills(reason: str = "manual", *, protect_ids: Optional[set[str]] =
     # A same-second id reuse after a prune (`...Z` next to a surviving `...Z-02`) sorts BELOW its sibling;
     # the snapshot just written must never be its own prune victim.
     _prune_old(keep=get_keep(), protect=(protect_ids or set()) | {snap_id})
+    if skipped_junctions:
+        logger.warning(
+            "Curator snapshot %s (%s) completed with partial restore coverage: "
+            "skipped %d dangling junction(s): %s",
+            snap_id,
+            reason,
+            len(skipped_junctions),
+            ", ".join(item["path"] for item in skipped_junctions),
+        )
     logger.info("Curator snapshot created: %s (%s)", snap_id, reason)
     return dest
 

@@ -97,6 +97,7 @@ class TestBlueBubblesMentionGating:
         handled = []
 
         async def fake_handle_message(event):
+            event._gateway_accepted = True
             handled.append(event)
 
         monkeypatch.setattr(adapter, "handle_message", fake_handle_message)
@@ -572,6 +573,7 @@ class TestBlueBubblesCallbackCredential:
         handled = []
 
         async def fake_handle_message(event):
+            event._gateway_accepted = True
             handled.append(event)
         monkeypatch.setattr(adapter, "handle_message", fake_handle_message)
         event = {"type": "new-message", "data": {"guid": "m-1", "text": "hi", "isFromMe": False,
@@ -714,6 +716,7 @@ class TestBlueBubblesGateBeforeDownload:
         handled = []
 
         async def fake_handle_message(event):
+            event._gateway_accepted = True
             handled.append(event)
 
         download = AsyncMock(return_value="/tmp/cached.jpg")
@@ -827,7 +830,7 @@ class TestBlueBubblesAttachmentAuthorization:
         mark_read = AsyncMock()
 
         async def fake_handle_message(event):
-            pass
+            event._gateway_accepted = verdict is True
 
         monkeypatch.setattr(adapter, "handle_message", fake_handle_message)
         monkeypatch.setattr(adapter, "mark_read", mark_read)

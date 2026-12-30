@@ -50,6 +50,39 @@ _releases = {}
 _holds = {}
 
 
+def admitted_attachments(runner, source, message_id):
+    """Look up a provider's original admission and its incremental media batches off-loop.
+
+    Each supplemental batch is addressed by the number of previously admitted IDs.
+    Follow exact indexed keys, without creating a session or scanning its history.
+    A caption alone returns an empty set. None means no usable receipt.
+    """
+    from gateway.session_authorities import authority_for_home
+    from gateway.session_ingress_context import native_principal
+    from gateway.session_persistence import authority_persistence
+    authority = authority_for_home(runner, runner._resolve_profile_home_for_source(source))
+    sessions = runner.session_store
+    sid = sessions.peek_session_id(sessions._generate_session_key(source))
+    if not sid or authority is None:
+        return None
+    admissions = authority_persistence(authority).admissions
+    scope = dict(session_id=authority.logical_owner(sid), principal_id=native_principal(source))
+    row = admissions.find(request_id=message_id, **scope)
+    if row is None:
+        return None
+    seen = set()
+    while row is not None:
+        envelope = row.payload.get('native_text_v1', {})
+        ids = envelope.get('provider_attachment_ids', ())
+        if envelope.get('media') and not ids:
+            return None  # cannot distinguish late from original media on older rows
+        if row.request_id != message_id and (not ids or not seen.isdisjoint(ids)):
+            return None  # a supplemental revision must always advance
+        seen.update(ids)
+        row = admissions.find(request_id=f'{message_id}:edit:attachments:{len(seen)}', **scope)
+    return seen
+
+
 def _fs(path):
     """*path* spelled for this module's own file calls. A retained input sits at
     ``<profile>/cache/documents/native-inputs/<sha256>/<name>``, which passes Windows' 260-character

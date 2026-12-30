@@ -953,14 +953,13 @@ class GatewayBusySessionMixin:
                 _match = self._plaintext_approval_words().get(_raw_text)
                 if _match is not None:
                     _verb, _normalized_args = _match
-                    _approval_handler = (
-                        self._handle_approve_command if _verb == "approve" else self._handle_deny_command
-                    )
+                    _approval_handler = self._handle_approve_command if _verb == "approve" else self._handle_deny_command
                     # Synthesize "/approve [args]" / "/deny" so the slash handlers parse modifiers via
                     # event.get_command_args(). Always a literal "/": is_command()/get_command_args()
                     # don't recognize per-platform display prefixes ("!" on Slack/Matrix).
                     event.text = f"/{_verb} {_normalized_args}".rstrip()
                     _reply = await _approval_handler(event)
+                    event._gateway_accepted = True
                     logger.info(
                         "Approval response via plain text: session=%s verb=%s args=%r",
                         session_key, _verb, _normalized_args,
@@ -1076,6 +1075,7 @@ class GatewayBusySessionMixin:
         or None when a newer turn already owns the slot. A plugin turn waiting for the session's
         background work stops waiting, as for a person's queued input."""
         from gateway.run_plugin_injection import person_input_joined_turn
+        event._gateway_accepted = True
         person_input_joined_turn(self, session_key)
         turn = self._session_state(session_key).turn
         if turn.agent is not running_agent:
@@ -1610,7 +1610,8 @@ class GatewayBusySessionMixin:
         epoch = self._route_stop_epoch(session_key) if stop_epoch is None else stop_epoch
         if ack:
             event._on_commit = functools.partial(self._send_after_commit, adapter, event, ack)
-        await dispatch_shared_busy(adapter, self._as_fifo_turn(event, epoch), session_key)
+        await dispatch_shared_busy(adapter, self._as_fifo_turn(event, epoch), session_key,
+                                   durable=command._admission_waiter is not None)
         return True
 
     def _send_after_commit(self, adapter, event: MessageEvent, text: str) -> None:

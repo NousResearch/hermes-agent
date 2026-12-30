@@ -92,10 +92,18 @@ def native_callback(runner, event, transport_home, profile=None):
         _callback.reset(token)
 
 
+def native_principal(source):
+    """The same provider message ID in a different profile, chat or sender is unrelated."""
+    return 'messaging:' + json.dumps([source.profile, source.platform.value, source.chat_id,
+                                      source.thread_id, source.user_id], separators=(',', ':'))
+
+
 def carry_callback(event, rewritten):
     """Gateway code that rebuilds a callback's event (a ``pre_gateway_dispatch`` rewrite, the
     ``/retry`` re-send) keeps the callback's provenance, but only on the source object the callback
     authenticated: a new event with a swapped source carries nothing (#139045, #139040)."""
+    if rewritten.source is event.source and getattr(event, "_admission_waiter", None) is not None:
+        rewritten._admission_waiter = event._admission_waiter
     for bound_var in (_callback, _relay_callback):
         bound = bound_var.get()
         if bound is not None and bound[1] is event and rewritten.source is event.source:

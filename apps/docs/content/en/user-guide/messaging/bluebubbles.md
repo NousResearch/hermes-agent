@@ -63,6 +63,21 @@ platforms:
         - '(?<![\w@])@?amos\b[,:\-]?'
 ```
 
+#### Share a conversation within each group
+
+Hermes normally keeps a separate conversation for each participant in a group. To let authorized participants continue the same conversation in BlueBubbles while keeping other platforms on their defaults, set the following in `config.yaml`.
+
+```yaml
+platforms:
+  bluebubbles:
+    enabled: true
+    extra:
+      group_sessions_per_user: false
+      require_mention: true
+```
+
+Each group keeps its own history. DMs stay separate, even for someone who belongs to several groups. Hermes checks each sender individually. With the settings above, each person can address Hermes by name to continue the conversation. Other participants can see what Hermes replies in the group. Existing histories stay separate when you change the setting.
+
 ### 4. Authorize Users
 
 Choose one approach:
@@ -237,9 +252,9 @@ To check the whole path, look for `webhook registered` or `webhook already regis
 - Two macOS users on one Mac each run their own BlueBubbles server with its own API port and Apple ID — verify which one Hermes reaches: `curl "http://<server-url>/api/v1/server/info?password=<password>"` and compare the `computer_id`
 - For the multi-user setup itself, follow [BlueBubbles: multiple users on the same Mac](https://docs.bluebubbles.app/server/basic-guides/multiple-users-on-the-same-mac) — one port per user, and don't log out the user running the server
 
-### Duplicate replies
-- Known issue: session handling can split one correspondent into two sessions (raw-GUID form vs. phone/email form) — tracked in [#30708](https://github.com/NousResearch/hermes-agent/issues/30708) and [#34372](https://github.com/NousResearch/hermes-agent/issues/34372)
-- Not a documentation or configuration problem — follow those issues for fixes
+### Duplicate replies or missing group messages
+
+Keep both `new-message` and `updated-message` enabled. Some group messages first arrive as updates. Hermes uses the message GUID to recognize repeated deliveries and the full chat GUID to route a group reply. If routing information is incomplete, Hermes asks BlueBubbles for the chat before replying. Check the sender allowlist and the group mention setting if DMs work but a group is silent.
 
 ### "♻️ Recovered reply" repeats, or sends hang for minutes
 - If a `BLUEBUBBLES_HOME_CHANNEL` (or `platforms.bluebubbles.home_channel`) is configured, gateway restarts and platform reconnects notify the home channel and may re-deliver pending replies as "♻️ Recovered reply"

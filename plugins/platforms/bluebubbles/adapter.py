@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from weakref import WeakValueDictionary
 
 import httpx
 
@@ -27,11 +28,10 @@ from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_image_from_bytes_async, cache_audio_from_bytes_async, cache_document_from_bytes_async,
 )
-from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.media_cache import ext_for_mime
-from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
-from gateway.platforms.helpers import voice_mention_gate_enabled, authorization_ready
+from gateway.platforms.helpers import MessageDeduplicator, compile_mention_patterns, strip_markdown
 from utils import TRUTHY_STRINGS
+from .inbound import BlueBubblesInboundMixin, _InboundMessage, _ok
 
 # Historical BlueBubbles mime→ext maps, preserved verbatim as overrides for the shared dispatch in
 # gateway.platforms.media_cache. Both maps are CLOSED: unlisted mimes fall back to .jpg / .mp3.
@@ -146,18 +146,7 @@ def _temp_guid() -> str:
     return f"temp-{datetime.now(UTC).timestamp()}"
 
 
-def _ok():
-    """Plain ``ok`` acknowledgement for webhook events we accept but don't process."""
-    from aiohttp import web
-    return web.Response(text="ok")
-
-
-def _is_voice_attachment(att: dict[str, Any]) -> bool:
-    """An audio attachment or a ``.caf`` voice memo (which may arrive without an audio MIME)."""
-    return (att.get("mimeType") or "").lower().startswith("audio/") or (att.get("uti") or "").endswith("caf")
-
-
-class BlueBubblesAdapter(BasePlatformAdapter):
+class BlueBubblesAdapter(BlueBubblesInboundMixin):
     # Answers /p/<profile>/... on the default listener for a served secondary (shared_ingress).
     serves_profile_prefix: bool = True
     platform = Platform.BLUEBUBBLES
@@ -193,6 +182,11 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         self._private_api_enabled: Optional[bool] = None
         self._helper_connected: bool = False
         self._guid_cache: OrderedDict[str, str] = OrderedDict()
+        self._inbound_messages: OrderedDict[str, _InboundMessage] = OrderedDict()
+        self._inbound_route_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._inbound_chat_tails = {}
+        # The runner carries this shared cache across adapter rebuilds. Store only accepted content.
+        self._dedup = MessageDeduplicator(max_size=2000, ttl_seconds=48 * 3600)
 
     # --- API helpers ---
 
@@ -304,6 +298,12 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             self.client = None
 
     async def disconnect(self) -> None:
+        retries = [state.retry_task for state in self._inbound_messages.values()
+                   if state.retry_task is not None]
+        for task in retries:
+            task.cancel()
+        if retries:
+            await asyncio.gather(*retries, return_exceptions=True)
         # A local callback stays registered and the next start reuses it: BlueBubbles Server 1.9.10+ refuses, by
         # default, to register one over its API, and the server can be updated while the gateway runs.
         if not _is_local_callback(self._webhook_url):
@@ -441,6 +441,12 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             logger.debug("[bluebubbles] failed to unregister webhook (non-critical): %s", _safe_error(exc, self.server_url))
         return removed
 
+    def _remember_chat_guid(self, address: str, guid: str) -> None:
+        self._guid_cache[address] = guid
+        self._guid_cache.move_to_end(address)
+        while len(self._guid_cache) > _GUID_CACHE_SIZE:
+            self._guid_cache.popitem(last=False)
+
     # --- Chat GUID resolution ---
 
     async def _resolve_chat_guid(self, target: str) -> Optional[str]:
@@ -458,15 +464,21 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             self._guid_cache.move_to_end(target)
             return self._guid_cache[target]
         with suppress(Exception):
-            payload = await self._api_post("/api/v1/chat/query", {"limit": 100, "offset": 0})
-            for chat in payload.get("data", []) or []:
-                if (chat.get("chatIdentifier") or chat.get("identifier")) != target:
-                    continue
-                if guid := chat.get("guid") or chat.get("chatGuid"):
-                    self._guid_cache[target] = guid
-                    while len(self._guid_cache) > _GUID_CACHE_SIZE:
-                        self._guid_cache.popitem(last=False)
-                return guid
+            offset = 0
+            seen = set()
+            while True:
+                payload = await self._api_post("/api/v1/chat/query", {"limit": 100, "offset": offset})
+                chats = payload.get("data", []) or []
+                for chat in chats:
+                    guid = chat.get("guid") or chat.get("chatGuid")
+                    if (chat.get("chatIdentifier") or chat.get("identifier")) == target and guid:
+                        self._remember_chat_guid(target, guid)
+                        return guid
+                page_ids = {chat.get("guid") or chat.get("chatGuid") for chat in chats}
+                if len(chats) < 100 or page_ids <= seen:
+                    break
+                seen.update(page_ids)
+                offset += len(chats)
         return None
 
     async def _create_chat_for_handle(self, address: str, message: str) -> SendResult:
@@ -630,65 +642,19 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         return payload if isinstance(payload, dict) else None
 
     @staticmethod
-    def _value(*candidates: Any) -> Optional[str]:
-        return next((c.strip() for c in candidates if isinstance(c, str) and c.strip()), None)
-
-    @staticmethod
     def _parse_webhook_body(raw: bytes) -> Any:
         """Decode a webhook body: JSON, else form-encoded with a JSON field."""
         body = raw.decode("utf-8", errors="replace")
         try:
             return json.loads(body)
-        except Exception:
+        except json.JSONDecodeError:
             form = parse_qs(body)
             payload_str = (form.get("payload") or form.get("data") or form.get("message") or [""])[0]
             return json.loads(payload_str) if payload_str else {}
 
-    async def _collect_attachments(self, record: dict[str, Any]):
-        """Download inbound attachments; returns (media_urls, media_types, msg_type, voice_paths)."""
-        media_urls: list[str] = []
-        media_types: list[str] = []
-        voice_paths: list[str] = []
-        msg_type = MessageType.TEXT
-        for att in record.get("attachments") or []:
-            att_guid = att.get("guid", "")
-            cached = await self._download_attachment(att_guid, att) if att_guid else None
-            if not cached:
-                continue
-            mime = (att.get("mimeType") or "").lower()
-            media_urls.append(cached)
-            is_voice = _is_voice_attachment(att)
-            if is_voice and not mime.startswith("audio/"):  # a CAF memo sent as octet-stream is still audio
-                mime = "audio/x-caf"
-            media_types.append(mime)
-            if is_voice:
-                voice_paths.append(cached)
-            msg_type = (MessageType.PHOTO if mime.startswith("image/") else MessageType.VOICE if is_voice
-                        else MessageType.VIDEO if mime.startswith("video/") else MessageType.DOCUMENT)
-        if len(media_urls) > 1 and any(m.split("/")[0] == "image" for m in media_types):  # any image → PHOTO
-            msg_type = MessageType.PHOTO
-        return media_urls, media_types, msg_type, voice_paths
-
     def _webhook_token(self, request) -> Optional[str]:
         return (request.query.get("password") or request.query.get("guid") or request.headers.get("x-password")
                 or request.headers.get("x-guid") or request.headers.get("x-bluebubbles-guid"))
-
-    def _resolve_chat_and_sender(self, payload: dict[str, Any], record: dict[str, Any]):
-        """Returns ``(chat_guid, chat_identifier, sender)`` from the many BlueBubbles payload shapes."""
-        chat_guid = self._value(record.get("chatGuid"), payload.get("chatGuid"), record.get("chat_guid"),
-                                payload.get("chat_guid"), payload.get("guid"))
-        # BlueBubbles v1.9+ payloads omit top-level chatGuid; it's nested under data.chats[0].guid.
-        _chats = record.get("chats") or []
-        if not chat_guid and _chats and isinstance(_chats[0], dict):
-            chat_guid = _chats[0].get("guid") or _chats[0].get("chatGuid")
-        chat_identifier = self._value(record.get("chatIdentifier"), record.get("identifier"),
-                                      payload.get("chatIdentifier"), payload.get("identifier"))
-        handle = record.get("handle")
-        sender = (self._value(handle.get("address") if isinstance(handle, dict) else None, record.get("sender"),
-                              record.get("from"), record.get("address")) or chat_identifier or chat_guid)
-        if not (chat_guid or chat_identifier) and sender:
-            chat_identifier = sender
-        return chat_guid, chat_identifier, sender
 
     async def _handle_webhook(self, request):
         from aiohttp import web
@@ -697,11 +663,13 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             return web.json_response({"error": "unauthorized"}, status=401)
         try:
             payload = self._parse_webhook_body(await request.read())
-        except Exception as exc:
-            logger.error("[bluebubbles] webhook parse error: %s", exc)
+            if not isinstance(payload, dict):
+                raise ValueError("webhook body must be an object")
+        except Exception:
+            logger.exception("[bluebubbles] webhook parse error")
             return web.json_response({"error": "invalid payload"}, status=400)
         event_type = self._value(payload.get("type"), payload.get("event")) or ""
-        if event_type and event_type not in _MESSAGE_EVENTS:  # ack non-message events silently
+        if event_type and event_type not in _MESSAGE_EVENTS:
             return _ok()
         record = self._extract_payload_record(payload) or {}
         if record.get("isFromMe") or record.get("fromMe") or record.get("is_from_me"):
@@ -709,60 +677,12 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         assoc_type = record.get("associatedMessageType")
         if isinstance(assoc_type, int) and assoc_type in _TAPBACK_CODES:  # tapback reactions delivered as messages
             return _ok()
-        text = self._value(record.get("text"), record.get("message"), record.get("body")) or ""
-        chat_guid, chat_identifier, sender = self._resolve_chat_and_sender(payload, record)
-        session_chat_id = chat_guid or chat_identifier
-        is_group = bool(record.get("isGroup")) or (";+;" in (chat_guid or ""))
-        # Mention gate BEFORE the attachment downloads: an unmentioned group message must not
-        # pull every attachment through the REST API only to be dropped.
-        # A captionless voice memo can match only once transcribed (opt-in, #102330).
-        spoken = (is_group and self.require_mention and not text and voice_mention_gate_enabled(self.config.extra)
-                  and any(map(_is_voice_attachment, record.get("attachments") or ())))
-        if is_group and self.require_mention and not spoken:
-            if not self._message_matches_mention_patterns(text):
-                logger.debug("[bluebubbles] ignoring group message (require_mention=true, no mention pattern matched)")
-                return _ok()
-            text = self._clean_mention_text(text)
-        chat_type = "group" if is_group else "dm"
-        # The fetch spends the server password and disk on a sender-chosen file: only the gateway's explicit
-        # True permits it. The message still dispatches so the runner applies denial/pairing.
-        has_attachments = bool(record.get("attachments"))
-        media_urls, media_types, msg_type, voice_paths = [], [], MessageType.TEXT, []
-        if has_attachments and await authorization_ready(self) and self._is_sender_authorized(sender, chat_type, session_chat_id) is True:
-            media_urls, media_types, msg_type, voice_paths = await self._collect_attachments(record)
-        # Only the memo's audio enters gate STT; a rejected envelope's other files are deleted with it.
-        if spoken and not await spoken_mention_clips(
-                voice_paths, self._mention_patterns, adapter=self, source=self.build_source(
-                    chat_id=session_chat_id, chat_name=chat_identifier or sender, chat_type="group",
-                    user_id=sender, user_name=sender, chat_id_alt=chat_identifier)):
-            for path in set(media_urls) - set(voice_paths):
-                with suppress(OSError):
-                    os.remove(path)
-            logger.debug("[bluebubbles] ignoring group voice memo (require_mention=true, no wake word spoken)")
+        message_id = self._value(record.get("guid"), record.get("messageGuid"), record.get("id"))
+        # A routing-only update can complete a retained message after hydration failed.
+        if (self._is_receipt_only_update(event_type, record)
+                and not self._has_pending_inbound_content(message_id)):
             return _ok()
-        if spoken:  # speech admitted it: a photo/PDF beside the memo must not demote its audio out of STT
-            msg_type = MessageType.VOICE
-        if not text and (media_urls or has_attachments):
-            text = "(attachment)"
-        if not sender or not (chat_guid or chat_identifier) or not text:
-            return web.json_response({"error": "missing message fields"}, status=400)
-        source = self.build_source(chat_id=session_chat_id, chat_name=chat_identifier or sender,
-                                   chat_type=chat_type, user_id=sender, user_name=sender,
-                                   chat_id_alt=chat_identifier)
-        event = MessageEvent(
-            text=text, message_type=msg_type, source=source, raw_message=payload,
-            message_id=self._value(record.get("guid"), record.get("messageGuid"), record.get("id")),
-            reply_to_message_id=self._value(record.get("threadOriginatorGuid"), record.get("associatedMessageGuid")),
-            media_urls=media_urls, media_types=media_types)
-        task = asyncio.create_task(self.handle_message(event))
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
-        # Fire-and-forget read receipt, only for senders the runner admits: BlueBubbles runs on the owner's
-        # own Apple ID, so a "Read" to a stranger comes from the owner (#149024).
-        if (self.send_read_receipts and session_chat_id
-                and self._is_sender_authorized(sender, chat_type, session_chat_id) is True):
-            asyncio.create_task(self.mark_read(session_chat_id))
-        return _ok()
+        return await self._process_inbound(payload, record, message_id)
 
 
 # --- Plugin hooks (registered via register(ctx) below) ---

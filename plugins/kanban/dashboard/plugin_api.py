@@ -39,7 +39,7 @@ from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_diagnostics as kd
 from hermes_cli.kanban_db import KANBAN_ATTACHMENT_MAX_BYTES, _collision_free_path, _safe_attachment_name
 
-from plugins.kanban.dashboard.minutes import worker_minutes
+from plugins.kanban.dashboard.minutes import dashboard_preferences, worker_minutes
 
 log = logging.getLogger(__name__)
 
@@ -1240,16 +1240,10 @@ def _load_config_or_empty() -> dict:
         return {}
 
 
-def _dashboard_preferences() -> dict:
-    dashboard = _load_config_or_empty().get("dashboard")
-    kanban = dashboard.get("kanban") if isinstance(dashboard, dict) else None
-    return kanban if isinstance(kanban, dict) else {}
-
-
 @router.get("/config")
 def get_config():
     """Kanban dashboard preferences from the ``dashboard.kanban`` config section."""
-    k_cfg = _dashboard_preferences()
+    k_cfg = dashboard_preferences(_load_config_or_empty())
     return {
         "default_tenant": k_cfg.get("default_tenant") or "",
         "lane_by_profile": bool(k_cfg.get("lane_by_profile", True)),
@@ -1355,7 +1349,7 @@ def get_assignees(board: Optional[str] = Query(None)):
 @coalesced_read
 def _read_worker_minutes(board: str, runs: list[int], detail: bool):
     with _board_conn(board) as (slug, conn):
-        show_files = detail and _dashboard_preferences().get("show_progress_files") is True
+        show_files = detail and dashboard_preferences(_load_config_or_empty()).get("show_progress_files") is True
         return worker_minutes(conn, slug or board, runs, detail=detail, show_files=show_files)
 
 

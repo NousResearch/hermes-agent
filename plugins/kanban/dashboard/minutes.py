@@ -45,6 +45,12 @@ _PRIVATE_DIR = re.compile(r"(?i)(?:^|/)(?:\.\.|\.ssh|\.aws|\.gnupg|\.kube|\.conf
 _FAILED_TEST = re.compile(r"(?im)^[ \t]*(?:FAIL|FAILED)[ \t]+([^\s:]+)")
 
 
+def dashboard_preferences(config: dict) -> dict:
+    dashboard = config.get("dashboard")
+    kanban = dashboard.get("kanban") if isinstance(dashboard, dict) else None
+    return kanban if isinstance(kanban, dict) else {}
+
+
 def _basename(value: object) -> str | None:
     if not isinstance(value, str) or len(value) > 4096 or any(c in value for c in ("\n", "\r", "\0", "://")):
         return None

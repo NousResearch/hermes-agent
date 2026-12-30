@@ -147,6 +147,71 @@ class TestCreateAndRead:
         assert rev["has_tracked_changes"] is False
         assert rev["comments"] is False
 
+    @pytest.mark.parametrize(("tag", "key"), [
+        ("moveFrom", "moves"), ("moveTo", "moves"),
+        ("pPrChange", "format_changes"), ("tblPrChange", "format_changes"),
+        ("numberingChange", "format_changes"), ("cellMerge", "format_changes"),
+    ])
+    def test_revisions_detects_moves_and_property_changes(
+            self, tmp_path: Path, tag: str, key: str):
+        from lxml import etree
+        doc = Document()
+        para = doc.add_paragraph("text")
+        table = doc.add_table(rows=1, cols=1)
+        parent = {"moveFrom": para._p, "moveTo": para._p,
+                  "pPrChange": para._p.get_or_add_pPr(),
+                  "tblPrChange": table._tbl.tblPr,
+                  "numberingChange": para._p.get_or_add_pPr().get_or_add_numPr(),
+                  "cellMerge": table.cell(0, 0)._tc.get_or_add_tcPr()}[tag]
+        mark = etree.SubElement(parent, q(tag))
+        mark.set(q("id"), "1")
+        mark.set(q("author"), "Editor")
+        if tag.startswith("move"):
+            etree.SubElement(etree.SubElement(mark, q("r")), q("t")).text = "moved"
+        elif tag.endswith("PrChange"):
+            etree.SubElement(mark, q(tag.removesuffix("Change")))
+        path = tmp_path / f"{tag}.docx"
+        doc.save(str(path))
+
+        rev = run("docx_read.py", str(path), "--revisions")
+        assert rev["has_tracked_changes"] is True
+        assert rev[key] is True
+
+    @pytest.mark.parametrize(("tag", "key"), [
+        ("customXmlInsRangeStart", "insertions"),
+        ("customXmlDelRangeStart", "deletions"),
+        ("customXmlMoveFromRangeStart", "moves"),
+        ("customXmlMoveToRangeStart", "moves"),
+    ])
+    def test_revisions_detects_tracked_content_controls(
+            self, tmp_path: Path, tag: str, key: str):
+        from lxml import etree
+        doc = Document()
+        para = doc.add_paragraph("text")
+        sdt = wrap_in_content_control(para)
+        start = etree.Element(q(tag))
+        start.set(q("id"), "1")
+        start.set(q("author"), "Editor")
+        sdt.addprevious(start)
+        end = etree.Element(q(tag.removesuffix("Start") + "End"))
+        end.set(q("id"), "1")
+        sdt.addnext(end)
+        path = tmp_path / f"{tag}.docx"
+        doc.save(str(path))
+
+        rev = run("docx_read.py", str(path), "--revisions")
+        assert rev["has_tracked_changes"] is True
+        assert rev[key] is True
+
+    def test_revisions_ignores_untracked_content_control(self, tmp_path: Path):
+        doc = Document()
+        wrap_in_content_control(doc.add_paragraph("text"))
+        path = tmp_path / "untracked-sdt.docx"
+        doc.save(str(path))
+
+        rev = run("docx_read.py", str(path), "--revisions")
+        assert rev["has_tracked_changes"] is False
+
     def test_text_includes_nested_tables_and_header_variants(self, workdir: Path):
         path = workdir / "nested-and-headers.docx"
         doc = Document()
@@ -260,6 +325,15 @@ W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 def q(tag: str) -> str:
     return f"{{{W}}}{tag}"
+
+
+def wrap_in_content_control(para):
+    """Move a paragraph into a new w:sdt and return the w:sdt."""
+    from lxml import etree
+    sdt = etree.Element(q("sdt"))
+    para._p.addprevious(sdt)
+    etree.SubElement(sdt, q("sdtContent")).append(para._p)
+    return sdt
 
 
 def run_raw(script: str, *args: str):

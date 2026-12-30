@@ -43,7 +43,9 @@ Key facts the script relies on:
 Not handled by the script (detected by `docx_read.py --revisions` but
 left alone): paragraph-mark revisions (`w:rPr/w:ins` on `w:pPr`), table
 row insertions/deletions (`w:trPr/w:ins`), format-change records
-(`w:rPrChange`, `w:pPrChange`), and moves (`w:moveFrom`/`w:moveTo`).
+(`w:rPrChange`, `w:pPrChange` and the table/section `*PrChange`), and
+moves (`w:moveFrom`/`w:moveTo`). `--revisions` reports them under
+`insertions`/`deletions`, `format_changes` and `moves`.
 Moves are rare from typical editors; if present, treat the file with
 Word itself rather than guessing.
 

@@ -168,9 +168,8 @@ def save_retry_prerun_script(job_id: str, script_result: tuple, *, job: dict,
                           tmp_prefix=".retry_script_", mode=0o600)
         _secure_file(path)
         return True
-    except Exception as exc:
-        logger.warning("Job '%s': could not save pre-run script output for re-run: %s",
-                       job_id, exc)
+    except Exception:
+        logger.exception("Job '%s': could not save pre-run script output for re-run", job_id)
         return False
 
 

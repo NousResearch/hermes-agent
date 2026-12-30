@@ -369,6 +369,36 @@ def test_renamed_copy_must_match_its_history_and_recalled_agent_cannot_prepare(a
     )
 
 
+def test_a_normal_clone_of_an_agent_is_recalled_but_has_no_setup(agent):
+    from hermes_cli.marketplace.install import installed_agents
+    from tools import skill_revocation
+
+    skill = agent.beta / "skills" / "sketch" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: sketch\ndescription: Draws.\n---\nDraw.\n")
+    (agent.beta / ".market-ownership.json").unlink()
+    lifecycle.record_install(agent.beta, agent.beta)
+    mine = agent.beta / "skills" / "mine" / "SKILL.md"
+    mine.parent.mkdir()
+    mine.write_text("---\nname: mine\ndescription: Mine.\n---\nMine.\n")
+    made = agent.client.post(
+        "/api/profiles", json={"name": "gamma", "clone_from": "beta"}, headers=agent.owner
+    )
+    assert made.status_code == 200, made.text
+    clone = agent.beta.parent / "gamma"
+    assert [row["name"] for row in installed_agents()] == ["beta"]
+    status = agent.client.get(
+        SETUP, params={**COPY, "name": "gamma"}, headers=agent.owner
+    )
+    assert status.status_code == 404
+    cache = agent.launch / "cache" / "agent-catalog.json"
+    cache.parent.mkdir(exist_ok=True)
+    cache.write_text('{"entries": [], "removed": [{"name": "illustrator"}]}')
+    for home in (agent.beta, clone):
+        blocked = skill_revocation.installed_notices(home)
+        assert set(blocked) == {home / "skills" / "sketch"}
+
+
 def test_legacy_setup_keeps_disclosures_without_inventing_authority(daemon, updates):
     (daemon.beta / "profile.yaml").write_text(
         json.dumps(

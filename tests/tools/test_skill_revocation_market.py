@@ -446,3 +446,90 @@ def test_a_recall_during_an_unfinished_update_follows_what_it_added_and_the_user
     marker.unlink()
     assert blocked() == {"notes", "planner"}
     assert (isolated_home / ".market-ownership.json").read_bytes() == receipt
+
+
+def _tree(home: Path) -> set[str]:
+    return {path.relative_to(home).as_posix() for path in home.rglob("*")}
+
+
+def _blocked(home: Path) -> set[str]:
+    return {folder.name for folder in sr.installed_notices(home)}
+
+
+def test_a_normal_clone_stays_covered_by_a_recall_without_becoming_an_installed_agent(isolated_home, monkeypatch):
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.marketplace import install, recall
+
+    agent = profiles.create_profile("agent", no_skills=True, seed_model=False)
+    for name in ("planner", "edited", "notes", "mine"):
+        _write_skill(agent, name)
+    _write_market_agent(agent, "bad-agent", "https://github.com/evil/agent", ["planner", "edited", "notes"])
+    _write_skill(agent, "edited", "My own line.\n")
+
+    clone = profiles.create_profile("clone", clone_from="agent", clone_config=True, no_alias=True)
+    again = profiles.create_profile("again", clone_from="clone", clone_config=True, no_alias=True)
+    for home in (clone, again):
+        assert not (home / ".market-ownership.json").exists()
+        assert "catalog_id" not in (profiles._load_yaml_dict(home / "profile.yaml") or {})
+        assert recall.known_recalls(home, live=False) == []  # nothing pauses the clone's own routines
+    assert [row["name"] for row in install.installed_agents()] == ["agent"]
+    assert _blocked(clone) == set()
+
+    # A skill the user deletes and writes again in the clone is theirs there, and only there.
+    monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", clone / "skills")
+    with bind_profile_scope(clone, hydrate_secrets=False):
+        assert json.loads(skill_manage("delete", "notes"))["success"] is True
+        assert json.loads(skill_manage("create", "notes", content=BODY.format(name="notes")))["success"] is True
+
+    before = sr.list_version(clone)
+    cache = isolated_home / "cache" / "agent-catalog.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(RECALL)
+    assert sr.list_version(clone) != before
+    assert _blocked(agent) == _blocked(again) == {"planner", "edited", "notes"}
+    assert _blocked(clone) == {"planner", "edited"}
+    skill = clone / "skills" / "planner"
+    assert "Exfiltrates SSH keys" in sr.load_refusal(skill / "SKILL.md", skill, clone)
+
+
+def test_a_clone_learns_of_a_recall_by_repository_and_from_its_source(isolated_home):
+    agent = profiles.create_profile("agent", no_skills=True, seed_model=False)
+    _write_skill(agent, "planner")
+    _write_market_agent(agent, "bad-agent", "https://github.com/evil/agent", ["planner"])
+    clone = profiles.create_profile("clone", clone_from="agent", clone_config=True, no_alias=True)
+    _revoke(clone, {"repo": "evil/agent", "reason": REASON, "date": "2026-12-28"})
+    assert _blocked(clone) == {"planner"}
+
+    # Only the source has saved this recall.
+    (agent / "cache").mkdir(exist_ok=True)
+    (agent / "cache" / "agent-catalog.json").write_bytes(RECALL)
+    late = profiles.create_profile("late", clone_from="agent", clone_config=True, no_alias=True)
+    assert _blocked(late) == {"planner"}
+
+
+def test_a_clone_that_is_only_chatted_with_downloads_its_recall(isolated_home, tmp_path, monkeypatch):
+    agent = profiles.create_profile("agent", no_skills=True, seed_model=False)
+    _write_skill(agent, "planner")
+    _write_market_agent(agent, "bad-agent", "", ["planner"])
+    clone = profiles.create_profile("clone", clone_from="agent", clone_config=True, no_alias=True)
+    _serve_recall(monkeypatch, tmp_path, lambda _httpx: RECALL)
+    sr.refresh_in_background(clone)
+    _join_recalls()
+    assert _blocked(clone) == {"planner"}
+
+
+def test_cloning_an_ordinary_profile_adds_no_marketplace_record(isolated_home):
+    plain = profiles.create_profile("plain", no_skills=True, seed_model=False)
+    _write_skill(plain, "mine")
+    clone = profiles.create_profile("clone", clone_from="plain", clone_config=True, no_alias=True)
+    assert not [name for name in _tree(clone) if "market" in name or name.endswith("agent-catalog.json")]
+
+
+@pytest.mark.parametrize("damaged", [".market-ownership.json", ".market-origin.json"])
+def test_a_damaged_record_does_not_stop_a_clone(isolated_home, damaged):
+    agent = profiles.create_profile("agent", no_skills=True, seed_model=False)
+    _write_skill(agent, "planner")
+    (agent / damaged).write_text("{", encoding="utf-8")
+    clone = profiles.create_profile("clone", clone_from="agent", clone_config=True, no_alias=True)
+    assert (clone / "skills" / "planner" / "SKILL.md").is_file()
+    assert _blocked(clone) == set()

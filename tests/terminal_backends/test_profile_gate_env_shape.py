@@ -1,8 +1,12 @@
 """A profile gate is a PLATFORM prefix plus a gate-shaped suffix; an operator's own variable that
 merely contains ``_ALLOWED_`` is script data and must survive the routed-child strip (#119539)."""
 
+import json
 import os
+import subprocess
+import sys
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -303,3 +307,151 @@ def test_unreachable_config_backend_stops_no_child(tmp_path, monkeypatch):
     assert asked == []
     assert "CORP_CRED" not in strip_launch_profile_env(dict(os.environ), other)
     assert asked
+
+
+@pytest.mark.parametrize("held_by", ["raw-cache", "last-good", "earlier-child"])
+@pytest.mark.parametrize("failure", ["unparsable", "unavailable"])
+def test_launch_config_that_fails_counts_as_this_process_last_read_it(tmp_path, monkeypatch, failure, held_by):
+    """No good backup, but some earlier read in this process succeeded, not necessarily one for a child."""
+    from hermes_cli import config as config_module, config_effective
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_cli.config_store import ConfigStore
+
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: CORP_CRED\n", "model: {}\n")
+    monkeypatch.setenv("CORP_CRED", "launch")
+    config = tmp_path / ".hermes" / "config.yaml"
+    if held_by == "earlier-child":
+        strip_launch_profile_env(dict(os.environ), other)
+    else:
+        load_user_config_effective(config, allow_backup=False)
+    if held_by != "raw-cache":  # as after a config write
+        config_module._RAW_CONFIG_CACHE.clear()
+    if held_by != "last-good":
+        config_effective._LAST_GOOD_USER_RAW.clear()
+    if failure == "unparsable":
+        config.write_text("providers: [unclosed\n", encoding="utf-8")
+    else:
+        def read(*args, **kwargs):
+            raise ConfigBackendUnavailable("plane down")
+        monkeypatch.setattr(ConfigStore, "read", read)
+    assert "CORP_CRED" not in strip_launch_profile_env(dict(os.environ), other)
+
+
+def test_unreadable_backup_directory_stops_no_child(tmp_path, monkeypatch):
+    """The backups count as absent then; what the process read before still applies."""
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: CORP_CRED\n", "model: {}\n")
+    monkeypatch.setenv("CORP_CRED", "launch")
+    strip_launch_profile_env(dict(os.environ), other)
+    (tmp_path / ".hermes" / "config.yaml").write_text("providers: [unclosed\n", encoding="utf-8")
+    backups = tmp_path / ".hermes" / "backups" / "config"
+    backups.mkdir(parents=True, exist_ok=True)
+    real = Path.iterdir
+
+    def iterdir(path):
+        if path == backups:
+            raise PermissionError(13, "denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    assert "CORP_CRED" not in strip_launch_profile_env(dict(os.environ), other)
+
+
+@pytest.mark.parametrize("launch_ref, other_ref", [
+    ("${KEY_SLOT}", "${env:KEY_SLOT}"), ("${env:KEY_SLOT}", "${KEY_SLOT}"), ("${KEY_SLOT}", "${ KEY_SLOT }"),
+    ("${KEY_SLOT}", "${env: KEY_SLOT}")])
+def test_shared_pointer_counts_in_every_spelling(tmp_path, monkeypatch, launch_ref, other_ref):
+    config = "providers:\n  corp:\n    api_key_env: \"CORP_%s\"\n"
+    other = _two_homes(tmp_path, monkeypatch, config % launch_ref, config % other_ref)
+    monkeypatch.setenv("KEY_SLOT", "CRED")
+    monkeypatch.setenv("CORP_CRED", "container")
+    assert strip_launch_profile_env(dict(os.environ), other).get("CORP_CRED") == "container"
+
+
+@pytest.mark.parametrize("slot, changed, shared", [
+    ("KEY_SLOT", {"KEY_SLOT": "OTHER_CRED"}, True),
+    ("DISCORD_ALLOWED_CHANNELS", {}, True),
+    ("USER", {"USER": "someone"}, False),
+], ids=["callers-own-base", "slot-is-a-gate", "process-wide-name"])
+def test_pointer_is_read_from_the_childs_environment(tmp_path, monkeypatch, slot, changed, shared):
+    """The slot names CORP_CRED only in this process: the child gets another value, or no slot at all."""
+    pointer = "providers:\n  corp:\n    api_key_env: ${" + slot + "}\n"
+    launch = pointer if shared else "providers:\n  corp:\n    api_key_env: CORP_CRED\n"
+    other = _two_homes(tmp_path, monkeypatch, launch, pointer)
+    monkeypatch.setenv(slot, "CORP_CRED")
+    monkeypatch.setenv("CORP_CRED", "launch")
+    monkeypatch.setenv("OTHER_CRED", "kept")
+    env = strip_launch_profile_env({**os.environ, **changed}, other)
+    assert "CORP_CRED" not in env
+    assert env.get("OTHER_CRED") == "kept"
+
+
+def test_key_the_administrators_dotenv_supplies_stays(tmp_path, monkeypatch):
+    from hermes_cli import env_loader
+
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: ORG_CRED\n", "model: {}\n")
+    monkeypatch.setattr(env_loader, "managed_dotenv_keys", lambda: {"ORG_CRED"})
+    monkeypatch.setenv("ORG_CRED", "policy")
+    assert strip_launch_profile_env(dict(os.environ), other).get("ORG_CRED") == "policy"
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_pointer_reads_a_process_wide_name_the_administrator_sets(tmp_path, monkeypatch, shared):
+    """The child keeps that name, so it counts for the target's pointer too."""
+    from hermes_cli import env_loader
+
+    pointer = "providers:\n  corp:\n    api_key_env: ${USER}_CRED\n"
+    literal = "  same:\n    api_key_env: SHARED_CRED\n"
+    other = _two_homes(tmp_path, monkeypatch, pointer + literal if shared else "providers:\n" + literal, pointer)
+    monkeypatch.setattr(env_loader, "managed_dotenv_keys", lambda: {"USER"})
+    monkeypatch.setenv("USER", "SHARED")
+    monkeypatch.setenv("SHARED_CRED", "container")
+    assert strip_launch_profile_env(dict(os.environ), other).get("SHARED_CRED") == "container"
+
+
+def test_bridged_slot_the_child_loses_keeps_no_key(tmp_path, monkeypatch):
+    from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest
+
+    other = _two_homes(tmp_path, monkeypatch, _SLOT_CONFIG, _SLOT_CONFIG)
+    monkeypatch.setenv("KEY_SLOT", "CORP_CRED")
+    monkeypatch.setenv(BRIDGED_ENV_MARKER_PREFIX + "KEY_SLOT", bridged_env_digest("CORP_CRED"))
+    monkeypatch.setenv("CORP_CRED", "launch")
+    assert not {"KEY_SLOT", "CORP_CRED"} & set(strip_launch_profile_env(dict(os.environ), other))
+
+
+_HELD_MODULE_CHILD = """
+import importlib, json, sys
+import hermes_cli.config
+module, name, other = sys.argv[1:]
+del sys.modules["hermes_cli.home_layout"]  # the older config module did not load it
+delattr(importlib.import_module(module), name)
+from terminal_backends.local import gateway_child_env, served_profile_child_env
+worker = served_profile_child_env(target_home=other, inherit_credentials=True)
+print(json.dumps([env.get("OPERATOR_DATA") for env in (worker, gateway_child_env(other))]))
+"""
+
+
+@pytest.mark.parametrize("module, name", [
+    ("hermes_cli.config_home", "MANAGED_REQUIRED_SUBDIRS"), ("hermes_cli.home_data_layout", "PROXY_TOKEN_FILE")])
+def test_process_holding_modules_from_before_an_update_still_builds_children(tmp_path, monkeypatch, module, name):
+    """An update replaced the checkout under a running process: a module it loaded earlier lacks a name the
+    launch-config rule imports. Children start without the rule, as before it existed."""
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: CORP_CRED\n", "model: {}\n")
+    done = subprocess.run(
+        [sys.executable, "-c", _HELD_MODULE_CHILD, module, name, str(other)], cwd=Path(__file__).parents[2],
+        env={**os.environ, "OPERATOR_DATA": "kept", "CORP_CRED": "launch"},
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == ["kept", "kept"]
+
+
+def test_held_config_reader_with_an_older_signature_stops_no_child(tmp_path, monkeypatch):
+    from hermes_cli import config
+
+    other = _two_homes(tmp_path, monkeypatch, "providers:\n  corp:\n    api_key_env: CORP_CRED\n", "model: {}\n")
+    monkeypatch.setenv("CORP_CRED", "launch")
+    monkeypatch.setenv("OPERATOR_DATA", "kept")
+    real = config._read_raw_config_impl
+    monkeypatch.setattr(config, "_read_raw_config_impl",
+                        lambda *, want_deepcopy, warn=True: real(want_deepcopy=want_deepcopy, warn=warn))
+    assert strip_launch_profile_env(dict(os.environ), other).get("OPERATOR_DATA") == "kept"

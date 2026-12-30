@@ -1,6 +1,7 @@
 """Local execution environment — spawn-per-call with session snapshot."""
 
 import contextlib
+import functools
 import logging
 import ntpath
 import os
@@ -34,7 +35,6 @@ from hermes_cli.process_identity import own_process_groups, release_process_grou
 from gateway import systemd_scope
 from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
-from terminal_backends.launch_config_names import launch_config_residue
 from terminal_backends.sibling_restart import building_restart_environment, restart_environment
 from terminal_backends.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
@@ -46,6 +46,10 @@ from terminal_backends.local_env_policy import (
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_git_repo_location_env, strip_profile_gate_env,
     strip_supervised_process_identity)
+try:
+    from terminal_backends.launch_config_names import launch_config_residue
+except (ImportError, AttributeError):  # modules held from before an update lack a name it needs (_launch_config_residue)
+    launch_config_residue = None
 from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
@@ -737,16 +741,37 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
         set(load_env_file(launch_home / ".env")) | set(launch_dotenv_keys())
         | (set(TERMINAL_CONFIG_ENV_MAP.values()) if bridged_terminal else set()) | set(source_supplied_names())
         if not is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
-    if not building_restart_environment():  # a gateway keeps them and reads neither config (``sibling_restart``)
-        residue_names |= launch_config_residue(
-            {k.upper() for k in env} - managed_names - residue_names, launch_home, Path(target))
     drop_bridge_markers(env)  # the LAUNCH profile's YAML values and their markers, never the target's
     for key in [k for k in env if k.upper() in residue_names]:
         del env[key]
     # Authorization gates are the one residue a name list cannot see: a unit-file ``Environment=``
     # or an operator export never appears in the launch ``.env``, the secret scrub ignores
     # non-credentials, and the target's own ``.env`` rarely defines the key to overwrite it (#113270).
-    return strip_profile_gate_env(env)
+    strip_profile_gate_env(env)
+    if not building_restart_environment():  # a gateway keeps them and reads neither config (``sibling_restart``)
+        named = _launch_config_residue(env, managed_names, launch_home, Path(target))
+        for key in [k for k in env if k.upper() in named]:
+            del env[key]
+    return env
+
+
+def _launch_config_residue(env: dict, managed_names: set[str], launch_home: Path, target: Path) -> set[str]:
+    """:func:`launch_config_residue`, or nothing in a process that holds modules from before an update which
+    the rule cannot work with (a missing name, an older signature): its children start with what they got
+    before the rule existed, until it restarts."""
+    try:
+        if launch_config_residue is not None:
+            return launch_config_residue(env, managed_names, launch_home, target)
+        _warn_rule_skipped("not importable")
+    except (ImportError, AttributeError, TypeError) as exc:
+        _warn_rule_skipped(str(exc))
+    return set()
+
+
+@functools.lru_cache(maxsize=8)  # once per reason, not for every child
+def _warn_rule_skipped(reason: str) -> None:
+    logger.warning("Credentials the launch profile's config.yaml names stay in another profile's child process "
+                   "until Hermes restarts: %s", reason)
 
 
 def restore_managed_env(env: dict) -> dict:

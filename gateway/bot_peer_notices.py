@@ -3,18 +3,44 @@
 A bot peer reads every message in its chat as a new inbound turn, so a runtime-written notice (busy
 ack, redirect, status, progress, warnings, failure copy, delegation failures) sent to it starts a
 turn there, whose reply starts one here. The model's own reply is the only thing a bot peer gets.
+A webhook turn that replies as a GitHub comment follows the same rule: retry notices and raw provider
+errors (hostnames, account names, request IDs) would be published on the PR.
 Every automatic-notice egress asks ``automatic_notices_allowed``; none re-derives the rule.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Awaitable, Optional
+
+from agent.i18n import t
+from gateway.session_context import turn_replies_on_github
 
 
 def automatic_notices_allowed(source: Any) -> bool:
     """False when the message came from a known bot (``SessionSource.is_bot``, a bool: the platform's
-    bot flag or the adapter's ``bot_users`` opt-in). Anything but a real ``True`` is not a known bot."""
-    return getattr(source, "is_bot", False) is not True
+    bot flag or the adapter's ``bot_users`` opt-in), or when the running turn replies on GitHub.
+    Anything but a real ``True`` is not a known bot."""
+    return getattr(source, "is_bot", False) is not True and not turn_replies_on_github()
+
+
+def public_failure_notice(event: Any = None) -> str:
+    """The one line a failed turn posts on GitHub, so its author is not left waiting for a review;
+    ``""`` for every other turn. The cause stays in the gateway log."""
+    return t("gateway.errors.public_run_failed") if turn_replies_on_github(event) else ""
+
+
+def mark_public_followup(event: Any, adapter: Any) -> None:
+    """A follow-on turn (background completion, goal, heartbeat) names no destination, but its reply goes
+    where the chat's signed delivery went: record a GitHub one so the turn is held to the same rule."""
+    if (event.source.platform.value == "webhook" and event.webhook_delivery_platforms() is None
+            and adapter is not None and adapter.replies_on_github(event.source.chat_id)):
+        event.set_webhook_delivery_platforms("github_comment")
+
+
+async def public_error_reply(error_copy: Awaitable[Optional[str]]) -> Optional[str]:
+    """The reply to a turn that raised: *error_copy*, or the neutral line on a public PR."""
+    reply = await error_copy
+    return public_failure_notice() or reply
 
 
 def is_exhausted_empty_terminal(result: dict, text: str) -> bool:
@@ -41,6 +67,25 @@ def runtime_copy_withheld(source: Any, result: dict, text: str) -> bool:
         bool(result.get("failed")) or text == "(empty)" or is_exhausted_empty_terminal(result, text))
 
 
+def _public_runtime_copy(result: dict, text: str) -> bool:
+    """Whether a GitHub reply's ``text`` is the runtime's: also a cut-off turn's own explanation. Answer text
+    the model wrote before the cut-off, and its summary at the iteration limit, stay the reply."""
+    from agent.turn_failure_copy import kept_answer_text
+
+    return (any(result.get(key) for key in ("failed", "interrupted", "compression_deferred", "proxy_error"))
+            or bool(result.get("partial")) and not kept_answer_text(result)
+            or text == "(empty)" or is_exhausted_empty_terminal(result, text) or _is_missing_summary(text))
+
+
+def _is_missing_summary(text: str) -> bool:
+    """The iteration limit's own copy, sent when the model gave no summary; the turn is not marked failed."""
+    from agent.chat_completion_helpers import _EMPTY_SUMMARY_RESPONSE
+    from agent.turn_failure_copy import site_copy
+
+    before, after = site_copy("max_iterations_no_summary", limit="\0").split("\0")
+    return text == _EMPTY_SUMMARY_RESPONSE or (text.startswith(before) and text.endswith(after))
+
+
 def present_reply(source: Any, result: dict, text: str) -> tuple[str, str]:
     """What ``source`` (the author this reply answers) is shown for ``text``: ``(words, media)``.
 
@@ -49,14 +94,16 @@ def present_reply(source: Any, result: dict, text: str) -> tuple[str, str]:
     exact attachment-tag suffix the runner auto-appended (``auto_media_suffix``, recorded at append
     time): it is split off by that provenance before classifying, so a runtime notice stays one under
     an attachment, and kept so the files are still delivered. A bot gets no runtime copy (a failed
-    turn's attachments are dropped too, as on every failed turn); a human gets the localized empty-turn
-    notice. The agent result is never changed.
+    turn's attachments are dropped too, as on every failed turn), a GitHub PR one neutral line instead; a human
+    gets the localized empty-turn notice. The agent result is never changed.
     """
     media = str(result.get("auto_media_suffix") or "")
     if media and text.endswith(media):
         text = text[: -len(media)]
     else:
         media = ""
+    if text.strip() and (public := public_failure_notice()):
+        return (public, "") if _public_runtime_copy(result, text) else (text, media)
     if runtime_copy_withheld(source, result, text):
         return "", "" if result.get("failed") else media
     if media:
@@ -84,8 +131,6 @@ def present_empty_turn(agent_result: dict, response: str) -> str:
     earlier commentary may already be on screen. The agent result is untouched because cron, memory
     and API status match on its canonical text.
     """
-    from agent.i18n import t
-
     exhausted = is_exhausted_empty_terminal(agent_result, response)
     if not exhausted and response != "(empty)":
         return response

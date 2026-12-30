@@ -40,14 +40,15 @@ async def _until(predicate):
     await async_wait_until(predicate, timeout=3.0, interval=0.01)
 
 
-def _drive(cli, script):
+def _drive(cli, script, *, expose_input_area=True):
     from prompt_toolkit.application import Application
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.layout import Layout
     from prompt_toolkit.output import DummyOutput
 
     editor = cli._tui_build_input_area()
-    cli._input_area = editor
+    if expose_input_area:
+        cli._input_area = editor
 
     async def run():
         with create_pipe_input() as pipe:
@@ -135,6 +136,18 @@ def test_right_with_a_draft_moves_the_caret_as_before(cli):
         await _until(lambda: editor.buffer.cursor_position == 1)
         assert editor.text == "ab"
     _drive(cli, script)
+
+
+def test_right_with_a_draft_moves_the_caret_without_a_stored_composer_handle(cli):
+    # Production builds the layout without exposing cli._input_area: the painted-suggestion filter
+    # must still see the focused composer's draft, or Right is swallowed while a suggestion waits.
+    async def script(pipe, editor):
+        editor.buffer.text = "ab"
+        editor.buffer.cursor_position = 0
+        pipe.send_text("\x1b[C")
+        await _until(lambda: editor.buffer.cursor_position == 1)
+        assert editor.text == "ab"
+    _drive(cli, script, expose_input_area=False)
 
 
 def test_esc_hides_it_until_the_next_turn_and_still_primes_browse(cli, state):

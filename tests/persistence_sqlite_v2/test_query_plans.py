@@ -90,6 +90,15 @@ def provider_statements() -> tuple[sql_registry.Statement, ...]:
     return tuple(s for s in sql_registry.all_statements() if is_provider_module(s.module))
 
 
+def test_discovery_imports_every_provider_module():
+    assert set(v2.provider_modules()) <= set(MODULES)
+    for name in ("persistence.sqlite_v2._lineage", "persistence.sqlite_v2._usage_buffer",
+                 "persistence.sqlite_v2.projections.rollup", "persistence.sqlite_v2.conversation.sessions"):
+        assert name in MODULES
+    declaring = {s.module for s in provider_statements()}
+    assert declaring and declaring <= set(MODULES)
+
+
 def test_every_provider_statement_is_well_formed():
     statements = provider_statements()
     assert {"lineage.resolve", "lineage.chain", "usage.buffer.flush", "health.probe"} <= {s.name for s in statements}
@@ -538,6 +547,22 @@ def test_every_registered_statement_passes_the_plan_gate_in_all_four_states(name
     assert not findings, f"{name} ({statement.module}): {findings}"
 
 
+# The backfill's probe and UPDATE walk the partial index of unowned origin rows (P2 row E1), never the table: their
+# declared expect (``SCAN session_origins``) matches either path, so the index is pinned here, in every state. A pin
+# naming ``USING INDEX`` also takes ``USING COVERING INDEX`` of the same index (SQLite 3.44.6 reads the UPDATE's walk
+# covering, 3.53.1 does not): the same access, never worse; the table scan, another index or an automatic one fails.
+@pytest.mark.parametrize("name, access", [
+    ("sessions.backfill_owners.probe", "SCAN session_origins USING COVERING INDEX sc4_origins_unowned"),
+    ("sessions.backfill_owners", "SCAN session_origins USING INDEX sc4_origins_unowned"),
+])
+def test_the_owner_backfill_walks_the_unowned_origins_index_in_all_four_states(name: str, access: str,
+                                                                              planners: dict[str, Planner]):
+    accepted = {access, access.replace(" USING INDEX ", " USING COVERING INDEX ")}
+    for state in STATES:
+        own, _ = planners[state].plan(sql_registry.get(name).sql)
+        assert accepted & set(own), f"{name} in {state}: {own}"
+
+
 _TREE = re.compile(r"^(?:[|`]--|\|  |   )+")
 
 
@@ -802,6 +827,28 @@ def test_the_audit_holds_the_whole_package_but_migrate():
     assert not is_provider_module("persistence.sqlite_v2.migrate._fwd_plan")
     assert not is_provider_module("persistence.sqlite.conversation")
     assert not is_provider_module("tests.persistence_sqlite_v2.test_query_plans")
+
+
+def test_registered_reads_of_the_implemented_core_run_audited(tmp_path: Path):
+    # The shared helpers every repository reads through execute only registered statements.
+    from persistence.sqlite_v2 import _lineage
+    from persistence.sqlite_v2.projections import rollup
+
+    seeded = _fresh_store(tmp_path / "store")
+    seed_store(seeded, sessions=12)
+    holder = StoreHolder(seeded / "state.db")
+    try:
+        drain_unregistered()
+        with holder.read(snapshot=True) as conn:
+            assert _lineage.resolve_session_id(conn, "s0005") == "s0005"
+            assert _lineage.lineage_session_ids(conn, "s0005") == ("s0004", "s0005")
+            assert rollup.read_session_totals(conn, "s0003").message_count >= 0
+            assert set(rollup.read_batch_previews(conn, ["s0001", "s0002"])) == {"s0001", "s0002"}
+        holder.usage_buffer.enqueue({"session_id": "s0001", "at": 1.0, "input_tokens": 3})
+        holder.drain_usage()
+        assert drain_unregistered() == []
+    finally:
+        holder.close()
 
 
 def test_a_stub_gate_names_the_modules_still_stubbed():

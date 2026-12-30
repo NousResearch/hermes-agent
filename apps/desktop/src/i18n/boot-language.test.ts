@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { bootRenderer } from '@/lib/ui-preferences/boot'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
-import { bootLanguage } from './boot-language'
+import { peekBootConfig, takeBootConfig } from './boot-language'
 
 afterEach(() => {
   clearWebappSession()
@@ -34,10 +34,13 @@ it('asks for the saved language alongside the preferences, before the app loads'
   const loadApp = vi.fn(async () => 'app')
   const boot = bootRenderer(loadApp)
 
-  await expect(bootLanguage()).resolves.toBe('fr')
+  await expect(peekBootConfig()).resolves.toEqual({ display: { language: 'fr' } })
   expect(asked.sort()).toEqual(['/api/config', '/api/ui-preferences'])
   expect(loadApp).not.toHaveBeenCalled()
 
   answerPreferences()
   await expect(boot).resolves.toBe('app')
+  // Handed over once: a later read must reach the server.
+  expect(takeBootConfig()).not.toBeNull()
+  expect(takeBootConfig()).toBeNull()
 })

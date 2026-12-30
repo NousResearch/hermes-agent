@@ -7,13 +7,13 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { triggerHaptic } from '@/lib/haptics'
-import { Check, Copy, X } from '@/lib/icons'
+import { Check, Copy, Loader2, X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
 type CopyPayload = string | (() => Promise<string> | string)
 type CopyButtonAppearance = 'button' | 'icon' | 'inline' | 'menu-item' | 'context-menu-item' | 'tool-row'
-type CopyStatus = 'copied' | 'error' | 'idle'
+type CopyStatus = 'copied' | 'copying' | 'error' | 'idle'
 const COPIED_RESET_MS = 1_500
 
 // Classic opens an icon button's tip below. The redesign leaves the side to Tip's control placement
@@ -21,6 +21,21 @@ const COPIED_RESET_MS = 1_500
 // while its neighbours opened over it (design review 2026-11-17).
 const iconTipSide = (side: React.ComponentProps<typeof Tip>['side'], portal: boolean) =>
   side ?? (portal ? undefined : 'bottom')
+
+async function copyPayload(text: CopyPayload): Promise<boolean> {
+  // A browser may require user activation. Write synchronous payloads
+  // during the click, before yielding to the event loop.
+  const payload = typeof text === 'function' ? text() : text
+  const value = typeof payload === 'string' ? payload : await payload
+
+  if (!value) {
+    return false
+  }
+
+  await writeClipboardText(value)
+
+  return true
+}
 
 export interface CopyButtonProps {
   appearance?: CopyButtonAppearance
@@ -68,15 +83,17 @@ export function CopyButton({
   const resolvedErrorMessage = errorMessage ?? t.common.copyFailed
   const resolvedLabel = label ?? t.common.copy
   const [status, setStatus] = React.useState<CopyStatus>('idle')
-  const resetRef = React.useRef<number | null>(null)
+  const copying = React.useRef(false)
 
   React.useEffect(() => {
-    return () => {
-      if (resetRef.current !== null) {
-        window.clearTimeout(resetRef.current)
-      }
+    if (status !== 'copied' && status !== 'error') {
+      return
     }
-  }, [])
+
+    const reset = window.setTimeout(() => setStatus('idle'), COPIED_RESET_MS)
+
+    return () => window.clearTimeout(reset)
+  }, [status])
 
   const copy = React.useCallback(
     async (event?: Event | React.MouseEvent<HTMLElement>) => {
@@ -88,75 +105,68 @@ export function CopyButton({
         event?.stopPropagation()
       }
 
-      try {
-        const value = typeof text === 'function' ? await text() : text
+      // Ignore repeated clicks without disabling the focused button. A slow
+      // first write could otherwise overwrite the clipboard after a retry.
+      if (copying.current) {
+        return
+      }
 
-        if (!value) {
+      copying.current = true
+      setStatus('copying')
+
+      try {
+        if (!(await copyPayload(text))) {
+          setStatus('idle')
+
           return
         }
-
-        await writeClipboardText(value)
-
-        if (haptic) {
-          triggerHaptic('selection')
-        }
-
-        if (resetRef.current !== null) {
-          window.clearTimeout(resetRef.current)
-        }
-
-        setStatus('copied')
-        resetRef.current = window.setTimeout(() => {
-          setStatus('idle')
-          resetRef.current = null
-        }, COPIED_RESET_MS)
-        onCopied?.()
       } catch (error) {
+        setStatus('error')
         onCopyError?.(error)
 
-        if (resetRef.current !== null) {
-          window.clearTimeout(resetRef.current)
-        }
-
-        setStatus('error')
-        resetRef.current = window.setTimeout(() => {
-          setStatus('idle')
-          resetRef.current = null
-        }, COPIED_RESET_MS)
+        return
+      } finally {
+        copying.current = false
       }
+
+      setStatus('copied')
+      if (haptic) {
+        triggerHaptic('selection')
+      }
+
+      onCopied?.()
     },
     [haptic, onCopied, onCopyError, preventDefault, stopPropagation, text]
   )
 
-  const Icon = status === 'copied' ? Check : status === 'error' ? X : Copy
-  const icon = <Icon className={cn('size-3.5', iconClassName)} />
+  const busy = status === 'copying' || undefined
+  const Icon = { copied: Check, copying: Loader2, error: X, idle: Copy }[status]
+  const icon = <Icon className={cn('size-3.5', busy && 'motion-safe:animate-spin', iconClassName)} />
 
-  const visibleChildren =
-    (showLabel ?? (appearance !== 'icon' && appearance !== 'tool-row'))
-      ? status === 'copied'
-        ? t.common.copied
-        : status === 'error'
-          ? t.common.failed
-          : (children ?? resolvedLabel)
-      : null
+  const showText = showLabel ?? (appearance !== 'icon' && appearance !== 'tool-row')
+  const result = {
+    copied: { text: t.common.copied, label: t.common.copied },
+    copying: undefined,
+    error: { text: t.common.failed, label: resolvedErrorMessage },
+    idle: undefined
+  }[status]
 
   const content = (
     <>
       {icon}
-      {visibleChildren}
+      {showText ? (result?.text ?? children ?? resolvedLabel) : null}
     </>
   )
 
-  const feedbackLabel =
-    status === 'copied' ? t.common.copied : status === 'error' ? resolvedErrorMessage : (title ?? resolvedLabel)
-
-  const ariaLabel = status === 'idle' ? resolvedLabel : feedbackLabel
+  const feedbackLabel = result?.label ?? title ?? resolvedLabel
+  const ariaLabel = result?.label ?? resolvedLabel
 
   if (appearance === 'menu-item' || appearance === 'context-menu-item') {
     const MenuItem = appearance === 'menu-item' ? DropdownMenuItem : ContextMenuItem
 
     return (
       <MenuItem
+        aria-busy={busy}
         className={className}
         disabled={disabled}
         onSelect={event => {
@@ -173,11 +183,13 @@ export function CopyButton({
     return (
       <Tip label={feedbackLabel} side={side}>
         <button
+          aria-busy={busy}
           aria-label={ariaLabel}
           className={cn(
             'inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[0.75rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40',
             className
           )}
+          data-copy-feedback={status === 'idle' ? undefined : status}
           disabled={disabled}
           onClick={event => void copy(event)}
           type="button"
@@ -192,6 +204,7 @@ export function CopyButton({
     return (
       <Tip label={feedbackLabel}>
         <button
+          aria-busy={busy}
           aria-label={ariaLabel}
           className={cn(
             'grid size-6 place-items-center rounded-md text-muted-foreground/70 opacity-0 transition-opacity hover:bg-accent/55 hover:text-foreground focus-visible:opacity-100 group-hover/tool-row:opacity-100 disabled:opacity-40',
@@ -209,6 +222,7 @@ export function CopyButton({
 
   const button = (
     <Button
+      aria-busy={busy}
       aria-label={ariaLabel}
       className={className}
       disabled={disabled}

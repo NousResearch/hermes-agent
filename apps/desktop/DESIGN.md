@@ -1864,6 +1864,11 @@ that sit inside a heading/sentence; replaces `h-auto px-0 py-0`), `micro`
 `icon-sm` / `icon-lg` / `icon-titlebar`.
 `touch` provides a 44px minimum target for compact mobile navigation.
 
+`CopyButton` keeps focus and shows a busy glyph while it prepares the text and
+writes to the clipboard. Repeated clicks during that time share one write.
+Code fences keep the control visible through the result. Show the checkmark
+only after the clipboard confirms the write.
+
 **Tooltips only when hover teaches something new.** `<Tip>` is for discovery,
 not a tax on every icon. Ask: does hover reveal something the user cannot
 already see or infer? If not, skip the tip; keep an `aria-label` for a11y.

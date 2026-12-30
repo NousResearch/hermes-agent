@@ -36,6 +36,7 @@ _DEFAULT_RE = re.compile(r"(:?)-(.*)", re.DOTALL)
 _DEFAULT_HINT_RE = re.compile(r"\$\{[@*\d]++:?-")
 # `/text/new` and `//text/new` with a text that is no pattern and holds no quote.
 _LITERAL_EDIT_RE = re.compile(r"""/(/?)((?![#%])(?:[^\\/*?\[$`'"]|\\[^'"])++)(?:/(.*))?""", re.DOTALL)
+_SUBSTITUTION_RE = re.compile(r"\$\([^()]*\)")
 _PLAIN_WORD_RE = re.compile(r"[\w./:=@%+-]+")
 # Programs that read a quoted argument as code, at the call (`run bash -c "..."`, `run su - root -c "..."`)
 # or in the body (`db(){ sqlite3 app.db "$1"; }`).
@@ -216,7 +217,7 @@ def _with_arguments(body: str, words: list[str], code_words: list[str]) -> str:
             if quote and not is_text and parts[-1] == '"' and body.startswith('"', resume):
                 parts.pop()
                 resume += 1
-            elif quote:
+            elif quote and not (is_text and _SUBSTITUTION_RE.fullmatch(chosen)):
                 chosen = re.sub(r'["\\`;&|()<>\n]', "", _strip_shell_word_syntax(chosen))
             parts.append(chosen)
         size += len(parts[-1])
@@ -236,7 +237,9 @@ def _pipeline_starts(command: str, starts: list[int]) -> list[int]:
         while before >= 0 and command[before].isspace():
             before -= 1
         begin, last, operator = start, starts[len(begins) - 1], command[max(before - 1, 0):before + 1]
-        if begins and (operator == "|&" or operator[-1:] == "|" and operator != "||"):
+        # The `&` of `2>&1` and `&>` starts no command of its own.
+        redirects = operator in (">&", "<&") or command.startswith("&>", before)
+        if begins and (redirects or operator == "|&" or operator[-1:] == "|" and operator != "||"):
             for opener, group_begin in openers:
                 if (end := _group_end(command, opener + 1)) is not None:
                     ends[end] = group_begin

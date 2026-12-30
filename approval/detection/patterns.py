@@ -953,10 +953,14 @@ _PS_QUOTED_SCRIPT_LAUNCHERS = frozenset({
 # Content-level rules (ported from tirith in #133832, where they were separate findings with their own
 # keys). They describe WHAT the command carries rather than which verb runs it, so a command that also
 # matches one of them needs consent for it even when its first, verb-level rule is already approved.
+# The two `hermes config set` rules are here for the same reason: they change the guards themselves, so
+# no other rule's saved approval (nor each other's) may cover them in a chained command.
 _CONTENT_RULE_DESCRIPTIONS = frozenset({
     "upload a secret or credential file via curl/wget (possible exfiltration)",
     "pipe a credential file into a curl/wget upload (possible exfiltration)",
     "invisible or bidirectional Unicode control character (possible obfuscation)",
+    "hermes config set approval settings",
+    "hermes config set security or hook settings",
 })
 
 # Descriptions whose blast radius is the OPERATOR's own work rather than anything the session

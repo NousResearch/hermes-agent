@@ -81,6 +81,23 @@ const rowsOf = (owner: string): Map<string, SessionInfo> => {
   return rows
 }
 
+/** What each listed page last answered with, by owner: a page checked again after a deletion drops the chats it no
+ *  longer names, while a list that only grew moved them to another page. */
+const pageAnswers = new Map<string, Map<number, { keys: Set<string>; total: number }>>()
+
+const answersOf = (owner: string): Map<number, { keys: Set<string>; total: number }> => {
+  const held = pageAnswers.get(owner)
+
+  if (held) {
+    return held
+  }
+
+  const answers = new Map<number, { keys: Set<string>; total: number }>()
+  pageAnswers.set(owner, answers)
+
+  return answers
+}
+
 const historyOf = (owner: string) => $itemHistory.get()[owner] ?? EMPTY_HISTORY
 
 function patch(owner: string, change: Partial<ItemHistory>): void {
@@ -144,15 +161,33 @@ async function listOlder(owner: string, pages: readonly number[], further: boole
       offset
     )
 
+    const answers = answersOf(owner)
+    const previous = answers.get(page)
+    const current = new Set<string>()
+    const total = list.total ?? 0
+
     for (const row of list.sessions) {
       const key = chatFromRow(owner, row).key
 
+      current.add(key)
       rows.set(key, row)
       added ||= !(key in held)
     }
 
+    answers.set(page, { keys: current, total })
+
+    // A list that did not grow only shifts later chats into this page, so a chat it no longer names was deleted.
+    // A grown list may have pushed chats to a page not checked here: they stay until their page is checked.
+    if (previous && total <= previous.total) {
+      for (const key of previous.keys) {
+        if (!current.has(key) && ![...answers.values()].some(answer => answer.keys.has(key))) {
+          rows.delete(key)
+        }
+      }
+    }
+
     failedProfiles(list.errors).forEach(profile => found.failed.add(profile))
-    found.complete = offset + INDEXED_CHAT_WINDOW >= (list.total ?? 0)
+    found.complete = offset + INDEXED_CHAT_WINDOW >= total
     found.last = page
   }
 
@@ -249,28 +284,38 @@ function reconcile(
   return chats
 }
 
-/** The pages this ask lists: the next one for a load more, or the page beside the recent window and the last
- *  one for a refresh, where chats pushed out of the window and shifts at the end show up. */
-function pagesToRead(owner: string, further: boolean): number[] {
-  const { pages } = historyOf(owner)
-
-  if (further) {
-    return [pages + 1]
-  }
-
-  return pages > 1 ? [1, pages] : [1]
+/** Chats the list gained since it was last checked: they push as many chats out of the recent window, onto the
+ *  pages right behind it. */
+function shiftedChats(before: null | number | undefined, after: null | number | undefined): number {
+  return typeof before === 'number' && typeof after === 'number' ? Math.max(0, after - before) : 0
 }
 
-async function run(owner: string, further: boolean): Promise<void> {
+/** The pages this ask lists: the next one for a load more, or the page beside the recent window and the last one
+ *  for a refresh, plus the pages chats pushed out of the recent window landed on. */
+function pagesToRead(owner: string, further: boolean, shifted: number): number[] {
+  const { pages } = historyOf(owner)
+  const lead = Array.from({ length: Math.ceil(shifted / INDEXED_CHAT_WINDOW) }, (_, index) => index + 1)
+
+  if (further) {
+    return [...new Set([...lead.filter(page => page <= pages + 1), pages + 1])]
+  }
+
+  return [...new Set([...lead, 1, pages])]
+}
+
+async function run(owner: string, further: boolean, shift = 0): Promise<void> {
   patch(owner, { error: null, failures: [], loading: true, progress: null })
 
   const removalSnapshot = captureSessionTombstoneGenerations()
+  let shifted = shift
 
   try {
     if (further) {
       // The recent window closes up when a chat is archived or deleted, and the chat that moved into it is on no
       // older page: bring the window up to date first, or stop here when it cannot be.
+      const before = ownerIndex(owner).listed
       await refreshItemIndex()
+      shifted = shiftedChats(before, ownerIndex(owner).listed)
       const { error } = ownerIndex(owner)
 
       if (activeItemIndexOwner() !== owner) {
@@ -282,7 +327,7 @@ async function run(owner: string, further: boolean): Promise<void> {
       }
     }
 
-    const listed = await listOlder(owner, pagesToRead(owner, further), further)
+    const listed = await listOlder(owner, pagesToRead(owner, further, shifted), further)
 
     if (activeItemIndexOwner() !== owner) {
       return
@@ -309,14 +354,14 @@ async function run(owner: string, further: boolean): Promise<void> {
   }
 }
 
-function start(owner: string, further: boolean): Promise<void> {
+function start(owner: string, further: boolean, shift = 0): Promise<void> {
   const current = running.get(owner)
 
   if (current) {
     return current
   }
 
-  const next = run(owner, further).finally(() => running.delete(owner))
+  const next = run(owner, further, shift).finally(() => running.delete(owner))
 
   running.set(owner, next)
 
@@ -332,18 +377,21 @@ export function loadOlderItems(): Promise<void> {
  *  is found among them, and an older chat that could not be read is tried again. */
 export async function refreshAllItems(): Promise<void> {
   const owner = activeItemIndexOwner()
+  const before = ownerIndex(owner).listed
 
   await refreshItemIndex()
 
+  const shifted = shiftedChats(before, ownerIndex(owner).listed)
   const { pages } = historyOf(owner)
 
   if (pages > 0 && activeItemIndexOwner() === owner) {
-    await start(owner, false)
+    await start(owner, false, shifted)
   }
 }
 
 export function _resetItemHistoryForTests(): void {
   running.clear()
   listedRows.clear()
+  pageAnswers.clear()
   $itemHistory.set({})
 }

@@ -274,3 +274,32 @@ it('never republishes a chat deleted while its older read is in flight, even aft
 
   expect(files(Object.values(history()!.chats))).not.toContain('/work/c35-v1.md')
 })
+
+it('drops an older chat another browser deleted once its page is checked again', async () => {
+  const served = gateway(40)
+
+  await refreshAllItems()
+  await loadOlderItems()
+  expect(files(Object.values(history()!.chats))).toContain('/work/c35-v1.md')
+
+  served.chats.splice(served.chats.findIndex(chat => chat.id === 'c35'), 1)
+  await refreshAllItems()
+
+  expect(files(Object.values(history()!.chats))).not.toContain('/work/c35-v1.md')
+})
+
+it('finds the chats a burst of new ones pushed out of the window before the next page', async () => {
+  const served = gateway(100)
+
+  await refreshAllItems()
+  await loadOlderItems()
+  await loadOlderItems()
+  await loadOlderItems()
+  expect(history()!.pages).toBe(3)
+
+  served.chats.unshift(...Array.from({ length: 40 }, (_, index) => ({ id: `c${100 + index}`, revision: 1 })))
+  await refreshAllItems()
+
+  const reached = new Set([...files(recent()), ...files(Object.values(history()!.chats))])
+  expect(reached.size).toBe(140)
+})

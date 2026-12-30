@@ -1,14 +1,14 @@
 name: hermes-lang-cs
 repo: https://github.com/ostravajih/hermes-lang-cs
-sha: 3a3a0989a5fc411ac18d18c1f263179e677d7b3a
+sha: 18a86d503ec3b122344df72032a61ec46a9f2204
 title: Czech (Čeština) Language Pack
-description: "Czech (Čeština) language pack 1.1.1 for Hermes Agent 1.1.1. Validated against the release's English catalogs: CLI/gateway (3,704/3,704 keys), Ink TUI (1,482/1,482) and Desktop (7,796/7,956, including 1,292 redesign entries). The remaining Desktop keys use app defaults, primarily conditional messages, plural forms and arrays. YAML catalogs with a no-op register() for Desktop installation compatibility. No network access or extra dependencies. Select Čeština in the language picker or set display.language to cs. Česká lokalizace pro Hermes Agent 1.1.1. Disclosure — Translation text plus a `register()` that does nothing; no network access or dependencies. 160 Desktop strings use the app's defaults, and some older Czech strings do not match current behaviour. The Czech debug-upload confirmation is outdated: full logs sent to Nous can include conversations and are retained for 14 days."
+description: "Czech (Čeština) language pack 1.1.2 for Hermes Agent 1.1.2. Validated against the release's English catalogs: CLI/gateway (3,704/3,704 keys), Ink TUI (1,482/1,482) and Desktop (7,873/8,032, including 1,292 redesign entries). Select Čeština in the language picker or set display.language to cs. Česká lokalizace pro Hermes Agent 1.1.2. Disclosure — Translation text plus a no-op `register()`; no network access or extra dependencies. 159 Desktop keys use app defaults, mostly conditional messages, plural forms and arrays. Some older translations may differ from current behavior. This version corrects the misleading 1.1.1 private diagnostics confirmation: full logs sent to Nous can include conversations, tool outputs and file paths. Only Nous staff and allowlisted Discord moderators can view the bundle; it is automatically deleted after 14 days."
 maintainer: ostravajih
 tier: community
 category: general
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/ostravajih/hermes-lang-cs#readme
-version: "1.1.1"
+version: "1.1.2"
 platforms: []
 capabilities:
   provides_tools: []

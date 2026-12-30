@@ -72,6 +72,13 @@ _SSH_USER_RE = re.compile(r"((?:ssh|sftp)://)([^\s:@/\"]+)@", re.IGNORECASE)
 _URL_PARAM_RE = re.compile(r"([?&]([\w.%-]+)=)([^\s&#\"'<>«*]+)(?=[&#\s\"'<>]|$)")
 _ENV_PAIR_RE = re.compile(r"(?<![\w$])([A-Z][A-Z0-9_]*)=([\"']?)(?![<{$%])([^\s\"']*[^\s\"',.;)])\2")
 
+# ``AUTH_PROVIDER`` / ``PASSWORD_MIN_LENGTH`` / ``CACHE_KEY`` are settings about a credential, or keys that open nothing.
+# A closed list: ``API_KEY_PROD``, ``VAULT_SECRET_ID`` and ``COSMOS_PRIMARY_KEY`` still hold the credential. A token shape is masked either way.
+_SETTING_NAME_RE = re.compile(
+    r"(?:.*_)?(?:PROVIDER|BACKEND|LENGTH|LIMIT|MIN|MAX|COUNT|MODE|TYPE|METHOD|SCHEME|POLICY|FORMAT|ALGORITHM|ISSUER|REGION|VERSION"
+    r"|URL|URI|ENDPOINT|HOST|PORT|NAME|USER|USERNAME|FILE|PATH|DIR|STORE|MANAGER|ENABLED|REQUIRED|TTL|EXPIRY|TIMEOUT"
+    r"|DAYS|HOURS|MINUTES|SECONDS|(?:CACHE|PARTITION|FOREIGN|SORT|PUBLIC|PROJECT)_KEY)")
+
 
 def mask_credentials(text: str) -> str:
     """*text* with the credentials in it masked, for the model to read. The file keeps them. Notes are prose, so
@@ -97,7 +104,7 @@ def _mask_credentials_once(text: str) -> str:
             lambda m: m[0] if _looks_like_opaque_credential(user := next(names)) else f"{m[1]}{user}@", masked)
     return _ENV_PAIR_RE.sub(
         lambda m: f"{m[1]}={m[2]}{_mask_token_nonreusable(m[3])}{m[2]}"
-        if _should_redact_assignment(m[1], m[3], check_keyword=True) else m[0], masked)
+        if not _SETTING_NAME_RE.fullmatch(m[1]) and _should_redact_assignment(m[1], m[3], check_keyword=True) else m[0], masked)
 
 
 def mask_memory_reply(result: str) -> str:

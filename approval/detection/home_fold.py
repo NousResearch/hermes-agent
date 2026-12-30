@@ -28,6 +28,13 @@ def _spell_component(component: str) -> str:
     return re.escape(component).replace(r"\ ", r"\\? ")
 
 
+def _path_case_flags() -> int:
+    """Windows compares paths case-insensitively. Without this flag a command that spells the
+    resolved home in another case (c:\\users\\admin\\.bashrc) never folds to ~/, so the
+    home-relative shell-rc and credential rules cannot match it."""
+    return re.IGNORECASE if facts.os_family() == "win32" else 0
+
+
 def _fold_matches(pattern, command: str, replace) -> str:
     """``pattern.sub(replace, command)``, except where a match ends on the backslash of a ``\\ ``
     (the last of an odd run; ``\\\\`` is one literal backslash, and a space after it splits words).
@@ -86,11 +93,7 @@ def _home_prefix_fold_regex(path: str):
     sep = r"(?:\\?/)" if len(components) == 1 and facts.os_family() != "win32" and path.startswith("/") else r"[/\\]"
     lead = r"(?<![\w.~$}/\\-])" + sep + "+" if len(components) == 1 else sep + "*"
     tail = _PATH_TAIL if sep == r"[/\\]" else r"(?P<tail>(?:\\?/[^/\\" + _PATH_TOKEN_STOP + r"]*)+)"
-    # Windows compares paths case-insensitively. Without this flag a command that spells the
-    # resolved home in another case (c:\users\admin\.bashrc) never folds to ~/, so the
-    # home-relative shell-rc and credential rules cannot match it.
-    flags = re.IGNORECASE if facts.os_family() == "win32" else 0
-    return re.compile(lead + (sep + "+").join(_spell_component(c) for c in components) + tail, flags)
+    return re.compile(lead + (sep + "+").join(_spell_component(c) for c in components) + tail, _path_case_flags())
 
 
 def _fold_home_prefixes(command: str, paths, replacement: str) -> str:
@@ -197,4 +200,4 @@ def _bare_home_fold_regex(path: str):
         return None
     return re.compile(
         r"(?<![^\s'\"`=;|&<>(])[/\\]*" + r"[/\\]+".join(_spell_component(c) for c in components)
-        + r"[/\\]?(?=[" + _PATH_TOKEN_STOP + r"*]|$)")
+        + r"[/\\]?(?=[" + _PATH_TOKEN_STOP + r"*]|$)", _path_case_flags())

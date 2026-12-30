@@ -283,7 +283,7 @@ _IDNA_DOTS = str.maketrans(dict.fromkeys("。．｡", "."))
 
 
 # One part of a WHATWG IPv4 host: ``0x`` hex (digits optional), leading-zero octal, or decimal.
-_WHATWG_IPV4_PART = re.compile(r"0x(?P<hex>[0-9a-f]*)|0(?P<octal>[0-7]+)|(?P<decimal>[0-9]+)")
+_WHATWG_IPV4_PART = re.compile(r"0x(?P<hex>[0-9a-f]*)|0(?P<octal>[0-7]+)|(?P<decimal>0|[1-9][0-9]*)")
 
 
 def _whatwg_ipv4_number(part: str) -> Optional[int]:
@@ -300,8 +300,9 @@ def whatwg_ipv4(host: str) -> Optional[str]:
     as an IPv4 address, else None. They accept one to four parts, each decimal, ``0x`` hex or
     leading-zero octal, the last filling the remaining bytes: ``0177.0.0.1``, ``0x7f.1`` and
     ``2130706433`` are all 127.0.0.1. ``ipaddress`` refuses those spellings and the system resolver
-    decides what they mean (macOS reads ``0177.0.0.1`` as 177.0.0.1), so a check that resolves the
-    raw host can clear an address the client never dials."""
+    decides what they mean (macOS reads ``0177.0.0.1`` as 177.0.0.1), so a check that only resolves
+    the raw host can clear an address the client never dials. Judge this reading next to the
+    resolver's, never instead of it: a client that asks the resolver dials the other one."""
     numbers = [number for part in host.split(".") if (number := _whatwg_ipv4_number(part)) is not None]
     if len(numbers) != host.count(".") + 1 or len(numbers) > 4:
         return None
@@ -313,8 +314,7 @@ def whatwg_ipv4(host: str) -> Optional[str]:
 
 def _url_hostname(url: str, *, percent_decode: bool = False) -> str:
     """The host of *url* in the form a WHATWG client dials it: IDNA-encoded (so ``169.254.169.254。``
-    is ``169.254.169.254``), lowercased, trailing dot dropped, optionally percent-decoded first, and a
-    numeric IPv4 spelling in dotted decimal (:func:`whatwg_ipv4`)."""
+    is ``169.254.169.254``), lowercased, trailing dot dropped, optionally percent-decoded first."""
     host = urlsplit(url.strip(_URL_EDGE_WHITESPACE)).hostname or ""
     return _dialed_hostname(unquote(host) if percent_decode else host)
 
@@ -325,8 +325,7 @@ def _dialed_hostname(host: str) -> str:
         host = host.encode("idna").decode("ascii")
     except UnicodeError:
         host = host.translate(_IDNA_DOTS)
-    host = _normalize_hostname(host)
-    return whatwg_ipv4(host) or host
+    return _normalize_hostname(host)
 
 
 def _authority_ambiguity(url: str, *, floor: bool = False) -> Optional[str]:
@@ -538,11 +537,11 @@ def is_always_blocked_url(url: str) -> bool:
         if hostname in _BLOCKED_HOSTNAMES:
             logger.warning("Blocked request to internal hostname (always-blocked floor): %s", hostname)
             return True
-        ip = _parse_ip(hostname)
-        if ip is not None:
-            if _is_always_blocked_ip(ip):
-                logger.warning("Blocked request to cloud metadata address (always-blocked floor): %s", hostname)
-                return True
+        ip = _parse_ip(whatwg_ipv4(hostname) or hostname)
+        if ip is not None and _is_always_blocked_ip(ip):
+            logger.warning("Blocked request to cloud metadata address (always-blocked floor): %s", hostname)
+            return True
+        if _parse_ip(hostname) is not None:
             return False
         try:
             addr_info = _getaddrinfo(hostname)
@@ -610,6 +609,16 @@ def check_url(url: str, *, public_only: bool = False) -> UrlVerdict:
         allow_all_private = not public_only and _global_allow_private_urls()
         allow_private_ip = not public_only and _allows_private_ip_resolution(hostname, scheme)
         allow_private = allow_all_private or allow_private_ip
+
+        def block_reason(ip: _IPAddress) -> Optional[str]:
+            return ("private/internal address" if public_only and _is_blocked_ip(ip)
+                    else _resolved_ip_block_reason(ip, allow_private))
+
+        dialed = whatwg_ipv4(hostname)
+        reason = block_reason(ipaddress.IPv4Address(dialed)) if dialed else None
+        if reason is not None:
+            logger.warning("Blocked request to %s: %s -> %s", reason, hostname, dialed)
+            return UrlVerdict.BLOCKED
         try:
             addr_info = _getaddrinfo(hostname)
         except socket.gaierror:
@@ -628,8 +637,7 @@ def check_url(url: str, *, public_only: bool = False) -> UrlVerdict:
             if ip is None:
                 logger.warning("Blocked request — unparseable IP address %r for hostname %s", raw, hostname)
                 return UrlVerdict.BLOCKED
-            reason = ("private/internal address" if public_only and _is_blocked_ip(ip)
-                      else _resolved_ip_block_reason(ip, allow_private))
+            reason = block_reason(ip)
             if reason is not None:
                 logger.warning("Blocked request to %s: %s -> %s", reason, hostname, ip_str)
                 return UrlVerdict.BLOCKED

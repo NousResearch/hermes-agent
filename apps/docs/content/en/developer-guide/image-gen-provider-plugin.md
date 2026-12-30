@@ -7,8 +7,8 @@ description: "How to build an image-generation backend plugin for Hermes Agent"
 # Building an Image Generation Provider Plugin
 
 :::caution[Legacy native API]
-`ctx.register_image_gen_provider` is deprecated for new Python plugins. Use `plugin.provider(...)` with [`ImageGenProvider`](./plugins/sdk/providers.md#image-gen-provider); start with the [Python SDK guide](./plugins/sdk-guide.md).
-Existing plugins keep loading, and this page documents their API.
+`ctx.register_image_gen_provider` is deprecated for Python plugins. Use `plugin.provider(...)` with [`ImageGenProvider`](./plugins/sdk/providers.md#image-gen-provider); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin).
 :::
 
 Image-gen provider plugins register a backend that services every `image_generate` tool call — DALL·E, gpt-image, Grok, Flux, Imagen, Stable Diffusion, fal, Replicate, a local ComfyUI rig, anything. Built-in providers (OpenAI, OpenAI-Codex, xAI, FAL, Krea, DeepInfra, OpenRouter, Meta Model API) all ship as plugins. You can add a new one, or override a bundled one, by dropping a directory into `plugins/image_gen/<name>/`.

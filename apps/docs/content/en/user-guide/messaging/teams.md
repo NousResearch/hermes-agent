@@ -208,7 +208,7 @@ streaming:
 Restart the gateway after changing it. To keep Teams on whole-message replies while other platforms stream, set `display.platforms.teams.streaming: false`.
 
 - Hermes uses Teams' native message streams, which take one update per second. `edit_interval`, `buffer_threshold` and `cursor` have no effect here.
-- The reply appears where an ordinary reply would: at the top level of a chat, or in the thread the message came from.
+- The whole reply appears at the level of the message it answers: at the top level of a chat, or in the thread the message came from.
 - Text before and after a tool call stays in the same message. Tool-progress messages are not shown on Teams.
 - Teams ends a stream after 10 minutes. A longer turn keeps running, and the same message is completed when the reply is ready.
 - The first 28,000 characters stream. The rest follows as ordinary messages.

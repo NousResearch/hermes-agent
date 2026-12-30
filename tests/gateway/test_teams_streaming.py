@@ -4,6 +4,7 @@ applies Teams' rules (an update contains the text already streamed; refusals sur
 import asyncio
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,15 +16,18 @@ from tests.waiting import async_wait_until
 
 teams = load_plugin_adapter("teams")
 streaming = sys.modules[teams.TeamsStreamingMixin.__module__]
-CHAT, INBOUND = "a:dm", "1700000000001"
+CHAT, INBOUND = "19:group@thread.v2", "1700000000001"
 
 
 class _Teams:
-    """What the chat shows (``messages``), and the SDK surface the adapter calls."""
+    """What the chat shows (``messages``), and the SDK surface the adapter calls. ``elsewhere`` holds the texts
+    not sent through the message's own context, which is what places them next to the stream."""
 
-    def __init__(self, refuse_close=None, refuse_send=0, slow_close=False):
-        self.messages, self.open, self.emitted, self._handlers = {}, set(), "", []
-        self.refuse_close, self.refuse_send = refuse_close, refuse_send
+    id = "bot"
+
+    def __init__(self, refuse_close=None, refuse_update=False, refuse_send=0, slow_close=False):
+        self.messages, self.open, self.emitted, self.elsewhere, self._handlers = {}, set(), "", [], []
+        self.refuse_close, self.refuse_update, self.refuse_send = refuse_close, refuse_update, refuse_send
         self.closing, self.may_close = asyncio.Event(), asyncio.Event()
         if not slow_close:
             self.may_close.set()
@@ -61,6 +65,10 @@ class _Teams:
             self.refuse_send -= 1
             raise RuntimeError("503 Service Unavailable")
         text, message_id = (activity, None) if isinstance(activity, str) else (activity.text, activity.id)
+        if message_id and self.refuse_update:
+            raise RuntimeError("403 Forbidden")
+        if not message_id:
+            self.elsewhere.append(text)
         message_id = message_id or f"sent-{len(self.messages)}"
         self.messages[message_id] = text
         self.open.discard(message_id)
@@ -68,6 +76,20 @@ class _Teams:
 
     async def reply(self, chat_id, message_id, text):
         return await self.send(chat_id, text)
+
+    async def send_in_place(self, text):
+        sent = await self.send(CHAT, text)
+        self.elsewhere.pop()
+        return sent
+
+    def inbound(self, message_id, *, mentions=(), reply_to=None):
+        """The SDK context of a group message."""
+        return SimpleNamespace(stream=self, send=self.send_in_place, conversation_ref=SimpleNamespace(service_url="u"),
+                               activity=SimpleNamespace(
+            id=message_id, text="hi", reply_to_id=reply_to, attachments=[],
+            from_=SimpleNamespace(id="29:user", aad_object_id="user", name="User"), recipient=SimpleNamespace(id="28:bot"),
+            conversation=SimpleNamespace(id=CHAT, conversation_type="groupChat", name="Group", tenant_id="t"),
+            entities=[SimpleNamespace(type="mention", mentioned=SimpleNamespace(id=m)) for m in mentions]))
 
 
 class _Activity(SimpleNamespace):
@@ -83,16 +105,16 @@ class _Activity(SimpleNamespace):
 def _fast(monkeypatch):
     monkeypatch.setattr(streaming, "_UPDATE_INTERVAL", 0.01)
     monkeypatch.setitem(sys.modules, "microsoft_teams.api", SimpleNamespace(MessageActivityInput=_Activity))
-    monkeypatch.setattr(teams.TeamsAdapter, "_send_with_retry", lambda self, chat_id, content, reply_to=None:
-                        self.send(chat_id, content, reply_to))
+    monkeypatch.setattr(teams.TeamsAdapter, "_send_with_retry", lambda self, chat_id, content, **kwargs:
+                        self.send(chat_id, content, **kwargs))
 
 
 async def _turn(chat, *segments, final, during=None, stop=False):
-    adapter = teams.TeamsAdapter(PlatformConfig(enabled=True, extra={}))
-    adapter._app = chat
-    adapter._remember_streamer(CHAT, INBOUND, chat)
+    adapter = teams.TeamsAdapter(PlatformConfig(enabled=True, extra={"require_mention": True}))
+    adapter._app, adapter.handle_message = chat, AsyncMock()
+    await adapter._on_message(chat.inbound(INBOUND, mentions=["bot"]))
     current = [True]
-    consumer = GatewayStreamConsumer(adapter, CHAT, StreamConsumerConfig(cursor="", chat_type="dm", transport="auto"),
+    consumer = GatewayStreamConsumer(adapter, CHAT, StreamConsumerConfig(cursor="", chat_type="group", transport="auto"),
                                      initial_reply_to_id=INBOUND, run_still_current=lambda: current[0])
     task = asyncio.create_task(consumer.run())
     for index, text in enumerate(segments):
@@ -129,7 +151,7 @@ ANSWER = "It is 42, and here is a longer explanation of why that is so."
     {"slow_close": True},  # outlasts the gateway's flush window
     {"refuse_close": "expired"},  # completed in place
     {"refuse_close": "start"},  # never started: one plain message
-    {"refuse_close": "start", "refuse_send": 2},  # nothing landed, threaded or flat: the gateway owes the final, alone
+    {"refuse_close": "start", "refuse_send": 1},  # nothing landed: the gateway owes the final, alone
 ])
 async def test_the_reply_is_shown_once_and_whole_whatever_teams_does_to_the_stream(teams_does, segments):
     chat = _Teams(**teams_does)
@@ -144,6 +166,32 @@ async def test_a_reply_past_the_message_limit_continues_in_ordinary_messages():
     messages = await _turn(_Teams(), text, final=text)
     assert len(messages) > 1 and all(len(m) <= 28000 and m.count("\n```") + m.startswith("```") == 2 for m in messages)
     assert [line for m in messages for line in m.split("\n") if line.startswith("value_")] == lines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("teams_does, answer", [
+    ({}, "A long line of the report.\n" * 1100),  # past the limit: the rest follows
+    ({"refuse_close": "expired", "refuse_update": True}, ANSWER),
+    ({"refuse_close": "start"}, ANSWER),
+])
+async def test_whatever_is_sent_after_a_stream_lands_where_the_stream_is(teams_does, answer):
+    chat = _Teams(**teams_does)
+    messages = await _turn(chat, answer, final=answer)
+    assert (chat.elsewhere, answer.strip().endswith(messages[-1].strip())) == ([], True)
+
+
+@pytest.mark.asyncio
+async def test_a_direct_reply_to_the_open_bubble_passes_the_mention_gate():
+    async def answer_it(consumer):
+        bubble, = consumer.adapter._app.open
+        await consumer.adapter._on_message(consumer.adapter._app.inbound("1700000000002", reply_to=bubble))
+        assert consumer.adapter.handle_message.await_count == 2
+        sent_ids.append((bubble, consumer.adapter._sent_ids))
+
+    sent_ids = []
+    await _turn(_Teams(refuse_close="expired"), ANSWER, final=ANSWER, during=answer_it)
+    (bubble, remembered), = sent_ids
+    assert remembered.count(bubble) == 1
 
 
 @pytest.mark.asyncio

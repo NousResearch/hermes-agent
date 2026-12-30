@@ -246,6 +246,24 @@ def test_rewording_a_service_note_does_not_save_the_placeholder(store, tmp_path,
     assert (tmp_path / "MEMORY.md").read_text(encoding="utf-8") == entry
 
 
+@pytest.mark.parametrize("old,new", [("Service", "***Production*** Service"), ("host.example.com/x", "host.example.com/x (***new***)")])
+@pytest.mark.parametrize("batch", [False, True])
+def test_stars_beside_a_password_that_survives_are_ordinary_text(store, old, new, batch):
+    entry = HIDDEN[1]
+    assert store.add("memory", entry)["success"]
+    more = [{"action": "add", "content": "Titles use ***bold italic*** text"}] if batch else []
+    assert _ask(store, {"action": "patch", "old_text": old, "content": new}, *more)["success"]
+    assert store._entries_for("memory") == [entry.replace(old, new), *(op["content"] for op in more)]
+
+
+def test_a_dropped_password_is_not_taken_for_a_word_that_stays(store):
+    entry = "Staging db postgres://pgadmin:pgadmin@db.example.com/main"
+    assert store.add("memory", entry)["success"]
+    assert mask_credentials(entry) != entry
+    reply = _ask(store, {"action": "patch", "old_text": mask_credentials(entry), "content": "DB login pgadmin / ***"})
+    assert not reply["success"] and store._entries_for("memory") == [entry]
+
+
 def _look_alikes(store, tmp_path, count, *others):
     """*count* saved credentials with the same wording, and the one text the model sees for all of them."""
     entries = [f"Deploy key ghp_{SECRET}{n}" for n in range(count)]

@@ -9,6 +9,7 @@ stale writer retry instead of silently replacing somebody else's state.
 from __future__ import annotations
 
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -94,6 +95,31 @@ def test_profiles_list_normalizes_yaml_timestamps_in_ui_meta(home):
 
     assert row["ui_meta"]["hermes-bots"]["created"] == "2026-08-22T00:00:00+00:00"
     json.dumps(row)
+
+
+@pytest.mark.parametrize("session_id", [
+    "20260101_123456_1e0987",  # YAML 1.1 float: overflows to inf
+    "20260101_123456_1234e5",  # YAML 1.1 float: finite
+    "20260101_123456_123456",  # YAML 1.1 int
+])
+def test_an_unquoted_session_id_in_ui_meta_survives_listing_and_a_sibling_write(home, session_id):
+    """An older build wrote ``ui_meta['hermes-bots'].chat`` unquoted. The row must carry the id as
+    written, in a frame a strict JSON client parses, and saving another key must not replace it."""
+    from tui_gateway.transport import serialize_frame
+
+    (home / "profile.yaml").write_text(
+        f"ui_meta:\n  hermes-bots:\n    chat: {session_id}\n", encoding="utf-8")
+
+    def listed_chat():
+        reply = srv._methods["profiles.list"]("list", {"include_sessions": False})
+        line = serialize_frame(reply, "test", logging.getLogger(__name__))
+        frame = json.loads(line, parse_constant=lambda token: pytest.fail(f"bare {token} on the wire"))
+        row = next(row for row in frame["result"]["profiles"] if row["name"] == "default")
+        return row["ui_meta"]["hermes-bots"]["chat"]
+
+    assert listed_chat() == session_id
+    assert _configure({"shared-room": {"messages": ["one"]}})["ui_meta"] is True
+    assert listed_chat() == session_id
 
 
 def test_two_concurrent_writers_cannot_both_replace_the_same_revision(home):

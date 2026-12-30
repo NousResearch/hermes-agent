@@ -250,18 +250,22 @@ def test_profiles_list_discovered_rows_keep_the_profiles_own_metadata(tmp_path, 
     (writer / 'profile.yaml').write_text(
         'description: Writes the release notes\n'
         'display_name: Writer Bot\n'
-        'ui_meta:\n  hermes-bots:\n    title: Writer\n'
+        'ui_meta:\n  hermes-bots:\n    title: Writer\n    chat: 20260101_123456_1e0987\n'
         '_ui_meta_revisions:\n  hermes-bots: 3\n')
     (writer / 'assets').mkdir()
     (writer / 'assets' / 'avatar.png').write_bytes(b'\x89PNG\r\n\x1a\n')
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setenv('HOME', str(tmp_path / 'user'))
     (home / 'config.yaml').write_text('model:\n  default: fixture-model\n')
+    (home / 'profile.yaml').write_text('ui_meta:\n  hermes-bots:\n    chat: 20260101_123456_1234e5\n')
     rows = {row['name']: row for row in _list_profiles(home)['result']['profiles']}
     assert rows['writer']['description'] == 'Writes the release notes'
     assert rows['writer']['display_name'] == 'Writer Bot'
     assert rows['writer']['has_avatar'] is True
     assert rows['writer']['ui_meta_revisions'] == {'hermes-bots': 3}
+    # An unquoted session id is text, not the YAML 1.1 float (inf) that no JSON client parses.
+    assert rows['writer']['ui_meta']['hermes-bots']['chat'] == '20260101_123456_1e0987'
+    assert rows['default']['ui_meta']['hermes-bots']['chat'] == '20260101_123456_1234e5'
     # No ``display_name`` in profile.yaml means no override at all: Desktop title-cases the
     # handle itself only while the field is empty.
     assert rows['helper']['display_name'] == ''
@@ -335,10 +339,10 @@ def test_profiles_list_reuses_its_disk_scan_until_a_profile_changes(tmp_path, mo
     import hermes_yaml
     home = _roster_home(tmp_path, monkeypatch)
     scans, parses = [], []
-    real_iter, real_load = profiles._iter_named_profile_dirs, hermes_yaml.safe_load
+    real_iter, real_load = profiles._iter_named_profile_dirs, hermes_yaml.profile_load
     monkeypatch.setattr(profiles, '_iter_named_profile_dirs',
                         lambda *a, **k: scans.append(1) or real_iter(*a, **k))
-    monkeypatch.setattr(hermes_yaml, 'safe_load', lambda text: parses.append(text) or real_load(text))
+    monkeypatch.setattr(hermes_yaml, 'profile_load', lambda text: parses.append(text) or real_load(text))
 
     def sibling_parses():
         return sum('Writer' in str(text) for text in parses)

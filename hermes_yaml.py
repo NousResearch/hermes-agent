@@ -13,10 +13,13 @@ from io import StringIO
 from typing import Any, IO, overload
 
 from ruamel.yaml import YAML
+from ruamel.yaml.constructor import SafeConstructor
 from ruamel.yaml.emitter import RoundTripEmitter
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.events import MappingEndEvent
 from ruamel.yaml.resolver import VersionedResolver
+
+from session_rules.session_ids import SESSION_ID_PATTERN
 
 
 class _Yaml11Resolver(VersionedResolver):
@@ -70,9 +73,25 @@ def _release_loader(yaml: YAML) -> None:
             delattr(yaml, attr)
 
 
-def _load(document: str | bytes, *, pure: bool) -> Any:
+class _SessionIdConstructor(SafeConstructor):
+    """Builds a plain number shaped like a session id as the text in the file. Registered on this subclass
+    only: ruamel's constructor tables are per class, so every other reader keeps its number rules."""
+
+    def construct_yaml_int(self, node: Any) -> Any:
+        return node.value if SESSION_ID_PATTERN.match(node.value) else super().construct_yaml_int(node)
+
+    def construct_yaml_float(self, node: Any) -> Any:
+        return node.value if SESSION_ID_PATTERN.match(node.value) else super().construct_yaml_float(node)
+
+
+_SessionIdConstructor.add_constructor("tag:yaml.org,2002:int", _SessionIdConstructor.construct_yaml_int)
+_SessionIdConstructor.add_constructor("tag:yaml.org,2002:float", _SessionIdConstructor.construct_yaml_float)
+
+
+def _load(document: str | bytes, *, pure: bool, constructor: type[SafeConstructor] = SafeConstructor) -> Any:
     yaml = _BuiltinYAML(typ="safe", pure=pure)
     yaml.version = (1, 1)
+    yaml.Constructor = constructor
     try:
         return yaml.load(document)
     finally:
@@ -128,6 +147,19 @@ def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
             while len(_PARSED) > _PARSED_MAX:
                 _PARSED.popitem(last=False)
     return value
+
+
+def profile_load(document: str) -> Any:
+    """Read a ``profile.yaml``: :func:`safe_load`, except that an unquoted session id stays text.
+
+    PyYAML wrote ``chat: 20260101_123456_1e0987`` unquoted because it reads that back as text; ruamel's
+    YAML 1.1 rules read it as a float (here inf). An all-digit id left unquoted by hand reads as an int.
+    The id cannot be recovered from the number, so it is taken from the document.
+    """
+    try:
+        return _load(document, pure=False, constructor=_SessionIdConstructor)
+    except YAMLError:
+        return _load(document, pure=True, constructor=_SessionIdConstructor)
 
 
 @overload

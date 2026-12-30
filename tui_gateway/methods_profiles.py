@@ -84,7 +84,7 @@ def _read_profile_yaml(profile_dir) -> dict:
     def load():
         import hermes_yaml as yaml
         meta_path = profile_dir / "profile.yaml"
-        return (yaml.safe_load(meta_path.read_text(encoding="utf-8-sig")) or {}) if meta_path.is_file() else {}
+        return (yaml.profile_load(meta_path.read_text(encoding="utf-8-sig")) or {}) if meta_path.is_file() else {}
     loaded = _try(load, {})
     return loaded if isinstance(loaded, dict) else {}
 

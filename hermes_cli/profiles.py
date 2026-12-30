@@ -698,8 +698,8 @@ def _load_yaml_dict(path: Path) -> Optional[dict]:
     if not path.is_file():
         return None
     try:
-        import hermes_yaml as yaml
-        data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+        from hermes_yaml import profile_load, safe_load
+        data = (profile_load if path.name == "profile.yaml" else safe_load)(path.read_text(encoding="utf-8-sig")) or {}
     except Exception:
         return None
     return data if isinstance(data, dict) else None

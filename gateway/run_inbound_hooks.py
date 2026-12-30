@@ -362,12 +362,13 @@ class GatewayInboundHooksMixin:
         """The slash-access refusal for the resolved ``/slug`` keys of a bundle or of every skill a message
         stacks, else None. Skill and bundle commands are never in the registry either, so the early gate
         never fires for them: under ``allow_admin_from`` a non-admin needs each one in
-        ``user_allowed_commands``, in any ``-``/``_`` spelling (Telegram shows ``_``)."""
+        ``user_allowed_commands``, in any ``-``/``_`` spelling (Telegram shows ``_``). Without an admin list
+        nobody does, bots included."""
         from gateway.slash_access import admin_only_reply, policy_for_runner_source
         if event._operator_loop:
             return None
         policy = policy_for_runner_source(self, source)
-        if policy.is_admin(source.user_id):
+        if policy.bots_only or policy.is_admin(source.user_id):
             return None
         for name in (key.lstrip("/") for key in keys):
             if name.lower().replace("_", "-") not in policy.listed_names:

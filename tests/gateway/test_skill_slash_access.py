@@ -119,6 +119,25 @@ async def test_listed_skills_admins_and_ungated_scopes_still_load(skills, extra,
     assert all(f"BODY-OF-{name}" in admitted for name in loaded)
 
 
+@pytest.mark.parametrize(("extra", "chat_type", "loads"), [
+    ({}, "dm", True), ({}, "group", True), ({}, "", True), ({"user_allowed_commands": ["status"]}, "dm", True),
+    (GATED, "dm", False), ({"group_allow_admin_from": []}, "group", False), ({"group_allow_admin_from": [ADMIN]}, "", False),
+], ids=["dm", "group", "unknown-type", "commands-list-only", "admin-list", "empty-admin-list", "one-scope-gated"])
+@pytest.mark.asyncio
+async def test_a_bot_needs_a_skill_listed_only_where_an_admin_list_is_set(skills, extra, chat_type, loads):
+    """Without one, skills, bundles and ``/loop resume`` stay open to bots, unlike built-in commands."""
+    source = _source(MEMBER)
+    source.is_bot, source.chat_type = True, chat_type
+    for text in ("/admin-skill do it", "/admin-bundle do it"):
+        runner = _runner(extra)
+        reply = await runner._handle_message(MessageEvent(text=text, source=source, message_id="m1"))
+        assert ("BODY-OF-admin-skill" in " ".join(runner.admitted)) is loads
+        assert ("admin-only" in reply) is not loads
+    others_loop = SimpleNamespace(status="paused", prompt="/admin-skill do it", route={"user_id": ADMIN})
+    assert (runner._loop_resume_denied(source, others_loop) is None) is loads
+    assert "admin-only" in await runner._handle_message(MessageEvent(text="/new", source=source, message_id="m2"))
+
+
 @pytest.mark.asyncio
 async def test_an_empty_bundle_does_not_open_the_skills_stacked_behind_its_name(skills):
     """A bundle that loads nothing falls through to the skill of the same name, stacked skills included."""

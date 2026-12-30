@@ -10,7 +10,8 @@ an empty list => gated with nobody as admin. Applied at the dispatch site in ``g
 the live registry; never affects plain chat.
 
 A sender known to be a bot (``SessionSource.is_bot``) is gated in every scope, with or without an
-admin list: it runs only what ``allow_admin_from`` or ``user_allowed_commands`` permits.
+admin list: it runs only what ``allow_admin_from`` or ``user_allowed_commands`` permits. Skill and bundle
+commands are the exception: without an admin list a bot runs them like everyone else (``bots_only``).
 """
 
 from __future__ import annotations
@@ -96,6 +97,8 @@ class SlashAccessPolicy:
     # The command list as the operator wrote it, no retired name replaced by its permission key. Skill and
     # bundle names are matched against this one: a skill may carry a key's name (``goal-add``).
     listed_names: frozenset[str] = frozenset()
+    # Enabled only because the sender is a bot: no admin list restricts the scope. Skills stay open there.
+    bots_only: bool = False
 
     def is_admin(self, user_id: Optional[str]) -> bool:
         # Gating disabled -> everyone is admin so callers can use is_admin/can_run uniformly.
@@ -192,10 +195,11 @@ def policy_from_extra(extra: dict, scope: str, *, is_bot: bool = False) -> Slash
     if scope == "dm" and not _coerce_command_list(raw_cmds) and not (is_bot and raw_cmds is not None):
         raw_cmds = extra.get("group_user_allowed_commands")
     # A list that names nobody still restricts the scope: "no admins" must not read as "no restriction".
-    enabled = is_bot or bool(admin_ids) or isinstance(extra.get(admin_key), list)
+    has_admin_list = bool(admin_ids) or isinstance(extra.get(admin_key), list)
     return SlashAccessPolicy(
-        enabled=enabled, admin_user_ids=admin_ids, user_allowed_commands=_coerce_command_list(raw_cmds),
-        listed_names=_coerce_name_list(raw_cmds))
+        enabled=is_bot or has_admin_list, admin_user_ids=admin_ids,
+        user_allowed_commands=_coerce_command_list(raw_cmds), listed_names=_coerce_name_list(raw_cmds),
+        bots_only=is_bot and not has_admin_list)
 
 
 def policy_for_source(gateway_config: Any, source: Any) -> SlashAccessPolicy:
@@ -279,6 +283,7 @@ def policy_for_chat_type(extra: Any, chat_type: Any, *, is_bot: bool = False) ->
             user_allowed_commands=dm_policy.user_allowed_commands
             & group_policy.user_allowed_commands,
             listed_names=dm_policy.listed_names & group_policy.listed_names,
+            bots_only=dm_policy.bots_only and group_policy.bots_only,
         )
     return dm_policy if dm_policy.enabled else group_policy
 

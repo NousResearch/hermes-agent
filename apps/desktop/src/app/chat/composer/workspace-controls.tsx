@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { ApprovalMenuNotes } from '@/app/shell/approval-menu-notes'
 import {
   approvalOwnerOf,
   selectApprovalModeForOwner,
@@ -407,21 +408,7 @@ export function ComposerApprovalPill({
       </Tip>
       <DropdownMenuContent align="start" className="w-72 p-1" side="top" sideOffset={8}>
         <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
-        {!mode && (
-          <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
-            {copy.unreadDescription}
-          </DropdownMenuLabel>
-        )}
-        {yolo && (
-          <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
-            {copy.yoloDescription}
-          </DropdownMenuLabel>
-        )}
-        {managed && (
-          <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
-            {copy.managedDescription}
-          </DropdownMenuLabel>
-        )}
+        <ApprovalMenuNotes managed={managed} read={mode !== null} yolo={yolo} />
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {

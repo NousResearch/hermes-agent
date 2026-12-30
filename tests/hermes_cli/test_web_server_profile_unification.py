@@ -642,6 +642,8 @@ class TestProfileScopedChatPty:
         (None, ("default", "HERMES_MANAGED", "nixos"), {}, "1"),
         (None, ("worker_beta", "HERMES_SKIP_CHMOD", "1"), {}, "0"),
         (None, None, {"HERMES_SKIP_CHMOD": "1"}, "0"),
+        (None, ("default", "HERMES_SKIP_CHMOD", "1"), {"HERMES_SKIP_CHMOD": "1"}, "0"),
+        (None, ("default", "HERMES_MANAGED", "false"), {"HERMES_MANAGED": "nixos"}, "0"),
     ])
     def test_chat_argv_file_rule_follows_the_selected_profile(
         self, isolated_profiles, monkeypatch, marked, dotenv, service_env, owner_only
@@ -650,9 +652,13 @@ class TestProfileScopedChatPty:
         manager and ``.env`` decide its mode, not the dashboard's. What the service set for the
         whole install counts for both."""
         from agent import private_files
+        from hermes_cli import env_loader
 
+        monkeypatch.setattr(env_loader, "_DOTENV_PUBLISHED", {})
+        monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", set())
         for name in ("HERMES_MANAGED", "HERMES_CONTAINER", "HERMES_SKIP_CHMOD"):
-            monkeypatch.delenv(name, raising=False)
+            monkeypatch.setenv(name, "")  # so that what a .env load writes below is undone
+            monkeypatch.delenv(name)
         monkeypatch.setattr(private_files, "_detect_container", lambda: False)
         for name, value in service_env.items():
             monkeypatch.setenv(name, value)
@@ -662,7 +668,7 @@ class TestProfileScopedChatPty:
             owner, name, value = dotenv
             (isolated_profiles[owner] / ".env").write_text(f"{name}={value}\n", encoding="utf-8")
             if owner == "default":  # the dashboard's own .env is loaded into its process
-                monkeypatch.setenv(name, value)
+                env_loader._load_dotenv_with_fallback(isolated_profiles[owner] / ".env", override=True)
         monkeypatch.setattr(
             "hermes_cli.main_tui_launch._make_tui_argv",
             lambda root, tui_dev=False: (["cat"], None),

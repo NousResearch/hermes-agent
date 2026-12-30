@@ -7,6 +7,7 @@ on purpose, so the umask decides there. A file that already exists keeps the mod
 
 from __future__ import annotations
 
+import inspect
 import os
 import stat
 from collections.abc import Mapping
@@ -14,23 +15,36 @@ from functools import partial
 from pathlib import Path
 
 from hermes_cli._startup_fast import project_root_str
-from hermes_cli.profile_env import is_process_home
-from hermes_constants import (
-    _IGNORED_MANAGED_VALUES, _MANAGED_FALSE_VALUES, _detect_container, get_hermes_home, profile_layout_root)
+from hermes_constants import _IGNORED_MANAGED_VALUES, _MANAGED_FALSE_VALUES, _detect_container, get_hermes_home
+
+_SWITCHES = ("HERMES_MANAGED", "HERMES_CONTAINER", "HERMES_SKIP_CHMOD")
 
 
 def _environ_of(home: Path) -> Mapping[str, str]:
     """The environment a Hermes started for ``home`` has. ``os.environ`` also holds the launch profile's
-    ``.env``, which says nothing about another profile; that profile's own ``.env`` is not in it."""
-    if is_process_home(home):
+    ``.env``, which says nothing about another profile; that profile's own ``.env`` is not in it.
+
+    A process an update left running loads this module at its first write and still holds the other modules it
+    started with, so what those lacked in a release (v1.0.0 to v1.0.5) is not relied on."""
+    try:
+        from hermes_cli.profile_env import is_process_home
+        if is_process_home(home):
+            return os.environ
+        # Not at the top: the terminal backend is a large import that only a process serving several profiles needs.
+        from hermes_cli.env_loader import environ_before_dotenv, resolve_home_dotenv_layers, resolve_project_dotenv
+        from terminal_backends.local import strip_launch_profile_env
+    except ImportError:
         return os.environ
-    # Not at the top: the terminal backend is a large import that only a process serving several profiles needs.
-    from hermes_cli.env_loader import resolve_home_dotenv_layers, resolve_project_dotenv
-    from terminal_backends.local import strip_launch_profile_env
     env = {**strip_launch_profile_env(dict(os.environ), home, routed=True), "HERMES_HOME": str(home)}
+    # That strip goes by name, so it also drops a switch the service set when the launch profile's or the
+    # checkout's ``.env`` names it too. The service's value counts for every profile it serves.
+    env.update((name, value) for name in _SWITCHES if (value := environ_before_dotenv(name)) is not None)
     # The checkout's ``.env`` belongs to no profile: every process loads it, before the administrator's.
     project = resolve_project_dotenv(Path(project_root_str()) / ".env", home)
-    own, managed = resolve_home_dotenv_layers(home, lookup_env=env, source_fill=project)
+    layers = partial(resolve_home_dotenv_layers, home, lookup_env=env)
+    if "source_fill" in inspect.signature(resolve_home_dotenv_layers).parameters:
+        layers = partial(layers, source_fill=project)
+    own, managed = layers()
     return {**env, **own, **project, **managed}
 
 
@@ -52,12 +66,11 @@ def _has_managed_marker(home: Path) -> bool:
 def _in_shared_root(home: Path) -> bool:
     """Whether ``home`` is a named profile of an install whose managed root is group-shared. NixOS activation marks
     only the main home, and a user's shell has no ``HERMES_MANAGED``; the setgid, group-writable mode it gives that
-    home is what tells it from a managed home of one user."""
-    root = profile_layout_root(home)
-    if root == home or not _has_managed_marker(root):
-        return False
+    home is what tells it from a managed home of one user. ``home`` may be a link to the profile's folder, or that
+    folder a link to another place, so both spellings count."""
     shared = stat.S_ISGID | stat.S_IWGRP
-    return root.stat().st_mode & shared == shared
+    roots = {path.parent.parent for path in (home, home.resolve()) if path.parent.name == "profiles"}
+    return any(_has_managed_marker(root) and root.stat().st_mode & shared == shared for root in roots)
 
 
 def files_are_shared(home: Path | None = None) -> bool:

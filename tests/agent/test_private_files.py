@@ -12,6 +12,7 @@ import pytest
 
 from agent import private_files
 from agent.runtime_scope import bind_state, scope_for_profile
+from hermes_cli import env_loader
 
 pytestmark = pytest.mark.platforms("posix")
 
@@ -151,6 +152,39 @@ def test_a_reference_in_the_other_profiles_env_is_expanded(home, monkeypatch, li
     assert _mode(_other_tui_save(home, other)) == mode
 
 
+def _load_into_this_process(monkeypatch, *files: Path) -> None:
+    """As ``load_hermes_dotenv`` does at start, the first file with override and the next one filling gaps."""
+    monkeypatch.setattr(env_loader, "_DOTENV_PUBLISHED", {})
+    monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", set())
+    for number, file in enumerate(files):
+        env_loader._load_dotenv_with_fallback(file, override=number == 0, load_pass=1)
+
+
+@pytest.mark.parametrize("write", [_other_tui_save, _other_trajectory])
+@pytest.mark.parametrize("name", ["HERMES_MANAGED", "HERMES_CONTAINER", "HERMES_SKIP_CHMOD"])
+@pytest.mark.parametrize("service, launch, checkout, own, mode", [
+    ("nixos", "nixos", None, None, 0o644),
+    ("nixos", "false", None, None, 0o644),
+    ("nixos", None, "nixos", "UNRELATED=1", 0o644),
+    ("nixos", "nixos", "nixos", "{name}=", 0o600),    # the profile's own .env still decides over the service
+    (None, "nixos", None, None, 0o600),               # the launch profile's .env alone says nothing about another one
+])
+def test_a_switch_of_the_service_counts_when_a_dotenv_names_it_too(
+        home, tmp_path, monkeypatch, write, name, service, launch, checkout, own, mode):
+    other = home / "profiles" / "other"
+    other.mkdir(parents=True)
+    monkeypatch.setenv(name, service or "")  # so that what the load below writes is undone
+    if service is None:
+        monkeypatch.delenv(name)
+    (home / ".env").write_text(f"{name}={launch}\n" if launch else "", encoding="utf-8")
+    (tmp_path / ".env").write_text(f"{name}={checkout}\n" if checkout else "", encoding="utf-8")
+    if own:
+        (other / ".env").write_text(own.format(name=name) + "\n", encoding="utf-8")
+    monkeypatch.setattr(private_files, "project_root_str", lambda: str(tmp_path))
+    _load_into_this_process(monkeypatch, home / ".env", tmp_path / ".env")
+    assert _mode(write(home, other)) == mode
+
+
 @pytest.mark.parametrize("own, mode", [(None, 0o644), ("HERMES_SKIP_CHMOD=\n", 0o600)])
 def test_the_env_of_the_checkout_counts_for_every_profile(home, tmp_path, monkeypatch, own, mode):
     checkout = tmp_path / "checkout"
@@ -185,13 +219,60 @@ def test_a_named_profile_in_a_shell_follows_the_group_shared_root(home, monkeypa
     assert _mode(_trajectory(other)) == mode
 
 
-def test_a_process_from_before_an_update_can_load_the_writers(home, monkeypatch):
-    """It keeps the ``hermes_constants`` it started with and imports this module only at its first write."""
-    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+@pytest.mark.parametrize("spelling", ["link to the profile", "profile folder is a link"])
+@pytest.mark.parametrize("marker, mode", [("nixos", 0o660), (None, 0o600)])
+def test_a_linked_profile_follows_the_group_shared_root(home, tmp_path, monkeypatch, spelling, marker, mode):
+    profile, elsewhere = home / "profiles" / "other", tmp_path / "elsewhere"
+    if spelling == "link to the profile":
+        profile.mkdir(parents=True)
+        elsewhere.symlink_to(profile)
+        active = elsewhere
+    else:
+        elsewhere.mkdir()
+        profile.parent.mkdir()
+        profile.symlink_to(elsewhere)
+        active = profile
+    if marker:
+        (home / ".managed").write_text(marker, encoding="utf-8")
+    os.chown(home, -1, os.getgid())  # macOS drops setgid for a group the user is not in
+    home.chmod(0o2770)
+    monkeypatch.setenv("HERMES_HOME", str(active))
+    os.umask(0o007)
+    assert _mode(_trajectory(active)) == mode
+
+
+def _loaded_after_an_update(monkeypatch):
     spec = importlib.util.spec_from_file_location("private_files_after_update", private_files.__file__)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "_detect_container", lambda: False)
+    return module
+
+
+@pytest.mark.parametrize("marked, mode", [(False, 0o600), (True, 0o644)])
+@pytest.mark.parametrize("started_on", ["v1.0.5", "v1.0.0"])
+def test_a_process_from_before_an_update_can_write_for_another_profile(home, monkeypatch, started_on, marked, mode):
+    """It keeps the ``env_loader`` it started with: no ``source_fill`` up to v1.0.5, fewer functions in v1.0.0."""
+    if started_on == "v1.0.5":
+        now = env_loader.resolve_home_dotenv_layers
+        monkeypatch.setattr(env_loader, "resolve_home_dotenv_layers",
+                            lambda home, *, lookup_env=None: now(home, lookup_env=lookup_env))
+    else:
+        monkeypatch.delattr(env_loader, "resolve_home_dotenv_layers")
+        monkeypatch.delattr("hermes_cli.profile_env.is_process_home")
+        monkeypatch.delattr("hermes_constants.profile_layout_root")
+    other = home / "profiles" / "other"
+    other.mkdir(parents=True)
+    if marked:
+        (other / ".managed").touch()
+    _loaded_after_an_update(monkeypatch).write_private_text(other / "a.json", "{}", other)
+    assert _mode(other / "a.json") == mode
+
+
+def test_a_process_from_before_an_update_can_load_the_writers(home, monkeypatch):
+    """It keeps the ``hermes_constants`` it started with and imports this module only at its first write."""
+    monkeypatch.setattr("hermes_constants.get_managed_system", lambda home=None: None)
+    module = _loaded_after_an_update(monkeypatch)
     module.write_private_text(home / "a.json", "{}")
     assert _mode(home / "a.json") == 0o600
     (home / ".managed").touch()

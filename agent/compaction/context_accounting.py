@@ -298,6 +298,16 @@ def _known_window(agent: Any) -> Optional[int]:
     return None if agent_context_marker(agent) else window
 
 
+def _route_origin(agent: Any) -> str:
+    """Who supplied the address the agent runs on; unknown for a fallback, which is not the chat's own route."""
+    try:
+        from hermes_cli.runtime_provider_custom import route_origin
+        return "" if agent._fallback_activated else route_origin(agent.provider, agent.requested_provider, agent.base_url)
+    except Exception:
+        logger.debug("route origin unknown", exc_info=True)
+        return ""
+
+
 def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, reading: bool = True) -> None:
     """Write (or clear, ``None``) the session row's anchor blob. Best-effort: the row may not exist yet.
     ``reading=False`` (a re-priced anchor, not a new provider reading) leaves the row's route as it was."""
@@ -326,6 +336,8 @@ def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, readin
     if measured and all(isinstance(value, str) for value in route.values()) and route["model"]:
         if window := _known_window(agent):
             route["context_length"] = window
+        if origin := _route_origin(agent):
+            route["route_origin"] = origin
         patch[CONTEXT_ROUTE_MODEL_CONFIG_KEY] = route
     try:
         patcher(session_id, patch)

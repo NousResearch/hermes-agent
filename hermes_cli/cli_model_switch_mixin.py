@@ -114,7 +114,8 @@ def stored_session_route(session_meta, *, current_model, current_provider):
     base_url = runtime.base_url or None
     api_mode = runtime.api_mode or None
     stored_provider = runtime.provider or None
-    provider = _heal_bare_custom_provider(stored_provider, base_url=base_url, model=stored_model)
+    typed = runtime.origin == "typed"
+    provider = stored_provider if typed else _heal_bare_custom_provider(stored_provider, base_url=base_url, model=stored_model)
     if provider != stored_provider:
         # A healed entry resolves its own current endpoint. A route that didn't heal is gone with its
         # endpoint and wire, which must not ride on the ambient provider.
@@ -122,7 +123,7 @@ def stored_session_route(session_meta, *, current_model, current_provider):
         if provider is None or not stored_provider:
             # An empty provider's saved wire came from turns that went to the wrong provider (#132648).
             api_mode = None
-    provider_changed = bool(provider) and provider != current_provider
+    provider_changed = typed or (bool(provider) and provider != current_provider)  # ``custom`` names no address
     if stored_model == current_model and not provider_changed:
         return None
     from hermes_cli.runtime_provider import is_foreign_provider_endpoint
@@ -702,7 +703,9 @@ class CLIModelSwitchMixin:
             self._explicit_base_url = stored_base_url
             try:
                 from hermes_cli.runtime_provider import resolve_runtime_provider
-                resolved = resolve_runtime_provider(requested=stored_provider, target_model=self.model or None)
+                # Bare ``custom`` without its address is the ``providers.custom`` entry, with that entry's key.
+                resolved = resolve_runtime_provider(requested=stored_provider, target_model=self.model or None,
+                                                    explicit_base_url=stored_base_url if stored_provider == "custom" else None)
                 if resolved.get("api_key"):
                     self.api_key = resolved["api_key"]
                     self._credential_pool = resolved.get("credential_pool")

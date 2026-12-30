@@ -4,6 +4,7 @@ A real ``tui_gateway`` process against two servers that record every request bod
 outside endpoint received, not which model a chat claims to run."""
 import json
 import queue
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -90,9 +91,22 @@ def rig(tmp_path):
     servers.close()
 
 
+def _forget_origin(home: Path) -> None:
+    """The rows as a build before the stored origin wrote them."""
+    with sqlite3.connect(home / "state.db") as db:
+        for sid, text in db.execute("SELECT id, model_config FROM sessions").fetchall():
+            config = json.loads(text or "{}")
+            for record in (config, config.get("_context_route") or {}):
+                record.pop("route_origin", None)
+            db.execute("UPDATE sessions SET model_config=? WHERE id=?", (json.dumps(config), sid))
+
+
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("server", ["stopped", "moved"])
-def test_a_second_local_model_typed_after_the_server_went_away(rig, server):
+@pytest.mark.parametrize("default", ["llamacpp", "custom:custom", "old row"])
+def test_a_second_local_model_typed_after_the_server_went_away(rig, server, default):
+    """*default*: what the profile's default is by the time the app restarts. An old row has no origin: it is
+    healed to that default, which is still Local here."""
     servers, start = rig
     servers.config("llamacpp")
     servers.start_local()
@@ -117,6 +131,10 @@ def test_a_second_local_model_typed_after_the_server_went_away(rig, server):
 
     servers.stop_local()
     servers.start_local()
+    if default == "custom:custom":
+        servers.config(default)
+    elif default == "old row":
+        _forget_origin(servers.home)
     app = start()  # the app restarted: only what was stored about the chat is left
     sid = app.call("session.resume", session_id=key, cols=80)["result"]["session_id"]
     app.send(sid, "PRIVATE two")
@@ -226,7 +244,8 @@ def test_a_missing_local_model_says_so_and_any_other_pick_frees_the_chat(rig):
 
 
 @pytest.mark.platforms("linux")
-def test_a_chat_on_an_address_the_user_gave_stays_there(rig):
+@pytest.mark.parametrize("managed", ["off", "on"])
+def test_a_chat_on_an_address_the_user_gave_stays_there(rig, managed):
     """An alias for ``llamacpp`` with an address of its own: as ``--provider llamacpp --base-url`` in the CLI."""
     servers, start = rig
     own = OwnServer()
@@ -236,6 +255,8 @@ def test_a_chat_on_an_address_the_user_gave_stays_there(rig):
         config = json.loads(path.read_text())
         config["model_aliases"]["mine"] = {"model": "m1", "provider": "llamacpp", "base_url": own.url}
         path.write_text(json.dumps(config))
+        if managed == "on":
+            servers.start_local()
         app = start()
         created = app.call("session.create", cols=80)["result"]
         sid, key = created["session_id"], created["stored_session_id"]
@@ -248,6 +269,6 @@ def test_a_chat_on_an_address_the_user_gave_stays_there(rig):
         sid = app.call("session.resume", session_id=key, cols=80)["result"]["session_id"]
         assert app.turn(sid, "own three")["text"] == "answered by own"
         assert (own.answered("own one"), own.answered("own two")) == ("m1", "m2")
-        assert not any(f"own {n}" in servers.custom_text() for n in ("one", "two", "three"))
+        assert not any(f"own {n}" in servers.custom_text() + servers.local_text() for n in ("one", "two", "three"))
     finally:
         own.close()

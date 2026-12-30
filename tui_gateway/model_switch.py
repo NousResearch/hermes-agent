@@ -297,7 +297,7 @@ def _apply_model_switch(
     """``count_switch=False``: an internal swap (config adoption, MoA one-shot and its restore), not a
     user's /model pick, so it stays out of the shared-metrics switch count."""
     from hermes_cli.model_switch import parse_model_switch_args, switch_model
-    from hermes_cli.runtime_provider_custom import local_pick_error
+    from hermes_cli.runtime_provider_custom import local_pick_error, route_origin
     if parsed_flags is None:
         parsed_flags = parse_model_switch_args(raw_input)
     if getattr(parsed_flags, "is_reset", False):
@@ -363,7 +363,8 @@ def _apply_model_switch(
     if pin_session_override and isinstance(session, dict) and not one_turn:
         session["model_override"] = {
             "model": result.new_model, "provider": result.target_provider,
-            "base_url": result.base_url, "api_key": result.api_key, "api_mode": result.api_mode}
+            "base_url": result.base_url, "api_key": result.api_key, "api_mode": result.api_mode,
+            "route_origin": route_origin(result.target_provider, result.target_provider, result.base_url)}
     if persist_global:
         from hermes_cli.model_switch import persist_model_selection
         persist_model_selection(result)

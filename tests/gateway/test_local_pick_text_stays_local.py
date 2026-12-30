@@ -3,6 +3,8 @@ when the local model a chat was put on is not running."""
 import asyncio
 import json
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -97,14 +99,17 @@ def gateway_chat(tmp_path):
     env = hermes_child_env(("PATH", "LANG", "TZ"))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root), PYTHONUNBUFFERED="1")
 
-    def run(drive, *, confirm_tokens=0):
-        servers.config("custom:custom", confirm_tokens=confirm_tokens)
+    def run(drive, *, confirm_tokens=0, main="custom:custom"):
+        servers.config(main, confirm_tokens=confirm_tokens)
 
         async def session(desc):
             async with websocket(home, desc) as ws:
                 await drive(_Chat(ws, servers, home))
         with daemon(root, home, env, barrier=False) as (_, desc):
             asyncio.run(session(desc))
+    run.cli = lambda *args: subprocess.run(
+        [sys.executable, "-m", "hermes_cli.main", "chat", *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, encoding="utf-8", timeout=120, check=True)
     yield servers, run
     servers.close()
 
@@ -200,11 +205,14 @@ def test_a_missing_local_model_says_so_and_any_other_pick_frees_the_chat(gateway
 
 
 @pytest.mark.platforms("linux")
-def test_an_address_the_user_gave_is_his_own_server_under_the_local_alias(gateway_chat):
+@pytest.mark.parametrize("managed", ["off", "on"])
+def test_an_address_the_user_gave_is_his_own_server_under_the_local_alias(gateway_chat, managed):
     """``--provider llamacpp --base-url <own server>``, no entry for it, the managed server off, ``providers.custom``
     elsewhere: a second model stays on that server, also after a gateway restart."""
     servers, run = gateway_chat
     own, saved = OwnServer(), {}
+    if managed == "on":
+        servers.start_local()
 
     async def first(chat):
         chat.sid = saved["sid"] = (await chat.call(
@@ -225,13 +233,14 @@ def test_an_address_the_user_gave_is_his_own_server_under_the_local_alias(gatewa
     try:
         run(first)
         run(later)
-        assert not any(f"own {n}" in servers.custom_text() for n in ("one", "two", "three", "four"))
+        assert not any(f"own {n}" in servers.custom_text() + servers.local_text() for n in ("one", "two", "three", "four"))
     finally:
         own.close()
 
 
 @pytest.mark.platforms("linux")
-def test_a_managed_chat_follows_its_server_to_another_port(gateway_chat):
+@pytest.mark.parametrize("server", ["stopped", "moved"])
+def test_a_managed_chat_follows_its_server_to_another_port(gateway_chat, server):
     """The control for the test above: this address came from the managed server, not from the user."""
     servers, run = gateway_chat
     servers.start_local()
@@ -242,9 +251,10 @@ def test_a_managed_chat_follows_its_server_to_another_port(gateway_chat):
             "session.create", source="cli", request_id="managed", toolsets=[], model=SPARK, provider="llamacpp"))["session_id"]
         await chat.turn("PRIVATE one")
         servers.stop_local()
-        servers.start_local()
-        await chat.model(model=QWEN)
-        await chat.turn("PRIVATE two")
+        if server == "moved":
+            servers.start_local()
+            await chat.model(model=QWEN)
+            await chat.turn("PRIVATE two")
 
     async def later(chat):
         chat.sid = saved["sid"]
@@ -254,8 +264,76 @@ def test_a_managed_chat_follows_its_server_to_another_port(gateway_chat):
     servers.stop_local()
     servers.start_local()
     run(later)
-    assert all(f"PRIVATE {n}" in servers.local_text() for n in ("one", "two", "three"))
+    assert all(f"PRIVATE {n}" in servers.local_text() for n in ("one", "two", "three") if (n, server) != ("two", "stopped"))
     assert "PRIVATE" not in servers.custom_text()
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("route", ["managed", "typed", "typed beside the managed server"])
+def test_a_chat_resumed_in_the_cli_keeps_its_route(gateway_chat, route):
+    """Real ``hermes chat`` processes. Everything restarts in between, the managed server on another port."""
+    servers, run = gateway_chat
+    own, texts = OwnServer(), ["PRIVATE one", "PRIVATE two"]
+    if route != "typed":
+        servers.start_local()
+    launch = ["--provider", "llamacpp", *(["-m", SPARK] if route == "managed" else ["-m", "m1", "--base-url", own.url])]
+
+    async def first(chat):
+        await asyncio.to_thread(run.cli, *launch, "-q", texts[0])
+
+    async def later(chat):
+        with sqlite3.connect(chat.home / "state.db") as db:
+            sid, = db.execute("SELECT id FROM sessions ORDER BY started_at LIMIT 1").fetchone()
+        await asyncio.to_thread(run.cli, "--resume", sid, "-q", texts[1])
+    try:
+        run(first)
+        if route != "typed":
+            servers.stop_local()
+            servers.start_local()
+        run(later)
+        got = {"own": "".join(own.bodies), "local": servers.local_text(), "custom": servers.custom_text()}
+        mine = "local" if route == "managed" else "own"
+        assert {name for name, text in got.items() if "PRIVATE" in text} == {mine}
+        assert all(text in got[mine] for text in texts)
+    finally:
+        own.close()
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("route", ["managed", "managed and switched", "typed", "old managed row"])
+def test_a_chat_the_terminal_app_saved_keeps_its_route_in_the_gateway(gateway_chat, route):
+    """The gateway adopts the row the terminal UI wrote; the managed server came back on another port."""
+    servers, run = gateway_chat
+    own = OwnServer()
+    managed = {"model": SPARK, "provider": "custom", "base_url": "http://127.0.0.1:9/v1"}
+    typed = {"model": "m1", "provider": "custom", "base_url": own.url, "api_mode": "chat_completions"}
+    row, config = (typed, {**typed, "route_origin": "typed"}) if route == "typed" else (managed, {
+        "_context_route": {**managed, "route_origin": "managed"}})
+    if route == "managed and switched":
+        config.update({**managed, "provider": "llamacpp", "route_origin": "managed"})
+    elif route == "old managed row":
+        del config["_context_route"]["route_origin"]
+    servers.start_local()
+
+    async def drive(chat):
+        with sqlite3.connect(chat.home / "state.db") as db:
+            db.execute("INSERT INTO sessions (id, source, model, model_config, billing_provider, billing_base_url, started_at)"
+                       " VALUES ('saved', 'tui', ?, ?, 'custom', ?, 1)", (row["model"], json.dumps(config), row["base_url"]))
+            db.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES ('saved', 'user', 'earlier', 1)")
+        chat.sid = "saved"
+        if route == "old managed row":  # as before the origin was stored: nothing says who owns that address
+            with pytest.raises(AssertionError, match="launch_credentials_unavailable"):
+                await chat.call("session.resume", session_id="saved")
+            return
+        await chat.call("session.resume", session_id="saved")
+        await chat.turn("PRIVATE after")
+    try:
+        run(drive, main="llamacpp" if route == "old managed row" else "custom:custom")
+        assert "PRIVATE" not in servers.custom_text()
+        if route != "old managed row":
+            assert "PRIVATE after" in ("".join(own.bodies) if route == "typed" else servers.local_text())
+    finally:
+        own.close()
 
 
 @pytest.mark.parametrize("outcome", ["crash", "busy", "refused"])

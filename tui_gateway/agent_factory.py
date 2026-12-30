@@ -156,9 +156,7 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
         base_url = api_mode = ""
     # Heal a stale provider persisted by an older build (renamed/removed custom provider → "Unknown provider"):
     # recover ``custom:<name>`` from the stored base_url, then from the entry serving the model; else drop it.
-    if provider and not _is_routable_provider(provider):
-        from agent.proxy_bypass import is_loopback_host
-        from utils import base_url_hostname
+    if provider and route.origin != "typed" and not _is_routable_provider(provider):
         healed = None
         try:
             from hermes_cli.runtime_provider import canonical_custom_identity
@@ -169,7 +167,7 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
             logger.info("healed stale session provider %r to %r", provider, healed)
             provider = healed
             base_url = ""  # the healed identity owns a registered endpoint; the snapshot URL must not override it
-        elif provider.lower() != "custom" or not is_loopback_host(base_url_hostname(base_url)):  # else: a typed address
+        else:
             # The route is gone with its endpoint and wire: on the default provider they would send
             # that provider's credentials to the stored URL.
             provider = base_url = api_mode = ""
@@ -180,7 +178,8 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
         # Same dict-shaped override live /model switches use, so a DB-restored session keeps custom endpoint
         # metadata across resume and rebuilds (/new). Raw api_key is never persisted/restored.
         overrides["model_override"] = {
-            "model": model, "provider": provider or None, "base_url": base_url or None, "api_mode": api_mode or None}
+            "model": model, "provider": provider or None, "base_url": base_url or None, "api_mode": api_mode or None,
+            **({"route_origin": route.origin} if route.origin else {})}
     if provider:
         overrides["provider_override"] = provider
     if isinstance(reasoning_config, dict):
@@ -206,11 +205,12 @@ def _runtime_model_config(agent, existing: dict | None = None) -> dict:
     agent = session_route_view(agent)
     attr = lambda k: str(getattr(agent, k, "") or "").strip()
     model, base_url = attr("model"), attr("base_url")
-    from hermes_cli.runtime_provider_custom import session_provider_identity
+    from hermes_cli.runtime_provider_custom import route_origin, session_provider_identity
     provider = session_provider_identity(attr("provider"), attr("requested_provider"), base_url, model)
     reasoning_config = getattr(agent, "reasoning_config", None)
     live = {
         "model": model, "provider": provider, "base_url": base_url, "api_mode": attr("api_mode"),
+        "route_origin": route_origin(attr("provider"), attr("requested_provider"), base_url),
         # An empty dict is still a real (present) reasoning config.
         "reasoning_config": reasoning_config if isinstance(reasoning_config, dict) else None,
         "service_tier": getattr(agent, "service_tier", None),
@@ -562,7 +562,7 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         resolve_kwargs = {}
         provider_norm = str(requested_provider or "").strip().lower()
         # An empty provider names no route either; once the main slot targets another model it 404s (#132648).
-        if provider_norm == "custom":
+        if provider_norm == "custom" and model_override.get("route_origin") != "typed":
             from hermes_cli.runtime_provider import canonical_custom_identity
             if recovered := canonical_custom_identity(base_url=override_base_url or None, model=model or None):
                 requested_provider = recovered

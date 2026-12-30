@@ -14,7 +14,6 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
 from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
                                      entry_declares_credential, entry_scoped_pool)
-from agent.proxy_bypass import is_loopback_host
 from agent.secret_scope import get_secret_str
 from utils import base_url_hostname
 
@@ -728,8 +727,6 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     identity = find_custom_provider_identity_by_model(model) if model else None
     if identity:
         return identity
-    if is_loopback_host(base_url_hostname(base_url or "")):
-        return None  # an address typed on this machine and named by no entry: not the configured default's
     candidate = str(config_provider or "").strip()
     if not candidate:
         try:
@@ -774,6 +771,20 @@ def named_entry_serving(name: str, base_url: Any, *, config: Optional[dict[str, 
 def named_entry_not_serving(name: str, resolved: str, current: str) -> bool:
     """Whether *name* resolved to its own entry (*resolved*) while the chat runs on another address, *current*."""
     return _route_key(resolved) != _route_key(current) and named_entry_serving(name, resolved) is not None
+
+
+def route_origin(provider: Any, requested: Any, base_url: Any) -> str:
+    """Who supplied a custom route's address, saved beside it: ``managed`` (the local runtime Hermes runs), ``typed``
+    (the user, with the launch or the pick), or empty when config names the address."""
+    from hermes_cli.providers import on_managed_local_route
+    asked = _clean(requested).lower()
+    if _clean(provider).lower() not in {"custom", *_LLAMACPP_ALIASES} or not base_url or find_custom_provider_identity(base_url):
+        return ""
+    if on_managed_local_route(asked, base_url):
+        return "managed"
+    configured = _is_model_base_url(_rp()._get_model_config(), base_url) or (
+        _route_key(get_secret_str("CUSTOM_BASE_URL", "")) == _route_key(base_url))
+    return "typed" if asked == "custom" and not configured else ""
 
 
 def session_provider_identity(provider: Any, requested_provider: Any, base_url: Any, model: Any = None, *,

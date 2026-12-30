@@ -4,6 +4,8 @@ export const esApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected:
     'Hermes está sin conexión ahora mismo. El comando sigue esperando tu respuesta (hasta que se agote el tiempo de aprobación). Reconéctate y vuelve a enviarla.',
   sendFailed: 'No se pudo enviar tu respuesta',
+  alreadyAnswered: 'Esta solicitud ya se respondió. No se confirmó tu elección.',
+  permanentUnconfirmed: 'Esta solicitud ya se respondió. No se confirmó el acceso permanente.',
   reconnect: 'Reconectar',
   timedOutSystemLine:
     'Se agotó el tiempo de aprobación: el comando no se ejecutó. Pide a Hermes que lo intente de nuevo o sube el límite en Configuración → Seguridad → Tiempo de aprobación.',
@@ -48,9 +50,20 @@ export const esApproval: Partial<ApprovalCopy> = {
     askTitle: (agent, machine) => `¿Dejar que ${agent} en ${machine} use este ordenador?`,
     askBody:
       'Podrá ejecutar comandos, editar archivos y usar apps aquí, con tus aprobaciones de comandos habituales. «No permitir» lo desactiva para ese agente; puedes volver a activarlo desde su página.',
+    askBodyUnsaved:
+      'Podrá ejecutar comandos, editar archivos y usar apps aquí, con tus aprobaciones de comandos habituales. Tu respuesta no se guarda: «Permitir» vale para este chat y «No permitir» solo para esta solicitud.',
     allow: 'Permitir',
     deny: 'No permitir',
     askFailed: 'No se pudo guardar tu respuesta'
+  },
+  fileEdit: {
+    title: '¿Permitir este cambio en el archivo?',
+    partial: 'Este cambio es demasiado largo para mostrarlo completo: falta la parte central.'
+  },
+  spend: {
+    title: '¿Iniciar este vídeo de pago?',
+    timedOutSystemLine:
+      'La aprobación caducó: el vídeo no se inició y no se cobró nada. Pide a Hermes que lo intente de nuevo si aún lo quieres.'
   },
   schedule: {
     title: '¿Programar esta tarea?',

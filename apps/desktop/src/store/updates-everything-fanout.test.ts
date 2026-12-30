@@ -38,16 +38,18 @@ vi.mock('@/api/system', () => ({
       : owner.connectionId === 'dark'
       ? Promise.reject(new Error('ECONNREFUSED'))
       : Promise.resolve({
-          behind: owner.connectionId === 'behind' ? 2 : 0,
+          behind: ['behind', 'mini'].includes(owner.connectionId) ? 2 : 0,
           can_apply: true,
           current_version: '1.0.2',
           install_method: 'git',
-          update_available: owner.connectionId === 'behind'
+          update_available: ['behind', 'mini'].includes(owner.connectionId)
         })
 }))
 
 const { applyEverythingUpdate } = await import('@/store/updates')
-const { refreshMachineVersion } = await import('@/store/machine-versions')
+const { refreshMachineVersion, updateAllPlan } = await import('@/store/machine-versions')
+const { notifyNothingToUpdate } = await import('@/app/settings/machine-version')
+const { machineVersionCopy } = await import('@/app/settings/machine-version-copy')
 
 function desktopWith(updateAll: ReturnType<typeof vi.fn>, ids: string[]): void {
   Object.defineProperty(window, 'hermesDesktop', {
@@ -116,6 +118,34 @@ it("acts on the user's own check even when a newer background check of that mach
     expect.objectContaining({ id: 'raced' })
   ])
 }, 20_000)
+
+it('names an SSH machine that is behind but refused, and never calls the fleet up to date', async () => {
+  const updateAll = vi.fn()
+  const blocker = { message: 'Skipped: this connection uses the remote gateway.', reason: 'remote-gateway-attached' }
+  const mini = { id: 'mini', kind: 'ssh', label: 'Mac mini' } as never
+  const copy = machineVersionCopy('en')
+
+  const refused = expect.objectContaining({
+    detail: blocker.message,
+    message: expect.stringContaining(copy.updateOnRemote),
+    title: 'Mac mini'
+  })
+
+  desktopWith(updateAll, ['local'])
+  window.hermesDesktop!.connections!.updateBlockers = async () => ({ mini: blocker })
+  $registry.set({ connections: [{ id: 'local', kind: 'local', label: 'local' }, mini], primary: 'local', version: 2 })
+
+  // Settings' Update all.
+  notifySpy.mockClear()
+  notifyNothingToUpdate(updateAllPlan([mini], { mini: await refreshMachineVersion(mini) }), copy, 'Update all')
+  expect(notifySpy.mock.calls).toEqual([[refused]])
+
+  // The updates window's "update everything".
+  notifySpy.mockClear()
+  await applyEverythingUpdate()
+  expect(notifySpy).toHaveBeenCalledWith(refused)
+  expect(updateAll).not.toHaveBeenCalled()
+}, 15_000)
 
 it('a machine that never answers does not hold up the update of one that is behind', async () => {
   const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })

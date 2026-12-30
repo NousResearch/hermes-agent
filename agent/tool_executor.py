@@ -1,7 +1,6 @@
 """Tool-call execution: sequential and concurrent dispatch, extracted from AIAgent.
 
-Functions take the parent ``AIAgent`` first; ``run_agent`` keeps thin wrappers and is
-reached lazily via ``_ra()`` so ``run_agent._set_interrupt`` patches still work. Every
+Functions take the parent ``AIAgent`` first; ``run_agent`` keeps thin wrappers. Every
 call's identity travels as a ``_ToolCallRef``; both executors end in the same
 observe → commit → project pipeline so the tool-result wire shape is produced once.
 """
@@ -32,7 +31,10 @@ from agent.display import (
     get_tool_emoji as _get_tool_emoji, redact_tool_args_for_display as _redact_tool_args_for_display,
     tool_row_emoji as _tool_row_emoji,
 )
-from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, interrupt_skip_wording
+from agent.interrupt_control import (
+    _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, inherit_pending_stop, interrupt_skip_wording,
+)
+from session_rules.tool_call_names import tool_call_name
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
 from agent import plugin_live_notes, session_worktrees
@@ -40,9 +42,8 @@ from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
 from agent.inline_tool_executors import (
-    INLINE_TOOL_EXECUTORS, InlineToolContext, apply_transform_tool_result,
-    emit_on_tool_start, emit_terminal_post_tool_call, is_context_engine_tool,
-    is_memory_provider_tool, resolve_invoke_tool_executor, tool_hook_ids,
+    InlineToolContext, ToolRoute, apply_transform_tool_result,
+    emit_on_tool_start, emit_terminal_post_tool_call, resolve_tool_executor, tool_hook_ids, tool_route,
 )
 from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use, tag_turn_row
@@ -60,6 +61,7 @@ from tools.arg_coercion import coerce_tool_args
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from tools.context import bound_call_abandoned, bound_tool_progress, hosted_tool_refusal, propagate_context_to_thread
+from tools.context import set_interrupt as _set_interrupt
 from tools.results import (
     result_environment,
     maybe_persist_tool_result,
@@ -88,10 +90,6 @@ logger = logging.getLogger(__name__)
 
 
 _pairing_tool_call_id = coalesce_tool_call_id  # canonical id used by the persisted assistant message
-
-
-def _tc_name(tool_call: Any) -> str:
-    return getattr(getattr(tool_call, "function", None), "name", "") or "tool"
 
 
 def _record_persisted_path_for_stub(agent, tool_call_id: str, function_result) -> None:
@@ -270,12 +268,6 @@ def _max_workers_for_tool_batch(runnable_calls) -> int:
     return min(len(runnable_calls), max_workers)
 
 
-def _ra():
-    """Lazy reference to ``run_agent`` so patches like ``run_agent._set_interrupt`` work."""
-    import run_agent
-    return run_agent
-
-
 _emit_terminal_post_tool_call = emit_terminal_post_tool_call
 
 
@@ -350,7 +342,7 @@ def _append_skipped_tool_results(
     append and returns False on the first failed flush when ``stop_on_flush_failure``."""
     from agent.terminal_approval_batch import claim_skipped_post
     for tc in tool_calls:
-        name = _tc_name(tc)
+        name = tool_call_name(tc) or "tool"
         result = content.replace("{name}", name)
         messages.append(tag_turn_row(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none")))
         if emit_cancelled_hook and claim_skipped_post(tc):
@@ -562,23 +554,20 @@ def _registered_tool_worker(agent):
     with agent._tool_worker_threads_lock:
         agent._tool_worker_threads.add(tid)
     try:
+        inherit_pending_stop(agent, tid)
         yield tid
     finally:
         with agent._tool_worker_threads_lock:
             agent._tool_worker_threads.discard(tid)
         with contextlib.suppress(Exception):
-            _ra()._set_interrupt(False, tid)
+            _set_interrupt(False, tid)
 
 
-_NO_REASON = object()
-
-
-def _interrupt_worker_tids(agent, tids, *, reason=_NO_REASON) -> None:
-    """Raise the interrupt bit on each worker tid (best-effort, via ``run_agent``)."""
-    kwargs = {} if reason is _NO_REASON else {"reason": reason}
+def _interrupt_worker_tids(agent, tids, *, reason: Optional[str] = None) -> None:
+    """Raise the interrupt bit on each worker tid (best-effort)."""
     for tid in tids:
         with contextlib.suppress(Exception):
-            _ra()._set_interrupt(True, tid, **kwargs)
+            _set_interrupt(True, tid, reason=reason)
 
 
 def _set_worker_activity_callback(agent) -> None:
@@ -844,6 +833,29 @@ def _run_agent_tool_execution_middleware(
         },
     )
     return state
+
+
+def _run_concurrent_call(
+    agent, ref: _ToolCallRef, messages: Optional[list], *,
+    scope_block: str | None = None, display_index: int | None = None, begin_execution=None,
+    authorization_gate: _ConcurrentToolAuthorizationGate | None = None,
+) -> _ManagedToolResult:
+    """The concurrent path's one call: the shared middleware (every gate once, in
+    ``_dispatch_authorized_once``) around ``agent._invoke_tool``, which only executes."""
+    return _run_agent_tool_execution_middleware(
+        agent,
+        **ref.middleware_kwargs(),
+        execute=lambda next_args: agent._invoke_tool(
+            ref.name, next_args, ref.task_id, ref.call_id,
+            messages=messages, tool_request_middleware_trace=list(ref.trace),
+        ),
+        scope_block=scope_block,
+        display_index=display_index,
+        begin_execution=begin_execution,
+        authorization_gate=authorization_gate,
+        # Registry dispatch emits on_tool_start itself, after ACP edit approval / tool_call unwrap.
+        emit_tool_start=tool_route(agent, ref.name) is not ToolRoute.REGISTRY,
+    )
 
 
 # Sequential wait-loop poll cadence: /stop lands within ~1s even if the tool never polls is_interrupted().
@@ -1151,7 +1163,7 @@ def _commit_tool_result(
         session_worktrees.note_tool_call(agent, function_name, function_args, effective_task_id, function_result)
     release_replaced_skill_view(effective_task_id, tool_call_id, persisted_result)
 
-    subdir_hints = agent._subdirectory_hints.check_tool_call(function_name, function_args) or ""
+    subdir_hints = agent._subdirectory_hints.check_tool_call(function_name, function_args, persisted_result) or ""
     persisted_result, tool_message = _tool_result_row(agent, ref, persisted_result, subdir_hints, facts, effect_disposition)
     # A plugin that went live during this turn, and late LSP verdicts on this session's earlier edits,
     # are told on this new row (outside any untrusted-data wrapper).
@@ -1407,22 +1419,12 @@ class _ConcurrentBatch:
         blocked = dispatched = False
         facts = DispatchFacts()
         try:
-            managed = _run_agent_tool_execution_middleware(
-                agent,
-                **ref.middleware_kwargs(),
-                execute=lambda next_args: agent._invoke_tool(
-                    ref.name, next_args, ref.task_id, ref.call_id,
-                    messages=self.messages,
-                    pre_tool_block_checked=True,
-                    skip_tool_request_middleware=True,
-                    skip_tool_execution_middleware=True,
-                    tool_request_middleware_trace=list(ref.trace),
-                ),
+            managed = _run_concurrent_call(
+                agent, ref, self.messages,
                 scope_block=scope_block,
                 display_index=index + 1,
                 begin_execution=self._begin_before_deadline(index, start_gate),
                 authorization_gate=self.authorization_gate,
-                emit_tool_start=resolve_invoke_tool_executor(agent, ref.name) is not None,
             )
             result, ref.args, ref.trace = managed.result, managed.args, managed.middleware_trace
             blocked, dispatched, facts = managed.blocked, managed.dispatched, managed.facts
@@ -1703,44 +1705,28 @@ class _SequentialDispatch:
 
 
 def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _SequentialDispatch:
-    """Pick the execute callable for one sequential call and start its spinner. Precedence:
-    inline agent-level tools, delegate_task, context-engine tools, memory-provider tools,
-    then the registry."""
+    """The execute callable for one sequential call (``tool_route`` picks the handler, shared with
+    the concurrent path) plus this path's spinner/error display policy for that route."""
     function_name, function_args, effective_task_id, tool_call_id, middleware_trace = (
         ref.name, ref.args, ref.task_id, ref.call_id, ref.trace,
     )
-    if function_name != "delegate_task" and function_name in INLINE_TOOL_EXECUTORS:
-        # Agent-level tools that need live AIAgent state; table shared with invoke_tool.
-        inline_executor = INLINE_TOOL_EXECUTORS[function_name]
-        inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
-        return _SequentialDispatch(lambda next_args: inline_executor(agent, next_args, inline_ctx), finish_in_finally=False)
-    if function_name == "delegate_task":
-        spinner = _start_quiet_tool_spinner(agent, function_name, function_args, label=delegate_spinner_label(function_args))
-        agent._delegate_spinner = spinner
-        from tools.arg_validation import call_with_arg_checks
-        from tools.registry import registry
+    route, executor = resolve_tool_executor(agent, function_name)
+    if executor is not None:
+        ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
+        execute = lambda next_args: executor(agent, next_args, ctx)
+        if function_name == "delegate_task":
+            spinner = _start_quiet_tool_spinner(agent, function_name, function_args, label=delegate_spinner_label(function_args))
+            agent._delegate_spinner = spinner
+            return _SequentialDispatch(execute, spinner=spinner, is_delegate=True)
+        if route is ToolRoute.INLINE:
+            return _SequentialDispatch(execute, finish_in_finally=False)
+        kind, owner = (("Context engine", "context_engine") if route is ToolRoute.CONTEXT_ENGINE
+                       else ("Memory", "memory_manager"))
         return _SequentialDispatch(
-            lambda next_args: call_with_arg_checks(
-                registry.get_entry(function_name), next_args,
-                lambda a: agent._dispatch_delegate_task(a, request_id=tool_call_id)),
-            spinner=spinner, is_delegate=True)
-    if is_context_engine_tool(agent, function_name):
-        return _SequentialDispatch(
-            execute=lambda next_args: agent.context_compressor.handle_tool_call(function_name, next_args, messages=messages),
-            spinner=_start_quiet_tool_spinner(agent, function_name, function_args, gate=False),
-            error_result=lambda e: json.dumps({"error": f"Context engine tool '{function_name}' failed: {e}"}),
-            error_log="context_engine.handle_tool_call raised for %s: %s",
-        )
-    if is_memory_provider_tool(agent, function_name):
-        # Memory-provider tools (hindsight_retain, honcho_search, ...) are not in the registry.
-        return _SequentialDispatch(
-            execute=lambda next_args: agent._memory_manager.handle_tool_call(
-                function_name, next_args,
-                caller_gsk=(getattr(agent, "_gateway_session_key", "") or ""),
-            ),
-            spinner=_start_quiet_tool_spinner(agent, function_name, function_args),
-            error_result=lambda e: json.dumps({"error": f"Memory tool '{function_name}' failed: {e}"}),
-            error_log="memory_manager.handle_tool_call raised for %s: %s",
+            execute=execute,
+            spinner=_start_quiet_tool_spinner(agent, function_name, function_args, gate=route is not ToolRoute.CONTEXT_ENGINE),
+            error_result=lambda e: json.dumps({"error": f"{kind} tool '{function_name}' failed: {e}"}),
+            error_log=f"{owner}.handle_tool_call raised for %s: %s",
         )
 
     # Registry tools: post hook is owned by this executor (inner observer suppressed).

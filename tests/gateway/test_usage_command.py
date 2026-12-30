@@ -32,10 +32,10 @@ def _make_mock_agent(**overrides):
     rl.has_data = True
     agent.get_rate_limit_state.return_value = rl
 
-    # Context compressor
-    ctx = MagicMock()
-    ctx.last_prompt_tokens = 30_000
-    ctx.context_length = 200_000
+    # Context compressor: a real engine with one provider reading (read through the typed snapshot).
+    from agent.compaction.context_compressor import ContextCompressor
+    ctx = ContextCompressor(model="anthropic/claude-sonnet-4.6", config_context_length=200_000, quiet_mode=True)
+    ctx.update_from_response({"prompt_tokens": 30_000, "completion_tokens": 0})
     ctx.compression_count = 1
     agent.context_compressor = ctx
 
@@ -300,7 +300,7 @@ class TestUsageContextBreakdown:
         }
 
         with patch("agent.rate_limit_tracker.format_rate_limit_compact", return_value="RPM: 50/60"), \
-             patch("agent.context_breakdown.compute_session_context_breakdown", return_value=fake_payload):
+             patch("agent.compaction.ui.display.compute_session_context_breakdown", return_value=fake_payload):
             result = await runner._handle_usage_command(event)
 
         # Localized header + at least the two non-zero category labels appear,

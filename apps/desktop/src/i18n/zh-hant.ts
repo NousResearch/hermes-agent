@@ -42,10 +42,23 @@ export const zhHantOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: {
+    categories: {
+      editor: '檔案編輯器（固定按鍵）'
+    },
     actions: {
+      'editor.save': '儲存檔案',
+      'editor.comment': '註解或取消註解行',
+      'editor.indent': '增加縮排',
+      'editor.outdent': '減少縮排',
+      'editor.moveLine': '上移 / 下移行',
+      'editor.deleteLine': '刪除行',
+      'editor.undo': '復原',
+      'editor.redo': '重做',
+      'editor.cancel': '取消編輯',
       'agents.new': '新增設定檔（設定檔頁面）',
       'nav.back': '上一頁',
       'nav.forward': '下一頁',
+      'view.editPreview': '編輯預覽中的檔案',
       'composer.voice': '開始 / 停止語音對話',
       'composer.dictate': '開始 / 停止語音聽寫'
     }
@@ -217,6 +230,7 @@ export const zhHantOverrides = {
   boot: zhHantBoot.boot,
   notifications: zhHantDiagnostics.notifications,
   remoteDisplayBanner: zhHantBoot.remoteDisplayBanner,
+  previewDraft: zhHantBoot.previewDraft,
   butterbar: zhHantBoot.butterbar,
   promptNotices: zhHantBoot.promptNotices,
   keepAwakeOffer: zhHantBoot.keepAwakeOffer,
@@ -245,6 +259,7 @@ export const zhHantOverrides = {
   artifactPreview: zhHantArtifacts.artifactPreview,
   sidebar: zhHantChrome.sidebar,
   composer: {
+    imageAttachmentLimit: limit => `一則訊息最多可包含 ${limit} 張圖片。請移除多餘的圖片後重新傳送。`,
     ...portalComposerCopy.zhhant,
     ...zhHantChat.composer,
     redirect: '重新導向目前的執行',

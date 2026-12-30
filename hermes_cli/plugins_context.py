@@ -15,7 +15,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
 
-from agent.compaction.compression_marker import elide
+from agent.compaction.stubs import elide
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
 from hermes_cli.plugin_sdk.delivery import SdkCallback
 from hermes_cli.plugins_idle_tasks import PluginIdleTaskCtxMixin
@@ -512,6 +512,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         _facade().logger.debug("Plugin %s registered on_unload callback", self.manifest.name)
         return handle
 
+    def _on_released(self, callback: Callable[[], None]) -> PluginRegistration:
+        """:meth:`on_unload` for what this load's hooks and middleware need to run (an SDK activation's services):
+        a forced sweep delivers them until it ends, so *callback* runs then and not at the unload."""
+        return self._track(
+            "on_unload", "released", lambda: self._manager._after_kept_callbacks(callback) or callback())
+
     def spawn_task(self, coro, *, name: Optional[str] = None) -> asyncio.Task:
         """Spawn a supervised asyncio task; unload/force reload cancels it. Needs a running loop."""
         if not _facade().asyncio.iscoroutine(coro):
@@ -775,6 +781,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         ``{value, label?, description?}``); the value, or None if unanswerable: ``plugin_choices.py``."""
         from hermes_cli.plugin_choices import ask_choice
         return ask_choice(question, choices)
+
+    def request_approval(self, action: str, reason: str, *, rule_key: str = "") -> bool:
+        """While a tool call runs: ask the user to allow *action* (once, session, always or deny) on Hermes' own
+        approval prompt. True only when a person allowed it; see ``plugin_choices.request_approval``."""
+        from hermes_cli.plugin_choices import request_approval
+        return request_approval(self.plugin_id, action, reason, rule_key)
 
     def _gateway_injection_allowed(self) -> bool:
         """Return whether this plugin may trigger gateway session turns (read from the plugin's

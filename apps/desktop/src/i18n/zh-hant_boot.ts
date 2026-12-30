@@ -34,8 +34,14 @@ export const zhHantBoot = {
       gatewayConnectionLost: '與閘道的連線已中斷',
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `${machine} 上的 Hermes 正在更新`,
+      machineUpdatingDetail: '更新完成後即可再次開啟其中的對話。Hermes 會自動重新連線。',
       gatewaySignInRequired: '需要閘道登入',
+      machineSignedOut: machine => `已從 ${machine} 登出`,
       ipcBridgeUnavailable: '桌面 IPC 橋接器不可用。'
+    },
+    causes: {
+      savedState: '此版本的 Hermes 無法讀取你儲存的部分工作，因此沒有啟動。'
     },
     failure: {
       title: 'Hermes 無法啟動',
@@ -49,6 +55,8 @@ export const zhHantBoot = {
       back: '返回',
       openLogs: '開啟記錄',
       repairHint: '修復會重新執行安裝程式，在新機器上可能需要幾分鐘。',
+      savedStateGuide: '開啟復原指南',
+      savedStateHint: '如果你最近換回了舊版 Hermes，請重新安裝較新的版本。否則，請依照指南還原更新前的對話。',
       remoteSignInHint: signInLabel =>
         `先登出已儲存的遠端瀏覽器工作階段，然後開啟${signInLabel}。使用本機閘道可切換至內建後端。`,
       signOutAndSignIn: '登出並重新登入',
@@ -79,6 +87,11 @@ export const zhHantBoot = {
   },
   remoteDisplayBanner: {
     message: reason => `軟體繪圖已啟用 — 偵測到遠端顯示（${reason}）。為防止畫面閃爍，已停用 GPU 加速。`
+  },
+  previewDraft: {
+    discardTitle: '捨棄未儲存的變更？',
+    discardBody: label => `${label} 有尚未儲存的變更。捨棄後無法復原。`,
+    discardConfirm: '捨棄變更'
   },
   butterbar: {
     goTo: (index, total) => `顯示第 ${index} 則通知，共 ${total} 則`,
@@ -361,6 +374,7 @@ export const zhHantBoot = {
     pasteAuthCode: '貼上授權碼或回呼 URL',
     reopenAuthPage: '重新開啟授權頁面',
     waitingAuthorize: '等待您授權...',
+    runOnMachine: machine => `請在 ${machine} 上執行，而不是在這台電腦上。`,
     externalPending: provider => `${provider} 透過自己的 CLI 登入。請在終端機執行此指令，然後回來選擇「我已登入」：`,
     qwenOAuthDiscontinued:
       'Qwen OAuth 登入已停用。請在終端機執行此指令，選擇使用 API 金鑰的 Qwen 提供者，然後回來選擇「我已登入」：',
@@ -412,6 +426,7 @@ export const zhHantBoot = {
   TranslationOverrides,
   | 'boot'
   | 'remoteDisplayBanner'
+  | 'previewDraft'
   | 'butterbar'
   | 'promptNotices'
   | 'keepAwakeOffer'

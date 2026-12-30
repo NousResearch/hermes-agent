@@ -3,7 +3,7 @@
 The idle trigger (``agent/turn_context.py``, opt-in via
 ``compression.idle_compact_after_seconds``) does not compress anything
 itself — it routes through ``agent._compress_context`` (the forwarder to
-``agent.conversation_compression.compress_context``), which owns ALL of the
+``agent.compaction.conversation_compression.compress_context``), which owns ALL of the
 automatic-compaction guards:
 
 - the per-session compression lock (added after the idle-compaction PR was
@@ -90,7 +90,6 @@ def _run_prologue(agent, history, user_message="hello again",
             summarize_user_message_for_log=lambda s: str(s),
             set_session_context=lambda _sid: None,
             set_current_write_origin=lambda _o: None,
-            ra=lambda: types.SimpleNamespace(_set_interrupt=lambda *a, **k: None),
         )
 
 
@@ -220,7 +219,7 @@ def test_idle_compaction_respects_anti_thrash_breaker(tmp_path: Path) -> None:
     The idle path is an automatic entrypoint, so two prior ineffective
     compactions must silence it too.
     """
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     sid = "IDLE_THRASH"
@@ -228,7 +227,7 @@ def test_idle_compaction_respects_anti_thrash_breaker(tmp_path: Path) -> None:
     agent = _prep_idle_agent(db, sid)
 
     with patch(
-        "agent.context_compressor.get_model_context_length", return_value=100_000
+        "agent.compaction.context_compressor.get_model_context_length", return_value=100_000
     ):
         compressor = ContextCompressor(
             model="test/model",

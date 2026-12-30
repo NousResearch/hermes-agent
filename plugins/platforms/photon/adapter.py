@@ -1048,6 +1048,10 @@ class PhotonAdapter(BasePlatformAdapter):
         def _event(text: str, mtype: MessageType = MessageType.TEXT, **kwargs: Any) -> MessageEvent:
             source = self.build_source(chat_id=space_id, chat_name=space_id, chat_type=chat_type,
                                        user_id=sender_id, user_name=sender_id or None, message_id=message_id)
+            # ``;+;`` in an iMessage chat GUID marks a group (``;-;`` a 1:1 chat). A space the sidecar
+            # did not type "group" keys one "dm" session per chat, which several members then share:
+            # say so, so session-scoped state (turning the /yolo bypass on) fails closed there.
+            source.shared_session = chat_type == "dm" and ";+;" in space_id
             for key, value in reply_ctx.items():
                 kwargs.setdefault(key, value)
             return MessageEvent(text=text, message_type=mtype, source=source, message_id=message_id,
@@ -1687,8 +1691,9 @@ class PhotonAdapter(BasePlatformAdapter):
             markdown = False
         send_markdown = markdown and _markdown_enabled()
         # The format key stays even when the text is stripped: the sidecar owns the builder choice,
-        # and an older sidecar without chooseSendFormat must keep rendering natively.
-        text = _sidecar_payload_text(text, send_markdown)
+        # and an older sidecar without chooseSendFormat must keep rendering natively. With markdown
+        # off, format_message already stripped it; a second pass reads the unfenced code as emphasis.
+        text = _sidecar_payload_text(text, send_markdown) if _markdown_enabled() else text
         if len(text) > self.MAX_MESSAGE_LENGTH:
             logger.warning("[photon] truncating outbound from %d to %d chars", len(text), self.MAX_MESSAGE_LENGTH)
             text = text[: self.MAX_MESSAGE_LENGTH]

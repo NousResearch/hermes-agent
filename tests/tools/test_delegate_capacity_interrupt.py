@@ -65,7 +65,7 @@ class _ControlledChild(_Parent):
     def run_conversation(self, **_kwargs):
         # A stop can arrive before this thread exists. Use the real turn-start
         # binding so the pending agent interrupt must reach the tool thread too.
-        _bind_interrupt_scope(self, lambda: SimpleNamespace(_set_interrupt=set_interrupt))
+        _bind_interrupt_scope(self)
         self.started.set()
         try:
             assert self.stop_received.wait(30), "child never received cancellation"

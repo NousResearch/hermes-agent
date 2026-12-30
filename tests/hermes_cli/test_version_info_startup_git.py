@@ -128,3 +128,68 @@ def test_startup_checkout_sha_read_is_one_rev_parse(tmp_path):
 
     assert calls == ["rev-parse HEAD"]
     assert result["sha"] and len(result["sha"]) == 40
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_the_ensure_verdict_reads_its_client_sha_with_one_git_call_and_a_full_read_keeps_every_field(tmp_path):
+    code = (
+        "import json\n"
+        "from hermes_cli import version_info as v\n"
+        "from hermes_cli.gateway_runtime import GatewayDiscovery\n"
+        "from hermes_cli.gateway_runtime_cli import _verdict_payload\n"
+        "sha = _verdict_payload(GatewayDiscovery('absent'))['client_code_sha']\n"
+        "log = __import__('os').environ['PATH'].split(':')[0] + '/../git.log'\n"
+        "before = open(log, encoding='utf-8').read().splitlines()\n"
+        "info = v.get_version_info()\n"
+        "print(json.dumps({'sha': sha, 'before': before, 'info': v.get_code_identity(), 'branch': info.branch,\n"
+        "                  'cached_sha': v.code_sha()}))\n"
+    )
+    result, calls = _run_logging_git(tmp_path, code)
+
+    assert result["before"] == ["rev-parse HEAD"]
+    assert result["sha"] == result["info"]["sha"] == result["cached_sha"]
+    assert any("status --porcelain -uno" in call for call in calls), "the full read still asks for dirty"
+    assert calls.count("rev-parse HEAD") == 1, "once resolved, the identity answers for the sha"
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_importing_the_mcp_oauth_coordinator_runs_no_git(tmp_path):
+    code = (
+        "import json, os\n"
+        "from tools.mcp.auth import coordinator\n"
+        "log = os.environ['PATH'].split(':')[0] + '/../git.log'\n"
+        "ran = os.path.exists(log)\n"
+        "import httpx, tools.mcp.auth as auth\n"
+        "from hermes_cli.version_info import get_version_info\n"
+        "sent = coordinator.stamp_default_user_agent(httpx.Request('GET', 'https://example.invalid')).headers['user-agent']\n"
+        "print(json.dumps({'ran': ran, 'sent': sent, 'names': [coordinator.DEFAULT_AUTH_REQUEST_USER_AGENT,\n"
+        "      auth.DEFAULT_AUTH_REQUEST_USER_AGENT], 'want': 'Hermes-Agent/' + get_version_info().base_version}))\n"
+    )
+    result, _ = _run_logging_git(tmp_path, code)
+
+    assert result["ran"] is False
+    assert [result["sent"], *result["names"]] == [result["want"]] * 3
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_the_web_server_import_pins_its_boot_identity_without_waiting_for_it(tmp_path):
+    """``/api/health`` names the commit this process booted from, so the import itself must start the
+    read (a first read after ``hermes update`` would name the new checkout), but not wait for git."""
+    code = (
+        "import json, threading\n"
+        "from hermes_cli import version_info as v\n"
+        "import hermes_cli.steward\n"
+        "real, gate, asked = v._git_version_info, threading.Event(), threading.Event()\n"
+        "def slow(repo, **kw):\n"
+        "    asked.set(); assert gate.wait(60); return real(repo, **kw)\n"
+        "v._git_version_info = slow\n"
+        "import hermes_cli.web_server as ws\n"
+        "started, pending = asked.wait(30), v._cached_version_info is None\n"
+        "gate.set()\n"
+        "print(json.dumps({'started': started, 'pending': pending, 'openapi': ws.app.openapi()['info']['version'],\n"
+        "                  'want': v.get_version_info().base_version}))\n"
+    )
+    result, _ = _run_logging_git(tmp_path, code)
+
+    assert (result["started"], result["pending"]) == (True, True)
+    assert result["openapi"] == result["want"]

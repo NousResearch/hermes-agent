@@ -134,6 +134,7 @@ interface SeqWatermark {
 const sessionsSeqByOwner = new Map<string, SeqWatermark>()
 const projectsSeqByOwner = new Map<string, SeqWatermark>()
 const connectionEpochByConn = new Map<string, string>()
+const changeEventsByConn = new Map<string, boolean>()
 
 function isLegacyUnscopedNotice(notice: { connectionId: null | string; profiles: null | string[] }): boolean {
   return notice.connectionId === null && notice.profiles === null
@@ -305,8 +306,24 @@ export function noteChangeNoticeConnectionReady(
   }
 }
 
-export function setChangeEventsAvailable(available: boolean): void {
+export function setChangeEventsAvailable(available: boolean, connectionId?: null | string): void {
+  if (connectionId !== undefined) {
+    changeEventsByConn.set(normalizeChangeConnectionId(connectionId) ?? '', available)
+  }
+
   $changeEventsAvailable.set(available)
+}
+
+/** Per-connection `change_events` capability. Falls back to `$changeEventsAvailable`
+ *  only when no connection-scoped capability has been recorded yet (legacy callers/tests). */
+export function changeEventsAvailableForConnection(connectionId: null | string | undefined): boolean {
+  const key = normalizeChangeConnectionId(connectionId) ?? ''
+
+  if (changeEventsByConn.has(key)) {
+    return changeEventsByConn.get(key) === true
+  }
+
+  return changeEventsByConn.size === 0 ? $changeEventsAvailable.get() : false
 }
 
 export function notifyPetChanged(meta?: PetChangeMeta): void {
@@ -614,5 +631,6 @@ export function resetLiveSync(): void {
   sessionsSeqByOwner.clear()
   projectsSeqByOwner.clear()
   connectionEpochByConn.clear()
+  changeEventsByConn.clear()
   resetDeltaRefreshWatermarks()
 }

@@ -165,9 +165,10 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "reasoning_tokens", "cwd", "git_branch", "git_repo_root", "git_metadata_generation", "billing_provider",
     "billing_base_url", "billing_mode", "estimated_cost_usd", "actual_cost_usd", "cost_status", "cost_source",
     "pricing_version", "title", "title_source", "last_activity_at", "last_activity_description",
-    "last_activity_provenance", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
+    "last_activity_provenance", "turn_started_at", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
-    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
+    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "compression_count",
+    "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
     "tool_names", "transcript_revision", "prompt_cache_clock", "project_id",
 )
@@ -458,6 +459,7 @@ class SessionRecord:
     compression_ineffective_count: int
     compression_recovery_deadline: Optional[float]
     compression_overload_streak: int
+    compression_count: int
     profile_name: Optional[str]
     transport_profile: Optional[str]
     rewind_count: int
@@ -482,6 +484,8 @@ class SessionRecord:
     project_id: Optional[str] = None
     #: Durable message row id of the last inherited message copied when this branch was created (0 if empty).
     fork_after_row_id: Optional[int] = None
+    #: Epoch seconds the running turn started; ``None`` while idle, on an ended row, and on a store without the column.
+    turn_started_at: Optional[float] = None
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}
@@ -724,7 +728,7 @@ class BotChatHead:
 
 @dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, and for the Bot Chat every other id it was stored under, oldest first."""
 
     id: SessionId
     resolved_id: SessionId
@@ -734,6 +738,7 @@ class RosterSession:
     started_at: float
     last_active: float
     message_count: int
+    earlier_ids: tuple[SessionId, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -883,6 +888,8 @@ class PendingAdmissionRef:
     admission_id: str
     seq: int
     status: str
+    #: When the claim that started it committed; ``None`` while queued.
+    started_at: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -903,12 +910,14 @@ class PickerRoot:
 
 @dataclass(frozen=True, slots=True)
 class PickerSegment:
-    """A current segment's picker columns: its shaped first-prompt ``preview`` (``""`` when none), branch, pin and ``last_active`` (the listing's recency)."""
+    """A current segment's picker columns: its shaped first-prompt ``preview`` (``""`` when none), branch, pin, ``last_active`` (the listing's recency) and read state (the listing's ``unread``, and its watermark)."""
 
     preview: str
     git_branch: Optional[str]
     pinned: bool
     last_active: Optional[float]
+    unread: bool
+    last_read_at: Optional[float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -946,7 +955,7 @@ class SessionRepository(Protocol):
     # ── writes ──
 
     def create(self, spec: NewSession) -> SessionId:
-        """Upsert the row and return its id. An existing row keeps every column an earlier writer set (a placeholder ``unknown`` source takes the spec's; ``user_id`` is never filled later) and fills the unset ones; a config holding only a ``_reset_from`` marker takes the spec's config with the marker kept. A child fills unset cwd and git columns from its parent, and its owner within the same ``agent:<ns>:`` key namespace; a compression continuation (parent ended by compression, not a delegate or branch fork of it) also fills its routing and peer columns. A retired absent id raises ``RetiredSessionError('not_found')``."""
+        """Upsert the row and return its id. An existing row keeps every column an earlier writer set (a placeholder ``unknown`` source takes the spec's; ``user_id`` is never filled later) and fills the unset ones; a config holding only a ``_reset_from`` marker takes the spec's config with the marker kept. A child fills unset cwd and git columns from its parent, and its owner within the same ``agent:<ns>:`` key namespace; a compression continuation (parent ended by compression, not a delegate or branch fork of it) also fills its routing and peer columns. A new branch child (``_branched_from`` naming its parent) also starts with the parent's ``ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY`` value under its own config keys: it replays the parent's copied transcript, so the signed thinking the parent retired stays retired. A retired absent id raises ``RetiredSessionError('not_found')``."""
         ...
 
     def create_exclusive(
@@ -993,7 +1002,7 @@ class SessionRepository(Protocol):
         ...
 
     def set_auto_title(self, session_id: SessionId, title: str, *, source: TitleSource) -> bool:
-        """Write a derived or llm title over an untitled row or a strictly lower provenance; False otherwise and on the hidden canonical Bot Chat. ``TitleSource.USER`` raises ``ValueError``; a held title raises :class:`TitleConflict`."""
+        """Write a derived or llm title over an untitled row or a strictly lower provenance, or a nonempty derived title over another derived one; False otherwise and on the hidden canonical Bot Chat. ``TitleSource.USER`` raises ``ValueError``; a held title raises :class:`TitleConflict`."""
         ...
 
     def set_title_source(self, session_id: SessionId, source: TitleSource) -> bool:
@@ -1099,7 +1108,8 @@ class SessionRepository(Protocol):
         ...
 
     def set_read(self, session_id: SessionId, read: bool = True) -> bool:
-        """Set the ``last_read_at`` watermark across the lineage: now when read, 0 when unread."""
+        """Set the lineage's read watermark to now, or zero for explicit unread. Only a newer
+        message makes a read entry unread again. Activity heartbeats still affect ordering."""
         ...
 
     def unarchive_recoverable(self, session_id: SessionId) -> bool:
@@ -1157,12 +1167,13 @@ class SessionRepository(Protocol):
         *,
         description: Optional[str] = None,
         provenance: Optional[str] = None,
+        turn_started_at: Optional[float] = None,
     ) -> None:
-        """Stamp ``last_activity_at`` (default now) with its labels when it is newer than the stored stamp. Waits at most the activity patience (``StoreContention``)."""
+        """Stamp ``last_activity_at`` (default now) with its labels when it is newer than the stored stamp. ``turn_started_at`` is the start of the turn that sends the stamp: it lands as the row's turn clock unless a started admission of the conversation times the turn already; ``None`` (a stamp outside a turn) and an ended row leave no new clock. Waits at most the activity patience (``StoreContention``)."""
         ...
 
     def clear_activity_labels(self, session_id: SessionId) -> None:
-        """Clear the activity labels and keep the stamp; skips the write when already clear."""
+        """Clear the activity labels and the turn clock and keep the stamp; the clock of a still-started admission stays. Skips the write when already clear."""
         ...
 
     # ── reads ──
@@ -1290,6 +1301,16 @@ class SessionRepository(Protocol):
 
     def summary(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionListEntry]:
         """One row with the listing facets, unprojected."""
+        ...
+
+    def summaries_by_ids(
+        self,
+        session_ids: Sequence[SessionId],
+        *,
+        compact_rows: bool = False,
+        include_preview: bool = True,
+    ) -> dict[SessionId, SessionListEntry]:
+        """Batch form of ``summary`` keyed by id; missing ids are omitted. ``include_preview=False`` skips message preview extraction and branch-first-message hydration."""
         ...
 
     def records_created_surface(self) -> bool:

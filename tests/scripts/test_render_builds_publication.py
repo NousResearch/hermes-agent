@@ -22,6 +22,30 @@ rbt = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(rbt)
 
 
+def _serve_windows_feed(server, tag, version=None):
+    channel = rbt.r2.channel_for_tag(tag)
+    version = version or rbt.stable.canary_windows_version(tag)
+    server.store[f'releases/win32/{channel}/{channel}.appinstaller'] = (
+        f'<AppInstaller Version="{version}"/>'.encode(), '"feed"')
+
+
+@pytest.mark.parametrize('tag,candidate,live,serves', [
+    ('v1.2.4', {'packages': [{'platform': 'windows', 'version': '2026.2.0.0'}]}, '2026.2.0.0', True),
+    ('v1.2.4', {'packages': [{'platform': 'windows', 'version': '2026.2.0.0'}]}, '2026.1.0.0', False),
+    ('v1.2.4', {'packages': [{'platform': 'windows', 'version': '2026.2.0.0'}]}, None, False),
+    ('v1.2.4', None, '2026.2.0.0', False),
+    ('canary.20260818T101010Z-v1.2.3', None, '26.818.10.1010', True),
+    ('canary.20260818T101010Z-v1.2.3', None, '26.817.10.1010', False),
+])
+def test_the_page_waits_for_the_windows_feed_it_links(request, tag, candidate, live, serves):
+    server = request.getfixturevalue('r2_server')
+    version = rbt.r2.staging_key_for(tag, f'HermesBundled-{release_version(tag)}')
+    if live:
+        _serve_windows_feed(server, tag, live)
+    assert rbt.windows_feed_serves(tag, [f'{version}-win-x64.msixbundle'], candidate) is serves
+    assert rbt.windows_feed_serves(tag, [f'{version}-mac-arm64.dmg'], candidate) is True
+
+
 @pytest.fixture
 def release_body(monkeypatch):
     state = {'body': '# Notes\n\n<!-- HERMES_BUILDS_TABLE -->\n\n## Changes\n- x\n', 'edits': []}
@@ -32,6 +56,8 @@ def release_body(monkeypatch):
     def gh(argv, **kwargs):
         if argv[:3] == [resolved, 'release', 'view']:
             return subprocess.CompletedProcess(argv, 0, json.dumps({'body': state['body']}), '')
+        if argv[:3] == [resolved, 'release', 'list']:
+            return subprocess.CompletedProcess(argv, 0, '[]', '')
         assert argv[:3] == [resolved, 'release', 'edit']
         state['body'] = kwargs['input']
         state['edits'].append(state['body'])
@@ -60,6 +86,8 @@ def test_tag_publication_pending_rerun_stale_and_dry_run(monkeypatch, r2_server,
     for name in visible + hidden:
         r2_server.store[prefix + name] = (name.encode(), '"e"')
     r2_server.store['releases/tag/v9.9.9/HermesBundled-9.9.9-win-x64.msix'] = (b'neighbor', '"e"')
+    if tag.startswith('canary.'):
+        _serve_windows_feed(r2_server, tag)
     monkeypatch.setenv('RELEASE_NEEDS', '{"build-win32":{"result":"success"}}')
     args = ['render-builds-table.py', '--tag', tag, '--repo', 'o/r', '--r2-base-url', base + '/']
 
@@ -95,18 +123,17 @@ def test_tag_publication_pending_rerun_stale_and_dry_run(monkeypatch, r2_server,
     channel_key = f'releases/{channel}/index.html'
     appinstaller_url = rbt.r2.public_url_for(base, f'releases/win32/{channel}/{channel}.appinstaller')
     assert '.appinstaller' not in page
-    assert 'App Installer (automatic updates)' not in page
-    assert 'Hermes Agent Canary' not in page
-    assert '<!-- hermes-linux-rows -->' not in page
     assert '.appinstaller' not in body
 
+    if channel == 'stable':  # its promotion moves the feed, then writes the page
+        assert channel_key not in r2_server.store
+        return
     channel_page = r2_server.store[channel_key][0].decode()
     assert recorded_build(channel_page) == tag
-    assert set(re.findall(r'href="(http[^"]+)"', channel_page)) == expected | {release_url, appinstaller_url}
-    assert '<td>Windows</td><td>Universal (x64 + ARM64)</td>' in channel_page
-    assert f'<a href="{appinstaller_url}">App Installer (automatic updates)</a>' in channel_page
-    assert ('Hermes Agent Canary — nightly preview builds' in channel_page) == (channel == 'canary')
-    assert '<!-- hermes-linux-rows -->' not in channel_page
+    offered = {rbt.r2.public_url_for(base, prefix + name) for name in visible
+               if name.startswith('HermesBundled-') and '-win-' not in name}
+    assert set(re.findall(r'<a class="btn"[^>]* href="([^"]+)"', channel_page)) == offered | {appinstaller_url}
+    assert release_url in channel_page
     render()
     assert release_body['body'] == body
 
@@ -165,6 +192,7 @@ def test_failed_linux_builds_still_advance_the_channel_page(monkeypatch, r2_serv
     base = f'http://127.0.0.1:{r2_server.server_port}/hermes-releases'
     key = f'releases/tag/{tag}/HermesBundled-{release_version(tag)}-win-x64.msix'
     r2_server.store[key] = (b'transport fixture', '"e"')
+    _serve_windows_feed(r2_server, tag)
     r2_server.store['releases/canary/index.html'] = (b'previous good page', '"e"')
     monkeypatch.setenv('RELEASE_NEEDS', json.dumps({
         'build-win32-x64': {'result': 'success'}, 'termux-deb': {'result': 'success'},
@@ -175,7 +203,8 @@ def test_failed_linux_builds_still_advance_the_channel_page(monkeypatch, r2_serv
     page = r2_server.store['releases/canary/index.html'][0].decode()
     for output in (page, release_body['body']):
         assert 'Build incomplete' not in output and 'build-linux' not in output and 'smoke-linux' not in output
-        assert rbt.r2.public_url_for(base, key) in output
+    assert rbt.r2.public_url_for(base, key) in release_body['body']
+    assert f'{base}/releases/win32/canary/canary.appinstaller' in page
 
     monkeypatch.setenv('RELEASE_NEEDS', json.dumps({
         'termux-deb': {'result': 'failure'}, 'build-linux-x64': {'result': 'failure'},
@@ -240,261 +269,3 @@ def test_attempt_archive_objects_are_listed_by_their_plain_version(monkeypatch):
 def test_channel_order_boundaries(current, tag, allowed):
     page = rbt.render_page(current, {}, 'https://cdn.example') if current and current != 'garbage' else current
     assert rbt.supersedes(page, tag) is allowed
-
-
-def _parse_hermes_build_metas(html_text: str) -> list[str]:
-    from hermes_cli.source_releases import _BuildMetadata
-
-    parser = _BuildMetadata()
-    parser.feed(html_text)
-    return parser.tags
-
-
-def _section_html(page: str, heading: str) -> str:
-    marker = f'<h2>{heading}</h2>'
-    assert marker in page
-    rest = page.split(marker, 1)[1]
-    return rest.split('<h2>', 1)[0]
-
-
-@pytest.mark.parametrize('channel,tag,archive,file_version', [
-    ('canary', 'canary.20261208T064730Z-v1.0.0', 'canary.20261208T064730Z-v1.0.0', '1.0.0_canary.20261208T064730Z'),
-    ('stable', 'v1.0.0', 'rc.1-v1.0.0', '1.0.0'),
-])
-def test_channel_pages_emit_appinstaller_row_first_under_desktop_and_match_across_renderers(
-    request,
-    channel,
-    tag,
-    archive,
-    file_version,
-):
-    from scripts.releases import downloads_page
-
-    server = request.getfixturevalue('r2_server')
-    base = f'http://127.0.0.1:{server.server_port}/hermes-releases'
-    file_names = [
-        f'HermesBundled-{file_version}-mac-arm64.dmg',
-        f'HermesBundled-{file_version}-win-x64.msixbundle',
-        f'HermesBundled-{file_version}-win-arm64.msixbundle',
-        f'HermesLight-{file_version}-win-x64.msixbundle',
-    ]
-    manifest = {
-        'tag': tag,
-        'archive': archive,
-        'files': [{'path': name, 'sha256': 'a' * 64} for name in file_names],
-        'smoke_results': {'smoke-win32-x64': {'result': 'success'}},
-    }
-    from_manifest = downloads_page.render_channel_page_from_manifest(
-        manifest, base, vm_proofs={'schema': 1, 'proofs': []},
-    )
-    assets = downloads_page.parse_assets([rbt.r2.staging_key_for(archive, name) for name in file_names])
-    rbt.write_channel_page(tag, assets, base, smoke_results=manifest['smoke_results'])
-    from_writer = server.store[f'releases/{channel}/index.html'][0].decode()
-    assert from_manifest == from_writer
-
-    assert _parse_hermes_build_metas(from_manifest) == [tag]
-    assert from_manifest.count('<!-- hermes-linux-rows -->') == 1
-
-    desktop_section = _section_html(from_manifest, 'Hermes Desktop')
-    light_section = _section_html(from_manifest, 'Hermes Light (remote-only client)')
-    appinstaller_url = rbt.r2.public_url_for(base, f'releases/win32/{channel}/{channel}.appinstaller')
-    appinstaller_row = (
-        f'<tr><td>Windows</td><td>Universal (x64 + ARM64)</td>'
-        f'<td><a href="{appinstaller_url}">App Installer (automatic updates)</a></td></tr>'
-    )
-    x64_url = rbt.r2.public_url_for(base, rbt.r2.staging_key_for(archive, f'HermesBundled-{file_version}-win-x64.msixbundle'))
-    arm64_url = rbt.r2.public_url_for(base, rbt.r2.staging_key_for(archive, f'HermesBundled-{file_version}-win-arm64.msixbundle'))
-    dmg_url = rbt.r2.public_url_for(base, rbt.r2.staging_key_for(archive, f'HermesBundled-{file_version}-mac-arm64.dmg'))
-
-    assert appinstaller_row in desktop_section
-    assert desktop_section.index(dmg_url) < desktop_section.index(appinstaller_url)
-    assert desktop_section.index(appinstaller_url) < desktop_section.index(x64_url)
-    assert desktop_section.index(x64_url) < desktop_section.index(arm64_url)
-    assert desktop_section.count('MSIXBUNDLE (manual install and updates)') == 2
-    assert 'MSIXBUNDLE (automatic updates)' not in from_manifest
-    assert '\n<!-- hermes-linux-rows -->\n</tbody>' in desktop_section
-
-    assert '.appinstaller' not in light_section
-    assert 'App Installer (automatic updates)' not in light_section
-    assert '<!-- hermes-linux-rows -->' not in light_section
-
-
-@pytest.mark.parametrize('channel,tag,archive,file_version', [
-    ('canary', 'canary.20261208T064730Z-v1.0.0', 'canary.20261208T064730Z-v1.0.0', '1.0.0_canary.20261208T064730Z'),
-    ('stable', 'v1.0.0', 'rc.1-v1.0.0', '1.0.0'),
-])
-def test_channel_pages_without_bundled_windows_assets_omit_appinstaller_even_with_light_windows(
-    request,
-    channel,
-    tag,
-    archive,
-    file_version,
-):
-    from scripts.releases import downloads_page
-
-    server = request.getfixturevalue('r2_server')
-    base = f'http://127.0.0.1:{server.server_port}/hermes-releases'
-    file_names = [
-        f'HermesBundled-{file_version}-mac-arm64.dmg',
-        f'HermesLight-{file_version}-win-x64.msixbundle',
-    ]
-    manifest = {
-        'tag': tag,
-        'archive': archive,
-        'files': [{'path': name, 'sha256': 'a' * 64} for name in file_names],
-    }
-    from_manifest = downloads_page.render_channel_page_from_manifest(
-        manifest, base, vm_proofs={'schema': 1, 'proofs': []},
-    )
-    assets = downloads_page.parse_assets([rbt.r2.staging_key_for(archive, name) for name in file_names])
-    rbt.write_channel_page(tag, assets, base)
-    from_writer = server.store[f'releases/{channel}/index.html'][0].decode()
-    assert from_manifest == from_writer
-
-    assert _parse_hermes_build_metas(from_manifest) == [tag]
-    assert '.appinstaller' not in from_manifest
-    assert 'App Installer (automatic updates)' not in from_manifest
-    assert '\n<!-- hermes-linux-rows -->\n</tbody>' in _section_html(from_manifest, 'Hermes Desktop')
-    assert '<!-- hermes-linux-rows -->' not in _section_html(from_manifest, 'Hermes Light (remote-only client)')
-    assert ('Hermes Agent Canary — nightly preview builds' in from_manifest) == (channel == 'canary')
-
-
-def test_per_tag_attempt_and_commit_pages_omit_appinstaller_and_canary_intro():
-    from scripts.releases import downloads_page
-
-    base = 'https://cdn.example'
-    canary_tag = 'canary.20261208T064730Z-v1.0.0'
-    canary_assets = downloads_page.parse_assets([
-        f'releases/tag/{canary_tag}/HermesBundled-1.0.0_canary.20261208T064730Z-win-arm64.msixbundle',
-    ])
-    per_tag_canary = downloads_page.render_page(canary_tag, canary_assets, base)
-    assert '.appinstaller' not in per_tag_canary
-    assert 'App Installer (automatic updates)' not in per_tag_canary
-    assert 'Hermes Agent Canary' not in per_tag_canary
-    assert '\n<!-- hermes-linux-rows -->\n</tbody>' in _section_html(per_tag_canary, 'Hermes Desktop')
-
-    per_tag_with_key = downloads_page.render_page(
-        canary_tag,
-        canary_assets,
-        base,
-        windows_appinstaller_key='releases/win32/canary/canary.appinstaller',
-        channel_page=False,
-    )
-    assert '.appinstaller' not in per_tag_with_key
-    assert 'App Installer (automatic updates)' not in per_tag_with_key
-
-    attempt_assets = downloads_page.parse_assets([
-        'releases/tag/rc.1-v1.0.0/HermesBundled-1.0.0-win-x64.msixbundle',
-    ])
-    attempt_page = downloads_page.render_page(
-        'rc.1-v1.0.0',
-        attempt_assets,
-        base,
-        windows_appinstaller_key='releases/win32/stable/stable.appinstaller',
-        channel_page=True,
-    )
-    assert '.appinstaller' not in attempt_page
-    assert 'App Installer (automatic updates)' not in attempt_page
-
-    commit_tag = 'commit.20261208T064730Z-v1.0.0'
-    commit_files = [f'releases/tag/{commit_tag}/HermesBundled-1.0.0_commit.20261208T064730Z-win-x64.msix']
-    commit_page = downloads_page.render_page(
-        commit_tag,
-        {},
-        base,
-        commit='a' * 40,
-        commit_files=commit_files,
-        windows_appinstaller_key='releases/win32/canary/canary.appinstaller',
-        channel_page=True,
-    )
-    assert '.appinstaller' not in commit_page
-    assert 'Hermes Agent Canary' not in commit_page
-    assert '<!-- hermes-linux-rows -->' not in commit_page
-
-    arm64_only_rows = dict(
-        downloads_page.table_rows(
-            canary_assets,
-            windows_appinstaller_key='releases/win32/canary/canary.appinstaller',
-        )
-    )['Hermes Desktop']
-    assert arm64_only_rows[0] == (
-        'Windows',
-        'Universal (x64 + ARM64)',
-        'App Installer (automatic updates)',
-        'releases/win32/canary/canary.appinstaller',
-    )
-    assert arm64_only_rows[1][0] == 'Windows' and arm64_only_rows[1][1] == 'ARM (arm64 / aarch64)'
-    default_rows = dict(downloads_page.table_rows(canary_assets))['Hermes Desktop']
-    assert len(default_rows) == 1 and default_rows[0][1] == 'ARM (arm64 / aarch64)'
-
-    light_only = downloads_page.parse_assets([
-        f'releases/tag/{canary_tag}/HermesLight-1.0.0_canary.20261208T064730Z-win-x64.msixbundle',
-    ])
-    light_sections = dict(
-        downloads_page.table_rows(
-            light_only,
-            windows_appinstaller_key='releases/win32/canary/canary.appinstaller',
-        )
-    )
-    assert 'Hermes Desktop' not in light_sections
-    assert all(
-        row[2] != 'App Installer (automatic updates)'
-        for row in light_sections['Hermes Light (remote-only client)']
-    )
-
-
-@pytest.mark.parametrize('channel,tag,archive,file_version,win_ver', [
-    ('canary', 'canary.20261208T064730Z-v1.0.0', 'canary.20261208T064730Z-v1.0.0', '1.0.0_canary.20261208T064730Z', '26.1208.6.4730'),
-    ('stable', 'v1.0.0', 'rc.1-v1.0.0', '1.0.0', '2026.7988.2224.0'),
-])
-def test_channel_appinstaller_row_preserves_exact_vm_proof_gate_on_msixbundle_rows(
-    channel,
-    tag,
-    archive,
-    file_version,
-    win_ver,
-):
-    from scripts.releases import downloads_page
-
-    base = 'https://cdn.example'
-    x64_sha, arm64_sha = 'a' * 64, 'b' * 64
-    manifest = {
-        'tag': tag,
-        'archive': archive,
-        'packages': [
-            {'platform': 'windows', 'arch': 'x64', 'version': win_ver},
-            {'platform': 'windows', 'arch': 'arm64', 'version': win_ver},
-        ],
-        'files': [
-            {'path': f'HermesBundled-{file_version}-win-x64.msixbundle', 'sha256': x64_sha},
-            {'path': f'HermesBundled-{file_version}-win-arm64.msixbundle', 'sha256': arm64_sha},
-            {'path': f'HermesLight-{file_version}-win-x64.msixbundle', 'sha256': 'c' * 64},
-        ],
-        'windowsAutoUpdate': {
-            'channel': channel,
-            'version': win_ver,
-            'digests': {'x64': x64_sha, 'arm64': arm64_sha},
-        },
-    }
-    proofs = {
-        'schema': 1,
-        'proofs': [{
-            'channel': channel,
-            'version': win_ver,
-            'digests': {'x64': x64_sha, 'arm64': arm64_sha},
-            'verifiedOn': ['win11-26300-x64', 'win11-26300-arm64'],
-        }],
-    }
-    unverified = downloads_page.render_channel_page_from_manifest(manifest, base, vm_proofs={'schema': 1, 'proofs': []})
-    assert unverified.count('App Installer (automatic updates)') == 1
-    assert unverified.count('MSIXBUNDLE (manual install and updates)') == 3
-    assert downloads_page.VERIFIED_MSIXBUNDLE_LABEL not in unverified
-
-    verified = downloads_page.render_channel_page_from_manifest(manifest, base, vm_proofs=proofs)
-    assert verified.count('App Installer (automatic updates)') == 1
-    assert verified.count(downloads_page.VERIFIED_MSIXBUNDLE_LABEL) == 2
-    assert verified.count('MSIXBUNDLE (manual install and updates)') == 1
-    desktop_verified = _section_html(verified, 'Hermes Desktop')
-    assert desktop_verified.index('App Installer (automatic updates)') < desktop_verified.index(
-        downloads_page.VERIFIED_MSIXBUNDLE_LABEL
-    )

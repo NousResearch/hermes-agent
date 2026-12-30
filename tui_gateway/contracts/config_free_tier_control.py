@@ -384,10 +384,12 @@ class SharedMetricsUpdateRunParams(ProfileParams):
     hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the
     backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``
     download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall
-    time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known."""
+    time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known,
+    ``failure_class`` a closed reason for a failed run (anything else reads ``unknown``)."""
 
     outcome: str
     failed_stage: str | None = None
+    failure_class: str | None = None
     mechanism: str | None = None
     duration_ms: float | None = None
     from_commit_date: float | None = None
@@ -733,6 +735,9 @@ class ModelOptionProvider(OpenModel):
     usage_free_models: list[str] | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
+    # Listed model -> the text a client confirms before it stores that model for a NEW chat (a data-training
+    # tier). A pick in an existing chat is asked by the switch itself (``confirm_required``).
+    selection_warnings: dict[str, str] | None = None
 
 
 class PickerFallbackRoute(Result):

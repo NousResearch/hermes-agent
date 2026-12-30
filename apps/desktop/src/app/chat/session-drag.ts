@@ -55,11 +55,18 @@ import {
 } from '@/components/pane-shell/tree/store'
 import type { EngineZone, ZoneRect } from '@/components/pane-shell/tree/zones-engine'
 import { translateNow } from '@/i18n'
-import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
+import { $pinnedSessionIds, pinSession } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { requestFreshSession } from '@/store/profile'
 import { moveSessionToProject, projectIdForCwd } from '@/store/projects'
-import { $selectedStoredSessionId, $sessions, sessionMatchesStoredId, sessionPinId } from '@/store/session'
+import {
+  $selectedStoredSessionId,
+  $sessions,
+  sessionMatchesStoredId,
+  sessionPinId
+} from '@/store/session'
+import { unpinSessionDurable } from '@/store/session-pin-sync'
+import { sessionRowForOwner } from '@/store/session-row-owner'
 import { $sessionTiles, nextSessionTileForWorkspace, openSessionTile, type TileDock } from '@/store/session-states'
 import { $portalShell } from '@/store/shell-variant'
 
@@ -390,14 +397,15 @@ export function startSessionDrag(
         // The "link to chat" drop: an @session chip in that surface's composer.
         requestComposerInsertRefs([sessionInlineRef(payload)], { target: link })
       } else if (pin || unpin) {
-        // Same store calls as the row's own "Pin" / "Unpin" menu items.
-        const session = $sessions.get().find(s => sessionMatchesStoredId(s, payload.id))
+        // Same store calls as the row's own "Pin" / "Unpin" menu items, on the row the drag
+        // carried: same-id copies on two connections or profiles are different chats (#148392).
+        const session = sessionRowForOwner(payload.id, payload.ownerRoute ?? { profile: payload.profile })
         const pinId = session ? sessionPinId(session) : payload.id
 
         if (pin) {
           pinSession(pinId)
         } else {
-          unpinSession(pinId)
+          unpinSessionDurable(pinId, session)
         }
       } else if (moveToProject) {
         // Same RPC the row's own "Move to project" menu item calls — the drop

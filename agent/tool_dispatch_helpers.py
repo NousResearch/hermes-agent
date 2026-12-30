@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
-from agent.compaction.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
+from agent.compaction.stubs import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
@@ -368,10 +368,10 @@ def _classify_batch_admission(tool_call, execution_cwd: Optional[Path], *, agent
         return BatchAdmission(tool_name, barrier=SERIAL_UNPARSEABLE_ARGS)
 
     name, args = _peel_bridge_call(tool_name, function_args)
-    # A registry name's parallel safety does not transfer to a context engine
-    # that supplied its own schema. Only sequential dispatch passes live history.
-    from agent.inline_tool_executors import is_context_engine_tool
-    if is_context_engine_tool(agent, name):
+    # A registry name's parallel safety does not transfer to a context engine or memory
+    # provider that serves the name on this agent (the same route both executors run).
+    from agent.inline_tool_executors import PROVIDER_ROUTES, tool_route
+    if tool_route(agent, name) in PROVIDER_ROUTES:
         return BatchAdmission(name, barrier=SERIAL_NOT_PARALLEL_SAFE)
     if name in _NEVER_PARALLEL_TOOLS:
         return BatchAdmission(name, barrier=SERIAL_INTERACTIVE_BARRIER)

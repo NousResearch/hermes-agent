@@ -64,7 +64,6 @@ def _make_agent(session_db, session_id):
             skip_context_files=True,
             skip_memory=True,
         )
-    agent.compression_in_place = True
     agent._session_db_created = True
 
     def _fake_compress(messages, current_tokens=None, focus_topic=None, force=False):
@@ -113,8 +112,8 @@ def _repeat_search(task_id):
 class TestInPlaceCommitFailureRollback:
     def test_failed_commit_does_not_reinsert_the_transcript(self):
         """The store's compaction commit raises → live list must return to the snapshot."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
-        from agent.conversation_compression import compress_context
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.conversation_compression import compress_context
 
         with _session_db("rollback.db") as db:
             sid = "20260831_120000_rollback"
@@ -166,8 +165,8 @@ class TestInPlaceCommitFailureRollback:
 
     def test_successful_commit_still_compacts_in_place(self):
         """The rollback must not fire when the commit landed (#98450 guard)."""
-        from agent.context_compressor import _DB_PERSISTED_MARKER
-        from agent.conversation_compression import compress_context
+        from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+        from agent.compaction.conversation_compression import compress_context
 
         with _session_db("committed.db") as db:
             sid = "20260831_120001_committed"
@@ -197,17 +196,16 @@ _REJECT_WRITE = {
 }
 
 
-@pytest.mark.parametrize("in_place, fault, commits", [
-    (True, None, True), (True, "handoff", False), (True, "prompt", False), (True, "after commit", True),
-    (False, None, True), (False, "handoff", False), (False, "after commit", True),
-    (True, "annotation", True), (False, "annotation", True),
+@pytest.mark.parametrize("fault, commits", [
+    (None, True), ("handoff", False), ("prompt", False), ("after commit", True), ("annotation", True),
 ])
-def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fault, commits):
+def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, fault, commits):
     """The running prompt, its cached prefix and the tools must be the ones stored with the transcript: the
     previous ones after an aborted commit, the refreshed ones once the rewrite is durable."""
     import copy
 
-    from agent import context_compressor, conversation_compression as cc
+    from agent.compaction import context_compressor
+    from agent.compaction import conversation_compression as cc
     from agent.agent_init_session import agent_interface
     from agent.tool_snapshot import persist_agent_tool_names
     from tests.fixtures.storage_read import conversation, session_row
@@ -217,7 +215,6 @@ def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fau
         sid = "20261222_commit_state"
         _seed(db, sid, n=0)
         agent = _make_agent(db, sid)
-        agent.compression_in_place = in_place
         agent._memory_store, agent._memory_enabled = MemoryStore(), True
         # What this chat has been sending: tool text and memory older than what a refresh reads now.
         agent.tools = copy.deepcopy(agent.tools)
@@ -244,11 +241,10 @@ def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fau
                 failed.append(fault)
                 raise RuntimeError("bookkeeping failed")
             if fault == "annotation":
-                from agent.compaction import conversation_compression_archive
-                from persistence.conversation import messages as message_store
-                target = (conversation_compression_archive if in_place else message_store, "stamp_live")
+                from persistence.conversation import messages as conversation_messages
+                target = (conversation_messages, "stamp_live")
             else:
-                target = (context_compressor, "stamp_db_persisted_markers") if in_place else (cc, "_carry_session_state_to_child")
+                target = (context_compressor, "stamp_db_persisted_markers")
             monkeypatch.setattr(*target, _fail)
         compressed, returned = cc.compress_context(agent, messages, approx_tokens=900_000, system_message="sys")
         if fault in _REJECT_WRITE:
@@ -269,8 +265,8 @@ def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fau
             assert db.sessions.get(sid).tool_pin == pin
         if fault == "annotation":
             assert failed == [fault]
-            assert (agent.session_id == sid) is in_place
-            assert agent._last_compaction_in_place is in_place
+            assert agent.session_id == sid
+            assert agent._last_compaction_in_place is True
             assert [m["content"] for m in compressed] == stored
             agent._flush_messages_to_session_db([*compressed, {"role": "user", "content": "next question"}])
 
@@ -318,7 +314,7 @@ def test_aborted_compaction_keeps_a_concurrent_tool_reload(monkeypatch, tmp_path
     """An aborted compaction undoes its own tool refresh only: whatever another thread's reload settled on
     meanwhile stays, in memory and in the saved pin, as does what a reload published before the refresh."""
     from agent import delegation_backends
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
     from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, refresh_agent_mcp_tools
     from hermes_constants import get_hermes_home
 

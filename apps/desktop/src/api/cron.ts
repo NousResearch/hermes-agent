@@ -1,5 +1,4 @@
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
-import { sshRemoteProfile } from '@/store/connection-registry-state'
 import { noteUnreadAgents } from '@/store/cron'
 import { portalPresentation } from '@/store/shell-presentation'
 import type {
@@ -30,40 +29,44 @@ import {
  *  profile; without it they keep the ambient scope, exactly as before. */
 export interface CronOwnerScope {
   connectionId?: null | string
-  /** `profile` is the name the machine's own job list gave, not this app's name for an agent. */
+  /** `profile` is the name the backend's own job list gave, not this app's name for an agent. The call
+   *  goes to the backend that list came from, and only that agent's store answers it. */
   listed?: true
   /** A read nobody asked for: only a machine that is already connected answers it. */
   passive?: true
   profile?: null | string
+  /** The app's agent a listed job was read through where no saved connection names its machine: the
+   *  window may have moved on by the time the call is made. */
+  routeProfile?: null | string
 }
 
 function cronScoped(owner?: CronOwnerScope) {
-  // An SSH connection pinned to one agent serves every app-side name as that agent: naming a listed
-  // owner as the route would turn its `?profile=` into the pinned agent's. The path alone names it.
-  // A passive read does the same: it rides the connection that machine's list came over.
-  if (owner?.connectionId && (owner.passive || (owner.listed && sshRemoteProfile(owner.connectionId)))) {
-    return {
-      ...capabilityScoped({ connectionId: owner.connectionId }),
-      ...(owner.passive ? { passive: owner.passive } : {})
-    }
+  if (owner && !owner.listed && !owner.passive) {
+    return capabilityScoped(owner)
   }
 
-  return owner ? capabilityScoped(owner) : { ...profileScoped(), ...connectionScoped() }
+  // A listed owner is named by the path alone. As the route it could pick another backend (an agent
+  // with a connection of its own) than the one that listed the job.
+  const connectionId = owner?.connectionId?.trim()
+
+  const route =
+    connectionId && connectionId !== getApiRequestConnection()
+      ? capabilityScoped({ connectionId })
+      : owner?.routeProfile !== undefined
+        ? { ...profileScoped(owner.routeProfile), connectionId: undefined }
+        : { ...profileScoped(), ...connectionScoped() }
+
+  return owner?.passive ? { ...route, passive: owner.passive } : route
 }
 
-/** `?profile=` names the owning profile for the backend (a hint it verifies for per-job calls). */
+/** `?profile=` names the owning profile for the backend (a hint it verifies for per-job calls). For a
+ *  listed job `exact_profile` makes that agent's store alone answer (404 when the job is not in it),
+ *  never another agent holding the same id, and keeps Electron from reading the name as an app-side
+ *  alias. A backend that predates it takes the name as a hint. */
 function ownerQuery(owner: CronOwnerScope | undefined, joiner: '?' | '&' = '?'): string {
   const profile = owner?.profile?.trim()
 
-  return profile ? `${joiner}profile=${encodeURIComponent(profile)}` : ''
-}
-
-/** The same for a change to one job: the named agent's store alone answers (404 when the job is not in
- *  it), never another agent holding the same id. A backend that predates it takes the name as a hint. */
-function exactOwnerQuery(owner: CronOwnerScope | undefined): string {
-  const query = ownerQuery(owner)
-
-  return query && `${query}&exact_profile=true`
+  return profile ? `${joiner}profile=${encodeURIComponent(profile)}${owner?.listed ? '&exact_profile=true' : ''}` : ''
 }
 
 // The cron trigger endpoint intentionally waits for the whole job so its
@@ -247,7 +250,7 @@ export function createPausedCronJob(
 export function updateCronJob(jobId: string, updates: CronJobUpdates, scope?: CronOwnerScope): Promise<CronJob> {
   return hermesApi<CronJob>({
     ...cronScoped(scope),
-    path: `/api/cron/jobs/${encodeURIComponent(jobId)}${exactOwnerQuery(scope)}`,
+    path: `/api/cron/jobs/${encodeURIComponent(jobId)}${ownerQuery(scope)}`,
     method: 'PUT',
     body: { updates }
   })
@@ -256,7 +259,7 @@ export function updateCronJob(jobId: string, updates: CronJobUpdates, scope?: Cr
 export function pauseCronJob(jobId: string, scope?: CronOwnerScope): Promise<CronJob> {
   return hermesApi<CronJob>({
     ...cronScoped(scope),
-    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/pause${exactOwnerQuery(scope)}`,
+    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/pause${ownerQuery(scope)}`,
     method: 'POST'
   })
 }
@@ -264,7 +267,7 @@ export function pauseCronJob(jobId: string, scope?: CronOwnerScope): Promise<Cro
 export function resumeCronJob(jobId: string, scope?: CronOwnerScope): Promise<CronJob> {
   return hermesApi<CronJob>({
     ...cronScoped(scope),
-    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/resume${exactOwnerQuery(scope)}`,
+    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/resume${ownerQuery(scope)}`,
     method: 'POST'
   })
 }
@@ -272,7 +275,7 @@ export function resumeCronJob(jobId: string, scope?: CronOwnerScope): Promise<Cr
 export function triggerCronJob(jobId: string, scope?: CronOwnerScope): Promise<CronJob> {
   return hermesApi<CronJob>({
     ...cronScoped(scope),
-    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/trigger${exactOwnerQuery(scope)}`,
+    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/trigger${ownerQuery(scope)}`,
     method: 'POST',
     timeoutMs: CRON_TRIGGER_REQUEST_TIMEOUT_MS
   })
@@ -283,7 +286,7 @@ export function triggerCronJob(jobId: string, scope?: CronOwnerScope): Promise<C
 export function cancelCronJobRun(jobId: string, scope?: CronOwnerScope): Promise<CronCancelResult> {
   return hermesApi<CronCancelResult>({
     ...cronScoped(scope),
-    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/cancel${exactOwnerQuery(scope)}`,
+    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/cancel${ownerQuery(scope)}`,
     method: 'POST'
   })
 }
@@ -292,7 +295,7 @@ export function cancelCronJobRun(jobId: string, scope?: CronOwnerScope): Promise
  *  chat's resolved owner, sent as is: an owner with no connection never borrows the window's. That chat
  *  can have saved the job for another agent, so its Undo keeps the backend's search. */
 export function deleteCronJob(jobId: string, scope?: CronOwnerScope, undoSession?: string): Promise<{ ok: boolean }> {
-  const query = undoSession ? ownerQuery(scope) : exactOwnerQuery(scope)
+  const query = ownerQuery(scope)
   const undo = undoSession ? `${query ? '&' : '?'}undo_session=${encodeURIComponent(undoSession)}` : ''
 
   const request = { path: `/api/cron/jobs/${encodeURIComponent(jobId)}${query}${undo}`, method: 'DELETE' }

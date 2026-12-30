@@ -151,7 +151,7 @@ export function useCronRunStop({ c, jobs, profile, watch }: CronRunStopOptions):
 
       try {
         const { jobs: refreshed, value } = await mutateAndRefreshCronJobs(profile, () =>
-          cancelCronJobRun(job.id, { profile: job.profile })
+          cancelCronJobRun(job.id, { listed: true, profile: job.profile })
         )
 
         if (value && !value.cancelled) {

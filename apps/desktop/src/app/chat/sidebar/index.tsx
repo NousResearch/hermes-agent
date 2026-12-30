@@ -318,7 +318,7 @@ interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
    *  context-menu "Open in split" path passes just a `dir`. */
   onNewSessionSplit: NewSessionSplitHandler
   onManageCronJob: (jobId: string) => void
-  onTriggerCronJob: (jobId: string) => Promise<void>
+  onTriggerCronJob: (jobId: string, ownerProfile?: string) => Promise<void>
 }
 
 export function ChatSidebar({

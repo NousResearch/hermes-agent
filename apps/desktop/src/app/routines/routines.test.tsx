@@ -60,6 +60,9 @@ vi.mock('@/lib/model-options', () => ({ requestModelOptions: vi.fn(async () => (
 
 const copy = routinesCopy('en')
 
+/** The scope of a job this window's own list named `profile`'s. */
+const listedBy = (profile: string) => ({ listed: true, profile, routeProfile: null })
+
 const brief = {
   deliver: 'local',
   enabled: true,
@@ -462,7 +465,7 @@ describe('the Routines page', () => {
 
     expect(screen.getByRole('button', { name: copy.actions.runNow })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: en.cron.pause }))
-    await waitFor(() => expect(api.pauseCronJob).toHaveBeenCalledWith(brief.id, { profile: 'default' }))
+    await waitFor(() => expect(api.pauseCronJob).toHaveBeenCalledWith(brief.id, listedBy('default')))
     unmount()
 
     selectRoutine(refOf({ id: paused.id, profile: 'default' }))
@@ -471,7 +474,7 @@ describe('the Routines page', () => {
     expect(screen.getByRole('button', { name: copy.actions.runRoutine })).toBeTruthy()
     expect(screen.queryByRole('button', { name: en.cron.pause })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: en.cron.resume }))
-    await waitFor(() => expect(api.resumeCronJob).toHaveBeenCalledWith(paused.id, { profile: 'default' }))
+    await waitFor(() => expect(api.resumeCronJob).toHaveBeenCalledWith(paused.id, listedBy('default')))
   })
 
   it('offers neither Pause nor Resume on a routine that has finished its runs', () => {
@@ -529,7 +532,7 @@ describe('the Routines page', () => {
     expect(screen.getByText(copy.banner.failed.yesterday(''))).toBeTruthy()
     expect(screen.getByText(/^The request timed out\./)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: copy.actions.retry }))
-    await waitFor(() => expect(api.triggerCronJob).toHaveBeenCalledWith(failing.id, { profile: 'ops' }))
+    await waitFor(() => expect(api.triggerCronJob).toHaveBeenCalledWith(failing.id, listedBy('ops')))
   })
 
   it.each([
@@ -619,10 +622,10 @@ describe('the run history', () => {
     renderPage()
     await screen.findByRole('table')
 
-    expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, RUNS_BATCH, { profile: 'default' })
+    expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, RUNS_BATCH, listedBy('default'))
     act(() => reachEnd())
     await waitFor(() =>
-      expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, 2 * RUNS_BATCH, { profile: 'default' })
+      expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, 2 * RUNS_BATCH, listedBy('default'))
     )
     await waitFor(() => expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(2 * RUNS_BATCH + 1))
   })
@@ -927,9 +930,7 @@ describe('editing a routine', () => {
     fireEvent.change(within(edit).getByLabelText(new RegExp(`^${copy.name}`)), { target: { value: 'Flights' } })
     await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.saveRoutine })))
 
-    expect(api.updateCronJob).toHaveBeenCalledWith(failing.id, expect.objectContaining({ name: 'Flights' }), {
-      profile: 'ops'
-    })
+    expect(api.updateCronJob).toHaveBeenCalledWith(failing.id, expect.objectContaining({ name: 'Flights' }), listedBy('ops'))
     expect(vi.mocked(notify)).toHaveBeenCalledWith(expect.objectContaining({ title: en.cron.updated }))
   })
 })
@@ -965,13 +966,13 @@ describe('deleting a routine', () => {
     await act(async () => fireEvent.click(within(edit).getByRole('button', { name: copy.actions.delete })))
 
     // Every hold call reaches the routine's owner: its agent, on this window's machine.
-    expect(api.pauseCronJob).toHaveBeenCalledWith(brief.id, { connectionId: null, profile: 'default' })
+    expect(api.pauseCronJob).toHaveBeenCalledWith(brief.id, { connectionId: null, ...listedBy('default') })
     expect(api.deleteCronJob).not.toHaveBeenCalled()
     expect(heading().textContent).toContain('Weekly review')
     expect(screen.getByText(copy.deleted('Daily brief'))).toBeTruthy()
     await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.actions.undo })))
 
-    expect(api.resumeCronJob).toHaveBeenCalledWith(brief.id, { connectionId: null, profile: 'default' })
+    expect(api.resumeCronJob).toHaveBeenCalledWith(brief.id, { connectionId: null, ...listedBy('default') })
     expect(api.deleteCronJob).not.toHaveBeenCalled()
     expect(heading().textContent).toContain('Daily brief')
     expect(screen.queryByText(copy.deleted('Daily brief'))).toBeNull()
@@ -986,14 +987,14 @@ describe('deleting a routine', () => {
     // It was already paused: nothing to pause, and nothing to resume later.
     expect(api.pauseCronJob).not.toHaveBeenCalled()
     await act(async () => fireEvent.click(screen.getByRole('button', { name: en.common.close })))
-    expect(api.deleteCronJob).toHaveBeenCalledWith(paused.id, { connectionId: null, profile: 'default' })
+    expect(api.deleteCronJob).toHaveBeenCalledWith(paused.id, { connectionId: null, ...listedBy('default') })
 
     selectRoutine(refOf({ id: brief.id, profile: 'default' }))
     edit = await confirmDelete('Daily brief')
     await act(async () => fireEvent.click(within(edit).getByRole('button', { name: copy.actions.delete })))
     await act(async () => unmount())
 
-    expect(api.deleteCronJob).toHaveBeenLastCalledWith(brief.id, { connectionId: null, profile: 'default' })
+    expect(api.deleteCronJob).toHaveBeenLastCalledWith(brief.id, { connectionId: null, ...listedBy('default') })
   })
 })
 

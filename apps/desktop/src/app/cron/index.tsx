@@ -469,7 +469,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
       const isPaused = jobState(job) === 'paused'
 
       const { refreshError, stale } = await mutateAndRefreshCronJobs(profile, () =>
-        isPaused ? resumeCronJob(job.id, { profile: job.profile }) : pauseCronJob(job.id, { profile: job.profile })
+        (isPaused ? resumeCronJob : pauseCronJob)(job.id, { listed: true, profile: job.profile })
       )
 
       if (stale) {
@@ -593,7 +593,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
     }
 
     const { refreshError, stale } = await mutateAndRefreshCronJobs(profile, () =>
-      deleteCronJob(pendingDelete.id, { profile: pendingDelete.profile })
+      deleteCronJob(pendingDelete.id, { listed: true, profile: pendingDelete.profile })
     )
 
     if (stale) {
@@ -641,7 +641,10 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
         refreshError,
         stale
       } = await mutateAndRefreshCronJobs(profile, () =>
-        updateCronJob(editor.job.id, cronEditorUpdates(values, { scriptOnlyJob }), { profile: editor.job.profile })
+        updateCronJob(editor.job.id, cronEditorUpdates(values, { scriptOnlyJob }), {
+          listed: true,
+          profile: editor.job.profile
+        })
       )
 
       if (stale || !updated) {
@@ -1108,7 +1111,7 @@ function CronJobRuns({
     let cancelled = false
 
     const load = () =>
-      getCronJobRuns(jobId, 20, ownerProfile ? { profile: ownerProfile } : undefined)
+      getCronJobRuns(jobId, 20, ownerProfile ? { listed: true, profile: ownerProfile } : undefined)
         .then(result => {
           // A fresh poll re-evaluates every run already opened (#88443).
           reconcileCronRunVerdicts(result)

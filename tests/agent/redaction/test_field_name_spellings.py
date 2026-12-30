@@ -62,3 +62,26 @@ def test_json_field_inside_a_json_encoded_string_is_masked(key):
     result = redact_sensitive_text(json.dumps({"output": json.dumps({"secretName": "DEMO", key: VALUE})}), force=True)
     assert VALUE not in result
     assert json.loads(json.loads(result)["output"])["secretName"] == "DEMO"
+
+
+@pytest.mark.parametrize("key", ["secretValue", "rawSecret", "secretInput", "keyMaterial", "secret_value", "password"])
+def test_json_value_with_an_escaped_quote_is_masked_to_its_end(key):
+    text = "Secret retrieved: " + json.dumps({key: 'ab"hidden-tail', "region": "eu"})
+    assert redact_sensitive_text(text, force=True) == f'Secret retrieved: {{"{key}": "***", "region": "eu"}}'
+
+
+@pytest.mark.parametrize("key", ["secretValue", "rawSecret", "secretInput"])
+def test_json_docs_placeholder_stays_readable(key):
+    text = json.dumps({key: "<your secret>"})
+    assert redact_sensitive_text(text, force=True) == text
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ('{"password": "blue-otter\\"}', '{"password": "***"}'),
+    ('{"password": "blue-otter\\", "client_secret": "red-lamp"}', '{"password": "***", "client_secret": "***"}'),
+    ('{"password": "blue-otter\\"}\n{"password": "red-lamp"}', '{"password": "***"}\n{"password": "***"}'),
+    ('{"password": "blue-otter\\"} sent for "demo"', '{"password": "***"} sent for "demo"'),
+])
+def test_json_value_ending_in_a_lone_backslash_ends_at_its_quote(text, expected):
+    """Not valid JSON (an unescaped Windows path): the closing quote only looks escaped."""
+    assert redact_sensitive_text(text, force=True) == expected

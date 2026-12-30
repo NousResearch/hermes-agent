@@ -33,8 +33,9 @@ import {
   type TurnRepoDiscovery
 } from './review-helpers'
 import { $activeSessionId, $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { sessionWorkspaceCwd } from './session-cwd'
 import { $focusedStoredSessionId } from './session-focus'
-import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, knownOwnerForSession, ownerConnectionMode, storedSessionCwd } from './session-states'
+import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, knownOwnerForSession, ownerConnectionMode } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
 export type { ReviewScopeSource, ReviewTurnFile, ReviewTurnOpenOptions } from './review-helpers'
@@ -883,13 +884,6 @@ function reviewOriginForTarget(target: string): { cwd: null | string; target: st
   const cwd = tile ? sessionWorkspaceCwd(tile) : ''
 
   return cwd ? { cwd, target } : { cwd: null, target: 'main' }
-}
-
-/** A chat's folder for Review: its open tile's live runtime cwd, else its loaded row's. */
-function sessionWorkspaceCwd(storedSessionId: string): string {
-  const runtimeId = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
-
-  return storedSessionCwd(storedSessionId, runtimeId ? $sessionStates.get()[runtimeId]?.cwd : undefined)
 }
 
 /** ⌘G: toggle Review for the chat the user is working in. */

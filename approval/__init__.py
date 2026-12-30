@@ -20,6 +20,7 @@
 - ``write_approval``: the write-approval gate and pending store for memory and skill writes.
 - ``threat_patterns``: content threat verdicts for memory, skill and context writes.
 - ``detection``: dangerous-command detection (see its docstring).
+- ``unattended``: the contexts nobody watches (``-q``, cron, ...) and the text of their refusals.
 - ``tool_policy``: the per-tool ``approvals.tools`` allow / ask / deny policy.
 """
 from hermes_agent.compat.loaded_modules import rebind_loaded_modules

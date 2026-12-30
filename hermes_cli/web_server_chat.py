@@ -327,7 +327,8 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
             from hermes_cli.dashboard_auth.middleware import verify_bearer
 
             try:
-                session = verify_bearer(_ws_request_view(ws, app), token)
+                request = _ws_request_view(ws, app)
+                session = verify_bearer(request, token)
             except ProviderError as exc:
                 # All providers unreachable (IDP outage) — reject without
                 # crashing the upgrade; the REST bearer leg answers 503, and
@@ -335,6 +336,8 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
                 _reject(f"session token verify unavailable: {exc}")
                 return "token_unavailable", "token"
             if session is not None:
+                if login := getattr(request.state, "webapp_sign_in", None):
+                    track(ws, login)
                 _stamp_identity({
                     "user_id": getattr(session, "user_id", None),
                     "provider": getattr(session, "provider", None),

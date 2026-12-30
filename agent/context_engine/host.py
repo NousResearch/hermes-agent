@@ -22,7 +22,7 @@ from .contract import (
 
 if TYPE_CHECKING:
     from agent.agent_init import CompressionSettings
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
 PENDING_CONTEXT_ENGINE_NOTIFICATION = "_pending_context_engine_compression_notification"
 
@@ -74,7 +74,7 @@ def build_stock_compressor(
     max_tokens: Callable[[EngineOwner], int | None],
     compressor_cls: type["ContextCompressor"],
 ) -> ContextEngine:
-    return compressor_cls(
+    compressor = compressor_cls(
         model=agent.model, threshold_percent=cs.threshold,
         protect_first_n=cs.protect_first, protect_last_n=cs.protect_last,
         summary_target_ratio=cs.target_ratio, summary_model_override=None,
@@ -88,6 +88,38 @@ def build_stock_compressor(
         min_tail_user_messages=cs.min_tail_users,
         tail_mode=cs.tail_mode, custom_providers=custom_providers,
     )
+    compressor.bind_tool_names(callable_tool_names_reader(agent))
+    return compressor
+
+
+def callable_tool_names_reader(agent: object) -> Callable[[], frozenset[str] | None]:
+    """A reader of the tool names *agent*'s model can call, holding the agent weakly where it can. ``None``
+    (unknown) once the agent is gone, for an owner that declares no tool list, or for a stand-in that compacts a
+    live session with a reduced toolset (gateway hygiene and manual ``/compress`` seed the live prompt and set
+    ``_retain_seeded_system_prompt``): the model that reads the summary is the live session's, not this agent's."""
+    try:
+        agent_ref: Callable[[], object | None] = weakref.ref(agent)
+    except TypeError:  # not weak-referenceable: the short-lived compressor holding it may keep it
+        agent_ref = lambda: agent
+
+    def read() -> frozenset[str] | None:
+        owner = agent_ref()
+        if (owner is None or getattr(owner, "_retain_seeded_system_prompt", False)
+                or getattr(owner, "valid_tool_names", None) is None):
+            return None
+        return _callable_tool_names(owner)
+
+    return read
+
+
+def _callable_tool_names(agent: object) -> frozenset[str]:
+    """The tools *agent*'s model can call: its direct tools, plus the deferred tools its ``tool_call`` bridge
+    reaches (the scope the bridge enforces, ``_tool_search_scoped_names``) when it carries the bridge."""
+    from agent.tool_executor import _tool_search_scoped_names
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
+
+    direct = frozenset(getattr(agent, "valid_tool_names", None) or ())
+    return direct | _tool_search_scoped_names(agent) if TOOL_CALL_NAME in direct else direct
 
 
 def _stock_operations(build: Callable[[], ContextEngine]) -> StockOperations:

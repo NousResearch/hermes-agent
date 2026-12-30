@@ -1225,14 +1225,28 @@ class WebSocketRelayTransport:
             )
         self._wake_progress.set()
 
+    def _refuses_platform(self, platform: str) -> bool:
+        """Whether a connector frame names a platform this connection never announced. Session keys are
+        built from the frame's own platform and chat id, so such a frame would act on the session a
+        native adapter (or another connection) keeps for that chat. ``relay`` names no platform.
+        Letter case is ignored: the announced name is the operator's spelling, a frame's is canonical."""
+        return platform != "relay" and platform.lower() not in {name.lower() for name, _ in self._identities}
+
     async def _on_inbound(self, frame: dict[str, Any]) -> None:
         if self._inbound is None:
             return
         from gateway.session_ingress_context import relay_callback
         event = _event_from_wire(frame.get("event", {}))
+        platform = event.source.platform.value
         try:
-            with relay_callback(self, event):
-                admitting = await self._inbound(event)
+            if self._refuses_platform(platform):
+                # Acknowledged below: a redelivery would be refused again.
+                logger.warning("relay inbound refused (permission_denied) for %s: this connection never "
+                               "announced that platform; acknowledged, not replayed", platform)
+                admitting = None
+            else:
+                with relay_callback(self, event):
+                    admitting = await self._inbound(event)
         except Exception:
             # A handler failure is not a socket failure: keep this reader, withhold the
             # ACK so the connector redelivers the buffered frame later.
@@ -1279,6 +1293,12 @@ class WebSocketRelayTransport:
         if self._passthrough_handler is not None:
             from gateway.session_ingress_context import relay_callback
             fwd = _passthrough_from_wire(frame.get("forward", {}))
+            if self._refuses_platform(fwd.platform):
+                logger.warning("relay passthrough refused (permission_denied) for %r: this connection never "
+                               "announced that platform", fwd.platform)
+                if buffer_id := frame.get("bufferId"):
+                    await self._send_inbound_ack(str(buffer_id))
+                return
             # Same authenticated-reader proof as _on_inbound, bound to the forward; the
             # adapter moves it onto the event it decodes from this forward.
             with relay_callback(self, fwd):

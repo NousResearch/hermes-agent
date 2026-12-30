@@ -18,7 +18,7 @@ Covers the gaps flagged in the review of PR #63020:
 
 from unittest.mock import patch
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
 
 
@@ -92,7 +92,7 @@ def test_plugin_engine_gets_model_thresholds_before_initial_update_model():
 class TestFloorInteractionOnModelSwitch:
     """The small-context floor stacks on per-model overrides at switch time."""
 
-    @patch("agent.context_compressor.get_model_context_length")
+    @patch("agent.compaction.context_compressor.get_model_context_length")
     def test_switch_override_below_floor_is_raised_to_floor(self, mock_ctx):
         """Switching to a small-context model with a sub-floor override → floor."""
         mock_ctx.return_value = 1_000_000

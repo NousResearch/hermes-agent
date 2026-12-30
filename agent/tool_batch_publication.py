@@ -45,6 +45,7 @@ from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from agent import plugin_live_notes
+from agent.message_metadata import current_turn_token, tag_turn_row
 from session_rules.turns import _DB_PERSISTED_MARKER
 from tools.connectors.dispatch_facts import DispatchFacts
 
@@ -77,6 +78,7 @@ class ConcurrentBatchLanding:
 
     def __init__(self, agent, messages: list, effective_task_id: str, batch, budget) -> None:
         self.agent, self.messages, self.effective_task_id = agent, messages, effective_task_id
+        self.turn_token = current_turn_token()  # captured here: rows land from worker threads
         self.batch, self.budget = batch, budget
         self.next_slot = 0  # every slot below it is in ``messages``
         self.admitting = True  # a sibling may still reach ``before_call``: every slot lands held
@@ -175,6 +177,7 @@ class ConcurrentBatchLanding:
         def land(tool_message: dict, subdir_hints: str, notices: str) -> bool:
             from agent import tool_executor as te
 
+            tag_turn_row(tool_message, self.turn_token)  # before it is held or flushed ahead
             if held is not None:  # held before the write: a failed one is retried at turn end
                 held.row, held.subdir_hints, held.notices = tool_message, subdir_hints, notices
                 self.ahead[index] = held
@@ -209,7 +212,7 @@ class ConcurrentBatchLanding:
         while self.next_slot in self.ahead:
             held = self.ahead[self.next_slot]  # still held while observed: a raise hands it to ``_fail``
             self._join(held)
-            self.messages.append(held.row)
+            self.messages.append(tag_turn_row(held.row, self.turn_token))
             del self.ahead[self.next_slot]
             self.next_slot += 1
 
@@ -255,7 +258,7 @@ class ConcurrentBatchLanding:
         self.batch.gate.abandon()
 
     def _release_held(self) -> None:
-        self.messages.extend(self._held_rows())
+        self.messages.extend(tag_turn_row(row, self.turn_token) for row in self._held_rows())
         self.ahead.clear()
 
     def _print_console(self) -> None:

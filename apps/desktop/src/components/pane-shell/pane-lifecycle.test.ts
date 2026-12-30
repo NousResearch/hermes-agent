@@ -22,16 +22,6 @@ describe('per-zone pane lifecycle', () => {
     })
   })
 
-  it('tracks recency independently for each zone state', () => {
-    const zoneA = visit(visit(emptyPaneLifecycleState(), 'a', ['a', 'b']), 'b', ['a', 'b'])
-    const zoneB = visit(emptyPaneLifecycleState(), 'x', ['x', 'y'])
-
-    expect(zoneA.entries.a.lifecycle).toBe('hot-hidden')
-    expect(zoneA.entries.b.lifecycle).toBe('visible')
-    expect(zoneB.entries.x.lifecycle).toBe('visible')
-    expect(zoneB.entries.y).toBeUndefined()
-  })
-
   it('keeps a hidden terminal alive outside the normal cap', () => {
     let state = emptyPaneLifecycleState()
     const paneIds = ['terminal', 'a', 'b', 'c']

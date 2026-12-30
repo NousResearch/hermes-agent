@@ -354,6 +354,7 @@ def desktop_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     if published:
         touch_activity()  # a browser / cua-driver spawn is the agent using its screen
         env.update(published)
+        env["XDG_SESSION_TYPE"] = "x11"  # the published screen, not the gateway’s login session
         env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
     elif sandbox_host._read_marker():
         for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY"):

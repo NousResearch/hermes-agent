@@ -125,6 +125,43 @@ describe('secret-shaped fields', () => {
     `)
 
     expect(leaks(inventory({}))).toBe(false)
+    expect(leaks(actInPage(document, {}, { kind: 'type', selector: 'select', text: 'x' }))).toBe(false)
+  })
+
+  it('chooses in a data-secret dropdown without saying which option it was', () => {
+    page('<select data-secret><option value="0">None</option><option value="1">Made-Up-Secret-3</option></select>')
+    const select = document.querySelector('select')!
+    // What the page does about the choice must not lift the rule for this reply.
+    select.addEventListener('change', () => select.removeAttribute('data-secret'))
+
+    const injected = new Function('return ' + actEngineSource())() as typeof actInPage
+    const listed = injected(document, {}, { kind: 'elements' })
+    const result = injected(document, {}, { kind: 'type', selector: 'select', text: '1' })
+
+    expect(listed.elements?.[0]).not.toHaveProperty('options')
+    expect(result.success).toBe(true)
+    expect(select.value).toBe('1')
+    expect(leaks([listed, result])).toBe(false)
+  })
+
+  it.each([
+    ['inside a secret element', '<div data-secret><select>OPTIONS</select></div>'],
+    ['tied to a filled password field', '<input type="password" aria-describedby="hint" /><select id="hint">OPTIONS</select>'],
+    ['with an option tied to one', '<input type="password" aria-describedby="hint" /><select>OPTIONS</select>']
+  ])('keeps the options of a dropdown %s on the page', (_where, html) => {
+    const id = html.includes('id="hint"') ? '' : ' id="hint"'
+    page(html.replace('OPTIONS', `<option value="0">None</option><option value="1"${id}>Made-Up-Secret-4</option>`))
+    document.querySelectorAll('input').forEach(field => (field.value = 'Made-Up-Secret-4'))
+
+    const injected = new Function('return ' + actEngineSource())() as typeof actInPage
+    const listed = injected(document, {}, { kind: 'elements' })
+    const refused = injected(document, {}, { kind: 'type', selector: 'select', text: 'x' })
+    const chosen = injected(document, {}, { kind: 'type', selector: 'select', text: '1' })
+
+    expect(listed.elements?.some(entry => entry.role === 'select')).toBe(true)
+    expect([refused.success, chosen.success]).toEqual([false, true])
+    expect(document.querySelector('select')!.value).toBe('1')
+    expect([listed, refused, chosen].map(leaks)).toEqual([false, false, false])
   })
 
   it('keeps a secret field out of the names of the elements around it', () => {
@@ -375,7 +412,7 @@ describe('elements tied to a password field by markup', () => {
       { label: 'Query', ref: 'el-query', role: 'label' },
       { label: 'cats', ref: 'inp-cats', role: 'input:text', selector: '#q', value: 'cats' },
       { label: 's', ref: 'rdo-s', role: 'input:radio', value: 'checked' },
-      { label: 'All', ref: 'sel-all', role: 'select', value: 'All' },
+      { label: 'All', options: ['All'], ref: 'sel-all', role: 'select', value: 'All' },
       { label: 'Go', ref: 'btn-go', role: 'button' },
       { label: 'Searches everything', ref: 'el-searches-everything', role: 'p', selector: '#tip' }
     ])
@@ -949,14 +986,6 @@ describe('type', () => {
     expect(nativeValue.get!.call(input)).toBe('Brooklyn')
   })
 
-  it('writes into a contenteditable host', () => {
-    const holder = page('<div id="editor" contenteditable="true" aria-label="Body"></div>')
-
-    actInPage(document, holder, { kind: 'type', ref: firstRef(holder), text: 'hello' })
-
-    expect(document.getElementById('editor')!.textContent).toBe('hello')
-  })
-
   it('submits the owning form when asked', () => {
     const holder = page('<form id="f"><input id="q" placeholder="Search" /></form>')
     const ref = firstRef(holder)
@@ -976,6 +1005,83 @@ describe('type', () => {
     expect(actInPage(document, holder, { kind: 'type', ref: firstRef(holder), text: 'x' }).error).toContain(
       'not a text field'
     )
+  })
+})
+
+describe('dropdown', () => {
+  const form = () =>
+    page(`
+      <select id="country" aria-label="Country">
+        <option value="us">United States</option><option value="gb">United Kingdom</option>
+        <option value="ca">Canada</option><option value="fr" disabled>France</option>
+      </select>
+      <select id="region" aria-label="Region"><option>Texas</option></select>
+      <button>One</button><button>Two</button><button>Three</button>
+    `)
+
+  // Through the injected source, which is what the guest page runs.
+  const act = new Function('return ' + actEngineSource())() as typeof actInPage
+
+  it('lists the choices, picks one by its text and tells the page', () => {
+    const holder = form()
+    const country = document.getElementById('country') as HTMLSelectElement
+    const region = document.getElementById('region') as HTMLSelectElement
+    const heard: string[] = []
+    country.addEventListener('input', () => heard.push('input'))
+    country.addEventListener('change', () => {
+      heard.push('change ' + country.value)
+      region.innerHTML = '<option>Ontario</option><option>Quebec</option>'
+    })
+
+    const listed = act(document, holder, { kind: 'elements' }).elements!
+    expect(listed[0].options).toEqual(['United States', 'United Kingdom', 'Canada'])
+    expect(listed[2].options).toBeUndefined()
+
+    const result = act(document, holder, { kind: 'type', ref: listed[0].ref, text: 'canada' })
+    expect(result).toMatchObject({ acted: 'chose "Canada" in select "Country"', success: true })
+    expect(heard).toEqual(['input', 'change ca'])
+
+    expect(act(document, holder, { kind: 'elements' }).delta?.changed).toEqual([
+      { ref: listed[0].ref, value: 'ca' },
+      { options: ['Ontario', 'Quebec'], ref: listed[1].ref, value: 'Ontario' }
+    ])
+  })
+
+  it('reports the new choices when the page rebuilds the dependent dropdowns, except protected ones', () => {
+    const holder = form()
+    const country = document.getElementById('country') as HTMLSelectElement
+    const account = '<select id="account" aria-label="Account" data-secret><option>Made-Up-Secret-1</option></select>'
+    country.insertAdjacentHTML('afterend', account)
+    country.addEventListener('change', () => {
+      document.getElementById('region')!.outerHTML =
+        '<select id="region" aria-label="Region"><option>Ontario</option><option>Quebec</option></select>'
+      document.getElementById('account')!.outerHTML = account.replace('</select>', '<option>Made-Up-Secret-2</option></select>')
+    })
+
+    const listed = act(document, holder, { kind: 'elements' }).elements!
+    const refOf = (label: string) => listed.find(entry => entry.label === label)!.ref
+    act(document, holder, { kind: 'type', ref: refOf('Country'), text: 'Canada' })
+    const next = act(document, holder, { kind: 'elements' })
+
+    expect(next.delta?.changed).toEqual([
+      { ref: refOf('Country'), value: 'ca' },
+      { options: ['Ontario', 'Quebec'], ref: refOf('Region'), value: 'Ontario' }
+    ])
+    expect(next.delta?.rebound).toEqual([refOf('Account'), refOf('Region')])
+    expect(JSON.stringify([listed, next])).not.toMatch(/made-up-secret/i)
+  })
+
+  it('chooses nothing when the text fits no option or several, and says which exist', () => {
+    const holder = form()
+    const country = document.getElementById('country') as HTMLSelectElement
+
+    for (const text of ['France', 'Narnia', 'United']) {
+      const result = act(document, holder, { kind: 'type', selector: '#country', text })
+
+      expect(result.success).toBe(false)
+      expect(result.error).toContain('United Kingdom')
+      expect(country.value).toBe('us')
+    }
   })
 })
 

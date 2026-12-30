@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from hermes_cli.timefmt import coerce_epoch
+from session_rules.session_files import session_file_stem
 
 EXPORTER_VERSION = "hermes sessions export (md/qmd) v1"
 _SHA_LINE_RE = re.compile(r"- SHA256 of exported body: `([0-9a-f]{64})`")
@@ -142,7 +143,7 @@ def safe_session_filename(session: dict[str, Any], *, fmt: str = "md") -> str:
     _check_fmt(fmt)
     title = str(session.get("title") or "session")
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", title).strip(".-_").lower() or "session"
-    return f"{_session_id(session)}-{slug[:60]}.{fmt}"
+    return f"{session_file_stem(_session_id(session))}-{slug[:60]}.{fmt}"
 
 
 def file_sha256(path: Path | str) -> str:

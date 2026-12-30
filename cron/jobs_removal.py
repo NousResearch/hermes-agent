@@ -1,20 +1,28 @@
-"""Protect a cron worker's final delivery across a subprocess boundary."""
+"""Protect a cron run's final delivery across a subprocess boundary."""
 
 import os
 import sqlite3
 
 
 def check_subprocess_removal(job_id: str) -> None:
-    """A child inherits the worker id, but cannot set its parent's delivery ContextVar."""
-    execution_id = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER")
-    if execution_id is None:
-        return
+    """A subprocess inherits a run id but cannot set the parent's delivery ContextVar."""
+    # A worker's script can itself run another job in-process. Protect both live
+    # executions without letting the outer worker mask the inner run's identity.
+    for execution_id in {
+        # health: allow HX002 -- per-run identity passed across exec, not a configurable setting
+        os.environ.get("HERMES_SESSION_CRON_EXECUTION_ID"),
+        os.environ.get("_HERMES_CRON_EXTERNAL_WORKER"),
+    }:
+        if execution_id is not None:
+            _check_execution(job_id, execution_id)
 
+
+def _check_execution(job_id: str, execution_id: str) -> None:
     from cron import executions, jobs
     from hermes_constants import get_hermes_home
 
     unverifiable = (
-        f"Cannot remove job '{job_id}': cannot verify the inherited cron worker execution "
+        f"Cannot remove job '{job_id}': cannot verify the inherited cron execution "
         "in this profile's ledger. Pause it instead, or remove it from an independent "
         "session after the run finishes.")
     cron_dir = get_hermes_home().resolve() / "cron"
@@ -30,6 +38,6 @@ def check_subprocess_removal(job_id: str) -> None:
         raise ValueError(unverifiable)
     if execution["job_id"] == job_id and execution["status"] in {"claimed", "running"}:
         raise ValueError(
-            f"Cannot remove job '{job_id}' from its running worker subprocess: "
+            f"Cannot remove job '{job_id}' from a subprocess of its own run: "
             "removing it would discard this run's final delivery. "
             "Pause it to prevent future runs, then remove it after this run finishes.")

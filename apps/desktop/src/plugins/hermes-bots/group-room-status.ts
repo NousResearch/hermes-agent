@@ -42,6 +42,8 @@ export interface BusyMember { kind: 'working'; startedAt?: number; lastSignAt?: 
 
 export type MemberStatus =
   | { kind: 'idle' }
+  /** Not working, and the log that says how its last turn ended is still loading. */
+  | { kind: 'unknown' }
   | { kind: 'queued' }
   | BusyMember
   | ({ kind: MemberOutcomeKind } & Omit<MemberOutcome, 'kind'>)
@@ -92,7 +94,7 @@ const OUTCOME_OF: Record<string, (event: RoomLogEvent) => MemberOutcome | null> 
   },
   'turn.cancelled': () => ({ kind: 'cancelled' }),
   // The driver parks a member it cannot reach; the room-level `member.unavailable` names no member.
-  'turn.deferred': event => (event.payload.reason === 'member_unavailable' ? { kind: 'unavailable' } : null)
+  'turn.deferred': event => (['member_not_reached', 'member_unavailable'].includes(str(event.payload.reason)) ? { kind: 'unavailable' } : null)
 }
 
 /**
@@ -126,7 +128,8 @@ export function memberOutcomes(events: readonly RoomLogEvent[]): Map<string, Mem
 export function memberStatus(
   memberId: string,
   activity: readonly RoomMemberActivity[] | undefined,
-  outcomes: Map<string, MemberOutcome>
+  outcomes: Map<string, MemberOutcome>,
+  known = true
 ): MemberStatus {
   const rows = (activity ?? []).filter(row => row.member_id === memberId)
   const running = rows.find(row => row.status !== 'queued')
@@ -142,7 +145,7 @@ export function memberStatus(
 
   const outcome = outcomes.get(memberId)
 
-  return outcome ? { ...outcome } : { kind: 'idle' }
+  return outcome ? { ...outcome } : { kind: known ? 'idle' : 'unknown' }
 }
 
 export const isBusyStatus = (status: MemberStatus): status is BusyMember => status.kind === 'working'

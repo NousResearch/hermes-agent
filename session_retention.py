@@ -17,6 +17,7 @@ from persistence.core.admin import AdminUnsupported, StoreAdmin
 from persistence.core.artifacts import SessionArtifacts
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import AUTO_PRUNE_STALE_OPEN_SOURCES, PruneCriteria
+from session_rules.session_files import safe_session_filename_component, session_file_stem
 
 # caplog tests pin the "hermes_state" logger name.
 logger = logging.getLogger("hermes_state")
@@ -59,31 +60,38 @@ def emit_session_deleted(store_home, deleted_ids, *, reason, primary=None, sessi
 
 
 def remove_session_files(sessions_dir: Optional[Path], session_ids: Sequence[str]) -> None:
-    """Remove each id's ``<id>.json``/``.jsonl``, the legacy ``session_<id>.json`` snapshot, and gateway ``request_dump_<id>_*.json``, listing the directory once for the whole batch; OSError is swallowed so a filesystem hiccup never blocks a store operation. Every historical writer name is swept because a deleted session's snapshot can carry plaintext secrets."""
+    """Remove each id's ``<id>.json``/``.jsonl``, the legacy ``session_<id>.json`` snapshot, and gateway ``request_dump_<id>_*.json``, listing the directory once for the whole batch; OSError is swallowed so a filesystem hiccup never blocks a store operation. Each kind of file is swept, also those only older releases wrote, because a deleted session's snapshot can carry plaintext secrets. ``<id>`` is the name ``session_rules.session_files`` gives the id; request dumps an older release wrote for an id with other characters stay, since their name can be another session's id."""
     if sessions_dir is not None:
-        SessionArtifacts(Path(sessions_dir)).remove_for(SessionId(sid) for sid in session_ids)
+        # The names the writers use, never the id itself: that can be the name generated for another session.
+        names = {name_of(sid) for sid in session_ids for name_of in (session_file_stem, safe_session_filename_component)}
+        SessionArtifacts(Path(sessions_dir)).remove_for(SessionId(name) for name in names)
 
 
 def collect_retired_spillover(store, store_home) -> None:
-    """Unlink retired archives (spillover, and the proactive prune's originals) no surviving message references (a branch or compression sibling sharing the pointer keeps it until it dies too), then drop the collected candidates. A candidate is a spillover basename or a ``cache/pruned/<name>`` reference. Unknown reference set for a directory: keep its files and candidates."""
+    """Unlink retired archives (spillover, and the proactive prune's originals) no surviving message references (a branch or compression sibling sharing the pointer keeps it until it dies too), then drop the collected candidates. A candidate is a spillover basename or a ``cache/pruned/<name>`` reference. A collected prune original also retires the spills it links to. Unknown reference set for a directory: keep its files and candidates."""
     from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR
-    from tools.results import referenced_spillover_names
-    by_dir: dict[str, list[tuple[str, str]]] = {}
+    from tools.results import referenced_spillover_names, spills_linked_from
+    by_dir: dict[str, list[tuple[Optional[str], str]]] = {PRUNED_SUBDIR: [], SPILLOVER_SUBDIR: []}  # originals first: they link to spills
     for key, ref in store.admissions.retired_candidates("spillover"):
         subdir, name = (PRUNED_SUBDIR, ref[len(PRUNED_SUBDIR) + 1:]) if ref.startswith(PRUNED_SUBDIR + "/") else (SPILLOVER_SUBDIR, ref)
-        by_dir.setdefault(subdir, []).append((key, name))
+        by_dir[subdir].append((key, name))
     done = []
     for subdir, rows in by_dir.items():
         archive_dir = Path(store_home) / subdir
+        if not rows:
+            continue
         if (referenced := referenced_spillover_names(archive_dir)) is None:
             continue
         for key, name in rows:
             try:
                 if name not in referenced:
+                    linked = spills_linked_from(archive_dir / name) if subdir == PRUNED_SUBDIR else ()
                     (archive_dir / name).unlink(missing_ok=True)
+                    by_dir[SPILLOVER_SUBDIR].extend((None, spill) for spill in linked)
             except OSError:
                 continue  # stays a candidate for the next delete/prune pass
-            done.append(key)
+            if key is not None:
+                done.append(key)
     if done:
         store.admissions.drop_retired_candidates(done)
 

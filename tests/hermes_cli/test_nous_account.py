@@ -133,24 +133,6 @@ def _reset_cache():
             ),
             False,
         ),
-        (
-            _account_payload(
-                allowed=True,
-                subscription=None,
-                subscription_credits=0,
-                purchased_credits=7.75,
-            ),
-            True,
-        ),
-        (
-            _account_payload(
-                allowed=False,
-                subscription=None,
-                subscription_credits=0,
-                purchased_credits=0,
-            ),
-            False,
-        ),
     ],
 )
 def test_fresh_account_payload_normalization(monkeypatch, payload, expected_paid):

@@ -13,7 +13,7 @@ from typing import Any
 
 from persistence.conversation.sessions import PREVIEW_MAX_CHARS
 from process_identity import persistent_record_pidns_checkable, pid_namespace_id
-from session_rules.turns import SKILL_EXCERPT_JOINT, describe_skill_invocation
+from session_rules.turns import SKILL_EXCERPT_JOINT, _without_replay_frame, describe_skill_invocation
 
 
 # Persisted title provenance: automatic display labels are not user-selected identities.
@@ -70,7 +70,7 @@ def key_prefix_ranges_casefold(prefix: str, limit: int = 16) -> list[tuple[str, 
 
 def _shape_preview(raw: Any) -> str:
     """Turn a ``_preview_raw`` column into the short preview callers show."""
-    text = str(raw or "").strip()
+    text = _without_replay_frame(str(raw or "")).strip()
     if not text:
         return ""
     text = text.replace("\n", " ").replace("\r", " ")

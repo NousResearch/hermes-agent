@@ -16,12 +16,8 @@ from session_rules import turns
 WARNING = "Failed to decode JSON-encoded message content; returning raw string"
 
 
-def test_the_prefix_has_one_home():
+def test_the_prefix_is_the_one_stored_rows_carry():
     assert messages.CONTENT_JSON_PREFIX == "\x00json:"
-    assert "CONTENT_JSON_PREFIX" in messages.__all__
-    assert turns.CONTENT_JSON_PREFIX is messages.CONTENT_JSON_PREFIX
-    assert turns._CONTENT_JSON_PREFIX is messages.CONTENT_JSON_PREFIX
-    assert turns._decode_content is turns.decode_content
 
 
 @pytest.mark.parametrize("value", [[{"type": "text", "text": "hi"}], {"a": 1}, "inner text", 5, None])

@@ -469,8 +469,13 @@ export function movePanes(
   target: { groupId: string; pos: DropPosition; before?: null | string },
   activeId: string = paneIds[0] ?? ''
 ): LayoutNode {
-  if (paneIds.length <= 1) {
-    return paneIds.length === 1 ? movePane(root, paneIds[0], target) : root
+  if (!paneIds.length) {
+    return root
+  }
+
+  // Closing a split keeps the destination's active tab, even for a one-tab source.
+  if (paneIds.length === 1 && activeId === paneIds[0]) {
+    return movePane(root, paneIds[0], target)
   }
 
   let without: LayoutNode | null = root

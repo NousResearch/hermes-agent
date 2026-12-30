@@ -395,3 +395,151 @@ def test_a_call_never_starts_beside_an_expiry_stop_in_another_process(isolated_s
     assert json.loads(bu_cli.browser_exec("print(1)", session="shared", task_id="t-x"))["success"] is True
     assert ran.exists()
     _assert_every_lease_io_error_fails_closed(tmp_path, "acquire")
+
+
+def test_failed_reload_keeps_daemon_tracked_for_retry(isolated_sessions, monkeypatch, tmp_path):
+    """#121095: a failed --reload while the pid file still exists (or cannot be stat'd) keeps the daemon
+    tracked and backs off so a later eligible janitor sweep retries instead of leaking it; ENOENT or a
+    later successful --reload untracks it cleanly."""
+    import sys
+    import time
+
+    from tools import browser_harness_lease as hl
+
+    for attr in ("_driven_daemons", "_daemon_calls_in_flight", "_daemon_last_use"):
+        monkeypatch.setattr(bu_cli, attr, {}, raising=False)
+
+    pid_file = tmp_path / "rt" / "retry-me.pid"
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text("12345", encoding="utf-8")
+    hl.release(hl.acquire(pid_file))
+    os.utime(f"{pid_file}.activity", (time.time() - 120, time.time() - 120))
+
+    daemon = (str(pid_file.parent), "retry-me")
+    monkeypatch.setattr(bu_cli, "harness_pid_file", lambda env: pid_file)
+    with bu_cli._driven_daemons_lock:
+        bu_cli._driven_daemons[daemon] = bu_cli.hermes_home_key()
+        bu_cli._daemon_last_use[daemon] = 0.0
+
+    # Real failing CLI subprocess (nonzero exit) while pid_file still exists must keep tracking.
+    bad_cli = tmp_path / "bad_cli.py"
+    bad_cli.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+    with monkeypatch.context() as mp:
+        mp.setattr(bu_cli, "_find_cli", lambda: [sys.executable, str(bad_cli)])
+        assert bu_cli.expire_idle_daemon(daemon, 10.0) is False
+        assert daemon in bu_cli._driven_daemons
+        # Backoff: _daemon_last_use was pushed forward so an immediate retry skips --reload altogether.
+        assert bu_cli._daemon_last_use[daemon] > 0.0
+        mp.setattr(bu_cli, "_reload_daemons", lambda ds: (_ for _ in ()).throw(AssertionError("backoff skipped")))
+        assert bu_cli.expire_idle_daemon(daemon, 10.0) is False
+
+    # Non-ENOENT OSError on pid_file.stat() after a failed --reload must also keep tracking and back off.
+    with bu_cli._driven_daemons_lock:
+        bu_cli._daemon_last_use[daemon] = 0.0
+    real_stat = Path.stat
+    with monkeypatch.context() as mp:
+        mp.setattr(bu_cli, "_reload_daemons", lambda ds: False)
+        mp.setattr(
+            Path,
+            "stat",
+            lambda self, *a, **kw: (_ for _ in ()).throw(PermissionError("denied"))
+            if self == pid_file
+            else real_stat(self, *a, **kw),
+        )
+        assert bu_cli.expire_idle_daemon(daemon, 10.0) is False
+        assert daemon in bu_cli._driven_daemons
+        assert bu_cli._daemon_last_use[daemon] > 0.0
+
+    # Once idle_s elapses and --reload succeeds on the retry sweep, the daemon is untracked.
+    with bu_cli._driven_daemons_lock:
+        bu_cli._daemon_last_use[daemon] = 0.0
+    good_cli = tmp_path / "good_cli.py"
+    good_cli.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+    with monkeypatch.context() as mp:
+        mp.setattr(bu_cli, "_find_cli", lambda: [sys.executable, str(good_cli)])
+        assert bu_cli.expire_idle_daemon(daemon, 10.0) is True
+        assert daemon not in bu_cli._driven_daemons
+
+    # If --reload fails but pid_file is already ENOENT, the daemon is gone and untracks cleanly.
+    pid_file.unlink()
+    with bu_cli._driven_daemons_lock:
+        bu_cli._driven_daemons[daemon] = bu_cli.hermes_home_key()
+        bu_cli._daemon_last_use[daemon] = 0.0
+    with monkeypatch.context() as mp:
+        mp.setattr(bu_cli, "_reload_daemons", lambda ds: False)
+        assert bu_cli.expire_idle_daemon(daemon, 10.0) is True
+        assert daemon not in bu_cli._driven_daemons
+
+
+def test_expiry_window_sees_concurrent_owner_case_variant_lease(isolated_sessions, monkeypatch, tmp_path):
+    """#121095: a concurrent process holding a case-variant lease (e.g. Demo vs demo on a case-insensitive
+    volume where both share the same .expiry gate inode) blocks idle expiry, while distinct gates stay
+    isolated and non-ENOENT samefile errors fail closed."""
+    import subprocess
+    import sys
+    import time
+
+    from tools import browser_harness_lease as hl
+
+    # 1. Case-variant lease: blocks only if the gates share an inode; distinct gates stay isolated.
+    rt_distinct = tmp_path / "distinct"
+    rt_distinct.mkdir(parents=True, exist_ok=True)
+    lower_pid = rt_distinct / "demo.pid"
+    upper_pid = rt_distinct / "Demo.pid"
+    hl.release(hl.acquire(lower_pid))
+    other = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys; from pathlib import Path; from tools import browser_harness_lease as l\n"
+         f"lease = l.acquire(Path({str(upper_pid)!r})); print('held', flush=True); sys.stdin.read(); l.release(lease)"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(Path(bu_cli.__file__).parents[1]),
+    )
+    try:
+        assert other.stdout is not None
+        assert other.stdout.readline().strip() == "held"
+        # Age after acquire() so on case-insensitive volumes a False result proves lease matching, not fresh activity.
+        os.utime(f"{lower_pid}.activity", (time.time() - 120, time.time() - 120))
+        same_fs = False
+        try:
+            same_fs = os.path.samefile(Path(f"{lower_pid}.expiry"), Path(f"{upper_pid}.expiry"))
+        except OSError:
+            same_fs = False
+        with hl.expiry_window(lower_pid, 10.0) as idle:
+            assert idle is (not same_fs)
+        # Non-ENOENT samefile error on a case-variant lease must fail closed.
+        with monkeypatch.context() as mp:
+            mp.setattr(hl, "_samefile", lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied")))
+            with hl.expiry_window(lower_pid, 10.0) as idle:
+                assert idle is False
+    finally:
+        other.communicate("", timeout=30)
+
+    # 2. Shared expiry gate inode (case-insensitive FS / hardlinked gate): concurrent Demo blocks demo.
+    rt_shared = tmp_path / "shared"
+    rt_shared.mkdir(parents=True, exist_ok=True)
+    s_lower = rt_shared / "demo.pid"
+    s_upper = rt_shared / "Demo.pid"
+    lower_gate, upper_gate = Path(f"{s_lower}.expiry"), Path(f"{s_upper}.expiry")
+    lower_act, upper_act = Path(f"{s_lower}.activity"), Path(f"{s_upper}.activity")
+    lower_gate.touch()
+    lower_act.touch()
+    if not upper_gate.exists():
+        os.link(lower_gate, upper_gate)
+    if not upper_act.exists():
+        os.link(lower_act, upper_act)
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys; from pathlib import Path; from tools import browser_harness_lease as l\n"
+         f"lease = l.acquire(Path({str(s_upper)!r})); print('held', flush=True); sys.stdin.read(); l.release(lease)"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(Path(bu_cli.__file__).parents[1]),
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "held"
+        os.utime(lower_act, (time.time() - 120, time.time() - 120))
+        with hl.expiry_window(s_lower, 10.0) as idle:
+            assert idle is False, "missed concurrent owner's case-variant lease on shared gate inode"
+    finally:
+        holder.communicate("", timeout=30)
+    os.utime(lower_act, (time.time() - 120, time.time() - 120))
+    with hl.expiry_window(s_lower, 10.0) as idle:
+        assert idle is True

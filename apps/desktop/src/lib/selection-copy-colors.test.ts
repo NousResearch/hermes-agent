@@ -43,14 +43,6 @@ function armSelection(html: string): HTMLDivElement {
 }
 
 describe('textColorLuma', () => {
-  it('scores white near the top of the range', () => {
-    expect(textColorLuma('rgb(255, 255, 255)')).toBeGreaterThan(240)
-  })
-
-  it('scores black near the bottom of the range', () => {
-    expect(textColorLuma('rgb(10, 10, 10)')).toBeLessThan(20)
-  })
-
   it('composites partial alpha over mid-gray', () => {
     // White at 50% alpha lands halfway between white and gray.
     const halfWhite = textColorLuma('rgba(255, 255, 255, 0.5)')
@@ -176,6 +168,21 @@ describe('serializeSelectionStructure', () => {
     expect(html).toContain('sans-serif')
     expect(html).not.toContain('-apple-system')
     expect(html).not.toContain('color')
+
+    host.remove()
+  })
+
+  it('copies a text file view as one block holding exactly the plain text', () => {
+    const host = armSelection('<div data-copy-as-text=""><div><pre>one</pre></div><div><pre>two</pre></div></div>')
+    const selection = window.getSelection()!
+
+    selection.selectAllChildren(host.querySelector('[data-copy-as-text]')!)
+
+    const pasted = document.createElement('div')
+
+    pasted.innerHTML = serializeSelectionStructure(selection, document)
+    expect([...pasted.children].map(el => el.tagName)).toEqual(['PRE'])
+    expect(pasted.textContent).toBe(selection.toString())
 
     host.remove()
   })

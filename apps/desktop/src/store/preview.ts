@@ -27,12 +27,13 @@ import {
 import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
-import { $browserPages, forgetBrowserPage } from './browser-pages'
+import { $browserPages, forgetBrowserPage, noteBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
+  $adoptingDraftId,
   $pendingRuntimeByTab,
   $rotatedSessionIds,
   $selectionIsListed,
@@ -45,6 +46,7 @@ import {
   setPendingRuntime,
   tabsOnSameMachine
 } from './preview-ownership'
+import { parseTabList, persistableTabs } from './preview-persistence'
 import { normalizeProfileKey } from './profile'
 import {
   $activeSessionId,
@@ -138,79 +140,11 @@ const TABS_STORAGE_KEY = 'hermes.desktop.previewTabs.v2'
 /** Superseded by the tab list above; cleared so it can't leak forever. */
 const LEGACY_SESSION_REGISTRY_KEY = 'hermes.desktop.sessionPreviews.v1'
 
-function isPreviewTarget(value: unknown): value is PreviewTarget {
-  if (!value || typeof value !== 'object') {
-    return false
-  }
-
-  const r = value as Record<string, unknown>
-
-  return (
-    (r.kind === 'artifact' || r.kind === 'file' || r.kind === 'url') &&
-    typeof r.label === 'string' &&
-    typeof r.source === 'string' &&
-    typeof r.url === 'string'
-  )
-}
-
-// Artifact tabs are never written (their registry is memory-only), so a
-// restored artifact row is stale storage — drop it rather than reviving a tab
-// with nothing behind it.
-function isPreviewTab(value: unknown): value is PreviewTab {
-  if (!value || typeof value !== 'object') {
-    return false
-  }
-
-  const r = value as Record<string, unknown>
-
-  return typeof r.id === 'string' && (r.id.startsWith('file:') || r.id.startsWith('url:')) && isPreviewTarget(r.target)
-}
-
-function isPdfFileTarget(target: PreviewTarget): boolean {
-  if (target.kind !== 'file') {
-    return false
-  }
-
-  if (target.mimeType?.toLowerCase() === 'application/pdf') {
-    return true
-  }
-
-  if ([target.path, target.source].some(value => (value ? /\.pdf$/i.test(value) : false))) {
-    return true
-  }
-
-  try {
-    return /\.pdf$/i.test(new URL(target.url).pathname)
-  } catch {
-    return false
-  }
-}
-
 /** Upgrade tabs persisted by builds that classified PDFs as generic binary.
  * Without this restore-time migration, an already-open PDF keeps taking the
  * obsolete raw-binary path after Desktop itself has been upgraded. */
 export function decodePreviewTabs(raw: string): PreviewTab[] {
   return parseTabList(JSON.parse(raw) as unknown)
-}
-
-function parseTabList(parsed: unknown): PreviewTab[] {
-  const pdfUpgraded = (Array.isArray(parsed) ? parsed.filter(isPreviewTab) : [])
-    .map(tab =>
-      isPdfFileTarget(tab.target) && tab.target.previewKind === 'binary'
-        ? { ...tab, target: { ...tab.target, previewKind: 'pdf' as const } }
-        : tab
-    )
-    // Drop tombstoned file tabs (a previous session confirmed the file is
-    // gone). Keeping them would re-probe a known-dead path on every boot.
-    .filter(tab => !tab.target.missing)
-
-  // Legacy rows (written before session scoping) have no owner and no way to
-  // recover one — keep them as workspace-pinned rather than dropping them or
-  // dumping every stale tab into one chat. Ids are kept verbatim: a Browser's
-  // minted id is how the pop-out window finds its tab (#119850).
-  return pdfUpgraded.map(tab =>
-    tab.sessionId !== undefined || tab.pinned !== undefined ? tab : { ...tab, pinned: true }
-  )
 }
 
 /** The tabs a profile's rail is showing, keyed by profile. */
@@ -244,17 +178,6 @@ function loadTabsByProfile(): TabsByProfile {
 }
 
 const tabsByProfile = loadTabsByProfile()
-
-/** Inline bytes are not restorable. Strip them from images, and skip remote
- *  HTML and artifact tabs that cannot render without their in-memory payload. */
-function persistableTabs(tabs: PreviewTab[]): PreviewTab[] {
-  return tabs.filter(
-    tab =>
-      tab.target.kind !== 'artifact' &&
-      !tab.target.transient &&
-      !(tab.target.previewKind === 'html' && tab.target.dataUrl)
-  )
-}
 
 function persistTabs() {
   // Built with defineProperty semantics: a profile key like `__proto__` stays an own key.
@@ -311,6 +234,14 @@ $previewTabs.subscribe(tabs => {
   forgetGonePendingTabs()
 })
 
+// Saved as the page moves, not when its pane unmounts: that write can be missed.
+// A popped-out window still saves on close: its copy of the other tabs is old.
+$browserPages.listen((pages, before) => {
+  if (!isBrowserWindow() && Object.keys(pages).some(id => pages[id].url !== before[id]?.url)) {
+    persistTabs()
+  }
+})
+
 // Seed the view with this renderer's own bucket. Without it the primary
 // profile's rail never restores: `viewKey` already IS 'default', so
 // `setPreviewScope` early-returns and nothing else moves the bucket into the
@@ -361,13 +292,8 @@ export function dropPreviewTabsForProfile(profile: string, local = true) {
   const key = normalizeProfileKey(profile)
 
   tabsByProfile.delete(key)
-  persistTabs()
-
-  if (key === viewKey) {
-    $previewTabs.set([])
-  } else {
-    forgetGonePendingTabs()
-  }
+  // A new list either way: a page kept for the deleted agent ends when it is read again.
+  updateTabs(key !== viewKey, () => $previewTabs.set(key === viewKey ? [] : [...$previewTabs.get()]))
 
   // P2-7 (#150283): the imported real-profile sign-ins record + per-profile cookie jar live in
   // Electron main (userData); signal main to drop them so a later same-named profile does not
@@ -483,10 +409,10 @@ export function previewTabIdsVisibleTo(owner: PreviewOwner): string[] {
 
 /** The FOCUSED session's own tabs, pins and its pending runtime tabs. */
 export const $visiblePreviewTabs = computed(
-  [$previewTabs, $focusedStoredSessionId, $rotatedSessionIds, $pendingRuntimeByTab, $activeSessionId, $focusedSessionIsTile, $selectionIsListed],
-  (tabs, sessionId, rotated, pending, activeRuntime, focusedIsTile, selectionIsListed) =>
+  [$previewTabs, $focusedStoredSessionId, $rotatedSessionIds, $pendingRuntimeByTab, $activeSessionId, $focusedSessionIsTile, $selectionIsListed, $adoptingDraftId],
+  (tabs, sessionId, rotated, pending, activeRuntime, focusedIsTile, selectionIsListed, adoptingId) =>
     tabs.filter(tab =>
-      drawerShowsTab(tab, { activeRuntime, focusedIsTile, pending, rotated, selectionIsListed, sessionId })
+      drawerShowsTab(tab, { activeRuntime, adoptingId, focusedIsTile, pending, rotated, selectionIsListed, sessionId })
     )
 )
 
@@ -839,6 +765,7 @@ export function adoptPersistedBrowserTab(tabId: string) {
       const persisted = buckets.flatMap(([, tabs]) => tabs).find(tab => tab.id === tabId)
 
       if (persisted?.target.kind === 'url') {
+        noteBrowserPage(tabId, { title: persisted.target.label, url: persisted.target.url })
         commitBrowserTabLocation(tabId, persisted.target.url, persisted.target.label)
       }
 
@@ -1562,6 +1489,11 @@ export function openPreview(
     // re-owns it, or the session that just asked for it would not see it.
     sessionId: (existing?.pinned ? existing.sessionId : owner) ?? undefined,
     target: withRenderMode(target, existing?.target)
+  }
+
+  // The page it showed is no longer the address to save for it.
+  if (existing && existing.target.url !== target.url) {
+    forgetBrowserPage(id)
   }
 
   // An explicit open in the wide redesign is an intent to SEE the page in the

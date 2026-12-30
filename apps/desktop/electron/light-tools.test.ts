@@ -250,7 +250,7 @@ it('unpacks the package this build carries when something needs it, without down
   const git = { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped }
   const light = tools({ 'cua-driver': driverPin, git })
   expect(await light.act('state')).toMatchObject({ megabytes: 30, status: 'missing', tools: ['cua-driver'] })
-  expect(light.packedGit()).toEqual({ gaveUp: false, shell: path.join(root, 'git-2.0.0', 'bin', 'bash.exe') })
+  expect(light.packedGit()).toMatchObject({ gaveUp: false, shell: path.join(root, 'git-2.0.0', 'bin', 'bash.exe') })
 
   expect(await light.unpackBundled()).toBe(false)
   // Damaged: it is no longer a shell this computer can be said to have.
@@ -352,7 +352,7 @@ it('counts its Git as packed until it is announced, however slow the cleanup aft
   await cleaning.promise
   // In place, but nobody was told: an agent granted now would find no shell.
   expect(changed).not.toHaveBeenCalled()
-  expect(light.packedGit()).toMatchObject({ gaveUp: false })
+  expect(light.packedGit()).toMatchObject({ gaveUp: false, settling: true })
   const waiting = light.unpackBundled()
 
   cleaned.resolve()

@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, useLocation, useNavigationType } from 'react-router'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { AgentCatalogRow, CatalogProfile } from '@/api/profiles'
@@ -690,4 +690,34 @@ it('keeps what Add warned about in view, also after a look at another copy', asy
     fireEvent.click(await screen.findByRole('option', { name }))
     await waitFor(() => expect(Boolean(sheet.queryByText('Set a model key.'))).toBe(shown))
   }
+})
+it('leaves a chat it started from a linked review alone when it closes', async () => {
+  let where = ''
+  let leave: () => void
+  function Shell() {
+    const { pathname, search } = useLocation()
+    const navigate = useNavigate()
+    where = pathname + search
+    leave = () => void navigate('/chat')
+    return null
+  }
+  api.installed = [{ id: paper.name, name: 'morning' }]
+  api.chat.mockImplementation(async () => {
+    leave()
+    await Promise.resolve()
+    return true
+  })
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[`/capabilities?tab=agents&agent=${paper.name}`]}>
+        <Shell />
+        <AgentsTab scope={scope} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+  fireEvent.click(await screen.findByRole('button', { name: 'Start chat' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  // The sheet closes itself only after the chat has answered.
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+  expect(where).toBe('/chat')
 })

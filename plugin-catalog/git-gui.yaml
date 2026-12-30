@@ -1,0 +1,21 @@
+name: git-gui
+title: Git Gui
+repo: https://github.com/mykeura/git-gui
+sha: d8467eff8c1b2417c061ed8eb6ef703b8d95c049
+description: "Read-only graphical git client for Hermes Desktop: the repository of the chat you are in becomes a lane-colored commit graph, as a compact right-sidebar pane and as a full three-column page (BRANCH / TAG | GRAPH | COMMIT MESSAGE) with draggable widths, ref chips, author and age on every row; clicking a commit opens a drawer with the full message, author/committer, clickable parents, changed files (Path or Tree) and a unified diff per file, history loads 500 commits at a time as you scroll, and the header shows the branch's upstream with how many local commits are not pushed and how many remote commits are not pulled. Nine locales with RTL support. Disclosure — The Desktop page, pane and commands use a dashboard API that runs local Git on a supplied repository path, not limited to the current chat directory. It reads history and diffs without checking out files or changing refs. In partial clones Git may fetch missing objects from the configured remote. Saves display preferences and can copy a selected commit ID. No agent tools or hooks."
+maintainer: mykeura
+tier: community
+category: desktop
+requires_hermes: ">=0.23.1"
+docs_url: https://github.com/mykeura/git-gui#readme
+version: "0.1.5"
+image: https://raw.githubusercontent.com/mykeura/git-gui/d8467eff8c1b2417c061ed8eb6ef703b8d95c049/images/banner.jpg
+screenshots:
+  - https://raw.githubusercontent.com/mykeura/git-gui/d8467eff8c1b2417c061ed8eb6ef703b8d95c049/images/page.jpg
+  - https://raw.githubusercontent.com/mykeura/git-gui/d8467eff8c1b2417c061ed8eb6ef703b8d95c049/images/pane.jpg
+  - https://raw.githubusercontent.com/mykeura/git-gui/d8467eff8c1b2417c061ed8eb6ef703b8d95c049/images/drawer.jpg
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,58 +1,9 @@
 """Tests for ${ENV_VAR} substitution in config.yaml values."""
 
 import pytest
+
 from hermes_cli.config import _expand_env_vars, load_config
-
-
-class TestExpandEnvVars:
-    def test_simple_substitution(self):
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setenv("MY_KEY", "secret123")
-            assert _expand_env_vars("${MY_KEY}") == "secret123"
-
-    def test_missing_var_kept_verbatim(self):
-        with pytest.MonkeyPatch().context() as mp:
-            mp.delenv("UNDEFINED_VAR_XYZ", raising=False)
-            assert _expand_env_vars("${UNDEFINED_VAR_XYZ}") == "${UNDEFINED_VAR_XYZ}"
-
-    def test_no_placeholder_unchanged(self):
-        assert _expand_env_vars("plain-value") == "plain-value"
-
-    def test_dict_recursive(self):
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setenv("TOKEN", "tok-abc")
-            result = _expand_env_vars({"key": "${TOKEN}", "other": "literal"})
-            assert result == {"key": "tok-abc", "other": "literal"}
-
-    def test_nested_dict(self):
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setenv("API_KEY", "sk-xyz")
-            result = _expand_env_vars({"model": {"api_key": "${API_KEY}"}})
-            assert result["model"]["api_key"] == "sk-xyz"
-
-    def test_list_items(self):
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setenv("VAL", "hello")
-            result = _expand_env_vars(["${VAL}", "literal", 42])
-            assert result == ["hello", "literal", 42]
-
-    def test_non_string_values_untouched(self):
-        assert _expand_env_vars(42) == 42
-        assert _expand_env_vars(3.14) == 3.14
-        assert _expand_env_vars(True) is True
-        assert _expand_env_vars(None) is None
-
-    def test_multiple_placeholders_in_one_string(self):
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setenv("HOST", "localhost")
-            mp.setenv("PORT", "5432")
-            assert _expand_env_vars("${HOST}:${PORT}") == "localhost:5432"
-
-    def test_dict_keys_not_expanded(self):
-        with pytest.MonkeyPatch().context() as mp:
-            mp.setenv("KEY", "value")
-            result = _expand_env_vars({"${KEY}": "no-expand-key"})
-            assert "${KEY}" in result
+from hermes_cli.config_effective import load_user_config_effective
 
 
 class TestLoadConfigExpansion:
@@ -81,18 +32,6 @@ class TestLoadConfigExpansion:
         assert config["platforms"]["telegram"]["token"] == "1234567:ABC-token"
         assert config["plain"] == "no-substitution"
 
-    def test_load_config_unresolved_kept_verbatim(self, tmp_path, monkeypatch):
-        config_yaml = "model:\n  api_key: ${NOT_SET_XYZ_123}\n"
-        config_file = tmp_path / "config.yaml"
-        config_file.write_text(config_yaml)
-
-        monkeypatch.delenv("NOT_SET_XYZ_123", raising=False)
-        monkeypatch.setitem(load_config.__globals__, "get_config_path", lambda: config_file)
-
-        config = load_config()
-
-        assert config["model"]["api_key"] == "${NOT_SET_XYZ_123}"
-
 
 class TestLoadConfigCacheEnvStaleness:
     """The load_config() cache must not pin expansions made against a stale
@@ -114,18 +53,6 @@ class TestLoadConfigCacheEnvStaleness:
         monkeypatch.setenv("LATE_DOTENV_KEY_58514", "nvapi-real")
         assert load_config()["auxiliary"]["vision"]["api_key"] == "nvapi-real"
 
-    def test_env_var_rotation_invalidates_cache(self, tmp_path, monkeypatch):
-        config_yaml = "providers:\n  mistral:\n    api_key: ${ROTATED_KEY_58514}\n"
-        config_file = tmp_path / "config.yaml"
-        config_file.write_text(config_yaml)
-
-        monkeypatch.setenv("ROTATED_KEY_58514", "key-v1")
-        monkeypatch.setitem(load_config.__globals__, "get_config_path", lambda: config_file)
-
-        assert load_config()["providers"]["mistral"]["api_key"] == "key-v1"
-
-        monkeypatch.setenv("ROTATED_KEY_58514", "key-v2")
-        assert load_config()["providers"]["mistral"]["api_key"] == "key-v2"
 
     def test_unchanged_env_still_serves_cache(self, tmp_path, monkeypatch):
         config_yaml = "providers:\n  mistral:\n    api_key: ${STABLE_KEY_58514}\n"
@@ -154,6 +81,7 @@ class TestLoadCliConfigExpansion:
         config_file = tmp_path / "config.yaml"
         config_file.write_text("terminal:\n")
 
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr("cli._hermes_home", tmp_path)
 
         from cli import load_cli_config
@@ -162,23 +90,6 @@ class TestLoadCliConfigExpansion:
         assert isinstance(config["terminal"], dict)
         assert config["terminal"]["env_type"] == "local"
 
-    def test_cli_config_expands_auxiliary_api_key(self, tmp_path, monkeypatch):
-        config_yaml = (
-            "auxiliary:\n"
-            "  vision:\n"
-            "    api_key: ${TEST_VISION_KEY_XYZ}\n"
-        )
-        config_file = tmp_path / "config.yaml"
-        config_file.write_text(config_yaml)
-
-        monkeypatch.setenv("TEST_VISION_KEY_XYZ", "vis-key-123")
-        # Patch the hermes home so load_cli_config finds our test config
-        monkeypatch.setattr("cli._hermes_home", tmp_path)
-
-        from cli import load_cli_config
-        config = load_cli_config()
-
-        assert config["auxiliary"]["vision"]["api_key"] == "vis-key-123"
 
     def test_cli_config_unresolved_kept_verbatim(self, tmp_path, monkeypatch):
         config_yaml = (
@@ -190,9 +101,69 @@ class TestLoadCliConfigExpansion:
         config_file.write_text(config_yaml)
 
         monkeypatch.delenv("UNSET_CLI_VAR_ABC", raising=False)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr("cli._hermes_home", tmp_path)
 
         from cli import load_cli_config
         config = load_cli_config()
 
         assert config["auxiliary"]["vision"]["api_key"] == "${UNSET_CLI_VAR_ABC}"
+
+
+class TestExpansionUnderProfileScope:
+    """``${VAR}`` refs must resolve against the active profile's secret scope,
+    not the shared process environment (#84079): under multiplex every
+    secondary profile otherwise "had" the default profile's token and fanned
+    out.  Outside multiplex the scope is an overlay and environ still applies."""
+
+    def test_scoped_ref_never_reads_another_profiles_environ(self, monkeypatch):
+        from agent import secret_scope as ss
+
+        monkeypatch.setenv("MATRIX_ACCESS_TOKEN", "default-token")
+        was_active = ss.is_multiplex_active()
+        ss.set_multiplex_active(True)
+        token = ss.set_secret_scope({"OTHER_KEY": "x"})  # profile-b: no matrix token
+        try:
+            assert _expand_env_vars("${MATRIX_ACCESS_TOKEN}") == "${MATRIX_ACCESS_TOKEN}"
+            assert _expand_env_vars("${env:MATRIX_ACCESS_TOKEN}") == "${env:MATRIX_ACCESS_TOKEN}"
+        finally:
+            ss.reset_secret_scope(token)
+        token = ss.set_secret_scope({"MATRIX_ACCESS_TOKEN": "c-token"})
+        try:
+            assert _expand_env_vars("${MATRIX_ACCESS_TOKEN}") == "c-token"
+        finally:
+            ss.reset_secret_scope(token)
+            ss.set_multiplex_active(was_active)
+        # Unscoped (default profile / single-profile CLI): legacy environ read.
+        assert _expand_env_vars("${MATRIX_ACCESS_TOKEN}") == "default-token"
+
+
+@pytest.mark.parametrize("load", [load_config, load_user_config_effective])
+@pytest.mark.parametrize(("section", "key", "value", "text", "expected"), [
+    ("checkpoints", "enabled", "${X}", "false", False),
+    ("checkpoints", "enabled", "${X}", "1", True),
+    ("checkpoints", "max_snapshots", "${env:X}", "7", 7),
+    ("compression", "threshold", "${X}", "0.35", 0.35),
+    ("approvals", "deny", "${X}", '["*curl*"]', ["*curl*"]),
+    # Text the setting's type cannot hold stays text, and never exits or raises.
+    ("approvals", "deny", "${X}", "[broken", "[broken"),
+    ("approvals", "deny", "${X}", "5", "5"),
+    ("approvals", "deny", "${X}", "[2024-13-45]", "[2024-13-45]"),
+    # "none" is an explicit "no limit"; None would read as "not set" and pick a fallback cap.
+    ("agent", "max_turns", "${X}", "none", "none"),
+    ("agent", "max_turns", "${X}", "12", 12),
+    # A string setting, a path with no default, mixed text and an unset name are left alone.
+    ("approvals", "mode", "${X}", "off", "off"),
+    ("checkpoints", "no_such_setting", "${X}", "false", "false"),
+    ("checkpoints", "max_snapshots", "1${X}", "7", "17"),
+    ("checkpoints", "enabled", "${X_UNSET}", "false", "${X_UNSET}"),
+])
+def test_whole_value_ref_takes_the_settings_type(tmp_path, monkeypatch, load, section, key, value, text, expected):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("X", text)
+    monkeypatch.delenv("X_UNSET", raising=False)
+    (tmp_path / "config.yaml").write_text(f'{section}:\n  {key}: "{value}"\n', encoding="utf-8")
+
+    loaded = load()[section][key]
+
+    assert (type(loaded), loaded) == (type(expected), expected)

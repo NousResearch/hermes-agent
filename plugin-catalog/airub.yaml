@@ -1,0 +1,20 @@
+name: airub
+title: airub
+repo: https://github.com/airub-ru/hermes-provider-airub
+sha: 5ae5fe5cc98dc9ef80960afc7158f080c20b6a7d
+subdir: airub
+description: "airub as Hermes model providers on one key: `airub` serves Claude models over airub's Anthropic Messages API (so Hermes' Anthropic prompt caching and thinking apply), and `airub-openai` serves GPT, Gemini, Grok and other chat models over its OpenAI-compatible API. Each /model picker lists that side's chat models from the account's GET /v1/models list, leaving out image, video and embedding models and the models served only over the Responses API. Maintained by airub. Disclosure — registers two model providers at import and nothing else (no tools, hooks, commands or threads). Prompts, tool schemas and AIRUB_API_KEY go to https://api.airub.ru, or to airub's second address https://eu.airub.ru when that one is in use (/v1/messages and /v1/chat/completions), through Hermes' own clients; usage is billed to your airub account. The model list is Hermes' standard GET /v1/models request with the key. The plugin itself makes one kind of request: during `hermes model` it checks, without the key, whether api.airub.ru answers, and if only eu.airub.ru does, saves that address through Hermes as AIRUB_BASE_URL and AIRUB_OPENAI_BASE_URL in ~/.hermes/.env. It touches no other files, adds no headers, sends no telemetry and stores no credentials. Automatic address selection requires Hermes 0.23.6 or newer; older versions support manual configuration."
+maintainer: airub
+tier: community
+category: models
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/airub-ru/hermes-provider-airub#readme
+version: "0.2.0"
+platforms: []
+image: https://raw.githubusercontent.com/airub-ru/hermes-provider-airub/5ae5fe5cc98dc9ef80960afc7158f080c20b6a7d/assets/catalog-banner.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - AIRUB_API_KEY

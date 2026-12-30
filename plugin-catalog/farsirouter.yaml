@@ -1,0 +1,18 @@
+name: farsirouter
+title: FarsiRouter
+repo: https://github.com/farsirouter-ai/farsirouter-skills
+sha: 96ebf2080ede37769d37a25d10cacca9616fa8b1
+version: "1.0.1"
+description: "FarsiRouter, an AI API gateway for Persian-speaking users paid in Toman: search hundreds of models, read live prices in USD and Toman, estimate what a workload costs and read the docs through the hosted MCP server, plus three skills that connect a coding tool, write API code and migrate a project. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — no local code; every MCP tool call goes to farsirouter.ir and the tools only read (the balance check needs a key this package does not configure). The setup skill can write a FarsiRouter base URL and key into other coding tools' config files (such as ~/.claude/settings.json or ~/.codex/config.toml) when you ask it to, and it points to FarsiRouter's optional CLI installer (a script piped from farsirouter.ir into bash), which it asks you to review and run yourself. Using the models the skills set up needs a FarsiRouter account with credit."
+maintainer: FarsiRouter
+tier: community
+category: tools
+docs_url: https://github.com/farsirouter-ai/farsirouter-skills#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

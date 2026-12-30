@@ -1,0 +1,21 @@
+name: warmr
+title: Warmr
+repo: https://github.com/krug-mikhail/warmr-mcp
+sha: 80665ad9286329ef91d7299f54b5d7adbe7ed3f6
+subdir: hermes
+version: "1.0.1"
+description: "Warmr (https://warmr.pt-pro.ch/en/) social media scheduling through its hosted MCP server (Streamable HTTP at https://warmr.pt-pro.ch/app/mcp, OAuth, 18 tools): draft, schedule and publish posts on Instagram, TikTok, LinkedIn and YouTube Shorts, read the calendar and statistics, and answer Instagram comments. Bundles two workflow skills, which run only when the user names Warmr or continues a Warmr task. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration and Markdown only. Disclosure — hosted-only connector with no local code. Post texts, times and the files you choose go to warmr.pt-pro.ch, run by Pro Digital Services Sàrl in Switzerland; a Warmr account is needed (free plan: 12 posts a month per network). It can publish to your connected accounts and reply publicly to Instagram comments. Scheduled posts go out from Warmr's servers even when Hermes is closed. The agent can upload files through one-time links. Hermes stores the token. On Hermes 1.0 and later, Hermes asks before every call by default, reads included, and refuses unattended calls without a grant; older versions ask only for tools not marked read-only. The tools are served at run time and are not covered by the pinned commit."
+maintainer: PT-PRO
+tier: community
+category: tools
+docs_url: https://warmr.pt-pro.ch/en/ai-assistant
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: add the warmr entry from the plugin README (url, auth: oauth, trust: untrusted) to config.yaml, then run hermes mcp login warmr and sign in in the browser."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

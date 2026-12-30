@@ -65,7 +65,8 @@ export function rememberSessionTileStack(active: string) {
 }
 
 /** The sidebar owns pointer focus by click time; the remembered chat, not the
- *  hovered strip, is the destination. A single chat strip still spends main. */
+ *  hovered strip, is the destination. That holds for a tab stacked beside main
+ *  too: the click lands in the tab the user is looking at, as in a browser. */
 export function focusSidebarSession(storedSessionId: string, scope: SessionTileWorkspaceScope): 'main' | 'tile' | null {
   const focused = focusOpenSession(storedSessionId, scope)
 
@@ -86,17 +87,6 @@ export function focusSidebarSession(storedSessionId: string, scope: SessionTileW
   const previous = tiles.find(tile => tile.storedSessionId === previousId)
 
   if (!main || !previous || previous.workspaceMode === 'bots' || !isPaneVisible(pane)) {
-    return null
-  }
-
-  if (
-    main.panes.includes(pane) &&
-    !tiles.some(tile => {
-      const id = `${TILE_PANE_PREFIX}${tile.storedSessionId}`
-
-      return !main.panes.includes(id) && isPaneVisible(id)
-    })
-  ) {
     return null
   }
 

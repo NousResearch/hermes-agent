@@ -392,9 +392,11 @@ menu's Minimize folds it the same way rather than leaving a restore rail, so bot
 state with the same ways back. Classic defines no fold width, so its sash never folds and its
 Minimize keeps the rail.
 
-In a split chat layout, select a pane before choosing a chat in the sidebar. The chat opens in
-that pane; choosing an already-open chat focuses its tab instead. Close pane merges its tabs
-into another pane without deleting conversations. The last chat pane stays open.
+Choosing a chat in the sidebar opens it in the chat tab in front, as in a browser: a stacked tab,
+or the pane last selected in a split layout. Choosing an already-open chat focuses its tab instead.
+A running chat, one waiting for input or a blank draft keeps its tab, and the chosen chat opens
+beside it. Close pane merges its tabs into another pane without deleting conversations. The last
+chat pane stays open.
 
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at

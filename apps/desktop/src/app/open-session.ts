@@ -5,7 +5,8 @@
  *
  * Intents:
  *   - `in-place` — focus existing tile/main if on screen; else load into main.
- *   - `sidebar` — like `in-place`, but target the last focused Portal chat split.
+ *   - `sidebar` — like `in-place`, but target the chat tab in front (a stacked tab
+ *     or the last focused Portal chat split).
  *   - `stack` (⌘K, notifications — anything that opens a chat from outside the
  *     workspace) — like `tab`, but may spend main or an open blank draft tab
  *     when either is empty.

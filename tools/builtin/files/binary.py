@@ -67,6 +67,20 @@ def _has_extension_in(path: str, extensions: frozenset) -> bool:
     return (_strip_sidecar_marker(suffix) or suffix) in extensions
 
 
+# Columnar data formats. A plain-encoded string column has no NUL in its first KB, so the byte
+# sniff alone serves the page bytes as "text". The extension does not decide by itself: real text
+# files carry these suffixes too (a git-lfs pointer, a Csound or GStreamer ``.orc`` source).
+_COLUMNAR_MAGIC: dict[str, tuple[bytes, ...]] = {
+    ".parquet": (b"PAR1",), ".parq": (b"PAR1",), ".orc": (b"ORC",),
+    ".feather": (b"FEA1", b"ARROW1"), ".arrow": (b"ARROW1",),
+}
+
+
+def is_columnar_data(path: str, sample: bytes | None) -> bool:
+    """True when ``path`` has a columnar-data suffix and ``sample`` opens with that format's magic."""
+    return bool(sample) and sample.startswith(_COLUMNAR_MAGIC.get(_lower_suffix(path), ()))
+
+
 def is_sqlite_database(path: str) -> bool:
     """True for ``x.db`` / ``x.sqlite`` / ``x.sqlite3`` paths (not their sidecars).
     Pure string, no I/O."""

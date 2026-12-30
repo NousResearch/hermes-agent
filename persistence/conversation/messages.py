@@ -137,7 +137,7 @@ TOOL_PREVIEW_ENVELOPE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...], tu
 #: Prefix of a stored ``content`` cell holding JSON-encoded structured content; NUL cannot collide with text.
 CONTENT_JSON_PREFIX = "\x00json:"
 
-#: The born-durable marker every replay dict carries (``agent.context_compressor._DB_PERSISTED_MARKER``).
+#: The born-durable marker every replay dict carries (``agent.compaction.context_compressor._DB_PERSISTED_MARKER``).
 DB_PERSISTED_MARKER_KEY = "_db_persisted"
 
 #: The ``display_metadata`` key marking a user row accepted while a turn was running and not yet drained.
@@ -991,6 +991,7 @@ class TranscriptRead:
     ``before_cursor`` requires ``latest=True``, matching ``view``, and zero ``offset`` / no ``after_id``.
     ``tool_preview_chars`` optionally slices long generic ``tool`` row bodies inside storage (keeping
     structured card tool results whole) and stamps ``content_truncated`` / ``content_bytes`` / ``content_chars``.
+    ``omit_tool_outputs`` leaves out every ``tool`` row but the card results (``WHOLE_CARD_TOOL_NAMES``) and pages the rest.
     """
 
     view: TranscriptView = TranscriptView.ACTIVE
@@ -1002,6 +1003,7 @@ class TranscriptRead:
     include_lineage: bool = False
     tool_preview_chars: Optional[int] = None
     extra_whole_tool_names: frozenset[str] = frozenset()
+    omit_tool_outputs: bool = False
 
     def __post_init__(self) -> None:
         if self.after_id is not None and (self.latest or self.offset):
@@ -1342,11 +1344,17 @@ class MessageRepository(Protocol):
         """Count the rows a resume would load (the lineage display set, or with ``tip_only`` the tip's active rows) up to ``max_messages + 1`` and raise ``ResumeTooLarge`` above the limit. ``max_messages`` 0 returns 0 without counting; a negative limit is a ``ValueError``."""
         ...
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
-        """Up to ``window`` rows of every visibility either side of ``anchor``; an anchor outside the session reads an empty window."""
+    def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
+        """First id after the missing ``anchor`` that an ``exclude_rewound`` read shows, otherwise the last one; ``None`` when there is none."""
         ...
 
-    def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3, keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
+        """Up to ``window`` rows either side of ``anchor`` (all visibilities by default). ``exclude_rewound`` leaves out, before counting, every message whose newest stored copy was undone; an original that compaction replaced with a later copy stays. Missing or excluded anchors give empty windows."""
+        ...
+
+    def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3, keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         """``read_around`` filtered to ``keep_roles`` (``None`` keeps every role) plus the session bookends outside the window."""
         ...
 
@@ -1360,6 +1368,10 @@ class MessageRepository(Protocol):
 
     def read_session_timeline(self, session_id: SessionId, *, limit: int = 500, after_row_id: int = 0) -> SessionTimeline:
         """The session's human prompts in display order after the ``after_row_id`` cursor, at most ``limit``, from one snapshot."""
+        ...
+
+    def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *, limit: int) -> tuple[MessageRecord, ...]:
+        """The first ``limit`` human prompts first stored in this session after ``message_id``'s message was, oldest first and once each, with the user's own words as ``content`` (no skill body, steer marker or compaction summary around them). Each is its newest stored copy; one whose newest copy was undone is left out. Work grows with the prompts read, not with the chat. Empty for a message of another session, and on a SQLite store without the uid index."""
         ...
 
     def read_prompt_page(

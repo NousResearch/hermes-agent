@@ -6,7 +6,7 @@ import type { RedesignOverlay } from './types'
 export const ruRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'Здесь показаны результаты, которые регулярные задачи этого агента отправляют во «Входящие». Настройки доставки и последние запуски задачи смотрите в разделе «Регулярные задачи».',
+      'Здесь показаны результаты, которые регулярные задачи отправляют во «Входящие». Настройки доставки и последние запуски задачи смотрите в разделе «Регулярные задачи».',
     newResultsTitle: (count: number) => `Новых результатов регулярных задач: ${count}`
   },
   sharedMetrics: {
@@ -576,6 +576,8 @@ export const ruRedesign: RedesignOverlay = {
       showAllCount: count => `Показать все чаты (${count})`
     },
     row: {
+      pinFailed: 'Не удалось закрепить чат',
+      unpinFailed: 'Не удалось открепить чат',
       ownedByProfile: profile => `Агент: ${profile}`,
       copyIdFailed: 'Не удалось скопировать ID чата',
       sessionActions: 'Действия с чатом',

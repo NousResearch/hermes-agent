@@ -110,6 +110,7 @@ class GatewayGoalCommandsMixin:
                     edit_revision=event.edit_revision if kickoff else None,  # an edited /goal: own admission id
                     channel_prompt=event.channel_prompt if kickoff else None,
                     auto_skill=event.auto_skill if kickoff else None,
+                    attachment_note=event.attachment_note if kickoff else None,
                     inherit_channel_pin=not kickoff,
                     media_urls=list(event.media_urls) if media else [],
                     media_types=list(event.media_types) if media else [],
@@ -259,12 +260,14 @@ class GatewayGoalCommandsMixin:
         def _dispatch():
             from agent.review_engine import start_review
             from gateway.session_cold_review import cold_review_parent
+            # Whoever sent /review, never the cached agent's user: in a shared thread that is the last speaker.
+            sender = getattr(event.source, "user_id", None) or ""
             token = set_current_session_key(quick_key)
             try:
                 if cold_session_id is None:
-                    return start_review(agent, snapshot, instructions, images=images)
+                    return start_review(agent, snapshot, instructions, images=images, sender_id=sender)
                 with cold_review_parent(self, event.source, quick_key, cold_session_id) as parent:
-                    return start_review(parent, snapshot, instructions, images=images)
+                    return start_review(parent, snapshot, instructions, images=images, sender_id=sender)
             finally:
                 reset_current_session_key(token)
 
@@ -312,6 +315,8 @@ class GatewayGoalCommandsMixin:
                 for key in ("chat_id", "chat_type", "thread_id", "user_id", "user_name", "profile"):
                     route[key] = str(getattr(src, key, "") or "")
                 route = {k: v for k, v in route.items() if v}
+                if getattr(src, "is_bot", False) is True:
+                    route["is_bot"] = "true"  # a slash-command tick runs with its setter's permissions
         except Exception:
             route = {}
         from hermes_cli.heartbeat import HeartbeatManager

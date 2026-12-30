@@ -59,6 +59,23 @@ class _State:
     offered: bool = False
 
 
+# Session id -> its state: a chat's agent is often rebuilt between two messages. Oldest dropped past the cap.
+_states: dict[str, _State] = {}
+_MAX_STATES = 1000
+
+
+def _state(agent: Any) -> _State:
+    """This chat's state. The agent keeps it too, so it follows the chat when compression changes its id."""
+    session = str(getattr(agent, "session_id", "") or "")
+    state = _states.get(session) or vars(agent).get(_STATE_ATTR) or _State()
+    setattr(agent, _STATE_ATTR, state)
+    if session and session not in _states:
+        while len(_states) >= _MAX_STATES:
+            _states.pop(next(iter(_states)), None)
+        _states[session] = state
+    return state
+
+
 # While the offered create runs: its dedup key. ``NewJobConsent`` then puts the job on the turn-end card
 # whatever it can reach, never saves it on a review, and the card says why it is there.
 _offering: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("routine_offer", default=None)
@@ -202,8 +219,10 @@ def offer(agent: Any, result: Any, show_reply: Any) -> None:
     """Put a job repeating this turn's task on the turn-end card, when it is worth repeating. *show_reply* runs
     before the question, so the person reads the answer while it is asked. Turn thread, inside the turn's
     ``turn_job_proposals``; the caller shows the card."""
-    state = vars(agent).setdefault(_STATE_ATTR, _State())
-    if state.offered or state.asked >= _MAX_ASKS or not _qualifies(agent, result):
+    if not _qualifies(agent, result):
+        return
+    state = _state(agent)
+    if state.offered or state.asked >= _MAX_ASKS:
         return
     from agent.turn_context import reanchor_current_turn_user_idx  # health: allow PLC0415 -- the loop's own module
     messages = result.get("messages") or []

@@ -30,10 +30,12 @@ import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
 import { jaPromptCache } from './ja_prompt_cache'
 import { jaReportExport } from './ja_report_export'
+import { jaReviewContext } from './ja_review_context'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
 import { jaUpdateWait } from './ja_update_wait'
+import { jaVersionHistory } from './ja_version_history'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
@@ -292,6 +294,8 @@ export const jaOverrides = {
       scheduleTitleNamed: session => `Hermes がジョブをスケジュールしようとしています — ${session}`,
       scheduleEditTitle: 'Hermes がスケジュール済みジョブを変更しようとしています',
       scheduleEditTitleNamed: session => `Hermes がスケジュール済みジョブを変更しようとしています — ${session}`,
+      spendTitle: 'Hermes が有料動画を開始しようとしています',
+      spendTitleNamed: session => `Hermes が有料動画を開始しようとしています — ${session}`,
       allowAction: '許可',
       denyAction: '拒否',
       inputTitle: '入力が必要です',
@@ -362,6 +366,7 @@ export const jaOverrides = {
     connections: {
       updateAllConfirmTitle: 'すべての場所で Hermes を更新しますか？',
       updateAllConfirmDesc: 'これらすべてで Hermes が更新・再起動されます。実行中のターンは復帰するまで停止します。',
+      updateSkippedRunningWork: 'まだ更新されていません: ここで作業が実行中です',
       updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています',
       updateUpToDate: '最新',
       updateAvailableShort: 'アップデートあり',
@@ -1417,6 +1422,9 @@ export const jaOverrides = {
       authenticatedTitle: '認証済み',
       authenticatedMessage: (server, count) => `${server}: ツール ${count} 個`,
       authenticate: '認証',
+      signInKept: server => `${server} への以前のサインインを引き続き使用しています。`,
+      keepSignIn: '維持する',
+      signedOut: server => `${server} からサインアウトしました。`,
       noOutput: 'まだ出力がありません。',
       deepLinkTitle: 'MCP サーバーを追加しますか？',
       deepLinkDescription:
@@ -1439,6 +1447,7 @@ export const jaOverrides = {
     localModels: jaLocalModels,
     providers: {
       connectAccount: 'アカウントを接続',
+      signInCheckFailed: 'このサインインを確認できませんでした',
       haveApiKey: 'API キーをお持ちですか？',
       intro:
         'サブスクリプションでサインインします。API キーのコピーは不要です。Hermes がアプリ内でブラウザーサインインを代行します。',
@@ -1779,6 +1788,9 @@ export const jaOverrides = {
     steerQueued: '次のチェックポイントで処理します',
     stopRequested: '停止を要求しました',
     requestRejected: 'サブエージェントが要求を受け付けませんでした',
+    requestUnconfirmed: '送信を確認できませんでした。再送する前にサブエージェントの進捗を確認してください。',
+    steerUnavailable: 'このチャットを実行している Hermes ではサブエージェントを誘導できません。このチャットが動作している場所で更新してください。',
+    stopUnavailable: 'このチャットを実行している Hermes では個別のサブエージェントを停止できません。このチャットが動作している場所で更新するか、ターン全体を停止してください。',
     delegation: index => `委任 ${index}`,
     workers: count => `${count} ワーカー`,
     workersActive: count => `${count} アクティブ`,
@@ -1891,7 +1903,7 @@ export const jaOverrides = {
     sectionEntries: {
       sessions: { title: 'セッションパネル', detail: 'セッションの検索、ピン留め、管理' },
       system: { title: 'システムパネル', detail: 'ゲートウェイのステータス、ログ、診断' },
-      usage: { title: '使用状況パネル', detail: 'トークン、コスト、スキルの活動' }
+      usage: { title: '使用状況パネル', detail: 'トークンとスキルの活動' }
     },
     providerNavigate: 'ナビゲート',
     providerSessions: 'セッション',
@@ -1927,8 +1939,6 @@ export const jaOverrides = {
     statSessions: 'セッション',
     statApiCalls: 'API コール',
     statTokens: 'トークン入力/出力',
-    statCost: '推定コスト',
-    actualCost: cost => `実際 ${cost}`,
     loadingUsage: '使用状況を読み込み中...',
     noUsage: period => `過去 ${period} 日間に使用履歴がありません。`,
     retry: '再試行',
@@ -2585,7 +2595,6 @@ export const jaOverrides = {
       updated: '更新',
       created: '作成',
       tokens: 'トークン',
-      cost: 'コスト',
       manual: '手動',
       preview: 'プレビュー',
       pr: 'PR',
@@ -2658,6 +2667,8 @@ export const jaOverrides = {
     row: {
       pin: 'ピン留め',
       unpin: 'ピン留めを解除',
+      pinFailed: 'セッションをピン留めできませんでした',
+      unpinFailed: 'セッションのピン留めを解除できませんでした',
       markUnread: '未読にする',
       markRead: '既読にする',
       unreadFailed: '未読状態を更新できませんでした',
@@ -2730,6 +2741,7 @@ export const jaOverrides = {
   },
 
   composer: {
+    imageAttachmentLimit: limit => `1 件のメッセージに添付できる画像は ${limit} 枚までです。余分な画像を削除して、もう一度送信してください。`,
     ...portalComposerCopy.ja,
     message: 'メッセージ',
     switchingProfile: profile => `${profile} に切り替え中…`,
@@ -2737,6 +2749,7 @@ export const jaOverrides = {
     switchProfileFailed: profile => `${profile} に切り替えられませんでした`,
     willSendTo: profile => `${profile} に送信します`,
     placeholderStarting: 'Hermes を起動中...',
+    placeholderPreparingPlugins: '更新後のプラグインを準備中（数分かかります）…',
     placeholderReconnecting: 'Hermes に再接続中…',
     placeholderFollowUp: 'フォローアップを送信',
     useSuggestion: '提案を使う',
@@ -2968,6 +2981,9 @@ export const jaOverrides = {
     queueStuckTitle: 'キュー内のメッセージを送信できません',
     queueStuckBody:
       'キューに入れたターンの送信が繰り返し失敗しました。まだキューに残っています。もう一度送信してください。',
+    queueUnsavedTitle: 'キュー内のメッセージを保存できません',
+    queueUnsavedBody:
+      'キューに入れたメッセージをこのデバイスに保存できませんでした。メッセージは送信されますが、送信されるまで Hermes を開いたままにしてください。閉じるとメッセージは失われます。',
     queueDroppedTitle: 'キューのエントリを破棄しました',
     queueDroppedBody:
       'このバックグラウンドのエントリは、セッションを繰り返し再開できなかったため破棄されました。キューの他のエントリには影響しません。',
@@ -3021,6 +3037,7 @@ export const jaOverrides = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `サブエージェントの更新が遅れています · ${seconds}秒`,
     hideStack: 'ステータススタックを隠す',
     showStack: 'ステータススタックを表示',
     agents: 'エージェント',
@@ -3159,7 +3176,12 @@ export const jaOverrides = {
       revert: '取り消し',
       revertAll: 'すべて取り消し',
       revertConfirm: 'このファイルの変更を破棄してコミット済みの状態に戻しますか？この操作は元に戻せません。',
+      revertFolderConfirm: 'このフォルダーは全体が新規です。中身ごとすべて削除しますか？この操作は元に戻せません。',
       revertAllConfirm: 'すべての変更を破棄してコミット済みの状態に戻しますか？この操作は元に戻せません。',
+      revertAllCount: (count: number, newFolders: number) =>
+        `破棄される変更: ${count} 件${newFolders > 0 ? `（新しいフォルダー ${newFolders} 件とその中身すべてを含む）` : ''}。`,
+      listTruncated: (shown: number, total: number) =>
+        `${total} 件中 ${shown} 件の変更を表示しています。一括操作とコミットは、表示されていない変更にも及びます。`,
       staged: 'ステージ済み',
       noChanges: '変更なし',
       notRepo: 'Git リポジトリではありません',
@@ -3170,6 +3192,7 @@ export const jaOverrides = {
       pinnedTo: title => `${title} に固定`,
       pinnedToOtherChat: '別のチャットに固定',
       readOnlyScope: '読み取り専用ビュー — ステージ・復元・コミットは「未コミット」のみ対象です',
+      ...jaReviewContext,
       commit: 'コミット',
       commitAndPush: 'コミットしてプッシュ',
       commitPlaceholder: shortcut => `メッセージ（${shortcut} でコミット）`,
@@ -3747,6 +3770,7 @@ export const jaOverrides = {
     largeBody: (label, size) => `${label} は ${size} です。大きなファイルの読み込みには少し時間がかかる場合があります。`,
     previewAnyway: 'とにかくプレビュー',
     truncated: 'サイズ上限でプレビューを省略しています。',
+    notUtf8: 'このファイルは UTF-8 ではないため、一部の文字を表示できません。ここでは読み取り専用です。',
     noInlineTitle: 'インラインプレビューなし',
     noInlineBody: mimeType => `${mimeType || 'このファイルタイプ'} はコンテキストとして添付できます。`,
     edit: '編集',
@@ -3780,7 +3804,8 @@ export const jaOverrides = {
       sentMessage: count => `${count} 件のログエントリーがコンポーザーに追加されました`
     },
     web: jaPreviewWeb,
-    reportExport: jaReportExport
+    reportExport: jaReportExport,
+    versionHistory: jaVersionHistory
   },
 
   interfaceMode: {
@@ -3925,7 +3950,6 @@ export const jaOverrides = {
       loadingResponse: 'Hermes が応答を読み込み中',
       waitingForModel: model => `${model} を待機中`,
       waitingForResponse: '応答を待機中',
-      waitingFirstToken: model => `${model} の初回トークンを待機中`,
       waitingSlowModel: model => `${model} を待機中 · 通常より時間がかかっています`,
       waitingSlowResponse: '通常より時間がかかっています',
       stillThinking: '思考を継続中',
@@ -4051,6 +4075,11 @@ export const jaOverrides = {
       errorRetryScheduledCancel: 'キャンセル',
       errorStartNewSession: '新しいセッションを開始',
       errorSwitchProvider: 'プロバイダーを切り替え',
+      errorProviderMissing: {
+        title: 'AI プロバイダーがまだ接続されていません',
+        body: 'プロバイダーを接続してから、メッセージを再送してください。',
+        action: 'プロバイダーを接続'
+      },
       errorConnectProvider: '別のプロバイダーを使う',
       errorSignInAgain: provider => `${provider} に再度サインイン`,
       errorOauthExpired: provider =>
@@ -4146,6 +4175,39 @@ export const jaOverrides = {
       loadingFullOutput: '読み込み中…',
       loadFullOutputFailed: '完全な出力を読み込めませんでした',
       retryLoadFullOutput: '再試行',
+      inputLabel: '入力',
+      outputLabel: '出力',
+      noOutput: '出力なし。',
+      copyInput: '入力をコピー',
+      inputTruncated: (shown, total) => `…（${total}文字中${shown}文字を表示 — 全文は「入力をコピー」を使用）`,
+      usingIntegration: service => `${service} を使用中`,
+      usedIntegration: service => `${service} を使用`,
+      usedIntegrationsTwo: (first, second) => `${first} と ${second} を使用`,
+      usedIntegrationsMore: (first, second, extra) => `${first}、${second}、他 ${extra} 件を使用`,
+      nativeTitles: {
+        delegate_task: { done: 'タスクを委任', pending: 'タスクを委任中' },
+        desktop_project: { done: 'ワークスペースを更新', pending: 'ワークスペースを更新中' },
+        kanban_attach: { done: 'タスクにファイルを添付', pending: 'タスクにファイルを添付中' },
+        kanban_attach_url: { done: 'タスクにリンクを添付', pending: 'タスクにリンクを添付中' },
+        kanban_attachments: { done: 'タスクの添付ファイルを確認', pending: 'タスクの添付ファイルを確認中' },
+        kanban_block: { done: 'タスクをブロック', pending: 'タスクをブロック中' },
+        kanban_comment: { done: 'タスクにコメント', pending: 'タスクにコメント中' },
+        kanban_complete: { done: 'タスクを完了', pending: 'タスクを完了中' },
+        kanban_create: { done: 'タスクを作成', pending: 'タスクを作成中' },
+        kanban_heartbeat: { done: 'タスクの進捗を更新', pending: 'タスクの進捗を更新中' },
+        kanban_link: { done: 'タスクを関連付け', pending: 'タスクを関連付け中' },
+        kanban_list: { done: 'タスクを確認', pending: 'タスクを確認中' },
+        kanban_request_changes: { done: 'タスクの変更を依頼', pending: 'タスクの変更を依頼中' },
+        kanban_request_review: { done: 'タスクのレビューを依頼', pending: 'タスクのレビューを依頼中' },
+        kanban_schedule: { done: 'タスクをスケジュール', pending: 'タスクをスケジュール中' },
+        kanban_show: { done: 'タスクを表示', pending: 'タスクを表示中' },
+        kanban_unblock: { done: 'タスクのブロックを解除', pending: 'タスクのブロックを解除中' },
+        manage_connections: { done: '接続を確認', pending: '接続を確認中' },
+        session_search: { done: '過去のチャットを検索', pending: '過去のチャットを検索中' },
+        skill_manage: { done: 'スキルを更新', pending: 'スキルを更新中' },
+        skill_view: { done: 'スキルを読み込み', pending: 'スキルを読み込み中' },
+        skills_list: { done: 'スキル一覧を確認', pending: 'スキル一覧を確認中' }
+      },
       actions: {
         read: '読み取り完了',
         reading: '読み取り中',
@@ -4157,7 +4219,8 @@ export const jaOverrides = {
         ran: '実行完了',
         running: '実行中',
         ranCode: 'コード実行完了',
-        runningCode: 'スクリプト作成中'
+        runningCode: 'スクリプト作成中',
+        blocked: 'ブロック済み'
       },
       prefixes: {
         browser: 'ブラウザー',

@@ -3,10 +3,12 @@ Import-light by design: no tool registry or provider resolution at import time; 
 readers import hermes_cli's config modules on first use."""
 
 import ast
+import datetime
 import hashlib
 import logging
 import os
 import re
+import stat
 import sys
 from pathlib import Path, PurePath
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -38,6 +40,11 @@ EXCLUDED_SKILL_DIRS = frozenset((
     ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
 ))
 
+# ``hermes skills repair-official --restore`` archives the directories it replaces here and lists each one
+# (relative POSIX path per line) in the record file.
+RESTORE_BACKUPS_DIR = ".restore-backups"
+RESTORE_BACKUPS_RECORD = "replaced.txt"
+
 # Progressive-disclosure support dirs inside a skill package: loaded explicitly
 # via skill_view(skill, file_path=...), never scanned as standalone skills.
 SKILL_SUPPORT_DIRS = frozenset(("references", "templates", "assets", "scripts"))
@@ -61,6 +68,48 @@ def is_skill_support_path(path, *, root: Optional[Path] = None) -> bool:
         for idx, part in enumerate(parts[:-1])
         if idx > 0
     )
+
+
+def drop_replaced_restore_backups(skills_dir: Path, paths: list[str]) -> list[str]:
+    """*paths* without the SKILL.md files in ``.restore-backups/`` that a repair replaced.
+
+    The recorded copies stay hidden, also after the restored skill is uninstalled. An archived directory can
+    hold the only copy of a skill the user nested inside it, so any other backup is hidden only while an
+    active skill has its name (this also covers replaced copies archived before the record existed)."""
+    backups_dir = os.path.join(str(skills_dir), RESTORE_BACKUPS_DIR)
+    skill_mds = [p for p in paths if os.path.basename(p) == "SKILL.md"]
+    backups = {p for p in skill_mds if p.startswith(os.path.join(backups_dir, ""))}
+    if not backups:
+        return paths
+    try:
+        record = Path(backups_dir, RESTORE_BACKUPS_RECORD).read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeDecodeError):
+        record = []
+    hidden = backups & {os.path.join(backups_dir, *line.split("/"), "SKILL.md") for line in record if line}
+
+    def declared(path: str) -> str:
+        fallback = os.path.basename(os.path.dirname(path))
+        header: list[str] = []
+        try:
+            with open(path, encoding="utf-8-sig", errors="replace") as stream:
+                for line in stream:  # every active skill is read here: stop at the end of the header
+                    header.append(line)
+                    if not header[0].startswith("---") or (len(header) > 1 and line.rstrip() == "---"):
+                        break
+        except OSError:
+            return fallback
+        return str(parse_frontmatter("".join(header))[0].get("name") or fallback)
+
+    if nested := backups - hidden:
+        active = {declared(p) for p in skill_mds if p not in backups}
+        hidden |= {p for p in nested if declared(p) in active}
+    return [p for p in paths if p not in hidden]
+
+
+def iter_installed_skill_mds(root: Path) -> list[Path]:
+    """Every SKILL.md of a direct ``rglob`` under *root*, minus excluded paths and replaced backups."""
+    found = [str(md) for md in root.rglob("SKILL.md") if not is_excluded_skill_path(md)] if root.exists() else []
+    return [Path(p) for p in drop_replaced_restore_backups(root, found)]
 
 
 def can_read_skills() -> bool:
@@ -109,6 +158,32 @@ def may_declare_name(content: str, name: str) -> bool:
     return name in header or "\\" in header or "''" in header or not name or any(c.isspace() for c in name)
 
 
+def _stringify_temporal(obj: Any, seen: Optional[dict[int, Any]] = None) -> Any:
+    """Coerce YAML-parsed date/time values and mapping keys to ISO strings, recursively.
+
+    PyYAML's SafeLoader turns unquoted ``date:``/``updated:`` frontmatter values
+    into ``datetime.date``/``datetime.datetime`` objects, which are not JSON
+    serializable. Every ``json.dumps`` of skill metadata downstream then raises
+    ``TypeError: Object of type date is not JSON serializable``. Coerce them so
+    frontmatter stays JSON-safe. (``datetime`` subclasses ``date``.) ``seen`` keeps YAML aliases shared:
+    copying each one per use grows exponentially with nested anchors.
+    """
+    seen = {} if seen is None else seen
+    if isinstance(obj, dict):
+        if id(obj) not in seen:
+            seen[id(obj)] = out = {}
+            out.update((_stringify_temporal(k), _stringify_temporal(v, seen)) for k, v in obj.items())
+        return seen[id(obj)]
+    if isinstance(obj, list):
+        if id(obj) not in seen:
+            seen[id(obj)] = items = []
+            items.extend(_stringify_temporal(v, seen) for v in obj)
+        return seen[id(obj)]
+    if isinstance(obj, (datetime.date, datetime.time)):
+        return obj.isoformat()
+    return obj
+
+
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     """Parse YAML frontmatter from markdown; returns (frontmatter_dict, body).
     Malformed YAML falls back to key:value line splitting. A leading UTF-8 BOM
@@ -123,7 +198,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     try:
         parsed = yaml_load(yaml_content)
         if isinstance(parsed, dict):
-            frontmatter = parsed
+            frontmatter = _stringify_temporal(parsed)
     except Exception:
         for line in yaml_content.strip().split("\n"):
             if ":" in line:
@@ -332,8 +407,11 @@ def _normalize_string_set(values) -> set[str]:
     return {name.strip() for name in parse_config_string_list(values) if name.strip()}
 
 
-# config identity -> resolved external dirs. Called once per skill during
-# banner / tool-registry scans; re-resolving each time dominated cold-start.
+# config identity -> expanded external_dirs entries. Called once per skill during
+# banner / tool-registry scans; re-parsing config each time dominated cold-start.
+# Only the parse is cached: symlink resolution and existence are re-read per call,
+# because an installer that retargets a ``current`` symlink (or creates a dir after
+# startup) leaves config.yaml untouched and a cached resolve pinned the old target.
 _EXTERNAL_DIRS_CACHE: dict[tuple[str, int, int, int, int], list[Path]] = {}
 
 
@@ -358,26 +436,25 @@ def get_external_skills_dirs() -> list[Path]:
     config_path = get_config_path()
     if not config_exists(config_path):
         return []
-    full_key = _config_cache_key(config_path)
-    cache_key = full_key
-    cached = _EXTERNAL_DIRS_CACHE.get(cache_key) if cache_key is not None else None
-    if cached is not None:
-        return list(cached)  # copy so callers can't mutate the cache
-    skills_cfg = _skills_cfg()
-    if skills_cfg is None:
-        return []
+    cache_key = _config_cache_key(config_path)
+    entries = _EXTERNAL_DIRS_CACHE.get(cache_key) if cache_key is not None else None
+    if entries is None:
+        skills_cfg = _skills_cfg()
+        if skills_cfg is None:
+            return []
+        entries = [_home_relative(_expand_path(e)) for e in _config_str_list(skills_cfg.get("external_dirs"))]
+        if cache_key is not None:
+            _EXTERNAL_DIRS_CACHE[cache_key] = entries
     local_skills = get_skills_dir().resolve()
     result: list[Path] = []
-    for entry in _config_str_list(skills_cfg.get("external_dirs")):
-        p = _home_relative(_expand_path(entry)).resolve()
+    for entry in entries:
+        p = entry.resolve()
         if p == local_skills or p in result:
             continue
         if p.is_dir():
             result.append(p)
         else:
             logger.debug("External skills dir does not exist, skipping: %s", p)
-    if cache_key is not None:
-        _EXTERNAL_DIRS_CACHE[cache_key] = list(result)
     return result
 
 
@@ -466,9 +543,11 @@ def skill_candidate_rank(skill_md, root) -> tuple[bool, int]:
 def pick_skill_candidate(candidates) -> tuple[Optional[int], list[int]]:
     """Winner index among one identifier's ``(tier, root, rank, skill_md)`` candidates, plus the
     winning tier's contender indexes. The lowest tier wins; inside it a lone candidate wins, identical
-    copies under one root resolve to the strictly best ``rank``, anything else is ambiguous (None)."""
+    copies under one root resolve to the strictly best ``rank``, anything else is ambiguous (None).
+    A skill kept inside a repair backup competes only when no active skill has the name."""
     top = min(c[0] for c in candidates)
     contenders = [i for i, c in enumerate(candidates) if c[0] == top]
+    contenders = [i for i in contenders if RESTORE_BACKUPS_DIR not in Path(candidates[i][3]).parts] or contenders
     if len(contenders) > 1 and len({candidates[i][1] for i in contenders}) == 1 and provably_same_skill(
             [candidates[i][3] for i in contenders]):
         ranked = sorted(contenders, key=lambda i: candidates[i][2])
@@ -489,7 +568,8 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
     annotated with what skill_view() resolves, using its aliases (declared name, directory name, path
     relative to the root) and :func:`pick_skill_candidate`. Adds ``relative_path`` and ``status``:
     ``unique`` (``load_name`` = name), ``ambiguous`` (``load_name`` = the exact relative path, or None
-    when even that is shared) or ``shadowed`` (a higher tier owns the name: hidden, warned once)."""
+    when even that is shared) or ``shadowed`` (a higher tier owns the name: hidden, warned once;
+    ``shadowed_by`` = the winning tier's paths, empty for an identical same-root copy)."""
     out = [dict(e) for e in entries]
     owners: dict[str, list[int]] = {}
     for i, e in enumerate(out):
@@ -499,6 +579,9 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
             owners.setdefault(alias, []).append(i)
     winner: dict[str, Optional[int]] = {}
     for alias, idxs in owners.items():
+        if len(idxs) == 1:  # nearly every alias: nothing to rank, so skip its path arithmetic
+            winner[alias] = idxs[0]
+            continue
         won, _ = pick_skill_candidate([
             (out[j]["tier"], str(out[j]["root"]), skill_candidate_rank(out[j]["path"], out[j]["root"]), out[j]["path"])
             for j in idxs])
@@ -507,7 +590,9 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
         name, rel = str(e["name"]), e["relative_path"]
         higher = [j for j in owners[name] if out[j]["tier"] < e["tier"]]
         if higher or winner[name] not in (None, i):  # lower tier, or an identical same-root copy
-            e.update(status="shadowed", load_name=None)
+            top = min((out[j]["tier"] for j in higher), default=None)
+            e.update(status="shadowed", load_name=None,
+                     shadowed_by=[out[j]["path"] for j in higher if out[j]["tier"] == top])
             # A symlink view or byte-identical copy of the winner hides nothing worth a warning.
             key = (str(e["path"]), *sorted(str(out[j]["path"]) for j in higher))
             if higher and key not in _SHADOW_CHECKED:
@@ -770,17 +855,24 @@ def _resolve_for_skill_ownership(path) -> Path:
         return path_obj.expanduser().absolute()
 
 
-def is_external_skill_path(path) -> bool:
-    """True when ``path`` lives under an external or trusted project skills dir.
-    Those are externally owned: autonomous lifecycle maintenance treats them as
-    read-only (user-directed tool calls may still edit them)."""
-    candidate = _resolve_for_skill_ownership(path)
+def external_skill_roots() -> list[Path]:
+    """Resolved external and trusted project skills dirs. Reads config and probes the project root,
+    so a scan over many skills takes this once and passes it to :func:`is_external_skill_path`."""
     roots: list[Path] = list(get_external_skills_dirs())
     try:
         roots.extend(get_project_skills_dirs())
     except Exception:
-        pass
-    return any(candidate.is_relative_to(_resolve_for_skill_ownership(root)) for root in roots)
+        logger.debug("Could not resolve project skill directories", exc_info=True)
+    return [_resolve_for_skill_ownership(root) for root in roots]
+
+
+def is_external_skill_path(path, roots: Optional[list[Path]] = None) -> bool:
+    """True when ``path`` lives under an external or trusted project skills dir.
+    Those are externally owned: autonomous lifecycle maintenance treats them as
+    read-only (user-directed tool calls may still edit them). *roots* is
+    :func:`external_skill_roots`, looked up here when omitted."""
+    candidate = _resolve_for_skill_ownership(path)
+    return any(candidate.is_relative_to(root) for root in (external_skill_roots() if roots is None else roots))
 
 
 def _hermes_metadata(frontmatter: dict[str, Any]) -> dict[str, Any]:
@@ -988,10 +1080,18 @@ def _bounded_skill_walk(root: str, budget: int, stopping):
         pending.extend(os.path.join(current, name) for name in reversed(dirs))
 
 
+def _is_regular(path: str) -> bool:
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None = None,
                            stopping: Callable[[], bool] | None = None):
     """Walk skills_dir yielding sorted paths matching any of *filenames*; prunes
-    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
+    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops. An entry that is
+    not a regular file (a FIFO, socket, or link to a device) is skipped: reading it would never end."""
     # Budget child directories too: a sparse tree may never hit the file limit.
     remaining = None if limit is None else 4 * limit
     matches: list[str] = []
@@ -1029,10 +1129,10 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                 ancestors[child] = chain
             kept.append(d)
         dirs[:] = kept
-        matches += [os.path.join(root, name) for name in filenames if name in files]
+        matches += [path for name in filenames if name in files and _is_regular(path := os.path.join(root, name))]
         if limit is not None and len(matches) >= limit:
             break  # Only speculative callers may accept a partial index.
-    yield from map(Path, sorted(matches))
+    yield from map(Path, sorted(drop_replaced_restore_backups(skills_dir, matches)))
 
 
 # Namespace helpers for plugin-provided skills.

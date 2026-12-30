@@ -6,6 +6,7 @@ import threading
 import time
 
 
+from tests.fixtures.context_engine_doubles import HookEngine
 from tui_gateway import compute_host, server
 from tui_gateway.compute_host import ComputeHost, _default_workers
 from tui_gateway.host_supervisor import (
@@ -155,12 +156,13 @@ def _make_compress_host_session(events: list) -> dict:
         session_total_tokens = 2
         session_api_calls = 1
         session_id = "rotated-id"
+        # Slots the real AIAgent always has (init / CompactionHostDefaults).
+        platform = None
+        _gateway_session_key = None
+        _pending_context_engine_compression_notification = None
 
     agent = _Agent()
-    agent.context_compressor = type("ContextEngineStub", (), {})()
-    agent.context_compressor.on_session_start = (
-        lambda *_args, **_kwargs: events.append("notify")
-    )
+    agent.context_compressor = HookEngine(lambda *_args, **_kwargs: events.append("notify"))
     return {
         "agent": agent,
         "session_key": "before-key",

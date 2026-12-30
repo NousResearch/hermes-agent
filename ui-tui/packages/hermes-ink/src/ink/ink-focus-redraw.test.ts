@@ -335,3 +335,27 @@ describe('Ink focus recovery — alt screen modes', () => {
     expect(chunks.join('')).toContain(DISABLE_MOUSE_TRACKING)
   })
 })
+
+describe('external editor handoff', () => {
+  it('turns theme-change notices off for the editor, so none is typed into it, and back on after', async () => {
+    const stdout = new FakeTty()
+
+    const ink = new Ink({
+      exitOnCtrlC: false,
+      patchConsole: false,
+      stderr: new FakeTty() as unknown as NodeJS.WriteStream,
+      stdin: new FakeTty() as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream
+    })
+
+    ink.render(tall())
+    await tick()
+    stdout.drain()
+
+    ink.enterAlternateScreen()
+    expect(stdout.drain()).toContain('\x1b[?2031l')
+    ink.exitAlternateScreen()
+    expect(stdout.drain()).toContain('\x1b[?2031h')
+    ink.unmount()
+  })
+})

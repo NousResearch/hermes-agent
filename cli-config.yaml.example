@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 61
+_config_version: 64
 
 # =============================================================================
 # Database Configuration
@@ -89,9 +89,11 @@ plugins:
 # Model Configuration
 # =============================================================================
 model:
+  # Everything here is optional: with an API key set (or after `hermes setup`), Hermes picks the
+  # provider your key belongs to and that provider's default model.
   # Default model to use (can be overridden with --model flag)
   # Both "default" and "model" work as the key name here.
-  default: "anthropic/claude-opus-4.6"
+  default: ""
   
   # Inference provider selection:
   #   "auto"         - Auto-detect from credentials (default)
@@ -123,11 +125,11 @@ model:
   #   It works with both no-auth and auth-enabled server modes.
   #
   # Can also be overridden for a single invocation with the --provider flag.
-  provider: "auto"
+  # provider: "auto"
   
   # API configuration (falls back to OPENROUTER_API_KEY env var)
   # api_key: "your-key-here"  # Uncomment to set here instead of .env
-  base_url: "https://openrouter.ai/api/v1"
+  # base_url: "https://openrouter.ai/api/v1"
 
   # Stream API responses from the provider (default: true). The agent core
   # prefers streaming for every turn — subagents included — for liveness
@@ -701,8 +703,7 @@ compression:
   # compaction attempt errors with BLOCKED_MISSING_PREREQUISITE and the
   # uncompressed transcript is preserved for a later retry. The gate binds to
   # every compaction authority the host runs: server-side native compaction
-  # (codex_responses_native) is suppressed while armed, post-turn
-  # micro-compaction is forced off (no checkpoint hook in its path), the
+  # (codex_responses_native) is suppressed while armed, the
   # proactive tool-result prune (proactive_prune_tokens) is suppressed at its
   # call site, and the codex_app_server API mode is refused at agent init (the
   # codex agent compacts its own thread — no checkpoint can be guaranteed
@@ -941,7 +942,7 @@ compression:
 #   # agent; a number applies everywhere; 0 = unlimited.
 #   max_calls_per_image: 3
 #   # Newest user images re-sent on turns rebuilt from the session DB (API server,
-#   # --resume) when the model takes images natively; 0 = off. Older images drop
+#   # --resume) when the model takes images natively; 0 = off (tool images too). Older images drop
 #   # in whole batches of this size, so the cached prefix changes once per batch.
 #   replay_recent_images: 3
 #
@@ -1131,6 +1132,14 @@ hosted_rooms:
 #   min_vacuum_interval_days: 30
 #   min_interval_hours: 24
 #   orphan_end_grace_s: 300
+#
+# Set allow_cross_profile to false (default: true) to keep this profile out of
+# cross-profile session_search, in both directions: its agent cannot read other
+# profiles' sessions and theirs cannot read its own. It limits session_search
+# only and does not isolate profiles: an agent with terminal or file tools can
+# still read another profile's files.
+# session_search:
+#   allow_cross_profile: false
 
 # Optional direct endpoint for autonomous Bot Mode rooms spanning gateways.
 # Leave unset for the safe default: Desktop coordinates cross-gateway rooms and
@@ -1337,6 +1346,11 @@ agent:
   # with a bare HTTP 400; Hermes then resends that request once as plain JSON.
   # Set false to always send plain JSON.
   # codex_request_compression: true
+
+  # With a ChatGPT login (provider openai-codex), keep one WebSocket per session and
+  # send only what is new at each step instead of the whole conversation. Falls back
+  # to ordinary HTTP requests when the WebSocket fails. Set false to always use HTTP.
+  # codex_websocket: true
 
   # Once api_max_retries AND the fallback chain are spent on a transient outage
   # (5xx, overloaded/529, connect/read timeouts) and nothing has been delivered
@@ -1750,10 +1764,11 @@ platform_toolsets:
 #       max_file_bytes: 52428800
 #       safety_ratio: 0.85
 #   gemini:
-#     model: "gemini-3.1-flash-tts-preview"
+#     model: "gemini-3.8-flash-tts"   # 2.5/3.1 preview TTS models retire 2027-01-30
 #     voice: "Kore"
 #     audio_tags: false
 #     persona_prompt_file: ""  # e.g. ~/.hermes/tts/radio-host.md
+#     style: ""  # Gemini 3.8: optional concise speech_metadata.style; overrides persona file
 #   xai:
 #     voice_id: "eve"       # built-in or custom voice ID from xAI Console
 #     language: "en"        # BCP-47 code ("en", "pt-BR") or "auto"
@@ -2274,6 +2289,9 @@ display:
 # protocol and worked examples.
 #
 # hooks:
+#   # fail_closed_default: guards block when they crash; default false.
+#   # Entries may opt out per hook with fail_closed: false.
+#   fail_closed_default: true
 #   pre_tool_call:
 #     - matcher: "terminal"
 #       command: "~/.hermes/agent-hooks/block-rm-rf.sh"

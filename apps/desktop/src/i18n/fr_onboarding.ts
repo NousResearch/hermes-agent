@@ -83,6 +83,7 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: "Coller le code d'autorisation ou l'URL de rappel",
   reopenAuthPage: "Rouvrir la page d'autorisation",
   waitingAuthorize: 'En attente de votre autorisation...',
+  runOnMachine: machine => `Exécutez-la sur ${machine}, pas sur cet ordinateur.`,
   externalPending: provider =>
     `${provider} se connecte via sa propre CLI. Exécutez cette commande dans un terminal, puis revenez et choisissez « Je me suis connecté » :`,
   qwenOAuthDiscontinued:

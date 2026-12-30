@@ -390,6 +390,19 @@ def test_failed_update_carries_the_updaters_own_output(tmp_path, output):
         assert "Last output:" not in outcome["message"], outcome
 
 
+def test_unanswered_github_is_named_instead_of_the_exit_code(tmp_path):
+    """The line `hermes update` really prints for an unanswered fetch reaches the update window."""
+    from hermes_cli.update_cmd_git import GITHUB_UNREACHABLE_NOTICE
+    home, install = _install(tmp_path)
+
+    _run(tmp_path, home, install, HANDOFF_EXIT="1", HANDOFF_OUTPUT=f"\u2717 {GITHUB_UNREACHABLE_NOTICE} No update was applied.")
+
+    outcome = json.loads((home / ".hermes-update-result.json").read_text(encoding="utf-8-sig"))
+    assert (outcome["ok"], outcome["exit_code"]) == (False, 1), outcome
+    assert outcome["message"].startswith("Update failed: GitHub couldn't be reached."), outcome
+    assert "exit 1" not in outcome["message"] and "Last output" not in outcome["message"], outcome
+
+
 def test_interrupted_app_swap_is_rolled_back_at_the_next_run(tmp_path):
     home, install = _install(tmp_path)
     app = tmp_path / "Applications" / "Hermes.app"

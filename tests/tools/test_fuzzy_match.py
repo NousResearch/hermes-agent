@@ -137,6 +137,62 @@ class TestWrappedProse:
         assert err is None and count == 2
         assert out == prefix + "Updated." + middle + "Updated." + suffix
 
+    @pytest.mark.parametrize("nl", ["\n", "\r\n", "\r"])
+    @pytest.mark.parametrize("shape", ["replace", "v4a"])
+    def test_a_blank_line_the_edit_does_not_show_is_never_deleted(self, tmp_path, monkeypatch, nl, shape):
+        """A blank line is structure, not wrapping. An edit that left one out (V4A models strip the
+        blank context line's lone space) matched across it, deleted it and reported success."""
+        import json
+
+        from tools.builtin.files.tool import patch_tool
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        target = tmp_path / "conf.ini"
+        original = nl.join(["[db]", "host = a", "", "port = 1", "user = u", ""]).encode()
+        target.write_bytes(original)
+        args = ({"path": str(target), "old_string": "[db]\nhost = a\nport = 1", "new_string": "[db]\nhost = a\nport = 2"}
+                if shape == "replace" else
+                {"patch": f"*** Begin Patch\n*** Update File: {target}\n@@\n [db]\n host = a\n\n-port = 1\n+port = 2\n*** End Patch"})
+        json.loads(patch_tool(**args))
+        updated = original.replace(b"port = 1", b"port = 2")
+        assert target.read_bytes() == updated if nl != "\r" else target.read_bytes() in (original, updated)
+
+    @pytest.mark.parametrize("shape", ["replace", "v4a"])
+    def test_a_refused_blank_line_edit_is_not_reported_as_already_applied(self, tmp_path, monkeypatch, shape):
+        """The new line could go above or below the blank line, so the edit is refused. Another section already
+        holding the replacement made that a success, and a multi-hunk patch then wrote only its other hunks."""
+        import json
+
+        from tools.builtin.files.tool import patch_tool
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        target = tmp_path / "conf.ini"
+        original = ("[a]\nthreads = 4\n\ntimeout = 30\n\n[b]\nthreads = 4\nretries = 2\ntimeout = 30\n\n"
+                    "[c]\nenabled = false\n")
+        target.write_text(original, encoding="utf-8")
+        args = ({"path": str(target), "old_string": "threads = 4\ntimeout = 30",
+                 "new_string": "threads = 4\nretries = 2\ntimeout = 30"} if shape == "replace" else
+                {"patch": f"*** Begin Patch\n*** Update File: {target}\n@@\n threads = 4\n+retries = 2\n timeout = 30\n"
+                          "@@\n [c]\n-enabled = false\n+enabled = true\n*** End Patch"})
+        result = json.loads(patch_tool(mode="patch" if shape == "v4a" else "replace", **args))
+        assert not result.get("success") and "blank lines" in result["error"]
+        assert target.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("replace_all", [False, True])
+def test_missing_blank_line_cannot_redirect_edit_to_another_section(replace_all):
+    original = "[worker1]\nthreads = 4\n\ntimeout = 30\n\n[worker2]\nthreads = 4\ntimeout = 30\n"
+    old = "[worker1]\nthreads = 4\ntimeout = 30"
+    out, count, _, error = fuzzy_find_and_replace(original, old, old.replace("30", "60"), replace_all=replace_all)
+    assert error is None and count == 1 and out == original.replace("30", "60", 1)
+
+
+@pytest.mark.parametrize("gap", ["\n\u00a0\n", "\r\n\u2003\r\n"])
+def test_collapsing_unicode_whitespace_cannot_remove_a_blank_line(gap):
+    original = f"Keep this{gap}paragraph."
+    out, count, _, error = fuzzy_find_and_replace(original, "Keep this paragraph.", "Updated.")
+    assert error and count == 0 and out == original
+
 
 class TestIndentDifference:
     def test_different_indentation(self):
@@ -365,6 +421,57 @@ class TestUnicodeSpaceAndMinusNormalized:
         assert count == 1, f"Expected match, got err={err}"
         assert strategy == "unicode_normalized"
         assert "標題\u3000第二章" in new, f"Got {new!r}"
+
+
+@pytest.mark.parametrize("file_form,old_form", [("NFD", "NFC"), ("NFC", "NFD")])
+def test_canonically_equivalent_text_matches_and_keeps_file_form(file_form, old_form):
+    """Port of anomalyco/opencode#70876: a decomposed (macOS-saved) file must match the
+    model's composed text exactly — Hangul/Vietnamese otherwise never match at all — and
+    the edit keeps the file's own normalization form."""
+    import unicodedata
+
+    def f(s, form):
+        return unicodedata.normalize(form, s)
+
+    content = f("title = 'Xin chào thế giới'\nmsg = '안녕하세요'\nlabel = 'Résumé'\n", file_form)
+    new, count, strategy, err = fuzzy_find_and_replace(
+        content, f("msg = '안녕하세요'", old_form), f("msg = '감사합니다'", old_form))
+    assert (count, strategy, err) == (1, "exact", None)
+    assert new == f("title = 'Xin chào thế giới'\nmsg = '감사합니다'\nlabel = 'Résumé'\n", file_form)
+
+
+@pytest.mark.parametrize("sent", ["300 \u212a", "\ufa19", "e\u0301 or \u00e9"])
+def test_canonical_retry_writes_text_it_cannot_convert_back_as_sent(sent):
+    """Normalizing rewrites these for good (Kelvin sign, a CJK compatibility ideograph, a mix of forms)."""
+    import unicodedata
+
+    line = "title = 'Xin chào thế giới'"
+    new, count, strategy, err = fuzzy_find_and_replace(
+        unicodedata.normalize("NFD", line + "\n"), line, line + "  # " + sent)
+    assert (count, strategy, err) == (1, "exact", None)
+    assert new == line + "  # " + sent + "\n"
+
+
+@pytest.mark.parametrize("short,longer,new", [("하", "한", "허"), ("â", "ấ", "e"), ("가", "각", "나")])
+def test_canonical_retry_never_edits_part_of_a_longer_character(short, longer, new):
+    """In decomposed text ``하`` is a prefix of ``한`` and ``â`` of ``ấ``; Hangul jamo have combining class 0."""
+    import unicodedata
+
+    def nfd(s):
+        return unicodedata.normalize("NFD", s)
+
+    both = nfd(f"a = '{short}'\nb = '{longer}'\n")
+    for replace_all in (False, True):
+        assert fuzzy_find_and_replace(both, short, new, replace_all) == (
+            nfd(f"a = '{new}'\nb = '{longer}'\n"), 1, "exact", None)
+        only_longer = nfd(f"b = '{longer}'\n")
+        out, count, _strategy, err = fuzzy_find_and_replace(only_longer, f"b = '{short}", f"b = '{new}", replace_all)
+        assert (out, count) == (only_longer, 0) and err.startswith("Could not find")
+
+
+def test_canonical_retry_does_not_start_inside_a_character():
+    content = "x = 'e\u0301\u0323a\u0302'\n"
+    assert fuzzy_find_and_replace(content, "\u0323\u00e2", "o")[:2] == (content, 0)
 
 
 class TestBlockAnchorThreshold:
@@ -910,3 +1017,15 @@ def test_lf_copy_does_not_hide_crlf_copy():
 def test_crlf_promotion_respects_paths_and_whole_lines(content, old, new, expected):
     out, count, _, error = fuzzy_find_and_replace(content, old, new, keep_line_endings=True)
     assert (out, count, error) == (expected, 1, None)
+
+
+def test_missing_numeric_record_never_rewrites_a_similar_row():
+    for sep in ('\t', '|', ','):
+        for frame in ('{}', '{}\n', '{}\r\n', 'header\n{}\nfooter'):
+            content = frame.format(f'41{sep}Alice')
+            old = frame.format(f'42{sep}Alice')
+            new = frame.format(f'42{sep}Bob')
+            for replace_all in (False, True):
+                result, count, _, error = fuzzy_find_and_replace(content, old, new, replace_all)
+                assert result == content and count == 0 and error
+                assert fuzzy_find_and_replace(old, old, new, replace_all) == (new, 1, 'exact', None)

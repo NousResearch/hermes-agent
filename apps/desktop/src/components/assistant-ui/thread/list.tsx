@@ -292,16 +292,8 @@ export function buildGroups(signature: string): MessageGroup[] {
   }
 
   const messages = signature.split('\n').map(row => {
-    // Parse from both ends: a message id may itself contain ':' (the synthetic
-    // clarify row is `live-tool:clarify-message:<n>`), so the id is everything
-    // between the leading index and the trailing role (and optional weight).
-    // Splitting naively truncated such ids, the group then named a message
-    // that does not exist, and the row never rendered (#179668).
-    const fields = row.split(':')
-    const index = fields.shift()
-    const weight = fields.length > 2 && /^\d+$/.test(fields.at(-1)!) ? fields.pop() : undefined
-    const role = fields.pop()
-    const id = fields.join(':')
+    // An id may itself hold ':' (a question's row is `live-tool:clarify-message:<n>`, #179668).
+    const [, index, id, role, weight] = /^(\d+):(.*):([a-z]+)(?::(\d+))?$/.exec(row) ?? []
 
     return { id, index: Number(index), role, weight: Number(weight) || 1 }
   })

@@ -13,7 +13,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 from agent.compaction.context_compressor import ContextCompressor
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
-from tests.waiting import wait_until
 
 def _make_runner():
     """Create a minimal GatewayRunner with just the cache infrastructure."""
@@ -332,7 +331,7 @@ class TestAgentCacheBoundedGrowth:
         old_agent = self._fake_agent()
         old_agent._memory_manager = MagicMock()  # has an external provider
         old_agent._session_messages = [{"role": "user", "content": "hi"}]
-        old_agent.flush_memory_session = lambda msgs=None: commit_calls.append(msgs)
+        old_agent.commit_memory_session = lambda msgs=None: commit_calls.append(msgs)
         new_agent = self._fake_agent()
 
         with runner._agent_cache_lock:
@@ -340,7 +339,10 @@ class TestAgentCacheBoundedGrowth:
             runner._agent_cache["new"] = (new_agent, "sig_new")
             runner._enforce_agent_cache_cap()
 
-        wait_until(lambda: release_calls, what="LRU client release")
+        import time as _t
+        deadline = _t.time() + 2.0
+        while _t.time() < deadline and not release_calls:
+            _t.sleep(0.02)
         # Memory committed with the live transcript, THEN client released.
         assert commit_calls == [[{"role": "user", "content": "hi"}]]
         assert old_agent in release_calls

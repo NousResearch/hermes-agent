@@ -250,6 +250,28 @@ class TestCreateProfile:
         assert cloned.parent == root / "profiles"
         assert stat.S_IMODE((cloned / "memories" / "MEMORY.md").stat().st_mode) == mode
 
+    @pytest.mark.platforms("windows")
+    def test_clone_all_leaves_the_target_of_a_memory_junction_alone(self, profile_env, monkeypatch):
+        """chmod clears the read-only flag on Windows, and a kept junction leads to the shared folder."""
+        import _winapi
+        from pm.filesystem import is_junction
+        monkeypatch.setattr("hermes_cli.config._container_or_chmod_skipped", lambda: False)
+        monkeypatch.delenv("HERMES_MANAGED", raising=False)
+        outside = profile_env / "outside"
+        outside.mkdir()
+        note = outside / "MEMORY.md"
+        note.write_text("a shared note", encoding="utf-8")
+        note.chmod(stat.S_IREAD)
+        _winapi.CreateJunction(str(outside), str(profile_env / ".hermes" / "memories"))
+        try:
+            cloned = create_profile("coder", clone_all=True, no_alias=True)
+
+            assert is_junction(cloned / "memories")
+            assert (cloned / "memories" / "MEMORY.md").read_text(encoding="utf-8") == "a shared note"
+            assert not note.stat().st_mode & stat.S_IWRITE
+        finally:
+            note.chmod(stat.S_IWRITE)  # so the temporary folder can be removed
+
     @pytest.mark.platforms("posix")
     @pytest.mark.parametrize("linked", ["file", "folder"])
     def test_clone_all_leaves_the_target_of_a_memory_link_alone(self, profile_env, monkeypatch, linked):

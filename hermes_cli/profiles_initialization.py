@@ -324,8 +324,9 @@ def finish_profile_layout(profile_dir: Path, *, no_skills: bool, clone_all: bool
     # So are the files of a managed install, and NixOS marks only the root home, not the launcher's profile.
     from hermes_cli.config import _secure_file
     from hermes_constants import get_default_hermes_root, get_managed_system
+    from pm.filesystem import is_junction
     memories = profile_dir / "memories"
-    shared = (memories.is_symlink()
+    shared = (memories.is_symlink() or is_junction(memories)
               or get_managed_system(get_default_hermes_root(home=profile_dir), use_process_env=False))
     for pattern in () if shared else ("MEMORY.md", "USER.md", "MEMORY.md.bak.*", "USER.md.bak.*"):
         for note in memories.glob(pattern):

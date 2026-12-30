@@ -631,8 +631,8 @@ export function migrateSessionDraft(fromKey: string | null | undefined, toKey: s
 
 /**
  * The stored id the pre-session chat is about to be re-homed onto, announced
- * by the site that assigns it (first-send `session.create`, cold-start
- * resume-last-session) and consumed by the composer's scope swap.
+ * by the site that assigns it (first-send `session.create`) and consumed by the
+ * composer's scope swap. Reopening an existing chat is not an assignment.
  *
  * The swap cannot tell an assignment apart from the user opening another
  * session from a new chat — both flip the scope from the `__new__` bucket to

@@ -1,14 +1,55 @@
 import { atom, computed } from 'nanostores'
 
+import { readJson, writeJson } from '@/lib/storage'
+
+import { takeSessionDraft } from './composer'
 import { getLastFocusedChat } from './last-focused-chat'
-import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { $activeGatewayProfile, normalizeProfileKey, resolveNewChatOwnerRoute } from './profile'
 import { $remoteLaunchActive, $remoteLaunchPicture } from './remote-launch'
 import { savedResumeLastSession } from './resume-last-session'
 import { $activeSessionId, $freshDraftReady, $selectedStoredSessionId, getRememberedSessionId } from './session'
 import { isMainWindow, launchesOnThisMachine } from './windows'
 
+// Written while the gateway is away too, so it cannot live under the per-connection navigation keys:
+// their scope is only known once a connection answers.
+const LEFT_ON_NEW_CHAT_KEY = 'hermes.desktop.leftOnNewChat'
+
+interface NewChatOwner {
+  connectionId: string
+  profile: string
+}
+
+interface LeftOnNewChat {
+  owner?: Partial<NewChatOwner> | null
+  shown?: boolean
+}
+
+/** The agent the new chat on screen is for. */
+function shownNewChatOwner(): NewChatOwner | null {
+  const route = resolveNewChatOwnerRoute()
+
+  return route && { connectionId: route.connectionId, profile: normalizeProfileKey(route.targetProfile || route.profile) }
+}
+
+/** Remember whether the main window shows its new chat, for the next launch. Its agent stays known behind another chat. */
+export const rememberNewChatShown = (shown: boolean): void =>
+  writeJson(LEFT_ON_NEW_CHAT_KEY, { owner: shown ? shownNewChatOwner() : keptNewChatOwner(), shown })
+
+/** The main window was left on a new chat holding an unsent message: that is where it opens again. */
+export const launchKeepsNewChat = (): boolean =>
+  isMainWindow() &&
+  readJson<LeftOnNewChat>(LEFT_ON_NEW_CHAT_KEY)?.shown === true &&
+  Boolean(takeSessionDraft(null).text.trim())
+
+/** The agent that new chat was for; null when no gateway had named one yet. */
+export function keptNewChatOwner(): NewChatOwner | null {
+  const owner = readJson<LeftOnNewChat>(LEFT_ON_NEW_CHAT_KEY)?.owner
+
+  return owner?.connectionId && owner.profile ? { connectionId: owner.connectionId, profile: owner.profile } : null
+}
+
 const reopensLastChat = (): boolean => {
-  if (!isMainWindow()) {
+  if (!isMainWindow() || launchKeepsNewChat()) {
     return false
   }
 

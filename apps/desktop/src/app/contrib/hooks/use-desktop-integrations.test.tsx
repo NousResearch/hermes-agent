@@ -11,9 +11,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
 import {
   adoptNewSessionDraft,
-  announceNewSessionDraftKey,
   clearSessionDraft,
-  pendingNewSessionDraftKey,
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
@@ -283,9 +281,6 @@ describe('useDesktopIntegrations', () => {
 
       // The chat is not listed and looking it up fails.
       $launchRestore.set('pending')
-      // The earlier cold-start pass may have remembered `/` before this
-      // independent launch fixture. Exercise the no-saved-route fallback here.
-      window.localStorage.removeItem('hermes.desktop.lastRoute.profile.default')
       render({ profileReady: true, sessions: [session({ id: 'other', profile: 'default' })] })
       expect($launchRestore.get()).toBe('pending')
       await waitFor(() => expect($launchRestore.get()).toBe('settled'))
@@ -394,27 +389,26 @@ describe('useDesktopIntegrations', () => {
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
     })
 
-    it('keeps a draft on an explicitly remembered New chat route instead of adopting the prior session', () => {
-      const priorSession = 'remembered-session'
-      const freshDraft = 'unsent text belongs to New chat'
-      announceNewSessionDraftKey(null)
+    it('opens again on the new chat left with an unsent message, also one typed while the gateway was away', () => {
+      const sessions = [session({ id: 'prior', profile: 'default' })]
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/prior')
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'prior')
+
+      // The gateway never answered: the user typed in the new chat and could not send.
+      const offline = render({ profileReady: false })
+      act(() => void window.dispatchEvent(new Event('pointerdown')))
+      stashSessionDraft(null, 'unsent text', [])
+      offline.unmount()
+
+      const reopened = render({ profileReady: true, sessions })
+      expect(navigate).not.toHaveBeenCalled()
+      expect(takeSessionDraft(null).text).toBe('unsent text')
+      reopened.unmount()
+
+      // Nothing unsent left there: the last chat reopens as before.
       clearSessionDraft(null)
-      clearSessionDraft(priorSession)
-      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/')
-      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', priorSession)
-      stashSessionDraft(null, freshDraft, [])
-
-      try {
-        render({ profileReady: true, sessions: [session({ id: priorSession, profile: 'default' })] })
-
-        expect(navigate).not.toHaveBeenCalled()
-        expect(pendingNewSessionDraftKey()).toBeNull()
-        expect(takeSessionDraft(null).text).toBe(freshDraft)
-      } finally {
-        announceNewSessionDraftKey(null)
-        clearSessionDraft(null)
-        clearSessionDraft(priorSession)
-      }
+      render({ profileReady: true, sessions })
+      expect(navigate).toHaveBeenCalledWith('/prior', { replace: true })
     })
 
     it('skips cold-start remembered-session restore on main Webapp when the hash targets an explicit new-chat draft owner', () => {
@@ -432,17 +426,17 @@ describe('useDesktopIntegrations', () => {
       }
     })
 
-    it('announces the restored session so the pre-session draft follows the cold-start navigation', () => {
+    it("never hands a new chat's unsent message to the chat it reopens (#179080)", () => {
       window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
-      // Typed on the fresh chat while the backend was still coming up.
-      stashSessionDraft(null, 'typed while booting', [])
+      // Left in the new chat before the user moved on to the remembered one.
+      stashSessionDraft(null, 'for the new chat', [])
 
       render({ profileReady: true, sessions: [session({ id: 'remembered-session', profile: 'default' })] })
 
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
-      // The composer's scope swap may only carry the draft when the restore announced this key.
-      expect(adoptNewSessionDraft('remembered-session')).toBe(true)
-      expect(takeSessionDraft('remembered-session').text).toBe('typed while booting')
+      expect(adoptNewSessionDraft('remembered-session')).toBe(false)
+      expect(takeSessionDraft(null).text).toBe('for the new chat')
+      clearSessionDraft(null)
     })
 
     it('waits for sessions before validating a remembered session route', () => {

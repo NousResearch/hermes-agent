@@ -1111,6 +1111,19 @@ Notes:
 
 ## Troubleshooting
 
+### Socket Mode recovery
+
+A connected WebSocket can answer pings without receiving events. Hermes checks for Slack's `hello` on each new session, including SDK reconnects. To tune the checks, set these keys under `platforms.slack.extra` in `config.yaml`:
+
+| Key | Default (seconds) | Behavior |
+| --- | --- | --- |
+| `socket_hello_timeout_seconds` | `60` | Restart a session if Slack has not sent `hello` since the watchdog first observed it and the timeout has elapsed. |
+| `socket_silence_renew_seconds` | `1800` | After this long without a Slack text frame, open a second socket. Close the old one only once Slack registers the replacement. |
+
+Set either value to `0` to disable that check. A quiet workspace is not a failure. If the replacement does not register within the hello timeout (at most 60 seconds, or 60 when the hello check is off), Hermes keeps the original socket and waits five minutes before trying again. If the logs report extra connections, check for another process using the same app token: Slack distributes events across connections.
+
+### Other issues
+
 | Problem | Solution |
 |---------|----------|
 | Bot doesn't respond to DMs | Verify `message.im` is in your event subscriptions and the app is reinstalled |

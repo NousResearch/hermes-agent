@@ -403,7 +403,7 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
     if params.get("is_xai_responses", False):
         from agent.model_metadata import is_grok_46_family
 
-        # Grok 4.6/4.7 accept xhigh; older Grok tops out at high.
+        # Grok 4.6 and later accept xhigh; older Grok tops out at high.
         xhigh = is_grok_46_family(model) or is_grok_chosen_effort_model(model)
         supported = XAI_GROK46_EFFORTS if xhigh else XAI_LEGACY_EFFORTS
     else:

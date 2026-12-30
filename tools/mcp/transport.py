@@ -865,6 +865,14 @@ class _StderrTee:
         self._reader.join(timeout)
         return self._tail.decode("utf-8", errors="replace")
 
+    def tail(self) -> str:
+        """What to quote of the output so far (raw): a line cut by the size limit is left out, since a secret
+        cut in half is no longer recognised."""
+        text = bytes(self._tail).decode("utf-8", errors="replace")
+        if len(self._tail) < self._TAIL_BYTES:
+            return text
+        return text.partition("\n")[2] or "(one very long line, see logs/mcp-stderr.log)"
+
 
 def _write_stderr_log_header(server_name: str) -> None:
     """Session marker so operators can find each server's output in the shared log; it leads with the

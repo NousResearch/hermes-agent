@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterable, NamedTuple
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, hidden_interrupt_placeholder_row
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from agent.vision_message_prep import _provider_model_key, _reset_computer_use_dedup
+from session_rules.recovery import tool_may_have_side_effect
 from session_rules.turns import _tc_field, coalesce_tool_call_id
 from session_rules.turns import _IMAGE_PART_TYPES
 from persistence.workers.vocabulary import REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY
@@ -193,7 +194,7 @@ def _loads_ok(text: str) -> bool:
 _JSON_CLOSERS = {"{": "}", "[": "]"}
 
 
-def _rebalance_json_closers(raw: str) -> str | None:
+def _split_json_closers(raw: str) -> tuple[str, str] | None:
     """Close a JSON prefix's open braces/brackets in stack order, ignoring delimiters
     inside string values (``{"code": "}"}`` keeps one open brace, not a balanced
     document). A closer that does not match the stack top but does match a deeper opener
@@ -201,6 +202,9 @@ def _rebalance_json_closers(raw: str) -> str | None:
     dropped the ``]`` and let the neighbouring ``}`` close in its place, so the counts
     balance and nothing can be appended. ``None`` when the text ends inside an
     unterminated string — that content is unrecoverable and must not be guessed.
+
+    Returns ``(body, tail)``: *tail* is what had to be appended after the last received
+    character, empty when the text closed its own outermost value.
     """
     out: list[str] = []
     stack: list[str] = []
@@ -227,7 +231,29 @@ def _rebalance_json_closers(raw: str) -> str | None:
         i += 1
     if in_string:
         return None
-    return "".join(out) + "".join(_JSON_CLOSERS[ch] for ch in reversed(stack))
+    return "".join(out), "".join(_JSON_CLOSERS[ch] for ch in reversed(stack))
+
+
+def _rebalance_json_closers(raw: str) -> str | None:
+    """*raw* with its open structures closed, ``None`` when it ends inside a string."""
+    parts = _split_json_closers(raw)
+    return None if parts is None else "".join(parts)
+
+
+# Counted as no-effect elsewhere, yet a call can change something: loading a skill installs its declared
+# tools, and listing the board promotes tasks whose dependencies are done.
+_READS_THAT_WRITE = frozenset({"skill_view", "kanban_list"})
+
+
+def repair_would_run_a_cut_call(raw_args: str, tool_name: str) -> bool:
+    """True when repairing *raw_args* means closing an object the model never closed, for a tool
+    that can change something. A cut after a complete value (``{"path": "a", "content": "one"``)
+    then parses as a whole call that lacks everything after the cut. A misplaced closer or a
+    trailing comma leaves the object closed: the model finished, so that repair stays allowed."""
+    if not tool_may_have_side_effect(tool_name) and tool_name not in _READS_THAT_WRITE:
+        return False
+    parts = _split_json_closers(raw_args.strip())
+    return parts is not None and bool(parts[1])
 
 
 def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:

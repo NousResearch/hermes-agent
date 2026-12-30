@@ -41,7 +41,8 @@ def get_memory_dir() -> Path:
 
 
 from tools.memory_tool_store import (
-    ENTRY_DELIMITER, FAILURE_CLASS, MEMORY_BLOCK_HEADERS, PATCH_DROP_HINT, MemoryStore, _scan_memory_content)
+    ENTRY_DELIMITER, FAILURE_CLASS, MEMORY_BLOCK_HEADERS, PATCH_DROP_HINT, MemoryStore, _scan_memory_content,
+    prompt_safe_entry)
 
 
 def load_on_disk_store() -> MemoryStore:
@@ -226,15 +227,15 @@ def _background_delete_gate(store, action, operations, target="memory", content=
 
 def memory_tool(action: str | None = None, target: str = "memory", content: str | None = None, old_text: str | None = None,
                 new_text: str | None = None, operations: Optional[list[dict[str, Any]]] = None,
-                store: Optional[MemoryStore] = None) -> str:
+                store: Optional[MemoryStore] = None, seen: Optional[dict[str, list[str]]] = None) -> str:
     """Tool entry point; returns a JSON string. Single op (action + content/old_text)
     or batch (``operations``, atomic against the final budget). ``new_text``
-    aliases ``content``."""
+    aliases ``content``. ``seen``: per target, the entries a background review was shown."""
     if store is None:
         return tool_error("Memory is not available. It may be disabled in config or this environment.", success=False)
     token = FAILURE_CLASS.set("other")
     try:
-        outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store)
+        outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store, seen)
         failure_class = "none" if outcome == "success" else FAILURE_CLASS.get()
     finally:
         FAILURE_CLASS.reset(token)
@@ -252,7 +253,25 @@ def _invalid(message: str) -> tuple[str, str]:
     return "rejected", tool_error(message, success=False)
 
 
-def _memory_tool(action, target, content, old_text, new_text, operations, store) -> tuple[str, str]:
+def _changed_since_seen(store: MemoryStore, payload: dict[str, Any], seen: Optional[dict[str, list[str]]]) -> Optional[str]:
+    """Refuse a review's patch/remove whose old_text now selects an entry the review was never shown:
+    someone corrected it meanwhile, and the review's older wording must not replace the correction.
+    None when it may proceed (a search that fails is reported by the write itself)."""
+    known = (seen or {}).get(payload["target"])
+    if known is None or not destructive_ops(payload) or _pin_matched_entries(store, payload) is not None:
+        return None
+    saved = store._entries_for(payload["target"])  # an entry an earlier op of this batch makes is not in it
+    for op in destructive_ops(payload):
+        entry = op["matched_entry"]
+        if entry in saved and entry not in known and prompt_safe_entry(entry, payload["target"]) not in known:
+            FAILURE_CLASS.set("stale_entry")
+            return tool_error("This entry was changed after the conversation you are reviewing last saw it, so "
+                              "nothing was changed or staged and the newer text is kept. Leave it as it is.",
+                              success=False)
+    return None
+
+
+def _memory_tool(action, target, content, old_text, new_text, operations, store, seen=None) -> tuple[str, str]:
     """``(outcome, result_json)``: ``rejected`` when refused or held before touching the store."""
     # An omitted optional string can arrive as "" (#90468): let the new_text alias fill it.
     if not content and new_text:
@@ -265,7 +284,8 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
             return _invalid("operations must be a list of {action, content?, old_text?} objects.")
         if any(isinstance(op, dict) and op.get("action") == "replace" for op in operations):
             return _invalid(_REPLACE_REMOVED)
-        denied = _background_delete_gate(store, action, operations, target)
+        denied = (_changed_since_seen(store, {"action": "batch", "target": target, "operations": operations}, seen)
+                  or _background_delete_gate(store, action, operations, target))
         if denied is not None:
             return "rejected", denied
         # Approval gate: stages (background/gateway) or prompts inline (CLI); off by default.
@@ -287,6 +307,8 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
     if action not in _STORE_ACTIONS:
         return _invalid(f"Unknown action '{action}'. Use: add, patch, remove")
     invalid = (_validate_single_op(store, action, target, content, old_text)
+               or _changed_since_seen(store, {"action": action, "target": target, "content": content,
+                                              "old_text": old_text}, seen)
                or _background_delete_gate(store, action, None, target, content, old_text)
                or _apply_write_gate(store, action, target, content, old_text))
     if invalid is not None:

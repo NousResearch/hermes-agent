@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
@@ -181,6 +182,8 @@ class MCPServerTask:
         self._teardown_race: bool = False
         self._permanent_grace_used: bool = False
         self._stdio_child_pids: set[int] = set()
+        # stderr of this server's own latest starts: a retry that has printed nothing yet must not hide why the last one died.
+        self._stderr_tees: deque[_StderrTee] = deque(maxlen=2)
         self._auth_type: str = ""
         self._refresh_lock = asyncio.Lock()
         self._rpc_lock = asyncio.Lock()
@@ -200,6 +203,10 @@ class MCPServerTask:
         self._ping_unsupported: bool = False
 
 
+
+    def stderr_tail(self) -> str:
+        """What this server's own process last printed to stderr (raw), ``""`` when nothing."""
+        return next((tail for tee in reversed(self._stderr_tees) if (tail := tee.tail()).strip()), "")
 
     def _is_http(self) -> bool:
         return "url" in self._config
@@ -1413,6 +1420,7 @@ class MCPServerTask:
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
+        self._stderr_tees.append(stderr)
         try:
             async with AsyncExitStack() as transport:
                 pids_before = _lifecycle._snapshot_child_pids()

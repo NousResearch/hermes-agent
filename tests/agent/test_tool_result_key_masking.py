@@ -311,7 +311,7 @@ def test_a_numbered_private_key_list_is_masked(served_tools, number, cut):
     _assert_key_list_masked([number.format(n) + line for n, line in enumerate(_key_lines(), 1)], cut)
 
 
-@pytest.mark.parametrize("mark", ["> {}", "> > {}", "# {}", " * {}", "-{}", "+{}", '"{}\\n"', "'{}',", '    "{}\\n" +'])
+@pytest.mark.parametrize("mark", ["> {}", "> > {}", "# {}", " * {}", "-{}", "+{}", "+  {}", "+'{}'", '"{}\\n"', "'{}',", '    "{}\\n" +'])
 @pytest.mark.parametrize("cut", ["whole", "head", "tail"])
 def test_a_quoted_private_key_list_is_masked(served_tools, mark, cut):
     _assert_key_list_masked([mark.format(line) for line in _key_lines()], cut)
@@ -363,6 +363,24 @@ def test_a_key_line_between_notes_and_both_markers_is_masked(served_tools):
     assert json.loads(_masked(json.dumps(lines))) == [*lines[:2], REDACTED_LINE, *lines[3:]]
 
 
+@pytest.mark.parametrize("cut", ["whole", "tail"])
+def test_a_pgp_key_list_with_a_checksum_line_is_masked(served_tools, cut):
+    *lines, end = _key_lines("PGP ", " BLOCK")
+    lines = {"whole": [*lines, "=aB3d", end], "tail": [*lines[1:], "=aB3d", end]}[cut]
+
+    masked = json.loads(_masked(json.dumps(lines)))
+
+    assert masked == [line if "PRIVATE KEY" in line else REDACTED_LINE for line in lines]
+
+
+@pytest.mark.parametrize("width", [40, 50, 56, 60])
+def test_a_private_key_wrapped_by_a_narrow_pane_is_masked(served_tools, width):
+    begin, first, second, last, end = _key_lines()
+    body = [line[at:at + width] for line in (first, second, first, last) for at in range(0, len(line), width)]
+
+    assert json.loads(_masked(json.dumps([begin, *body, end]))) == [begin, *[REDACTED_LINE] * len(body), end]
+
+
 def test_source_code_that_names_both_key_markers_is_kept(served_tools):
     begin, *_, end = _key_lines()
     name = "EncryptedPKCS8PrivateKeyInformationStreamDecoder"
@@ -386,7 +404,9 @@ def test_documentation_of_a_credential_flag_is_kept(served_tools):
     word = "authentication" + "_token"
     for doc in ([[flag, "String"], ["-t", flag, "String[]"]], f'@click.option("{flag}", "{word}")',
                 f"@click.option('{flag}', '{word}', help='x')", f"  {flag}  Authentication token to use",
-                f"  {flag}  Use OAuth credentials"):
+                f"  {flag}  Use OAuth credentials", f"  {flag}  OAuth token to use", f"  {flag}  authentication token to use",
+                f'@click.option("-t", "{flag}", "github_{word}")', f'add(\n    "{flag}",\n    "github_{word}",\n)',
+                [["", flag, "description"], [None, flag, "description"], [7, flag, "description"]]):
         assert _masked(json.dumps({"doc": doc})) == json.dumps({"doc": doc})
         assert isinstance(doc, list) or _masked(doc) == doc
 

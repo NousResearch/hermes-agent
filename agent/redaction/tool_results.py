@@ -56,21 +56,21 @@ _KEY_RUN_RE = re.compile(
 # One line of a key as a file, a search hit, a quote, a diff or source code shows it: a line number or a quote mark,
 # the base64, a closing quote. A key's header and a blank line count, with no base64.
 _KEY_LINE_RE = re.compile(
-    r"\s*+(?:(?:[\w./-]+[:-])?\d{1,7}(?:[ \t]*+[|:)-]|\s))?[\s>|#*\"'`-]*+"
+    r"\s*+(?:(?:[\w./-]+[:-])?\d{1,7}(?:[ \t]*+[|:)-]|\s))?(?:[\s>|#*\"'`-]|\+(?=[\s\"'`]))*+"
     r"(?:(?P<base64>[A-Za-z0-9+/=]*+)(?:\\[nrt])*+[\"'`]?[\s,;+\\]*+"
     r"|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):.*)", re.DOTALL)
 _LINE_RE = re.compile(r"[^\r\n]*+(?:\r\n|\r|\n)|[^\r\n]++")
 _KEY_LINE_WIDTHS = (64, 70, 76)  # PEM, OpenSSH, PGP
 _KEY_LINE_MASK = "[REDACTED PRIVATE KEY]"
-# A row of an option table, as opposed to a command: the flag comes first, or right after its short form, and its
-# neighbour is a name or a type.
-_OPTION_ROW_START_RE = re.compile(r'\[\s*(?:"-[A-Za-z]"\s*,\s*)?\Z')
+# A row of an option table, as opposed to a command: the flag comes first, or right after its short form, an
+# empty cell or a number, and its neighbour is a name or a type.
+_OPTION_ROW_START_RE = re.compile(r'\[\s*(?:(?:"(?:-[A-Za-z])?"|null|\d+)\s*,\s*)?\Z')
 _PLAIN_WORDS_RE = re.compile(r'"[A-Z]?[a-z]+(?:[_-][a-z]+)*(?:\[\])?"')
 # The same inside one text: a flag with its aligned help sentence, and a declaration that names its parameter
 # (``@click.option("--token", "access_token")``).
 _DOCUMENTED_FLAG_RE = re.compile(
-    r"(?<![\w-])--[a-z][a-z-]*+(?=[ \t]{2,}[A-Z][a-z]+ [A-Za-z]+\b)"
-    r"|(?<=\([\"'])--[a-z][a-z-]*+(?=([\"']),\s*\1[a-z]+(?:_[a-z]+){0,2}\1\s*[,)])")
+    r"(?<![\w-])--[a-z][a-z-]*+(?=[ \t]{2,}[A-Za-z]+ [A-Za-z]+\b)"
+    r"|\(\s*+(?:([\"'])-\w\1,\s*+)?([\"'])--[a-z][a-z-]*+(?=\2,\s*\2[a-z]+(?:_[a-z]+){0,2}\2\s*[,)])")
 _SURROGATE_RE = re.compile("[\ud800-\udfff]")
 _JSON_DECODER = json.JSONDecoder()
 
@@ -178,26 +178,28 @@ def _key_body(lines: list[str], edges: set[int]) -> set[int]:
 
 
 def _whole_key_body(lines: list[str], base64: list[str | None], begin: int, end: int) -> list[int]:
-    """Everything between the two markers if it reads as one key, with lines of one width that can be short. Two search hits or
-    source code can quote the markers too: there only a line about as wide as a key's counts."""
+    """Everything between the two markers if it reads as one key: with a full line, or with shorter lines of one
+    width. Two search hits or source code can quote the markers too: there only a line about as wide as a key's
+    counts."""
     between = range(begin + 1, end)
     runs = [run for at in between if (run := base64[at]) is not None]
     if len(runs) == len(between):
         widths = {len(run) for run in [run for run in runs if run][:-1]}
-        if len(widths) == 1 and min(widths) >= 16 and _KEY_RUN_RE.search("".join(runs)):
+        if any(map(_KEY_RUN_RE.fullmatch, runs)) or (
+                len(widths) == 1 and min(widths) >= 16 and _KEY_RUN_RE.search("".join(runs))):
             return list(between)
     return [at for at in between if (wide := _KEY_RUN_RE.search(lines[at])) and len(wide.group()) >= 60]
 
 
 def _run_next_to(base64: list[str | None], edges: set[int], armor: int, step: int) -> range:
     """The full key lines next to a marker, with the headers, blank lines and split lines between them."""
-    last, at = armor, armor + step
+    last, at, previous = armor, armor + step, ""
     while 0 <= at < len(base64) and (run := base64[at]) is not None:
         if _KEY_RUN_RE.fullmatch(run) or at in edges and last != armor and (len(run) >= 16 or run.endswith("=")):
             last = at
-        elif run and at not in edges and at != armor - 1:  # before END: the short last line
-            break
-        at += step
+        elif run and at not in edges and at != armor - 1 and not (at == armor - 2 and previous.startswith("=")):
+            break  # before END stand the short last line and a PGP checksum (``=AbCd``)
+        at, previous = at + step, run
     return range(armor + 1, last + 1) if step > 0 else range(last, armor)
 
 

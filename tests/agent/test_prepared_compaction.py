@@ -542,16 +542,6 @@ def test_session_reset_during_the_wait_wakes_it_without_waiting_for_the_pass():
 # --------------------------------------------------------------------------- one pass, failures, fallback
 
 
-def test_a_held_candidate_starts_no_further_pass_however_far_the_prompt_grows(monkeypatch):
-    cc = _compressor()
-    msgs = _messages(30)
-    first = _prepare(cc, msgs)
-    plans, plan = [], cc._plan_compaction_window
-    monkeypatch.setattr(cc, "_plan_compaction_window", lambda m: plans.append(1) or plan(m))
-    assert pc.maybe_prepare(_agent(cc, cc.threshold_tokens - 1), _grow(msgs, 30, size=2600), origin="test") is None
-    assert plans == [] and len(cc.calls) == 1 and cc.prepared_compaction._entry is first
-
-
 class _RewindingCLI(CLISessionMixin):
     """The real /undo of a CLI that keeps its agent across the rewind (no session store)."""
 

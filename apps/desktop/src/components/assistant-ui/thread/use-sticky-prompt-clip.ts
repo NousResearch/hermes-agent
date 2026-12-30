@@ -462,6 +462,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
         stale = true
       } else if (pendingIntersectionTargets.size > 0) {
         refreshIntersectionTargets(geometry.rect, geometry.readRect)
+        refreshVisibleGroupRects(geometry.readRect)
         stale = true
       } else {
         refreshVisibleGroupRects(geometry.readRect)

@@ -197,7 +197,7 @@ it('reuses measured group rectangles to skip distant prompt reads', () => {
   expect(promptRect).not.toHaveBeenCalled()
 })
 
-it('refreshes cached geometry for visible groups on scroll without measuring distant groups again', () => {
+it('refreshes cached geometry for visible groups on scroll with another observer target pending', () => {
   const viewport = window.document.createElement('div')
   const content = window.document.createElement('div')
   viewport.append(content)
@@ -216,13 +216,18 @@ it('refreshes cached geometry for visible groups on scroll without measuring dis
   const distantPrompt = window.document.createElement('div')
   distantPrompt.dataset.slot = 'aui_user-message-root'
   distantGroup.append(distantPrompt)
-  content.append(visibleGroup, distantGroup)
+
+  const observerTarget = window.document.createElement('div')
+  observerTarget.dataset.slot = 'aui_message-group'
+  content.append(visibleGroup, observerTarget, distantGroup)
 
   const visibleGroupRect = vi.spyOn(visibleGroup, 'getBoundingClientRect').mockReturnValue(rect(200, 500))
   const visiblePromptRect = vi.spyOn(visiblePrompt, 'getBoundingClientRect').mockReturnValue(rect(200, 40))
   vi.spyOn(visibleReply, 'getBoundingClientRect').mockReturnValue(rect(190, 100))
+  const observerTargetRect = vi.spyOn(observerTarget, 'getBoundingClientRect').mockReturnValue(rect(300, 500))
   const distantGroupRect = vi.spyOn(distantGroup, 'getBoundingClientRect').mockReturnValue(rect(1000, 500))
 
+  let queued: IntersectionObserverEntry[] = []
   let frame: FrameRequestCallback | undefined
   vi.stubGlobal(
     'IntersectionObserver',
@@ -231,7 +236,7 @@ it('refreshes cached geometry for visible groups on scroll without measuring dis
       unobserve() {}
       disconnect() {}
       takeRecords() {
-        return []
+        return queued.splice(0)
       }
     }
   )
@@ -272,11 +277,23 @@ it('refreshes cached geometry for visible groups on scroll without measuring dis
   visibleGroupRect.mockReturnValue(rect(0, 500))
   visiblePromptRect.mockReturnValue(rect(0, 40))
   vi.spyOn(visibleReply, 'getBoundingClientRect').mockReturnValue(rect(-10, 100))
+  queued = [
+    {
+      target: observerTarget,
+      isIntersecting: true,
+      intersectionRatio: 1,
+      boundingClientRect: rect(300, 500),
+      intersectionRect: rect(300, 200),
+      rootBounds: rect(0, 500),
+      time: 0
+    } as IntersectionObserverEntry
+  ]
 
   void act(() => viewport.dispatchEvent(new Event('scroll')))
   flush()
 
   expect(visibleGroupRect).toHaveBeenCalledTimes(2)
+  expect(observerTargetRect).toHaveBeenCalledTimes(2)
   expect(distantGroupRect).toHaveBeenCalledTimes(1)
   expect(visibleReply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
 })
@@ -373,7 +390,7 @@ it('keeps current geometry after a deferred reconcile drains a stale observer re
   }
 })
 
-it('rechecks live geometry when a stale observer callback says a group is visible', () => {
+it('reactivates a group from live geometry when a stale observer callback says it is hidden', () => {
   const viewport = window.document.createElement('div')
   const content = window.document.createElement('div')
   viewport.append(content)
@@ -388,9 +405,9 @@ it('rechecks live geometry when a stale observer callback says a group is visibl
   group.append(prompt, reply)
   content.append(group)
 
-  const groupRect = vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
-  vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(0, 40))
-  vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(-10, 100))
+  const groupRect = vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(1_000, 500))
+  const promptRect = vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(1_000, 40))
+  const replyRect = vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(990, 100))
 
   let intersection: IntersectionObserverCallback
   let frame: FrameRequestCallback | undefined
@@ -439,23 +456,22 @@ it('rechecks live geometry when a stale observer callback says a group is visibl
     rows: 'initial'
   }
 
-  const { rerender } = renderHook(props => useStickyPromptClip(props), { initialProps: options })
-  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+  renderHook(() => useStickyPromptClip(options))
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(false)
 
-  rerender({ ...options, rows: 'reconciled' })
-  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
-
-  groupRect.mockReturnValue(rect(1_000, 500))
+  groupRect.mockReturnValue(rect(0, 500))
+  promptRect.mockReturnValue(rect(0, 40))
+  replyRect.mockReturnValue(rect(-10, 100))
 
   act(() =>
     intersection(
       [
         {
           target: group,
-          isIntersecting: true,
-          intersectionRatio: 1,
-          boundingClientRect: rect(0, 500),
-          intersectionRect: rect(0, 500),
+          isIntersecting: false,
+          intersectionRatio: 0,
+          boundingClientRect: rect(1_000, 500),
+          intersectionRect: rect(0, 0),
           rootBounds: rect(0, 500),
           time: 0
         }
@@ -465,17 +481,17 @@ it('rechecks live geometry when a stale observer callback says a group is visibl
   )
   flush()
 
-  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(false)
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
 
   act(() =>
     intersection(
       [
         {
           target: group,
-          isIntersecting: true,
-          intersectionRatio: 1,
-          boundingClientRect: rect(0, 500),
-          intersectionRect: rect(0, 500),
+          isIntersecting: false,
+          intersectionRatio: 0,
+          boundingClientRect: rect(1_000, 500),
+          intersectionRect: rect(0, 0),
           rootBounds: rect(0, 500),
           time: 1
         }
@@ -485,7 +501,7 @@ it('rechecks live geometry when a stale observer callback says a group is visibl
   )
   flush()
 
-  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(false)
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
 })
 
 it('refreshes group rectangles on scroll before activating a group that moved into range', () => {

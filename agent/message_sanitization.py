@@ -341,9 +341,12 @@ _FINISH_REASON_ALIASES = {
 }
 
 
-# Reasons that say the reply FAILED (a provider error mid-generation, Z.AI's ``network_error``):
-# retried like a transport error, never kept as the answer.
-PROVIDER_ERROR_FINISH_REASONS = frozenset({"error", "error_finish", "network_error"})
+# Reasons that say the reply FAILED (a provider error mid-generation, Z.AI's ``network_error``, DeepSeek's
+# ``insufficient_system_resource`` / ``aborted``, OpenCode Zen's ``network-error``): retried like a transport
+# error, never kept as the answer, and no tool call from it runs even when its arguments are whole.
+PROVIDER_ERROR_FINISH_REASONS = frozenset({
+    "error", "error_finish", "network_error", "network-error", "insufficient_system_resource", "aborted",
+})
 
 
 def normalize_finish_reason(raw: Any) -> Any:

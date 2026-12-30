@@ -81,7 +81,7 @@ from agent.session_activity import ActivityProvenance, compaction_persists_sessi
 from process_identity import holder_namespace_token
 from agent.compaction.persistence.store import (
     UNREAD_ROWS_BLOCK, _active_watermark, _capture_authoritative_cooldown_under_lease, _checkpoint_blocked,
-    _checkpoint_incapable, _cover_unseen_rows, held_history_predates_commit, held_watermark,
+    _checkpoint_incapable, _cover_unseen_rows, forget_replaced_usage, held_history_predates_commit, held_watermark,
     release_to_committed_history,
 )
 # Rolling-update shims: the previous release's modules import these from this hub at call time (e.g. its

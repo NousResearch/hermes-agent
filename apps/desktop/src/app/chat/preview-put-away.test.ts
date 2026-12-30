@@ -113,6 +113,27 @@ it('closing the Browser shuts the side panel it opened, and leaves one that was 
   expect(shown()).toBe(true)
 })
 
+it('closing the Browser leaves a plugin pane that stood alone in the side panel', async () => {
+  const { preview, tree } = await setup(true)
+  const { registry } = await import('@/contrib/registry')
+
+  registry.register({
+    area: 'panes',
+    data: { dock: { pane: 'files', pos: 'center' }, placement: 'right' },
+    id: 'notes',
+    render: () => null
+  })
+  tree.revealTreePane('notes')
+  SIDE.forEach(id => tree.setTreePaneHidden(id, true))
+
+  preview.openPreview(page('https://example.com/'))
+  preview.closeRightRailTab(preview.$previewTabs.get()[0]!.id)
+
+  expect(tree.isPaneVisible('notes')).toBe(true)
+  expect(SIDE.some(id => tree.isPaneVisible(id))).toBe(false)
+  expect(tree.$hiddenTreePanes.get().has('portal-overview')).toBe(true)
+})
+
 it('Pop in brings the page back in front', async () => {
   const { browser, preview, tree } = await setup(true)
 

@@ -584,9 +584,25 @@ export function shutSideOpenedByPage(wasInFront: boolean): void {
   const panel = tree && findGroupOfPane(tree, OVERVIEW_PANE_ID)
   const hidden = $hiddenTreePanes.get()
 
-  if (wasInFront && panel?.panes.every(id => id === OVERVIEW_PANE_ID || !isTool(id) || hidden.has(id))) {
-    hideDeveloperToolPanel(OVERVIEW_PANE_ID)
+  if (!wasInFront || !panel?.panes.every(id => id === OVERVIEW_PANE_ID || !isTool(id) || hidden.has(id))) {
+    return
   }
+
+  const staying = panel.panes.find(id => !isTool(id) && !hidden.has(id))
+
+  if (!staying) {
+    hideDeveloperToolPanel(OVERVIEW_PANE_ID)
+
+    return
+  }
+
+  // Another pane (a plugin's) was there before the page: only Overview, which came with the page,
+  // goes. Hiding the whole panel folds the side.
+  if (isTool(panel.active ?? '')) {
+    activateTreePane(panel.id, staying)
+  }
+
+  hideTool(OVERVIEW_PANE_ID)
 }
 
 /** A chat's stored id changed (a new chat's first send, or a compression rotation): what the toggle

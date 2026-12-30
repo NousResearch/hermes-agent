@@ -74,10 +74,25 @@ def _normalize_git_bash_path(p: Optional[str]) -> Optional[str]:
     return p
 
 
+def _git_toplevel() -> Optional[str]:
+    """The checkout CWD is in, a linked worktree included (Git-Bash-normalized)."""
+    return _normalize_git_bash_path(_git_out(["rev-parse", "--show-toplevel"], None, timeout=5))
+
+
 def _git_repo_root() -> Optional[str]:
-    """Return the git repo root for CWD (Git-Bash-normalized), or None if not in a repo."""
+    """The MAIN checkout's root for CWD (Git-Bash-normalized), or None if not in a repo.
+
+    Inside a linked worktree ``--show-toplevel`` names that tree, whose own ``.worktrees/`` holds
+    nothing: create/list/prune and the startup sweep all work on the main checkout's. A repo with
+    no main checkout (bare, even one kept in ``<dir>/.git``) and a submodule keep the toplevel.
+    """
     try:
-        return _normalize_git_bash_path(_git_out(["rev-parse", "--show-toplevel"], None, timeout=5))
+        top = _git_toplevel()
+        common = common_git_dir(top) if top else None
+        if top and common is not None and common.name == ".git" and common.parent != Path(top):
+            main = _git_out(["rev-parse", "--show-toplevel"], str(common.parent), timeout=5)
+            top = _normalize_git_bash_path(main) or top
+        return top
     except Exception:
         return None
 
@@ -456,9 +471,12 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
 
     # Resolve the base ref. By default branch from the freshly-fetched remote tip so the worktree starts
     # current with the project, not from the (possibly stale) local HEAD of the standalone clone (#10760
-    # follow-up).
-    base_ref, base_label = (_resolve_worktree_base(repo_root) if sync_base
+    # follow-up). Started inside a linked worktree, "current branch" and HEAD are that tree's.
+    start = (_git_toplevel() if _git_repo_root() == repo_root else None) or repo_root
+    base_ref, base_label = (_resolve_worktree_base(start) if sync_base
                             else ("HEAD", "HEAD (local — worktree_sync disabled)"))
+    if base_ref == "HEAD" and start != repo_root:
+        base_ref = _git_out(["rev-parse", "HEAD"], start) or base_ref
 
     added = _worktree_add(repo_root, wt_path, branch_name, base_ref, base_label)
     if added is None:
@@ -860,6 +878,14 @@ def _inside_tree(worktree_path: str):
     return inside
 
 
+def _cwd_within(worktree_path) -> bool:
+    """Whether this process stands in the tree: the tree a command was started in is never reaped."""
+    try:
+        return bool(_inside_tree(str(worktree_path))(os.getcwd()))
+    except OSError:
+        return False
+
+
 def _retention_store() -> Path:
     """What a ``-w`` tree's lock names as its sessions' store: the store's file, or the profile home of a store
     without one (both open as a reader)."""
@@ -1080,6 +1106,8 @@ def _classify_prune_candidates(repo_root: str, candidates: list) -> list:
 
     def _classify(item):
         entry, mtime, force = item
+        if _cwd_within(entry):
+            return (entry, mtime, force, "locked-live", None)
         # Never delete real work regardless of age: only clean, merged/pushed trees are reaped.
         if _worktree_is_dirty(str(entry), repo_root, timeout=5):
             return (entry, mtime, force, "dirty", None)

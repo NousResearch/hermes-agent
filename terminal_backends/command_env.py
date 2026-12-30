@@ -95,7 +95,7 @@ def _strict_filter() -> bool:
         if key in _LAST_STRICT:
             return _LAST_STRICT[key]
     value = cfg_get(config, "terminal", "env_filter")
-    text = str(value or "default").strip().lower()
+    text = str(value or "").strip().lower() or "default"
     if text not in ("default", "strict"):
         logger.warning("terminal.env_filter must be default or strict, not %r: using strict", value)
     _LAST_STRICT[key] = text != "default"

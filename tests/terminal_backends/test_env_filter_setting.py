@@ -18,7 +18,7 @@ from hermes_cli import env_loader, managed_scope
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends import command_env, env_passthrough, local
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
-from tests.tools._child_env_fixtures import observe_job, observe_terminal
+from tests.tools._child_env_fixtures import observe_job, observe_terminal, run_code
 
 VALUE = "value-TEST"
 # Names Hermes does not know, among them the package-registry tokens and Microsoft Graph names people report.
@@ -91,7 +91,7 @@ def test_env_filter(home, surface, setting, expected):
 
 
 @pytest.mark.parametrize("value, strict", [("' Strict '", True), ("stirct", True), ("true", True), ("false", False),
-                                           ("''", False), ("null", False)])
+                                           ("''", False), ("'  '", False), ("null", False)])
 def test_a_misspelt_value_is_strict_and_an_empty_one_is_not(home, value, strict):
     _config(home, f"env_filter: {value}")
     assert _pick(local._make_run_env({})) == (STRICT if strict else VALUES)
@@ -131,6 +131,19 @@ def test_a_name_from_a_secret_source_is_withheld_whatever_it_looks_like(home, mo
     child = local._make_run_env({})
     assert _pick(child) == {**STRICT, "MY_SETTING": None, "COMPASS_DIR": None}
     assert child["LANG"] == "C.UTF-8"  # a source may print a whole environment
+
+
+@pytest.mark.parametrize("setting, seen", [
+    ("env_filter: default", ["XDG_DATA_HOME"]),
+    ("env_filter: strict", []),
+    ("env_filter: strict, env_passthrough: [XDG_DATA_HOME]", ["XDG_DATA_HOME"]),
+])
+def test_strict_keeps_a_source_supplied_name_from_execute_code_too(home, monkeypatch, setting, seen):
+    """``XDG_`` is a prefix ``execute_code`` lets through; it starts from the terminal's environment."""
+    monkeypatch.setenv("XDG_DATA_HOME", VALUE)
+    monkeypatch.setattr(env_loader, "_SOURCE_SUPPLIED_NAMES", {"XDG_DATA_HOME"})
+    _config(home, setting)
+    assert run_code("import json, os\nprint(json.dumps([k for k in ['XDG_DATA_HOME'] if k in os.environ]))") == seen
 
 
 def test_served_profiles_own_env_is_filtered_by_its_own_setting(home):

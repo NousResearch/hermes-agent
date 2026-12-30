@@ -186,6 +186,17 @@ def test_windows_write_verbs_refused(locked_home, command):
     'powershell -Command "<# don\'t\nkeep it #> Remove-Item {target}"',
     'powershell -Command "@\'\nit\'s\n\'@|Set-Content {target}"',
     'powershell -Command "Remove-Item a#b {target}"',
+    'powershell -Command "@\'\n5\\" it\n\'@|Set-Content {target}"',
+    'powershell -Command "@\'\n5`\\" it\n\'@|Set-Content {target}"',
+    # ... and a here-string can be the code another program runs
+    'powershell -Command "powershell -Command @\'\nRemove-Item {target}\n\'@"',
+    'powershell -command "python -c @\'\r\nimport os; os.remove(\\"{target}\\")\r\n\'@"',
+    # cmd hands apostrophes on to a program that reads them as quotes
+    'cmd /c "powershell -Command Remove-Item \'{target}\'"',
+    'cmd /c "powershell -Command Set-Content \'{target}\' \'a; b (new)\'"',
+    'cmd /c "powershell -Command Copy-Item \'C:/Program Files (x86)/a\' \'{target}\'"',
+    'cmd /c "if exist x bash -c \'rm {target}; echo done\'"',
+    'bash -c "cmd /c \\"powershell -Command Remove-Item \'{target}\'\\""',
     # every parameter that names the written file, beside one that does not
     'Set-Content -Value x {target}',
     'Set-Content -Value:x {target}',
@@ -232,6 +243,8 @@ def test_windows_write_forms_refused(locked_home, command):
     'cp {target} \\\n outside 2>&1',
     "echo it\\'s && cp {target} outside 2>&1",
     'cmd /c "echo it\'s && type {target} 2>nul"',
+    'cmd /c "powershell -Command Get-Content \'{target}\'"',
+    'cmd /c "cd /d {skill} && copy SKILL.md \\"{home}/Bob\'s files/a.md\\""',
     "powershell -Command 'Write-Host \"a `\" b\"; & {{ Get-Content {target} }}'",
     'powershell -Command "Get-Content {target} # Remove-Item {target}"',
     # the value of a parameter that names no file to write

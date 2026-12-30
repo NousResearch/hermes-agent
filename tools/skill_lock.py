@@ -260,20 +260,23 @@ _REWRITES = {
         rf"{_OWN_OPERAND}|(?P<join>\^\r?(?:\n|\Z))|\^."
         rf"|(?P<fd>{_FD_START}[0-9](?=[<>]))|(?P<null>(?<=>)[ \t]*nul:?(?![^\s;&|()<>]))|(?P<end>\n)", re.IGNORECASE),
     # `${name}` is a variable; any other brace opens or closes a block of commands. A quote in a comment
-    # opens no string, and a here-string (`text`) ends only at its own mark.
+    # opens no string, and a here-string (`text`) is one word that ends only at its own mark.
     "powershell": re.compile(
         rf"{_OWN_OPERAND}|(?P<gap>`\r?(?:\n|\Z)|<\#(?s:.*?)(?:\#>|\Z)|(?<![^\s;&|(){{}}])\#[^\n]*)|`."
-        r"|(?P<text>@(?P<mark>['\"])[ \t]*\r?\n(?s:.*?)(?:(?<=\n)(?P=mark)@|\Z))"
+        r"|(?P<text>@(?P<mark>['\"])[ \t]*\r?\n(?P<body>(?s:.*?))(?:(?<=\n)(?P=mark)@|\Z))"
         r"|(?P<fd>(?<![^\s;&|()<>{])[1-6*](?=>))|(?P<null>(?<=>)[ \t]*\$null(?![^\s;&|()<>}]))|(?P<end>\n)"
         r"|\$\{[^{}]*\}|(?P<open>\{)|(?P<close>\})", re.IGNORECASE),
 }
 # Characters no command text carries, so a quoted brace is not taken for one of a block.
 _BLOCK_OPEN, _BLOCK_CLOSE = "\x02", "\x03"
-_REWRITTEN = {"fd": " ", "null": "/dev/null", "end": ";", "join": "", "gap": " ", "text": "''",
+_REWRITTEN = {"fd": " ", "null": "/dev/null", "end": ";", "join": "", "gap": " ",
               "open": f" {_BLOCK_OPEN} ", "close": f" {_BLOCK_CLOSE} "}
 # Each shell's quotes, its escape character and the quotes that one also works in. A backslash in
 # PowerShell / cmd text separates path parts, it never escapes; an apostrophe is a plain character in cmd.
 _QUOTING = {"": ("'\"", "\\", '"'), "powershell": ("'\"", "`", '"'), "cmd": ('"', "^", "")}
+# ... but a program that cmd starts (PowerShell, bash) takes it for a quote, so cmd text has a second reading.
+_CMD_READINGS = ("cmd", "cmd-program")
+_REWRITES["cmd-program"], _QUOTING["cmd-program"] = _REWRITES["cmd"], ("'\"", "^", "")
 
 
 def _rewrite_unquoted(command: str, shell: str) -> str:
@@ -288,7 +291,7 @@ def _rewrite_unquoted(command: str, shell: str) -> str:
             out.append(command[at:at + 2])
             at += 2
             continue
-        if quote and shell == "cmd" and ch == "\n":  # cmd ends an open string with the line
+        if quote and shell in _CMD_READINGS and ch == "\n":  # cmd ends an open string with the line
             out.append(quote)
             quote = ""
         if quote:
@@ -296,12 +299,15 @@ def _rewrite_unquoted(command: str, shell: str) -> str:
         elif ch in quotes:
             quote = ch
         elif m := _REWRITES[shell].match(command, at):
-            out.append(_REWRITTEN[m.lastgroup] if m.lastgroup else m.group())
+            if m.lastgroup == "text":
+                out.append('"' + re.sub('["`]', r"`\g<0>", m["body"]) + '"')
+            else:
+                out.append(_REWRITTEN[m.lastgroup] if m.lastgroup else m.group())
             at = m.end()
             continue
         out.append(ch)
         at += 1
-    if shell == "cmd":
+    if shell in _CMD_READINGS:
         out.append(quote)
     return "".join(out)
 
@@ -625,7 +631,9 @@ def _check_windows_shell(verb: str, args: list[str], scope: _Scope) -> str | Non
             # One quoted string is split the way that shell does, whatever follows it; unquoted
             # words are that command's arguments.
             if inner and (len(inner) == 1 or any(ch.isspace() for ch in inner[0])):
-                return _command_refusal(inner[0], scope.cwd, scope.locked, scope.record, scope.depth + 1, shell)
+                readings = _CMD_READINGS if shell == "cmd" and "'" in inner[0] else (shell,)
+                return next((r for reading in readings if (r := _command_refusal(
+                    inner[0], scope.cwd, scope.locked, scope.record, scope.depth + 1, reading))), None)
             inner = _after_cmd_condition(inner) if shell == "cmd" else inner
             return _argv_refusal(inner, scope.cwd, scope.locked, scope.record, scope.depth + 1, scope.env) if inner else None
     return None
@@ -704,7 +712,7 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, she
                                if (r := _hit(path, locked, record))), None):
                 return reason
         argv = _strip_wrappers(argv)
-        if shell == "cmd":
+        if shell in _CMD_READINGS:
             argv = _after_cmd_condition(argv)
         if argv and (directory := _cd_target(argv, bool(shell))) is not None:
             cwd = _expand(directory, cwd, env)[0]

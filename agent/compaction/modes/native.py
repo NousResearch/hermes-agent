@@ -1104,7 +1104,7 @@ def _compress_context_via_codex_app_server(
     Hermes' transcript is left unchanged. Every exit, raising ones included, logs one attempt record."""
     from agent.compaction.ui.telemetry import _emit_bypassed_attempt_telemetry
     from agent.compaction.conversation_compression import (
-        COMPACTION_STATUS, _emit_compaction_done, _existing_system_prompt, _swallow,
+        COMPACTION_STATUS, COMPACTION_UNCHANGED_STATUS, _emit_compaction_done, _existing_system_prompt, _swallow,
     )
     from agent.compaction.persistence.locks import _CompressionActivityHeartbeat
     from agent.tool_guardrails import _reset_read_dedup_caches
@@ -1116,6 +1116,11 @@ def _compress_context_via_codex_app_server(
             route="codex_app_server", method=method, attempt_seed=attempt_seed,
         )
 
+    def _gave_up(commit_status: str, failure_class: str) -> None:
+        _record(commit_status, failure_class)
+        if not force:  # manual /compress closes with its own result
+            _emit_compaction_done(agent, COMPACTION_UNCHANGED_STATUS)
+
     sid, tokens = agent.session_id or "none", f"{approx_tokens:,}" if approx_tokens else "unknown"
     session = agent._codex_session  # read once: only this session may take the request or own its result
     skip = _codex_compaction_skip(agent, session, force=force)
@@ -1124,8 +1129,7 @@ def _compress_context_via_codex_app_server(
                            sid, len(messages), tokens)
         _record(skip.status, skip.failure_class)
         return messages, _existing_system_prompt(agent, system_message)
-    _codex_logger.info("codex app-server compaction started: session=%s messages=%d tokens=~%s", sid, len(messages),
-                       tokens)
+    _codex_logger.info("codex app-server compaction started: session=%s messages=%d tokens=~%s", sid, len(messages), tokens)
     with contextlib.suppress(Exception):
         agent._emit_status(COMPACTION_STATUS)
     heartbeat = _CompressionActivityHeartbeat(
@@ -1135,28 +1139,24 @@ def _compress_context_via_codex_app_server(
     try:
         result = _compact_owned_codex_thread(agent, session, heartbeat)
     except BaseException as exc:
-        # Same class shape as the Hermes route's raising exits; the caller still gets the original error.
-        _record("aborted", f"exception:{type(exc).__name__}")
+        _gave_up("aborted", f"exception:{type(exc).__name__}")  # the caller still gets the original error
         raise
     if result is None:
         _codex_logger.info("codex app-server compaction dropped: the codex session was closed or replaced (session=%s)",
                            sid)
-        _record("aborted", "codex_session_changed")
+        _gave_up("aborted", "codex_session_changed")
         return messages, _existing_system_prompt(agent, system_message)
-    failed = _codex_compaction_failed(result)
-    if failed:
+    if _codex_compaction_failed(result):
         with contextlib.suppress(Exception):
             agent._emit_warning(f"⚠ Codex app-server compaction failed: {result.error}")
         _record_codex_compaction_failure(agent, str(result.error or "compaction interrupted"))
-        _record("failed", "codex_compaction_failed")
+        _gave_up("failed", "codex_compaction_failed")
         return messages, _existing_system_prompt(agent, system_message)
     with _swallow('codex compaction bookkeeping failed', exc_info=True):
         _book_codex_compaction(agent, result, messages, approx_tokens)
     _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent)
     _codex_logger.info("codex app-server compaction done: session=%s thread=%s turn=%s", sid, result.thread_id or "",
                        result.turn_id or "")
-    existing_prompt = _existing_system_prompt(agent, system_message)
     _record("committed", None, method="provider")
-    # Terminal edge only on success, matching the main compress_context() gating.
     _emit_compaction_done(agent)
-    return messages, existing_prompt
+    return messages, _existing_system_prompt(agent, system_message)

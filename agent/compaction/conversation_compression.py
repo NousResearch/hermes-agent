@@ -46,7 +46,7 @@ from agent.compaction.attempt import (
     DurableStateMixin, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_GENERATION,
     _claim_compressor_attempt, _mark_compressor_working_attempt, _raise_if_stale_attempt,
     _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner,
-    _restore_compressor_attempt_state,
+    _restore_compressor_attempt_state, _compressor_attempt_is_current,
 )
 from agent.compaction._feasibility import (
     _direct_messages_for_pre_compress_memory, check_compression_model_feasibility, lazy_compression_feasibility_check,
@@ -56,6 +56,7 @@ from agent.compaction.transcript_anchors import (
     _is_real_user_message, _replace_message_content, _pruned_skill_reload_notice, _ensure_compressed_has_user_turn,
     _ensure_compressed_keeps_last_assistant_reply,
 )
+from agent.compaction._no_op import _strip_marker_for_comparison
 from agent.compaction._scaffolding import (
     _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row, _todo_snapshot_is_only_content,
     close_todo_snapshot, strip_stale_todo_snapshot_from_merge_prefix,
@@ -119,16 +120,8 @@ COMPACTION_HEARTBEAT_STATUS = CompactionProgressText(
 )
 
 COMPACTION_DONE_STATUS = "✓ Context compaction complete — continuing turn..."
-
-
-def _strip_marker_for_comparison(msgs: Any) -> Any:
-    """Copy ``msgs`` with the ``_db_persisted`` marker removed for no-op comparison.
-    Live dicts carry the marker while ``compress()`` output is swept, so a raw ``==`` would misclassify an
-    identical no-op copy as progress. Non-list inputs and non-dict entries pass through unchanged."""
-    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
-    if not isinstance(msgs, list):
-        return msgs
-    return [{k: v for k, v in m.items() if k != _DB_PERSISTED_MARKER} if isinstance(m, dict) else m for m in msgs]
+# Closes an automatic attempt that kept the chat as it was (nothing to summarize, refused, failed, stopped).
+COMPACTION_UNCHANGED_STATUS = "Context compaction ended without changing this chat."
 
 
 def _builtin_compressor(compressor: Any) -> Any:
@@ -166,13 +159,13 @@ def _hard_cancel_event(agent: Any) -> Optional[threading.Event]:
     return event if isinstance(event, threading.Event) else None
 
 
-def _emit_compaction_done(agent: Any) -> None:
-    """Emit the structured terminal edge for a started compaction."""
+def _emit_compaction_done(agent: Any, text: str = COMPACTION_DONE_STATUS) -> None:
+    """Emit the structured terminal edge for a started compaction: ``compacted`` is the kind viewers close on."""
     status_callback = agent.status_callback if isinstance(agent, NoticeSink) else None
     if not status_callback:
         return
     with _swallow('status_callback error in compaction completion', exc_info=True):
-        status_callback("compacted", COMPACTION_DONE_STATUS)
+        status_callback("compacted", text)
 
 
 # Every ROUTINE compression status line lives here: suppressed on chat platforms
@@ -212,7 +205,7 @@ CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE = (
 
 # Formatted from the same constants the emission sites use, so noise-filter tests exercise the ACTUAL wording.
 ROUTINE_COMPRESSION_STATUS_SAMPLES = (
-    COMPACTION_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_DONE_STATUS,
+    COMPACTION_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_DONE_STATUS, COMPACTION_UNCHANGED_STATUS,
     PRE_API_COMPRESSION_STATUS_TEMPLATE.format(tokens=123456),
     PREFLIGHT_COMPRESSION_STATUS_TEMPLATE.format(tokens=120000, threshold=100000),
     IDLE_COMPACTION_STATUS_TEMPLATE.format(idle_seconds=3600, tokens=120000),
@@ -1446,8 +1439,14 @@ def _announce_compression_start(req: _Request, message_count: int) -> Compaction
         )
     if status:
         agent._emit_status(status)
-    return CompactionLifecycle(
-        agent, bool(status), deferred=req.defer_notification, emit_done=lambda: _emit_compaction_done(agent))
+
+    def emit_unchanged() -> None:
+        # Manual /compress closes with its own result. A newer attempt has announced itself: the phase is its to close.
+        if not req.force and _compressor_attempt_is_current(agent.context_compressor, req.attempt.generation):
+            _emit_compaction_done(agent, COMPACTION_UNCHANGED_STATUS)
+
+    return CompactionLifecycle(agent, bool(status), deferred=req.defer_notification,
+                               emit_done=lambda: _emit_compaction_done(agent), emit_unchanged=emit_unchanged)
 
 
 def _forget_reads_if_adopted(agent: Any, task_id: Any, held: list, adopted: list) -> list:
@@ -1711,6 +1710,7 @@ __all__ = [
     "COMPACTION_HEARTBEAT_STATUS",
     "COMPACTION_STATUS",
     "COMPACTION_STATUS_MARKER",
+    "COMPACTION_UNCHANGED_STATUS",
     "check_compression_model_feasibility",
     "compaction_status_kind",
     "compress_context",

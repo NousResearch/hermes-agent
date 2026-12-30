@@ -1000,31 +1000,38 @@ def do_install(identifier: str, category: str = "", force: bool = False,
 
 
 def _install_target_refusal(c: Console, bundle, category: str, force: bool, reinstall_existing: bool,
-                            attempt: dict, *, explicit_category: bool = False) -> tuple:
-    """Return the lock entry and any early result for this destination."""
+                            attempt: dict, *, official: bool) -> tuple:
+    """Select one destination for the preflight, confirmation and final replacement."""
     from tools.skills_hub import HubLockFile, _skills_dir
-    from tools.skills_hub_install import resolve_install_dir
+    from tools.skills_hub_install import install_category, resolve_install_dir
 
+    explicit = bool(category)
+    lock = HubLockFile()
     try:
-        install_dir = resolve_install_dir(bundle.name, category, explicit_category=explicit_category)
+        category, derived, reason = install_category(bundle, category, derive=official and not reinstall_existing,
+                                                    force=force, lock=lock, skills_dir=_skills_dir())
+        if reason:
+            c.print(f"Warning: not installing into '{_display_value(derived)}' because {_display_value(reason)}. "
+                    f"Installing at '{_display_value(bundle.name)}' instead.\n", emoji=False)
+        install_dir = resolve_install_dir(bundle.name, category, explicit_category=explicit)
     except ValueError as exc:
         _invalid_path(c, bundle, exc)
         attempt["failure_class"] = "invalid_bundle"
-        return None, (bundle, "failed", False)
-    existing = HubLockFile().get_installed(install_dir.name)
+        return None, category, False, (bundle, "failed", False)
+    existing = lock.get_installed(install_dir.name)
     target = install_dir.relative_to(_skills_dir().resolve()).as_posix()
     tracked = existing and existing.get("install_path") == target
     if not force and not tracked and (install_dir / "SKILL.md").is_file():
         c.print(f"Error: Hub does not manage the skill at {target!r}. Move it first or use --force "
                 "to replace it and all its files.", markup=False, emoji=False, soft_wrap=True)
         attempt["failure_class"] = "other"
-        return existing, (bundle, None if existing else "failed", False)
+        return existing, category, False, (bundle, None if existing else "failed", False)
     if existing:
         c.print(f"[yellow]Warning:[/] '{_display_value(bundle.name)}' is already installed at {_display_value(existing['install_path'])}", emoji=False)
         if not (force or reinstall_existing):
             c.print("Use --force to reinstall.\n")
-            return existing, (bundle, None, None)
-    return existing, None
+            return existing, category, False, (bundle, None, None)
+    return existing, category, bool(reason) and not tracked, None
 
 
 def _install_skill(identifier: str, category: str, force: bool, c: Console, skip_confirm: bool,
@@ -1037,10 +1044,8 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     attempt = attempt if attempt is not None else {}
     attempt["registry"] = "none"
     from tools.skill_revocation import refuse_install
-    from tools.skills_hub import _skills_dir, ensure_hub_dirs, skills_hub_http_session
-    from tools.skills_hub_install import (
-        avoid_symlinked_category, bundle_content_hash, discard_quarantine, install_from_quarantine, quarantine_bundle,
-    )
+    from tools.skills_hub import ensure_hub_dirs, skills_hub_http_session
+    from tools.skills_hub_install import bundle_content_hash, discard_quarantine, install_from_quarantine, quarantine_bundle
     from tools.skills_hub_search import registry_from_identifier
     from tools.skills_guard import should_allow_install
     ensure_hub_dirs()
@@ -1082,22 +1087,14 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
 
     if bundle.source == "url" and not category and not skip_confirm:
         category = _prompt_for_category(c, _existing_categories())
-    explicit_category = bool(category)
     official = _is_official_adapter(_matched_source)
-    # Updates keep their recorded path, including a previous flat fallback.
-    derived = "/".join(bundle.identifier.split("/")[1:-1]) if official and not reinstall_existing else ""
-    category, reason = avoid_symlinked_category(category or derived, explicit=explicit_category,
-                                               skills_dir=_skills_dir(), skill_name=bundle.name)
-    if reason:
-        c.print(f"Warning: not installing into '{_display_value(derived)}' because {_display_value(reason)}. "
-                f"Installing at '{_display_value(bundle.name)}' instead.\n", emoji=False)
-
-    existing, refusal = _install_target_refusal(c, bundle, category, force, reinstall_existing, attempt,
-                                                explicit_category=explicit_category)
+    existing, category, require_empty, refusal = _install_target_refusal(
+        c, bundle, category, force, reinstall_existing, attempt, official=official,
+    )
     if refusal is not None:
         return refusal
     failed = None if existing else "failed"
-    install_options: dict[str, Any] = {"require_empty": (existing or {}).get("install_path") != bundle.name} if reason else {}
+    install_options: dict[str, Any] = {"require_empty": True} if require_empty else {}
 
     extra_metadata = {**(getattr(meta, "extra", {}) or {}), **bundle.metadata}
 

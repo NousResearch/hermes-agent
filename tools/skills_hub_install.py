@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from hermes_cli.skill_catalog import provenance
 from tools.skill_usage import skill_file_lock
+from tools.skills_tool import _collect_skill_candidates
 
 import logging
 import hashlib
@@ -63,8 +64,8 @@ def _redirect_reason(path: Path, part: str, *, suggest_category_workaround: bool
     return base
 
 
-def _first_redirect(rel_path: str, skills_dir: Path) -> Optional[str]:
-    """Reason if an existing component of ``rel_path`` under ``skills_dir`` is a symlink.
+def _first_redirect(rel_path: str, skills_dir: Path) -> Optional[Path]:
+    """Return the first existing redirect under ``skills_dir`` without resolving it.
 
     Stops at the first missing component — the rest would be created as real
     directories, which is safe.
@@ -75,7 +76,7 @@ def _first_redirect(rel_path: str, skills_dir: Path) -> Optional[str]:
             continue
         target = target / part
         if _is_path_redirect(target):
-            return _redirect_reason(target, part)
+            return target
         if not target.exists():
             return None
     return None
@@ -94,18 +95,31 @@ def avoid_symlinked_category(
 
     Two cases stay unchanged so the path check still refuses cleanly:
     - An explicit ``--category`` (never silently ignore the user's flag).
-    - A skill that already exists behind the symlink (``skills/<cat>/<name>/SKILL.md``),
-      because installing a second flat copy would break loading with
-      ``Ambiguous skill name``.
+    - A skill discoverable through the redirected category (including nested
+      directories and frontmatter aliases). A flat copy would make lookup ambiguous.
     """
     if not category or explicit:
         return category, None
-    reason = _first_redirect(category, skills_dir)
-    if not reason:
+    redirect = _first_redirect(_validate_install_parent_path(category), skills_dir)
+    if redirect is None:
         return category, None
-    if skill_name and (skills_dir / category / skill_name / "SKILL.md").is_file():
+    # A sibling of the requested subcategory can also provide this name.
+    if skill_name and _collect_skill_candidates(_validate_skill_name(skill_name), None, [redirect]):
         return category, None
-    return "", reason
+    return "", _redirect_reason(redirect, redirect.name)
+
+
+def install_category(bundle: SkillBundle, category: str, *, derive: bool, force: bool,
+                     lock: HubLockFile, skills_dir: Path) -> tuple[str, str, Optional[str]]:
+    """Prefer the recorded directory on implicit reinstall, including the empty (flat) parent."""
+    if category:
+        return category, "", None
+    if force and (existing := lock.get_installed(_validate_skill_name(bundle.name))) is not None:
+        recorded = _normalize_lock_install_path(existing.get("install_path", ""), bundle.name)
+        return recorded.rpartition("/")[0], "", None
+    derived = "/".join(bundle.identifier.split("/")[1:-1]) if derive else ""
+    selected, reason = avoid_symlinked_category(derived, explicit=False, skills_dir=skills_dir, skill_name=bundle.name)
+    return selected, derived, reason
 
 
 def _resolve_lock_install_path(

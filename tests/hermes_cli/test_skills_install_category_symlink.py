@@ -242,6 +242,62 @@ def test_reinstall_update_stays_flat_even_after_category_becomes_real_dir(monkey
 
 
 @pytest.mark.require_symlinks
+@pytest.mark.parametrize("first_category", ["", "web", "web/docs"])
+def test_force_without_category_reuses_recorded_destination(tmp_path, monkeypatch, first_category):
+    skills, external = _symlink_layout(tmp_path)
+    bundle = _bundle("qmd", "official/research/qmd")
+    _stub_install_env(monkeypatch, tmp_path, bundle)
+    console = Console(file=StringIO())
+    assert cli_hub._install_skill(bundle.identifier, first_category, False, console, True, False, "", None)[2]
+    destination = skills / first_category / bundle.name
+    if not first_category:
+        (skills / "research").unlink()
+        (skills / "research").mkdir()
+    bundle.files["SKILL.md"] = "---\nname: qmd\n---\nUpdated\n"
+    assert cli_hub._install_skill(bundle.identifier, "", True, console, True, False, "", None)[2]
+    assert list(skills.rglob("SKILL.md")) == [destination / "SKILL.md"]
+    assert (destination / "SKILL.md").read_text(encoding="utf-8") == bundle.files["SKILL.md"]
+    assert hub.HubLockFile().get_installed("qmd")["install_path"] == destination.relative_to(skills).as_posix()
+    assert cli_hub.do_uninstall("qmd", console, skip_confirm=True, invalidate_cache=False)
+    assert not destination.exists()
+    assert not (external / "qmd").exists()
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.parametrize("category", ["research", "research/docs"])
+@pytest.mark.parametrize("directory, declared", [("qmd", "other"), ("other", "qmd")])
+def test_nested_loader_match_refuses_flat_fallback(tmp_path, monkeypatch, category, directory, declared):
+    skills, external = _symlink_layout(tmp_path)
+    nested = external / "tools" / directory
+    nested.mkdir(parents=True)
+    original = f"---\nname: {declared}\n---\nLocal copy\n"
+    (nested / "SKILL.md").write_text(original, encoding="utf-8")
+    bundle = _bundle("qmd", f"official/{category}/qmd")
+    _stub_install_env(monkeypatch, tmp_path, bundle)
+    console = Console(file=StringIO())
+    assert cli_hub._install_skill(bundle.identifier, "", False, console, True, False, "", None)[2] is False
+    assert not (skills / "qmd").exists()
+    assert (nested / "SKILL.md").read_text(encoding="utf-8") == original
+    assert hub.HubLockFile().get_installed("qmd") is None
+
+
+@pytest.mark.require_symlinks
+def test_force_rechecks_the_recorded_parent_before_reinstall(tmp_path, monkeypatch):
+    skills, external = _symlink_layout(tmp_path)
+    bundle = _bundle("qmd", "official/research/qmd")
+    _stub_install_env(monkeypatch, tmp_path, bundle)
+    console = Console(file=StringIO())
+    assert cli_hub._install_skill(bundle.identifier, "web", False, console, True, False, "", None)[2]
+    (skills / "web").rename(skills / "saved")
+    (skills / "web").symlink_to(external, target_is_directory=True)
+    entry = hub.HubLockFile().get_installed("qmd")
+    assert cli_hub._install_skill(bundle.identifier, "", True, console, True, False, "", None)[2] is False
+    assert hub.HubLockFile().get_installed("qmd") == entry
+    assert not (external / "qmd").exists()
+    assert not (skills / "qmd").exists()
+
+
+@pytest.mark.require_symlinks
 def test_invalid_path_refusal_prints_unwrapped_single_line(monkeypatch, tmp_path):
     _symlink_layout(
         tmp_path, external_name="very-long-external-research-dir", relative_target=True,

@@ -60,17 +60,21 @@ def test_same_tool_called_twice_pairs_results_by_index(compressor):
     assert "a" * 60 not in out
 
 
-def test_result_without_a_unique_call_keeps_its_id_and_name(compressor):
+@pytest.mark.parametrize("sibling", ["terminal", "read_file"])
+def test_result_without_a_unique_call_keeps_its_id_and_name(compressor, sibling):
     turns = [
-        {"role": "assistant", "tool_calls": [
-            _call("call_1|fc_a", "read_file", "{}"), _call("call_1|fc_b", "terminal", "{}"),
+        {"role": "assistant", "_tool_call_uids": {"toolu_1": ["u1", "u2"]}, "tool_calls": [
+            {**_call("toolu_1", "read_file", "{}"), "response_item_id": "fc_a"},
+            {**_call("toolu_1", sibling, "{}"), "response_item_id": "fc_b"},
         ]},
-        {"role": "tool", "tool_call_id": "call_1", "content": "ambiguous"},
+        {"role": "tool", "tool_call_id": "toolu_1", "content": "ambiguous"},
+        {"role": "tool", "tool_call_id": "toolu_1|fc_a", "_tool_call_uid": "u2", "content": "contradiction"},
         {"role": "user", "content": "Continue"},
         {"role": "tool", "tool_call_id": "fc_a", "name": "terminal", "content": "orphan"},
     ]
     text = compressor._serialize_for_summary(turns)
-    assert "[TOOL RESULT call_1]: ambiguous" in text
+    assert "[TOOL RESULT toolu_1]: ambiguous" in text
+    assert "[TOOL RESULT toolu_1|fc_a]: contradiction" in text
     assert "[TOOL RESULT fc_a terminal]: orphan" in text
 
 
@@ -86,11 +90,12 @@ def test_parallel_results_keep_their_call_in_both_summary_formats(compressor, ca
             _call(call_ids[1], "read_file", '{"path":"b"}'),
         ]},
         {"role": "tool", "tool_call_id": results[1], "content": "second"},
+        {"role": "tool", "tool_call_id": "call_1", "content": "uncertain"},
         {"role": "tool", "tool_call_id": results[0], "content": "first"},
     ]
     if call_ids[0] == call_ids[1]:
         turns[1]["_tool_call_uids"] = {"call_1": ["u1", "u2"]}
-        turns[2]["_tool_call_uid"], turns[3]["_tool_call_uid"] = "u2", "u1"
+        turns[2]["_tool_call_uid"], turns[-1]["_tool_call_uid"] = "u2", "u1"
     text = compressor._serialize_for_summary(turns)
     assert "[TOOL RESULT #2 read_file]: second" in text
     assert "[TOOL RESULT #1 read_file]: first" in text
@@ -100,3 +105,4 @@ def test_parallel_results_keep_their_call_in_both_summary_formats(compressor, ca
     assert [(m["tool_call_id"], m["content"]) for m in messages if m["role"] == "tool"] == [
         (call_ids[0], "first"), (call_ids[1], "second"),
     ]
+    assert any(m["role"] == "assistant" and "[TOOL RESULT call_1]: uncertain" in m["content"] for m in messages)

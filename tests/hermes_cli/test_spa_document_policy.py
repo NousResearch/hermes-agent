@@ -67,3 +67,23 @@ def test_the_webapp_page_names_its_surface(monkeypatch, tmp_path):
 
     for path in ("/", "/index.html"):
         assert 'window.__HERMES_UI_SURFACE__="webapp"' in client.get(path).text
+
+
+@pytest.mark.parametrize("gated", [False, True])
+@pytest.mark.parametrize("path", ["/", "/chat/session", "/index.html"])
+def test_no_other_origin_may_frame_the_dashboard(monkeypatch, tmp_path, gated, path):
+    """A page on another port of this host is another origin of the same site, so the sign-in cookie reaches a
+    frame of ours inside it. A proxy path on the dashboard's own origin keeps its frame."""
+    page = _spa(monkeypatch, tmp_path, surface=None, gated=gated).get(path)
+
+    assert page.status_code == 200
+    assert page.headers["content-security-policy"] == "frame-ancestors 'self'"
+
+
+def test_no_other_origin_may_frame_the_missing_bundle_page(monkeypatch, tmp_path):
+    client = _spa(monkeypatch, tmp_path, surface=None, gated=False)
+    (tmp_path / "index.html").unlink()
+
+    page = client.get("/", headers={"accept": "text/html"})
+    assert page.status_code == 404
+    assert page.headers["content-security-policy"] == "frame-ancestors 'self'"

@@ -1585,8 +1585,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cron_mode": "deny",
         "single_query_mode": "deny",
         "unattended_mode": "deny",
-        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
-        # commands touching /etc".
+        # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE commands touching /etc".
         "smart_policy": "",
         # After this many guardian DENYs in a row, or policy refusals in one turn, the deny message hard-stops. 0 off.
         "denial_breaker_threshold": 3,
@@ -1598,6 +1597,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "approvers": ["*"],
         "approvers_only": False,  # opt-in: exec approvals need a listed approver/admin, never just the requester (peer bot)
         "shared_chat_always": True,  # false: no Always on shared-chat exec approvals with narrowed approvers (session tier)
+        "ask_in_local_turns": {"execute_code": False, "browser_exec": False},  # opt-in per tool: a local viewer's own turn gets the whole-script approval too
         # /reload mcp confirms before rebuilding the MCP tool set (it invalidates the prompt cache). "Always Approve" → false.
         "mcp_reload_confirm": True,
         # /clear, /new, /reset, /undo confirm before discarding state (approval.slash_confirm). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
@@ -1685,9 +1685,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # DENIES unless transport_fallback is "builtin". Presentation only: plugins cannot detect,
         # suppress, or auto-approve commands outside a correlated human response.
         "approval": {"transport": "builtin", "transport_fallback": "deny"},
-        # Writes to agent-instruction files (AGENTS.md/CLAUDE.md/SOUL.md/.cursorrules, project-local
-        # .hermes config) always need human approval, even under yolo. Extra patterns are fnmatch
-        # globs on the basename (e.g. "*.mdc").
+        # Writes to agent-instruction files (AGENTS.md/AGENTS.override.md/CLAUDE.md/SOUL.md/.hermes.md/
+        # HERMES.md/.cursorrules/.cursor/rules/*.mdc, project-local .hermes config) always need human
+        # approval, even under yolo. Extra patterns are fnmatch globs on the basename (e.g. "*.mdc").
         "protected_instruction_files": True,
         "protected_instruction_extra_patterns": [],
         "website_blocklist": {"enabled": False, "domains": [], "shared_files": []},
@@ -2619,7 +2619,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],
     },
-    "_config_version": 64,  # Config schema version - bump this when adding new required fields
+    "_config_version": 65,  # Config schema version - bump this when adding new required fields
 }
 
 

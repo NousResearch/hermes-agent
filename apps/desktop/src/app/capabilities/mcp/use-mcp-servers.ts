@@ -24,6 +24,7 @@ import { announceMcpReload, reloadMcp } from '@/lib/mcp-reload'
 import { getServers, type McpServerEntry, type McpServers } from '@/lib/mcp-servers'
 import { type McpToolsFilter, readToolsFilter, setDisabledTools, toggleToolInServer } from '@/lib/mcp-tool-filter'
 import { queryClient } from '@/lib/query-client'
+import { syncMcpServerConfigLogos } from '@/store/mcp-health'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $activeSessionId } from '@/store/session'
@@ -272,6 +273,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     }
 
     setConfig({ ...record, mcp_servers: nextServers })
+    syncMcpServerConfigLogos(nextServers, peekConfigReadOrigin(record) ?? profile ?? undefined)
     void silentReload()
 
     return nextServers
@@ -324,6 +326,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     }
 
     setConfig(current => (current ? { ...current, mcp_servers: change(getServers(current)) } : current))
+    syncMcpServerConfigLogos(change(servers), profile ?? undefined)
     mirror(change(servers), change)
     void silentReload()
     const reread = rereadConfig()

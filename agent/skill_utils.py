@@ -10,6 +10,8 @@ import os
 import re
 import stat
 import sys
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -566,7 +568,8 @@ def is_disabled_entry(entry: dict[str, Any], disabled: set[str]) -> bool:
 def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Copies of scanned skills (each with ``name``, ``tier``, ``root`` and ``path`` = its SKILL.md)
     annotated with what skill_view() resolves, using its aliases (declared name, directory name, path
-    relative to the root) and :func:`pick_skill_candidate`. Adds ``relative_path`` and ``status``:
+    relative to the root) and :func:`pick_skill_candidate`. Adds ``relative_path``, ``path_name`` (that path
+    when skill_view loads this very skill by it, else None) and ``status``:
     ``unique`` (``load_name`` = name), ``ambiguous`` (``load_name`` = the exact relative path, or None
     when even that is shared) or ``shadowed`` (a higher tier owns the name: hidden, warned once;
     ``shadowed_by`` = the winning tier's paths, empty for an identical same-root copy)."""
@@ -588,6 +591,7 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
         winner[alias] = None if won is None else idxs[won]
     for i, e in enumerate(out):
         name, rel = str(e["name"]), e["relative_path"]
+        e["path_name"] = rel if winner[rel] == i else None
         higher = [j for j in owners[name] if out[j]["tier"] < e["tier"]]
         if higher or winner[name] not in (None, i):  # lower tier, or an identical same-root copy
             top = min((out[j]["tier"] for j in higher), default=None)
@@ -603,7 +607,7 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
         elif winner[name] == i:
             e.update(status="unique", load_name=name)
         else:
-            e.update(status="ambiguous", load_name=rel if winner[rel] == i else None)
+            e.update(status="ambiguous", load_name=e["path_name"])
     return out
 
 
@@ -801,11 +805,13 @@ def is_quarantined_project_skill(skill_md) -> bool:
     return quarantined
 
 
-def iter_project_skill_files(project_dir: Path):
+def iter_project_skill_files(project_dir: Path, listed: Optional[Iterable[Path]] = None):
     """Yield non-quarantined SKILL.md files under a trusted project dir — the
     single iteration chokepoint for the project tier, so the quarantine cannot
-    be bypassed by a call site forgetting the check."""
-    yield from (p for p in iter_skill_index_files(project_dir, "SKILL.md") if not is_quarantined_project_skill(p))
+    be bypassed by a call site forgetting the check. *listed* are the dir's SKILL.md
+    files when the caller has just walked it."""
+    files = iter_skill_index_files(project_dir, "SKILL.md") if listed is None else still_regular(listed)
+    yield from (p for p in files if not is_quarantined_project_skill(p))
 
 
 def normalize_skill_lookup_name(identifier: str) -> str:
@@ -1052,17 +1058,40 @@ def _is_ancestor_or_same(candidate: str, path: str) -> bool:
         return False
 
 
-def _is_dir_redirect(path: str) -> bool:
-    if os.path.islink(path):
+@dataclass
+class SkillTree:
+    """What one walk of a skills root read, so nobody has to ask the disk about it again."""
+
+    files: list[str] = field(default_factory=list)  # the listed files, sorted
+    stats: dict[str, os.stat_result] = field(default_factory=dict)  # of every matching file, listed or not
+    plain: set[str] = field(default_factory=set)  # folders and matching files that are not links
+    hubless: set[str] = field(default_factory=set)  # folders without a ``.hub`` entry, so without a hub lock
+    manifest: Optional[dict[str, list[int | str]]] = None  # agent.prompt_builder's, once it built one
+
+
+def _is_redirect(entry: os.DirEntry) -> bool:
+    """Whether *entry* is a symlink or junction, from the directory read that listed it. One that cannot be
+    told counts as a link: links get the loop check."""
+    is_junction = getattr(entry, "is_junction", None)  # Python 3.12
+    try:
+        return entry.is_symlink() or (is_junction is not None and is_junction())
+    except OSError:
         return True
-    is_junction = getattr(os.path, "isjunction", None)
-    return is_junction is not None and is_junction(path)
 
 
-def _bounded_skill_walk(root: str, budget: int, stopping):
-    """Top-down walk with the same in-place pruning as os.walk, but interruptible within a directory."""
+def _is_dir_entry(entry: os.DirEntry, follow_links: bool) -> bool:
+    try:
+        return entry.is_dir(follow_symlinks=follow_links)
+    except OSError:
+        return False
+
+
+def _walk_skill_dirs(root: str, budget: Optional[int], stopping):
+    """``os.walk(followlinks=True)`` yielding directory entries, which know what they are without another file
+    call. Interruptible within a directory; with a *budget* of entries it follows no links."""
+    follow_links = budget is None
     pending = [root]
-    while pending and budget > 0:
+    while pending and budget != 0:
         current = pending.pop()
         dirs, files = [], []
         try:
@@ -1070,54 +1099,65 @@ def _bounded_skill_walk(root: str, budget: int, stopping):
                 for entry in entries:
                     if stopping is not None and stopping():
                         return
-                    budget -= 1
-                    (dirs if entry.is_dir(follow_symlinks=False) else files).append(entry.name)
-                    if not budget:
-                        return  # Never classify a partially scanned skill root.
+                    (dirs if _is_dir_entry(entry, follow_links) else files).append(entry)
+                    if budget is not None:
+                        budget -= 1
+                        if not budget:
+                            return  # Never classify a partially scanned skill root.
         except OSError:
             continue
         yield current, dirs, files
-        pending.extend(os.path.join(current, name) for name in reversed(dirs))
+        pending.extend(os.path.join(current, entry.name) for entry in reversed(dirs))
 
 
-def _is_regular(path: str) -> bool:
+def _regular_stat(path: str) -> Optional[os.stat_result]:
     try:
-        return stat.S_ISREG(os.stat(path).st_mode)
+        st = os.stat(path)
     except OSError:
-        return False
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
+def still_regular(paths: Iterable[Path]) -> Iterator[Path]:
+    """Those of *paths*, listed by an earlier walk, that are still regular files: one that was removed is not
+    read, and reading one that became a FIFO would never end."""
+    return (path for path in paths if _regular_stat(str(path)) is not None)
 
 
 def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None = None,
-                           stopping: Callable[[], bool] | None = None):
+                           stopping: Callable[[], bool] | None = None, tree: Optional[SkillTree] = None):
     """Walk skills_dir yielding sorted paths matching any of *filenames*; prunes
     EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops. An entry that is
-    not a regular file (a FIFO, socket, or link to a device) is skipped: reading it would never end."""
+    not a regular file (a FIFO, socket, or link to a device) is skipped: reading it would never end.
+    What the walk learned on the way is recorded in *tree*."""
     # Budget child directories too: a sparse tree may never hit the file limit.
     remaining = None if limit is None else 4 * limit
+    tree = SkillTree() if tree is None else tree
     matches: list[str] = []
     # Logical dir path -> real ancestor targets collected across symlink jumps along the active
     # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
     ancestors: dict[str, tuple[str, ...]] = {}
-    walk = (os.walk(str(skills_dir), followlinks=True) if limit is None
-            else _bounded_skill_walk(str(skills_dir), 32 * limit, stopping))
-    for root, dirs, files in walk:
+    for root, dirs, others in _walk_skill_dirs(str(skills_dir), None if limit is None else 32 * limit, stopping):
         if stopping is not None and stopping():
             return
         chain = ancestors.pop(root, ())
+        files = {entry.name: entry for entry in others}
+        if not any(entry.name.lower() == ".hub" for entry in (*dirs, *others)):
+            tree.hubless.add(root)
         has_skill_md = "SKILL.md" in files
-        kept: list[str] = []
+        kept: list[os.DirEntry] = []
         real_root: Optional[str] = None
-        for d in dirs:
+        for entry in dirs:
             if remaining is not None:
                 if not remaining:
                     break
                 remaining -= 1
                 if stopping is not None and stopping():
                     return
-            if d in EXCLUDED_SKILL_DIRS or (has_skill_md and d in SKILL_SUPPORT_DIRS):
+            if entry.name in EXCLUDED_SKILL_DIRS or (has_skill_md and entry.name in SKILL_SUPPORT_DIRS):
                 continue
-            child = os.path.join(root, d)
-            if _is_dir_redirect(child):
+            child = os.path.join(root, entry.name)
+            if _is_redirect(entry):
                 if real_root is None:
                     real_root = os.path.normcase(os.path.realpath(root))
                 real_child = os.path.normcase(os.path.realpath(child))
@@ -1125,11 +1165,18 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                 if any(_is_ancestor_or_same(real_child, anc) for anc in check):
                     continue
                 ancestors[child] = (*check, real_child)
-            elif chain:
-                ancestors[child] = chain
-            kept.append(d)
+            else:
+                tree.plain.add(child)
+                if chain:
+                    ancestors[child] = chain
+            kept.append(entry)
         dirs[:] = kept
-        matches += [path for name in filenames if name in files and _is_regular(path := os.path.join(root, name))]
+        for name in filenames:
+            if name in files and (st := _regular_stat(path := os.path.join(root, name))) is not None:
+                matches.append(path)
+                tree.stats[path] = st
+                if not _is_redirect(files[name]):
+                    tree.plain.add(path)
         if limit is not None and len(matches) >= limit:
             break  # Only speculative callers may accept a partial index.
     yield from map(Path, sorted(drop_replaced_restore_backups(skills_dir, matches)))

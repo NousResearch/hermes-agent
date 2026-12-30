@@ -150,7 +150,9 @@ def test_disabled_plugin_refuses_new_websocket_connections(daemon):
         pass
     with pytest.raises(WebSocketDisconnect) as anonymous, daemon.client.websocket_connect(events):
         pass
-    assert refused.value.code == anonymous.value.code == no_credential.value.code
+    # The credential is judged first, so a caller without one gets the same answer either way.
+    assert anonymous.value.code == no_credential.value.code == 4401
+    assert refused.value.code == 1008
 
 
 def test_launch_profile_runtime_disable_closes_its_router_assets_and_tab(daemon):

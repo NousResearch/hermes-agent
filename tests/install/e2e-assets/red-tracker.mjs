@@ -29,6 +29,7 @@ const NON_GATING = [
   /^Full CI pipeline \/ Desktop perf \(advisory\) \//,
   /^Install and update E2E \/ Prepare [^/]+ leg inputs$/,
   /^Update the install-e2e-red tracker$/,
+  /^Post the canary status to Discord$/,
 ];
 const MAX_ROWS = 60;
 

@@ -72,7 +72,9 @@ def _memory_provider_setup_manifest(name: str) -> tuple[dict, dict]:
     }, inputs
 
 
-def _memory_provider_setup_info(name: str) -> dict[str, Any]:
+def _memory_provider_setup_info(name: str, *, run_checks: bool = True) -> dict[str, Any]:
+    """The provider's declared setup and whether it is in place. ``run_checks=False`` reads the
+    declaration without starting the ``external_dependencies`` checks."""
     import pm
 
     try:
@@ -81,6 +83,8 @@ def _memory_provider_setup_info(name: str) -> dict[str, Any]:
         _log.debug("Invalid dependency declaration for %s", name, exc_info=True)
         return {"pip_dependencies": [], "python_dependencies_declared": True,
                 "external_dependencies": [], "required_env": [], "dependencies_installed": False}
+    if not run_checks and setup["external_dependencies"]:  # not looked up, so not reported as in place
+        return {**setup, "dependencies_installed": False}
     try:
         python_ready = not inputs or pm.venv_is_current(**inputs)
     except Exception:
@@ -332,12 +336,58 @@ def _memory_provider_status(row: dict[str, Any], setup: dict[str, Any], configur
     return "ready" if row["available"] else "unavailable"
 
 
-def _discover_memory_provider_statuses() -> list[dict[str, Any]]:
+def _active_memory_provider_name() -> str:
     from hermes_cli.config import load_config
-    discovered: dict[str, dict[str, Any]] = {}
-    try:
-        from plugins.memory import discover_memory_providers
+    mem = load_config().get("memory")
+    return _normalize_memory_provider_name(mem.get("provider")) if isinstance(mem, dict) else ""
 
+
+def _missing_memory_provider(name: str) -> dict[str, Any]:
+    return {"name": name, "description": "Configured provider was not found.", "available": False, "missing": True}
+
+
+def _evaluated_status_row(row: dict[str, Any]) -> dict[str, Any]:
+    """The status row of one provider, loaded and with its dependency checks run."""
+    name, missing = row["name"], row["missing"]
+    provider = None if missing else _load_memory_provider(name)
+    setup = _memory_provider_setup_info(name)
+    configured = False if missing else _memory_provider_is_configured(name, provider)
+    schema_fields = [] if missing else _normalize_memory_provider_schema(name, provider)
+    return {
+        "name": name,
+        "description": row["description"],
+        "available": row["available"],
+        "configured": configured,
+        "status": _memory_provider_status(row, setup, configured, schema_fields),
+        "setup": setup,
+    }
+
+
+def _not_loaded_status_row(row: dict[str, Any]) -> dict[str, Any]:
+    """The status row of a provider that is not turned on, from its manifest alone. ``not_loaded`` says
+    that ``available``, ``configured`` and ``setup.dependencies_installed`` were not looked up: the
+    provider's settings route answers those once the user opens it."""
+    from plugins.memory import memory_provider_turned_off
+
+    name = row["name"]
+    return {
+        "name": name,
+        "description": row["description"],
+        "available": False,
+        "configured": False,
+        "status": "unavailable" if memory_provider_turned_off(name) else "needs_config",
+        "setup": _memory_provider_setup_info(name, run_checks=False),
+        "not_loaded": True,
+    }
+
+
+def _discover_memory_provider_statuses() -> list[dict[str, Any]]:
+    discovered: dict[str, dict[str, Any]] = {}
+    not_loaded: frozenset[str] = frozenset()
+    try:
+        from plugins.memory import discover_memory_providers, memory_providers_not_turned_on
+
+        not_loaded = memory_providers_not_turned_on()
         for name, description, available in discover_memory_providers():
             discovered[str(name)] = {
                 "name": str(name),
@@ -348,39 +398,37 @@ def _discover_memory_provider_statuses() -> list[dict[str, Any]]:
     except Exception:
         _log.exception("discover_memory_providers failed")
 
-    mem = load_config().get("memory")
-    active = _normalize_memory_provider_name(mem.get("provider")) if isinstance(mem, dict) else ""
+    active = _active_memory_provider_name()
     if active and active not in discovered:
-        discovered[active] = {
-            "name": active,
-            "description": "Configured provider was not found.",
-            "available": False,
-            "missing": True,
-        }
+        discovered[active] = _missing_memory_provider(active)
+    return [_not_loaded_status_row(discovered[name]) if name in not_loaded else _evaluated_status_row(discovered[name])
+            for name in sorted(discovered)]
 
-    providers: list[dict[str, Any]] = []
-    for name in sorted(discovered):
-        row = discovered[name]
-        missing = row["missing"]
-        provider = None if missing else _load_memory_provider(name)
-        setup = _memory_provider_setup_info(name)
-        configured = False if missing else _memory_provider_is_configured(name, provider)
-        schema_fields = [] if missing else _normalize_memory_provider_schema(name, provider)
-        providers.append({
-            "name": name,
-            "description": row["description"],
-            "available": row["available"],
-            "configured": configured,
-            "status": _memory_provider_status(row, setup, configured, schema_fields),
-            "setup": setup,
-        })
-    return providers
+
+def _named_memory_provider_status(name: str) -> Optional[dict[str, Any]]:
+    """The status row of the one provider the user named, loaded whether or not it is turned on yet (one
+    in ``plugins.disabled`` still is not); None when nothing by that name is installed or configured."""
+    from plugins.memory import find_provider_dir, list_memory_provider_names
+    from plugins.plugin_loader import probe_availability, read_plugin_description
+
+    if name not in list_memory_provider_names():
+        return _evaluated_status_row(_missing_memory_provider(name)) if name == _active_memory_provider_name() else None
+    provider_dir = find_provider_dir(name)
+    return _evaluated_status_row({
+        "name": name,
+        "description": str(read_plugin_description(provider_dir) or "") if provider_dir else "",
+        "available": bool(probe_availability(lambda: _load_memory_provider(name))),
+        "missing": False,
+    })
 
 
 def _require_memory_provider_ready(name: str) -> None:
     if not name:
         return
-    row = next((r for r in _discover_memory_provider_statuses() if r["name"] == name), None)
+    from plugins.memory import parked_provider_notice
+    if notice := parked_provider_notice(name):  # no setting makes it ready: name the way back on
+        raise HTTPException(status_code=400, detail=notice)
+    row = _named_memory_provider_status(name)
     if row is None:
         raise HTTPException(status_code=400, detail=f"Unknown memory provider '{name}'.")
     if row["status"] != "ready":

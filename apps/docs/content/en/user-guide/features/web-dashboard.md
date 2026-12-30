@@ -31,7 +31,7 @@ For remote sign-in on new setups, use [Webapp Authentication](./webapp-auth.md) 
 hermes dashboard
 ```
 
-This starts a local web server and opens `http://127.0.0.1:9119` in your browser. The dashboard runs entirely on your machine — no data leaves localhost.
+This starts a local web server and opens `http://127.0.0.1:9119` in your browser. The dashboard itself is served from your machine; chats, the agent and its tools still contact the model providers and services you configured.
 
 On a loopback address the dashboard's pages never carry its session token, so another account on the machine (or a sandbox that can reach this port) cannot read it from `http://127.0.0.1:9119`. `hermes dashboard` instead prints a one-use link (valid for 60 seconds) and opens it in your browser; on macOS, the BSDs and WSL it opens the link through a page only you can read, or you open the printed link yourself. The link is printed only to a terminal: when the output goes to a log or a pipe (a service manager), the dashboard prints only a reminder to run `hermes dashboard` in a terminal. The link signs that browser tab in, and reloading the tab keeps working. A tab opened by typing the address, or a tab left open across a dashboard restart, asks you to run `hermes dashboard` again: with a dashboard already running, that command prints a new link for it (valid for 30 seconds). Scripts that read the token from the page must provision it instead with `HERMES_DASHBOARD_SESSION_TOKEN`, and `hermes serve` no longer serves a token page at `/`.
 
@@ -466,7 +466,7 @@ Creating a shell hook (note the consent checkbox and the run-arbitrary-commands 
 ![New shell hook modal](/img/dashboard/admin-hook-create.png)
 
 :::warning[Security]
-The web dashboard reads and writes your `.env` file, which contains API keys and secrets. It binds to `127.0.0.1` by default — only accessible from your local machine, with no login required. Binding to any non-loopback address (including `0.0.0.0`) engages the [sign-in gate](./webapp-auth.md): the server refuses to start until an auth provider (Nous Portal OAuth, username/password, or OIDC) is configured.
+The web dashboard reads and writes your `.env` file, which contains API keys and secrets, and a signed-in browser can run commands as the OS user Hermes runs as. That holds even when `terminal.backend` sends the agent's own commands to a container or another host, because the dashboard can change that setting and create shell hooks, which run on the Hermes host. It binds to `127.0.0.1` by default — only accessible from your local machine, with no login required. Binding to any non-loopback address (including `0.0.0.0`) engages the [sign-in gate](./webapp-auth.md): the server refuses to start until an auth provider (Nous Portal OAuth, username/password, or OIDC) is configured. Signing in does not limit what a person can do afterwards, so never run a dashboard that other machines can reach as `root`.
 :::
 
 ## Reporting dashboard background services
@@ -1006,7 +1006,7 @@ same auth gate as the rest of `/api/`.
 | `GET /api/credentials/pool` | List pooled rotation keys (redacted) |
 | `POST /api/credentials/pool` | Add a key. Body: `{provider, api_key, label?}` |
 | `DELETE /api/credentials/pool/{provider}/{index}` | Remove a key (1-based index) |
-| `GET /api/memory` | Active provider + available providers + built-in file sizes |
+| `GET /api/memory` | Active provider + installed providers + built-in file sizes. A provider that is not turned on has `not_loaded: true`: its readiness was not looked up |
 | `PUT /api/memory/provider` | Select a provider (empty = built-in only) |
 | `POST /api/memory/reset` | Reset built-in memory. Body: `{target: all\|memory\|user}` |
 | `POST /api/gateway/start` · `/stop` · `/restart` | Gateway lifecycle (backgrounded) |
@@ -1088,6 +1088,13 @@ gateway it starts (that gateway outlives the dev session). Only a connection tha
 renderer's Origin to a backend Desktop did not start (for example a remote backend you start
 yourself and reach directly) needs that backend started with `HERMES_DESKTOP_DEV_SERVER` set to the
 build's renderer URL.
+
+## Showing the dashboard in a frame
+
+The dashboard's pages and its sign-in page load in an `<iframe>` only on their own origin (the same
+scheme, host and port). A proxy that serves the dashboard under a path of its own site, such as Home
+Assistant ingress, keeps working. A portal on another host or port cannot embed the dashboard: link
+to it instead, or serve both from one origin. The Webapp's page allows no frame at all.
 
 ## Development
 

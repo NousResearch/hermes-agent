@@ -289,7 +289,7 @@ def test_refusal_in_a_failed_response_body_ends_the_turn_the_same_way(agent):
     response = SimpleNamespace(status="failed", error={"code": "invalid_request_error", "message": ENDPOINT_400})
     verdict = check_api_response(
         agent, response=response, _retry=None, thinking_spinner=None, messages=[{"role": "user", "content": "hi"}],
-        api_messages=[], api_kwargs=kwargs, active_system_prompt="", conversation_history=None, finish_reason=None,
+        api_kwargs=kwargs, conversation_history=None, finish_reason=None,
         retry_count=0, max_retries=3, compression_attempts=0, max_compression_attempts=3,
         length_continue_retries=0, truncated_response_parts=[], truncated_tool_call_retries=0,
         current_turn_user_idx=0, api_call_count=1, api_request_id="r", api_start_time=0.0,

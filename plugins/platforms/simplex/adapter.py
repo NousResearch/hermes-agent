@@ -792,18 +792,23 @@ class SimplexAdapter(BasePlatformAdapter):
             thumb.save(buf, "JPEG", quality=70)
             thumb_uri = _THUMB_URI_PREFIX + base64.b64encode(buf.getvalue()).decode()
         except ImportError:
+            converted, png_path = png_path, file_path  # the original goes out unless the conversion works
             try:
+                from terminal_backends.local import hermes_subprocess_env
+                env = hermes_subprocess_env()  # a third-party tool: never Hermes' credentials
+                env["HOME"] = os.environ.get("HOME") or env["HERMES_REAL_HOME"]  # its own config lives there
                 if needs_png:
-                    subprocess.run(["convert", file_path, png_path],
+                    subprocess.run(["convert", file_path, converted], env=env,
                                    check=True, capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+                    png_path = converted
                 with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
                     tmp_path = tmp.name
-                subprocess.run(["convert", file_path, "-resize", "128x128", "-quality", "70", tmp_path],
+                subprocess.run(["convert", file_path, "-resize", "128x128", "-quality", "70", tmp_path], env=env,
                                check=True, capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
                 with open(tmp_path, "rb") as f:
                     thumb_uri = _THUMB_URI_PREFIX + base64.b64encode(f.read()).decode()
                 os.remove(tmp_path)
-            except (FileNotFoundError, subprocess.SubprocessError) as exc:
+            except (Exception, SystemExit) as exc:  # health: allow BLE001 -- the image still goes out (a config backend outage is a SystemExit)
                 logger.warning("SimpleX: image conversion unavailable: %s", exc)
         return png_path, thumb_uri
 

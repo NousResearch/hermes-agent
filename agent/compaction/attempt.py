@@ -701,11 +701,15 @@ class RefillWatch:
     def note_over_threshold(self, tokens: int, threshold: int, window: int = 0) -> None:
         """A threshold crossing at ``tokens``; score the compaction it would replace (once).
 
-        A crossing at or past the whole context ``window`` lifts the pause: the request can no longer be
-        sent as is, and a provider that truncates silently never rejects it, so nothing else would start
-        recovery. Pausing is only safe while the request still fits."""
+        A crossing at or past the whole context ``window`` never leaves the pause tripped, whether it was
+        tripped earlier or by this very crossing: the request can no longer be sent as is, and a provider
+        that truncates silently never rejects it, so nothing else would start recovery. Pausing is only
+        safe while the request still fits."""
+        self._score_crossing(tokens, threshold)
         if self.tripped and window > 0 and tokens >= window:
             self.strikes, self.tripped, self.warned = 0, False, False
+
+    def _score_crossing(self, tokens: int, threshold: int) -> None:
         if not self._armed:
             return
         self._armed = False
@@ -1287,7 +1291,7 @@ def summary_view(
         return plan
     from session_rules.tool_result_pairing import calls_for_rows
 
-    calls = calls_for_rows(originals)
+    calls = calls_for_rows(originals, for_summary=True)
     view = plan.copy()
     for i in range(len(plan))[start:end]:
         if originals[i].get("role") == "tool" and calls[i][0] not in _SUMMARY_KEEPS_PRUNED_FORM:

@@ -58,6 +58,11 @@ export const esApproval: Partial<ApprovalCopy> = {
     title: '¿Permitir este cambio en el archivo?',
     partial: 'Este cambio es demasiado largo para mostrarlo completo: falta la parte central.'
   },
+  spend: {
+    title: '¿Iniciar este vídeo de pago?',
+    timedOutSystemLine:
+      'La aprobación caducó: el vídeo no se inició y no se cobró nada. Pide a Hermes que lo intente de nuevo si aún lo quieres.'
+  },
   schedule: {
     title: '¿Programar esta tarea?',
     allowSession: 'Permitir en este chat',

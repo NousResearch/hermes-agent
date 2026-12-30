@@ -508,8 +508,8 @@ class TestRunTurn:
         """When codex stderr has content (non-OAuth), the tail gets attached
         to the user-facing error so config/provider problems are debuggable
         instead of just 'Internal error'. Credential-shaped values in stderr
-        are redacted via agent.redact(force=True); web-URL query params pass
-        through (see fix(redact): pass web URLs through unchanged)."""
+        are redacted via agent.redact(force=True), credential-named URL query
+        params included: nobody opens a URL from this error text."""
         client = FakeClient()
         client.set_stderr_tail([
             "ERROR: provider auth failed",
@@ -530,10 +530,40 @@ class TestRunTurn:
         assert "Internal error" in r.error
         # Stderr tail attached
         assert "provider auth failed" in r.error
+        assert "querysecret12345" not in r.error
         # Credential-shaped values still redacted (sk- prefix + Bearer header)
         assert "sk-live-deadbeefdeadbeef" not in r.error
         # Non-OAuth → should NOT retire (subprocess JSON-RPC is still healthy).
         assert r.should_retire is False
+
+    @pytest.mark.parametrize("stderr", [[], ["provider request failed"]], ids=["no-stderr", "stderr"])
+    @pytest.mark.parametrize("secret_text", [
+        "Authorization: Bearer {}", "url https://api.example.com/v1?api_key={}", "url https://user:{}@api.example.com/v1",
+    ], ids=["bearer", "query", "userinfo"])
+    @pytest.mark.parametrize("failure", ["turn/start", "thread/start", "turn/completed"])
+    def test_credentials_in_the_error_message_are_masked(self, failure, secret_text, stderr):
+        """The JSON-RPC message gets the same masking as the stderr tail, with or without one."""
+        from agent.transports.codex_app_server import CodexAppServerError
+
+        secret = "opaque7Kq2vXw9Tn8bLm3"
+        message = "upstream failed: " + secret_text.format(secret)
+        client = FakeClient()
+        client.set_stderr_tail([*stderr, *(secret_text.format(secret) for _ in stderr)])
+
+        def handler(method, params):
+            if method == failure:
+                raise CodexAppServerError(code=-32603, message=message)
+            return {"thread": {"id": "t"}, "activePermissionProfile": {"id": "x"}}
+
+        if failure != "turn/completed":
+            client._request_handler = handler
+        else:
+            client.queue_notification("turn/completed", threadId="t",
+                                      turn={"id": "tu1", "status": "failed", "error": {"message": message}})
+        r = make_session(client).run_turn("hi", turn_timeout=2.0)
+        assert "upstream failed" in r.error
+        assert ("codex stderr" in r.error) is bool(stderr)
+        assert secret not in r.error
 
     def test_turn_start_timeout_attaches_redacted_stderr_tail(self):
         """A non-OAuth TimeoutError on turn/start surfaces with codex stderr

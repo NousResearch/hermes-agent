@@ -43,7 +43,7 @@ Each family keeps its selection and each backend's own settings in config.yaml:
 - `web`: `web.backend` and `web.<name>`
 - `browser`: `browser.cloud_provider` and `browser.<name>`
 
-`list` and `section` answer for `delegation` only; an unsupported family raises `ValueError`.
+`list`, `section` and `task_choices` answer for `delegation` only; an unsupported family raises `ValueError`.
 Every write goes to the active profile's config.yaml in one locked transaction and raises
 `PermissionError` on a package-manager-managed install. Outside `delegation`, changing a value
 the administrator pins raises it too. A key Remote Config locks refuses the whole write.
@@ -105,6 +105,24 @@ Backends.section(family: str) -> Mapping[str, Json]
 ```
 
 See [`Json`](./hook-types.md#json).
+
+### Backends.task_choices [#backends-task-choices]
+
+The per-task choices a new session's `delegate_task` offers the model, for a plugin's own form.
+
+Read from the serving profile's current configuration, whichever plugin provides the backend, and
+never its settings. A running chat keeps the choices its tools were built with. Empty when the
+selected backend offers none (`default` never does), cannot run here or fails to answer.
+
+This loads no plugin. A dashboard process may not have loaded the profile's plugins yet: then
+the answer is empty, and `list` lacks the name `selected` returns. Hermes releases without
+this call lack the method: check `hasattr(services.backends, "task_choices")`.
+
+```python
+Backends.task_choices(family: str = 'delegation') -> tuple[TaskChoice, ...]
+```
+
+See [`TaskChoice`](./services.md#task-choice).
 
 ### Backends.config [#backends-config]
 
@@ -1799,6 +1817,19 @@ Remove the key.
 
 ```python
 StateService.delete(key: str) -> None
+```
+
+## TaskChoice [#task-choice]
+
+One `delegate_task` per-task field with a fixed set of values, as the model is offered it.
+
+`parameter` is the field to set, such as `option`. `values` are what it accepts, in the
+backend's order. `description` is the text the model reads for that field.
+
+`from hermes_sdk import TaskChoice` or `from hermes_sdk.services import TaskChoice`
+
+```python
+TaskChoice(parameter: str, values: tuple[str, ...], description: str = '')
 ```
 
 ## ToolsService [#tools-service]

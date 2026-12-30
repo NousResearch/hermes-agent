@@ -382,7 +382,6 @@ def typed_summary_messages(
     pending: dict[ToolPosition, dict[str, Any]] = {}
 
     def _text(role: str, text: str) -> None:
-        pending.clear()
         if not text.strip():
             return
         if out and out[-1]["role"] == role and not out[-1].get("tool_calls"):
@@ -391,6 +390,7 @@ def typed_summary_messages(
             out.append({"role": role, "content": text})
 
     def _gap(first: int, last: int) -> None:
+        pending.clear()
         elided = sum(len(r) for r in records[first:last])
         _text("assistant", records_elided_marker(first + 1, last, elided, recovery_hint))
 
@@ -400,6 +400,8 @@ def typed_summary_messages(
             _gap(cursor, start)
         for index, (msg, record) in enumerate(zip(turns[start:start + len(shown)], shown), start):
             role = msg.get("role")
+            if role != "tool":
+                pending.clear()
             if role == "user":
                 body = record.removeprefix("[USER]: ")
                 if is_real_user(msg):
@@ -411,7 +413,6 @@ def typed_summary_messages(
                 result["content"] = record.split("]: ", 1)[1] if record.startswith("[TOOL RESULT") else record
             # A record the sampler cut stays text: rebuilding its calls would undo the input cap.
             elif role == "assistant" and record == records[index] and any(isinstance(tc, dict) for tc in msg.get("tool_calls") or ()):
-                pending.clear()
                 text = record.removeprefix("[ASSISTANT]: ").rsplit("\n[Tool calls:\n", 1)[0]
                 calls: list[dict[str, Any]] = []
                 for n, tc in enumerate(msg["tool_calls"]):

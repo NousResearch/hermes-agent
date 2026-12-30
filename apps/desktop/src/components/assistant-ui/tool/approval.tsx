@@ -50,8 +50,8 @@ import {
   type ApprovalJob,
   type ApprovalRequest,
   clearApprovalRequest,
-  isCommandApproval,
   isScheduleApproval,
+  isSpendApproval,
   isTurnApproval,
   networkTarget,
   networkTargetName,
@@ -368,7 +368,7 @@ function ApprovalEffectLines({ effect }: { effect?: ApprovalEffect }) {
 }
 
 const ApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
-  if (!isScheduleApproval(request) && !isCommandApproval(request)) {
+  if (!isTurnApproval(request)) {
     return <AccessApprovalCard position={position} request={request} stack={stack} total={total} />
   }
 
@@ -687,7 +687,7 @@ interface TurnCardView {
 }
 
 // One card for the turn's own approvals; each kind supplies only its words and body.
-const TURN_CARD_VIEWS: Record<'command' | 'fileEdit' | 'schedule', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> = {
+const TURN_CARD_VIEWS: Record<'command' | 'fileEdit' | 'schedule' | 'spend', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> = {
   command: (request, copy) => {
     const command = request.command.trim()
     const showsDescription = !command || SYNTHETIC_COMMAND_RE.test(command)
@@ -737,11 +737,17 @@ const TURN_CARD_VIEWS: Record<'command' | 'fileEdit' | 'schedule', (request: App
     alwaysDescription: copy.schedule.alwaysDescription,
     alwaysPreview: '',
     denyInMenu: false
+  }),
+  // One paid job: its description is the price and what it buys. Only once / deny are offered.
+  spend: (request, copy) => ({
+    ...TURN_CARD_VIEWS.schedule(request, copy),
+    icon: 'credit-card',
+    title: copy.spend.title
   })
 }
 
 const turnCardKind = (request: ApprovalRequest): keyof typeof TURN_CARD_VIEWS =>
-  isScheduleApproval(request) ? 'schedule' : request.fileDiff ? 'fileEdit' : 'command'
+  isScheduleApproval(request) ? 'schedule' : isSpendApproval(request) ? 'spend' : request.fileDiff ? 'fileEdit' : 'command'
 
 /** The file a card asks to write and what changes in it. Lines wrap: they are read, not skimmed. */
 function ApprovalFileChange({ change }: { change?: ApprovalFileDiff }) {
@@ -857,7 +863,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
     <article
       aria-hidden={!present || undefined}
       className="min-w-0"
-      data-approval-kind={kind === 'schedule' ? 'schedule' : undefined}
+      data-approval-kind={kind === 'schedule' || kind === 'spend' ? kind : undefined}
       data-request-id={request.requestId}
       data-slot="tool-approval-card"
       inert={!present}

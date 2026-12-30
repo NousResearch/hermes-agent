@@ -693,7 +693,8 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
   are present, keeping the live canary head and APT pool).
 - **Status:** when the build finishes, `stable-release.yml`'s `notify-canary-discord` job posts
   one ✅ or ❌ line linking the run to the Discord channel behind the `DISCORD_WEBHOOK_URL` secret
-  (environment `trusted-automation`). A cancelled run posts nothing.
+  (environment `trusted-automation`). A cancelled run posts nothing, and
+  neither does a re-run or retry of a canary already reported: one message per canary.
 - **Manual:** `gh workflow run canary-release.yml` (on `main`).
 
 ### Canary E2E

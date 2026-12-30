@@ -5,6 +5,8 @@ import type { SessionInfo } from '@/types/hermes'
 
 import {
   branchLaneId,
+  isDetachedSession,
+  isDetachedToHome,
   NO_PROJECT_ID,
   reconcileEnteredProjectSessions,
   type SessionOwnerKey,
@@ -13,8 +15,10 @@ import {
   type SidebarWorkspaceTree
 } from './workspace-groups'
 
-/** The folder a row from another gateway files under: its repo root, else its cwd, else none (Home). */
-const rowAnchor = (session: SessionInfo): string => (session.git_repo_root || '').trim() || (session.cwd || '').trim()
+/** The folder a row from another gateway files under: its repo root, else its cwd, else none (Home).
+ *  A detached row is Home's whatever folder it keeps. */
+const rowAnchor = (session: SessionInfo): string =>
+  isDetachedSession(session) ? '' : (session.git_repo_root || '').trim() || (session.cwd || '').trim()
 
 const basename = (path: string): string =>
   path
@@ -265,19 +269,23 @@ export function rowsForProjectOwner(
   return rows.filter(session => foreignOwner(session) === owner)
 }
 
-/** The live rows the entered project overlays: its owner's rows plus its overview previews. */
+/** The live rows the entered project overlays: its owner's rows plus its overview previews, minus the
+ *  detached chats Home lists. Those keep their folder, so the lanes would place them by path. */
 export function enteredProjectLiveRows(
   project: SidebarProjectTree | undefined,
   live: SessionInfo[],
-  owners: { foreignOwner: (session: SessionInfo) => null | string; ownerKey: SessionOwnerKey }
+  owners: { foreignOwner: (session: SessionInfo) => null | string; ownerKey: SessionOwnerKey },
+  projectOwners: ReadonlyMap<string, string>
 ): SessionInfo[] {
   if (!project) {
     return live
   }
 
-  return reconcileEnteredProjectSessions(
+  const rows = reconcileEnteredProjectSessions(
     rowsForProjectOwner(project, live, owners.foreignOwner),
     project.previewSessions,
     owners.ownerKey
   )
+
+  return project.isNoProject ? rows : rows.filter(session => !isDetachedToHome(session, projectOwners))
 }

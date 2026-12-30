@@ -1130,6 +1130,10 @@ describe('overlayLiveLanes', () => {
 
     expect(overlayLiveLanes(app, [detached])).toBe(app)
     expect(overlayLiveLanes(homeNode([]), [detached]).repos[0].groups[0].sessions.map(s => s.id)).toEqual(['detached'])
+
+    // Detached since the tree was read: Home leaves it to the owner the tree names, so its lane keeps it.
+    const stale = overlayLiveLanes(app, [detached], new Set(), new Map([['detached', '/www/app']]))
+    expect(stale.repos[0].groups.flatMap(group => group.sessions).map(s => s.id)).toEqual(['detached'])
   })
 
   it('lists a cwd-carrying chat the snapshot filed in Home (#139909)', () => {

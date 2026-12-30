@@ -68,13 +68,14 @@ afterEach(() => {
 })
 
 function renderEntered(project: SidebarProjectTree, tree: SidebarProjectTree[], live: SessionInfo[]) {
-  const liveSessions = enteredProjectLiveRows(project, live, owners)
+  const projectOwners = projectOwnerBySessionId(tree)
+  const liveSessions = enteredProjectLiveRows(project, live, owners, projectOwners)
 
   render(
     <SidebarProvider>
       <EnteredProjectContent
         liveSessions={liveSessions}
-        project={overlayLiveLanes(project, liveSessions, new Set(), projectOwnerBySessionId(tree), ownerKey)}
+        project={overlayLiveLanes(project, liveSessions, new Set(), projectOwners, ownerKey)}
         renderRows={sessions => sessions.map(session => <span key={session.id}>{session.title}</span>)}
       />
     </SidebarProvider>

@@ -665,6 +665,10 @@ function ownerOf(owners: ReadonlyMap<string, string>, session: SessionInfo): str
   return undefined
 }
 
+/** A detached row Home lists: not one the tree still files in a project (detached since it was read). */
+export const isDetachedToHome = (session: SessionInfo, owners: ReadonlyMap<string, string>): boolean =>
+  isDetachedSession(session) && (ownerOf(owners, session) ?? NO_PROJECT_ID) === NO_PROJECT_ID
+
 /** Rows minus any that repeat an earlier row's conversation (first wins). */
 function uniqueConversations(rows: SessionInfo[], ownerKey?: SessionOwnerKey): SessionInfo[] {
   const seen = new Set<string>()

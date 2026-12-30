@@ -59,6 +59,17 @@ describe('withGatewayProjectRows', () => {
     expect(withGatewayProjectRows([home], [rows[0]], foreign, label)[0]).toBe(home)
   })
 
+  it('files a detached chat in Home, not under the folder it keeps', () => {
+    const detached = { connection_id: 'homelab', cwd: '/srv/app', project_id: '' }
+    const out = [
+      makeSessionInfo({ ...detached, id: 'lab-out' }),
+      makeSessionInfo({ ...detached, git_repo_root: '/srv/app', id: 'lab-repo-out' })
+    ]
+    const tree = withGatewayProjectRows([home], [rows[0], rows[2], ...out], foreign, label)
+
+    expect(owned(tree)).toEqual({ Home: ['lab-out', 'lab-repo-out', 'local-1'], app: ['lab-app'] })
+  })
+
   it('adds a Home bucket when the serving gateway has none', () => {
     const tree = withGatewayProjectRows([], [rows[1]], foreign, label)
 

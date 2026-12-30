@@ -12,8 +12,6 @@ import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, u
 import { flushSync } from 'react-dom'
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown'
 
-import { requestComposerFocus, requestComposerInsertRefs } from '@/app/chat/composer/focus'
-import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { HERMES_PATHS_MIME } from '@/app/chat/hooks/use-composer-actions'
 import { RichCodeBlock } from '@/components/assistant-ui/embeds'
 import { CodeEditor } from '@/components/chat/code-editor'
@@ -41,7 +39,6 @@ import {
 import { ExternalLink } from '@/lib/external-link'
 import { Check, Pencil, X } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
-import { isComposerChord } from '@/lib/keybinds/chords'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { shikiLanguageForFilename, wrapsLongLines } from '@/lib/markdown-code'
@@ -67,14 +64,16 @@ import {
 } from '@/store/preview'
 import { previewDraft, resumablePreviewEditor, setPreviewDraft } from '@/store/preview-edit'
 import { previewFileMachine } from '@/store/preview-ownership'
-import { $connection, $currentCwd } from '@/store/session'
+import { $connection } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
+import { EditorSelectionToChat } from './editor-selection-to-chat'
 import { DiskConflictNotice, type DiskText, fileEditScopeKey, lostBytes, useDiskConflict } from './preview-disk-conflict'
 import { usePreviewEditKey } from './preview-edit-key'
 import { resolveBinaryPreviewDataUrl } from './preview-file-watch'
 import { useLeaveEdit } from './preview-leave-edit'
+import { type LineSelection, useLineSelection } from './preview-line-selection'
 import { MarkdownSpan } from './preview-math'
 import { type SaveRequest, useQueuedSave } from './preview-queued-save'
 import { EditorPlaceBox, editorStart, readingPlace, type ReadingPlace, RestoreReadingPlace } from './preview-reading-place'
@@ -669,11 +668,6 @@ function SaveError({ reason }: { reason: null | string }) {
   ) : null
 }
 
-interface LineSelection {
-  end: number
-  start: number
-}
-
 function startLineDrag(event: ReactDragEvent<HTMLElement>, filePath: string, { end, start }: LineSelection) {
   const lineEnd = end > start ? end : undefined
   const label = lineEnd ? `${filePath}:${start}-${end}` : `${filePath}:${start}`
@@ -686,9 +680,14 @@ function startLineDrag(event: ReactDragEvent<HTMLElement>, filePath: string, { e
 /** Windowed, syntax-highlighted source. The gutter's line selection produces a
  *  `path:line` composer ref, so it is inert without a `filePath` (artifact
  *  content has no path to reference lines against). */
-export function SourceView({ filePath, language, text }: { filePath?: string; language: string; text: string }) {
+export function SourceView({ filePath, language, tabId = '', text }: {
+  filePath?: string
+  language: string
+  tabId?: string
+  text: string
+}) {
   const { t } = useI18n()
-  const [selection, setSelection] = useState<LineSelection | null>(null)
+  const { clickLines, rootRef, selection } = useLineSelection(filePath, text, tabId)
   const inSelection = (line: number) => selection != null && line >= selection.start && line <= selection.end
 
   const handleLineClick = (event: ReactMouseEvent, line: number) => {
@@ -697,18 +696,18 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
     }
 
     if (event.shiftKey && selection) {
-      setSelection({ end: Math.max(selection.end, line), start: Math.min(selection.start, line) })
+      clickLines({ end: Math.max(selection.end, line), start: Math.min(selection.start, line) })
 
       return
     }
 
     if (selection?.start === line && selection.end === line) {
-      setSelection(null)
+      clickLines(null)
 
       return
     }
 
-    setSelection({ end: line, start: line })
+    clickLines({ end: line, start: line })
   }
 
   const handleDragStart = (event: ReactDragEvent<HTMLElement>, line: number) => {
@@ -718,40 +717,6 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
     startLineDrag(event, filePath, inSelection(line) && selection ? selection : { end: line, start: line })
   }
-
-  // ⌘/Ctrl+L with a line selection drops the same `@line:path:start-end` ref the
-  // gutter drag produces — so the keyboard path mirrors dragging the lines into
-  // the composer. Capture-phase + stopPropagation so it beats the terminal's
-  // global ⌘L handler (which would otherwise grab the native text selection).
-  useEffect(() => {
-    if (!selection || !filePath) {
-      return
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isComposerChord(event)) {
-        return
-      }
-
-      const lineEnd = selection.end > selection.start ? selection.end : undefined
-      const ref = droppedFileInlineRef({ line: selection.start, lineEnd, path: filePath }, $currentCwd.get())
-
-      if (!ref) {
-        return
-      }
-
-      event.preventDefault()
-      event.stopPropagation()
-      // Insert into and focus the SAME composer — 'active' — so a tile that owns
-      // focus keeps it instead of the ref landing in a tile but main stealing focus.
-      requestComposerInsertRefs([ref])
-      requestComposerFocus('active')
-    }
-
-    window.addEventListener('keydown', onKeyDown, { capture: true })
-
-    return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
-  }, [filePath, selection])
 
   const renderGutterCell = (line: number) => {
     const selected = inSelection(line)
@@ -771,6 +736,8 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
         key={line}
         onClick={event => handleLineClick(event, line)}
         onDragStart={event => handleDragStart(event, line)}
+        // Shift-click extends the clicked lines, not the page's text selection.
+        onMouseDown={event => event.shiftKey && event.preventDefault()}
         title={filePath ? t.preview.sourceLineTitle : undefined}
       >
         {line}
@@ -780,7 +747,11 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
   const Body = wrapsLongLines(language) ? WrappedSource : ScrollingSource
 
-  return <Body language={language} renderGutterCell={renderGutterCell} text={text} theme={SHIKI_THEME} />
+  return (
+    <div className="contents" ref={rootRef}>
+      <Body language={language} renderGutterCell={renderGutterCell} text={text} theme={SHIKI_THEME} />
+    </div>
+  )
 }
 
 /** Code: every row is one fixed-height line, scrolled sideways when long. */
@@ -1526,6 +1497,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         <DiskConflictNotice conflict={conflict} onDiscard={discardAndReload} onKeepBoth={keepBoth} onOverwrite={() => void saveEdit({ force: true, stayOpen: stayOpenRef.current })} />
         <SaveError reason={saveError} />
         <EditorPlaceBox place={placeRef}>
+          <EditorSelectionToChat conflict={conflict !== null} dirty={dirty} filePath={filePath} tabId={tabId}>
           <CodeEditor
             apiRef={editorRef}
             filePath={filePath}
@@ -1538,6 +1510,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
             startAt={editorStart(placeRef)}
             wrap={wrapsLongLines(sourceLanguage)}
           />
+          </EditorSelectionToChat>
         </EditorPlaceBox>
         {leaveEdit.question}
       </div>
@@ -1690,11 +1663,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
                 showLineNumbers
               />
             ) : (
-              <SourceView
-                filePath={filePath}
-                language={sourceLanguage}
-                text={state.text}
-              />
+              <SourceView filePath={filePath} language={sourceLanguage} tabId={tabId} text={state.text} />
             )}
           </div>
         )}

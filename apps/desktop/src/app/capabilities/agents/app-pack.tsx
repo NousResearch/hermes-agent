@@ -299,6 +299,47 @@ function SetupDetails({ primary, children }: { primary: boolean; children: React
   )
 }
 
+/** A key without a title of its own goes by its variable. */
+function ItemName({ item }: { item: AppPackDependency }) {
+  const title = itemTitle(item)
+  return item.kind === 'env' && title === item.name ? <code dir="ltr">{title}</code> : title
+}
+
+/** What an item needs, costs and may do. */
+function Facts({ item }: { item: AppPackDependency }) {
+  const c = useAppPackCopy()
+  const { t } = useI18n()
+  const names = item.requiresEnv?.length ? item.requiresEnv : item.kind === 'env' ? [] : item.missingEnv
+  return (
+    <>
+      {item.scope && <p>{c[item.scope]}</p>}
+      {names && names.length > 0 && (
+        <p>
+          {t.catalog.requires} <code dir="ltr">{names.join(', ')}</code>
+        </p>
+      )}
+      {item.cost ? <p>{item.cost}</p> : item.kind === 'plugin' && item.status !== 'recalled' && <p>{c.charges}</p>}
+      {item.pendingCapabilities && item.pendingCapabilities.length > 0 && (
+        <code>{item.pendingCapabilities.join(', ')}</code>
+      )}
+    </>
+  )
+}
+
+function PluginDetails({ item }: { item: AppPackDependency }) {
+  const c = useAppPackCopy()
+  return (
+    <details className="app-pack-details">
+      <summary>
+        {c.pluginDetails}
+        <span className="sr-only"> · {itemTitle(item)}</span>
+        <ChevronDown aria-hidden className="size-3" />
+      </summary>
+      <p>{item.description}</p>
+    </details>
+  )
+}
+
 interface PackState {
   /** The copy this belongs to. What another copy left open or failed is not shown on this one. */
   copy: string
@@ -690,7 +731,6 @@ export function useAppPack({
   /** One item's setup on this copy. */
   function card(item: AppPackDependency) {
     const key = keyOf(item)
-    const names = item.requiresEnv?.length ? item.requiresEnv : item.kind === 'env' ? [] : item.missingEnv
     // It can fill a screen, so it comes last and closed.
     const long = item.kind === 'plugin' && (item.description?.length ?? 0) > 160
     const editable = valid && !failed && item.status === 'ready' && (item.kind === 'env' || item.kind === 'plugin')
@@ -700,22 +740,11 @@ export function useAppPack({
         end={renderStateChip(item)}
         key={credentialKey(item)}
         logo={item.kind === 'plugin' ? pluginLogo(item.name) : undefined}
-        title={
-          item.kind === 'env' && itemTitle(item) === item.name ? <code dir="ltr">{item.name}</code> : itemTitle(item)
-        }
+        title={<ItemName item={item} />}
         type={item.kind}
       >
         {!long && item.description && <p>{item.description}</p>}
-        {item.scope && <p>{c[item.scope]}</p>}
-        {names && names.length > 0 && (
-          <p>
-            {t.catalog.requires} <code dir="ltr">{names.join(', ')}</code>
-          </p>
-        )}
-        {item.cost ? <p>{item.cost}</p> : item.kind === 'plugin' && item.status !== 'recalled' && <p>{c.charges}</p>}
-        {item.pendingCapabilities && item.pendingCapabilities.length > 0 && (
-          <code>{item.pendingCapabilities.join(', ')}</code>
-        )}
+        <Facts item={item} />
         {renderNotes(item)}
         {!failed && error?.key === key && <p role="alert">{error.message}</p>}
         {item.server ? (
@@ -738,16 +767,7 @@ export function useAppPack({
             </Button>
           </div>
         )}
-        {long && (
-          <details className="app-pack-details">
-            <summary>
-              {c.pluginDetails}
-              <span className="sr-only"> · {itemTitle(item)}</span>
-              <ChevronDown aria-hidden className="size-3" />
-            </summary>
-            <p>{item.description}</p>
-          </details>
-        )}
+        {long && <PluginDetails item={item} />}
       </SetupCard>
     )
   }

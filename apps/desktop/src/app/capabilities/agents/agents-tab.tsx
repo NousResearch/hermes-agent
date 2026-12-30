@@ -1,7 +1,7 @@
 import '../catalog/catalog-discovery.css'
 import './agents.css'
 
-import { useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -40,6 +40,59 @@ export function AgentsTab({ scope }: { scope: CapabilityScope }) {
   return <AgentBrowser key={scope.key} scope={scope} />
 }
 
+/** Opens the sheet at its top, and gives the focus back to the card it came from. */
+function useSheetFocus(root: RefObject<HTMLElement | null>, id: string | undefined) {
+  const opener = useRef<{ id?: string; element?: HTMLElement }>(undefined)
+  return {
+    onOpenAutoFocus(event: Event) {
+      // Its first control can be far down. Start at the top, so the name and description are read.
+      event.preventDefault()
+      const active = document.activeElement
+      opener.current = { id, element: active instanceof HTMLElement ? active : undefined }
+      if (event.currentTarget instanceof HTMLElement) {
+        event.currentTarget.focus({ preventScroll: true })
+      }
+    },
+    onCloseAutoFocus(event: Event) {
+      event.preventDefault()
+      const active = document.activeElement
+      const { id: opened, element } = opener.current ?? {}
+      // Start chat has already given the focus to the composer.
+      if (active && active !== document.body) {
+        return
+      }
+      // Adding an agent replaces the button on its card.
+      const card = `[data-entry-id="${CSS.escape(opened ?? '')}"] [aria-haspopup="dialog"]`
+      const target = element?.isConnected ? element : root.current?.querySelector<HTMLElement>(card)
+      target?.focus({ preventScroll: true })
+    }
+  }
+}
+
+/** Whether this page is still the one on show, asked by something that finishes later. */
+function useIsHere() {
+  const { pathname } = useLocation()
+  const page = useRef<string>(undefined)
+  useLayoutEffect(() => {
+    page.current = pathname
+    return () => {
+      page.current = undefined
+    }
+  }, [pathname])
+  return () => page.current === pathname
+}
+
+/** The names of the installed copies, by agent. */
+function copyNames(rows: ReturnType<typeof useMarketAgents>['installed']) {
+  const added = new Map<string, string[]>()
+  for (const { id, name } of rows) {
+    const copies = added.get(id) ?? []
+    copies.push(name)
+    added.set(id, copies)
+  }
+  return added
+}
+
 function AgentBrowser({ scope }: { scope: CapabilityScope }) {
   const { t } = useI18n()
   const copy = useMarketCopy()
@@ -52,16 +105,8 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
   const [selection, setView] = useState<AgentRecipe | null>(null)
   const [busy, setBusy] = useState(false)
   const root = useRef<HTMLDivElement>(null)
-  const opener = useRef<{ id?: string; element?: HTMLElement }>(undefined)
   const [params, setParams] = useSearchParams()
-  const { pathname } = useLocation()
-  const page = useRef<string>(undefined)
-  useLayoutEffect(() => {
-    page.current = pathname
-    return () => {
-      page.current = undefined
-    }
-  }, [pathname])
+  const isHere = useIsHere()
   const slug = params.get('agent')
   const linked = slug === null ? undefined : entriesById.get(slug)
   // The machine's own release can replace the hosted row while its sheet is open. Follow the listing,
@@ -69,6 +114,7 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
   const selected = selection && (entriesById.get(selection.id) ?? selection)
   // The URL owns a linked sheet, including Back/Forward. A normal card stays local.
   const view = slug === null ? selected : (linked ?? null)
+  const focus = useSheetFocus(root, view?.id)
   const { payload, release } = useSheetExitPayload(view)
 
   function clearLink() {
@@ -81,7 +127,7 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
   function dismiss() {
     setView(null)
     // Starting a chat has already left this page. Its address is not ours to change.
-    if (page.current === pathname) {
+    if (isHere()) {
       clearLink()
     }
   }
@@ -96,12 +142,7 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
     resetPosition()
   })
   const { facets } = filters
-  const added = new Map<string, string[]>()
-  for (const { id, name } of market.installed) {
-    const copies = added.get(id) ?? []
-    copies.push(name)
-    added.set(id, copies)
-  }
+  const added = copyNames(market.installed)
   const installed = (entry: CatalogEntry) => added.has(entry.id)
   const search = query.trim()
   const sort = resolveCatalogSort(filters.sort, 'agents', search)
@@ -310,29 +351,9 @@ function AgentBrowser({ scope }: { scope: CapabilityScope }) {
         <SheetContent
           className="market-detail outline-none"
           data-page-surface=""
-          onCloseAutoFocus={event => {
-            event.preventDefault()
-            const active = document.activeElement
-            const { id, element } = opener.current ?? {}
-            // Start chat has already given the focus to the composer.
-            if (active && active !== document.body) {
-              return
-            }
-            // Adding an agent replaces the button on its card.
-            const card = `[data-entry-id="${CSS.escape(id ?? '')}"] [aria-haspopup="dialog"]`
-            const target = element?.isConnected ? element : root.current?.querySelector<HTMLElement>(card)
-            target?.focus({ preventScroll: true })
-          }}
+          onCloseAutoFocus={focus.onCloseAutoFocus}
           onExitComplete={release}
-          onOpenAutoFocus={event => {
-            // Its first control can be far down. Start at the top, so the name and description are read.
-            event.preventDefault()
-            const active = document.activeElement
-            opener.current = { id: view?.id, element: active instanceof HTMLElement ? active : undefined }
-            if (event.currentTarget instanceof HTMLElement) {
-              event.currentTarget.focus({ preventScroll: true })
-            }
-          }}
+          onOpenAutoFocus={focus.onOpenAutoFocus}
           showCloseButton={false}
           size="extraWide"
         >

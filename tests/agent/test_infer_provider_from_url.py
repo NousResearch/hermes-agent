@@ -99,6 +99,7 @@ def test_hostname_failure_logs_are_bounded_and_redacted(monkeypatch, caplog):
 
     now = 100.0
     monkeypatch.setattr(providers.base, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(providers.base, "_hostname_reported", {})
     profiles = [BrokenProfile(name="unavailable-a"), BrokenProfile(name="unavailable-b")]
     mislabeled = BrokenProfile(name="https://example.test/?key=private-name-detail")
     monkeypatch.setattr(providers, "list_providers", lambda: [*profiles, mislabeled])
@@ -150,6 +151,23 @@ def test_hostname_failure_burst_does_not_evict_active_throttles(monkeypatch, cap
         caplog.clear()
         assert _infer_provider_from_url("https://burst.example") is None
         assert "broken-128" in caplog.text
+
+
+def test_dynamic_pricing_never_switches_to_a_different_routing_owner(monkeypatch):
+    import providers
+    from hermes_cli.models_pricing import resolve_pricing_provider
+    from providers.base import ProviderProfile
+
+    url = "https://api.overlap.example/v1"
+    parent = ProviderProfile(name="parent", base_url="https://overlap.example")
+    exact = ProviderProfile(name="exact", base_url=url)
+    monkeypatch.setattr(providers, "list_providers", lambda: [parent, exact])
+    assert _infer_provider_from_url(url) == "parent"
+    assert resolve_pricing_provider("custom:alias", base_url=url) == ""
+
+    monkeypatch.setattr(providers, "list_providers", lambda: [exact, parent])
+    assert _infer_provider_from_url(url) == "exact"
+    assert resolve_pricing_provider("custom:alias", base_url=url) == "exact"
 
 
 def test_ipv6_claim_retains_the_literal_for_routing_and_pricing(monkeypatch):

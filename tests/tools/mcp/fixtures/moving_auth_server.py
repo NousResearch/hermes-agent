@@ -153,3 +153,60 @@ class MovingAuthServer:
 
     def secret_posts_outside(self, allowed: str) -> list[tuple[str, str, bool]]:
         return [post for post in self.token_posts if post[2] and post[0] != allowed]
+
+
+class NamedIssuerServer(MovingAuthServer):
+    """``MovingAuthServer`` without PRM whose MCP host serves metadata naming ``issuer`` with every endpoint on
+    ``endpoints``, changed by ``document``. The issuer publishes its own document at every well-known URL while
+    ``issuer_publishes``. ``issuer_answers`` replaces one by path: a status, a body, or changed fields (None drops one)."""
+
+    ISSUER = "https://auth.other.example"
+
+    def __init__(self, *args, endpoints: str, issuer: str = ISSUER, issuer_publishes: bool = True,
+                 document: dict | None = None, issuer_answers: dict[str, int | bytes | dict] | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.current, self.refresh_tokens = None, True
+        self.endpoints, self.issuer, self.issuer_publishes = endpoints, issuer, issuer_publishes
+        self.document, self.issuer_answers = document or {}, issuer_answers or {}
+        self.needs_scope: str | None = None  # the next authorized resource request is refused for this scope
+        self.requests: list[tuple[str, str]] = []  # (host, path) of each request
+
+    def _handle(self, request):
+        url = urlsplit(str(request.url))
+        self.requests.append((url.netloc, url.path))
+        if url.path == "/mcp" and request.headers.get("authorization", "").startswith("Bearer at-"):
+            if self.needs_scope:
+                challenge = f'Bearer error="insufficient_scope", scope="{self.needs_scope}"'
+                self.needs_scope = None
+                return self.httpx2.Response(403, headers={"WWW-Authenticate": challenge})
+            return self.httpx2.Response(200, json={"ok": True})
+        if "/.well-known/" in url.path and url.netloc != "mcp.example.com":
+            return self._issuer_answer(f"{url.scheme}://{url.netloc}", url.path)
+        response = super()._handle(request)
+        if url.path == "/.well-known/oauth-authorization-server" and response.status_code == 200:
+            return self._changed(self._named_document(self.endpoints, self.issuer), self.document)
+        return response
+
+    def _issuer_answer(self, origin: str, path: str):
+        answer = self.issuer_answers.get(path, {} if self.issuer_publishes else 404)
+        if isinstance(answer, int):
+            return self.httpx2.Response(answer, json={"error": "refused"})
+        if isinstance(answer, bytes):
+            return self.httpx2.Response(200, content=answer)
+        server = origin + path.replace("/.well-known/oauth-authorization-server", "").replace("/.well-known/openid-configuration", "")
+        return self._changed(self._named_document(server, origin if self.issued_by_origin else server), answer)
+
+    @staticmethod
+    def _named_document(server: str, issuer: str) -> dict:
+        return {"issuer": issuer, "authorization_endpoint": f"{server}/authorize", "token_endpoint": f"{server}/token",
+                "device_authorization_endpoint": f"{server}/device", "registration_endpoint": f"{server}/register",
+                "response_types_supported": ["code"], "code_challenge_methods_supported": ["S256"]}
+
+    def _changed(self, document: dict, changes: dict):
+        return self.httpx2.Response(200, json={k: v for k, v in {**document, **changes}.items() if v is not None})
+
+    def hosts_asked(self) -> set[str]:
+        return {host for host, _path in self.requests}
+
+    def well_known_asked(self, host: str) -> list[str]:
+        return [path for asked, path in self.requests if asked == host and "/.well-known/" in path]

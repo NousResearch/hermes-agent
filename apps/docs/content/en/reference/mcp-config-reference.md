@@ -383,10 +383,12 @@ in the MCP feature guide (a server advertised as `https://host/path` whose docum
 `/.well-known/oauth-authorization-server/path` names `https://host`).
 
 Without protected-resource metadata, device login reads the authorization-server metadata from the
-MCP host. When that document names an issuer on another host and lists endpoints somewhere else,
-Hermes reads the issuer's own metadata and uses the endpoints listed there. If the issuer publishes
-none, login stops with `Authorization server metadata issuer mismatch`. An MCP server on `https`
-must name an `https` issuer.
+MCP host. When that document names an issuer on another host and its token, registration or device
+endpoint is somewhere else, Hermes reads the issuer's own metadata and uses the endpoints listed
+there. It tries each well-known location of the issuer until one serves usable metadata; if none
+does, login stops with `Authorization server metadata issuer mismatch` and the last reason. An MCP
+server on `https` must name an `https` issuer. A browser sign-in page on another host does not
+matter to device login, and is not saved for a later browser sign-in.
 
 Set `oauth.flow: device` on the server to make `hermes mcp login` and `hermes mcp reauth`
 (including `reauth --all`) use device authorization. `login --flow browser` overrides that

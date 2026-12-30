@@ -1265,8 +1265,9 @@ async function importDiskPlugin(
 
 /** Load one disk plugin, or list it as off without importing it. Returns false when the entry file could not
  *  be read (vanished mid-read) so the caller can reconcile/unload the registration instead of retaining a
- *  live ghost for a missing entry. */
-async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
+ *  live ghost for a missing entry. *unasked*: nobody here asked for it now, so an installed package's page stays
+ *  until this window has no draft. Whoever saves a file of their own sees it at once. */
+async function loadDiskPlugin(entry: DiskPlugin, unasked = false): Promise<boolean> {
   const pending = Symbol(entry.origin)
   entry.pending = pending
   const current = () => disk.get(entry.file) === entry && entry.pending === pending
@@ -1331,9 +1332,16 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
 
   let replaced = false
 
-  const confirm = async () => {
+  const confirm = async (): Promise<boolean> => {
     const now = current() ? await readDiskFolder(entry) : null
     replaced = Boolean(now) && (now?.source !== source || now?.marker !== marker)
+
+    // The last look before the old page goes: they may have begun to type while the new one was read.
+    if (unasked && current() && !replaced && entry.packageName && !entry.sourceFile && hasDraft()) {
+      await untilNoDraft()
+
+      return confirm()
+    }
 
     return current() && !replaced
   }
@@ -1466,7 +1474,7 @@ export async function resyncDiskPlugins(): Promise<void> {
       continue
     }
 
-    if (await loadDiskPlugin(record)) {
+    if (await loadDiskPlugin(record, true)) {
       await watchDiskPluginFile(desktop, record)
     } else {
       void scanDiskPlugins()
@@ -1871,15 +1879,11 @@ export function watchRuntimePlugins(): void {
       }
 
       if (record.watchId === id) {
-        const load = async () => {
-          if (!(await loadDiskPlugin(record))) {
+        void loadDiskPlugin(record, true).then(readable => {
+          if (!readable) {
             void scanDiskPlugins()
           }
-        }
-
-        // An installed package's copy changes by an update, maybe one another window took over: this window's
-        // drafts come first. Whoever saves a file of their own sees it at once.
-        void (record.packageName && !record.sourceFile && hasDraft() ? untilNoDraft().then(load) : load())
+        })
 
         return
       }

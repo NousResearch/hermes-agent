@@ -6,7 +6,7 @@ const RETRY_MS = 2_000
 
 /** Text that no plugin page holds: the chat's own field, and the terminal's hidden one. */
 const NOT_A_PAGE = '[data-slot="composer-rich-input"], .xterm'
-const SEARCH = '[type=search], [role=searchbox]'
+const SEARCH = '[type=search], [role=searchbox], [data-slot="search-field"] input'
 
 /** Fields somebody typed in. A plugin draws in pages, panes, settings and dialogs outside all of them, so what
  *  counts is the typing, not the place; text a page put there itself is not a draft. */

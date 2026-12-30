@@ -3404,6 +3404,8 @@ export const ruOverrides = {
       continuationBusy:
         'Цель возобновлена — сессия занята; сначала остановите текущий ответ (кнопка Stop или Esc), чтобы продолжить',
       controlUnavailable: msg => `Управление сессией недоступно: ${msg}`,
+      mustUsePlatform: platform => `Это чат ${platform}. Сделайте это в ${platform}.`,
+      cannotControl: 'Этим чатом нельзя управлять отсюда.',
       dismissError: 'Скрыть ошибку',
       add: 'Добавить'
     },

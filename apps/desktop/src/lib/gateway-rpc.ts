@@ -85,6 +85,7 @@ export function isBusySessionModelSwitch(error: unknown): boolean {
 
 interface GatewayRefusalData {
   detail?: unknown
+  field?: unknown
   platform?: unknown
   reason?: unknown
 }
@@ -108,9 +109,9 @@ export function chatControlRefusal(error: unknown): ChatControlRefusal | null {
   }
 
   // SAFETY: `refusal.data` is the gateway's own refusal data; every field is checked before use.
-  const { detail, platform, reason } = (refusal.data ?? {}) as GatewayRefusalData
+  const { detail, field, platform, reason } = (refusal.data ?? {}) as GatewayRefusalData
 
-  if (typeof platform === 'string' && platform) {
+  if (field === 'session_source' && typeof platform === 'string' && platform) {
     return { platform }
   }
 

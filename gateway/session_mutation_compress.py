@@ -108,7 +108,8 @@ async def prepare_compress(authority, live, payload, prepared):
                 protect_first_n=options.get('protect_first_n', 3), protect_last_n=options.get('protect_last_n', 20),
                 min_tail_user_messages=max(1, _parse_config_int(options.get('min_tail_user_messages', 1), 1)),
                 custom_providers=config.get('custom_providers'))
-            if resident is not None and isinstance(resident.context_compressor, ContextCompressor):
+            if (resident is not None and isinstance(resident.context_compressor, ContextCompressor)
+                    and resident.context_compressor._aux_context_window is not None):
                 compressor._aux_context_window = resident.context_compressor._aux_context_window
             else:
                 from agent.compaction._feasibility import resolve_aux_context_window_for_runtime

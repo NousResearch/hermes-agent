@@ -1528,22 +1528,20 @@ class ContextCompressor(
     # Summarizer-input limits: per-message defaults live on SummaryInputSamplingMixin; aggregate class alias here.
     _SUMMARY_INPUT_MAX_CHARS = _SUMMARY_INPUT_MAX_CHARS
 
-    def _render_tool_args_for_summary(self, arguments: str, *, _caps: Any = None) -> str:
+    def _render_tool_args_for_summary(self, arguments: str) -> str:
         """Redacted, capped tool-call arguments for the summarizer (redact full args before cutting)."""
         args = _redact_compaction_text(arguments or "")
-        caps = _caps or self._effective_message_caps()
+        caps = self._effective_message_caps()
         return args[:caps.tool_args_head] + "..." if len(args) > caps.tool_args_max else args
 
     def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
         return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)
 
-    def _serialize_records_for_summary(self, turns: list[dict[str, Any]], *, _caps: Any = None) -> list[str]:
+    def _serialize_records_for_summary(self, turns: list[dict[str, Any]]) -> list[str]:
         """Serialize turns into labeled, redacted records with ``#N`` tool-call/result pairing."""
         # Lazy import: agent_runtime_helpers pulls heavy transitive imports.
         from agent.agent_runtime_helpers import strip_think_blocks
-        caps = _caps or self._effective_message_caps()
-        render_call = (self._render_tool_call_for_summary if _caps is None else
-                       lambda tc, idx=None: render_tool_call_for_summary(tc, lambda a: self._render_tool_args_for_summary(a, _caps=caps), idx))
+        caps = self._effective_message_caps()
         parts, call_index, call_count = [], {}, 0
         for msg in turns:
             role = msg.get("role", "unknown")
@@ -1561,14 +1559,16 @@ class ContextCompressor(
                 parts.append(format_tool_result_for_summary(msg, call_index, content))
                 continue
             if role == "assistant" and msg.get("tool_calls", []):
-                block, call_count = render_tool_calls_for_summary(msg["tool_calls"], render_call, call_index, call_count)
+                block, call_count = render_tool_calls_for_summary(
+                    msg["tool_calls"], self._render_tool_call_for_summary, call_index, call_count,
+                )
                 content += block
             parts.append(f"[{role.upper()}]: {content}")
         return label_records_before_summary(turns, parts)
 
-    def _serialize_for_summary(self, turns: list[dict[str, Any]], *, _caps: Any = None) -> str:
+    def _serialize_for_summary(self, turns: list[dict[str, Any]]) -> str:
         """Serialize turns into labeled, redacted text for the summarizer."""
-        return "\n\n".join(self._serialize_records_for_summary(turns, _caps=_caps))
+        return "\n\n".join(self._serialize_records_for_summary(turns))
 
     def _begin_compress_attempt(self, current_tokens: Optional[int], force: bool) -> dict[str, Any]:
         """Reset per-call result state (callers read it after compress()) and open telemetry."""

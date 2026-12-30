@@ -33,10 +33,14 @@ from agent.compaction.summary_budget import (
     CONTENT_HEAD_DEFAULT,
     CONTENT_MAX_DEFAULT,
     CONTENT_TAIL_DEFAULT,
+    SUMMARY_INPUT_MAX_CHARS_DEFAULT,
+    SUMMARY_INPUT_MAX_TOKENS,
     TOOL_ARGS_HEAD_DEFAULT,
     TOOL_ARGS_MAX_DEFAULT,
     SummaryMessageCaps,
+    active_summary_input_cap,
     compute_message_caps,
+    current_summary_input_cap,
     estimate_summary_messages_tokens,
     scaled_summary_input_cap,
     summary_input_token_limit,
@@ -259,15 +263,31 @@ class SummaryInputSamplingMixin:
             return None
         return ctx
 
+    def _has_explicit_input_cap_override(self) -> bool:
+        """True when a caller or subclass explicitly set ``_SUMMARY_INPUT_MAX_CHARS`` (even if equal to 160,000)."""
+        if "_SUMMARY_INPUT_MAX_CHARS" in vars(self):
+            return True
+        for cls in type(self).__mro__:
+            if cls.__name__ == "ContextCompressor":
+                break
+            if "_SUMMARY_INPUT_MAX_CHARS" in cls.__dict__:
+                return True
+        return self._SUMMARY_INPUT_MAX_CHARS != SUMMARY_INPUT_MAX_CHARS_DEFAULT
+
     def _default_summary_input_cap(self) -> int:
         """Window-scaled starting character cap (preserves explicit ``_SUMMARY_INPUT_MAX_CHARS`` overrides)."""
-        return scaled_summary_input_cap(self._summary_window_tokens(), self._SUMMARY_INPUT_MAX_CHARS)
+        return scaled_summary_input_cap(
+            self._summary_window_tokens(),
+            self._SUMMARY_INPUT_MAX_CHARS,
+            explicit_override=self._has_explicit_input_cap_override(),
+        )
 
     def _effective_message_caps(self, max_chars: Optional[int] = None) -> SummaryMessageCaps:
         """Window-scaled per-message body/tool-arg caps (preserves explicit class/instance overrides)."""
+        effective_cap = current_summary_input_cap() if max_chars is None else max_chars
         return compute_message_caps(
             self._summary_window_tokens(),
-            max_chars=max_chars,
+            max_chars=effective_cap,
             content_max=self._CONTENT_MAX,
             content_head=self._CONTENT_HEAD,
             content_tail=self._CONTENT_TAIL,
@@ -278,23 +298,35 @@ class SummaryInputSamplingMixin:
     def _fit_summary_request(
         self, build: Callable[[Optional[int]], list[dict[str, Any]]], reserve: int, max_chars: Optional[int],
     ) -> tuple[list[dict[str, Any]], int]:
-        """``build(cap)``, rebuilt smaller while its conservative token estimate exceeds the summary model's
-        budget. Returns the messages and the character cap they were built with."""
+        """``build(cap)``, rebuilt smaller while the request exceeds the summary model's window (conservative
+        dense-text estimate) or the default 200K rough-token cost ceiling. Returns messages and the char cap."""
         window = self._summary_window_tokens()
+        explicit_override = self._has_explicit_input_cap_override()
         cap = self._default_summary_input_cap() if max_chars is None else max_chars
-        messages = build(cap)
+        with active_summary_input_cap(cap):
+            messages = build(cap)
         if not window:
             return messages, cap
-        limit = summary_input_token_limit(window, reserve)
+        window_room = summary_input_token_limit(window, reserve)
         for _ in range(_FIT_ROUNDS):
-            tokens = estimate_summary_messages_tokens(messages)
-            if tokens <= limit:
+            dense_tokens = estimate_summary_messages_tokens(messages)
+            rough_tokens = estimate_messages_tokens_rough(messages)
+            # Requests up to today's 160K cap are only cut when their dense estimate exceeds the window
+            # itself (leaving <=160K English/code on small windows untouched; overflow retry covers reserve edges).
+            window_trigger = window if cap <= SUMMARY_INPUT_MAX_CHARS_DEFAULT else window_room
+            ratios: list[float] = []
+            if dense_tokens > window_trigger:
+                ratios.append(FIT_MARGIN * window_room / dense_tokens)
+            if not explicit_override and rough_tokens > SUMMARY_INPUT_MAX_TOKENS:
+                ratios.append(FIT_MARGIN * SUMMARY_INPUT_MAX_TOKENS / rough_tokens)
+            if not ratios:
                 break
-            next_cap = self._smaller_input_cap(messages, cap, FIT_MARGIN * limit / tokens)
+            next_cap = self._smaller_input_cap(messages, cap, min(ratios))
             if next_cap >= cap:
                 break
             cap = next_cap
-            messages = build(cap)
+            with active_summary_input_cap(cap):
+                messages = build(cap)
         return messages, cap
 
     def _smaller_input_cap(self, messages: Sequence[dict[str, Any]], cap: int, ratio: float) -> int:

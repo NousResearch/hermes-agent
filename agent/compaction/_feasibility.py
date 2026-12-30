@@ -314,6 +314,31 @@ def aux_window_below_trigger(agent: Any, aux_context: int, *, plan: Optional[Rou
     return plan.strategy != "disabled" and aux_context < plan.threshold_tokens
 
 
+def _has_separate_configured_aux_model(main_model: str, main_base_url: str) -> bool:
+    """True when ``auxiliary.compression`` explicitly points at a different provider/model/endpoint than main."""
+    try:
+        from agent.auxiliary_task_config import _get_auxiliary_task_config
+        from hermes_cli.route_identity import normalize_route_base_url
+
+        cfg = _get_auxiliary_task_config("compression")
+        provider = str(cfg.get("provider") or "").strip().lower()
+        model = str(cfg.get("model") or "").strip().lower()
+        base_url = str(cfg.get("base_url") or "").strip()
+        if provider and provider not in ("auto", "main"):
+            if not model or model != str(main_model or "").strip().lower():
+                return True
+            if base_url and normalize_route_base_url(base_url) != normalize_route_base_url(str(main_base_url or "")):
+                return True
+        if model and model != str(main_model or "").strip().lower():
+            return True
+        if base_url and normalize_route_base_url(base_url) != normalize_route_base_url(str(main_base_url or "")):
+            return True
+        return False
+    except Exception:
+        logger.debug("Could not inspect auxiliary.compression config for separate model check", exc_info=True)
+        return False
+
+
 def check_compression_model_feasibility(agent: Any) -> None:
     """Warn at session start if the aux compression context is below the threshold.
     Called from ``AIAgent.__init__`` (CLI sees it via ``_vprint``); the gateway wires ``status_callback``
@@ -354,7 +379,9 @@ def check_compression_model_feasibility(agent: Any) -> None:
                     _aux_cfg_provider = fb_label.rsplit("(", 1)[1][:-1]
         if client is None or not aux_model:
             if isinstance(agent.context_compressor, _AuxWindowHolder):
-                agent.context_compressor._aux_context_window = None
+                agent.context_compressor._aux_context_window = (
+                    0 if _has_separate_configured_aux_model(agent.model, agent.base_url) else None
+                )
             if _aux_cfg_provider and _aux_cfg_provider != "auto":
                 msg = (
                     f"⚠ Configured auxiliary compression provider '{_aux_cfg_provider}' is unavailable, "
@@ -427,6 +454,10 @@ def check_compression_model_feasibility(agent: Any) -> None:
         # Hard rejections (aux below minimum context) must propagate so the session refuses to start.
         raise
     except Exception as exc:
+        if isinstance(agent.context_compressor, _AuxWindowHolder) and _has_separate_configured_aux_model(
+            agent.model, agent.base_url
+        ):
+            agent.context_compressor._aux_context_window = 0
         logger.debug("Compression feasibility check failed (non-fatal): %s", exc)
 
 
@@ -462,7 +493,11 @@ def resolve_aux_context_window_for_runtime(
             aux_cfg_provider = ""
         client, aux_model = get_text_auxiliary_client("compression", main_runtime=main_runtime)
         if client is None or not aux_model:
-            return None
+            return (
+                0 if _has_separate_configured_aux_model(
+                    str(main_runtime.get("model") or ""), str(main_runtime.get("base_url") or ""),
+                ) else None
+            )
         aux_base_url = str(client.base_url)
         raw_cfg_ctx = _get_auxiliary_task_config("compression").get("context_length")
         try:
@@ -488,5 +523,9 @@ def resolve_aux_context_window_for_runtime(
         return 0 if aux_defaulted else aux_context
     except Exception:
         logger.debug("One-off aux context window resolution failed (non-fatal)", exc_info=True)
-        return None
+        return (
+            0 if _has_separate_configured_aux_model(
+                str(main_runtime.get("model") or ""), str(main_runtime.get("base_url") or ""),
+            ) else None
+        )
 

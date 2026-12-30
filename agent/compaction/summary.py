@@ -76,7 +76,11 @@ from agent.compaction.stubs import (
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.policy import stated_window
 from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
-from agent.compaction.summary_budget import estimate_summary_messages_tokens
+from agent.compaction.summary_budget import (
+    SUMMARY_INPUT_MAX_CHARS_DEFAULT,
+    current_summary_input_cap,
+    estimate_summary_messages_tokens,
+)
 from agent.compaction.summary_input import FIT_MARGIN, OVERFLOW_RETRY_RATIO, TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, typed_ask_text
@@ -1096,18 +1100,19 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         return gate_anchor_trailer(text, self._session_search_available())
 
     def _bounded_previous_summary(self, max_chars: Optional[int] = None) -> str:
-        """The previous summary as the iterative prompt carries it: at most its share of the input cap
-        (``max_chars``; None: the window-scaled default cap)."""
+        """The previous summary as the iterative prompt carries it: at most its share of the input cap."""
         if not self._previous_summary:
             return ""
-        cap = self._default_summary_input_cap() if max_chars is None else max_chars
+        effective = current_summary_input_cap() if max_chars is None else max_chars
+        cap = self._default_summary_input_cap() if effective is None else effective
         return self._bound_summary_input(
             self._carried_previous_summary(), int(cap * _PREVIOUS_SUMMARY_INPUT_SHARE))
 
     def _turns_input_cap(self, max_chars: Optional[int] = None) -> int:
         """What the new turns may use of the input cap once the previous summary took its part."""
-        cap = self._default_summary_input_cap() if max_chars is None else max_chars
-        return max(1, cap - len(self._bounded_previous_summary(max_chars)))
+        effective = current_summary_input_cap() if max_chars is None else max_chars
+        cap = self._default_summary_input_cap() if effective is None else effective
+        return max(1, cap - len(self._bounded_previous_summary()))
 
     def _demote_stale_tail_tools(self, messages: list[dict[str, Any]], tail_start: int) -> list[dict[str, Any]]:
         """Lean mode: demote stale tail tool results to recovery stubs (``demote_stale_tail_tools``)."""
@@ -1363,31 +1368,34 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         self, turns_to_summarize: list[dict[str, Any]], summary_budget: int, focus_topic: Optional[str],
         memory_context: str, has_user_turn: bool, max_chars: Optional[int],
     ) -> list[dict[str, Any]]:
-        """The summary request's messages, its transcript and previous summary bounded to ``max_chars``."""
-        caps = self._effective_message_caps(max_chars)
+        """The summary request's messages, its transcript and previous summary bounded to the active cap."""
+        # Active cap is bound via ContextVar by _fit_summary_request so subclass overrides with historical
+        # signatures (_serialize_records_for_summary, _render_tool_args_for_summary, _turns_input_cap,
+        # _bounded_previous_summary, _serialize_for_summary) keep working without TypeError.
+        _ = max_chars
         # Lean mode even-samples oversized input (one bounded request, never a second).
         if self.tail_mode == "lean":
-            records = self._serialize_records_for_summary(turns_to_summarize, _caps=caps)
+            records = self._serialize_records_for_summary(turns_to_summarize)
             slices: list = []
             searchable = self._session_search_available()
             content_to_summarize, coverage = self._sample_summary_records(
-                records, slices, max_chars=self._turns_input_cap(max_chars), recovery_hint=searchable)
+                records, slices, max_chars=self._turns_input_cap(), recovery_hint=searchable)
             self._record_summary_input_coverage(coverage)
             # Typed turns (#146750): user, assistant tool_calls and tool output each keep their real role.
             # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
             typed_turns = typed_summary_messages(
                 turns_to_summarize, records, slices,
                 lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
-                lambda a: self._render_tool_args_for_summary(a, _caps=caps), recovery_hint=searchable,
+                self._render_tool_args_for_summary, recovery_hint=searchable,
             )
             content_to_summarize = TYPED_TURNS_POINTER
         else:
             typed_turns = []
             content_to_summarize = self._bound_summary_input(
-                self._serialize_for_summary(turns_to_summarize, _caps=caps), self._turns_input_cap(max_chars))
+                self._serialize_for_summary(turns_to_summarize), self._turns_input_cap())
         content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""
         messages: list[dict[str, Any]] = self._build_summary_prompt(
-            content_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn, max_chars)
+            content_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn)
         messages[1:1] = typed_turns
         messages[-1]["content"] += self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
         return messages
@@ -1405,7 +1413,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
     def _build_summary_prompt(
         self, content_to_summarize: str, summary_budget: int, focus_topic: Optional[str],
-        memory_context: str, has_user_turn: bool, max_chars: Optional[int] = None,
+        memory_context: str, has_user_turn: bool,
     ) -> list[dict[str, str]]:
         """Assemble the summarizer request (fresh or iterative-update form) as ``[system, user]``.
 
@@ -1439,7 +1447,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         if self._previous_summary:
             # Iterative update. Bound the previous summary to its share: a rehydrated handoff can be huge,
             # and the turns were bounded to what it leaves of the one input cap.
-            _bounded_previous_summary = self._bounded_previous_summary(max_chars)
+            _bounded_previous_summary = self._bounded_previous_summary()
             # Lean mode: the code re-attaches its sections after the reply; a copy would only spend the output.
             _code_built_note = (
                 " The anchor index, the quoted user messages and the context-recovery note are attached by code after "
@@ -1619,18 +1627,26 @@ Write only the summary body. Do not include any preamble or prefix."""
         ).strip()
         if _route_model and _route_model != self.model and not self._summary_model_fallen_back:
             self._fallback_to_main_for_compression(e, kind.fallback_reason(), failed_model=_route_model)
-            # Retry immediately on the main model.
-            return self._generate_summary(turns_to_summarize, focus_topic=focus_topic, memory_context=memory_context)
+            # Retry immediately on the main model (preserve a reduced cap if we were already on a smaller retry).
+            retry_kwargs: dict[str, Any] = {}
+            if retried and accepts_keyword_argument(self._generate_summary, "max_input_chars"):
+                retry_kwargs["max_input_chars"] = input_cap
+            return self._generate_summary(
+                turns_to_summarize, focus_topic=focus_topic, memory_context=memory_context, **retry_kwargs,
+            )
 
         if (verdict.reason in (FailoverReason.context_overflow, FailoverReason.payload_too_large) and not retried
                 and accepts_keyword_argument(self._generate_summary, "max_input_chars")):
             # The window Hermes knew was wrong, a fallback provider had a smaller window, or the estimate fell short:
             # resend once, sized by the provider's stated limit when present, with at most half the transcript cap.
+            # Without a stated limit, never ask for more than today's 160K baseline so small (50K–64K) fallbacks pass.
             stated = stated_window(str(e)) or 0
             target = max(stated - summary_budget, stated // 2) if stated else 0
             est = max(estimate_summary_messages_tokens(messages), 1)
             ratio = target * FIT_MARGIN / est if target else OVERFLOW_RETRY_RATIO
             smaller = self._smaller_input_cap(messages, input_cap, min(ratio, OVERFLOW_RETRY_RATIO))
+            if not stated and input_cap > SUMMARY_INPUT_MAX_CHARS_DEFAULT:
+                smaller = min(smaller, SUMMARY_INPUT_MAX_CHARS_DEFAULT)
             logger.warning(
                 "Summary request was too long (%s). Retrying once with at most %s input chars.",
                 _short_error_text(e), f"{smaller:,}",

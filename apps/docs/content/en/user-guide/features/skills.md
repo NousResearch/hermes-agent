@@ -645,6 +645,11 @@ the agent's steps since the last skill review (default 10); `0` turns the review
 | Short chat (up to 80 messages) | after that turn | after half the interval once you have replied to its work, otherwise after the interval |
 | Long chat | once per interval | after four intervals |
 
+In a short chat, your reply may also be no more than thanks or a question.
+When that is the only reason to look, Hermes first shows the review's model just your own messages (the last 20) and asks
+whether they hold anything worth keeping. If the answer is no, the review is skipped and counts as done. If the question
+fails, the review runs.
+
 The review changes a skill only when the chat gives a reason: a correction from you, something it had to find
 out, or a skill that turned out wrong. Changing nothing is a normal outcome.
 

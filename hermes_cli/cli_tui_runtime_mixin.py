@@ -122,6 +122,8 @@ class CLITuiRuntimeMixin:
         typed = automatic is None or automatic.typed
         self._tui_dock_drop_dequeued()
         user_input, is_voice_input, is_seeded_query = self._tui_unwrap_input(user_input)
+        is_seeded_query = is_seeded_query or (
+            isinstance(original, (AutomaticPrompt, SubmittedPrompt)) and original.opens_with_paste)  # literal text
         if not user_input:
             return
         notification_preview = user_input if isinstance(user_input, TimelineNotification) else None

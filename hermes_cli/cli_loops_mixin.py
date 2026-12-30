@@ -19,6 +19,7 @@ class SubmittedPrompt(str):
     """Keep the human submission time through /queue and gateway adoption, not dequeue time."""
 
     submitted_at: float
+    opens_with_paste: bool = False
 
     def __new__(cls, text: str, *, submitted_at: float | None = None):
         item = super().__new__(cls, text)
@@ -31,6 +32,7 @@ class AutomaticPrompt(str):
 
     verify_at: float = 0.0
     human_text: str = ""
+    opens_with_paste: bool = False
     typed: bool = False  # a person asked for this turn: a command they typed built it (``/goal``, ``/plan``, ``/retry``)
 
     def __new__(cls, text, *, verify_at=0.0, human_text=""):
@@ -465,9 +467,16 @@ class CLILoopsMixin:
             items = list(gateway_queue.queued_rows(self, store))
         return items + [(None, item) for item in self._pending_input_items()]
 
+    def _queued_paste(self, text: str, source=None):
+        """Queue entry with pastes expanded. One that opens with a paste is a message for the model: its
+        first characters are pasted, so the input loop must not read them as ``!`` shell or ``/command``."""
+        item = queued_text(self._expand_paste_references(text), source)  # ty: ignore[missing-attribute]  # CLIStreamMixin
+        item.opens_with_paste = text.lstrip().startswith("[Pasted text #") and item != text
+        return item
+
     def _queue_enqueue(self, text: str) -> None:
         from cli import _cprint
-        payload = queued_text(self._expand_paste_references(text), _slash_origin.get() or text)
+        payload = self._queued_paste(text, _slash_origin.get() or text)
         store = self._gateway_queue_store() if self._agent_running else None
         if store is not None:
             # #134889 N5: the gateway's durable FIFO holds it (committed at accept, kept across an owner
@@ -562,7 +571,7 @@ class CLILoopsMixin:
             _cprint(f"  {t('cli.queue.usage_edit')}")
             return
         new_prompt = bits[1]
-        new_text = queued_text(self._expand_paste_references(new_prompt.strip()))
+        new_text = self._queued_paste(new_prompt.strip())
         items = self._queue_items()
         owned = sum(1 for admission, _ in items if admission)
         if 1 <= idx <= owned:

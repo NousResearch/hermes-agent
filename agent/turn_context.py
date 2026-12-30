@@ -31,6 +31,7 @@ from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.memory_delta import stage_memory_note, wire_content, without_memory_note
 from agent.skills_index_delta import stage_skills_index_note
+from agent.skills_walk import one_skills_walk_per_turn
 from agent.review_signals import load_skill_review_count, memory_review_due
 from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
@@ -1564,6 +1565,7 @@ def _persist_turn_start(
     )
 
 
+@one_skills_walk_per_turn()
 def build_turn_context(
     agent, user_message: Any, system_message: Optional[str],
     conversation_history: Optional[list[dict[str, Any]]], task_id: Optional[str], stream_callback,
@@ -1642,12 +1644,12 @@ def build_turn_context(
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")
     _turn_fmt = (
-        "conversation turn: session=%s model=%s provider=%s platform=%s history=%d msg=%r"
+        "conversation turn: session=%s model=%s provider=%s platform=%s history=%d msg_len=%d"
     )
     _turn_args = [
         agent.session_id or "none", agent.model, agent.provider or "unknown",
         agent.platform or "unknown", len(conversation_history or []),
-        _msg_preview.replace("\n", " "),
+        len(_preview_text),
     ]
     # Fork turns (background review, side questions) reuse the parent's session_id and
     # model; tag their turn-start line so logs can tell them apart (#118693).
@@ -1655,6 +1657,8 @@ def build_turn_context(
         _turn_fmt += " origin=%s"
         _turn_args.append(_turn_origin)
     logger.info(_turn_fmt, *_turn_args)
+    # INFO+ lines reach `hermes debug share` uploads, so what the user wrote stays at DEBUG.
+    logger.debug("conversation turn text: session=%s msg=%r", agent.session_id or "none", _msg_preview)
 
     # Before this turn's message is appended and compaction rebinds the history.
     previous_user_message = _previous_user_message_text(conversation_history) if agent._memory_manager else ""

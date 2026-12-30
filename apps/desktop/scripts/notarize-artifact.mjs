@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -34,11 +34,14 @@ function resolveApiKeyPath(rawValue) {
     throw new Error('APPLE_API_KEY must be a file path or inline .p8 key content')
   }
 
-  const tempPath = join(tmpdir(), `hermes-notary-${Date.now()}-${process.pid}.p8`)
-  writeFileSync(tempPath, value, 'utf8')
+  // The temp dir can be shared: a new owner-only directory keeps other accounts from reading the key
+  // or planting a file or link at its path.
+  const tempDir = mkdtempSync(join(tmpdir(), 'hermes-notary-'))
+  const tempPath = join(tempDir, 'key.p8')
+  writeFileSync(tempPath, value, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
   return {
     keyPath: tempPath,
-    cleanup: () => rmSync(tempPath, { force: true })
+    cleanup: () => rmSync(tempDir, { recursive: true, force: true })
   }
 }
 

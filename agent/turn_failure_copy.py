@@ -347,6 +347,23 @@ _AUTH_COPY: dict[str, str] = {
     ),
 }
 
+# ``--base-url`` alone on another host than the profile's provider: no saved key was sent. Never names the URL,
+# which can hold a token.
+TYPED_ENDPOINT_KEY_COPY = (
+    "The endpoint you gave with --base-url asks for a key, and none was sent: Hermes does not send a saved "
+    "key to a new address. Start again with --api-key <key>, or with --provider <name> to use that "
+    "provider's saved key (an xAI sign-in works only at xAI's own address)."
+)
+
+
+def typed_endpoint_needs_key(agent: Any) -> bool:
+    """Whether *agent* sent no key to an endpoint typed at launch without a provider."""
+    from gateway.session_policy import on_typed_endpoint, typed_launch_url
+    from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+
+    return bool(typed_launch_url()) and agent.api_key == NO_KEY_PLACEHOLDER and on_typed_endpoint(agent.base_url)
+
+
 CONTENT_POLICY_NEXT_STEPS = (
     "That message has been left out of this conversation, so you're not stuck — just ask "
     "something else and you can keep going. Rewording it, removing any sensitive attachments, "
@@ -691,6 +708,8 @@ def nonretryable_copy(
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
 
+        if typed_endpoint_needs_key(agent):
+            return f"{TYPED_ENDPOINT_KEY_COPY}\n\nProvider said: {summary}"
         template = _AUTH_COPY[auth_kind(str(provider or ""), agent)]
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)

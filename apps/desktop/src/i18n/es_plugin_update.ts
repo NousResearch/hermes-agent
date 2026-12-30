@@ -19,6 +19,15 @@ export const esPluginUpdate: PluginUpdateTranslations = {
       `${name} no puede usar esa carpeta: contiene ajustes, claves o datos de plugins de Hermes. Elige una carpeta que no los contenga.`,
     loadFailed: (name: string) => `No se pudieron cargar las carpetas compartidas con ${name}.`
   },
+  leftoverAccess: {
+    title: 'Quedan accesos guardados',
+    message: (name: string, ids: string) =>
+      `${name} se eliminó, pero aún hay acceso a carpetas o páginas guardado para: ${ids}. No se conoce ningún plugin instalado que lo use.`,
+    uncertain: 'Puede pertenecer a otro plugin.',
+    clear: 'Borrar acceso',
+    cleared: 'Acceso guardado borrado.',
+    clearFailed: 'No se pudo borrar el acceso guardado'
+  },
   updateToPin: (sha: string) => `Actualizar a ${sha}`,
   updateFailed: (name: string) => `No se pudo actualizar ${name}`,
   updateDesktopHalfFailed: (name: string, reason: string) =>

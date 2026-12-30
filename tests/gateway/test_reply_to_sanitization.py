@@ -27,7 +27,7 @@ def test_reply_to_a_message_with_toolcall_markup_is_redacted_in_the_turn():
     row = GatewayRunner._prepend_inbound_reply_context(event, source, "什么情况")
 
     assert "TOOLCALL" not in row
-    assert row.startswith('[Replying to: "Done!\n[processing...]"]')
+    assert row.startswith('[Replying to: "Done!\n> [processing...]"]')
     assert row.endswith("什么情况")
 
 

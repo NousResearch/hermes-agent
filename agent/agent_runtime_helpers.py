@@ -22,6 +22,7 @@ from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from agent.request_tool_rows import drop_results_without_ids
 from session_rules.plain_batches import plain_run_end
+from session_rules.session_files import safe_session_filename_component
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.intent_ack_wording import ACTION_RE, FUTURE_RE, WORKSPACE_RE, waits_on_user
@@ -29,7 +30,6 @@ from agent.agent_init_session import agent_interface
 from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
-from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
@@ -1098,8 +1098,7 @@ def dump_api_request_debug(
             dump_payload["error"] = _api_error_debug_info(error)
         # Sanitize the session ID (may come from an untrusted X-Hermes-Session-Id header) so a
         # "../"-shaped ID cannot write outside logs_dir.
-        from agent.session_persistence import _safe_session_filename_component
-        safe_sid = _safe_session_filename_component(agent.session_id)
+        safe_sid = safe_session_filename_component(agent.session_id)
         dump_file = agent.logs_dir / f"request_dump_{safe_sid}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
         # Redact secrets first (this fires on every API error with the full request body), leaf-wise:
         # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
@@ -1952,104 +1951,48 @@ def switch_model(
     _persist_switch_billing_route(agent)
 
 
-def _pre_tool_block_message(agent, function_name, function_args, effective_task_id, tool_call_id, middleware_trace):
-    """Plugin pre-tool-call hook verdict: ``(block_message, function_args)``; failures never block."""
-    try:
-        from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
-        block_message, modified_args = _dispatch_pre_tool_call_hooks(
-            function_name, function_args, task_id=effective_task_id or "",
-            session_id=getattr(agent, "session_id", "") or "", tool_call_id=tool_call_id or "",
-            turn_id=getattr(agent, "_current_turn_id", "") or "",
-            api_request_id=getattr(agent, "_current_api_request_id", "") or "",
-            middleware_trace=list(middleware_trace),
-        )
-        return block_message, (modified_args if modified_args is not None else function_args)
-    except Exception:
-        return None, function_args
-
-
 def invoke_tool(agent, function_name: str, function_args: dict, effective_task_id: str,
                  tool_call_id: Optional[str] = None, messages: list | None = None,
-                 pre_tool_block_checked: bool = False,
-                 skip_tool_request_middleware: bool = False,
-                 tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None,
-                 skip_tool_execution_middleware: bool = False) -> str:
-    """Invoke a single tool (agent-level or registry-dispatched) and return the result string;
-    no display logic. Used by the concurrent path; the sequential path keeps its own inline
-    invocation for display."""
+                 tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None) -> str:
+    """Execute one already-authorized concurrent call and return the result string; no display.
+    Every gate (request middleware, plugin pre-hook, fence, policy, execution middleware) already
+    ran once in ``tool_executor._dispatch_authorized_once``, the only way in
+    (``tool_executor._run_concurrent_call``); this resolves the route and executes it."""
     from agent.inline_tool_executors import (
-        InlineToolContext, apply_transform_tool_result, block_tool_call, emit_on_tool_start, emit_terminal_post_tool_call,
-        resolve_invoke_tool_executor, tool_hook_ids,
+        InlineToolContext, apply_transform_tool_result, emit_terminal_post_tool_call, resolve_tool_executor,
+        tool_hook_ids,
     )
     if not isinstance(function_args, dict):
         function_args = {}
-    hook_ids = tool_hook_ids(agent, effective_task_id, tool_call_id)
-    _tool_middleware_trace = list(tool_request_middleware_trace or [])
-    from hermes_cli.middleware import SdkMiddlewareError, apply_tool_request_middleware
-    try:
-        if not skip_tool_request_middleware:
-            _tool_request_mw = apply_tool_request_middleware(function_name, function_args, **hook_ids)
-            function_args, _tool_middleware_trace = _tool_request_mw.payload, _tool_request_mw.trace
-    except SdkMiddlewareError as refusal:
-        return block_tool_call(
-            agent, str(refusal), "invalid_arguments", details={"error_type": "invalid_arguments"}, function_name=function_name,
-            function_args=function_args, effective_task_id=effective_task_id, tool_call_id=tool_call_id, middleware_trace=_tool_middleware_trace)
-    except Exception as _mw_err:
-        logger.debug("tool_request middleware error: %s", _mw_err)
-    block_message: Optional[str] = None
-    approved: Optional[ApprovalSnapshot] = None  # frozen at the gate: execution middleware runs after it
-    if not pre_tool_block_checked:
-        with approvals_checked() as effects_seen:
-            block_message, function_args = _pre_tool_block_message(
-                agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace)
-        approved = ApprovalSnapshot.of(function_name, function_args, effects_seen)
-    if block_message is not None:
-        return block_tool_call(
-            agent, block_message, "plugin_block", function_name=function_name, function_args=function_args,
-            effective_task_id=effective_task_id, tool_call_id=tool_call_id, middleware_trace=_tool_middleware_trace)
+    middleware_trace = list(tool_request_middleware_trace or [])
+    _route, executor = resolve_tool_executor(agent, function_name)
+    if executor is None:
+        from tools import calls as call_path
+        hook_ids = tool_hook_ids(agent, effective_task_id, tool_call_id)
+        return call_path.handle_function_call(
+            function_name, function_args, effective_task_id,
+            tool_call_id=tool_call_id, session_id=agent.session_id or "", conversation_id=hook_ids["conversation_id"],
+            turn_id=hook_ids["turn_id"], api_request_id=hook_ids["api_request_id"],
+            enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
+            skip_pre_tool_call_hook=True, skip_tool_request_middleware=True, skip_tool_execution_middleware=True,
+            tool_policy_checked=True,  # _dispatch_authorized_once enforced approvals.tools on these args
+            enabled_toolsets=getattr(agent, "enabled_toolsets", None),
+            disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+            tool_request_middleware_trace=middleware_trace,
+        )
     tool_start_time = time.monotonic()
-    inline_executor = resolve_invoke_tool_executor(agent, function_name)
-    if inline_executor is not None:
-        inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
-
-        def _execute(next_args: dict) -> Any:
-            call_args = next_args if isinstance(next_args, dict) else function_args
-            if not pre_tool_block_checked:
-                emit_on_tool_start(agent, function_name=function_name, function_args=call_args,
-                                   effective_task_id=effective_task_id, tool_call_id=tool_call_id,
-                                   middleware_trace=_tool_middleware_trace)
-            result = inline_executor(agent, next_args, inline_ctx)
-            duration_ms = int((time.monotonic() - tool_start_time) * 1000)
-            emit_terminal_post_tool_call(
-                agent, function_name=function_name, function_args=call_args,
-                result=result, effective_task_id=effective_task_id, tool_call_id=tool_call_id,
-                duration_ms=duration_ms, middleware_trace=_tool_middleware_trace,
-            )
-            return apply_transform_tool_result(
-                agent, function_name=function_name, function_args=call_args, result=result,
-                effective_task_id=effective_task_id, tool_call_id=tool_call_id, duration_ms=duration_ms,
-            )
-    else:
-        def _execute(next_args: dict) -> Any:
-            dispatch_kwargs: dict[str, Any] = dict(
-                tool_call_id=tool_call_id, session_id=agent.session_id or "", conversation_id=hook_ids["conversation_id"],
-                turn_id=getattr(agent, "_current_turn_id", "") or "", api_request_id=getattr(agent, "_current_api_request_id", "") or "",
-                enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
-                skip_pre_tool_call_hook=True, skip_tool_request_middleware=True, tool_policy_checked=bool(pre_tool_block_checked),
-                enabled_toolsets=getattr(agent, "enabled_toolsets", None),
-                disabled_toolsets=getattr(agent, "disabled_toolsets", None),
-                tool_request_middleware_trace=list(_tool_middleware_trace),
-            )
-            # This path is already inside the execution wrapper or its caller explicitly skipped it.
-            dispatch_kwargs["skip_tool_execution_middleware"] = True
-            from tools import calls as call_path
-            return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
-    from hermes_cli.middleware import run_checked_tool_execution
-    with enforcing(approved):
-        if skip_tool_execution_middleware:
-            return _execute(function_args)
-        return run_checked_tool_execution(function_name, function_args, lambda next_args: _execute(
-            next_args if isinstance(next_args, dict) else function_args), original_args=function_args, **hook_ids)
+    result = executor(agent, function_args, InlineToolContext(
+        effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages))
+    duration_ms = int((time.monotonic() - tool_start_time) * 1000)
+    emit_terminal_post_tool_call(
+        agent, function_name=function_name, function_args=function_args,
+        result=result, effective_task_id=effective_task_id, tool_call_id=tool_call_id,
+        duration_ms=duration_ms, middleware_trace=middleware_trace,
+    )
+    return apply_transform_tool_result(
+        agent, function_name=function_name, function_args=function_args, result=result,
+        effective_task_id=effective_task_id, tool_call_id=tool_call_id, duration_ms=duration_ms,
+    )
 
 
 def repair_tool_call(agent, tool_name: str) -> str | None:

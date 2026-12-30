@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import locale
 import math
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -51,6 +52,7 @@ from agent.turn_recovery_codex import (
 )
 from hermes_constants import display_hermes_home
 from utils import base_url_host_matches
+from utils.booleans import parse_bool
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -903,6 +905,7 @@ def _print_nonretryable_auth_guidance(
     if (getattr(classified, "error_context", None) or {}).get("usage_window"):
         return  # a plan limit's refusal line and limit panel are its guidance: no second copy, no portal fetch
     from agent.conversation_loop import _print_billing_or_entitlement_guidance, _print_nous_entitlement_guidance
+    from agent.turn_failure_copy import typed_endpoint_needs_key
 
     if classified.reason == FailoverReason.billing and _print_billing_or_entitlement_guidance(
         agent, capability="model access", provider=provider, base_url=str(base_url),
@@ -911,6 +914,8 @@ def _print_nonretryable_auth_guidance(
         return
     if provider == "nous" and _print_nous_entitlement_guidance(agent, "Nous model access"):
         return
+    if classified.is_auth and typed_endpoint_needs_key(agent):
+        return  # the reply says which flag to add
     if provider in {"openai-codex", "xai-oauth", "nous"} and (
         status_code == 401 or _is_xai_bad_credentials_403(provider, status_code, api_error)
     ):
@@ -1048,6 +1053,13 @@ def _guardrail_matched_patterns(api_error: Any) -> str:
     return match.group(1).strip() if match else ""
 
 
+def _dump_failed_request(agent, api_kwargs: Any, reason: str, error: Any) -> None:
+    """The request dump of a request that failed for good. Written unless ``HERMES_DUMP_REQUESTS`` is set
+    to an off value: the variable left unset keeps this dump, which is often the only record of a 4xx."""
+    if api_kwargs is not None and parse_bool(os.getenv("HERMES_DUMP_REQUESTS"), True):
+        agent._dump_api_request_debug(api_kwargs, reason=reason, error=error)
+
+
 def nonretryable_client_error_result(
     agent: Any, api_error: Exception, classified: Any, *, status_code: Optional[int],
     api_kwargs: Any, api_messages: Any, messages: list[dict[str, Any]], conversation_history: Any,
@@ -1062,8 +1074,7 @@ def nonretryable_client_error_result(
         _billing_failure_result, _content_policy_blocked_result, _usage_window_refusal,
     )
 
-    if api_kwargs is not None:
-        agent._dump_api_request_debug(api_kwargs, reason="non_retryable_client_error", error=api_error)
+    _dump_failed_request(agent, api_kwargs, "non_retryable_client_error", api_error)
     # Terminal — flush buffered context so the user sees what was tried before the abort.
     agent._flush_status_buffer()
     # Summarize once: Cloudflare/proxy HTML pages and raw provider bodies must be
@@ -1297,8 +1308,7 @@ def max_retries_exhausted_result(
         agent.log_prefix, attempts, _final_summary,
         provider, model, len(api_messages), f"{approx_tokens:,}",
     )
-    if api_kwargs is not None:
-        agent._dump_api_request_debug(api_kwargs, reason="max_retries_exhausted", error=api_error)
+    _dump_failed_request(agent, api_kwargs, "max_retries_exhausted", api_error)
     from agent.turn_usage import flush_pending_moa_usage
     flush_pending_moa_usage(agent)
     agent._persist_session(messages, conversation_history)
@@ -1804,8 +1814,8 @@ def route_classified_error(
         )
 
     def _fallback_break() -> ClassifiedErrorVerdict:
-        nonlocal active_system_prompt, retry_count, compression_attempts
-        active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+        nonlocal retry_count, compression_attempts
+        _arm_fallback_restart(agent, _retry)
         retry_count = 0
         compression_attempts = 0
         return _verdict("break")

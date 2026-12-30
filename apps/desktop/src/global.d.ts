@@ -535,6 +535,9 @@ declare global {
       gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
+      /** Tell main whether this window's plain F11 belongs to a renderer handler
+       *  (a saved combo, keybind recording, or the focused integrated terminal). */
+      setF11ShortcutActive?: (active: boolean) => void
       /** Tell main whether this window's archive undo should claim ⌘Z. */
       setArchiveUndoShortcutActive?: (active: boolean) => void
       /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
@@ -544,6 +547,18 @@ declare global {
       /** Edit → Select All (macOS ⌘A) while this window claimed it: select the focused preview body. */
       onPreviewSelectAll?: (callback: () => void) => () => void
       onF12Shortcut?: (
+        callback: (input: {
+          alt?: boolean
+          code?: string
+          control?: boolean
+          key: string
+          meta?: boolean
+          repeat?: boolean
+          shift?: boolean
+        }) => void
+      ) => () => void
+      /** A plain F11 the preview guest saw while this window's renderer owns it. */
+      onF11Shortcut?: (
         callback: (input: {
           alt?: boolean
           code?: string

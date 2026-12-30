@@ -5,6 +5,7 @@ import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
 import { sentAttachmentRefs } from '@/lib/chat-runtime'
+import { writeClipboardText } from '@/lib/clipboard'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
@@ -33,6 +34,7 @@ import { noteDesktopChatSession } from '@/store/native-notifications'
 import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, notifyError } from '@/store/notifications'
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
+import { draftProjectSettled } from '@/store/portal-project-draft'
 import { flushPresenceForSubmit } from '@/store/presence'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import { replyToWire } from '@/store/reply-target'
@@ -752,7 +754,14 @@ function createPromptSender(
 ): (sent: Record<string, unknown>) => Promise<SubmitReceipt> {
   let presenceFlushed = false
 
-  return sent => {
+  return async sent => {
+    // A tab still moving to a project just picked: go once it is there, not in the old folder.
+    const settling = draftProjectSettled(String(sent.session_id ?? ''))
+
+    if (settling) {
+      await settling
+    }
+
     if (!presenceFlushed && !options?.fromQueue && options?.displayKind !== 'hidden') {
       presenceFlushed = true
       flushPresenceForSubmit()
@@ -1466,7 +1475,15 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           releaseBusy()
 
           if (targetIsCurrentView()) {
-            notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
+            notify({
+              kind: 'error',
+              title: copy.sessionUnavailable,
+              message: copy.createSessionFailed,
+              // The words went back to the draft they were sent from; once that was replaced, no composer shows it.
+              ...(options?.displayKind === 'hidden'
+                ? {}
+                : { action: { label: translateNow('common.copy'), onClick: () => void writeClipboardText(bubbleText) } })
+            })
           }
 
           return false

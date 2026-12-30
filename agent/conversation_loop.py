@@ -52,7 +52,9 @@ from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
-from agent.turn_iteration_prep import announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration
+from agent.turn_iteration_prep import (
+    _sync_active_system_prompt_for_route, announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration,
+)
 from agent.turn_loop_errors import handle_outer_loop_error
 from agent.compaction.turn.preflight_flow import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
@@ -756,7 +758,8 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
 def _restore_pinned_tools(agent, session_row) -> list:
     """Pin ``agent.tools`` to the session's persisted array (tools freeze); returns the names
     this surface built BEFORE the pin merged a previous surface's tools back in."""
-    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names
+    from gateway.session_surface import restore_tools_and_note
     built_for_this_surface = agent_tool_names(agent)
     saved_tools = session_row.get("tool_names") if session_row else None
     try:
@@ -765,7 +768,7 @@ def _restore_pinned_tools(agent, session_row) -> list:
         pin = None  # a pin hash whose row an older build's cleanup swept resolves to itself
     try:
         if pin:
-            restore_agent_tool_prefix(agent, pin)
+            restore_tools_and_note(agent, pin)
         elif session_row is not None and not getattr(agent, "_persist_disabled", False):
             # No usable pin (swept row, a session from before pins): pin what this turn sends,
             # or every later hop re-derives tools[] until the next compaction.
@@ -883,20 +886,19 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # Continuing session — reuse the exact system prompt from the
         # previous turn so the Anthropic cache prefix matches.
         agent._cached_system_prompt = stored_prompt
-        # The reused bytes may describe the surface this conversation STARTED on; correct that
-        # at the tail of the request instead of rebuilding the prompt in front of it (#104414).
-        announced_switch = stage_surface_switch_note(agent, stored_prompt, conversation_history)
         # Same contract for tools[]: pin the array to the order this session already
         # sent (tools freeze) instead of re-probing every check_fn on a fresh AIAgent.
         # The pin holds ON the announcing turn too.  tools[] is serialized AHEAD of the system
         # prompt this branch just preserved, so dropping the previous surface's toolset would
         # change the request at token 0 and re-prefill everything behind it — the exact cost
-        # #104414 is about, paid on the exact turn we are here to make cheap.  The merge still
-        # ADDS what the new surface brought (a tui -> desktop switch pays a break no freeze can
-        # avoid), and what it carries FORWARD is named in the note instead, so a tool that can
-        # only answer ``tool_error("desktop only")`` here does not read as a live capability.
+        # #104414 is about, paid on the exact turn we are here to make cheap.  Nor does the merge
+        # add what the Desktop brings to a terminal chat: its deferred tools answer through
+        # ``tool_call`` at once, the others wait for compaction (``joined_surface_names``).  What the
+        # pin carries FORWARD is named in the note, so a tool that can only answer
+        # ``tool_error("desktop only")`` here does not read as a live capability.
         built_for_this_surface = _restore_pinned_tools(agent, session_row)
-        if announced_switch:
+        # Correct the surface the reused prompt names at the request's tail (#104414), from the restored tools.
+        if stage_surface_switch_note(agent, stored_prompt, conversation_history):
             note_inert_pinned_tools(agent, built_for_this_surface)
         # Prompt-section callbacks are new-session-only; recover their frozen bytes
         # from the persisted prompt so a compression rebuild keeps them. The static
@@ -1061,9 +1063,9 @@ def _clone_message_for_send(msg):
     return msg
 
 
-def _canonicalize_api_tool_calls(api_messages) -> None:
+def _canonicalize_api_tool_calls(api_messages, *, as_written: bool = False) -> None:
     """Canonicalize tool-call argument JSON on the send-path copy (copy-on-write for the
-    dicts it touches; persisted history untouched)."""
+    dicts it touches; persisted history untouched). ``as_written``: valid JSON stays as the model wrote it."""
     for am in api_messages:
         tcs = am.get("tool_calls")
         if not tcs:
@@ -1073,13 +1075,13 @@ def _canonicalize_api_tool_calls(api_messages) -> None:
             if isinstance(tc, dict) and "function" in tc:
                 fn = tc["function"]
                 try:
-                    args = _canonicalize_tool_call_arguments(fn["arguments"])
+                    raw, args = fn["arguments"], _canonicalize_tool_call_arguments(fn["arguments"])
+                    args = raw if as_written and "\\ud" not in raw.lower() else args  # \\ud: maybe a lone surrogate
                 except Exception:
                     # Canonicalized too, so the surrogate pass after this sees a lone ``\\udXXX`` half.
                     args = _canonicalize_tool_call_arguments(_repair_tool_call_arguments(fn["arguments"], fn.get("name", "?")))
-                # Copy-on-write as defense in depth: callers may pass shallow copies, and
-                # writing into a shared tc["function"] rewrote the stored turn with "{}"
-                # on the unrepairable path (#80498).
+                # Copy-on-write: callers may pass shallow copies, and writing into a shared tc["function"]
+                # rewrote the stored turn with "{}" on the unrepairable path (#80498).
                 tc = {**tc, "function": {**fn, "arguments": args}}
             new_tcs.append(tc)
         am["tool_calls"] = new_tcs
@@ -1229,48 +1231,13 @@ def _provider_overflow_exhausted_result(
     )
 
 
-def _rewrite_system_content_blocks(system_message: dict, effective: str) -> bool:
-    """Rewrite a cache-decorated system message in place, keeping its blocks (a bare string
-    over the ``[static prefix, volatile tail]`` list would drop both cache_control
-    breakpoints). Returns False when the shape cannot be safely patched."""
-    content = system_message.get("content")
-    if not isinstance(content, list) or not content or not all(
-        isinstance(part, dict) and part.get("type") == "text" for part in content
-    ):
-        return False
-    if len(content) == 1:
-        content[0]["text"] = effective
-        return True
-    if len(content) in (2, 3):  # [static, volatile] or [static, session rest, ephemeral tail]
-        head = "".join(part.get("text") or "" for part in content[:-1])
-        if all(part.get("text") for part in content[:-1]) and effective.startswith(head) and effective[len(head):]:
-            content[-1]["text"] = effective[len(head):]
-            return True
-    return False
-
-
-def _sync_failover_system_message(agent, api_messages, active_system_prompt):
-    """Refresh the in-flight system message after a provider failover: ``api_messages`` were
-    built pre-failover and are reused each retry. Returns the new ``active_system_prompt``."""
-    sp = getattr(agent, "_cached_system_prompt", None)
-    if not isinstance(sp, str) or not sp:
-        return active_system_prompt
-    if api_messages and api_messages[0].get("role") == "system":
-        effective = (sp + "\n\n" + agent.ephemeral_system_prompt).strip() if agent.ephemeral_system_prompt else sp
-        if not _rewrite_system_content_blocks(api_messages[0], effective):
-            api_messages[0]["content"] = effective
-    return sp
-
-
-def _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry):
-    """After a successful fallback activation: sync the system message and arm
-    ``restart_with_rebuilt_messages``. Callers also zero ``retry_count`` /
-    ``compression_attempts`` and ``break`` the retry loop."""
-    active_system_prompt = _sync_failover_system_message(
-        agent, api_messages, active_system_prompt)
+def _arm_fallback_restart(agent, _retry) -> None:
+    """After a successful fallback activation: arm ``restart_with_rebuilt_messages``. Callers also
+    zero ``retry_count`` / ``compression_attempts`` and ``break`` the retry loop; the restart
+    re-enters ``prepare_iteration``, the single owner that rebinds the system prompt to the new
+    route, and rebuilds the request from it."""
     _retry.primary_recovery_attempted = False
     _retry.restart_with_rebuilt_messages = True
-    return active_system_prompt
 
 
 def _ensure_cached_system_prompt_static(agent, system_message=None) -> None:
@@ -1649,7 +1616,6 @@ def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     # Fallback activation rewrote provider/model/api_mode: retry this same user turn on the generic
     # loop below, keeping codex's projected rows and its failed API call in the turn's accounting.
     s.api_call_count = int(codex_result.get("api_calls") or 0)
-    s.active_system_prompt = _sync_failover_system_message(agent, None, s.active_system_prompt)
     return None
 
 
@@ -1745,6 +1711,9 @@ def _run_conversation_turn(
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
+    # Bind the turn's starting route before anything can move it (the codex app-server falls back
+    # ahead of the first iteration), so prepare_iteration adopts the moved route's prompt.
+    s.active_system_prompt = _sync_active_system_prompt_for_route(agent, s.active_system_prompt, s.turn_id)
     if (early_result := _turn_without_loop(agent, s, _ctx.plugin_block_message)) is not None:
         return early_result
 

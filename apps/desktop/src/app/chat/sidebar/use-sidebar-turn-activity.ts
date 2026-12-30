@@ -17,7 +17,7 @@ import {
 import { $messagingSessions, $sessions, $unlistedSessionOwnerRows, sessionPinId } from '@/store/session'
 import { $runtimeSessionOwnersVersion } from '@/store/session-runtime-owners'
 
-import type { TurnActivity } from './portal/agent-chat-order'
+import { chatActivity, type TurnActivity } from './portal/agent-chat-order'
 import { $runtimeSignals, indexSidebarSessions, runtimeOwnerKey } from './use-agent-sidebar-attention'
 
 interface Turn {
@@ -28,11 +28,9 @@ interface Turn {
 
 const unchanged: TurnActivity = new Map()
 
-const rowActivity = (row: SessionInfo) => row.last_active ?? row.started_at
-
 // Both local sends and queue drains can start before their list delta arrives.
 const initialActivity = (row: SessionInfo, sendActivity: number | null) =>
-  sendActivity === null ? rowActivity(row) : Math.max(rowActivity(row), sendActivity)
+  sendActivity === null ? chatActivity(row) : Math.max(chatActivity(row), sendActivity)
 
 // A missing stamp can arrive mid-turn. Only a replacement proves another turn.
 function sameTurn(prior: Turn, admissionId: string | null, startedAt: number | null) {
@@ -130,7 +128,7 @@ function sidebarTurnActivity(owner: string | null) {
         runtimeChats.set(id, binding)
         turns.set(chat, { activity, admissionId, startedAt })
 
-        if (row && activity !== rowActivity(row)) {
+        if (row && activity !== chatActivity(row)) {
           overrides.set(row, activity)
         }
       }

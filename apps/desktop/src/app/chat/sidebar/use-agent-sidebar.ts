@@ -333,7 +333,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     () =>
       archivedSessions
         .filter(row => !row.hidden && row.archived && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
-        .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
+        .sort(byChatActivity()),
     [archivedSessions, removed]
   )
 

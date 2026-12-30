@@ -5,12 +5,12 @@ import { sessionPinId } from '@/store/session'
 /** The activity a live chat is ranked by, where it differs from the row's own clock. */
 export type TurnActivity = ReadonlyMap<SessionInfo, number>
 
-const activity = (row: SessionInfo) => (row.last_active ?? row.started_at) * 1000
+/** When a chat was last active, in seconds. A chat with no date is the oldest: a missing time must
+ *  not reach a comparison as NaN, where it would shuffle the chats around it. */
+export const chatActivity = (row: SessionInfo): number => row.last_active || row.started_at || 0
 
 function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
-  const at = turns?.get(row)
-
-  return at === undefined ? activity(row) : at * 1000
+  return turns?.get(row) ?? chatActivity(row)
 }
 
 /** Break Updated ties by creation and durable id. A stable sort alone
@@ -18,7 +18,7 @@ function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
 export function byChatActivity(turns?: TurnActivity) {
   return (a: SessionInfo, b: SessionInfo) =>
     orderingActivity(b, turns) - orderingActivity(a, turns) ||
-    (turns ? b.started_at - a.started_at || sessionPinId(a).localeCompare(sessionPinId(b)) : 0)
+    (turns ? (b.started_at || 0) - (a.started_at || 0) || sessionPinId(a).localeCompare(sessionPinId(b)) : 0)
 }
 
 /** A project's chats, most recent first. They come from the main list and from the project's own
@@ -46,7 +46,7 @@ export function orderAgentChats(
   const rest: SessionInfo[] = []
 
   for (const row of rows) {
-    if (orderingActivity(row, turnActivity) > order.at) {
+    if (orderingActivity(row, turnActivity) * 1000 > order.at) {
       fresh.push(row)
     } else {
       ;(rank.has(sessionPinId(row)) ? arranged : rest).push(row)
@@ -61,10 +61,9 @@ export function orderAgentChats(
 /** The arrangement a drag leaves: every chat of the agent in its new order, stamped no earlier than
  *  the latest of them was active (a gateway clock ahead of this one must not undo the drag).
  *  A provisional draft is not a chat: persisting its synthetic id would make the order name a row
- *  that vanishes on first send (and could reorder a later `__hermes-new-session-draft__` by it).
- *  A chat with no timestamp has no activity to stamp against, and must not turn the stamp into NaN. */
+ *  that vanishes on first send (and could reorder a later `__hermes-new-session-draft__` by it). */
 export function arrangeAgentChats(rows: readonly SessionInfo[], now = Date.now()): AgentChatOrder {
   const chats = rows.filter(row => !row.provisional)
 
-  return { at: Math.max(now, ...chats.map(activity).filter(Number.isFinite)), ids: chats.map(row => sessionPinId(row)) }
+  return { at: Math.max(now, ...chats.map(row => chatActivity(row) * 1000)), ids: chats.map(row => sessionPinId(row)) }
 }

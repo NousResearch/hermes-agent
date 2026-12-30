@@ -19,6 +19,7 @@ them from there when it runs. --show-secrets prints the values instead.
 """
 import argparse
 import contextlib
+import copy
 import json
 import os
 import re
@@ -41,17 +42,49 @@ HIDDEN = "[hidden]"
 _SECRET = (r"token|secret|passw(?:or)?d|passphrase|passcode|pwd|credential|authorization|cookie|csrf|xsrf|jwt"
            r"|signature|session(?:[_-]?(?:id|key))?|hmac|verifier|client_assertion"
            r"|(?:api|app(?:lication)?|access|private|auth|token|client|consumer|subscription|signing|encryption)[_-]?key")
-# A query/JSON/form field that holds a credential. Anchored at the end: token_count is not one.
-SECRET_FIELD = re.compile(
-    rf"(?:{_SECRET}|auth|otp|mfa|(?:one[_-]?time|verification|(?:two|2)[_-]?factor|2fa)[_-]?code|sid|sig|pin|(?:^|[^a-z])pass|(?:passw|secret)[\w-]*)"
-    r"s?(?:[_-]?(?:value|string|id|hash|code|pem)|[\[_-]?v?\d+)?\]*(?:\[\])?$", re.IGNORECASE)
-# Broader on purpose: a header matched here is hidden AND saved, so the client loses nothing.
-LOGIN_HEADER = re.compile(rf"{_SECRET}|auth|otp|mfa|session|key|sign|sid$", re.IGNORECASE)
-# Credentials inside a longer string: a URL query, a GraphQL document, a scheme prefix.
-SECRET_TEXT = re.compile(
-    rf"((?:{_SECRET})[\w-]{{0,12}}[\"']?\s{{0,3}}[:=]\s{{0,3}}|\b(?:key|sig|sid|code|auth|pass)="
-    r"|\bbearer\s+|\bbasic\s+(?=[\w+/]*[\d=]))"
-    r"""("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|[^\s&,;<>}"']+)""", re.IGNORECASE)
+# A field that holds a credential. Anchored at the end: token_count is not one, and neither is spin.
+_FIELD = (
+    rf"(?:{_SECRET}|auth|otp|mfa|(?:one[_-]?time|verification|(?:two|2)[_-]?factor|2fa)[_-]?code|sid|sig"
+    r"|(?:(?:^|[^a-z]|new|old|user|login|card)pin|(?-i:Pin))|(?:^|[^a-z])pass|(?:passw|secret)[\w-]*)"
+    r"s?(?:[_-]?(?:value|string|id|hash|code|pem)|[\[_-]?v?\d+)?\]*(?:\[\])?$")
+SECRET_FIELD = re.compile(_FIELD, re.IGNORECASE)
+PAGE_CURSOR = re.compile(r"(?:^|[^a-z]|next|prev|previous)(?:page|next|continuation)[_-]?token$", re.IGNORECASE)
+KEY_OR_CODE = re.compile(r"(?:^|[^\w-])(?:key|code)\]*$", re.IGNORECASE)
+# Broader on purpose: a header matched here is hidden AND saved, so the client loses nothing. Not
+# :authority or an author's name, and not Idempotency-Key: a client must not send that one twice.
+LOGIN_HEADER = re.compile(
+    rf"{_FIELD}|{_SECRET}|auth(?!or(?!i[sz]))|otp|mfa|session|(?<!idempotency[_-])key|sign", re.IGNORECASE)
+# Credentials inside a longer string (a URL query, a GraphQL document): a name, then its value.
+NAME_IN_TEXT = re.compile(r"""(?<![\w%\[\]-])([\w%\[\]-]+)["']?\s{0,3}([:=])\s{0,3}""")
+_VALUE = r"""(?:"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|[^\s&,;<>}"']+)"""
+VALUE_IN_TEXT = re.compile(_VALUE)
+SCHEME_IN_TEXT = re.compile(rf"(\bbearer\s+|\bbasic\s+(?=[\w+/]*[\d=])){_VALUE}", re.IGNORECASE)
+
+
+def is_secret_name(name: str) -> bool:
+    return bool(SECRET_FIELD.search(name)) and not PAGE_CURSOR.search(name)
+
+
+def is_secret(name: str, value, in_url: bool = False) -> bool:
+    """The one rule for query, form, JSON and GraphQL fields and for URLs inside a string."""
+    value = str(value)
+    if KEY_OR_CODE.search(name):  # outside a URL also {"key": "theme"}, {"code": 404}, {"code": -32601}
+        return in_url or not re.fullmatch(r"\d{1,3}|-[\d.]+|\D{0,19}", value)
+    if name.lower().endswith("tokens") and re.fullmatch(r"\d{1,9}", value):  # max_tokens, total_tokens
+        return False
+    return is_secret_name(name)
+
+
+def any_of(words: list, depth: int = 5) -> str:
+    """A pattern for any of ``words``, given longest first. Grouped by how they start: a recording in
+    which every request is signed anew has thousands, and a flat list is tried word by word."""
+    if len(words) < 4 or not depth:
+        return "|".join(map(re.escape, words))
+    start = os.path.commonprefix(words)
+    groups = {}
+    for word in words:
+        groups.setdefault(word[len(start):][:1], []).append(word[len(start):])
+    return f"{re.escape(start)}(?:{'|'.join(any_of(groups[c], depth - 1) for c in sorted(groups, reverse=True))})"
 
 
 def path_template(path: str) -> str:
@@ -80,42 +113,66 @@ def trunc(text, n: int) -> str:
 
 class Redactor:
     """Hides credential values: by field name, by shape, and wherever a value sent in a login
-    header shows up again (the response that issued a token, a cookie echoed in a path)."""
+    header or a credential field shows up again (under another name, in a path)."""
 
     def __init__(self, entries: list):
-        known = set()
+        self._found = set()
         for entry in entries:
             for h in entry["request"].get("headers", []):
                 if LOGIN_HEADER.search(h["name"]):
-                    known.update([h["value"], *re.split(r"[;\s]+", h["value"])])
-                    known.update(c.partition("=")[2].strip() for c in h["value"].split(";"))
+                    self._found.update([h["value"], *re.split(r"[;\s]+", h["value"])])
+                    self._found.update(c.partition("=")[2].strip() for c in h["value"].split(";"))
+        self._learn()
+        for entry in copy.deepcopy(entries):  # a dry run: hiding a field adds its value
+            self.entry(entry, "")
+        self._learn()
+
+    def _learn(self) -> None:
         # Short or word-like values (lang=en-US, theme=default) would blank out ordinary text.
-        known = {v for k in known for v in (k, unquote(k)) if len(v) >= 8 and (len(v) >= 20 or re.search(r"\d", v))}
-        self._known = re.compile("|".join(
-            [r"(?<![\w-])eyJ[\w-]{8,}\.[\w.-]+", *map(re.escape, sorted(known, key=len, reverse=True))]))  # JWTs too
+        known = {v for k in self._found for v in (k, unquote(k)) if len(v) >= 8 and (len(v) >= 20 or re.search(r"\d", v))}
+        words = any_of(sorted(known, key=len, reverse=True))
+        self._known = re.compile(r"(?<![\w-])eyJ[\w-]{8,}\.[\w.-]+" + (words and f"|{words}"))  # JWTs too
 
     def text(self, text: str) -> str:
-        return SECRET_TEXT.sub(lambda m: m[1] + HIDDEN, self._known.sub(HIDDEN, text))
+        text = SCHEME_IN_TEXT.sub(lambda m: m[1] + HIDDEN, self._known.sub(HIDDEN, text))
+        shown, end = [], 0
+        for name in NAME_IN_TEXT.finditer(text):
+            field = unquote(name[1])
+            if name.start() < end or not (is_secret_name(field) or KEY_OR_CODE.search(field)):
+                continue
+            value = VALUE_IN_TEXT.match(text, name.end())
+            # Judge f(key:THEME){name} by THEME; a value that is hidden is hidden up to the next separator.
+            if value and is_secret(field, value[0].strip("\"'") if value[0][0] in "\"'" else value[0].partition(")")[0],
+                                   in_url=name[2] == "="):
+                shown += text[end:name.end()], HIDDEN
+                end = value.end()
+        return "".join(shown) + text[end:]
 
     def field(self, name: str, value: str) -> str:
-        return HIDDEN if SECRET_FIELD.search(name) or name.lower() in ("key", "code") else self.data(value)
+        if not is_secret(name, value, in_url=True):
+            return self.data(value)
+        self._found.add(value)
+        return HIDDEN
 
     def form_field(self, pair: str) -> str:
         name, equals, raw = pair.partition("=")
         shown = self.field(unquote_plus(name), unquote_plus(raw))
         return self.text(name) + equals + (raw if shown == unquote_plus(raw) else quote_plus(shown, safe="[]"))
 
-    def data(self, value, secret: bool = False):
+    def data(self, value, name: str = "", secret: bool = False):
         """Decoded JSON with its shape kept; everything below a credential field is hidden."""
-        if isinstance(value, dict):
-            return {self.text(k): self.data(v, secret or bool(SECRET_FIELD.search(k))) for k, v in value.items()}
-        if isinstance(value, list):
-            return [self.data(v, secret) for v in value]
-        if secret and value not in (None, "", True, False):
+        if isinstance(value, (dict, list)):
+            secret = secret or is_secret_name(name)
+            if isinstance(value, dict):
+                return {self.text(k): self.data(v, k, secret) for k, v in value.items()}
+            return [self.data(v, name, secret) for v in value]
+        if value not in (None, "", True, False) and (secret or is_secret(name, value)):
+            if not KEY_OR_CODE.search(name):  # {"key": "PROJ-12345"} is often an ordinary id used in paths
+                self._found.add(str(value))
             return HIDDEN
         if isinstance(value, str):
             return (self.json(value) if value.lstrip()[:1] in ("{", "[") else None) or self.text(value)
-        return value
+        return value if self.text(str(value)) == str(value) else HIDDEN  # a session number
 
     def json(self, text: str):
         """``text`` redacted when it is JSON, else None (also for a lone string: it has no name)."""

@@ -212,6 +212,16 @@ def test_client_signs_in_from_the_login_file_also_without_the_recording(tmp_path
     {"post": ("application/x-www-form-urlencoded", "verification_code=%s&2fa_code=%s&mfa=%s&hmac=%s")},
     {"headers": {"X-GitHub-OTP": "%s"}},
     {"query": [("tokens[0]", "%s")]},
+    {"response": '{"key": "%s", "code": ["%s"], "data": {"code": {"pin": "%s"}}}'},
+    {"post": ("application/json", '{"code": "%s", "walletPin": "%s", "tokens": {"input": "%s"}}')},
+    {"response": '{"code": "%s", "code": null}'},
+    {"post": ("application/json", '{"query": "{ verify(code: \\"%s\\", pin: \\"%s\\", otp: \\"%s\\") }"}')},
+    {"response": '{"next": "/verify?otp=%s&2fa_code=%s&one_time_code=%s&user[code]=%s&page=2"}'},
+    {"response": '{"next": "/verify?user%%5Bpassword%%5D=%s&tokens[0]=%s&newpin=%s"}'},
+    {"post": ("application/json", '{"query": "{ login(password: \\"a sid=1 %s\\") }"}')},
+    {"post": ("application/json", '{"query": "{ verify(code: \\"a)%s\\") }"}')},
+    {"response": '{"log": "sent Authorization: Bearer %s"}'},
+    {"headers": {"X-Sig": "%s", "X-Pin": "%s", "X-Pass": "%s", "X-Verification-Code": "%s", "X-2FA-Code": "%s"}},
     {"response": '<input name="csrf" value="%s">'},
 ], ids=lambda case: next(iter(case)))
 def test_summary_never_shows_a_credential_value(tmp_path, case, max_body, secret):
@@ -250,6 +260,60 @@ def test_a_login_header_value_is_hidden_wherever_it_shows_up_again(tmp_path):
     saved = json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8"))
     assert saved == {"GET https://api.example.com/v1/u/[hidden]/token:list":
                      {"authorization": f"Bearer {token}", "x-echo": token, "cookie": "lang=en-US; sid=s%3Acookie-TEST-81"}}
+
+
+def test_a_credential_field_value_is_hidden_wherever_it_shows_up_again(tmp_path):
+    """Also when no login header carried it, when it is a number, and in an ordinary header, which is then saved."""
+    issued, sent = "tok-TEST-abc123456", "qtok-TEST-987654321"
+    out = _summary(tmp_path / "out.har", [
+        _entry(f"https://api.example.com/v1/s/{issued}", {"X-Ref": issued}, response=json.dumps({"ref": issued, "id": 123456789012})),
+        _entry("https://api.example.com/v1/login", {"X-Session-Id": "123456789012"}, response=json.dumps({"access_token": issued})),
+        _entry("https://api.example.com/v1/check", {}, query=[("access_token", sent)], response=json.dumps({"echo": sent})),
+    ])
+
+    for value in (issued, sent, "123456789012"):
+        assert value not in out
+    saved = json.loads((tmp_path / "out.login.json").read_text(encoding="utf-8"))
+    assert saved["GET https://api.example.com/v1/s/[hidden]"] == {"x-ref": issued}
+
+
+def test_every_one_of_many_issued_values_is_hidden(tmp_path):
+    """Values that share a start, one of them the start of another, are all recognised in full."""
+    values = [f"tok-TEST-{n}" for n in range(300)] + ["tok-TEST-29x-longer", "other-TEST-1"]
+    out = _summary(tmp_path / "out.har", [
+        _entry("https://api.example.com/v1/a", {}, response=json.dumps({"tokens": values})),
+        _entry("https://api.example.com/v1/b", {}, response=json.dumps({"refs": values}))], "--max-body", "99999")
+
+    assert json.dumps({"refs": ["[hidden]"] * len(values)}) in out
+
+
+def test_key_and_code_in_a_url_are_hidden_whatever_they_hold(tmp_path):
+    out = _summary(tmp_path / "out.har", [_entry("https://api.example.com/v1/x", {}, query=[("code", "wxyzab")],
+                                                 response='{"next": "/cb?code=wxyzab&key=wxyzab&page=2"}')])
+
+    assert "wxyzab" not in out
+    assert "/cb?code=[hidden]&key=[hidden]&page=2" in out
+
+
+@pytest.mark.parametrize("body", [
+    '{"max_tokens": 256, "usage": {"total_tokens": 1290}, "spin": 3, "page_token": "abc", "nextPageToken": "CAUQ1"}',
+    '{"code": 404, "error": {"code": -32601}, "key": "theme", "items": {"key": {"name": "n1"}}}',
+    '{"next": "https://api.mycompany-example2.com/stats?token_count=300&max_tokens=256&pageToken=CAUQ1&page=2"}',
+    '{"query": "{ stats(key: \\"theme\\", code: 404) { a(maxTokens: 256){ b } c(code:404)@skip(if: $x) } d(key:NOTIFICATIONS){enabled} }"}',
+    '{"code": -1234567890123456789, "key": -0.25}',
+    '{"by": "author-0042"}',
+])
+def test_ordinary_fields_and_headers_are_not_taken_for_logins(tmp_path, body):
+    """What the client needs to call the endpoint stays readable, and nothing is saved as a login."""
+    query = [("max_tokens", "256"), ("pageToken", "CAUQ1"), ("spin", "3")]
+    out = _summary(tmp_path / "out.har", [_entry("https://api.mycompany-example2.com/v1/x", {
+        ":authority": "api.mycompany-example2.com", "Idempotency-Key": "op-TEST-0001", "X-Author-Id": "author-0042",
+    }, method="POST", query=query, post=("application/json", body), response=body)])
+
+    assert out.count(f"    {body}\n") == 2
+    for line in ("max_tokens = 256", "pageToken = CAUQ1", "spin = 3", "idempotency-key: op-TEST-0001", "x-author-id: author-0042"):
+        assert line in out
+    assert not (tmp_path / "out.login.json").exists()
 
 
 @pytest.mark.parametrize("sent, kept", [

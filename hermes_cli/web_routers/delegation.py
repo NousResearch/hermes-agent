@@ -142,6 +142,25 @@ def _profile_names() -> list[str]:
     return list_profile_names()
 
 
+def _read_raw_effective_delegation() -> dict:
+    """User raw config overlaid with raw managed config (unexpanded) so key previews and template
+    preservation see both layers without touching expanded secrets."""
+    from hermes_cli.managed_scope import apply_managed_overlay
+    return _mapping(apply_managed_overlay(read_raw_config(), expand=False), "delegation")
+
+
+def _strip_managed_backend_keys(backend: str, block: dict[str, Any]) -> dict[str, Any]:
+    """Drop keys pinned by the managed layer so saves never persist managed values to user config."""
+    from hermes_cli.managed_scope import managed_config_keys
+    managed_keys = managed_config_keys()
+    if not managed_keys:
+        return block
+    prefix = f"delegation.backends.{backend}"
+    if prefix in managed_keys or "delegation.backends" in managed_keys or "delegation" in managed_keys:
+        return {}
+    return {k: v for k, v in block.items() if f"{prefix}.{k}" not in managed_keys}
+
+
 @router.get("/api/delegation/routing")
 async def get_delegation_routing(profile: Optional[str] = None):
     """The profile's delegation backend (``configured``) and, when it cannot run here, why
@@ -151,7 +170,7 @@ async def get_delegation_routing(profile: Optional[str] = None):
         from agent.delegation_registry import backend_status, configured_backend
         with _profile_scope(profile):
             delegation = _mapping(load_config(), "delegation")
-            raw_delegation = _mapping(read_raw_config(), "delegation")
+            raw_delegation = _read_raw_effective_delegation()
             backends = _registered_backends()
             configured = configured_backend(delegation)
             blocks = _mapping(delegation, "backends")
@@ -472,15 +491,21 @@ def _write_backend_block(
     with config_write_scope(profile):
         config_write_allowed_or_409(f"save delegation.backends.{backend}")
         config = load_config()
-        raw_blocks = _mapping(_mapping(read_raw_config(), "delegation"), "backends")
+        raw_blocks = _mapping(_read_raw_effective_delegation(), "backends")
         blocks = _section(_section(config, "delegation"), "backends")
         current_eff = _mapping(blocks, backend)
         current_raw = _mapping(raw_blocks, backend)
         block = build(current_eff, current_raw)
-        blocks[backend] = block
+        user_block = _strip_managed_backend_keys(backend, block)
+        if user_block:
+            blocks[backend] = user_block
+        else:
+            blocks.pop(backend, None)
+            if not blocks:
+                _mapping(config, "delegation").pop("backends", None)
         save_config(config)
         eff_after = _mapping(_mapping(_mapping(load_config(), "delegation"), "backends"), backend)
-        raw_after = _mapping(_mapping(_mapping(read_raw_config(), "delegation"), "backends"), backend)
+        raw_after = _mapping(_mapping(_read_raw_effective_delegation(), "backends"), backend)
         return eff_after, raw_after
 
 

@@ -44,7 +44,7 @@ import type { EnvVarInfo, OAuthProvider } from '@/types/hermes'
 import { CliLoginAccounts } from './cli-login-accounts'
 import { isKeyVar, type KeyRowProps, ProviderKeyRows } from './credential-key-ui'
 import { CustomEndpointsSettings } from './custom-endpoints-settings'
-import { SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
+import { CredentialLoadError, SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
 import { providerGroup, providerMeta, providerPriority } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
@@ -832,28 +832,29 @@ function LocalEndpointRow({ onOpen }: { onOpen: (reason: null | string) => void 
 
 /** OAuth providers for the owner: best-effort (a failed read just hides the panel), re-read when
  *  the onboarding overlay that owns sign-in closes. `settled` once the first read has answered. */
-function useOAuthProviders(requestScope: Parameters<typeof listOAuthProviders>[0], onboardingActive: boolean) {
-  const [providers, setProviders] = useState<OAuthProvider[]>([])
-  const [settled, setSettled] = useState(false)
+function useOAuthProviders(requestScope: Parameters<typeof listOAuthProviders>[0], suspended: boolean) {
+  const [answer, setAnswer] = useState<{ owner: typeof requestScope; providers: OAuthProvider[] }>()
+  const [settledFor, setSettledFor] = useState<typeof requestScope | null>(null)
   // Monotonic read sequence: only the newest answer may land. Saving a key and then clearing it
   // fires two reads, and the older one resolving last would otherwise put `logged_in: true` back
   // on a card whose credential is already gone.
-  const refreshSeqRef = useRef(0)
+  const refreshSeqRef = useRef({ value: 0 })
 
   const refresh = useCallback(async () => {
-    const seq = ++refreshSeqRef.current
+    const seq = ++refreshSeqRef.current.value
     const result = await listOAuthProviders(requestScope)
 
-    if (seq === refreshSeqRef.current) {
-      setProviders(result.providers)
+    if (seq === refreshSeqRef.current.value) {
+      setAnswer({ owner: requestScope, providers: result.providers })
     }
   }, [requestScope])
 
   useEffect(() => {
     let cancelled = false
+    const pending = refreshSeqRef.current
 
     void (async () => {
-      if (onboardingActive) {
+      if (suspended) {
         return
       }
 
@@ -864,15 +865,20 @@ function useOAuthProviders(requestScope: Parameters<typeof listOAuthProviders>[0
         // Ignore — the OAuth panel just won't render.
       } finally {
         if (!cancelled) {
-          setSettled(true)
+          setSettledFor(requestScope)
         }
       }
     })()
 
-    return () => void (cancelled = true)
-  }, [onboardingActive, refresh])
+    return () => {
+      cancelled = true
+      pending.value++
+    }
+  }, [refresh, requestScope, suspended])
 
-  return { providers, refresh, settled }
+  const providers = answer && answer.owner === requestScope ? answer.providers : []
+
+  return { providers, refresh, settled: settledFor === requestScope }
 }
 
 /** The redesign's accounts view keeps its placeholder until the first list read has answered either
@@ -883,13 +889,14 @@ function awaitingAccounts(view: ProviderView, redesign: boolean, settled: boolea
 
 /** The loading view: the redesign's cards at the loaded view's shape (accounts' three rows, API
  *  keys' row and "+ Add key"), classic's list skeleton. */
-function ProvidersSkeleton({ view }: { view: ProviderView }) {
+function ProvidersSkeleton({ header, view }: { header?: ReactNode; view: ProviderView }) {
   if (!usePortalShell()) {
     return <SettingsSkeleton search sections={[{ rows: 6 }]} />
   }
 
   return (
     <SettingsContent>
+      {header}
       <SettingsProfileScope className="mb-5" />
       {view === 'keys' ? <SettingsCardSkeleton addRow rows={1} /> : <SettingsCardSkeleton rows={3} />}
     </SettingsContent>
@@ -914,12 +921,24 @@ export function ProvidersSettings({
   // re-read connection state when the user finishes (or dismisses) a sign-in
   // they launched from this page — otherwise the cards keep their stale status.
   const onboardingActive = useStore($desktopOnboarding).manual
-  const oauth = useOAuthProviders(requestScope, onboardingActive)
+  // An independent pane has no use for account data. Once visited, keep the
+  // credential editor alive across tabs, but never borrow another owner's data.
+  const [visited, setVisited] = useState<typeof requestScope | null>(null)
+  const enabled = !OWN_PANE_VIEW[view] || visited === requestScope
+
+  useEffect(() => {
+    setVisited(enabled ? requestScope : null)
+  }, [enabled, requestScope])
+
+  const oauth = useOAuthProviders(requestScope, onboardingActive || !enabled)
   const oauthProviders = oauth.providers
   // Saving an env key can flip an account card's `logged_in` (env-backed
   // providers report through the same list), so let the credential writes
   // re-read it instead of leaving Accounts stale until the page remounts.
-  const { rowProps, vars } = useEnvCredentials(scopeProfile, { onCredentialsChanged: oauth.refresh })
+  const { retryLoad, rowProps, vars } = useEnvCredentials(scopeProfile, {
+    enabled,
+    onCredentialsChanged: oauth.refresh
+  })
   const [openProvider, setOpenProvider] = useState<null | string>(null)
   const [disconnecting, setDisconnecting] = useState<null | string>(null)
   // Free-text filter for the API-keys view (provider name / env-var key / desc).
@@ -1084,16 +1103,6 @@ export function ProvidersSettings({
     }
   }
 
-  if (!vars || awaitingAccounts(view, redesign, oauth.settled)) {
-    return <ProvidersSkeleton view={view} />
-  }
-
-  const hasOauth = oauthProviders.length > 0
-  // The sidebar subnav owns the Accounts/API-keys split now; with no OAuth
-  // providers there's nothing for the "Accounts" view to show, so fall to keys.
-  const showApiKeys = view === 'keys' || (!hasOauth && !OWN_PANE_VIEW[view])
-
-  const keyGroups = buildProviderKeyGroups(vars)
   const viewTabs =
     redesign && showViewSwitcher ? (
       <SettingsSubviewTabs
@@ -1109,7 +1118,40 @@ export function ProvidersSettings({
       />
     ) : null
 
-  if (showApiKeys && redesign) {
+  if (view === 'custom-endpoints') {
+    return (
+      <CustomEndpointsSettings
+        header={viewTabs}
+        onConfigSaved={onConfigSaved}
+        onMainModelChanged={onMainModelChanged}
+      />
+    )
+  }
+
+  if (view === 'local') {
+    // Strict --local gate: without the launch flag the pane doesn't render
+    // even when local models are configured — a stale ?pview=local deep link
+    // (or an old shortcut) lands on the accounts view instead.
+    return $localModelsEnabled.get() ? <LocalModelsSettings header={viewTabs} /> : null
+  }
+
+  if (retryLoad) {
+    return (
+      <SettingsContent>
+        {viewTabs}
+        <SettingsProfileScope className="mb-5" />
+        <CredentialLoadError retry={retryLoad} />
+      </SettingsContent>
+    )
+  }
+
+  if (!vars || awaitingAccounts(view, redesign, oauth.settled)) {
+    return <ProvidersSkeleton header={viewTabs} view={view} />
+  }
+
+  const keyGroups = buildProviderKeyGroups(vars)
+
+  if (apiKeysShown && redesign) {
     return (
       <RedesignProviderKeys
         header={viewTabs}
@@ -1124,7 +1166,7 @@ export function ProvidersSettings({
     )
   }
 
-  if (showApiKeys) {
+  if (apiKeysShown) {
     const q = normalize(keyQuery)
 
     const visibleGroups = q
@@ -1175,23 +1217,6 @@ export function ProvidersSettings({
         )}
       </SettingsContent>
     )
-  }
-
-  if (view === 'custom-endpoints') {
-    return (
-      <CustomEndpointsSettings
-        header={viewTabs}
-        onConfigSaved={onConfigSaved}
-        onMainModelChanged={onMainModelChanged}
-      />
-    )
-  }
-
-  if (view === 'local') {
-    // Strict --local gate: without the launch flag the pane doesn't render
-    // even when local models are configured — a stale ?pview=local deep link
-    // (or an old shortcut) lands on the accounts view instead.
-    return $localModelsEnabled.get() ? <LocalModelsSettings header={viewTabs} /> : null
   }
 
   return (

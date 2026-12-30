@@ -19,7 +19,7 @@ import {
   credentialPlaceholder,
   credentialRowLabel
 } from './credential-key-ui'
-import { useEnvCredentials } from './env-credentials'
+import { CredentialLoadError, useEnvCredentials } from './env-credentials'
 import { asText } from './helpers'
 import { SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope } from './profile-scope'
@@ -143,7 +143,7 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
   // path — request-shaped so the API helpers never see a primary-targeting
   // null).
   const scopeProfile = useStore($settingsRequestProfile)
-  const { addKey, isListed, isStored, rowProps, vars } = useEnvCredentials(scopeProfile)
+  const { addKey, isListed, isStored, retryLoad, rowProps, vars } = useEnvCredentials(scopeProfile)
   const [openKey, setOpenKey] = useState<null | string>(null)
 
   useEffect(() => {
@@ -196,6 +196,32 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
     ready: deepLinkReady
   })
 
+  const viewTabs = onViewChange && (
+    // The redesign hides the sidebar sub-nav, so the page carries its own sub-view switcher
+    // (renders nothing in classic, whose sidebar lists Tools / Settings / Custom).
+    <SettingsSubviewTabs
+      className="mb-4"
+      label={t.settings.nav.apiKeys}
+      onChange={onViewChange}
+      tabs={[
+        { id: 'tools', label: t.settings.nav.keysTools },
+        { id: 'settings', label: t.settings.nav.keysSettings },
+        { id: 'custom', label: t.settings.nav.keysCustom }
+      ]}
+      value={view}
+    />
+  )
+
+  if (retryLoad) {
+    return (
+      <SettingsContent>
+        <SettingsProfileScope className="mb-5" />
+        {viewTabs}
+        <CredentialLoadError retry={retryLoad} />
+      </SettingsContent>
+    )
+  }
+
   if (!vars) {
     return <SettingsSkeleton sections={[{ rows: 5 }]} />
   }
@@ -231,21 +257,7 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
   return (
     <SettingsContent>
       <SettingsProfileScope className="mb-5" />
-      {onViewChange && (
-        // The redesign hides the sidebar sub-nav, so the page carries its own sub-view switcher
-        // (renders nothing in classic, whose sidebar lists Tools / Settings / Custom).
-        <SettingsSubviewTabs
-          className="mb-4"
-          label={t.settings.nav.apiKeys}
-          onChange={onViewChange}
-          tabs={[
-            { id: 'tools', label: t.settings.nav.keysTools },
-            { id: 'settings', label: t.settings.nav.keysSettings },
-            { id: 'custom', label: t.settings.nav.keysCustom }
-          ]}
-          value={view}
-        />
-      )}
+      {viewTabs}
       {view === 'custom' && (
         <>
           <SectionHeading icon={KeyRound} title={t.settings.keys.customTitle} />

@@ -101,21 +101,21 @@ class MarketplaceUpdateRequired(DistributionError):
 _DECLARATIONS = ("plugins", "connectors", "mcp_servers", "marketplace")
 
 
-def _is_free_form(key: str, value: Any) -> bool:
-    """A shape Marketplace never defined: an author's own notes, which declare nothing to set up."""
-    if key == "plugins":
-        return isinstance(value, list) and all(isinstance(item, str) for item in value)
-    return key == "mcp_servers" and isinstance(value, dict)
-
-
 def _declarations(data: dict, *, catalog: bool) -> dict[str, Any]:
     raw = {key: data[key] for key in _DECLARATIONS if key in data}
-    if not catalog and "marketplace" not in raw:
-        raw = {key: value for key, value in raw.items() if not _is_free_form(key, value)}
-        if not any(raw.values()):
-            return {}  # Ordinary profile reads (including SOUL.md ownership) need no catalog models.
+    if not catalog and not any(raw.values()):
+        return {}  # Ordinary profile reads (including SOUL.md ownership) need no catalog models.
     from pydantic import ValidationError
     from hermes_cli.distribution_manifest import DistributionDeclarations, validate_catalog_env
+
+    if not catalog:
+        # Outside the catalog these keys were always free for an author's own notes. A group that is
+        # not a declaration is dropped whole, so nothing it names is installed or listed.
+        groups = {}
+        for key, value in raw.items():
+            with contextlib.suppress(ValidationError):
+                groups[key] = getattr(DistributionDeclarations.model_validate({key: value}), key)
+        return groups
 
     if data.keys() & {"pack", "plugin_pack", "plugin_packs"}:
         raise DistributionManifestError("Declare plugins only in the top-level plugins list")
@@ -179,15 +179,24 @@ def _check_size(data: Any) -> None:
             pending.extend(item)
 
 
-def _scalar(value: Any, label: str) -> Any:
-    if isinstance(value, _CONTAINERS):
-        raise DistributionManifestError(f"{label} must be text, not a list or a mapping")
-    return value
+_TEXT_FIELDS = ("name", "version", "description", "hermes_requires", "author", "license", "source", "installed_at")
+
+
+def _check_text(data: dict) -> None:
+    """A catalog manifest may not put a list or a mapping where text belongs. Others are read as text."""
+    values = [(key, data.get(key) or "") for key in _TEXT_FIELDS]
+    for entry in data.get("env_requires") or ():
+        if isinstance(entry, dict):
+            values += [(key, entry.get(key) or "") for key in ("name", "description")]
+            values.append(("env_requires default", entry.get("default")))
+    values += [("distribution_owned entry", entry) for entry in data.get("distribution_owned") or ()]
+    for label, value in values:
+        if isinstance(value, _CONTAINERS):
+            raise DistributionManifestError(f"{label} must be text, not a list or a mapping")
 
 
 def _str(data: dict, key: str, default: str = "") -> str:
-    # An unquoted ``version: 1.0`` is a number to YAML and has always been read as its text.
-    return str(_scalar(data.get(key) or default, key))
+    return str(data.get(key) or default)
 
 
 @dataclass
@@ -206,7 +215,7 @@ class EnvRequirement:
             raise DistributionManifestError("env_requires entry missing 'name'")
         return cls(
             name=name, description=_str(data, "description"), required=bool(data.get("required", True)),
-            default=_scalar(data.get("default"), "env_requires default"),
+            default=data.get("default"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -262,18 +271,18 @@ class DistributionManifest:
         dist_owned_raw = data.get("distribution_owned") or []
         if dist_owned_raw and not isinstance(dist_owned_raw, list):
             raise DistributionManifestError("distribution_owned must be a list")
+        if catalog:
+            _check_text(data)
         groups = _declarations(data, catalog=catalog)
         return cls(
             name=name, version=_str(data, "version", "0.1.0"), description=_str(data, "description"),
             hermes_requires=_str(data, "hermes_requires"), author=_str(data, "author"),
             license=_str(data, "license"), env_requires=[EnvRequirement.from_dict(e) for e in env_raw],
-            distribution_owned=[text.strip("/") for p in dist_owned_raw
-                                if (text := str(_scalar(p, "distribution_owned entry")).strip())],
+            distribution_owned=[str(p).strip().strip("/") for p in dist_owned_raw if str(p).strip()],
             source=_str(data, "source"), installed_at=_str(data, "installed_at"),
             catalog_id=_str(data, "catalog_id"), revision=_str(data, "revision") if catalog else "",
             subdir=_str(data, "subdir") if catalog else "",
-            # Free-form notes parse to nothing: do not rewrite them as an explicit [].
-            _declared=frozenset(key for key in _DECLARATIONS if key in data and (groups.get(key) or not data[key])),
+            _declared=frozenset(groups.keys() & data.keys()),
             **groups,
         )
 
@@ -924,7 +933,7 @@ def _preflight_distribution(target: Path, entries, manifest: DistributionManifes
     yaml.safe_dump(manifest.to_dict(), sort_keys=False, default_flow_style=False)
     cron_store = _shipped_cron_store(entries)
     expected_ids = None
-    if manifest.marketplace is not None:
+    if manifest.catalog_id and manifest.marketplace is not None:
         expected_ids = {routine.id for routine in manifest.marketplace.routines}
         if expected_ids and cron_store is None:
             raise DistributionManifestError("Marketplace routines require cron/jobs.json")

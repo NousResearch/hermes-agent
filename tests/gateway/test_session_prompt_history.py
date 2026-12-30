@@ -105,6 +105,10 @@ _NAMED_WITH_VALUE = (
 
 
 @pytest.mark.parametrize('text', [
+    pytest.param('https://' + _FAKE + ':password@example.org/repo', id='url-account'),
+    pytest.param('https://ghp_' + 'Ab12' * 9 + ':xxx@example.org/repo', id='url-token'),
+    pytest.param('DB_PASSWORD=\u00a0' + _FAKE, id='nbsp'),
+    pytest.param('Server=db;Uid=sa;Password=' + '{ExampleOnly};', id='odbc-letters'),
     pytest.param('API_KEY=\n' + _FAKE + 'ab==', id='padded'),
     pytest.param('API_KEY=\nabc12:' + _FAKE, id='pair'),
     pytest.param('DB_PASSWORD=\n' + _FAKE + '#end', id='hash'),

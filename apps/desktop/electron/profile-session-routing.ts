@@ -1686,8 +1686,8 @@ function mergeProfilePullRequests(reads: ProfileRead[]) {
 
 // The gateway's own cross-profile list (`_list_cron_jobs_sync`): a job copied into a second
 // profile is listed once, the default profile's copy winning, and a job without an id is never
-// folded. A profile that cannot be read is left out, and named when the caller asked
-// (`include_errors`, as the gateway's own list does).
+// folded. With `include_errors`, as in the gateway's own list, a profile that cannot be read is named
+// and each profile's copy is its own row.
 function mergeProfileCronJobs(reads: ProfileRead[], includeErrors: boolean) {
   const byId = new Map<string, any>()
   const unkeyed: unknown[] = []
@@ -1717,10 +1717,11 @@ function mergeProfileCronJobs(reads: ProfileRead[], includeErrors: boolean) {
         continue
       }
 
-      const existing = byId.get(id)
+      const key = includeErrors ? `${read.profile}\0${id}` : id
+      const existing = byId.get(key)
 
       if (!existing || (job.is_default_profile && !existing.is_default_profile)) {
-        byId.set(id, job)
+        byId.set(key, job)
       }
     }
   }

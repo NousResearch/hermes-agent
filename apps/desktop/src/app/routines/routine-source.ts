@@ -23,6 +23,7 @@ import { $heldRoutine } from './routine-held-delete'
 import {
   machineEndpoint,
   type MachineReadFailure,
+  pollRunningMachine,
   readOtherMachines,
   reconnectMachineRoutines,
   useOtherMachineRoutines
@@ -62,8 +63,8 @@ export interface RoutineSource {
   /** Owner scope for creating a routine in `profile`. */
   createScope: (profile: string) => CronOwnerScope
   refresh: () => Promise<void>
-  /** Re-read only the machines these routines live on. */
-  refreshFor: (jobs: readonly CronJob[]) => Promise<void>
+  /** One tick of the fast poll while these routines run: their machines only, joining a read still out. */
+  pollFor: (jobs: readonly CronJob[]) => Promise<void>
   /** Ask a missing machine again; connects it when it is not connected. */
   retryMachine: (connectionId: null | string) => Promise<void>
   /** Run a change to a routine on `connectionId`, then re-read that machine. Check isCurrent after an
@@ -115,6 +116,9 @@ export function useHeldOut(source: RoutineSource): RoutineSource {
   return jobs === all ? source : { ...source, jobs }
 }
 
+/** The fast poll asks this window's own machine no sooner than this after a read of it failed. */
+const FAILED_POLL_MS = 30_000
+
 /** This window's machine: the shared snapshot, stamped with the machine it was read from. */
 function useWindowRoutines() {
   const { t } = useI18n()
@@ -130,13 +134,32 @@ function useWindowRoutines() {
   // A list read from the machine the window just left is not this machine's.
   const ownList = hasSnapshot || !snapshotScope
 
-  const refresh = useCallback(async () => {
-    const { refreshError, stale } = await refreshCronJobs(listProfile)
+  const out = useRef<null | Promise<void>>(null)
+  const askedAt = useRef(0)
 
-    if (!stale && refreshError) {
-      notifyError(refreshError, t.cron.failedLoad)
-    }
+  const refresh = useCallback(() => {
+    const read = refreshCronJobs(listProfile).then(({ refreshError, stale }) => {
+      if (out.current === read) {
+        out.current = null
+      }
+
+      if (!stale && refreshError) {
+        notifyError(refreshError, t.cron.failedLoad)
+      }
+    })
+
+    out.current = read
+    askedAt.current = Date.now()
+
+    return read
   }, [listProfile, t])
+
+  /** A timer's read joins one still out: a list slower than the timer would otherwise never arrive. */
+  const poll = useCallback(async () => {
+    if (!storeFailed || Date.now() - askedAt.current >= FAILED_POLL_MS) {
+      await (out.current ?? refresh())
+    }
+  }, [refresh, storeFailed])
 
   useEffect(() => {
     void refresh()
@@ -156,6 +179,7 @@ function useWindowRoutines() {
     jobs: stamped,
     listProfile,
     loading: !hasSnapshot && !storeFailed && stamped.length === 0,
+    poll,
     refresh,
     unread: hasSnapshot ? unread : []
   }
@@ -166,7 +190,7 @@ function useAllRoutineSource(): RoutineSource {
   const { t } = useI18n()
   const own = useWindowRoutines()
   const { machines, refresh: refreshMachine } = useOtherMachineRoutines()
-  const { listProfile, refresh: refreshOwn } = own
+  const { listProfile, poll: pollOwn, refresh: refreshOwn } = own
   // Moves on when the page goes away, so a change that ends after that reports nothing.
   const visit = useRef(0)
 
@@ -183,16 +207,16 @@ function useAllRoutineSource(): RoutineSource {
 
   useRefreshHotkey(refresh)
 
-  const refreshFor = useCallback(
+  const pollFor = useCallback(
     async (jobs: readonly CronJob[]) => {
       const others = new Set(jobs.map(job => job.connection_id).filter(id => id && !onWindowMachine(id)))
 
       await Promise.all([
-        jobs.some(job => onWindowMachine(job.connection_id)) ? refreshOwn() : undefined,
-        ...[...others].map(id => refreshMachine(id!))
+        jobs.some(job => onWindowMachine(job.connection_id)) ? pollOwn() : undefined,
+        ...[...others].map(id => pollRunningMachine(id!))
       ])
     },
-    [refreshMachine, refreshOwn]
+    [pollOwn]
   )
 
   const retryMachine = useCallback(
@@ -265,8 +289,8 @@ function useAllRoutineSource(): RoutineSource {
     loading: jobs.length === 0 && !own.error && (own.loading || machines.some(machine => machine.loading)),
     missing,
     mutate,
+    pollFor,
     refresh,
-    refreshFor,
     retryMachine,
     scopeFor
   }

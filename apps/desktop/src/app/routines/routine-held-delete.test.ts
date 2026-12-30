@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CronJob } from '@/hermes'
 import { setPrimaryGatewayConnectionId } from '@/store/gateway'
+import { $notifications } from '@/store/notifications'
 
 import {
   $heldRoutine,
@@ -16,6 +17,7 @@ import {
   undoHeldRoutine
 } from './routine-held-delete'
 import { type RoutineSource, useHeldOut } from './routine-source'
+import { routinesCopy } from './routines-copy'
 import { normalizeRoutineConnectionId } from './routines-store'
 import { useHeldDelete } from './use-held-delete'
 
@@ -34,6 +36,7 @@ function fakeOwner() {
   const calls: string[] = []
 
   const backend: HeldDeleteBackend = {
+    isListed: vi.fn(async id => state.get(id) !== 'deleted'),
     pause: vi.fn(async (id, scope) => {
       calls.push(`pause ${id} @${scope.connectionId ?? 'local'}/${scope.profile}`)
       state.set(id, 'paused')
@@ -202,6 +205,29 @@ describe('a delete held by a window that went away', () => {
     expect(markers()).toEqual([])
   })
 
+  it('is finished once by all windows and visits together, and never repeated on an agent that no longer lists it', async () => {
+    const owner = fakeOwner()
+    const marked = (routine: HeldRoutine) =>
+      localStorage.setItem(KEY, JSON.stringify([{ ...routine, beat: 0, holder: 'closed-window' }]))
+    vi.resetModules()
+    const otherWindow = await import('./routine-held-delete')
+
+    marked(brief)
+    await Promise.all([
+      commitAbandonedRoutineDeletes(owner.backend),
+      commitAbandonedRoutineDeletes(owner.backend),
+      otherWindow.commitAbandonedRoutineDeletes(owner.backend)
+    ])
+    expect(owner.calls).toEqual(['delete brief @local/ops'])
+
+    // The delete landed, its answer was lost: a backend without the exact lookup would pass a second
+    // one on to another agent's routine with the same id.
+    marked(brief)
+    await commitAbandonedRoutineDeletes(owner.backend)
+    expect(owner.calls).toEqual(['delete brief @local/ops'])
+    expect(markers()).toEqual([])
+  })
+
   it('is left alone while its window still beats', async () => {
     vi.useFakeTimers()
     const owner = fakeOwner()
@@ -220,7 +246,7 @@ describe('a delete held by a window that went away', () => {
     expect($heldRoutine.get()).toEqual(brief)
   })
 
-  it('is dropped rather than retried when its owner cannot be reached: the routine stays, paused', async () => {
+  it('is dropped, and said so, when its owner cannot be reached: the routine stays, paused', async () => {
     const owner = fakeOwner()
     vi.mocked(owner.backend.remove).mockRejectedValueOnce(new Error('machine offline'))
     localStorage.setItem(KEY, JSON.stringify([{ ...brief, beat: 0, holder: 'closed-window' }]))
@@ -229,6 +255,7 @@ describe('a delete held by a window that went away', () => {
 
     expect(markers()).toEqual([])
     expect(owner.state.get('brief')).toBe('on')
+    expect(JSON.stringify($notifications.get())).toContain(routinesCopy('en').deleteFailed('Daily brief'))
   })
 })
 
@@ -250,7 +277,7 @@ describe('a delete held on the window’s own machine', () => {
     missing: [],
     mutate: async (_machine, change) => change(() => true),
     refresh: async () => undefined,
-    refreshFor: async () => undefined,
+    pollFor: async () => undefined,
     retryMachine: async () => undefined,
     scopeFor: () => ({ profile: 'ops' })
   }

@@ -5,10 +5,9 @@ import { useCallback, useEffect } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import type { DesktopRegistryConnection } from '@/global'
-import { type CronJob, getMachineCronJobs } from '@/hermes'
+import { type CronJob, type CronOwnerScope, getMachineCronJobs, getOwnerCronJobs } from '@/hermes'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $openConnectionSockets } from '@/store/connection-sockets'
-import { $activeConnectionId } from '@/store/connections'
+import { $activeConnectionId, refreshConnectionsRegistry } from '@/store/connections'
 import { isCronAuthError, unreadAgentsOf } from '@/store/cron'
 import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
@@ -96,15 +95,27 @@ function publish(id: string, next: MachineRoutines) {
 }
 
 /** Asking a plain saved address costs nothing. An SSH tunnel, this device behind a remote primary and a
- *  Hermes Cloud machine would be started by it, so those are only asked while they are up. */
-function mayAsk(row: DesktopRegistryConnection): boolean {
-  const source = $fleetRoster.get()?.sources.find(entry => entry.connectionId === row.id)
+ *  Hermes Cloud machine could be started by it, whatever the roster last said about them, so a read
+ *  nobody asked for goes to those as passive: an open connection answers it, nothing is dialed. */
+const startsWhenAsked = (row: DesktopRegistryConnection | undefined) =>
+  row?.kind !== 'remote' || Boolean(row.cloudMachineId)
 
-  return (
-    (row.kind === 'remote' && !row.cloudMachineId) ||
-    $openConnectionSockets.get().has(row.id) ||
-    Boolean(source?.reachable && source.error !== 'connect-on-demand')
-  )
+/** `scope` for a read nobody asked for. */
+export function automaticScope(scope: CronOwnerScope): CronOwnerScope {
+  const { connectionId } = scope
+
+  return connectionId && onOtherMachine(connectionId) && startsWhenAsked(savedRow(connectionId))
+    ? { ...scope, passive: true }
+    : scope
+}
+
+/** Whether that agent still has the routine, for a delete that may already have landed. */
+export async function isRoutineListed(id: string, scope: CronOwnerScope): Promise<boolean> {
+  if (!$connectionsRegistry.get()) {
+    await refreshConnectionsRegistry()
+  }
+
+  return (await getOwnerCronJobs(automaticScope(scope))).some(job => job.id === id)
 }
 
 function failureOf(id: string, error: unknown, passive: boolean): MachineReadFailure {
@@ -121,14 +132,35 @@ function failureOf(id: string, error: unknown, passive: boolean): MachineReadFai
   return passive && (!source || source.reachable) ? 'not-connected' : 'failed'
 }
 
-/** Read one other machine's routines. `connect`: the person asked, so a machine that is not connected is dialed. */
-export async function readMachineRoutines(id: string, { connect = false } = {}): Promise<void> {
+/** A machine that went away can hold its read for minutes (Electron waits for it to come back), so the
+ *  page says it is out of date after this. The read stays out: a late answer still lands. */
+const ANSWER_MS = 15_000
+
+/** The newest read still out for each machine. */
+const readsOut = new Map<string, { done: Promise<void>; endpoint: string }>()
+
+/** Read one other machine's routines now, in place of a read still out (it may predate a change the
+ *  person just made). `connect`: the person asked, so a machine that is not connected is dialed. */
+export function readMachineRoutines(id: string, { connect = false } = {}): Promise<void> {
   const row = savedRow(id)
 
   if (!row) {
-    return
+    return Promise.resolve()
   }
 
+  const out = { done: Promise.resolve(), endpoint: endpointOf(row) }
+  readsOut.set(id, out)
+  out.done = requestRoutines(row, connect).finally(() => {
+    if (readsOut.get(id) === out) {
+      readsOut.delete(id)
+    }
+  })
+
+  return out.done
+}
+
+async function requestRoutines(row: DesktopRegistryConnection, connect: boolean): Promise<void> {
+  const { id } = row
   const endpoint = endpointOf(row)
   const read = (latestRead.get(id) ?? 0) + 1
   latestRead.set(id, read)
@@ -136,7 +168,13 @@ export async function readMachineRoutines(id: string, { connect = false } = {}):
   const isLatest = () => latestRead.get(id) === read && machineEndpoint(id) === endpoint
   const before = $machineRoutines.get()[id]
   const kept = before?.endpoint === endpoint ? before.jobs : []
-  const passive = !connect && !mayAsk(row)
+  const passive = !connect && startsWhenAsked(row)
+
+  const overdue = window.setTimeout(() => {
+    if (isLatest()) {
+      publish(id, { endpoint, failure: 'failed', jobs: kept, unread: [] })
+    }
+  }, ANSWER_MS)
 
   try {
     const jobs = await getMachineCronJobs(id, { passive })
@@ -154,6 +192,8 @@ export async function readMachineRoutines(id: string, { connect = false } = {}):
       console.warn(`[routines] ${id} did not list its routines: ${errorMessageOf(error)}`)
       publish(id, { endpoint, failure: failureOf(id, error, passive), jobs: kept, unread: [] })
     }
+  } finally {
+    window.clearTimeout(overdue)
   }
 }
 
@@ -172,26 +212,25 @@ export async function reconnectMachineRoutines(id: string): Promise<void> {
   await readMachineRoutines(id, { connect: true })
 }
 
-const polling = new Map<string, Promise<void>>()
+/** A background read joins the one still out: a machine slower than the poll would otherwise never get
+ *  to answer. */
+export function pollMachineRoutines(id: string): Promise<void> {
+  const out = readsOut.get(id)
 
-/** A background read joins the one still out: a machine that is off takes longer to fail than the poll. */
-function pollMachine(id: string): Promise<void> {
-  const out = polling.get(id)
+  return out && out.endpoint === machineEndpoint(id) ? out.done : readMachineRoutines(id)
+}
 
-  if (out) {
-    return out
+/** The fast poll while a routine runs there. A machine whose last read failed is left to the slow one. */
+export async function pollRunningMachine(id: string): Promise<void> {
+  if (!$machineRoutines.get()[id]?.failure) {
+    await pollMachineRoutines(id)
   }
-
-  const read = readMachineRoutines(id).finally(() => polling.delete(id))
-  polling.set(id, read)
-
-  return read
 }
 
 /** Re-read the other machines, each on its own, so none waits for another. */
 export async function readOtherMachines(): Promise<void> {
   void refreshFleetRoster()
-  await Promise.all($otherMachines.get().map(row => pollMachine(row.id)))
+  await Promise.all($otherMachines.get().map(row => pollMachineRoutines(row.id)))
 }
 
 /** The other machines' routines while a surface showing them is mounted. */
@@ -200,13 +239,9 @@ export function useOtherMachineRoutines() {
   const lists = useStore($machineRoutines)
   const dismissed = useStore($dismissedRoutineRuns)
   const roster = useStore($fleetRoster)
-  // A machine that comes up, goes away or is re-pointed is read again at once.
-  const key = machines
-    .map(
-      row =>
-        `${row.id}\u0000${endpointOf(row)}\u0000${roster?.sources.find(entry => entry.connectionId === row.id)?.reachable}`
-    )
-    .join('\u0001')
+  const key = machines.map(row => `${row.id}\u0000${endpointOf(row)}`).join('\u0001')
+  const reachable = roster?.sources.filter(entry => entry.reachable).map(entry => entry.connectionId)
+  const up = machines.flatMap(row => (reachable?.includes(row.id) ? row.id : [])).join('\u0000')
 
   useEffect(() => {
     void readOtherMachines()
@@ -219,6 +254,15 @@ export function useOtherMachineRoutines() {
 
     return () => window.clearInterval(timer)
   }, [key])
+
+  // A machine that comes up is read again at once; one that goes away waits for its next turn.
+  useEffect(() => {
+    for (const id of up ? up.split('\u0000') : []) {
+      if ($machineRoutines.get()[id]?.failure) {
+        void pollMachineRoutines(id)
+      }
+    }
+  }, [up])
 
   const refresh = useCallback((id: string) => readMachineRoutines(id), [])
 
@@ -248,5 +292,5 @@ export function useOtherMachineRoutines() {
 export function _resetMachineRoutinesForTests(): void {
   $machineRoutines.set({})
   latestRead.clear()
-  polling.clear()
+  readsOut.clear()
 }

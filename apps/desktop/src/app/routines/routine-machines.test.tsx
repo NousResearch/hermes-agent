@@ -120,6 +120,7 @@ afterEach(() => {
   _resetFleetRosterForTests()
   _resetMachineRoutinesForTests()
   localStorage.clear()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -153,10 +154,10 @@ it('lists every machine’s routines and sends each action to the routine’s ow
   await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.actions.undo })))
 
   expect(writes()).toEqual([
-    'studio POST /api/cron/jobs/brief/trigger?profile=default',
-    'studio POST /api/cron/jobs/brief/pause?profile=default',
-    'studio POST /api/cron/jobs/brief/pause?profile=default',
-    'studio POST /api/cron/jobs/brief/resume?profile=default'
+    'studio POST /api/cron/jobs/brief/trigger?profile=default&exact_profile=true',
+    'studio POST /api/cron/jobs/brief/pause?profile=default&exact_profile=true',
+    'studio POST /api/cron/jobs/brief/pause?profile=default&exact_profile=true',
+    'studio POST /api/cron/jobs/brief/resume?profile=default&exact_profile=true'
   ])
   expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Backup check')
 })
@@ -180,6 +181,88 @@ it('names a machine that does not answer, keeps the others’ routines, and conn
 
   expect(await screen.findByRole('button', { name: /Market report/ })).toBeTruthy()
   expect(screen.queryByText(copy.missing.notConnected('Studio'))).toBeNull()
+})
+
+const studioLists = () =>
+  requests.filter(request => request.connectionId === 'studio' && request.path.startsWith('/api/cron/jobs?'))
+
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+
+it('settles a run on a machine slower than the poll, and leaves one that went off to the slow poll', async () => {
+  vi.useFakeTimers()
+  let hang = false
+
+  const run = (status: string) => ({ latest_execution: { id: 'e1', status } }) as Partial<CronJob>
+  stores.studio = [{ ...job('brief', 'Backup check', 'default'), ...run('running') }]
+  vi.stubGlobal('hermesDesktop', {
+    api: async (request: HermesApiRequest) => {
+      const answered = api(request)
+      answered.catch(() => undefined)
+
+      if (hang && request.connectionId === 'studio') {
+        return new Promise(() => undefined)
+      }
+
+      await new Promise(resolve => setTimeout(resolve, request.connectionId === 'studio' ? 3000 : 0))
+
+      return answered
+    },
+    getAgentRoster: async () => answer
+  })
+  renderPage()
+  await pass(3100)
+  const row = () => screen.getByRole('button', { name: /Backup check/ }).textContent
+  expect(row()).toContain(copy.status.running)
+
+  stores.studio = [{ ...job('brief', 'Backup check', 'default'), ...run('completed') }]
+  await pass(9000)
+  expect(row()).not.toContain(copy.status.running)
+
+  // Running again, and the machine goes off: one failed read, then only the 30 s ones.
+  stores.studio = [{ ...job('brief', 'Backup check', 'default'), ...run('running') }]
+  await pass(33_000)
+  expect(row()).toContain(copy.status.running)
+  down.studio = 'connect ECONNREFUSED'
+  await pass(6000)
+  const asked = studioLists().length
+  await pass(90_000)
+  expect(studioLists().length - asked).toBeLessThanOrEqual(3)
+  expect(screen.getByText(copy.missing.outdated('Studio'))).toBeTruthy()
+
+  // Back, then gone in a way that never answers: it says so instead of showing an old run as current.
+  delete down.studio
+  await pass(40_000)
+  expect(screen.queryByText(copy.missing.outdated('Studio'))).toBeNull()
+  hang = true
+  const heldFrom = studioLists().length
+  await pass(60_000)
+  expect(screen.getByText(copy.missing.outdated('Studio'))).toBeTruthy()
+  expect(studioLists().length - heldFrom).toBeLessThanOrEqual(1)
+})
+
+it('never dials a Cloud machine the roster still calls reachable, and still shows a connected one', async () => {
+  $connectionsRegistry.set({
+    ...$connectionsRegistry.get()!,
+    connections: $connectionsRegistry
+      .get()!
+      .connections.map(row => (row.id === 'studio' ? { ...row, cloudAccountId: 'a', cloudMachineId: 'm' } : row))
+  })
+  renderPage()
+
+  // Connected: the open connection answers the passive read, its run history too.
+  fireEvent.click(await screen.findByRole('button', { name: /Backup check/ }))
+  await waitFor(() => expect(requests.at(-1)?.path).toContain('/runs?'))
+  expect(requests.filter(request => request.connectionId === 'studio' && !request.passive)).toEqual([])
+
+  // Only the person's own Retry may dial it.
+  cleanup()
+  _resetMachineRoutinesForTests()
+  selectRoutine(null)
+  down.studio = 'asleep'
+  renderPage()
+  fireEvent.click(await screen.findByRole('button', { name: en.common.connect }))
+  expect(await screen.findByRole('button', { name: /Market report/ })).toBeTruthy()
+  expect(studioLists().filter(request => !request.passive)).toHaveLength(1)
 })
 
 it('names a machine the roster could not reach while its own read is still out', async () => {

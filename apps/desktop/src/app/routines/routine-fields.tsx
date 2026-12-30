@@ -10,6 +10,7 @@ import { useI18n } from '@/i18n'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $profiles } from '@/store/profile'
 
+import { automaticScope } from './routine-machines'
 import { agentChatTarget, deliveryTargets, toggleDelivery } from './routine-model'
 import { useAgentLabel } from './routine-parts'
 import { defaultPick, describePick, FREQUENCIES, type Frequency, type SchedulePick } from './routine-schedule'
@@ -184,7 +185,7 @@ export function DeliveryField({ onChange, profile, scope, value }: DeliveryField
 
   const targets = useQuery({
     queryKey: ['cron-delivery-targets', scope.connectionId ?? '', profile],
-    queryFn: () => getOwnerCronDeliveryTargets(scope)
+    queryFn: () => getOwnerCronDeliveryTargets(automaticScope(scope))
   })
 
   const selected = deliveryTargets(value)

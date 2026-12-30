@@ -13,6 +13,7 @@ import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 
 import { plainRunError } from './routine-error'
+import { automaticScope } from './routine-machines'
 import { outputRunStatus, RUN_TONE, runChip, runDurationSeconds } from './routine-model'
 import { RUN_LABEL_TONE, useAgentLabel } from './routine-parts'
 import { capitalized, formatDuration, formatMoment } from './routine-schedule'
@@ -61,7 +62,7 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
     queryKey: ['routine-runs', routineKey(job), runAttemptKey(job), limit],
     placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === routineKey(job) ? previous : undefined),
     queryFn: async () => {
-      const result = await getCronJobRuns(job.id, limit, scope)
+      const result = await getCronJobRuns(job.id, limit, automaticScope(scope))
       // A fresh read re-evaluates every run already opened (#88443).
       reconcileCronRunVerdicts(result)
 

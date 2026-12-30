@@ -4235,6 +4235,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         reload: string
       }
       leaveConfirm: string
+      leaveGone: string
       leaveStay: string
       certificateTitle: string
       certificateBody: string

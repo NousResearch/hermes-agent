@@ -23,6 +23,7 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
     reload: '再読み込みすると、このページに入力した内容が失われる可能性があります。'
   },
   leaveConfirm: '離れる',
+  leaveGone: '移動先のページはこのタブの履歴にもうありません。ページはそのままです。',
   leaveStay: 'とどまる',
   certificateTitle: 'このサイトの証明書は信頼されていません',
   certificateBody: 'このサイトの身元を保証するものがこのコンピューターにないため、ページを開きませんでした。',

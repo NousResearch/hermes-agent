@@ -3,7 +3,12 @@ import { app, BrowserWindow, ipcMain, webContents } from 'electron'
 import { notePreviewNavClaim } from './browser-nav-gestures'
 import { acceptPreviewCertificate, watchPreviewGuestCertificates } from './preview-guest-certificates'
 import { readPreviewGuestFrame } from './preview-guest-frames'
-import { allowPreviewLeave, watchPreviewGuestLeave } from './preview-guest-leave'
+import {
+  announcePreviewNavigation,
+  type PreviewNavigationNotice,
+  repeatPreviewStep,
+  watchPreviewGuestLeave
+} from './preview-guest-leave'
 import { notePreviewGuestHidden } from './preview-guest-offscreen'
 import { answerPreviewSignIn, watchPreviewGuestSignIn } from './preview-guest-sign-in'
 import {
@@ -76,8 +81,12 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
     )
   )
 
-  ipcMain.handle('hermes:preview-leave:allow', (event, webContentsId: unknown) =>
-    allowPreviewLeave(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined)
+  ipcMain.on('hermes:preview-leave:navigation', (event, webContentsId: unknown, notice: PreviewNavigationNotice) =>
+    announcePreviewNavigation(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, notice)
+  )
+
+  ipcMain.handle('hermes:preview-leave:step', (event, webContentsId: unknown, question: unknown) =>
+    repeatPreviewStep(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, Number(question))
   )
 
   ipcMain.handle('hermes:preview-certificate:accept', (event, webContentsId: unknown) =>

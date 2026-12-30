@@ -140,6 +140,7 @@ export const zhHantArtifacts = {
         reload: '重新載入可能會遺失你在此頁面上輸入的內容。'
       },
       leaveConfirm: '離開',
+      leaveGone: '你要前往的頁面已不在此分頁的歷程記錄中。你仍在原頁面。',
       leaveStay: '留下',
       certificateTitle: '此網站的憑證不受信任',
       certificateBody: '這台電腦上沒有任何憑證能證明此網站的身分，因此未開啟該頁面。',

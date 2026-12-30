@@ -25,6 +25,7 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
     reload: 'Wenn du neu lädst, können deine Eingaben auf dieser Seite verloren gehen.'
   },
   leaveConfirm: 'Verlassen',
+  leaveGone: 'Die Seite, zu der du wolltest, ist nicht mehr im Verlauf dieses Tabs. Du bist noch auf derselben Seite.',
   leaveStay: 'Bleiben',
   certificateTitle: 'Dem Zertifikat dieser Website wird nicht vertraut',
   certificateBody:

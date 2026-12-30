@@ -25,6 +25,7 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
     reload: 'Recharger peut faire perdre ce que vous avez saisi sur cette page.'
   },
   leaveConfirm: 'Quitter',
+  leaveGone: 'La page où vous alliez n’est plus dans l’historique de cet onglet. Vous êtes toujours sur la même page.',
   leaveStay: 'Rester',
   certificateTitle: 'Le certificat de ce site n’est pas fiable',
   certificateBody: 'Rien sur cet ordinateur ne garantit l’identité de ce site ; la page n’a donc pas été ouverte.',

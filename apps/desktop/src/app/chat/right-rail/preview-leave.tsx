@@ -7,9 +7,13 @@ import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/co
 import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
 import { noteHeldByPage } from '@/lib/preview-leave'
-import { userTouchedLast } from '@/lib/preview-touch'
+import { originalPageUrl } from '@/lib/preview-origin'
+import { userTouchedLast, watchAgentTouch } from '@/lib/preview-touch'
+import { notify } from '@/store/notifications'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { askPageBeforeClose } from '@/store/preview-page-close'
+
+import type { LeaveKind, PreviewNavigationNotice } from '../../../../electron/preview-guest-leave'
 
 import { guestId, type OffscreenGuest } from './preview-guest-offscreen'
 import { focusOnOpen, PageQuestion } from './preview-page-question'
@@ -17,10 +21,11 @@ import { USER_INPUT_CHANNEL } from './preview-visits'
 
 /** One thing that takes the page away, to be done again if the user says Leave. */
 interface LeaveAction {
-  /** Where `open` goes. */
+  /** Where `open` goes, as the address bar shows it. */
   address?: string
-  kind: 'back' | 'close' | 'forward' | 'open' | 'reload'
-  run: () => void
+  kind: LeaveKind
+  /** Does it again as the answer to `question`. */
+  run: (question: number) => void
 }
 
 type LeavingGuest = HTMLElement & OffscreenGuest & { loadURL?: (url: string) => Promise<void> }
@@ -32,7 +37,6 @@ interface PreviewLeaveOptions {
   onClose?: () => void
   /** The page stays: show its own address again. */
   onStay: () => void
-  open: (url: string) => void
   reload: () => void
   /** False when there is nowhere to go. */
   step: (kind: 'back' | 'forward') => boolean
@@ -43,41 +47,61 @@ interface PreviewLeaveOptions {
 /**
  * A page that asks to stay (`beforeunload`). It has already stayed when this
  * hears of it; the question decides whether the same action is done again.
- * Back, forward and reload start here; `expect` names any other action the pane is
- * about to start, `watch` follows a new guest.
+ * Everything that sends the page away starts here, so main knows what it was
+ * (electron/preview-guest-leave.ts); `watch` follows a new guest.
  */
 export function usePreviewLeave(options: PreviewLeaveOptions) {
   const { tabId, webviewRef } = options
   const visible = usePaneVisible()
-  const [asked, setAsked] = useState<LeaveAction | null>(null)
+  const { t } = useI18n()
+  const [asked, setAsked] = useState<(LeaveAction & { question: number }) | null>(null)
   const expected = useRef<LeaveAction | null>(null)
-  const latest = useRef({ ...options, visible })
-  latest.current = { ...options, visible }
+  const latest = useRef({ ...options, gone: t.preview.web.leaveGone, visible })
+  latest.current = { ...options, gone: t.preview.web.leaveGone, visible }
   // The page can only object after real input in it.
   const used = useRef(false)
   const closing = useRef<null | { byAgent: boolean; timer: number }>(null)
   const mayClose = useRef(false)
 
-  const expect = useCallback((action: LeaveAction) => {
-    expected.current = action
-  }, [])
+  const announce = useCallback(
+    (notice: PreviewNavigationNotice) => {
+      const id = guestId(webviewRef.current)
 
-  const reload = useCallback(() => {
-    expect({ kind: 'reload', run: reload })
-    latest.current.reload()
-  }, [expect])
+      if (id !== null) {
+        window.hermesDesktop?.announcePreviewNavigation?.(id, notice)
+      }
+    },
+    [webviewRef]
+  )
+
+  const reload = useCallback(
+    (question?: number) => {
+      expected.current = { kind: 'reload', run: reload }
+      announce({ kind: 'reload', question })
+      latest.current.reload()
+    },
+    [announce]
+  )
+
+  const reloadByUser = useCallback(() => reload(), [reload])
+
+  /** Load `url`, shown as `address`: `load` does it. */
+  const open = useCallback(
+    (address: string, url: string, load: () => void, question?: number) => {
+      expected.current = { address, kind: 'open', run: answered => open(address, url, load, answered) }
+      announce({ kind: 'open', question, url })
+      load()
+    },
+    [announce]
+  )
 
   const move = useCallback(
     (kind: 'back' | 'forward') => {
-      const moved = latest.current.step(kind)
+      announce({ kind })
 
-      if (moved) {
-        expect({ kind, run: () => void move(kind) })
-      }
-
-      return moved
+      return latest.current.step(kind)
     },
-    [expect]
+    [announce]
   )
 
   const goBack = useCallback(() => move('back'), [move])
@@ -90,30 +114,45 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
     latest.current.onClose?.()
   }, [])
 
+  // An action by the agent can never use a Leave that the user gave.
+  useEffect(() => (tabId ? watchAgentTouch(tabId, () => announce({ kind: 'none' })) : undefined), [announce, tabId])
+
   useEffect(
     () =>
-      window.hermesDesktop?.onPreviewLeave?.(({ command, link, webContentsId }) => {
-        if (guestId(webviewRef.current) !== webContentsId) {
+      window.hermesDesktop?.onPreviewLeave?.(({ command, link, question, webContentsId }) => {
+        const webview = webviewRef.current
+
+        if (!webview || guestId(webview) !== webContentsId) {
           return
         }
 
-        const { onStay, open } = latest.current
-        const own = expected.current
+        const followLink = (url: string): LeaveAction => ({
+          address: originalPageUrl(url),
+          kind: 'open',
+          run: answered =>
+            open(originalPageUrl(url), url, () => void webview.loadURL?.(url).catch(() => undefined), answered)
+        })
 
-        // A gesture or a link in the page itself; the pane did not start it.
-        const gesture: LeaveAction | undefined = command && {
-          kind: command,
-          run: { back: goBack, forward: goForward, reload }[command]
-        }
+        // Main knows which entry the user meant; one step from here may be another by now.
+        const repeatStep = (kind: 'back' | 'forward'): LeaveAction => ({
+          kind,
+          run: async answered => {
+            if ((await window.hermesDesktop?.repeatPreviewStep?.(webContentsId, answered)) === false) {
+              notify({ kind: 'info', message: latest.current.gone })
+            }
+          }
+        })
 
-        const followed: LeaveAction | null = link ? { address: link, kind: 'open', run: () => open(link) } : null
-        const action = own ?? gesture ?? followed
+        const own = expected.current?.kind === command ? expected.current : null
+        const isStep = command === 'back' || command === 'forward'
+        const gesture = isStep ? repeatStep(command) : command === 'reload' ? { kind: command, run: reload } : null
+        const action = own ?? gesture ?? (link ? followLink(link) : null)
         const closes = closing.current
 
         window.clearTimeout(closes?.timer)
         closing.current = null
         expected.current = null
-        onStay()
+        latest.current.onStay()
 
         if (tabId && (closes?.byAgent ?? !userTouchedLast(tabId))) {
           noteHeldByPage(tabId)
@@ -127,9 +166,9 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
         }
 
         // A page cannot swap the open question for one of its own.
-        setAsked(current => (own || command ? action : (current ?? action)))
+        setAsked(current => (current && !command ? current : action && { ...action, question }))
       }),
-    [goBack, goForward, reload, tabId, webviewRef]
+    [open, reload, tabId, webviewRef]
   )
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -149,12 +188,13 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
         // Asking a page to close destroys it whatever it answers. Asking it to go to a blank page does not.
         closing.current = { byAgent, timer: window.setTimeout(close, CLOSE_ANSWER_MS) }
         expected.current = { kind: 'close', run: close }
+        announce({ kind: 'close' })
         void webview.loadURL('about:blank').catch(() => undefined)
       }
 
       return true
     })
-  }, [close, tabId, webviewRef])
+  }, [announce, close, tabId, webviewRef])
 
   /** Returns the stop for the guest's removal. */
   const watch = useCallback(
@@ -185,10 +225,10 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
         },
         { signal }
       )
-      webview.addEventListener('did-navigate-in-page', () => (expected.current = null), { signal })
       webview.addEventListener(
         'did-navigate',
         () => {
+          // Another page is on screen: the question was not about this one.
           used.current = false
           setAsked(null)
         },
@@ -204,20 +244,15 @@ export function usePreviewLeave(options: PreviewLeaveOptions) {
     [close]
   )
 
-  const answer = async (leave: boolean) => {
-    const id = guestId(webviewRef.current)
+  const answer = (leave: boolean) => {
     setAsked(null)
 
-    if (leave && asked) {
-      if (asked.kind !== 'close' && id !== null) {
-        await window.hermesDesktop?.allowPreviewLeave?.(id)
-      }
-
-      asked.run()
+    if (leave) {
+      asked?.run(asked.question)
     }
   }
 
-  return { answer, asked, expect, goBack, goForward, reload, watch }
+  return { answer, asked, goBack, goForward, open, reload: reloadByUser, watch }
 }
 
 /** Leave or stay. It opens on Stay, so a stray Enter loses nothing. */
@@ -233,14 +268,14 @@ export function PreviewLeave({ answer, asked }: Pick<ReturnType<typeof usePrevie
   const { address = '', kind } = asked
 
   return (
-    <PageQuestion onCancel={() => void answer(false)} slot="preview-leave">
+    <PageQuestion onCancel={() => answer(false)} slot="preview-leave">
       <form
         aria-describedby={`${id}-body`}
         aria-labelledby={`${id}-title`}
         className="grid gap-4"
         onSubmit={event => {
           event.preventDefault()
-          void answer(true)
+          answer(true)
         }}
         ref={focusOnOpen}
       >
@@ -253,7 +288,7 @@ export function PreviewLeave({ answer, asked }: Pick<ReturnType<typeof usePrevie
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button onClick={() => void answer(false)} type="button" variant="ghost">
+          <Button onClick={() => answer(false)} type="button" variant="ghost">
             {copy.leaveStay}
           </Button>
           <Button type="submit" variant="destructive">

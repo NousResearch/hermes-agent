@@ -22,6 +22,7 @@ export const enPreviewWeb: Translations['preview']['web'] = {
     reload: 'Reloading can lose what you entered on this page.'
   },
   leaveConfirm: 'Leave',
+  leaveGone: 'The page you were going to is no longer in this tab’s history, so you are still on this one.',
   leaveStay: 'Stay',
   certificateTitle: "This site's certificate is not trusted",
   certificateBody: "Nothing on this computer vouches for this site's identity, so the page was not opened.",

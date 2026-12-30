@@ -23,6 +23,7 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
     reload: '重新加载可能会丢失你在此页面上输入的内容。'
   },
   leaveConfirm: '离开',
+  leaveGone: '你要前往的页面已不在此标签页的历史记录中。你仍在原页面。',
   leaveStay: '留下',
   certificateTitle: '此网站的证书不受信任',
   certificateBody: '这台计算机上没有任何证书能证明此网站的身份，因此未打开该页面。',

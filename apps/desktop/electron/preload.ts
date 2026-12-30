@@ -582,7 +582,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:preview-leave', listener)
   },
-  allowPreviewLeave: webContentsId => ipcRenderer.invoke('hermes:preview-leave:allow', webContentsId),
+  announcePreviewNavigation: (webContentsId, notice) =>
+    ipcRenderer.send('hermes:preview-leave:navigation', webContentsId, notice),
+  repeatPreviewStep: (webContentsId, question) =>
+    ipcRenderer.invoke('hermes:preview-leave:step', webContentsId, question),
   acceptPreviewCertificate: webContentsId => ipcRenderer.invoke('hermes:preview-certificate:accept', webContentsId),
   readPreviewGuestFrame: (webContentsId, steps, code) =>
     ipcRenderer.invoke('hermes:preview-guest-frame:read', webContentsId, steps, code),

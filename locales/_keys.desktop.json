@@ -3163,6 +3163,7 @@
     "preview.web.leaveAsk.open",
     "preview.web.leaveAsk.reload",
     "preview.web.leaveConfirm",
+    "preview.web.leaveGone",
     "preview.web.leaveStay",
     "preview.web.leaveTitle",
     "preview.web.loadFailedConsole",

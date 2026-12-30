@@ -3,9 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { PAGE_STAYED } from '@/lib/preview-leave'
+import { noteAgentTouch } from '@/lib/preview-touch'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $previewTabs, closeAgentPreview, closeRightRail, closeRightRailTab, openPreview } from '@/store/preview'
 
-import type { PreviewLeaveEvent } from '../../../../electron/preview-guest-leave'
+import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../../../../electron/preview-guest-leave'
 
 import { actOnActivePreview } from './preview-act'
 import { PreviewPane } from './preview-pane'
@@ -15,18 +17,22 @@ vi.mock('./real-profile-consent-dialog', () => ({ RealProfileConsentDialog: () =
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
 const initial = desktopWindow.hermesDesktop
 const PAGE = 'https://docs.example/form'
-const allow = vi.fn(async () => true)
+const announce = vi.fn((_guest: number, _notice: PreviewNavigationNotice) => undefined)
+const repeatStep = vi.fn(async () => true)
 let stay!: (event: PreviewLeaveEvent) => void
 
 beforeEach(() => {
-  allow.mockClear()
+  announce.mockClear()
+  repeatStep.mockClear()
+  clearNotifications()
   desktopWindow.hermesDesktop = {
-    allowPreviewLeave: allow,
+    announcePreviewNavigation: announce,
     onPreviewLeave: (callback: typeof stay) => {
       stay = callback
 
       return () => undefined
-    }
+    },
+    repeatPreviewStep: repeatStep
   } as unknown as Window['hermesDesktop']
 })
 
@@ -35,6 +41,14 @@ afterEach(() => {
   closeRightRail()
   desktopWindow.hermesDesktop = initial
 })
+
+let questions = 0
+
+const announced = () => {
+  const kind = announce.mock.lastCall?.[1].kind
+
+  return kind === 'none' ? undefined : kind
+}
 
 async function openForm(visible = true) {
   openPreview({ kind: 'url', label: '', source: PAGE, url: PAGE })
@@ -52,7 +66,9 @@ async function openForm(visible = true) {
   const page = Object.assign(rendered.container.querySelector('webview') as HTMLElement, {
     getTitle: () => 'Form',
     getURL: () => PAGE,
+    canGoBack: () => true,
     getWebContentsId: () => 7,
+    goBack: vi.fn(),
     loadURL: vi.fn(async (_url: string) => undefined),
     reloadIgnoringCache: vi.fn()
   })
@@ -63,7 +79,9 @@ async function openForm(visible = true) {
     act(() => void page.dispatchEvent(Object.assign(new Event('did-start-navigation'), { isInPlace: false, isMainFrame: true })))
 
   const input = () => page.dispatchEvent(Object.assign(new Event('ipc-message'), { channel: 'preview-user-input' }))
-  const refuse = (details: Partial<PreviewLeaveEvent> = {}) => act(async () => stay({ webContentsId: 7, ...details }))
+  /** The page objects to what was announced last, or to `details`. */
+  const refuse = (details: Partial<PreviewLeaveEvent> = {}) =>
+    act(async () => stay({ command: announced(), question: ++questions, webContentsId: 7, ...details }))
   const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })))
 
   const address = () => screen.getByRole('textbox') as HTMLInputElement
@@ -78,6 +96,8 @@ async function openForm(visible = true) {
   return { address, go, input, page, press, refuse, tab, typeAddress }
 }
 
+type Form = Awaited<ReturnType<typeof openForm>>
+
 it('names the address, keeps the page on Stay, and goes there once on Leave', async () => {
   const { address, page, press, refuse, typeAddress } = await openForm()
 
@@ -88,13 +108,13 @@ it('names the address, keeps the page on Stay, and goes there once on Leave', as
 
   await press('Stay')
   expect(screen.queryByRole('form')).toBeNull()
-  expect(allow).not.toHaveBeenCalled()
+  expect(announce.mock.lastCall?.[1].question).toBeUndefined()
 
   await typeAddress('https://other.example/')
   await refuse()
   page.loadURL.mockClear()
   await press('Leave')
-  expect(allow).toHaveBeenCalledExactlyOnceWith(7)
+  expect(announce).toHaveBeenLastCalledWith(7, { kind: 'open', question: questions, url: 'https://other.example/' })
   expect(page.loadURL).toHaveBeenCalledExactlyOnceWith('https://other.example/')
 })
 
@@ -107,11 +127,63 @@ it('repeats a reload as a reload, and a gesture or link of the page itself', asy
   expect(page.reloadIgnoringCache).toHaveBeenCalledTimes(2)
   go()
 
-  await refuse({ link: 'https://docs.example/next' })
+  await refuse({ command: undefined, link: 'https://docs.example/next' })
   // The page cannot swap the question the user is reading.
-  await refuse({ link: 'https://evil.example/' })
+  await refuse({ command: undefined, link: 'https://evil.example/' })
   await press('Leave')
   expect(page.loadURL).toHaveBeenLastCalledWith('https://docs.example/next')
+})
+
+it('leaves Back to main, which knows the page it was for, and says so when that page is gone', async () => {
+  const { page, press, refuse } = await openForm()
+
+  await press('Back')
+  expect(page.goBack).toHaveBeenCalledOnce()
+  await refuse()
+  await press('Leave')
+  // One step back from wherever the page is by now may be another page.
+  expect(page.goBack).toHaveBeenCalledOnce()
+  expect(repeatStep).toHaveBeenCalledExactlyOnceWith(7, questions)
+  expect($notifications.get()).toEqual([])
+
+  repeatStep.mockResolvedValueOnce(false)
+  await press('Back')
+  await refuse()
+  await press('Leave')
+  expect($notifications.get()[0].message).toContain('no longer in this tab')
+})
+
+it.each([
+  ['an address', async (form: Form) => form.typeAddress('https://other.example/')],
+  ['Reload', async (form: Form) => form.press('Reload page')],
+  ['Back', async (form: Form) => form.press('Back')],
+  [
+    'closing the tab',
+    async (form: Form) => {
+      form.input()
+      act(() => closeRightRailTab(form.tab.id))
+    }
+  ]
+])('keeps the question for %s while the page changes its address, and drops it with the page', async (_name, leave) => {
+  const form = await openForm()
+
+  await leave(form)
+  act(() => void form.page.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { isMainFrame: true, url: PAGE })))
+  await form.refuse()
+  expect(screen.queryByRole('form')).not.toBeNull()
+  act(() => void form.page.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { isMainFrame: true, url: PAGE })))
+  expect(screen.queryByRole('form')).not.toBeNull()
+
+  act(() => void form.page.dispatchEvent(Object.assign(new Event('did-navigate'), { url: 'https://docs.example/next' })))
+  expect(screen.queryByRole('form')).toBeNull()
+  expect($previewTabs.get()).toHaveLength(1)
+})
+
+it('ends a Leave before the agent does anything in the tab', async () => {
+  const { tab } = await openForm()
+
+  noteAgentTouch(tab.id)
+  expect(announce).toHaveBeenLastCalledWith(7, { kind: 'none' })
 })
 
 it('closes a tab only when its page lets go or the user says Leave', async () => {
@@ -145,7 +217,7 @@ it('closes a tab at once when nobody used its page, or the page does not object'
 
 it('tells an agent that the page stayed, and asks nobody while the page is off screen', async () => {
   const { input, page, refuse, tab } = await openForm(false)
-  page.reloadIgnoringCache.mockImplementation(() => void stay({ webContentsId: 7 }))
+  page.reloadIgnoringCache.mockImplementation(() => void stay({ command: 'reload', question: ++questions, webContentsId: 7 }))
 
   let result!: Awaited<ReturnType<typeof actOnActivePreview>>
   await act(async () => {

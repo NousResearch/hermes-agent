@@ -25,6 +25,7 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
     reload: 'Si recargas, puedes perder lo que escribiste en esta página.'
   },
   leaveConfirm: 'Salir',
+  leaveGone: 'La página a la que ibas ya no está en el historial de esta pestaña. Sigues en la misma página.',
   leaveStay: 'Quedarse',
   certificateTitle: 'El certificado de este sitio no es de confianza',
   certificateBody: 'Nada en este equipo avala la identidad de este sitio, así que la página no se abrió.',

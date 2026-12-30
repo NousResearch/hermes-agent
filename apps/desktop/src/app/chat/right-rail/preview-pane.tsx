@@ -592,9 +592,8 @@ export function PreviewPane({
   }, [])
 
   const step = (kind: 'back' | 'forward') => stepHistory(webviewRef.current, kind)
-  const open = (url: string) => navigateTo(url)
-  const leave = usePreviewLeave({ onClose, onStay: showRealPage, open, reload: reloadPreview, step, tabId, webviewRef })
-  const { expect: expectLeave, goBack, goForward, reload: reloadByUser, watch: watchLeave } = leave
+  const leave = usePreviewLeave({ onClose, onStay: showRealPage, reload: reloadPreview, step, tabId, webviewRef })
+  const { goBack, goForward, open: openPage, reload: reloadByUser, watch: watchLeave } = leave
 
   // Nothing loaded: no address yet, or the blank page itself. A webview on
   // `about:blank` paints a white void that reads as broken next to the app's
@@ -908,8 +907,7 @@ export function PreviewPane({
 
       const load = (reached: string) => {
         if (!steer.signal.aborted && navigationRef.current === navigation) {
-          expectLeave({ address: url, kind: 'open', run: () => navigateTo(url, source) })
-          steerPreview(navigation, reached, steer.signal, onError)
+          openPage(url, reached, () => steerPreview(navigation, reached, steer.signal, onError))
         }
       }
 
@@ -924,7 +922,7 @@ export function PreviewPane({
         load(url)
       }
     },
-    [expectLeave, tabId]
+    [openPage, tabId]
   )
 
   /** Leaves what has loaded so far on screen, and the address of the page really there. */

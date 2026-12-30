@@ -65,10 +65,7 @@ export function commandFocusedGuest(command: GuestCommand, focused: null | undef
   }
 
   const history = focused.navigationHistory
-
-  if (command === 'reload' || (command === 'back' ? history.canGoBack() : history.canGoForward())) {
-    noteGuestCommand(focused, command)
-  }
+  noteGuestCommand(focused, command)
 
   if (command === 'reload') {
     focused.reload()

@@ -187,3 +187,82 @@ def test_unreadable_cgroup_leaves_existing_verdicts_unchanged(monkeypatch):
     _fake_cgroup(monkeypatch, None)
     assert _blocked("systemctl restart hermes-gateway") is True
     assert _blocked("systemctl restart nginx.service") is False
+
+
+# --- reviewer forms that hid the own-unit systemctl (PR 177063) -------------------------------
+
+# Each pair is (own unit refused, another unit allowed). `{unit}` is filled by the fixture.
+_REVIEWER_OWN_AND_OTHER = [
+    (
+        "if true; then systemctl restart {unit}; fi",
+        "if true; then systemctl restart nginx; fi",
+    ),
+    (
+        "for x in 1; do systemctl restart {unit}; done",
+        "for x in 1; do systemctl restart nginx; done",
+    ),
+    (
+        "r() {{ systemctl restart {unit}; }}; r",
+        "r() {{ systemctl restart nginx; }}; r",
+    ),
+    (
+        'os.system("systemctl restart {unit}")',
+        'os.system("systemctl restart nginx")',
+    ),
+    (
+        "service {unit} restart",
+        "service nginx restart",
+    ),
+    (
+        "sudo service {unit} restart",
+        "sudo service nginx restart",
+    ),
+    (
+        "systemctl disable --now {unit}",
+        "systemctl disable --now nginx",
+    ),
+    (
+        "systemctl mask --now {unit}",
+        "systemctl mask --now nginx",
+    ),
+]
+
+
+@pytest.mark.parametrize("own_form, other_form", _REVIEWER_OWN_AND_OTHER)
+def test_reviewer_form_refuses_own_unit_and_allows_another(supervised, own_form, other_form):
+    assert _blocked(own_form.format(unit=supervised)) is True
+    assert _blocked(other_form) is False
+
+
+def test_os_system_quoted_own_unit_name_is_refused(supervised):
+    """A one-token os.system payload may still carry quotes around the unit operand."""
+    assert _blocked(f'os.system("systemctl restart \'{supervised}\'")') is True
+    assert _blocked(f"os.system('systemctl restart \"{supervised}\"')") is True
+
+
+def test_service_status_on_own_unit_stays_allowed(supervised):
+    assert _blocked(f"service {supervised} status") is False
+    assert _blocked(f"sudo service {supervised} status") is False
+    assert _blocked(f"service {supervised}.service status") is False
+
+
+def test_disable_or_mask_without_now_stays_allowed(supervised):
+    """disable/mask without --now does not stop the running unit."""
+    assert _blocked(f"systemctl disable {supervised}") is False
+    assert _blocked(f"systemctl mask {supervised}") is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "systemctl status {unit}.service",
+        "systemctl is-active {unit}.service",
+        "echo systemctl restart {unit}.service",
+        'grep -n "systemctl restart {unit}" /var/log/daemon.log',
+        'git commit -m "systemctl restart {unit}"',
+        "echo service {unit} restart",
+        'git commit -m "service {unit} restart"',
+    ],
+)
+def test_status_and_mentions_of_reviewer_forms_stay_allowed(supervised, command):
+    assert _blocked(command.format(unit=supervised)) is False

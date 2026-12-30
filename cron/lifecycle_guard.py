@@ -398,6 +398,11 @@ _OWN_UNIT_LIFECYCLE_VERBS = frozenset({
     "kill",
 })
 
+# `service <unit> <verb>` runs systemctl on a systemd host. `status` is absent on purpose.
+_SERVICE_LIFECYCLE_VERBS = frozenset({
+    "start", "stop", "restart", "try-restart", "force-reload", "force-stop", "--full-restart",
+})
+
 # systemctl options that consume the next token, so an option value (`-t service`, `--signal
 # TERM`) is never mistaken for the action or a unit operand.
 _SYSTEMCTL_VALUE_OPTIONS = frozenset({
@@ -423,8 +428,11 @@ def _self_systemd_unit() -> Optional[str]:
     owns this process, on the cgroup v2 (``0::/path``) hierarchy and on the cgroup v1
     ``name=systemd`` hierarchy alike. No ``.service`` component means systemd is not supervising
     this process (a login-session scope, a container) or this is not Linux; no extra target is
-    then added and every existing verdict is unchanged. This is the identity source the
-    self-aware target work uses (#116583), so the two can share it; ``systemctl`` is never run.
+    then added and every existing verdict is unchanged. The check therefore uses the unit of the
+    process running the guard, so a job created from a login session is checked against that
+    session's unit, not against a gateway unit the job is not running under. This is the identity
+    source the self-aware target work uses (#116583), so the two can share it; ``systemctl`` is
+    never run.
     """
     try:
         text = _read_proc_self_cgroup()
@@ -454,19 +462,50 @@ def _unit_operand_names_self(token: str, own_unit: str) -> bool:
     return name == own_unit.casefold()
 
 
+def _tokens_from_quoted_command(token: str) -> list[str]:
+    """Split a one-token command string, keeping quoted unit names intact.
+
+    ``os.system("systemctl restart x")`` arrives as one token. ``str.split`` would break a
+    quoted operand such as ``'my unit'``; POSIX ``shlex`` keeps it one operand.
+    """
+    try:
+        return shlex.split(token, posix=True)
+    except ValueError:
+        return token.split()
+
+
 def _systemctl_segment_targets_own_unit(segment: list[str], own_unit: str) -> bool:
-    """True when *segment* runs a lifecycle ``systemctl`` verb against *own_unit*.
+    """True when *segment* runs a lifecycle ``systemctl``/``service`` verb against *own_unit*.
 
     Token-aware like the rest of the guard: the executable is read at the executed position
     (``sudo``/``env``/absolute paths peeled), options and their values are skipped so
     ``-t service`` never reads as the action, and only real operands are compared. Quotes and
-    splices are resolved by the shell tokenizer before this runs.
+    splices are resolved by the shell tokenizer before this runs. Shell prefixes such as
+    ``then``/``do``/``{`` are peeled the same way the PID scan peels them. ``disable --now``
+    and ``mask --now`` stop the unit; without ``--now`` they do not.
     """
+    while segment and segment[0] in _PID_SCAN_SYNTAX_PREFIXES:  # `if ...; then systemctl ...`
+        segment = segment[1:]
     index = _executed_command_index(segment)
-    if index is None or _executable_name(segment[index]).casefold() != "systemctl":
+    if index is None:
+        return False
+    if " " in segment[index]:  # `os.system("systemctl restart x")`: the quoted command is one token
+        inner = _tokens_from_quoted_command(segment[index])
+        if not inner or inner == [segment[index]]:
+            return False
+        return _systemctl_segment_targets_own_unit(
+            segment[:index] + inner + segment[index + 1 :], own_unit
+        )
+    name = _executable_name(segment[index]).casefold()
+    if name == "service":  # `service <unit> <verb>`; `_executed_command_index` already skips sudo
+        unit_and_verb = segment[index + 1 : index + 3]
+        return (len(unit_and_verb) == 2 and unit_and_verb[1] in _SERVICE_LIFECYCLE_VERBS
+                and _unit_operand_names_self(unit_and_verb[0], own_unit))
+    if name != "systemctl":
         return False
     action: Optional[str] = None
     operands: list[str] = []
+    now = "--now" in segment[index + 1 :]
     cursor = index + 1
     parse_options = True
     while cursor < len(segment):
@@ -485,7 +524,8 @@ def _systemctl_segment_targets_own_unit(segment: list[str], own_unit: str) -> bo
             action = argument.casefold()
         else:
             operands.append(argument)
-    return action in _OWN_UNIT_LIFECYCLE_VERBS and any(
+    stops = action in _OWN_UNIT_LIFECYCLE_VERBS or (now and action in {"disable", "mask"})
+    return stops and any(
         _unit_operand_names_self(operand, own_unit) for operand in operands
     )
 

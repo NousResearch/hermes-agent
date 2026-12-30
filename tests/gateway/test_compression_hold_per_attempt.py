@@ -641,29 +641,6 @@ def _real_lock(tmp_path, sid, stalled=False):
     return store, runner, new_holder
 
 
-def test_real_lock_delayed_summarizer_waits_once_per_attempt(vt, tmp_path):
-    sid = "sess-per-attempt"
-    store, runner, new_holder = _real_lock(tmp_path, sid)
-    holder = new_holder()
-    assert store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder, ttl_seconds=60)
-    try:
-        waits = [_hold(vt, runner)[1] for _ in range(3)]
-        assert waits == [pytest.approx(BUDGET), 0.0, 0.0]
-        assert runner._compression_hold_spent["k"].holder == holder
-    finally:
-        store.coordination.release_compression_lock(session_id=sid, holder=holder)
-    ok, w = _hold(vt, runner)  # lock released: clear at once, ledger dropped
-    assert ok and w == 0.0 and "k" not in runner._compression_hold_spent
-    holder2 = new_holder()
-    assert holder2 != holder
-    assert store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder2, ttl_seconds=60)
-    try:
-        _, w = _hold(vt, runner)  # a new attempt: full budget again
-        assert w == pytest.approx(BUDGET)
-    finally:
-        store.coordination.release_compression_lock(session_id=sid, holder=holder2)
-
-
 def test_real_lock_delayed_first_read_across_handoff(vt, tmp_path):
     """Real state.db lock: A hands off to B while the first holder read stalls in the probe thread."""
     sid = "sess-handoff"

@@ -480,6 +480,9 @@ terminal:
   # Interactive CLI/TUI sessions prompt out-of-band when sudo needs a password.
   # Legacy `sudo_password:` here still works as a fallback when SUDO_PASSWORD is unset,
   # including `sudo_password: ""` to suppress interactive prompts, but is deprecated.
+  # Forget a password typed at the prompt after this many minutes without sudo; unset or 0 = keep it until
+  # the session ends. Once it has expired, a sudo step that needs it fails if nobody types it again.
+  # sudo_cache_minutes: 30
 
 # -----------------------------------------------------------------------------
 # OPTION 2: SSH remote execution
@@ -579,7 +582,8 @@ terminal:
 # -----------------------------------------------------------------------------
 # Preferred setup:
 # - Interactive CLI / TUI: leave unset; Hermes probes `sudo -n true` first and
-#   prompts out-of-band (45s timeout, cached for the session only, never in chat).
+#   prompts out-of-band (45s timeout, cached for the session only, or shorter with
+#   `terminal.sudo_cache_minutes`; never in chat).
 # - Headless / Gateway / Messaging: set `SUDO_PASSWORD=...` in `~/.hermes/.env`
 #   (isolated per profile via secret_scope). Use a password valid only in the
 #   target backend (or passwordless sudo in the container/remote), never this

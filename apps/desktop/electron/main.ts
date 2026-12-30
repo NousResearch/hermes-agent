@@ -12836,10 +12836,9 @@ const suspectPoolSweepScope = {}
 function revalidateSuspectPoolAfterResume() {
   return remoteRevalidation.run(suspectPoolSweepScope, async () => {
     await evictDeadSshConnectionsAfterResume({
-      connections: sshConnections.entries(), currentConnection: scope => sshConnections.get(scope),
+      bootstraps: sshBootstrapCoordinator, connections: sshConnections.entries(), currentConnection: scope => sshConnections.get(scope),
       currentPrimaryPromise: () => backendConnectionState.getPromise(),
       discard: (scope, state) => discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key), state),
-      isBootstrapPending: scope => sshBootstrapCoordinator.pending.has(scope),
       log: sshRememberLog, resetPrimary: () => resetHermesConnectionState({ soft: true })
     })
     return revalidateSuspectPooledRemoteBackends({

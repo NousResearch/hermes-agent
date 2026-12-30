@@ -473,7 +473,8 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
 
         logger.info("Extracted content from %d pages", len(results))
         debug_call_data["pages_extracted"] = len(results)
-        debug_call_data["original_response_size"] = len(json.dumps({"results": results}))
+        if _debug.active:  # serializing every raw page is only worth it when the log will keep the number
+            debug_call_data["original_response_size"] = len(json.dumps({"results": results}, ensure_ascii=False))
         debug_call_data["processing_applied"].append("truncate_and_store")
         _truncate_results(results, _effective_char_limit(char_limit), debug_call_data)
         trimmed = _trim_results(_signal_empty_content(results))

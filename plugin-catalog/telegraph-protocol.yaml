@@ -1,0 +1,40 @@
+name: telegraph-protocol
+title: Telegraph
+repo: https://github.com/telegraphprotocol/hermes-telegraph
+sha: 3cc327cd4f777efdc065d8076bb53888c9055b32
+version: "1.0.0"
+description: >-
+  Telegraph connects AI agents to an open marketplace of specialist intelligence through one MCP integration.
+  Describe what you need with telegraph_ask; Telegraph selects providers ranked by independently measured task performance,
+  can combine several for one objective, and returns who answered, what it cost and any gaps.
+  Paid per request from an Anjoman account; discovery tools are free.
+  Runs Telegraph's official MCP server (@telegraphprotocol/telegraph-protocol-mcp 2.4.5) locally with npx.
+  Portable Agent Plugins v1 package (plugin.json + mcp.json), configuration only.
+  Disclosure: npx downloads the pinned npm package once; every tool call sends the question to Telegraph's account API
+  (backend.telegraphprotocol.com) with the user's TELEGRAPH_API_KEY from the Hermes environment,
+  and third-party providers answer it.
+  telegraph_ask and telegraph_ask_miner are paid (about $0.01 per provider answer used,
+  capped per ask by TELEGRAPH_MAX_ASK_USD, default $0.50, and per day by TELEGRAPH_DAILY_LIMIT_USD, default $5);
+  the other six tools are free.
+  The package marks the server untrusted and declares the paid tools' costs,
+  so Hermes asks before each call and refuses them in unattended runs.
+  Answers enter the session context and so reach the user's model provider.
+  Files: mcp.json sets TELEGRAPH_HOME to ${PLUGIN_DATA},
+  so the server keeps today's spend total (spend.json) in the plugin's own data folder,
+  writes nothing else, and never reads ~/.telegraph or any wallet file.
+  Dependencies: the npm version is pinned, but npm resolves the server's own dependencies within their version ranges at install.
+  No telemetry, no self-update.
+maintainer: Telegraph Protocol
+tier: community
+category: tools
+requires_hermes: ">=0.23.1"
+docs_url: https://docs.telegraphprotocol.com
+readme: true
+platforms: []
+known_issues:
+  - "Needs Node.js 20+ and TELEGRAPH_API_KEY in ~/.hermes/.env (key from https://anjoman.ai/dashboard/api-keys)."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [TELEGRAPH_API_KEY]

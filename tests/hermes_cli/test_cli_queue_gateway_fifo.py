@@ -724,6 +724,34 @@ def test_plain_prompts_waiting_here_run_as_one_message_up_to_the_next_command():
         conn.close()
 
 
+def test_closing_the_terminal_hands_the_prompts_held_behind_a_command_to_the_gateway():
+    """A prompt with no command ahead of it is already in the owner's durable FIFO; a voice task or a
+    ``/goal`` turn waiting here is no reason to keep one out of it."""
+    from cli import _SeededQueryMessage
+    from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
+    from hermes_cli.gateway_queue import hand_over_waiting_prompts
+    from tests.hermes_cli.test_gateway_tools_notify import _connected, _idle_cli
+    conn, client = _connected()
+    try:
+        cli = _idle_cli(conn)
+        cli._delete_session_on_exit, cli._agent_running = False, True
+
+        def submitted():
+            return [params["text"] for method, params in client.calls if method == "prompt.submit"]
+        cli._pending_input.put(_SeededQueryMessage(AutomaticPrompt("voice task")))
+        cli._pending_input.put((AutomaticPrompt("goal turn"), ["shot.png"]))
+        _queue_command(cli, cli._queue_enqueue, "not held")
+        assert submitted() == ["not held"]
+        cli._pending_input.put(SubmittedPrompt("/clear now"))
+        for text in ("first", "second"):
+            _queue_command(cli, cli._queue_enqueue, text)
+        assert submitted() == ["not held"]
+        hand_over_waiting_prompts(cli)
+        assert submitted() == ["not held", "first", "second"]
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize("pending, running", [
     ([{"admission_id": "adm-0", "status": "unknown", "sequence": 1, "text": "lost"},
       {"admission_id": "adm-q", "status": "queued", "sequence": 2, "text": TEXT}], False),

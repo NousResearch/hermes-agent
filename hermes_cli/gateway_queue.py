@@ -124,8 +124,23 @@ def local_input_waits(cli) -> bool:
     with images). The owner starts its FIFO as soon as the turn ends, so a prompt queued after it must
     wait behind it here. Automatic prompts never count: queued user input goes before them."""
     from hermes_cli.cli_loops_mixin import AutomaticPrompt
-    return any(not _is_owner_turn(item) and not isinstance(item, AutomaticPrompt)
-               for item in cli._pending_input_items())
+
+    def automatic(item):
+        item = item[0] if isinstance(item, tuple) else item  # (text, images)
+        return isinstance(getattr(item, "text", item), AutomaticPrompt)  # a voice task is wrapped
+    return any(not _is_owner_turn(item) and not automatic(item) for item in cli._pending_input_items())
+
+
+def hand_over_waiting_prompts(cli) -> None:
+    """The terminal is closing: prompts still waiting here behind a command go to the owner's durable
+    FIFO, where a prompt with no command ahead of it already is, so closing never drops them."""
+    from hermes_cli.cli_loops_mixin import SubmittedPrompt
+    store = cli._gateway_queue_store()
+    if store is None or cli._delete_session_on_exit:
+        return
+    waiting = [item for item in cli._pending_input_items() if isinstance(item, SubmittedPrompt) and item.literal]
+    for item in waiting:
+        submit_queued(cli, store, item)
 
 
 def join_queued_prompts(cli, item):

@@ -44,6 +44,14 @@ def sniff_ogg_codec(data: bytes) -> Optional[str]:
     return None
 
 
+def may_be_ogg_opus(path: str) -> bool:
+    """Whether an ``.ogg``/``.opus`` file can go out as a voice bubble: no other codec is recognized in it."""
+    if not path.lower().endswith((".ogg", ".opus")):
+        return False
+    with open(path, "rb") as fh:
+        return sniff_ogg_codec(fh.read(1024)) in (None, "opus")
+
+
 def sniff_container(data: bytes) -> Optional[str]:
     """Return a CONTAINER_TO_EXT key from magic bytes, or ``None`` when unknown."""
     if len(data) >= 8 and data[4:8] == b"ftyp":

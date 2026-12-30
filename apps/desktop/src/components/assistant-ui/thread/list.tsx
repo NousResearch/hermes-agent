@@ -25,7 +25,7 @@ import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-v
 import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
 import { isWebKitEngine } from '@/lib/platform'
-import { messageHeightEntry, messagePaintWeight, turnHeightWeight } from '@/lib/render-weight'
+import { turnHeightWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 import {
@@ -83,9 +83,15 @@ export {
 } from './list-scroll-math'
 import { resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommitTracker } from './prepend-anchor'
 import { readingAnchorTop } from './reading-anchor'
-import { responseMessageRole, ResponseMessages } from './response-group'
-import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
+import { ResponseMessages } from './response-group'
+import { TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
 import { holdSessionSwitching } from './session-switching'
+import {
+  memoizedHeightSignature,
+  memoizedIdentitySignature,
+  memoizedStructuralSignature,
+  memoizedWeightSignature
+} from './thread-signatures'
 import { TranscriptOpening } from './transcript-opening'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { SettledTurnAuiGate } from './turn-aui-gate'
@@ -663,20 +669,6 @@ function useSessionRowKeyLedger(sessionKey: string | null | undefined): Transcri
   }
   return owner.ledger
 }
-// The two signatures the transcript splits on (see ThreadMessageListInner) plus
-// the identity signature the row keys resolve from — one hook so the capped
-// component does not carry their three subscriptions.
-function useTranscriptSignatures() {
-  const structuralSignature = useAuiState(s =>
-    s.thread.messages.map((message, index) => `${index}:${message.id}:${responseMessageRole(message)}`).join('\n')
-  )
-  const weightSignature = useAuiState(s =>
-    s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
-  )
-  const identitySignature = useAuiState(s => transcriptIdentitySignature(s.thread.messages))
-
-  return { structuralSignature, weightSignature, identitySignature }
-}
 
 function useThreadScrollFlush(
   sessionKey: string | null | undefined,
@@ -829,24 +821,22 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   sessionKey,
   sessionLoading = false
 }) => {
-  // TWO signatures, deliberately split. The STRUCTURAL one (ids/roles/count)
-  // changes only when messages are added/removed/swapped — it keys the error
-  // boundaries and the row identity. The WEIGHT one (parts + character cost)
-  // ticks while a streaming turn appends content — it feeds only the render
-  // budget. Folding weights into the structural key handed every boundary a
-  // new resetKey per appended part, which reconciled every turn's subtree on
-  // every tick (measured: 540 wasted Block renders per explain() sample with
-  // two threads streaming).
-  const { structuralSignature, weightSignature, identitySignature } = useTranscriptSignatures()
-  const heightSignature = useAuiState(s =>
-    s.thread.messages.map(message => messageHeightEntry(message.content)).join(',')
-  )
+  // TWO signatures, deliberately split: STRUCTURAL (ids/roles/count) keys
+  // error boundaries and row identity; WEIGHT (parts + characters) drives
+  // only the render budget while a turn streams (rationale in thread-signatures.ts).
+  const structuralSignature = useAuiState(s => memoizedStructuralSignature(s.thread.messages))
+  const weightSignature = useAuiState(s => memoizedWeightSignature(s.thread.messages))
+  const heightSignature = useAuiState(s => memoizedHeightSignature(s.thread.messages))
 
   const { t } = useI18n()
   // Row structure is memoized on the STRUCTURAL signature only, so streaming
   // part-appends can't churn group identity (that would defeat the rows memo
   // below on every tick). Weights are folded in separately for the budget.
   const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
+  const identitySignature = useAuiState(s => memoizedIdentitySignature(s.thread.messages))
+  // The row-key ledger belongs to one session: a switch starts a fresh ledger
+  // whose fallback keys are scoped, so neither remembered row identity nor a
+  // bare `row:<n>` key carries into another session's rows.
   const rowKeyLedger = useSessionRowKeyLedger(sessionKey)
   const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
 

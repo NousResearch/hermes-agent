@@ -37,9 +37,17 @@ async function moveFocusOutside(editor: HTMLElement) {
   outside.remove()
 }
 
+const TURN = [userMessage(), assistantMessage()]
+
 // Mirrors chat/index.tsx: incremental runtime + messageRepository + onEdit.
-function IncrementalHarness({ onEdit }: { onEdit: (message: AppendMessage) => Promise<void> }) {
-  const repository = ExportedMessageRepository.fromArray([userMessage(), assistantMessage()])
+function IncrementalHarness({
+  messages = TURN,
+  onEdit
+}: {
+  messages?: ThreadMessage[]
+  onEdit: (message: AppendMessage) => Promise<void>
+}) {
+  const repository = ExportedMessageRepository.fromArray(messages)
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
     messageRepository: repository,
@@ -59,6 +67,25 @@ function IncrementalHarness({ onEdit }: { onEdit: (message: AppendMessage) => Pr
 }
 
 describe('click-to-edit user message', () => {
+  it('opens the editor on every prompt of a chat whose messages arrived after it was mounted', async () => {
+    const chat = [userMessage(), assistantMessage(), userMessage('user-2', 'and me'), { ...assistantMessage(), id: 'assistant-2' }]
+    const onEdit = vi.fn(async (_message: AppendMessage) => {})
+    const { rerender } = render(<IncrementalHarness messages={[]} onEdit={onEdit} />)
+
+    rerender(<IncrementalHarness messages={chat} onEdit={onEdit} />)
+
+    for (const text of ['edit me please', 'and me']) {
+      const bubble = (await screen.findAllByRole('button', { name: 'Edit message' })).find(row => row.textContent === text)
+
+      fireEvent.click(bubble!)
+
+      const editor = await screen.findByRole('textbox', { name: 'Edit message' })
+      expect(editor.textContent).toBe(text)
+      fireEvent.keyDown(editor, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull())
+    }
+  })
+
   it('hides the placeholder when a cleared inline edit receives text again', async () => {
     render(<IncrementalHarness onEdit={async () => {}} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Edit message' }))

@@ -1,5 +1,5 @@
 /**
- * Small performance fixes to the pinned @assistant-ui packages, applied as the bundler (or
+ * Small fixes to the pinned @assistant-ui packages, applied as the bundler (or
  * Vitest) loads each file. Nothing under node_modules is edited.
  *
  * Every edit is anchored on the exact shipped text and must match once: a dependency bump that
@@ -23,6 +23,22 @@ export const ASSISTANT_UI_PATCHES = {
 		emit
 	}), [clientRef, emit]);
 	const { methods, state } = useAssistantTapContextProvider(tapContext, function WithTapContext() {`
+    }
+  ],
+  // A child that updates itself while it is being committed (a message's composer does, on mount)
+  // had that mark wiped right after, and stayed deaf to every later update: Edit started in the
+  // runtime and the row never heard. Redrawing every message on each flush used to hide it, so
+  // the store edit above needs this one. Clear the mark first, then commit.
+  '@assistant-ui/tap/dist/hooks/useResources.js': [
+    {
+      find: `				commitResourceFiber(state.fiber);
+				state.committedDeps = next.deps;
+				state.committedValue = next.value;
+				state.isDirty = false;`,
+      replace: `				state.isDirty = false;
+				commitResourceFiber(state.fiber);
+				state.committedDeps = next.deps;
+				state.committedValue = next.value;`
     }
   ],
   // The tail repair re-ran every escape pass over all settled prose on each flush. The output of

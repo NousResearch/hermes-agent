@@ -33,6 +33,7 @@ from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operan
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
+from approval.detection.powershell_lists import PS_SPLIT_LIST_DELETE_DESCRIPTION, powershell_deletes_split_list
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
 from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain_redirects
@@ -961,7 +962,8 @@ _CONTENT_RULE_DESCRIPTIONS = frozenset({
 # owns, so an auxiliary-LLM APPROVE is not consent for them: smart mode asks the human instead of
 # consulting the guardian, and the answer covers that one command (no session/always grant).
 # Keep this list to actions that destroy state the agent did not create and cannot recreate.
-SMART_MANUAL_ONLY_DESCRIPTIONS = frozenset({OSASCRIPT_RISKY_DESCRIPTION, OSASCRIPT_OPAQUE_DESCRIPTION})
+SMART_MANUAL_ONLY_DESCRIPTIONS = frozenset({OSASCRIPT_RISKY_DESCRIPTION, OSASCRIPT_OPAQUE_DESCRIPTION,
+                                            PS_SPLIT_LIST_DELETE_DESCRIPTION})
 
 # Preserve approvals stored under the removed interpreter regex rules.
 _REMOVED_PATTERN_KEY_ALIASES = {
@@ -1892,6 +1894,8 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         # First, on the raw command: the osascript keys are manual-only, so they must lead the findings
         # (`do shell script "rm ..."` would otherwise surface as a guardian-reviewable rm rule).
         yield from sorted(classify_osascript(unicodedata.normalize("NFKC", command.replace("\x00", ""))))
+        # Manual-only too, so ahead of the general PowerShell delete rows.
+        yield from [PS_SPLIT_LIST_DELETE_DESCRIPTION] * powershell_deletes_split_list(command)
     patterns = DANGEROUS_PATTERNS_COMPILED if only is None else [
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]

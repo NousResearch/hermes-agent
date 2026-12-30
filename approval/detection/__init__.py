@@ -17,6 +17,7 @@
 - ``pipe_launchers``: the launcher option table for the pipe-to-shell rule.
 - ``git_options``: git global-option grammar for the destructive-git rules.
 - ``powershell_options``: the option walk that finds PowerShell's ``-EncodedCommand`` spellings.
+- ``powershell_lists``: a PowerShell delete over a list that splits joined paths.
 - ``self_repo_guard``: git operations that can rewrite the checkout backing this process.
 - ``remote_vcs``: remote repository writes (merge, release, ``gh api`` write, default-branch push) refused with nobody present.
 - ``applescript``: AppleScript / JXA (``osascript``) classification.

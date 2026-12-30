@@ -292,6 +292,7 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `docker -H`/`--host`/`--context`, `DOCKER_HOST=`/`DOCKER_CONTEXT=` | Docker daemon redirect — the command targets a different (often remote) daemon |
 | `docker context use` | Switches the default daemon for all future docker commands |
 | `podman --remote`/`-r`/`--url`/`--connection`/`--identity`, `CONTAINER_HOST=` | Podman remote daemon redirect |
+| `powershell`/`pwsh` command with a delete and a list like `'a', $env:LOCALAPPDATA + '\b'` (not one started through `cmd /c` or `ssh`) | The comma binds tighter than `+`, so the list holds the whole parent folder. Always a manual, one-time prompt, even in `smart` mode. `('a', ($env:LOCALAPPDATA + '\b'))` is one path per item and keeps the normal rule |
 | `osascript` or `osacompile` whose script closes, quits, saves, deletes, moves, writes, sends keystrokes/clicks or runs `do shell script` / Terminal's `do script` (any JXA `-l JavaScript` program counts; `¬` continuations and comments are read through), or whose script comes from a file, pipe, `$VAR`/`$(...)` expansion or a carrier (`sh -c`, `eval`, `ssh`, `xargs`, ...) | AppleScript can discard the operator's unsaved work in any app. Always a manual, one-time prompt, even in `smart` mode. Detection is a command-line heuristic, not a boundary. Read-only literal scripts (`get name of first application process whose frontmost is true`, `activate`, `display notification`) are not flagged |
 
 :::info

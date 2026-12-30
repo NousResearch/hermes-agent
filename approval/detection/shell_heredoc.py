@@ -262,6 +262,28 @@ def iter_heredoc_bodies(command: str):
         command_start = body_cursor
 
 
+def iter_heredoc_pipelines(command: str):
+    """Yield ``(pipeline, body_start, body_end, quoted)`` per heredoc, also for several on one line. ``pipeline`` runs
+    from the simple command that owns the heredoc to the end of its pipeline. Stops at the first unparsable or
+    unterminated heredoc, as :func:`iter_heredoc_bodies`.
+    """
+    line_start = 0 if "<<" in command else len(command)
+    while line_start < len(command):
+        line_end, specs, unknown_operator, operators, _owner = _scan_heredoc_command_unit(command, line_start)
+        if unknown_operator:
+            return
+        body_start = line_end + 1
+        for delimiter, strip_tabs, quoted, opener in specs:
+            close = _find_heredoc_close(command, body_start, delimiter, strip_tabs, joins_continuations=not quoted)
+            if close is None:
+                return
+            start = max((i + len(op) for i, op in operators if i < opener), default=line_start)
+            end = next((i for i, op in operators if i > opener and op not in ("|", "|&")), line_end)
+            yield command[start:end], body_start, max(body_start, command.rfind("\n", body_start, close - 1) + 1), quoted
+            body_start = close
+        line_start = body_start
+
+
 def heredoc_body_spans(command: str) -> list[tuple[int, int]] | None:
     """``(start, end)`` of every heredoc body, quoted delimiter or not, without its terminator line.
     ``None`` when an opener cannot be parsed or a body is unterminated: the caller cannot tell the

@@ -24,7 +24,8 @@ class TurnClaim(InterruptScope):
       identity: one requested after this claim (after a Stop) belongs to the next turn.
     - ``terminal_callback``: a hosted room's receipt. ``auto_continue``: ``(attempt, original prompt)`` for the
       crash marker. ``start_text``: the human text ``message.start`` shows for a drained batch with notes.
-      ``loop_tick``: the /loop manager whose fired tick this turn answers.
+      ``loop_tick``: the /loop manager whose fired tick this turn answers. ``unready_error``: why the agent is
+      still missing (a build wait that gave up), the error the admission gate ends this turn with if it is.
     """
 
     def __init__(self, session: dict | None = None, *, take_attachments: bool = False) -> None:
@@ -40,6 +41,7 @@ class TurnClaim(InterruptScope):
         self.auto_continue: tuple[int, Any] | None = None
         self.start_text: Any = None
         self.loop_tick: Any = None
+        self.unready_error: str | None = None
         if session is None:
             return
         self.own_one_shots(session)

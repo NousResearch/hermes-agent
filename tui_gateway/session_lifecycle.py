@@ -916,14 +916,20 @@ def _interrupt_session_turn(
     should_interrupt = bool(session.get("running")) and not compressing
     run_thread_alive = False
     if use_compute_host:
-        # The host owns the live turn (parent `running` can lag a blocked tool), so let it decide. Gate on
-        # `_compute_host_active`: HostSupervisor.interrupt() calls start(), so a lazy session would spawn a child to interrupt.
-        if should_interrupt or session.get("_compute_host_active"):
-            _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
+        # Under the lock the isolated dispatch checks its claim in (_submit_prompt_to_compute_host): a turn still
+        # unsent is cancelled here and never sent, and one already sent gets this interrupt behind its frame.
+        with _compute_host_dispatch_lock(session):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            # The host owns the live turn (parent `running` can lag a blocked tool), so let it decide. Gate on
+            # `_compute_host_active`: HostSupervisor.interrupt() calls start(), so a lazy session would spawn a
+            # child to interrupt.
+            if should_interrupt or session.get("_compute_host_active"):
+                _get_compute_host_supervisor().interrupt(sid, request_id=request_id)
+            with _turn_stop_latch(session, advance_queue_generation=advance_queue_generation) as claim:
+                pass
     else:
         run_thread_alive = (rt := session.get("_run_thread")) is not None and rt.is_alive()
-    with _turn_stop_latch(session, advance_queue_generation=advance_queue_generation) as claim:
-        pass
+        with _turn_stop_latch(session, advance_queue_generation=advance_queue_generation) as claim:
+            pass
     if should_interrupt:
         # Sibling of gateway/run_agent_cache.py::_interrupt_and_clear_session: a user-initiated stop of a
         # live TUI/desktop turn is the same "loop is gone" event for plugins holding per-turn external

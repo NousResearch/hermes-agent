@@ -699,24 +699,38 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None, 
 
 
 def _drain_after_stop(rid, sid, session) -> None:
-    """Run a prompt queued after the Stop that settled this submit's turn. The Stop may have ended the wait for a
-    deferred build that is still running: the queued prompt waits for it as the stopped one would have (admitted
-    with no agent, it would be consumed as a missing-agent error)."""
-    if session.get("queued_prompt") and (ready := session.get("agent_ready")) is not None:
-        ready.wait(timeout=_agent_build_wait_cap())  # ty: ignore[unresolved-reference]  # server globals
-    _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # server globals
+    """Run a prompt queued after the Stop that settled a turn before its body ran. The Stop may have ended the wait
+    for a deferred build that is still running (or, after a failed save, never started): the queued prompt waits for
+    it as the stopped one would have (admitted with no agent, it would be consumed as a missing-agent error), and a
+    wait that gives up ends it with the usual retryable timeout, its text kept for resume."""
+    unready_error = None
+    if (session.get("queued_prompt") and session.get("agent") is None
+            and (ready := session.get("agent_ready")) is not None):
+        _start_agent_build(sid, session)  # ty: ignore[unresolved-reference]  # server globals; once: a no-op if started
+        if not ready.wait(timeout=(cap := _agent_build_wait_cap())):  # ty: ignore[unresolved-reference]  # server globals
+            unready_error = _agent_init_timeout_message(cap)  # ty: ignore[unresolved-reference]  # server globals
+    with _sessions_lock:  # ty: ignore[unresolved-reference]  # server globals
+        if _sessions.get(sid) is not session:  # ty: ignore[unresolved-reference]  # server globals
+            return  # closed or replaced while it waited
+    _drain_queued_prompt(rid, sid, session, unready_error=unready_error)  # ty: ignore[unresolved-reference]  # server globals
 
 
 def _settle_failed_submit(rid, sid, session, claim, error: str, *, on_turn_thread: bool = False) -> None:
     """Settle a submit whose turn failed before its body ran; a claim the user already stopped settles as cancelled
     (``_settle_unstarted_turn``) and a prompt queued after that Stop still runs. Only the turn thread may wait for
-    the build: the RPC thread never blocks on it."""
+    the build: from the RPC thread a drain that must wait runs on its own thread."""
     if not _settle_unstarted_turn(sid, session, claim, error=error) or claim is None or claim.reason is None:  # ty: ignore[unresolved-reference]  # server globals
         return
-    if on_turn_thread:
+    if on_turn_thread or session.get("agent") is not None or session.get("agent_ready") is None:
         _drain_after_stop(rid, sid, session)
-    else:
-        _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # server globals
+        return
+    from agent.memory_provider import spawn_context_thread  # bodies run on server.py's globals
+    drain = spawn_context_thread(_drain_after_stop, args=(rid, sid, session), name=f"prompt-drain-{sid}")
+    try:
+        drain.start()
+    except RuntimeError:
+        # Still queued, never consumed: the next turn this session settles drains it.
+        logger.warning("could not start the post-Stop drain for %s", sid, exc_info=True)  # ty: ignore[unresolved-reference]  # server globals
 
 
 def _run_submit_turn_thread(rid, sid, session, *args) -> None:
@@ -770,8 +784,10 @@ def _run_after_agent_ready(
         _emit_terminal_turn_error(
             sid, session, message,
             error_surface=session.get("agent_error_surface") or {"layer": "runtime", "code": "agent_init_failed", "retryable": True})
-        _settle_unstarted_turn(sid, session, claim, error=message)  # ty: ignore[unresolved-reference]  # server globals
+        settled = _settle_unstarted_turn(sid, session, claim, error=message)  # ty: ignore[unresolved-reference]  # server globals
         _emit("session.info", sid, _session_info(session.get("agent"), session))
+        if settled and claim is not None and claim.reason is not None:  # a Stop while this failure settled
+            _drain_after_stop(rid, sid, session)
         return
     if abandoned:
         # Without this emit the turn vanishes silently after {"status": "streaming"}.
@@ -1064,7 +1080,7 @@ def _(rid, params: dict) -> dict:
             image_paths=[*(claim.images or ()), *(claim.media or ())],  # what this claim took; inline keeps them on failure
             **({"goal_reply": ""} if turn_author or internal_hosted_submit else {}))
         if not isolated_response.get("error"):
-            claim.take_attachments()  # carried by the frame
+            claim.take_attachments()  # carried by the frame, or dropped with the claim a Stop cancelled before it
             # The truncation already happened inline above (memory + DB).
             isolated_response["result"].update(survivor_fields)
             return isolated_response

@@ -220,7 +220,7 @@ def _admit_prompt_turn(
         # crosses this gate, so refuse here with a retryable frame: the turn body used to dereference the
         # missing agent twice (in ``_invoke_agent`` and again in its ``finally``), which killed the turn
         # thread with ``running`` still True — the prompt vanished and the session stayed "busy" (#111531).
-        reason = session.get("agent_error") or AGENT_MISSING_FOR_TURN
+        reason = getattr(claim, "unready_error", None) or session.get("agent_error") or AGENT_MISSING_FOR_TURN
         logger.info("Refusing turn for session %s: no agent attached (%s)", session.get("session_key") or sid, reason)
         _emit_terminal_turn_error(
             sid, session, reason,
@@ -1556,10 +1556,15 @@ def _run_prompt_submit(
     def release_unstarted() -> None:
         """No body ran (so its ``finally`` never settles): settle this turn's claim and drop its wire identity,
         never a newer turn's."""
-        _settle_unstarted_turn(sid, session, claim, error="The turn could not start.")
+        settled = _settle_unstarted_turn(sid, session, claim, error="The turn could not start.")
         with session["history_lock"]:
             if session.get(SESSION_KEY) is segments:
                 session.pop(SESSION_KEY)
+        if settled and claim is not None and claim.reason is not None:  # stopped: a prompt queued after the Stop runs
+            with _sessions_lock:  # ty: ignore[unresolved-reference]  # server globals
+                registered = _sessions.get(sid)  # ty: ignore[unresolved-reference]  # server globals
+            if registered is None or registered is session:  # never into a replaced session (_drain checks closing)
+                _drain_queued_prompt(rid, sid, session)  # ty: ignore[unresolved-reference]  # server globals
     def run():
         from agent.notification_presentation import notification_turn
         # _prepare_turn_input owns profile binding for the worker. The context

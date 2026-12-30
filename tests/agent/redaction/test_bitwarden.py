@@ -37,7 +37,8 @@ def test_a_file_read_gets_a_mask_that_cannot_be_written_back():
 
 @pytest.mark.parametrize("text", [
     "version 0.13.2, ratio 0.5, offset 0.0", f"secret id {UUID}", f"0.{UUID}", f"0.{UUID}.json", f"v1.0.{UUID}.tar.gz",
-    f"backup-2026.10.{UUID}.20261230T180000Z.tar.gz", f"backup-0.{UUID}.20261230T180000Z.tar.gz", f"v2026.10.{UUID}.{'a1b2c3d4' * 5}",
+    f"backup-2026.10.{UUID}.20261230T180000Z.tar.gz", f"backup-0.{UUID}.20261230T180000Z.tar.gz",
+    f"backup-0.{UUID}.2026-12-30T18-00-00Z.tar.gz", f"backup-0.{UUID}.20261230T180000123456Z.tar.gz", f"0.{UUID}.{'a1b2c3d4' * 5}", f"v2026.10.{UUID}.{'a1b2c3d4' * 5}",
 ])
 def test_other_dotted_text_stays_as_it_is(text):
     assert redact_terminal_output(text, "cat report.txt") == text

@@ -184,3 +184,29 @@ def test_failed_repull_keeps_the_still_live_value_masked(tmp_path, monkeypatch):
     with _profile(home):
         assert OPAQUE not in redact_sensitive_text(f"printenv: {OPAQUE} {second}")
         assert second not in redact_sensitive_text(f"printenv: {OPAQUE} {second}")
+
+
+def test_short_credential_is_masked_as_a_token_not_inside_paths_and_hostnames(tmp_path):
+    """A 5-character sudo password must not rewrite ``/home/qu1nn/`` or ``qu1nn26``.
+
+    Registering short known credentials (the sudo password the terminal pipes to ``sudo -S``) made
+    the scrub unanchored over characters that also appear inside home directories, hostnames and
+    file names, so a profile's own paths came back as markers.
+    """
+    home = _home(tmp_path, "a")
+    redact_secret_sources.publish_secret_source_values(home, {"SUDO_PASSWORD": "qu1nn"}, min_chars=4)
+    with _profile(home):
+        text = "path /home/qu1nn/work host qu1nn26 file qu1nn.conf user qu1nn@host"
+        assert redact_secret_sources.redact_secret_source_values(text) == text
+        # The case the lower floor exists for: the bare leftover stdin line.
+        assert (redact_secret_sources.redact_secret_source_values("sudo said: qu1nn\n")
+                == "sudo said: «redacted:secret-source»\n")
+
+
+def test_long_value_still_masks_inside_paths(tmp_path):
+    """Anchoring applies only below the normal floor; a long secret keeps the unanchored scrub."""
+    home = _home(tmp_path, "a")
+    redact_secret_sources.publish_secret_source_values(home, {"VENDOR_TOKEN": OPAQUE})
+    with _profile(home):
+        assert (redact_secret_sources.redact_secret_source_values(f"/tmp/{OPAQUE}/out.txt")
+                == "/tmp/«redacted:secret-source»/out.txt")

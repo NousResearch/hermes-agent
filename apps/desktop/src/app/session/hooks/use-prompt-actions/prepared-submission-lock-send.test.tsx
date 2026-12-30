@@ -20,16 +20,26 @@ function webkitLocks(refuse?: DOMException) {
 
   return {
     request: async (name: string, ...rest: unknown[]) => {
-      if (refuse) { throw refuse }
+      if (refuse) {
+        throw refuse
+      }
 
-      if (name.length > 1024) { throw new DOMException('Lock name cannot be longer than 1024 characters', 'NotSupportedError') }
+      if (name.length > 1024) {
+        throw new DOMException('Lock name cannot be longer than 1024 characters', 'NotSupportedError')
+      }
       const callback = rest.at(-1) as (lock: { name: string } | null) => Promise<unknown>
       const options = (rest.length > 1 ? rest[0] : {}) as { ifAvailable?: boolean }
 
-      if (held.has(name) && options.ifAvailable) { return callback(null) }
+      if (held.has(name) && options.ifAvailable) {
+        return callback(null)
+      }
       held.add(name)
 
-      try { return await callback({ name }) } finally { held.delete(name) }
+      try {
+        return await callback({ name })
+      } finally {
+        held.delete(name)
+      }
     }
   }
 }
@@ -86,8 +96,11 @@ async function composer() {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
-  if (originalLocks) { Object.defineProperty(navigator, 'locks', originalLocks) }
-  else { Reflect.deleteProperty(navigator, 'locks') }
+  if (originalLocks) {
+    Object.defineProperty(navigator, 'locks', originalLocks)
+  } else {
+    Reflect.deleteProperty(navigator, 'locks')
+  }
   window.localStorage.clear()
 })
 

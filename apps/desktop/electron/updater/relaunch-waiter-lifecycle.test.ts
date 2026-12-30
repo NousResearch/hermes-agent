@@ -601,7 +601,13 @@ test.skipIf(!powershell)(
     const { lines, log } = runPackageRelease({ gatewayPolls: 1_000_000, drainSeconds: 0 })
     const register = lines.indexOf('register')
 
-    assert.deepEqual(lines.slice(0, register).filter(line => line.startsWith('stop:')).sort(), ['stop:4242', 'stop:4343'])
+    assert.deepEqual(
+      lines
+        .slice(0, register)
+        .filter(line => line.startsWith('stop:'))
+        .sort(),
+      ['stop:4242', 'stop:4343']
+    )
     assert.equal(lines.slice(register).filter(line => line.startsWith('stop:')).length, 0)
     assert.match(log, /stopping pid=4242 python\.exe: the paused gateway did not exit within its drain window/)
   },
@@ -611,12 +617,22 @@ test.skipIf(!powershell)(
 test.skipIf(!powershell)(
   "another app's pause record is left in place and buys its gateway no drain window here",
   (): void => {
-    const { lines, log, recordLeft } = runPackageRelease({ gatewayPolls: 1_000_000, drainSeconds: 120, recordOwner: 999 })
+    const { lines, log, recordLeft } = runPackageRelease({
+      gatewayPolls: 1_000_000,
+      drainSeconds: 120,
+      recordOwner: 999
+    })
     const register = lines.indexOf('register')
 
     assert.match(log, /ignoring a gateway pause record from another attempt \(owner=999\)/)
     assert.equal(recordLeft, true)
-    assert.deepEqual(lines.slice(0, register).filter(line => line.startsWith('stop:')).sort(), ['stop:4242', 'stop:4343'])
+    assert.deepEqual(
+      lines
+        .slice(0, register)
+        .filter(line => line.startsWith('stop:'))
+        .sort(),
+      ['stop:4242', 'stop:4343']
+    )
     assert.match(log, /stopping pid=4242 python\.exe: it still runs from the package being replaced/)
   },
   40_000
@@ -629,7 +645,10 @@ test.skipIf(!powershell)(
     const register = lines.indexOf('register')
 
     assert.equal(recordLeft, false, 'this waiter consumes its own record')
-    assert.deepEqual(lines.slice(0, register).filter(line => line.startsWith('stop:')), ['stop:4242'])
+    assert.deepEqual(
+      lines.slice(0, register).filter(line => line.startsWith('stop:')),
+      ['stop:4242']
+    )
     assert.match(log, /not stopping pid=4343: it is no longer the cmd\.exe captured before/)
   },
   40_000
@@ -670,27 +689,44 @@ test.skipIf(!powershell)(
   40_000
 )
 
-test.skipIf(!powershell)('an error after Hermes quit starts it again and exits 1', (): void => {
-  const { lines, log } = runPackageRelease({ gatewayPolls: 0, drainSeconds: 0, failAfterQuit: true, expectStatus: 1 })
+test.skipIf(!powershell)(
+  'an error after Hermes quit starts it again and exits 1',
+  (): void => {
+    const { lines, log } = runPackageRelease({ gatewayPolls: 0, drainSeconds: 0, failAfterQuit: true, expectStatus: 1 })
 
-  assert.equal(lines.at(-1), LAUNCH_HERMES)
-  assert.match(log, /failed:[\s\S]*package query failed after Hermes quit/)
-  assert.match(log, /starting Hermes again so its gateway returns/)
-}, 40_000)
+    assert.equal(lines.at(-1), LAUNCH_HERMES)
+    assert.match(log, /failed:[\s\S]*package query failed after Hermes quit/)
+    assert.match(log, /starting Hermes again so its gateway returns/)
+  },
+  40_000
+)
 
-test.skipIf(!powershell)('an error before Hermes quits launches nothing: the app is still running', (): void => {
-  const { lines, log } = runPackageRelease({ gatewayPolls: 0, drainSeconds: 0, failBeforeQuit: true, expectStatus: 1 })
+test.skipIf(!powershell)(
+  'an error before Hermes quits launches nothing: the app is still running',
+  (): void => {
+    const { lines, log } = runPackageRelease({
+      gatewayPolls: 0,
+      drainSeconds: 0,
+      failBeforeQuit: true,
+      expectStatus: 1
+    })
 
-  assert.equal(lines.filter(line => line.startsWith('shell:')).length, 0)
-  assert.match(log, /failed:[\s\S]*process query failed while Hermes still runs/)
-  assert.doesNotMatch(log, /starting Hermes again/)
-}, 40_000)
+    assert.equal(lines.filter(line => line.startsWith('shell:')).length, 0)
+    assert.match(log, /failed:[\s\S]*process query failed while Hermes still runs/)
+    assert.doesNotMatch(log, /starting Hermes again/)
+  },
+  40_000
+)
 
 test.skipIf(!powershell)(
   'registration asks Windows to close what still holds the package only after the package was in use',
   (): void => {
     // 0x80073D02 (ERROR_PACKAGES_IN_USE) as the signed HRESULT WinRT reports, then success.
-    const { lines, log } = runPackageRelease({ gatewayPolls: 0, drainSeconds: 0, registerResults: [0x80073d02 - 2 ** 32, 0] })
+    const { lines, log } = runPackageRelease({
+      gatewayPolls: 0,
+      drainSeconds: 0,
+      registerResults: [0x80073d02 - 2 ** 32, 0]
+    })
 
     assert.deepEqual(lines, ['register:None', 'register:ForceTargetApplicationShutdown', LAUNCH_HERMES])
     assert.match(log, /register attempt=1 options=None fullName=\S+ hr=0x80073D02/)

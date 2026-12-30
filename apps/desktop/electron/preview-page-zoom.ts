@@ -187,7 +187,11 @@ function adoptGuest(guest: WebContents): void {
   guest.ipc.on(GUEST_FIND_READY_CHANNEL, ({ senderFrame }) => senderFrame && listening.add(senderFrame.frameToken))
   guest.ipc.on(GUEST_FIND_CHANNEL, openFindBar)
   guest.on('before-input-event', (event, input) => {
-    if (input.type === 'keyDown' && isFindChord(input, isMac) && findIsUnanswered(guest.focusedFrame, frame => listening.has(frame.frameToken))) {
+    if (
+      input.type === 'keyDown' &&
+      isFindChord(input, isMac) &&
+      findIsUnanswered(guest.focusedFrame, frame => listening.has(frame.frameToken))
+    ) {
       event.preventDefault()
       openFindBar()
     }

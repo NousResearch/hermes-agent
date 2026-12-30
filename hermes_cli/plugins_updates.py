@@ -25,6 +25,7 @@ from typing import Any, Callable, Optional
 
 from packaging.version import InvalidVersion, Version
 
+from agent.redaction.url_display import mask_url_credentials
 from hermes_cli.plugins_provenance import (
     Provenance,
     ProvenanceClass,
@@ -104,7 +105,7 @@ def check_local_provenance(prov: Provenance) -> CheckResult:
         return result
     if prov.klass is ProvenanceClass.DRIFT:
         result.reason = (
-            f"provenance drift — sidecar records {prov.row.get('source')!r} "
+            f"provenance drift — sidecar records {mask_url_credentials(str(prov.row.get('source')))!r} "
             "but the dir has no .git; reinstall from the recorded source"
         )
         return result
@@ -256,7 +257,7 @@ def check_provenanced(
     try:
         head = ls_remote(source)
     except Exception as exc:
-        result.reason = f"ls-remote failed: {exc}"
+        result.reason = f"ls-remote failed: {mask_url_credentials(str(exc))}"
         return result
     result.latest = head
     result.update_available = bool(head) and head != result.current

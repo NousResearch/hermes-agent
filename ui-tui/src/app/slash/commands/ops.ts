@@ -27,6 +27,10 @@ import type { SlashCommand, SlashRunCtx } from '../types.js'
 
 import { runPluginsUpdateAll } from './pluginsUpdateAll.js'
 
+/** A skill link as shown back: without the parts that can hold a token (login, query). The RPC gets the real one. */
+const shownSource = (query: string) =>
+  query.includes('://') ? query.replace(/:\/\/[^/\s?#]*@/, '://***@').replace(/\?.*$/, '?…') : query
+
 interface SkillInfo {
   category?: string
   description?: string
@@ -617,7 +621,7 @@ export const opsCommands: SlashCommand[] = [
               const info = r.info ?? {}
 
               if (!info.name) {
-                return sys(t('slashCmd.ops.skills.unknownSkill', query))
+                return sys(t('slashCmd.ops.skills.unknownSkill', shownSource(query)))
               }
 
               const rows: [string, string][] = [
@@ -669,14 +673,14 @@ export const opsCommands: SlashCommand[] = [
           return sys(t('slashCmd.ops.skills.usageInstall'))
         }
 
-        sys(t('slashCmd.ops.skills.installing', query))
+        sys(t('slashCmd.ops.skills.installing', shownSource(query)))
 
         rpc<SkillsInstallResponse>('skills.manage', { action: 'install', query })
           .then(
             ctx.guarded<SkillsInstallResponse>(r =>
               sys(
                 r.installed
-                  ? t('slashCmd.ops.skills.installed', r.name ?? query)
+                  ? t('slashCmd.ops.skills.installed', shownSource(r.name ?? query))
                   : t('slashCmd.ops.skills.installFailed')
               )
             )

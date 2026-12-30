@@ -262,6 +262,9 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     await expect(terminal).toBeVisible()
     const terminalTab = page.getByRole('tab', { name: 'Terminal', exact: true })
     const terminalPanel = page.locator('[data-persistent-terminal]')
+    // The terminal bar's own button: the chat bar's toggle has the same name while the terminal is open.
+    const terminalBar = page.getByRole('tablist', { name: 'Terminals', exact: true }).locator('..')
+    const hideTerminal = terminalBar.getByRole('button', { name: 'Hide terminal', exact: true })
     await expect.poll(async () => (await terminalPanel.boundingBox())?.height ?? 0).toBeGreaterThan(600)
     await page.screenshot({ path: test.info().outputPath('redesign-terminal.png') })
 
@@ -279,7 +282,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       await expect.poll(async () => (await terminalPanel.boundingBox())?.width ?? 0).toBeGreaterThan(300)
     }
 
-    await page.getByRole('button', { name: 'Hide terminal', exact: true }).tap()
+    await hideTerminal.tap()
     await expect(page.locator('[data-persistent-terminal]')).toHaveAttribute('aria-hidden', 'true', { timeout: 5000 })
     await expect(page.locator('[data-persistent-terminal]')).toHaveAttribute('inert', '')
     await expect(page.locator('[data-persistent-terminal]')).toHaveCSS('opacity', '0')
@@ -291,7 +294,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     await addTool.tap()
     await page.getByRole('menuitem', { name: 'Terminal', exact: true }).tap()
     await expect(terminal).toBeVisible()
-    await page.getByRole('button', { name: 'Hide terminal', exact: true }).tap()
+    await hideTerminal.tap()
     await page.screenshot({ path: test.info().outputPath('redesign-desktop.png') })
     await go('/settings?tab=config:appearance')
     await page.getByRole('switch', { name: 'Redesigned interface', exact: true }).tap()

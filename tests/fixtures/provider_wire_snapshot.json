@@ -9406,7 +9406,7 @@
   "high": {
    "context_management": [
     {
-     "compact_threshold": 223008,
+     "compact_threshold": 251600,
      "type": "compaction"
     }
    ],
@@ -9485,7 +9485,7 @@
   "off": {
    "context_management": [
     {
-     "compact_threshold": 223008,
+     "compact_threshold": 251600,
      "type": "compaction"
     }
    ],
@@ -9560,7 +9560,7 @@
   "unset": {
    "context_management": [
     {
-     "compact_threshold": 223008,
+     "compact_threshold": 251600,
      "type": "compaction"
     }
    ],

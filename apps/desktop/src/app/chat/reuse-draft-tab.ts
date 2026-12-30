@@ -4,6 +4,7 @@ import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tre
 import { freshDraftScope, requestComposerDraftSync, takeSessionDraft } from '@/store/composer'
 import { $queuedPromptsBySession } from '@/store/composer-queue'
 import { draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { draftProjectChanging } from '@/store/portal-project-draft'
 import {
   $activeGatewayProfile,
   $newChatProfile,
@@ -150,7 +151,7 @@ export function isUntouchedDraftTile(tile: SessionTile, target: DraftTabTarget =
 
   const state = $sessionStates.get()[tile.runtimeId]
 
-  if (!state || state.messages.length > 0 || state.busy) {
+  if (!state || state.messages.length > 0 || state.busy || draftProjectChanging(tile.runtimeId)) {
     return false
   }
 

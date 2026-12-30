@@ -979,8 +979,8 @@ class CLILoopsMixin:
 
         # Empty/whitespace responses are almost always transient failures (API error,
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
-        # A failed turn (a refused one: its folder is gone) never reached the model, so the judge
-        # would grade the previous reply and burn the whole budget; same rule as the TUI's hook.
+        # A failed turn (a refused one: its folder is gone) or a cut-off one has no answer of its own, so
+        # the judge would grade the previous reply or a fragment and burn the whole budget.
         last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
         if not last_response.strip():
             if verify_at and not mgr.is_active():

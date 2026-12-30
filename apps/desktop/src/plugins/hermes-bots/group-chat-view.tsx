@@ -125,7 +125,13 @@ import { groupReplyMentionTag, sendToGroupChat, stopGroupThread } from './group-
 import { clearGroupClarify, renameGroupClarify } from './group-turns'
 import { botsText, useBots } from './i18n'
 import { displayName, slugifyProfileName } from './labels'
-import { botRosterMeta, groupTranscriptSpeaker, groupTranscriptSpeakerMeta, setBotsWorkspaceOwner } from './routing'
+import {
+  botRosterMeta,
+  groupMessageOwner,
+  groupTranscriptSpeaker,
+  groupTranscriptSpeakerMeta,
+  setBotsWorkspaceOwner
+} from './routing'
 import { bumpBotOpenGeneration, ID } from './shared'
 import type { Attachment, BotMeta, GroupChat, GroupMember, GroupMessage, RosterRow } from './types'
 
@@ -1552,7 +1558,12 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
           data-slot="group-chat-message-content"
         >
           {MessageTextContent ? (
-            <MessageTextContent decorateText={mentionText} media={!member?.remoteSource} text={entry.text} />
+            <MessageTextContent
+              decorateText={mentionText}
+              media={!member?.remoteSource}
+              owner={groupMessageOwner(entry, members, liveRoster)}
+              text={entry.text}
+            />
           ) : Streamdown ? (
             <Streamdown components={mentionComponents}>{entry.text}</Streamdown>
           ) : (

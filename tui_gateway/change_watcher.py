@@ -321,6 +321,7 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
     took first sight of (served after the open host tabs connected) goes to those tabs here: the tick
     will see no change.
     """
+    global _last_skin_sig
     own = _resolve_path_cached(_watcher_home())
     launch = _launch_home()
     launch_resolved = _resolve_path_cached(launch)
@@ -340,6 +341,8 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
                 continue
             payload, _etag, sig = _under_home(str(root), resolve_skin_snapshot)
             first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), sig)
+            if resolved == launch_resolved and _last_skin_sig is None:
+                _last_skin_sig = sig
             if not _off_stock(payload):
                 continue
             if first_sight:
@@ -1153,7 +1156,11 @@ def _ensure_skin_watcher() -> None:
     # Startup can warm the catalog before the first tick, which otherwise seeds silently.
     with contextlib.suppress(OSError, RuntimeError):
         _change_sigs["model_catalog.changed"] = _model_catalog_sig()
-    _note_skin_broadcast()  # seed the baseline so only a real change repaints
+    # Seed the launch home's baseline so only a real change repaints. This runs in the first socket's
+    # profile scope: a sibling's would leave it unset, and the first tick would announce the launch skin.
+    if _last_skin_sig is None:
+        _under_home(str(_launch_home()), _note_skin_broadcast)
+    _note_skin_broadcast()
 
     def _loop() -> None:
         while True:

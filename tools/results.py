@@ -449,7 +449,17 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
     The write is read back and compared byte-for-byte before the caller tells the model "Full
     output saved": a partially-flushed or corrupted file (quota, ENOSPC race) fails closed to the
     bounded inline truncation instead of referencing an archive that silently lost bytes.
+
+    The file is owner-only: it holds raw tool output (``env``, a config file, an MCP reply). The folder keeps
+    its own mode, because the sandboxes mount it. The Docker backend keeps the umask: an image that runs as
+    another non-root user could not open the file through the mount. A prune original has no other copy, and
+    a spill's fallback copy is in the container's ``/tmp``, a tmpfs that a restart empties.
     """
+    mode = 0o666 if _archive_backend() == "docker" else 0o600
+
+    def create(name, flags):
+        return os.open(name, flags, mode)
+
     data = content.encode("utf-8", errors="replace")
     created = False
     try:
@@ -461,11 +471,17 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
         # the fallback: a prior transcript may still refer to either path.
         while True:
             try:
-                stream = open(path, "xb")
+                stream = open(path, "xb", opener=create)
             except FileExistsError:
                 if exclusive:
                     raise
                 if path.stat().st_size == len(data) and path.read_bytes() == data:
+                    if mode == 0o600 and (current := path.stat().st_mode) & 0o077:
+                        # Saved before files were owner-only, or on Docker. Only ever tightened here.
+                        try:
+                            os.chmod(path, current & mode)
+                        except OSError as exc:  # a filesystem without modes: the saved result still counts
+                            logger.debug("Could not make %s owner-only: %s", path, exc)
                     # Renew before cleanup: this turn has not recorded its reference yet.
                     os.utime(path, None)
                     _prune_spillover_once()
@@ -476,7 +492,7 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
                     # An identical retry may reach the fallback while it is still being
                     # written. Save a separate copy rather than waiting or losing the link.
                     path = path.with_name(f"{path.stem}_{uuid4().hex}{path.suffix}")
-                    stream = open(path, "xb")
+                    stream = open(path, "xb", opener=create)
                     break
             else:
                 break

@@ -964,6 +964,7 @@ export interface ModelOptionProvider {
   usage_free_models?: string[] | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
+  selection_warnings?: Record<string, string> | null
   [key: string]: unknown
 }
 /** ``hermes_cli/inventory.py::_apply_capabilities``. */
@@ -4447,6 +4448,7 @@ export interface CommandCatalogMeta {
   argument_mode?: ArgumentMode | null
   desktop?: string | null
   desktop_subcommands?: string[] | null
+  desktop_bare_only?: boolean | null
   slash_exec?: boolean | null
 }
 export type ArgumentMode = 'options' | 'text' | 'mixed'
@@ -4927,6 +4929,8 @@ export interface McpServerRuntimeRow {
   source: McpServerSource
   plugin?: string | null
   needs_auth?: boolean
+  icon_url?: string | null
+  icon_url_dark?: string | null
 }
 export type McpRuntimeStatus = 'connected' | 'disabled' | 'connecting' | 'failed' | 'lazy' | 'configured'
 /** ``preset`` (a CLI preset name) and/or ``config`` (url/command/args/env/headers/auth/tools); a ``bearer_token`` is written to the profile's .env, only the header template persists. */
@@ -5972,7 +5976,7 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
-  approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | null
+  approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null
   jobs?: ApprovalJob[] | null
@@ -6509,7 +6513,7 @@ export interface SetupBuildAnswer {
   build: string
   label?: string | null
 }
-/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is the agent creating a scheduled job: ``description`` is the job as the user will see it, ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit`` is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``. A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry ``include`` (the 1-based indices to keep, absent = all). An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
+/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is the agent creating a scheduled job: ``description`` is the job as the user will see it, ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit`` is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``. ``spend`` is the agent starting one paid job: ``description`` is what it costs, only ``once`` / ``deny``. A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry ``include`` (the 1-based indices to keep, absent = all). An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
 export interface ApprovalRequestParams {
   session_id: string
   request_id: string
@@ -6536,7 +6540,7 @@ export interface ApprovalRequestParams {
   file_diff?: ApprovalFileDiff | null
   [key: string]: unknown
 }
-export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'
+export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend'
 export type ApprovalAccessLevel = 'read' | 'read_write'
 /** What a connector call will do, read from its own arguments (``tools/connectors/effects.py``): who receives it, the signed-in account that acts (null until a call on that connector has reported one), whether it can be undone (null when unknown), and what the card did not read. */
 export interface ApprovalEffect {
@@ -6970,6 +6974,7 @@ export interface PersistedTurn {
 export interface StatusUpdatePayload {
   kind: string
   text: string
+  outcome?: 'compacted' | 'deferred' | 'skipped' | 'failed' | null
 }
 /** ``usage``: the status-bar view (``server._get_usage``), sent by the embedded backend's ticker (``server._start_usage_ticker``) and by a canonical local viewer's gateway after every API call and at turn end (``gateway/session_usage.py::usage_frame``). Read this. Deprecated: the top-level session-cumulative counters (``usage_stats``, the ``session.stats`` dict) that the gateway frame also carries. They are kept for existing readers; new readers use ``usage``, or ``session.stats`` for the raw counters. The embedded ticker never sends them. */
 export interface SessionUsagePayload {
@@ -8593,6 +8598,8 @@ export interface BackendGatewayEventMap {
   'tool.progress': ToolProgressPayload
   /** A tool call began (stable id + full args). */
   'tool.start': ToolStartPayload
+  /** The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete. */
+  'turn.finishing': EmptyPayload
   /** Barge-in: the spoken interjection interrupted the turn; no payload. */
   'voice.interrupted': Record<string, never>
   /** Live STT text so far while the user is still speaking. */
@@ -8685,6 +8692,7 @@ export const GATEWAY_EVENT_TYPES = [
   'tool.output_risk',
   'tool.progress',
   'tool.start',
+  'turn.finishing',
   'voice.interrupted',
   'voice.partial',
   'voice.status',

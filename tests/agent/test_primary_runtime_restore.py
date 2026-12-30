@@ -687,7 +687,7 @@ class TestTryRecoverPrimaryTransport:
         retry = SimpleNamespace(primary_recovery_attempted=False, has_retried_429=False,
                                 restart_with_redirected_messages=False)
         classified = ClassifiedError(reason=FailoverReason.timeout, retryable=True)
-        with patch("agent.conversation_loop._arm_fallback_restart", lambda agent, msgs, prompt, retry: prompt), \
+        with patch("agent.conversation_loop._arm_fallback_restart", lambda agent, retry: None), \
                 patch("agent.turn_recovery_autorecover.auto_recover_after_exhaustion", lambda *a, **k: None), \
                 patch("agent.turn_api_error.settle_delivered_partial", lambda *a, **k: False), \
                 patch("agent.turn_api_error.max_retries_exhausted_result", lambda *a, **k: {"terminal": True}):

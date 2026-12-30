@@ -45,6 +45,7 @@ from agent.compaction._feasibility import (
     replay_compression_warning,
     revalidate_compression_feasibility,
 )
+from agent.compaction._tail_limits import TAIL_MAX_THRESHOLD_FRACTION
 
 # Every non-stdlib dependency is imported at call time: light modules (``agent.compaction.stubs``, whose ``elide`` the
 # tool layer and platform adapters import, the guard and the status filters) import this one at top level, and the
@@ -361,25 +362,10 @@ _LEAN_TAIL_DEMOTE_MIN_CHARS = 1_500
 # id and a reload marker the stub can pass the Phase-1 prune floor, and re-summarising it would drop both pointers.
 _DEMOTED_STUB_RE = re.compile(r"\[[^\s\]]* output demoted at compaction — [\d,]+ chars preserved in session history\.")
 
-# :func:`lean_tail_budget`: the lean tail never claims more than this share of the trigger. A configured
-# ``threshold_tokens`` (or aux summariser ceiling) far below the window left the 10K floor at 83% of a 12K trigger, and
-# the 2.5%-of-window term at 216% of it on a 1M window, so head + summary + tail stayed over threshold and every pre-API
-# pass refused as "would grow" (the window-side twin is ``TAIL_MAX_CONTEXT_FRACTION``).
-TAIL_MAX_THRESHOLD_FRACTION = 0.50
-
-
 def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
     """Lean-mode tail selection budget — delegates to :func:`agent.compaction.policy.compute_tail_budget`."""
     from agent.compaction.policy import compute_tail_budget
     return compute_tail_budget(context_length, threshold_tokens)
-
-
-def lean_trigger_limit(tokens: int, threshold_tokens: int, *, floor: bool = False) -> int:
-    """Apply the same trigger share to the nominal budget and the optional whole-row allowance."""
-    from agent.compaction.context_compressor import _MIN_SUMMARY_TOKENS
-    if threshold_tokens <= 0 or (not floor and threshold_tokens <= _MIN_SUMMARY_TOKENS):
-        return tokens
-    return min(tokens, int(threshold_tokens * TAIL_MAX_THRESHOLD_FRACTION))
 
 
 def is_demoted_stub(content: str) -> bool:
@@ -713,11 +699,15 @@ class RefillWatch:
     def note_over_threshold(self, tokens: int, threshold: int, window: int = 0) -> None:
         """A threshold crossing at ``tokens``; score the compaction it would replace (once).
 
-        A crossing at or past the whole context ``window`` lifts the pause: the request can no longer be
-        sent as is, and a provider that truncates silently never rejects it, so nothing else would start
-        recovery. Pausing is only safe while the request still fits."""
+        A crossing at or past the whole context ``window`` never leaves the pause tripped, whether it was
+        tripped earlier or by this very crossing: the request can no longer be sent as is, and a provider
+        that truncates silently never rejects it, so nothing else would start recovery. Pausing is only
+        safe while the request still fits."""
+        self._score_crossing(tokens, threshold)
         if self.tripped and window > 0 and tokens >= window:
             self.strikes, self.tripped, self.warned = 0, False, False
+
+    def _score_crossing(self, tokens: int, threshold: int) -> None:
         if not self._armed:
             return
         self._armed = False

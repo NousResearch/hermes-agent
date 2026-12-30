@@ -14,8 +14,7 @@
   margin-top: 0;
   min-width: 0;
   overflow: hidden;
-  /* Translucent shell token: the window's artwork shows through (Panel 16292:18203). The zone clips the
-     outer corner, so the seam with the stage stays square. */
+  /* Translucent shell token: the window's artwork shows through (Panel 16292:18203). */
   background: var(--artwork-panel-noise), var(--portal-sidebar-panel-background);
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -2155,7 +2154,7 @@ button.portal-section-title:hover {
 }
 
 /* The renderer pause flag settles the same chrome without racing Web Animations. */
-:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, [data-slot='agent-heading']) {
+:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, .portal-agent-heading) {
   transition: none;
 }
 

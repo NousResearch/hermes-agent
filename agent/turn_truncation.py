@@ -185,10 +185,11 @@ def normalize_response_for_agent(agent: Any, response: Any) -> Any:
 
 def partial_result(
     messages: list[dict[str, Any]], api_call_count: int, final_response: str,
-    error: Optional[str] = None, *, failed: bool = False,
+    error: Optional[str] = None, *, failed: bool = False, answer_kept: bool = False,
 ) -> dict[str, Any]:
     """Typed incomplete-turn result (``partial`` unless ``failed``); ``error`` defaults to
-    ``final_response``."""
+    ``final_response``. ``answer_kept``: ``final_response`` holds model answer text, not only
+    Hermes's own notice; the producer alone knows which (see ``kept_answer_text``)."""
     return {
         "final_response": final_response,
         "messages": messages,
@@ -196,6 +197,7 @@ def partial_result(
         "completed": False,
         ("failed" if failed else "partial"): True,
         "error": final_response if error is None else error,
+        "answer_kept": answer_kept,
     }
 
 
@@ -242,7 +244,7 @@ class _Trunc(TruncationVerdict):
     def end_turn(
         self, final_response: str, error: Optional[str] = None, *,
         result_messages: Optional[list[dict[str, Any]]] = None, cleanup: bool = True,
-        failed: bool = False, failure: tuple[str, bool] = ("truncated", True),
+        failed: bool = False, failure: tuple[str, bool] = ("truncated", True), answer_kept: bool = False,
     ) -> TruncationVerdict:
         """Persist and end the turn as partial (or ``failed``). ``failure`` is the
         ``(failure_reason, retryable)`` verdict for the UI descriptor."""
@@ -252,7 +254,7 @@ class _Trunc(TruncationVerdict):
         agent._persist_session(self.messages, self.conversation_history)
         return self.done("return", stamp_failure(partial_result(
             self.messages if result_messages is None else result_messages, self.api_call_count,
-            final_response, error, failed=failed,
+            final_response, error, failed=failed, answer_kept=answer_kept,
         ), *failure))
 
     @property
@@ -384,10 +386,12 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         return st.end_turn(
             f"{partial_response}\n\n{notice}" if partial_response else notice,
             f"Prompt used {filled[0]} of {filled[1]} context tokens; no room to answer",
+            answer_kept=bool(partial_response),
         )
     return st.end_turn(
         partial_response or _CEILING_NO_TEXT,
         "Response remained truncated after 4 continuation attempts",
+        answer_kept=bool(partial_response),
     )
 
 
@@ -594,7 +598,7 @@ def _position_continuation_after_prior(prior: dict, incoming: dict) -> dict:
     return rebased
 
 # Third return value of ``continue_codex_incomplete``: the reasoning-only stall was handed to a
-# fallback provider — the caller re-syncs the system prompt identity and continues the turn.
+# fallback provider — the caller continues the turn; ``prepare_iteration`` rebinds the prompt.
 CODEX_FALLBACK_ACTIVATED = "codex_fallback_activated"
 
 
@@ -758,18 +762,15 @@ def continue_codex_incomplete(
 class RefusalVerdict:
     """Outcome of ``handle_content_policy_refusal``: ``"break"`` (fallback activated —
     restart armed on ``_retry``; caller resets retry/compression counters) or
-    ``"return"`` (the typed content-policy result in ``result``). ``active_system_prompt``
-    is the possibly re-synced system prompt."""
+    ``"return"`` (the typed content-policy result in ``result``)."""
 
     action: str
     result: Optional[dict[str, Any]]
-    active_system_prompt: Any
 
 
 def handle_content_policy_refusal(
     agent: Any, response: Any, _retry: TurnRetryState, *, thinking_spinner: Any,
-    messages: list[dict[str, Any]], api_messages: Any, api_kwargs: Any, active_system_prompt: Any,
-    conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
+    messages: list[dict[str, Any]], api_kwargs: Any, conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
     api_request_id: Any, api_start_time: float, retry_count: int, max_retries: int,
     current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
 ) -> RefusalVerdict:
@@ -820,8 +821,8 @@ def handle_content_policy_refusal(
     # while the same refusal raised as an HTTP 400 (DeepSeek's "Content Exists Risk") says
     # "content policy blocked the request" (#124874). Not a rate-limit reason, so no cooldown is armed.
     if agent._try_activate_fallback(reason=FailoverReason.content_policy_blocked):
-        active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
-        return RefusalVerdict("break", None, active_system_prompt)
+        _arm_fallback_restart(agent, _retry)
+        return RefusalVerdict("break", None)
 
     agent._flush_status_buffer()
     agent._emit_diagnostic_status("⚠️ The model declined to respond to this request (safety refusal).")
@@ -862,4 +863,4 @@ def handle_content_policy_refusal(
         clean_history, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",
         boundary_row_id=_boundary_row_id,
-    ) | {"failure_attempts": failed_on_route}, active_system_prompt)
+    ) | {"failure_attempts": failed_on_route})

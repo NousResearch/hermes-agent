@@ -596,6 +596,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       scheduleTitleNamed: (session: string) => string
       scheduleEditTitle: string
       scheduleEditTitleNamed: (session: string) => string
+      spendTitle: string
+      spendTitleNamed: (session: string) => string
       allowAction: string
       denyAction: string
       inputTitle: string
@@ -4410,6 +4412,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stillThinking: string
       reviewingToolOutput: string
       continuingWithModel: (model: string) => string
+      finishingUp: string
       resumeWhenBackgroundDone: (count: number) => string
       thinking: string
       thought: string
@@ -4640,6 +4643,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyPath: string
       failedCalls: (count: number) => string
       notRecordedCalls: (count: number) => string
+      drafting: {
+        browser: string
+        command: string
+        delegate: string
+        edit: string
+        lookup: string
+        other: string
+        page: string
+        search: string
+      }
       skillActivity: {
         loading: string
         loaded: string
@@ -4685,6 +4698,40 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       loadingFullOutput: string
       loadFullOutputFailed: string
       retryLoadFullOutput: string
+      inputLabel: string
+      outputLabel: string
+      noOutput: string
+      copyInput: string
+      inputTruncated: (shown: number, total: number) => string
+      usingIntegration: (service: string) => string
+      usedIntegration: (service: string) => string
+      usedIntegrationsTwo: (first: string, second: string) => string
+      usedIntegrationsMore: (first: string, second: string, extra: number) => string
+      nativeTitles: Record<
+        | 'delegate_task'
+        | 'desktop_project'
+        | 'kanban_attach'
+        | 'kanban_attach_url'
+        | 'kanban_attachments'
+        | 'kanban_block'
+        | 'kanban_comment'
+        | 'kanban_complete'
+        | 'kanban_create'
+        | 'kanban_heartbeat'
+        | 'kanban_link'
+        | 'kanban_list'
+        | 'kanban_request_changes'
+        | 'kanban_request_review'
+        | 'kanban_schedule'
+        | 'kanban_show'
+        | 'kanban_unblock'
+        | 'manage_connections'
+        | 'session_search'
+        | 'skill_manage'
+        | 'skill_view'
+        | 'skills_list',
+        { done: string; pending: string }
+      >
       actions: {
         read: string
         reading: string

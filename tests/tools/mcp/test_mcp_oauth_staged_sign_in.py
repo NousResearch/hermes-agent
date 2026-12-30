@@ -112,6 +112,37 @@ def test_failed_sign_in_leaves_the_stored_one_in_use(hermes_home, servers, monke
     assert [p.name for p in token_dir.iterdir() if p.is_dir()] == []
 
 
+@pytest.mark.parametrize("sign_in", [_cli_sign_in, _gateway_sign_in], ids=["cli", "gateway"])
+@pytest.mark.parametrize("older_file", [False, True], ids=["recorded", "older-file"])
+def test_sign_in_at_a_new_url_never_uses_the_old_servers_sign_in_page(
+        hermes_home, servers, monkeypatch, sign_in, older_file) -> None:
+    """The name now points at another server whose own sign-in metadata cannot be fetched. The metadata saved
+    for the first server must not fill in: the user would sign in there, and the token would go to the new one."""
+    first, oauth = servers
+    assert sign_in(hermes_home.path, first.url, _open, monkeypatch)
+    storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
+    meta_path = storage._meta_path()
+    if not older_file:  # the metadata file says itself where it belongs, with no token file to vouch for it
+        storage._tokens_path().unlink()
+    else:  # saved before metadata files recorded the server's URL; the token file did
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta.pop("hermes_resource", None)
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    oauth.config.requests.clear()
+
+    with RunningFakeHttpMcpServer() as second, RunningFakeOAuthServer() as second_oauth:
+        second_oauth.config.resource_url = second.url
+        second_oauth.config.serve_metadata = False
+        second.faults.require_bearer = oauth.config.access_token
+        second.faults.resource_metadata_url = second_oauth.protected_resource_metadata_url
+        (hermes_home.path / "config.yaml").write_text(json.dumps({"mcp_servers": {"srv": {
+            "url": second.url, "auth": "oauth", "oauth": {"cimd": False}}}}), encoding="utf-8")
+
+        assert not sign_in(hermes_home.path, second.url, _open, monkeypatch)
+        assert second.faults.auth_headers_seen == []
+        assert [r["path"] for r in oauth.config.requests] == []
+
+
 def _refuse(auth_url: str) -> None:
     query = parse_qs(urlsplit(auth_url).query)
     _open(query["redirect_uri"][0], error="access_denied", state=query["state"][0])

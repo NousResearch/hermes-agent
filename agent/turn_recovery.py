@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import locale
 import math
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -51,6 +52,7 @@ from agent.turn_recovery_codex import (
 )
 from hermes_constants import display_hermes_home
 from utils import base_url_host_matches
+from utils.booleans import parse_bool
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -80,6 +82,18 @@ def _blines(agent: Any, *lines: str) -> None:
     """``_buffer_vprint`` each line (surfaces only if every retry+fallback exhausts)."""
     for line in lines:
         agent._buffer_vprint(line)
+
+
+def _pool_may_recover_from_rate_limit(pool, model: Optional[str] = None) -> bool:
+    """Wait for credential-pool rotation (True) or fall back to ``fallback_model`` (False) after a 429.
+
+    Rotation only helps when the pool has somewhere to go; a single-credential pool would retry the same quota.
+    Asked for the failing *model*: a cooldown another model left on an entry does not stop it serving this one,
+    and the model-blind answer sent the turn to the fallback while a healthy entry sat idle (#120216).
+
+    See issues #11314 and #13636.
+    """
+    return pool is not None and pool.has_available(model=model) and len(pool.entries()) > 1
 
 
 def _image_error_max_dimension(error: Exception) -> Optional[int]:
@@ -592,8 +606,9 @@ def _reject_all_turns(agent: Any, api_error: Exception) -> bool:
 def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
     """What the credential pool sees: a plan limit (usage-window 402) benches only the refused model on the
     credential, until its reset; every other failure passes the error context through unchanged."""
-    if not (getattr(classified, "error_context", None) or {}).get("usage_window"):
-        return error_context
+    context = getattr(classified, "error_context", None) or {}
+    if not context.get("usage_window"):
+        return {**(error_context or {}), "model_credits": True} if context.get("model_credits") else error_context
     return {**(error_context if isinstance(error_context, dict) else {}), "usage_window": True,
             **_usage_window_reset_context(agent)}
 
@@ -902,6 +917,7 @@ def _print_nonretryable_auth_guidance(
     if (getattr(classified, "error_context", None) or {}).get("usage_window"):
         return  # a plan limit's refusal line and limit panel are its guidance: no second copy, no portal fetch
     from agent.conversation_loop import _print_billing_or_entitlement_guidance, _print_nous_entitlement_guidance
+    from agent.turn_failure_copy import typed_endpoint_needs_key
 
     if classified.reason == FailoverReason.billing and _print_billing_or_entitlement_guidance(
         agent, capability="model access", provider=provider, base_url=str(base_url),
@@ -910,6 +926,8 @@ def _print_nonretryable_auth_guidance(
         return
     if provider == "nous" and _print_nous_entitlement_guidance(agent, "Nous model access"):
         return
+    if classified.is_auth and typed_endpoint_needs_key(agent):
+        return  # the reply says which flag to add
     if provider in {"openai-codex", "xai-oauth", "nous"} and (
         status_code == 401 or _is_xai_bad_credentials_403(provider, status_code, api_error)
     ):
@@ -1047,6 +1065,13 @@ def _guardrail_matched_patterns(api_error: Any) -> str:
     return match.group(1).strip() if match else ""
 
 
+def _dump_failed_request(agent, api_kwargs: Any, reason: str, error: Any) -> None:
+    """The request dump of a request that failed for good. Written unless ``HERMES_DUMP_REQUESTS`` is set
+    to an off value: the variable left unset keeps this dump, which is often the only record of a 4xx."""
+    if api_kwargs is not None and parse_bool(os.getenv("HERMES_DUMP_REQUESTS"), True):
+        agent._dump_api_request_debug(api_kwargs, reason=reason, error=error)
+
+
 def nonretryable_client_error_result(
     agent: Any, api_error: Exception, classified: Any, *, status_code: Optional[int],
     api_kwargs: Any, api_messages: Any, messages: list[dict[str, Any]], conversation_history: Any,
@@ -1061,8 +1086,7 @@ def nonretryable_client_error_result(
         _billing_failure_result, _content_policy_blocked_result, _usage_window_refusal,
     )
 
-    if api_kwargs is not None:
-        agent._dump_api_request_debug(api_kwargs, reason="non_retryable_client_error", error=api_error)
+    _dump_failed_request(agent, api_kwargs, "non_retryable_client_error", api_error)
     # Terminal — flush buffered context so the user sees what was tried before the abort.
     agent._flush_status_buffer()
     # Summarize once: Cloudflare/proxy HTML pages and raw provider bodies must be
@@ -1178,7 +1202,7 @@ def nonretryable_client_error_result(
         return _billing_failure_result(
             classified=classified, summary=_nonretryable_summary, messages=messages,
             api_call_count=api_call_count, provider=provider, base_url=base_url, model=model,
-            usage_window=_usage_window_refusal(agent, classified, api_messages),
+            usage_window=_usage_window_refusal(agent, classified, api_messages), oauth=auth_kind(provider, agent) == "oauth",
         )
     if _welcome_hint:
         # A free-tier refusal is fully explained by its own sentence; the raw provider summary
@@ -1255,7 +1279,7 @@ def max_retries_exhausted_result(
         )
         # A plan limit (usage-window 402) carries its own refusal line: no portal fetch, no second copy.
         if not (classified.error_context or {}).get("usage_window"):
-            _billing_guidance = _billing_or_entitlement_message(**_billing_kw)
+            _billing_guidance = _billing_or_entitlement_message(**_billing_kw, oauth=auth_kind(provider, agent) == "oauth")
             _print_billing_or_entitlement_guidance(agent, **_billing_kw)
     elif is_rate_limited:
         _reset = reset_hint(api_error)
@@ -1296,8 +1320,7 @@ def max_retries_exhausted_result(
         agent.log_prefix, attempts, _final_summary,
         provider, model, len(api_messages), f"{approx_tokens:,}",
     )
-    if api_kwargs is not None:
-        agent._dump_api_request_debug(api_kwargs, reason="max_retries_exhausted", error=api_error)
+    _dump_failed_request(agent, api_kwargs, "max_retries_exhausted", api_error)
     from agent.turn_usage import flush_pending_moa_usage
     flush_pending_moa_usage(agent)
     agent._persist_session(messages, conversation_history)
@@ -1458,13 +1481,13 @@ def compute_error_backoff(
     CDN-generated error page met by an attended turn: its first one per turn retries in under a
     second; otherwise
     jittered backoff, replaced by the adaptive policy for 429s / Z.AI overloads. Retries are
-    buffered (replayed only if every retry fails); a long Z.AI Coding wait or a non-rate-limit
+    buffered (replayed only if every retry fails); a long Z.AI Coding wait, a credit hold or a non-rate-limit
     ``Retry-After`` over ``LIVE_RETRY_WAIT_CAP_S`` is announced when it starts."""
     # Imported lazily so tests that patch ``agent.retry_utils.jittered_backoff`` /
     # ``adaptive_rate_limit_backoff`` (incl. the run_agent conftest fast-backoff fixture) intercept.
     from agent.retry_utils import (
         LIVE_RETRY_WAIT_CAP_S, RETRY_AFTER_CAP_S, adaptive_rate_limit_backoff, jittered_backoff,
-        edge_error_page, provider_retry_after_seconds,
+        edge_error_page, in_flight_credit_hold, provider_retry_after_seconds,
     )
     from agent.session_source import is_attended
     from hermes_cli.anon_auth import on_free_model
@@ -1491,13 +1514,15 @@ def compute_error_backoff(
         )
     _reset = reset_hint(api_error) if _adaptive else ""
     _free_busy = is_rate_limited and on_free_model(agent, base_url)
+    _credit_hold = bool(in_flight_credit_hold(api_error))
     _wait_reason = ("The free model is busy" if _free_busy
+                    else "OpenRouter is holding your credit for requests still in progress" if _credit_hold
                     else "Provider overloaded" if is_zai_coding_overload and not is_rate_limited else "Rate limited")
     if _adaptive:
         _policy_note = _ZAI_POLICY_NOTES.get(_backoff_policy or "", "")
         _status = (f"⏱️ {_wait_reason}.{f' Resets in {_reset}.' if _reset else ''} Waiting {wait_time:.1f}s "
                    f"(attempt {retry_count + 1}/{max_retries}){_policy_note}...")
-        _announce_now = _backoff_policy == "zai_coding_overload_long"
+        _announce_now = _backoff_policy == "zai_coding_overload_long" or _credit_hold
     else:
         _status = f"⏳ Retrying in {wait_time:.1f}s (attempt {retry_count}/{max_retries})..."
         # A 5xx Retry-After can reach the cap; buffering it would leave the user silent for minutes.
@@ -1511,7 +1536,7 @@ def compute_error_backoff(
     # without adding transcript chatter. The reset window belongs here too: during the wait this
     # line is where the user learns whether to sit it out or switch models.
     if _reset:
-        _live_reason = f"{_wait_reason.lower()} — resets in {_reset},"
+        _live_reason = f"{_wait_reason if _credit_hold else _wait_reason.lower()} — resets in {_reset},"
     else:
         _live_reason = "the free model is busy —" if _free_busy else "waiting on provider —"
     agent._emit_diagnostic_wait(
@@ -1778,9 +1803,9 @@ def route_classified_error(
     (immediately) and transport failures (after 1 retry) unless credential-pool rotation may
     still recover (upstream-aggregator 429s always fall back); persistent 401/403 → fallback
     chain once; genuine Nous 429 → cross-session breaker + re-enter the loop exactly once."""
-    from agent.compaction.conversation_compression import conversation_history_after_compression
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.compaction.turn.admission import decision_session
-    from agent.conversation_loop import _arm_fallback_restart, _ra
+    from agent.conversation_loop import _arm_fallback_restart
     from agent.model_metadata import estimate_request_tokens_rough
 
     _provider_overflow_recovery_pending = False
@@ -1801,8 +1826,8 @@ def route_classified_error(
         )
 
     def _fallback_break() -> ClassifiedErrorVerdict:
-        nonlocal active_system_prompt, retry_count, compression_attempts
-        active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+        nonlocal retry_count, compression_attempts
+        _arm_fallback_restart(agent, _retry)
         retry_count = 0
         compression_attempts = 0
         return _verdict("break")
@@ -1909,7 +1934,7 @@ def route_classified_error(
         _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
         pool_may_recover = (
             False if _is_upstream
-            else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool, model=agent.model)
+            else _pool_may_recover_from_rate_limit(agent._credential_pool, model=agent.model)
         )
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))

@@ -224,6 +224,8 @@ event("message.delta", MessageDeltaPayload, doc="One streamed chunk of the assis
 event("reasoning.delta", StreamDeltaPayload, doc="One streamed chunk of the model's reasoning.")
 event("reasoning.started", EmptyPayload,
       doc="The model opened a thinking block; its text may come much later, in one piece, or never.")
+event("turn.finishing", EmptyPayload,
+      doc="The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete.")
 event("reasoning.available", StreamDeltaPayload, doc="A completed reasoning block (non-streaming providers).")
 event("thinking.delta", StreamDeltaPayload, doc="Legacy thinking-text chunk (thinking_callback).")
 
@@ -373,6 +375,10 @@ class StatusUpdatePayload(Payload):
 
     kind: str
     text: str
+    #: On a closing compaction edge (``kind == "compacted"``) only: what the attempt left behind
+    #: (``agent.compaction.facts.CompactionEvent.kind``), so a viewer styles a failed or skipped ``/compress``
+    #: as such. Absent from an older backend and from every other kind.
+    outcome: Literal["compacted", "deferred", "skipped", "failed"] | None = None
 
 
 event("status.update", StatusUpdatePayload, doc="Transient status line (kind: status, lifecycle, compacting, goal, loop, heartbeat, process, …).")

@@ -88,6 +88,7 @@ it('leaves untouched rare settings out, with their tabs, and names how many in o
   expect(row('desktop.repo_scan_roots')).toBeNull()
   // Shell and Files hold nothing else, so neither tab opens onto an empty page.
   expect(screen.queryByRole('tab', { name: /shell/i })).toBeNull()
+  expect(screen.getByRole('tab', { name: /projects/i, selected: true })).toBeTruthy()
   // Two here, two behind each dropped tab.
   expect(globalThis.document.querySelector('[data-slot="rare-fields-note"]')?.textContent).toContain('6')
 })

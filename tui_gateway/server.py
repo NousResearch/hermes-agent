@@ -38,6 +38,7 @@ from utils import is_truthy_value
 from session_rules.session_ids import new_session_id
 from terminal_backends.local import hermes_subprocess_env
 from agent.fast_mode import STATIC_TIERS
+from tui_gateway.turn_claim import TurnClaim  # the TUI turn claim (session["_turn_claim"]) and what it owns
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.reasoning_effort import session_effort_wire
 from agent.voice_turn_route import next_turn_view
@@ -733,11 +734,12 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
         settle("resolved")
 
 
-def _status_update(sid: str, kind: str, text: str | None = None):
+def _status_update(sid: str, kind: str, text: str | None = None, outcome: str | None = None):
+    """Emit one ``status.update``; ``outcome`` only rides a closing compaction edge (``CompactionEvent.status_update``)."""
     if not (body := (text if text is not None else kind).strip()):
         return
     out_kind = kind if text is not None else "status"
-    _emit("status.update", sid, {"kind": out_kind, "text": body})
+    _emit("status.update", sid, {"kind": out_kind, "text": body, **({"outcome": outcome} if outcome else {})})
 
 
 def _image_meta(path: Path) -> dict:

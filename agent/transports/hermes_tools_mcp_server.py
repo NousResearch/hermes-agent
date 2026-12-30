@@ -83,6 +83,7 @@ def _build_server() -> Any:
     except ImportError as exc:  # pragma: no cover - install hint
         raise ImportError(f"hermes-tools MCP server requires the 'mcp' package: {exc}") from exc
 
+    from agent.delegation_context import owned_kanban_task
     from agent.skill_utils import parse_config_string_list
     from hermes_cli.config import load_config_readonly
     from tools.schemas import get_tool_definitions
@@ -103,9 +104,13 @@ def _build_server() -> Any:
     # agent.disabled_toolsets is never registered, so it is neither listed nor callable (#165766).
     agent_cfg = load_config_readonly().get("agent") or {}
     disabled = parse_config_string_list(agent_cfg.get("disabled_toolsets")) or None
+    # The exception is a card's own worker: without its Kanban tools it cannot report its result. They are
+    # read without Tool Search deferral, since Codex has no tool_search to reach a deferred tool with.
+    card_defs = get_tool_definitions(
+        enabled_toolsets=["kanban"], quiet_mode=True, skip_tool_search_assembly=True) if owned_kanban_task() else []
     all_defs = {
         td["function"]["name"]: td["function"]
-        for td in (get_tool_definitions(disabled_toolsets=disabled, quiet_mode=True) or [])
+        for td in [*card_defs, *(get_tool_definitions(disabled_toolsets=disabled, quiet_mode=True) or [])]
         if isinstance(td, dict) and td.get("type") == "function"
     }
 

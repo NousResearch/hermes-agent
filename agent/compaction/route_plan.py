@@ -96,6 +96,7 @@ def resolve_route_compaction_plan(
     codex_app_server_auto: Any = "native",
     native_requested: bool = False,
     checkpoint_required: bool = False,
+    checkpoint_on_request: bool = False,
     summary_model: str | None = None,
     threshold_percent: float = 0.0,
     threshold_cap: int | None = None,
@@ -109,9 +110,10 @@ def resolve_route_compaction_plan(
       checkpoint-aware local compressor authoritative; the local compressor stays the safety net.
     * ``local``: Hermes summarises.
 
-    A prepared pass runs only where Hermes owns compaction outright: never on a Codex app-server route
-    (whatever its mode) or where server-side compaction was asked for, even when the checkpoint gate
-    suppresses it.
+    A prepared pass runs only where Hermes decides when to compact: never on a Codex app-server route
+    (whatever its mode), nor where the server compacts by its own threshold, even when the checkpoint gate
+    suppresses it. *checkpoint_on_request* names the one server-side route where Hermes asks for the
+    checkpoint itself (``native.asks_for_checkpoint``); there the pass prepares that checkpoint.
 
     *threshold_cap* is the engine's effective token cap; the plan keeps it only when it equals the
     trigger (the cap, not the ratio, decided it), so the banner never names a cap that did not apply.
@@ -140,7 +142,8 @@ def resolve_route_compaction_plan(
         target_tokens=_target(threshold, int(policy.tail_budget), int(policy.max_summary_tokens)),
         protect_first_n=max(0, int(policy.protect_first_n)),
         protect_last_n=max(0, int(policy.protect_last_n)),
-        prepared_enabled=enabled and api_mode != CODEX_APP_SERVER and not native,
+        prepared_enabled=enabled and api_mode != CODEX_APP_SERVER and (
+            not native or (checkpoint_on_request and strategy == "native_api" and 0 < threshold < window)),
         fallback_allowed=strategy in ("local", "native_api") and not policy.abort_on_failure,
         summary_model=summary_model or None,
         input_window=input_window,
@@ -153,23 +156,27 @@ def resolve_route_compaction_plan(
 def hypothetical_route_plan(
     *, context_window: int, threshold_percent: float, threshold_tokens: int | None = None,
     compression_enabled: bool = True, protect_first_n: int = 3, protect_last_n: int = 20,
+    output_reservation: int | None = None,
 ) -> RouteCompactionPlan:
     """The plan a route *would* have before (or without) an engine bound to it: gateway hygiene before
     its agent is built, and the ``/model`` switch preview. ``threshold_tokens`` is the trigger an engine
     already previewed for that window (the built-in compressor's ``preview_threshold_tokens``: model
     thresholds, small-window floor and cap included); without one the plain ratio of the window stands.
-    The same resolver decides strategy and budgets, so a preview and the live plan cannot disagree on
-    how the trigger is capped by the window."""
+    ``output_reservation`` is the output cap that route's requests carry (``switched_route_output_reservation``
+    for a switch): the input window is the window minus it, or the whole window when it would leave nothing,
+    as the built-in compressor's policy computes it. The same resolver decides strategy and budgets, so a
+    preview and the live plan cannot disagree on how the trigger is capped by the window."""
     from agent.compaction.policy import CompactionPolicy, compute_tail_budget
 
     window = max(0, _count(context_window))
     ratio = float(threshold_percent) if _finite(threshold_percent) and threshold_percent > 0 else 0.0
     trigger = _count(threshold_tokens, -1) if threshold_tokens is not None else int(window * ratio)
     trigger = max(0, trigger)
+    left = window - max(0, _count(output_reservation))
     policy = CompactionPolicy(
         enabled=True, context_length=window, threshold=trigger, tail_budget=compute_tail_budget(window, trigger),
         protect_first_n=max(0, protect_first_n), protect_last_n=max(0, protect_last_n), max_attempts=3,
-        abort_on_failure=False, input_window=window,
+        abort_on_failure=False, input_window=left if left > 0 else window,
     )
     return resolve_route_compaction_plan(policy, compression_enabled=compression_enabled, threshold_percent=ratio)
 
@@ -289,6 +296,7 @@ def route_plan_for_agent(agent: Any, *, compressor: Any = None) -> RouteCompacti
         codex_app_server_auto=config.codex_app_server_auto_compaction,
         native_requested=native.native_compaction_enabled(agent),
         checkpoint_required=config.compression_checkpoint_required,
+        checkpoint_on_request=native.asks_for_checkpoint(agent),
         summary_model=host_views.summary_model(engine),
         threshold_percent=host_views.engine_threshold_percent(engine),
         threshold_cap=host_views.effective_threshold_cap(engine, int(policy.context_length)),

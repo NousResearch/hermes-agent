@@ -207,6 +207,8 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
         window = get_model_context_length(rt["compressor_model"], base_url=rt["compressor_base_url"],
                                           api_key=rt["compressor_api_key"], provider=rt["compressor_provider"],
                                           custom_providers=getattr(agent, "_custom_providers", None))
+    from agent.compaction.output_reservation import refresh_compressor_output_reservation
+    refresh_compressor_output_reservation(agent)  # update_model() keeps the old route's reservation
     agent.context_compressor.update_model(
         model=rt["compressor_model"], context_length=window,
         base_url=rt["compressor_base_url"], api_key=rt["compressor_api_key"],

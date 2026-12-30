@@ -31,7 +31,8 @@ from terminal_backends.local import (
 )
 from tools import context as tool_interrupt
 from agent.redaction.cut import CONTEXT_CHARS, Hide, seal
-from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult, normalize_search_pagination
+from tools.builtin.files.models import (
+    ExecuteResult, SearchMatch, SearchResult, ZeroMatchHint, normalize_search_pagination)
 
 if TYPE_CHECKING:
     from tools.builtin.files.operations import Shell
@@ -1020,6 +1021,7 @@ class Searcher:
                 merged.matches.extend(sub.matches)
                 merged.files.extend(sub.files)
                 merged.counts.update(sub.counts)
+                merged.zero_match_hints.extend(sub.zero_match_hints)
                 merged.total_count += sub.total_count
                 merged.truncated = merged.truncated or sub.truncated
             merged.matches = merged.matches[:limit]
@@ -1065,7 +1067,7 @@ class Searcher:
                "(or pass a simpler substring)."),
     )
 
-    def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[str]:
+    def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[ZeroMatchHint]:
         """Steering hint for a 0-match content search, or None: a bare zero gives the
         model nothing to act on, so run cheap count-only rg probes (case-insensitive,
         hidden/ignored, fixed-string) and report the first that hits."""
@@ -1087,16 +1089,13 @@ class Searcher:
             probe_words = [rg, flags, _rg_crlf_flag(pattern), "--count-matches", glob_expr_probe,
                            "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
-            total, per_file = 0, []
+            hits = []
             for line in (probe.stdout or "").strip().splitlines():
                 p, _sep, n = line.rpartition(":")
                 if n.isdigit():
-                    total += int(n)
-                    per_file.append(p)
-            if total > 0:
-                extra = len(per_file) - 5
-                paths = ", ".join(per_file[:5]) + (f" (+{extra} more)" if extra > 0 else "")
-                return template.format(total=total, n=len(per_file), paths=paths)
+                    hits.append((p or path, int(n)))  # a single-file root prints a bare count
+            if hits:
+                return ZeroMatchHint(template, tuple(hits))
         return None
 
     def hidden_match_counts(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[dict[str, int]]:
@@ -1517,7 +1516,8 @@ class Searcher:
             except Exception:  # health: allow BLE001 -- advisory hint probe must never fail a completed search
                 hint = None
             if hint:
-                result.warning = hint if not result.warning else f"{result.warning} {hint}"
+                result.zero_match_hints.append(hint)
+                result.warning = hint.text() if not result.warning else f"{result.warning} {hint.text()}"
         # rg auto-enables --multiline for \n patterns, so the line-oriented
         # explanation only applies to the grep fallback.
         if used_rg:

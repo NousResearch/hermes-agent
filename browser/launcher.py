@@ -200,7 +200,8 @@ def sandbox_bypass_for(executable: str, env: Optional[dict] = None) -> bool:
         return False
     if _host_forces_sandbox_bypass() or not apparmor_restricts_unprivileged_userns():
         return True
-    if "--no-sandbox" in _configured_chromium_args():  # the operator already decided: nothing to ask the binary
+    if any(_is_no_sandbox_switch(arg, windows=False) for arg in _configured_chromium_args()):
+        # the operator already decided: nothing to ask the binary
         return True
     return not chromium_sandbox_works(executable, env)
 

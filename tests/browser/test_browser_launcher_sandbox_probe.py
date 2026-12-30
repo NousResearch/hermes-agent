@@ -167,8 +167,9 @@ def test_the_dock_icon_and_the_agent_start_one_binary_with_the_same_sandbox_flag
 
 
 @pytest.mark.platforms("linux")
-def test_a_configured_no_sandbox_is_not_second_guessed(restricted_host, tmp_path, monkeypatch):
-    monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: ["--no-sandbox"])
+@pytest.mark.parametrize("flag", ["--no-sandbox", "-no-sandbox", "--no-sandbox=1"])
+def test_a_configured_no_sandbox_is_not_second_guessed(restricted_host, tmp_path, monkeypatch, flag):
+    monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: [flag])
     exe, probes = _fake(tmp_path, sandbox_ok=True)
     argv = _launch_argv(monkeypatch, exe, "operator")
     assert argv.count("--no-sandbox") == 1 and "--disable-dev-shm-usage" in argv

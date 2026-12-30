@@ -410,6 +410,36 @@ def test_roster_reads_the_canonical_chats_owner_through_the_owner_rule(backend, 
     assert store_a.sessions.roster_sessions(owner_user_id=OWNER, owner=None).canonical_session is None
 
 
+
+def test_roster_canonical_chat_carries_its_tips_read_state(backend, scope_a):
+    store_a = backend.open(scope_a)
+    root = _canonical(backend, scope_a, "ro-read")
+    store_a.sessions.end(root, "compression")
+    tip = SessionId("ro-read-tip")
+    store_a.sessions.create(_new(str(tip), parent_session_id=root))
+    store_a.messages.append(tip, _msg("user", "hi"))
+
+    def read_state():
+        canonical = store_a.sessions.roster_sessions(owner_user_id="u1", owner=None).canonical_session
+        assert canonical.resolved_id == tip
+        return canonical.unread, canonical.last_read_at
+
+    # CONTRACT: a Bot Chat no client has read yet is never tracked: read, with no watermark.
+    assert read_state() == (False, None)
+    # CONTRACT: marked unread reads unread, with the zero watermark.
+    assert store_a.sessions.set_read(root, False)
+    assert read_state() == (True, 0.0)
+    assert store_a.sessions.set_read(root)
+    read_at = store_a.sessions.get(tip).last_read_at
+    assert read_at
+    # CONTRACT: the tip's watermark is the read; a heartbeat after it keeps the chat read.
+    store_a.sessions.touch_activity(tip, read_at + 60, provenance="agent.compression")
+    assert read_state() == (False, read_at)
+    # CONTRACT: a message newer than the read makes it unread for every client.
+    store_a.messages.append(tip, NewMessage(role="assistant", content="reply", timestamp=read_at + 30))
+    assert read_state() == (True, read_at)
+
+
 # ── the bounded search ────────────────────────────────────────────────────────
 
 

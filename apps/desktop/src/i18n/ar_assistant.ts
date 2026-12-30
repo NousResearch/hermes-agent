@@ -657,6 +657,7 @@ export const arAssistant = {
         },
         image_generate: {
           done: 'تم إنشاء الصورة',
+          failed: 'تعذّر إنشاء الصورة',
           pending: 'جار إنشاء الصورة',
           pendingAction: 'جار الإنشاء'
         },

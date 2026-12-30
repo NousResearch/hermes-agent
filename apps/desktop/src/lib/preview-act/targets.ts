@@ -30,7 +30,7 @@ export function targetsKit(doc: Document, secrets: SecretKit, visibility: Visibi
     for (const frame of secrets.deepQuery(doc, 'iframe, frame')) {
       const site = secrets.siteOf(frame) || 'an isolated page'
 
-      if (!(frame as HTMLIFrameElement).contentDocument && sites.indexOf(site) === -1 && visible(frame, true)) {
+      if (!(frame as HTMLIFrameElement).contentDocument && sites.indexOf(site) === -1 && visible(frame)) {
         sites.push(site)
       }
     }
@@ -63,7 +63,7 @@ export function targetsKit(doc: Document, secrets: SecretKit, visibility: Visibi
     // keep hidden copies of a control (a collapsed sidebar, an unopened menu).
     // Failing that, one that is at least drawn: a see-through file input or
     // checkbox still takes the click.
-    const el = matches.slice(0, most).find(match => visible(match, true)) || matches.find(drawn)
+    const el = matches.slice(0, most).find(match => visible(match)) || matches.find(drawn)
 
     return el ? { el } : { error: 'Only hidden elements match ' + selector + ', so nothing was done.' }
   }

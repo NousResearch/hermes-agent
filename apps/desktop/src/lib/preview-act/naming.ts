@@ -53,19 +53,21 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
 
   const clamp = (text: string, max: number) => (text.length > max ? text.slice(0, max - 1) + '…' : text)
 
-  /** The element that names `el` with its text, when the page points at one. */
-  const namedBy = (el: Element): Element | null => {
+  /** The elements whose text can name `el`, best first: the one it points at,
+   *  its own labels, or else itself. */
+  const namedBy = (el: Element): Element[] => {
     // A click can remove `el` before it is named: a detached subtree has no
     // `getElementById`, so ask the document then.
     const root = el.getRootNode() as Document | Element | ShadowRoot
     const id = el.getAttribute('aria-labelledby')
     const labelled = id ? ('getElementById' in root ? root : doc).getElementById(id) : null
+    const field = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) ? (el as HTMLInputElement).labels : null
+    const labels: Element[] = []
 
-    // In a component or a frame, a field goes by its own `<label>`. The page's
-    // own fields keep the names they always had, and with them their refs.
-    const field = root !== doc && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) ? (el as HTMLInputElement).labels : null
+    labels.push(...(labelled ? [labelled] : []), ...(field || []))
 
-    return labelled || (field && field[0]) || null
+    // The page pointing elsewhere for the name leaves the control's own text out.
+    return labelled || secrets.isSecretControl(el) ? labels : labels.concat(el)
   }
 
   const labelOf = (el: Element): string => {
@@ -85,18 +87,21 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
       return clamp(aria, 80)
     }
 
-    const source = namedBy(el) || (secret ? null : el)
-    const read = source ? secrets.textOf(source) : { text: '', whole: true }
-    const text = read.text.trim().replace(/\s+/g, ' ')
+    for (const source of namedBy(el)) {
+      // A label around a field names it by what it says, not by the options or
+      // the typed text of the field inside it.
+      const read = secrets.textOf(source, el)
+      const text = read.text.trim().replace(/\s+/g, ' ')
 
-    // The text is the one candidate read from the elements inside its source,
-    // so here a field's label or hint anywhere inside the source counts too.
-    const inside = source ? tied(source, true) : held
+      // The text is the one candidate read from the elements inside its source,
+      // so here a field's label or hint anywhere inside the source counts too.
+      const inside = tied(source, true)
 
-    // A cut-short text can hold the start of a mirrored value that `echoes`,
-    // which looks for the whole value, would not recognise.
-    if ((read.whole || !secret) && usable(text) && !secrets.repeats(inside.concat(held), text, !read.whole)) {
-      return clamp(text, 80)
+      // A cut-short text can hold the start of a mirrored value that `echoes`,
+      // which looks for the whole value, would not recognise.
+      if ((read.whole || !secret) && usable(text) && !secrets.repeats(inside.concat(held), text, !read.whole)) {
+        return clamp(text, 80)
+      }
     }
 
     for (const attr of secret ? ['placeholder', 'title', 'alt', 'name'] : ['placeholder', 'title', 'alt', 'name', 'value']) {

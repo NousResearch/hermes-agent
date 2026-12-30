@@ -49,8 +49,9 @@ export interface SecretKit {
   siteOf(frame: Element): string
   /** `node`'s text, with the text of every secret control inside it left out,
    *  and none at all when `node` sits inside one. Bounded: `whole` is false
-   *  when the walk stopped before the end of a very large subtree. */
-  textOf(node: Node): { text: string; whole: boolean }
+   *  when the walk stopped before the end of a very large subtree. What is
+   *  inside `except`, when that is another node, is left out too. */
+  textOf(node: Node, except?: Node): { text: string; whole: boolean }
   /** One pass's lookup of the password-type fields an element is tied to by
    *  markup, answered with what those fields hold now. See `ties` below. */
   ties(doc: Document): SecretTies
@@ -237,7 +238,7 @@ export function secretKit(): SecretKit {
   // The walk stops after a fixed number of nodes, so a huge subtree costs
   // about what reading its `textContent` did. A cut-short text is flagged: it
   // can hold part of a mirrored value that the whole text would give away.
-  const textOf = (node: Node): { text: string; whole: boolean } => {
+  const textOf = (node: Node, except?: Node): { text: string; whole: boolean } => {
     for (let up = above(node); up; up = above(up)) {
       if (isSecretControl(up)) {
         return { text: '', whole: true }
@@ -255,7 +256,7 @@ export function secretKit(): SecretKit {
         text += at.nodeValue || ''
       }
 
-      let next: Node | null = secret ? null : at.firstChild
+      let next: Node | null = secret || (at === except && at !== node) ? null : at.firstChild
 
       while (!next && at && at !== node) {
         next = at.nextSibling

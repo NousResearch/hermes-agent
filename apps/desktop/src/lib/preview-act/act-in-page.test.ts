@@ -332,7 +332,7 @@ describe('elements tied to a password field by markup', () => {
 
     show('<label id="target" for="pw" aria-label="@">Password</label><input id="pw" type="password" />', held)
 
-    expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-filled'])
+    expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-password'])
   })
 
   // The other fields followed: a credential autocomplete, `data-secret`, and a
@@ -358,7 +358,7 @@ describe('elements tied to a password field by markup', () => {
   it('leaves an element with no tie to the field alone, whatever the field holds', () => {
     show('<label for="pw">Password</label><input id="pw" type="password" /><button id="target">Step 1 of 2</button>', 'x', '1')
 
-    expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-filled', 'btn-step-1-of-2'])
+    expect(inventory({}).elements?.map(e => e.ref)).toEqual(['el-password', 'inp-password', 'btn-step-1-of-2'])
   })
 
   // A hidden input, or a field that only has a secret-sounding name, often
@@ -410,7 +410,7 @@ describe('elements tied to a password field by markup', () => {
       { label: 'Home', ref: 'lnk-home', role: 'a', selector: '#home' },
       { label: 'Docs', ref: 'lnk-docs', role: 'a' },
       { label: 'Query', ref: 'el-query', role: 'label' },
-      { label: 'cats', ref: 'inp-cats', role: 'input:text', selector: '#q', value: 'cats' },
+      { label: 'Query', ref: 'inp-query', role: 'input:text', selector: '#q', value: 'cats' },
       { label: 's', ref: 'rdo-s', role: 'input:radio', value: 'checked' },
       { label: 'All', options: ['All'], ref: 'sel-all', role: 'select', value: 'All' },
       { label: 'Go', ref: 'btn-go', role: 'button' },
@@ -427,11 +427,11 @@ describe('elements tied to a password field by markup', () => {
 
     expect(injected()(document, {}, { kind: 'elements' }).elements).toEqual([
       { label: 'Email', ref: 'el-email', role: 'label' },
-      { label: 'a@example.test', ref: 'inp-a-example-test', role: 'input:email', selector: '#user', value: 'a@example.test' },
+      { label: 'Email', ref: 'inp-email', role: 'input:email', selector: '#user', value: 'a@example.test' },
       { label: 'Password', ref: 'el-password', role: 'label' },
-      { label: '', ref: 'inp-filled', role: 'input:password', selector: '#pw', value: 'filled' },
+      { label: 'Password', ref: 'inp-password', role: 'input:password', selector: '#pw', value: 'filled' },
       { label: 'At least 8 characters', ref: 'el-at-least-8-characters', role: 'p', selector: '#rule' },
-      { label: '', ref: 'chk-checked', role: 'input:checkbox', value: 'checked' },
+      { label: 'Remember me', ref: 'chk-remember-me', role: 'input:checkbox', value: 'checked' },
       { label: 'Sign in', ref: 'btn-sign-in', role: 'button' }
     ])
   })
@@ -1440,7 +1440,7 @@ describe('click-only controls', () => {
 
     expect(seen.map(entry => [entry.role, entry.label, entry.value])).toEqual([
       ['button', 'Save', undefined],
-      ['input:checkbox', '', 'unchecked'],
+      ['input:checkbox', 'Remember', 'unchecked'],
       ['button', 'Inner', undefined],
       ['div', 'Yes', undefined],
       ['label', 'No', 'selected']
@@ -1471,4 +1471,111 @@ it('reports toggle state and aria-disabled', () => {
 
   expect(seen.map(entry => entry.value)).toEqual(['pressed', 'not pressed', 'selected', 'checked', undefined])
   expect(seen[4].disabled).toBe(true)
+})
+
+describe('a field and its own label', () => {
+  it('names empty, wrapped and tickable fields by what their label says', () => {
+    const holder = page(
+      '<label for="a">Full name</label><input id="a"><label>Country <select><option>Peru</option><option>Chile</option></select></label>' +
+        '<label>About you <textarea>typed before</textarea></label><label><input type="checkbox"> Send me news</label>' +
+        '<label for="b"></label><input id="b" placeholder="City"><label for="c">No</label><input id="c" aria-label="Yes">'
+    )
+
+    const fields = inventory(holder).elements!.filter(entry => entry.role !== 'label')
+
+    expect(fields.map(entry => [entry.ref, entry.label])).toEqual([
+      ['inp-full-name', 'Full name'],
+      ['sel-country', 'Country'],
+      ['txt-about-you', 'About you'],
+      ['chk-send-me-news', 'Send me news'],
+      ['inp-city', 'City'],
+      ['inp-yes', 'Yes']
+    ])
+  })
+
+  const typed = 'tr0ub4dor&3'
+
+  it.each([
+    ['for=', `<label for="pw">Password ${typed}</label><input id="pw" type="password">`],
+    ['wrapped', `<label>Password ${typed}<input id="pw" type="password"></label>`],
+    ['split over elements', '<label>Password <b>tr0u</b><i>b4dor&amp;3</i><input id="pw" type="password"></label>'],
+    ['in other case and spacing', `<label for="pw">Password\n ${typed.toUpperCase()} </label><input id="pw" type="password">`],
+    ['a second label', `<label for="pw">Password</label><label for="pw">${typed}</label><input id="pw" type="password">`],
+    ['cut short', `<label for="pw">${'<i></i>'.repeat(1990)}${typed.slice(0, 6)}<b>${typed.slice(6)}</b></label><input id="pw" type="password">`],
+    ['a neighbour in the same label', `<label>${typed}<input id="next"><input id="pw" type="password"></label>`]
+  ])('never takes a typed password copied into the label: %s', (_kind, html) => {
+    for (const engine of [actInPage, new Function('return ' + actEngineSource())() as typeof actInPage]) {
+      const holder = page(html)
+      const field = document.getElementById('pw') as HTMLInputElement
+
+      field.value = typed
+
+      const told = [engine(document, holder, { kind: 'elements' }), engine(document, holder, { kind: 'locate', selector: '#pw' })]
+
+      // Shown as plain text by the page's own toggle, it is still a password.
+      field.type = 'text'
+      told.push(engine(document, holder, { full: true, kind: 'elements' }))
+
+      expect(JSON.stringify(told)).toContain('filled')
+      expect(JSON.stringify(told).toLowerCase()).not.toMatch(/tr0u|b4dor/)
+    }
+  })
+})
+
+describe('scrolled controls', () => {
+  /** Lay elements out by `data-top` on the page, scrolled down by `by`. */
+  function scrolledTo(by: number) {
+    vi.stubGlobal('scrollY', by)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const box = this.closest('[data-box]')
+      const own = Number(this.getAttribute('data-top') || 0)
+      const top = own + (box && box !== this ? 100 - box.scrollTop : 0) - by
+      const height = this === box ? 100 : 40
+
+      return { bottom: top + height, height, left: 0, right: 40, top, width: 40 } as DOMRect
+    })
+  }
+
+  it('keeps what was scrolled past, and still leaves out what is parked off the page', () => {
+    const holder = page('<a href="#m" data-top="-9999">Skip</a><button data-top="10">First</button><button data-top="3000">Last</button>')
+
+    scrolledTo(0)
+    const { ref } = inventory(holder).elements![0]
+
+    scrolledTo(2900)
+    const after = inventory(holder)
+
+    expect(after.delta).toEqual({ same: 2 })
+    expect(actInPage(document, holder, { kind: 'locate', ref }).success).toBe(true)
+    expect(inventory({}).elements!.map(entry => entry.label)).toEqual(['First', 'Last'])
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps what a scrolling box has moved out of its own view, either way', () => {
+    const holder = page(
+      '<div data-box data-top="100" style="overflow-x: auto; overflow-y: auto"><button data-top="0">Top row</button><button data-top="50">Middle</button>' +
+        '<button data-top="400">End row</button><button data-top="-9999">Parked</button></div><p id="rest"></p>'
+    )
+    const box = document.querySelector('[data-box]')!
+
+    scrolledTo(0)
+    ;(document as unknown as { elementFromPoint: unknown }).elementFromPoint = (_x: number, y: number) =>
+      (y >= 100 && y < 200 && Array.from(box.children).find(el => Math.abs(el.getBoundingClientRect().top + 20 - y) < 20)) ||
+      (y >= 100 && y < 200 ? box : document.getElementById('rest'))
+
+    expect(inventory(holder).elements!.map(entry => entry.label)).toEqual(['Top row', 'Middle', 'End row'])
+    box.scrollTop = 390
+    expect(inventory(holder).delta).toEqual({ same: 3 })
+  })
+
+  it('gives the room to what is in view when more was scrolled past than fits', () => {
+    page(Array.from({ length: 200 }, (_, n) => `<button data-top="${n * 50}">Row ${n}</button>`).join(''))
+    scrolledTo(9000)
+
+    const labels = inventory({}).elements!.map(entry => entry.label)
+
+    expect(labels).toHaveLength(120)
+    expect(labels.slice(-20)).toEqual(Array.from({ length: 20 }, (_, n) => `Row ${180 + n}`))
+    vi.unstubAllGlobals()
+  })
 })

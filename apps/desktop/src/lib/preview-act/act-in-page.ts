@@ -25,16 +25,16 @@
  */
 
 import { secretKit } from '../preview-secret'
-import type { SecretKit } from '../preview-secret'
 
 import { clickOnlyKit } from './click-only'
-import type { ClickOnlyKit } from './click-only'
 import { dropdownKit } from './dropdown'
 import type { DropdownKit } from './dropdown'
 import { identityKit } from './identity'
 import type { IdentityKit } from './identity'
 import { namingKit } from './naming'
 import type { NamingKit } from './naming'
+import { sightKit } from './sight'
+import type { SightKit } from './sight'
 import { targetsKit } from './targets'
 import type { TargetsKit } from './targets'
 import type {
@@ -61,11 +61,10 @@ export type {
 
 /** Everything the core needs that it cannot define for itself. */
 export interface ActKit {
-  clickOnly: ClickOnlyKit
   dropdown: DropdownKit
   identity: IdentityKit
   naming: NamingKit
-  secrets: SecretKit
+  sight: SightKit
   targets: TargetsKit
   visibility: VisibilityKit
 }
@@ -77,12 +76,13 @@ export function buildActKit(doc: Document): ActKit {
   const naming = namingKit(doc, secrets)
   const visibility = visibilityKit(doc, doc.defaultView)
 
+  const dropdown = dropdownKit(doc, secrets)
+
   return {
-    clickOnly: clickOnlyKit(naming, secrets, visibility),
-    dropdown: dropdownKit(doc, secrets),
+    dropdown,
     identity: identityKit(naming),
     naming,
-    secrets,
+    sight: sightKit(doc, secrets, naming, visibility, dropdown, clickOnlyKit(naming, secrets, visibility)),
     targets: targetsKit(doc, secrets, visibility),
     visibility
   }
@@ -101,20 +101,15 @@ export function actInPageCore(
   action: PreviewActAction,
   kit: ActKit
 ): PreviewActResult {
-  const { anchorOf, labelOf, selectorFor, stableOf, stateOf, valueOf } = kit.naming
+  const { anchorOf, labelOf, stableOf } = kit.naming
   const { affinity, coin, shifted } = kit.identity
-  const { plant, search } = kit.secrets
-  const { live, onScreen, place, visible } = kit.visibility
+  const { live, place, visible } = kit.visibility
 
   holder.place = place
 
   // Declared inside, not at module scope: this body is stringified and eval'd
   // in the guest page, where a module-level constant is simply not defined.
   const maxElements = 120
-  // How many nodes the OVERLAY may draw, as opposed to how many the agent gets
-  // told about. Far higher, because an extra mark costs one rect read where an
-  // extra inventory row costs tokens on every single call.
-  const maxMarks = 600
   // How alike a remembered element and a fresh one have to be before the
   // handle moves across. Below it we mint a new handle instead: a re-render
   // costing the agent a re-read is a cheap mistake, and a handle silently
@@ -127,105 +122,6 @@ export function actInPageCore(
   // setting, so ask before animating over someone who opted out.
   const still = !!(win && win.matchMedia && win.matchMedia('(prefers-reduced-motion: reduce)').matches)
   const glide: ScrollBehavior = still ? 'auto' : 'smooth'
-
-  /** Walk the page and hand back what is interactable, in document order. The
-   *  handles are assigned afterwards, by `survey`. */
-  const sight = (max: number) => {
-    const nodes: Element[] = []
-    const field: Element[] = []
-    const elements: PreviewElement[] = []
-
-    const known =
-      'a[href], button, input:not([type="hidden"]), select, textarea, summary, label[for], ' +
-        '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="tab"], ' +
-        '[role="menuitem"], [role="switch"], [role="option"], [role="combobox"], [role="searchbox"], ' +
-        '[role="textbox"], [contenteditable=""], [contenteditable="true"], [onclick], ' +
-        '[tabindex]:not([tabindex="-1"])'
-
-    const tree = plant(doc)
-    const candidates = search(tree, known)
-
-    const take = (el: Element, clickOnly: boolean) => {
-      if (!visible(el)) {
-        return
-      }
-
-      // Drawable from here on. The two lists diverge deliberately: the field is
-      // what is on screen to be outlined, the inventory is what the agent can
-      // name and reach — which includes things below the fold it will scroll to.
-      if (field.length < maxMarks && onScreen(el)) {
-        field.push(el)
-      }
-
-      if (elements.length >= max) {
-        return
-      }
-
-      const tag = el.tagName.toLowerCase()
-
-      const role =
-        el.getAttribute('role') || (tag === 'input' ? 'input:' + ((el as HTMLInputElement).type || 'text') : tag)
-
-      const label = labelOf(el)
-      const value = valueOf(el)
-
-      // A control with neither a label nor a value is not addressable in prose
-      // — the agent could not tell it apart from its unlabelled neighbours.
-      // It is also the one case a durable handle cannot be minted for, since
-      // there would be nothing to name it after and nothing to re-find it by,
-      // so dropping it here keeps every handle we DO mint anchorable.
-      if (!label && !value) {
-        return
-      }
-
-      const entry: PreviewElement = {
-        label,
-        // Filled in by `survey`, which is what knows whether this element
-        // already has a handle.
-        ref: '',
-        role
-      }
-
-      const selector = selectorFor(el)
-
-      if (selector) {
-        entry.selector = selector
-      }
-
-      if ((el as HTMLInputElement).disabled || el.getAttribute('aria-disabled') === 'true') {
-        entry.disabled = true
-      }
-
-      const state = value || stateOf(el, clickOnly)
-
-      if (state) {
-        entry.value = state
-      }
-
-      kit.dropdown.list(el, entry)
-      nodes.push(el)
-      elements.push(entry)
-    }
-
-    for (const el of candidates) {
-      if (elements.length >= max && field.length >= maxMarks) {
-        break
-      }
-
-      take(el, false)
-    }
-
-    // After the ordinary controls, and only for the room they left: a page that
-    // puts a hand cursor on everything must not push out what is surely one.
-    for (const el of kit.clickOnly.find(tree, known, max - elements.length)) {
-      take(el, true)
-    }
-
-    holder.nodes = nodes
-    holder.field = field
-
-    return { elements, nodes }
-  }
 
   /** Bring a remembered element up to date with how it reads now, and answer
    *  with what moved since the agent last heard about it. */
@@ -260,7 +156,11 @@ export function actInPageCore(
 
     const book = holder.book || (holder.book = [])
     const coined = holder.coined || (holder.coined = {})
-    const seen = sight(max)
+    const seen = kit.sight.look(max)
+
+    holder.nodes = seen.nodes
+    holder.field = seen.field
+
     const claimed: Record<string, boolean> = {}
     const kept: PreviewActBinding[] = []
     const added: PreviewElement[] = []
@@ -743,12 +643,13 @@ export function actEngineSource(): string {
   var secrets = (${secretKit.toString()})();
   var naming = (${namingKit.toString()})(doc, secrets);
   var visibility = (${visibilityKit.toString()})(doc, doc.defaultView);
+  var dropdown = (${dropdownKit.toString()})(doc, secrets);
+  var clickOnly = (${clickOnlyKit.toString()})(naming, secrets, visibility);
   var kit = {
-    clickOnly: (${clickOnlyKit.toString()})(naming, secrets, visibility),
-    dropdown: (${dropdownKit.toString()})(doc, secrets),
+    dropdown: dropdown,
     naming: naming,
     identity: (${identityKit.toString()})(naming),
-    secrets: secrets,
+    sight: (${sightKit.toString()})(doc, secrets, naming, visibility, dropdown, clickOnly),
     targets: (${targetsKit.toString()})(doc, secrets, visibility),
     visibility: visibility
   };

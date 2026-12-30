@@ -74,12 +74,30 @@ finally:
   })
 }
 
+/** Persisted, reorderable agent chat titles (provisional "Untitled chat" rows stay pinned above and non-sortable). */
 async function getAgentSessionTitles(page: Page): Promise<string[]> {
   return page.evaluate(() =>
     Array.from(
-      document.querySelectorAll<HTMLElement>('.portal-agent-sessions .portal-session-row [data-slot="session-title"]')
+      window.document.querySelectorAll<HTMLElement>(
+        '.portal-agent-sessions .portal-session-item .portal-session-row:not([data-provisional="true"]) [data-slot="session-title"]'
+      )
     ).map(el => (el.textContent || '').trim())
   )
+}
+
+async function getFirstAgentRowInfo(page: Page): Promise<{ provisional: boolean; title: string } | null> {
+  return page.evaluate(() => {
+    const first = window.document.querySelector<HTMLElement>('.portal-agent-sessions .portal-session-row')
+
+    if (!first) {
+      return null
+    }
+
+    return {
+      provisional: first.getAttribute('data-provisional') === 'true',
+      title: (first.querySelector('[data-slot="session-title"]')?.textContent || '').trim()
+    }
+  })
 }
 
 async function getPinnedSessionTitles(page: Page): Promise<string[]> {
@@ -149,8 +167,11 @@ async function measurePortalGeometry(page: Page) {
       return r ? { bottom: r.bottom, left: r.left, right: r.right, top: r.top } : null
     }
 
-    const items = Array.from(document.querySelectorAll<HTMLElement>('.portal-agent-sessions .portal-session-item')).map(
-      el => {
+    const items = Array.from(
+      window.document.querySelectorAll<HTMLElement>('.portal-agent-sessions .portal-session-item')
+    )
+      .filter(el => !el.querySelector('[data-provisional="true"]'))
+      .map(el => {
         const r = el.getBoundingClientRect()
 
         return {
@@ -160,8 +181,7 @@ async function measurePortalGeometry(page: Page) {
           title: el.querySelector('[data-slot="session-title"]')?.textContent?.trim() ?? '',
           top: r.top
         }
-      }
-    )
+      })
 
     return {
       chatZone: box(document.querySelector('[data-session-anchor]')?.closest('[data-tree-group]') ?? null),
@@ -210,7 +230,8 @@ test('HADESK-403: split drag keeps sidebar order while padding drift, edge overs
       await expect(composer(page)).toBeVisible({ timeout: 120_000 })
       await expect(page.locator('.onboarding-v2')).toHaveCount(0, { timeout: 30_000 })
       await expect(page.locator('[data-slot="pinned-section"] .portal-session-row')).toHaveCount(1, { timeout: 30_000 })
-      await expect(page.locator('.portal-agent-sessions .portal-session-row').nth(4)).toBeVisible({ timeout: 30_000 })
+      await expect(page.locator('.portal-agent-sessions .portal-session-item').nth(3)).toBeVisible({ timeout: 30_000 })
+      expect(await getFirstAgentRowInfo(page)).toEqual({ provisional: true, title: 'Untitled chat' })
 
       // 1. Sideways split drag with +70px vertical drift opens a split without reordering or leaving sibling gaps.
       const g1 = await measurePortalGeometry(page)
@@ -290,6 +311,7 @@ test('HADESK-403: split drag keeps sidebar order while padding drift, edge overs
       await dragPointer(page, { x: midX, y: (last3.top + last3.bottom) / 2 }, [{ x: midX, y: first3.top - 6 }])
       const afterTop = await getAgentSessionTitles(page)
       expect(afterTop[0]).toBe(beforeTop[beforeTop.length - 1])
+      expect(await getFirstAgentRowInfo(page)).toEqual({ provisional: true, title: 'Untitled chat' })
 
       // 4. Dragging out sideways into chat pane and back into the list before release reorders without splitting.
       const tabsBeforeOutBack = await getSplitTabs(page)
@@ -302,6 +324,7 @@ test('HADESK-403: split drag keeps sidebar order while padding drift, edge overs
       ])
       expect(await getSplitTabs(page)).toEqual(tabsBeforeOutBack)
       expect((await getAgentSessionTitles(page))[2]).toBe(beforeOutBack[0])
+      expect(await getFirstAgentRowInfo(page)).toEqual({ provisional: true, title: 'Untitled chat' })
 
       // 5. Scrolled list: dropping a visible row above the scroll container onto the sidebar header must not reorder.
       for (let k = 0; k < 5; k++) {

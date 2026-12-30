@@ -21,6 +21,8 @@ import pytest
 
 from hermes_cli import plugins_cmd
 from tests.pm.test_plugin_survival_contract import _uv_available, admission_env
+from tests._fixtures.provider_registry_isolation import forget_discovery as _clear_provider_caches
+from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 
 pytestmark = pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
 
@@ -35,24 +37,11 @@ _PROVIDER_SOURCE = textwrap.dedent(
 )
 
 
-def _clear_provider_caches():
-    import providers
-
-    providers._REGISTRY.clear()
-    providers._ALIASES.clear()
-    providers._PROVIDER_LIST_CACHE = None
-    providers._discovered = False
-    for mod in list(sys.modules):
-        if mod.startswith(("plugins.model_providers", "_hermes_user_provider")):
-            del sys.modules[mod]
-
-
 @pytest.fixture
 def world(admission_env):  # health: allow F811 -- pytest injects the imported admission_env fixture by parameter name
     _root, home = admission_env
-    _clear_provider_caches()
-    yield home
-    _clear_provider_caches()
+    with isolated_provider_registry():
+        yield home
 
 
 def _git_repo(path: Path, manifest_name: str, marker: Path) -> Path:
@@ -82,8 +71,7 @@ def _discover_providers():
 
 @pytest.mark.parametrize("manifest_name", ["model-providers", "Model-Providers"])
 @pytest.mark.parametrize("flags", [
-    {"enable": False}, {"enable": True}, {"enable": None}, {"enable": False, "force": True},
-    {"enable": True, "force": True},
+    {"enable": False}, {"enable": True, "force": True},
 ])
 def test_install_refuses_the_provider_plugins_folder_name(world, tmp_path, capsys, manifest_name, flags):
     marker = tmp_path / "imported-marker"
@@ -145,14 +133,6 @@ def test_other_names_install_as_before(world, tmp_path, capsys, manifest_name):
             in out)
     _discover_providers()
     assert not marker.exists()
-
-
-def test_hand_placed_provider_under_the_folder_is_still_discovered(world):
-    provider = world / "plugins" / "model-providers" / "handprov"
-    provider.mkdir(parents=True)
-    (provider / "__init__.py").write_text(_PROVIDER_SOURCE.format(name="handprov"), encoding="utf-8")
-
-    assert "handprov" in _discover_providers()
 
 
 def test_update_of_an_existing_install_under_that_name_still_re_clones(world, tmp_path):

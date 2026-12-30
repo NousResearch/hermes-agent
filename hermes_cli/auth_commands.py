@@ -12,6 +12,8 @@ from types import SimpleNamespace
 from typing import Any, Callable
 import uuid
 
+import httpx
+
 from agent.credential_pool import (
     AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, CUSTOM_POOL_PREFIX, SOURCE_MANUAL,
     SOURCE_MANUAL_DEVICE_CODE, STATUS_DEAD, STATUS_EXHAUSTED, STRATEGY_FILL_FIRST, STRATEGY_ROUND_ROBIN,
@@ -21,6 +23,7 @@ from agent.credential_pool import (
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
+from hermes_cli.auth_error_copy import SignInCopyError, sign_in_failure_lines
 from hermes_cli.auth_plugin_providers import (
     canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
 from hermes_constants import OPENROUTER_BASE_URL
@@ -428,12 +431,19 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
             # Expired refresh_token, portal down, etc. — fall through to device-code.
             print("Could not refresh shared credentials — falling back to device-code login.")
 
-    creds = auth_mod._nous_device_code_login(
-        portal_base_url=getattr(args, "portal_url", None),
-        inference_base_url=getattr(args, "inference_url", None),
-        client_id=getattr(args, "client_id", None), scope=getattr(args, "scope", None),
-        open_browser=not getattr(args, "no_browser", False), timeout_seconds=timeout,
-        insecure=bool(getattr(args, "insecure", False)), ca_bundle=getattr(args, "ca_bundle", None))
+    try:
+        creds = auth_mod._nous_device_code_login(
+            portal_base_url=getattr(args, "portal_url", None),
+            inference_base_url=getattr(args, "inference_url", None),
+            client_id=getattr(args, "client_id", None), scope=getattr(args, "scope", None),
+            open_browser=not getattr(args, "no_browser", False), timeout_seconds=timeout,
+            insecure=bool(getattr(args, "insecure", False)), ca_bundle=getattr(args, "ca_bundle", None))
+    except auth_mod.AuthError:
+        raise  # auth_add_command words these
+    except (SignInCopyError, OSError, httpx.HTTPError) as exc:
+        # The device flow also ends in a code that ran out (DeviceCodeExpired, an OSError), one the
+        # portal refused (SignInCopyError) or an unreachable portal: the copy `hermes model` prints.
+        raise SystemExit("\n".join(sign_in_failure_lines(exc, retry_command="hermes auth add nous"))) from exc
     return _persist(creds, "Saved")
 
 
@@ -648,9 +658,13 @@ def auth_list_command(args) -> None:
 
 def _print_external_login_notice() -> None:
     """One line telling the user why no Codex CLI / Claude Code login shows up when adoption is off."""
-    from agent.credential_sources import EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE, adopt_external_logins_enabled
+    from agent.credential_sources import (
+        EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE, adopt_external_logins_enabled, cli_login_served_by)
     if not adopt_external_logins_enabled():
         print(EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE)
+    elif served_by := cli_login_served_by("claude_code"):
+        print(f"anthropic: the Claude Code login is used by {served_by}, not borrowed for this provider. "
+              "Run `hermes auth add anthropic` to give it a login of its own.")
 
 
     _print_oauth_heal_notices()
@@ -674,7 +688,13 @@ def auth_remove_command(args) -> None:
     if removed is None:
         raise SystemExit(f'No credential matching "{target}" for provider {provider}.')
     print(f"Removed {provider} credential #{index} ({removed.label})")
+    for line in release_removed_source(provider, removed):
+        print(line)
 
+
+def release_removed_source(provider: str, removed) -> list[str]:
+    """Clean up and suppress the source a removed pool row came from, so the next load does not seed it
+    back; the lines to tell the user."""
     from agent.credential_sources import find_removal_step
     canonical = _normalize_provider(provider)
     if canonical != provider:
@@ -682,24 +702,21 @@ def auth_remove_command(args) -> None:
         # canonical pool, so clearing it would sign the working credential out. Only the row goes,
         # and the source is suppressed under the alias key alone so the alias pool's reload does
         # not seed it back.
-        if find_removal_step(canonical, removed.source) is not None:
-            auth_mod.suppress_credential_source(provider, removed.source)
-            print(f"Left {removed.source} in place: {canonical} still reads it.")
-        return
+        if find_removal_step(canonical, removed.source) is None:
+            return []
+        auth_mod.suppress_credential_source(provider, removed.source)
+        return [f"Left {removed.source} in place: {canonical} still reads it."]
 
     # Every credential source Hermes reads from (env vars, external OAuth files, auth.json blocks,
     # custom config) has a RemovalStep in agent.credential_sources; it does the source-specific
     # cleanup while suppression + user-facing output are centralised here.
     step = find_removal_step(provider, removed.source)
     if step is None:  # unregistered source, e.g. "manual": nothing external to clean up
-        return
+        return []
     result = step.remove_fn(provider, removed)
-    for line in result.cleaned:
-        print(line)
     if result.suppress:
         auth_mod.suppress_credential_source(provider, removed.source)
-    for line in result.hints:
-        print(line)
+    return [*result.cleaned, *result.hints]
 
 
 def auth_reset_command(args) -> None:

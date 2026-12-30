@@ -237,6 +237,28 @@ interface RenderedView {
   userBubbles: string[]
 }
 
+/**
+ * A settled turn folds its work (thoughts, calls and the narration between them) into one
+ * "Worked for" line (532a8133ae01); the folded rows are still the turn's transcript, so open
+ * every fold before reading. A duplicate stays a duplicate when its fold is open.
+ */
+export async function openWorkFolds(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const closed = window.document.querySelectorAll<HTMLElement>(
+      '[data-slot="aui_thread-viewport"] [data-slot="aui_turn-work-summary"] [aria-expanded="false"]'
+    )
+
+    for (const toggle of closed) {
+      toggle.click()
+    }
+
+    // Let the opened rows commit before the caller reads the transcript.
+    if (closed.length) {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    }
+  })
+}
+
 async function renderedView(page: Page): Promise<RenderedView> {
   return page.evaluate(forkMarkerSlot => {
     const forkMarkerSelector = `[data-slot="${forkMarkerSlot}"]`
@@ -613,6 +635,7 @@ export async function assertTranscriptOracle(
     .poll(
       async () => {
         const persisted = await persistedTranscript(page, target.sessionId, target.profile)
+        await openWorkFolds(page)
         const view = await renderedView(page)
         last = { problems: transcriptViolations(persisted, view, target), persisted, view }
 

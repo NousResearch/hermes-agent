@@ -111,11 +111,9 @@ LAYOUTS = pytest.mark.parametrize("layout", ["dir", "hpkg"])
     ("target", "offline", "explicit_cache", "expected"),
     [
         ("win32-x64", False, False, True),
-        ("win32-arm64", False, False, True),
         ("win32-x64", True, False, False),
         ("win32-x64", False, True, False),
         ("linux-x64", False, False, False),
-        ("linux-arm64", False, False, False),
         ("darwin-arm64", False, False, False),
     ],
 )

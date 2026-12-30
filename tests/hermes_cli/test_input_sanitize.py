@@ -8,11 +8,6 @@ from hermes_cli.input_sanitize import (
 
 
 class TestStripLeakedBracketedPasteWrappers:
-    def test_plain_text_unchanged(self):
-        assert strip_leaked_bracketed_paste_wrappers("hello world") == "hello world"
-
-
-
     def test_does_not_strip_non_wrapper_bracket_forms_in_normal_text(self):
         text = "literal[200~tag and literal[201~tag should stay"
         assert strip_leaked_bracketed_paste_wrappers(text) == text

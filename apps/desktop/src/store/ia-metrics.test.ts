@@ -170,9 +170,6 @@ it('maps every color-mode pick, including Auto, onto its published counter', () 
   expect(themeModePick('dark', 'dark')).toBeNull()
   expect(themeModePick('system', 'system')).toBeNull()
   expect(themeModePick('light', 'dark')).toBe('ia.theme_pick.mode_light')
-  expect(IA_ACTION_IDS).toContain('ia.theme_pick.mode_auto')
-  expect(IA_ACTION_IDS).toContain('ia.theme_pick.art_default')
-  expect(IA_ACTION_IDS).toContain('ia.interface_mode.simple')
 })
 
 it('keeps every frontend IA counter in the published backend allowlist', () => {

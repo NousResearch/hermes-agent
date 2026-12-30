@@ -91,6 +91,9 @@ class _StubAgent(StatusOutputMixin):
         pass
 
     # --- harmless no-ops ------------------------------------------------
+    def _fire_turn_finishing(self):
+        pass
+
     def _emit_status(self, *a, **k):
         pass
 
@@ -100,8 +103,6 @@ class _StubAgent(StatusOutputMixin):
     def _handle_max_iterations(self, messages, n):
         return "PARTIAL SUMMARY FROM MODEL"
 
-    def _file_mutation_verifier_enabled(self):
-        return False
 
     def _turn_completion_explainer_enabled(self):
         return False

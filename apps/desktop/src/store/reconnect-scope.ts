@@ -10,9 +10,14 @@ export type ReconcileBusyReconnectScope =
       primary: true
     }
 
+/** `focused`: the runtime the user is looking at. A primary reconnect leaves a focused tagged
+ *  runtime to that chat's own reconnect resume (session.activate, the recovery barrier), which
+ *  re-attaches a live turn and clears one that ended while detached (#159809). Retiring it blind
+ *  first dropped a live turn's busy, and its open stream row stayed beside the saved reply. */
 export function matchesReconnectScope(
   recorded: string | undefined,
-  scope: ReconcileBusyReconnectScope | undefined
+  scope: ReconcileBusyReconnectScope | undefined,
+  focused = false
 ): boolean {
   if (typeof scope === 'string') {
     return recorded === scope
@@ -22,7 +27,7 @@ export function matchesReconnectScope(
     return true
   }
 
-  if (!scope) {
+  if (!scope || focused) {
     return false
   }
 

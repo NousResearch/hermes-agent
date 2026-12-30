@@ -20,6 +20,7 @@ import {
   $workingSessionIds,
   clearAllSessionStates,
   liveSessionScopes,
+  parkedReconnects,
   publishSessionState,
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope,
@@ -85,15 +86,6 @@ describe('reconcileBusyStatesOnReconnect', () => {
     $turnStartedAt.set(null)
     $awaitingResponse.set(false)
     setSessionTileDelegate(noDelegate)
-  })
-
-  it('clears a stale busy session on primary reconnect', () => {
-    publishSessionState('rt1', state({ busy: true, storedSessionId: 's1' }))
-    expect($workingSessionIds.get()).toContain('s1')
-
-    reconcileBusyStatesOnReconnect()
-
-    expect($workingSessionIds.get()).not.toContain('s1')
   })
 
   it('retires the clock and live claim when the backend cannot finish a pending bubble', () => {
@@ -223,20 +215,6 @@ describe('reconcileBusyStatesOnReconnect', () => {
     expect($workingSessionIds.get()).not.toContain('s1')
   })
 
-  // Cache miss (background-profile rows, cold window): the mirror is still
-  // retired and nothing is minted in the cache.
-  it('falls back to the mirror when the write path has no state for the runtime', () => {
-    const cache = new Map<string, ClientSessionState>()
-
-    publishSessionState('rt1', state({ busy: true, storedSessionId: 's1' }))
-    setSessionTileDelegate(tileDelegate(cache))
-
-    reconcileBusyStatesOnReconnect()
-
-    expect(cache.has('rt1')).toBe(false)
-    expect($workingSessionIds.get()).not.toContain('s1')
-  })
-
   // With no live slice, PRIMARY_SESSION_VIEW and busyRef fall back to the
   // draft latches — a stuck one silently no-ops Send until restart (#93059).
   it('retires the focused composer latches on primary reconnect (#93059)', () => {
@@ -260,18 +238,6 @@ describe('reconcileBusyStatesOnReconnect', () => {
     expect($awaitingResponse.get()).toBe(true)
   })
 
-  it('a live turn re-asserting busy after reconcile re-arms the arc', () => {
-    const s = state({ busy: true, storedSessionId: 's1' })
-    publishSessionState('rt1', s)
-    reconcileBusyStatesOnReconnect()
-    expect($workingSessionIds.get()).not.toContain('s1')
-
-    // The still-alive backend's next event republishes busy under a live id.
-    publishSessionState('rt2', state({ busy: true, storedSessionId: 's1' }))
-
-    expect($workingSessionIds.get()).toContain('s1')
-  })
-
   // #113029: the reconcile downgrade is blind (live turns included), so it must
   // not light the completed-unread dot — that is the green flash mid-turn. An
   // authoritative busy→idle afterwards still does.
@@ -290,11 +256,20 @@ describe('reconcileBusyStatesOnReconnect', () => {
     expect($unreadFinishedSessionIds.get()).toContain('s1')
   })
 
-  // The only confirm producer for a parked completion is the ACTIVE profile's
-  // session.active_list poll, which never lists a background socket's
-  // runtimes. Parking a scoped downgrade would therefore lose the dot for a
-  // turn that ended while that socket was down; it lights at once instead.
-  it('a scoped reconcile lights the unread dot immediately — no poll can confirm it', () => {
+  it('parks a turn without its transcript, which the cache limit could not reach here', () => {
+    const messages = [{ id: 'm1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'long history' }] }]
+    publishSessionState('rt1', state({ busy: true, messages }))
+
+    reconcileBusyStatesOnReconnect()
+
+    expect([...parkedReconnects.keys()]).toEqual(['s1'])
+    expect(JSON.stringify([...parkedReconnects.values()])).not.toContain('long history')
+  })
+
+  // Only a PRIMARY downgrade parks its completion for a session.active_list
+  // answer. The window's poll never lists a background socket's runtimes, so a
+  // scoped downgrade lights at once.
+  it('a scoped reconcile lights the unread dot immediately — it parks nothing', () => {
     publishSessionState('rtA', state({ busy: true, sawAssistantPayload: true, storedSessionId: 'sA' }))
     recordSessionEventScope({ connectionId: 'connA', profile: 'default', session_id: 'rtA' })
 
@@ -327,8 +302,7 @@ describe('reconcileBusyStatesOnReconnect', () => {
 
     cache.set('rtHomelab', primaryBusy)
     cache.set('rtOther', otherBusy)
-    $activeSessionId.set('rtHomelab')
-    $turnStartedAt.set(1_000)
+    $activeSessionId.set('rtFocused')
     publishSessionState('rtHomelab', primaryBusy)
     recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rtHomelab' })
     publishSessionState('rtOther', otherBusy)
@@ -340,11 +314,38 @@ describe('reconcileBusyStatesOnReconnect', () => {
     expect(cache.get('rtHomelab')?.busy).toBe(false)
     expect(cache.get('rtHomelab')?.awaitingResponse).toBe(false)
     expect($sessionStates.get()['rtHomelab']).toMatchObject({ busy: false, turnLive: false, turnStartedAt: null })
-    expect($turnStartedAt.get()).toBeNull()
     expect($workingSessionIds.get()).not.toContain('sHomelab')
     // Other connection stays untouched.
     expect(cache.get('rtOther')?.busy).toBe(true)
     expect($workingSessionIds.get()).toContain('sOther')
+  })
+
+  // The focused chat's reconnect resume answers for its own turn: it re-attaches one still live
+  // and clears one that ended while detached (reconnect-resume-barrier.test.tsx, #159809).
+  // Retiring it here first orphaned a live turn's stream row beside its saved reply.
+  it('primary reconnect leaves the focused tagged runtime to its own resume', () => {
+    const cache = new Map<string, ClientSessionState>()
+    const focusedLive = state({
+      awaitingResponse: true,
+      busy: true,
+      storedSessionId: 'sFocused',
+      streamId: 'stream-1',
+      turnLive: true,
+      turnStartedAt: 1_000
+    })
+
+    cache.set('rtFocused', focusedLive)
+    $activeSessionId.set('rtFocused')
+    $turnStartedAt.set(1_000)
+    publishSessionState('rtFocused', focusedLive)
+    recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rtFocused' })
+    setSessionTileDelegate(tileDelegate(cache))
+
+    reconcileBusyStatesOnReconnect({ connectionId: 'homelab', primary: true })
+
+    expect(cache.get('rtFocused')).toMatchObject({ busy: true, turnLive: true, streamId: 'stream-1' })
+    expect($sessionStates.get()['rtFocused']).toMatchObject({ busy: true, turnLive: true, turnStartedAt: 1_000 })
+    expect($turnStartedAt.get()).toBe(1_000)
   })
 
   it('primary reconnect spares a live secondary socket on the same connectionId (#159809)', () => {

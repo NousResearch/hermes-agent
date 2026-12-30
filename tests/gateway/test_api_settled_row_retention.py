@@ -19,6 +19,15 @@ def _image(header):
             {'type': 'image_url', 'image_url': {'url': header + base64.b64encode(IMAGE).decode()}}]
 
 
+# An audio-only turn: no image media, so only the audio term can make the row a candidate.
+AUDIO_B64 = base64.b64encode(b'RIFF' + os.urandom(8 * 1024)).decode()
+AUDIO = [{'type': 'text', 'text': 'what is said?'}, {'type': 'input_audio', 'input_audio': {'data': AUDIO_B64, 'format': 'wav'}}]
+
+
+def _no_audio(p):
+    return AUDIO_B64 not in json.dumps(p) and 'input_audio' not in json.dumps(p)
+
+
 def _stored(owner, admission_id):
     with raw_holder(owner.persistence)._read_ctx() as conn:
         return json.loads(conn.execute('SELECT payload_json FROM session_admissions WHERE admission_id=?',
@@ -34,6 +43,8 @@ CASES = [
     # Responses terminal replay rebuilds the chained snapshot from the row's history: it stays.
     ('responses-history-kept', 'responses:s:k4', 'next', HISTORY, False,
      lambda p: p['api_turn_v1']['history'] == HISTORY),
+    ('responses-audio-only', 'responses:s:k5', AUDIO, [], False, _no_audio),
+    ('responses-audio-only-after-crash', 'responses:s:k6', AUDIO, [], True, _no_audio),
 ]
 
 

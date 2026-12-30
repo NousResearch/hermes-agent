@@ -18,6 +18,39 @@ from agent.turn_failure_copy import short_detail, site_copy
 
 logger = logging.getLogger("agent.conversation_loop")
 
+# Modules whose presence in a traceback (without any API-call module) marks a
+# deterministic local bug not worth retrying. NEVER add "agent.conversation_loop"
+# or "run_agent": every exception passes through them (#66267).
+_LOCAL_PROCESSING_MODULES = frozenset({
+    "agent.agent_runtime_helpers",
+    "agent.message_sanitization",
+    "session_rules.turns",
+})
+_API_CALL_MODULES = frozenset({"agent.chat_completion_helpers"})
+
+# Max outer-loop exceptions per user turn before giving up; only exceptions that
+# ESCAPE the inner retry/fallback machinery count, so this can be small (#92450).
+_MAX_OUTER_LOOP_ERRORS = 8
+
+
+def _traceback_module_names(tb: Any) -> set[str]:
+    """Collect qualified module names from traceback frames without matching bare
+    stems like an unrelated ``turns.py``. Falls back to ``<parent>.<stem>`` from
+    ``co_filename`` only when a synthetic/compiled frame omits ``__name__``."""
+    names: set[str] = set()
+    while tb is not None:
+        frame = tb.tb_frame
+        mod_name = frame.f_globals.get("__name__") if isinstance(frame.f_globals, dict) else None
+        if isinstance(mod_name, str) and mod_name and mod_name != "__main__":
+            names.add(mod_name)
+        else:
+            norm = os.path.normpath(frame.f_code.co_filename)
+            stem = os.path.splitext(os.path.basename(norm))[0]
+            parent = os.path.basename(os.path.dirname(norm))
+            names.add(f"{parent}.{stem}" if parent and parent not in (".", os.sep) else stem)
+        tb = tb.tb_next
+    return names
+
 
 @dataclass
 class OuterErrorVerdict:
@@ -41,10 +74,7 @@ def handle_outer_loop_error(
     ``min(_MAX_OUTER_LOOP_ERRORS, max_iterations)`` escaped exceptions. The assistant
     message is never appended here: a prefill/interim assistant may already be the tail
     (assistant→assistant); ``finalize_turn`` appends only when safe."""
-    from agent.conversation_loop import (
-        _API_CALL_MODULES, _LOCAL_PROCESSING_MODULES, _MAX_OUTER_LOOP_ERRORS,
-        _is_interpreter_shutdown_error, _ra,
-    )
+    from agent.conversation_loop import _is_interpreter_shutdown_error, _ra
 
     def _verdict(action: str) -> OuterErrorVerdict:
         return OuterErrorVerdict(
@@ -91,11 +121,7 @@ def handle_outer_loop_error(
 
     # Deterministic local post-processing bugs (traceback via local helpers, never API
     # helpers) aren't retried.
-    tb_module_names: set[str] = set()
-    _tb = e.__traceback__
-    while _tb is not None:
-        tb_module_names.add(os.path.splitext(os.path.basename(_tb.tb_frame.f_code.co_filename))[0])
-        _tb = _tb.tb_next
+    tb_module_names = _traceback_module_names(e.__traceback__)
     _is_local_processing_error = bool(tb_module_names & _LOCAL_PROCESSING_MODULES) and not (
         tb_module_names & _API_CALL_MODULES
     )

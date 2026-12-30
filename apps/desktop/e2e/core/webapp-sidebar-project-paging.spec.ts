@@ -58,6 +58,35 @@ async function scrollSidebarTo(projectGroup: Locator, target: 'top' | 'bottom' |
   )
 }
 
+// The sidebar's scrollTop and windowed padding across 30 consecutive frames, deduped: a list at
+// rest yields one entry, a scroll-anchoring/virtualizer feedback loop yields one per frame.
+async function sampleSidebarFrames(projectGroup: Locator): Promise<string[]> {
+  return projectGroup.evaluate(
+    el =>
+      new Promise<string[]>(resolve => {
+        let scroller: HTMLElement | null = el.parentElement
+        while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) {
+          scroller = scroller.parentElement
+        }
+        const frames: string[] = []
+        let remaining = 30
+        const tick = () => {
+          const list = el.querySelector<HTMLElement>('[data-slot="windowed-rows"]')
+          const frame = `scrollTop=${scroller?.scrollTop} paddingTop=${list?.style.paddingTop}`
+          if (frames.at(-1) !== frame) {
+            frames.push(frame)
+          }
+          if (--remaining > 0) {
+            requestAnimationFrame(tick)
+          } else {
+            resolve(frames)
+          }
+        }
+        requestAnimationFrame(tick)
+      })
+  )
+}
+
 async function collectVirtualizedProjectTitles(projectGroup: Locator): Promise<string[]> {
   const { clientHeight, scrollHeight } = await projectGroup.evaluate(el => {
     let scroller: HTMLElement | null = el.parentElement
@@ -456,6 +485,9 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
 
     await loadOlderBtn.scrollIntoViewIfNeeded()
     await expect(projectGroup.getByText('Paged Chat #011')).toBeVisible({ timeout: 15_000 })
+    // Scrolled to the end of a windowed list, the sidebar comes to rest: browser scroll anchoring
+    // and the virtualizer must not shove scrollTop back and forth every frame.
+    await expect.poll(() => sampleSidebarFrames(projectGroup), { timeout: 10_000 }).toHaveLength(1)
 
     // Page 4 exhausts the project: Load older disappears and every chat is reachable by scrolling the virtualized list.
     await loadOlderBtn.click()

@@ -1,7 +1,3 @@
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -12,8 +8,7 @@ import {
   parseQuickEntrySettingsPatch,
   parseQuickEntryShortcut,
   quickEntryWindowBounds,
-  sanitizeQuickEntrySettings,
-  writeQuickEntrySettingsFile
+  sanitizeQuickEntrySettings
 } from './quick-entry'
 
 describe('quick-entry submit ack relay', () => {
@@ -367,68 +362,5 @@ describe('quickEntryWindowBounds', () => {
     expect(bounds.width).toBeLessThanOrEqual(320)
     expect(bounds.height).toBeLessThanOrEqual(120)
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(120)
-  })
-})
-
-describe('writeQuickEntrySettingsFile', () => {
-  it('writes settings atomically without leaving a temp file behind', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-qe-write-'))
-    const configPath = path.join(dir, 'quick-entry.json')
-
-    try {
-      const next = { enabled: true, shortcut: 'Alt+K' }
-
-      writeQuickEntrySettingsFile(configPath, next)
-
-      expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual(next)
-      expect(fs.readdirSync(dir)).toEqual(['quick-entry.json'])
-    } finally {
-      fs.rmSync(dir, { force: true, recursive: true })
-    }
-  })
-
-  it('surfaces EACCES on a read-only directory, leaves previous contents intact, and skips apply', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-qe-readonly-'))
-    const configPath = path.join(dir, 'quick-entry.json')
-    const initial = JSON.stringify({ enabled: true, shortcut: 'Alt+Space' }, null, 2)
-    const apply = vi.fn()
-
-    fs.writeFileSync(configPath, initial, 'utf8')
-    fs.chmodSync(dir, 0o555)
-
-    try {
-      const next = { enabled: false, shortcut: 'Alt+K' }
-
-      expect(() => {
-        writeQuickEntrySettingsFile(configPath, next)
-        apply(next)
-      }).toThrow()
-
-      expect(apply).not.toHaveBeenCalled()
-      expect(fs.readFileSync(configPath, 'utf8')).toBe(initial)
-      expect(fs.readdirSync(dir)).toEqual(['quick-entry.json'])
-    } finally {
-      fs.chmodSync(dir, 0o755)
-      fs.rmSync(dir, { force: true, recursive: true })
-    }
-  })
-
-  it('cleans up the temp file when atomic rename fails', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-qe-rename-fail-'))
-    const configPath = path.join(dir, 'quick-entry.json')
-
-    // Replacing a directory with a regular file fails at renameSync after temp write succeeds.
-    fs.mkdirSync(configPath)
-
-    try {
-      expect(() => {
-        writeQuickEntrySettingsFile(configPath, { enabled: true, shortcut: 'Alt+K' })
-      }).toThrow()
-
-      expect(fs.readdirSync(dir)).toEqual(['quick-entry.json'])
-      expect(fs.statSync(configPath).isDirectory()).toBe(true)
-    } finally {
-      fs.rmSync(dir, { force: true, recursive: true })
-    }
   })
 })

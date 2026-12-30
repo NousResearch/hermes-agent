@@ -1,0 +1,62 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { afterEach, beforeEach, expect, it } from 'vitest'
+
+import { createDataUrlReadMaxSetting } from './data-url-read-max-setting'
+import { createSecretStoragePolicyStore } from './secret-storage-policy'
+import { writeSettingFile } from './setting-file'
+
+// Mode bits stop neither root nor Windows.
+const canLockFolder = process.platform !== 'win32' && process.getuid?.() !== 0
+
+let dir = ''
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-setting-file-'))
+})
+
+afterEach(() => {
+  fs.chmodSync(dir, 0o755)
+  fs.rmSync(dir, { force: true, recursive: true })
+})
+
+it.runIf(canLockFolder)('a setting that cannot be written throws and stays as saved, on disk and in memory', () => {
+  const file = path.join(dir, 'setting.json')
+  const limitFile = path.join(dir, 'limit.json')
+  const policyFile = path.join(dir, 'policy.json')
+  const limit = createDataUrlReadMaxSetting(limitFile)
+
+  const policy = createSecretStoragePolicyStore({
+    readText: () => fs.readFileSync(policyFile, 'utf8'),
+    writeText: text => fs.writeFileSync(`${policyFile}.tmp`, text)
+  })
+
+  writeSettingFile(file, { shortcut: 'Alt+J' })
+  limit.set(24)
+  const names = fs.readdirSync(dir)
+  fs.chmodSync(dir, 0o555)
+
+  expect(() => writeSettingFile(file, { shortcut: 'Alt+K' })).toThrow('Could not write setting.json (EACCES: permission denied)')
+  expect(() => limit.set(48)).toThrow('EACCES')
+  expect(() => policy.set({ migrated: true, on: true })).toThrow('EACCES')
+
+  expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ shortcut: 'Alt+J' })
+  expect(limit.get().maxMb).toBe(24)
+  expect(createDataUrlReadMaxSetting(limitFile).get().maxMb).toBe(24)
+  expect(policy.get()).toEqual({ migrated: false, on: false })
+  expect(fs.readdirSync(dir)).toEqual(names)
+})
+
+it('leaves no temp file when the last step fails, and the next save goes through', () => {
+  const file = path.join(dir, 'setting.json')
+  fs.mkdirSync(file)
+
+  expect(() => writeSettingFile(file, { on: true })).toThrow('Could not write')
+  expect(fs.readdirSync(dir)).toEqual(['setting.json'])
+
+  fs.rmdirSync(file)
+  writeSettingFile(file, { on: true })
+  expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ on: true })
+})

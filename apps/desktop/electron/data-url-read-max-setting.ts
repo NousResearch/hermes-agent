@@ -1,8 +1,7 @@
 import fs from 'node:fs'
-import path from 'node:path'
 
-import { writeTextFileSafe } from './atomic-text-write'
 import { clampDataUrlReadMaxMb, DATA_URL_READ_DEFAULT_MAX_MB, dataUrlReadMaxBytesFromMb } from './hardening'
+import { writeSettingFile } from './setting-file'
 
 export interface DataUrlReadMaxState {
   defaultMaxMb: number
@@ -12,8 +11,8 @@ export interface DataUrlReadMaxState {
 
 export interface DataUrlReadMaxSetting {
   get: () => DataUrlReadMaxState
-  /** Rejects when the value cannot be saved; the limit in force is then still the saved one. */
-  set: (maxMb: unknown) => Promise<DataUrlReadMaxState>
+  /** Throws when the value cannot be saved; the limit in force is then still the saved one. */
+  set: (maxMb: unknown) => DataUrlReadMaxState
 }
 
 function readSavedMaxMb(configPath: string): number {
@@ -36,11 +35,10 @@ export function createDataUrlReadMaxSetting(configPath: string): DataUrlReadMaxS
 
   return {
     get,
-    set: async value => {
+    set: value => {
       const next = clampDataUrlReadMaxMb(value)
 
-      await fs.promises.mkdir(path.dirname(configPath), { recursive: true })
-      await writeTextFileSafe(configPath, JSON.stringify({ maxMb: next }, null, 2))
+      writeSettingFile(configPath, { maxMb: next })
       maxMb = next
 
       return get()

@@ -14,9 +14,6 @@
  * `globalShortcut`.
  */
 
-import fs from 'node:fs'
-import path from 'node:path'
-
 // Default matches the muscle memory of the apps this ports from (Claude
 // Desktop's quick entry / ChatGPT's Quick Chat sit on a Cmd+Shift chord).
 const DEFAULT_QUICK_ENTRY_SHORTCUT = 'CommandOrControl+Shift+Space'
@@ -423,43 +420,6 @@ export function parseQuickEntrySettingsPatch(
   const parsed = parseQuickEntryShortcut(patch.shortcut)
 
   return parsed.ok ? { enabled, shortcut: parsed.accelerator } : null
-}
-
-/**
- * Atomically persist Quick Entry settings via a sibling temp file and rename.
- * Cleans up the temp file and rethrows on failure so callers never apply
- * unsaved settings or report success after a failed write.
- */
-export function writeQuickEntrySettingsFile(configPath: string, settings: QuickEntrySettings): void {
-  const dir = path.dirname(configPath)
-  const tmp = `${configPath}.${process.pid}.${Date.now()}.tmp`
-  let fd: number | undefined
-
-  try {
-    fs.mkdirSync(dir, { recursive: true })
-    fd = fs.openSync(tmp, 'w')
-    fs.writeFileSync(fd, JSON.stringify(settings, null, 2), 'utf8')
-    fs.fsyncSync(fd)
-    fs.closeSync(fd)
-    fd = undefined
-    fs.renameSync(tmp, configPath)
-  } catch (error) {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd)
-      } catch {
-        // Best-effort close before removing the temp file.
-      }
-    }
-
-    try {
-      fs.rmSync(tmp, { force: true })
-    } catch {
-      // Best-effort cleanup of the staged temp file.
-    }
-
-    throw error
-  }
 }
 
 /** The slice of Electron's `globalShortcut` we use (injected for testing). */

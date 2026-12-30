@@ -1469,7 +1469,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   }
 
   const saveEdit = async ({ force = false, stayOpen }: SaveRequest) => {
-    if (saving) {
+    // The ref, not the state: a queued save starts before the render that shows it, and a second one let in
+    // then would take the first one's text for somebody else's change.
+    if (savingRef.current) {
       queueSave({ stayOpen })
 
       return
@@ -1536,6 +1538,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     } finally {
       savingRef.current = false
       setSaving(false)
+      saveSettled()
       setWritingPath(path => (path === savePath ? null : path))
       setDirty(draftRef.current !== baselineRef.current)
 
@@ -1555,7 +1558,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
   }
 
-  const queueSave = useQueuedSave(filePath, { conflict, editing, saveError, saving }, request => void saveEdit(request))
+  const { queueSave, saveSettled } = useQueuedSave(filePath, { conflict, editing, saveError, savingRef }, request => void saveEdit(request))
 
   // Rendered before the loading/error branches so a background re-read (file
   // watcher, workspace tick) can't unmount the editor and drop the draft. Uses

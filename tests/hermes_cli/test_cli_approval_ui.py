@@ -393,6 +393,50 @@ class TestCliApprovalUi:
 
 
 
+    @pytest.mark.parametrize("command, description, cut", [
+        ("\n".join(f"rm f{i}" for i in range(11)), "recursive delete", True),
+        ("rm -rf build", "\n".join(f"reason {i}" for i in range(14)), True),
+        ("rm -rf build", "recursive delete", False),
+    ])
+    def test_show_full_command_prints_what_the_panel_cuts(self, command, description, cut):
+        """The panel cut a short command of many lines, or a long description, with no way to read the
+        rest (#77764). The full view is offered for those and prints both above the panel, escaped."""
+        import shutil as _shutil
+
+        command += " \x1b[8mhidden"
+        printed, rendered = [], []
+        cli = _make_cli_stub()
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((60, 20))), \
+                patch("cli._cprint", side_effect=printed.append):
+            thread = threading.Thread(target=cli._approval_callback, args=(command, description), daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            state = cli._approval_state
+            assert ("view" in state["choices"]) is cut
+            if cut:
+                state["selected"] = state["choices"].index("view")
+                cli._handle_approval_selection()
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            above = "\n".join(printed)
+            state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert t("cli.tui.approval_deny") in rendered
+        if cut:
+            assert all(line in above for line in [*command.split("\n")[:-1], *description.split("\n")])
+            assert "\x1b[8m" not in above
+            assert "above" in rendered and "/logs" not in rendered
+
+    def test_a_cut_command_never_looks_complete(self):
+        """In a short pane the panel showed only "echo ok" of a command whose next line deletes files."""
+        from hermes_cli.cli_approval_panel import approval_panel_layout
+
+        for show_full in (False, True):
+            for rows in range(6, 20):
+                state = {"command": "echo ok\n" * 9 + "rm -rf /tmp/x", "description": "recursive delete",
+                         "choices": ["once", "session", "always", "deny"], "show_full": show_full}
+                shown = approval_panel_layout(state, rows).body_rows
+                assert "rm -rf /tmp/x" in shown or "…" in "".join(shown), (rows, shown)
+
     def test_approval_display_truncates_giant_command_in_view_mode(self):
         """If the user hits /view on a massive command, choices still render.
 

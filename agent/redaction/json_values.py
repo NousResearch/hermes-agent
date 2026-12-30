@@ -2,6 +2,9 @@
 
 A value holds quotes as escape pairs (``"pre\\"tail"``). A pattern that ends at the first quote masks ``pre`` and
 leaves ``tail`` visible, in text that no longer parses.
+
+The field patterns look ahead at the closing quote instead of matching it. In text that was cut in the middle, that
+quote can be the opening one of the next key, which the pattern still has to find.
 """
 
 import re
@@ -39,7 +42,7 @@ def mask_escaped_fields(text: str, pattern: "re.Pattern[str]", mask: Callable[[s
     def sub(m: "re.Match[str]") -> str:
         value = m[m.re.groups]
         if is_secret(m[1].strip('\\"'), value):
-            return f'{m[1]}: {m[2]}"{mask(without_escapes(value))}{m[2]}"'
+            return f'{m[1]}: {m[2]}"{mask(without_escapes(value))}'
         # The match covers the whole value, which can be JSON with secret fields of its own.
         start, end = (i - m.start() for i in m.span(m.re.groups))
         return m[0][:start] + mask_escaped_fields(value, pattern, mask, is_secret) + m[0][end:]

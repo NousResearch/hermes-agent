@@ -36,7 +36,20 @@ def test_a_value_cut_off_inside_an_escape_is_still_masked_to_its_quote():
     assert redact_sensitive_text(f'{{"password": "{SECRET}\\"') == '{"password": "***"'
 
 
-def test_a_secret_field_inside_the_json_value_of_another_field_is_found():
-    inner = json.dumps({"password": SECRET})
-    text = json.dumps({"output": json.dumps({"token": json.dumps({"n": 1, "u": inner})})})
+@pytest.mark.parametrize("key", ["password", "DB_PASSWORD"])
+def test_a_secret_field_inside_the_json_value_of_another_field_is_found(key):
+    text = json.dumps({"output": json.dumps({"note": json.dumps({"n": 1, "u": json.dumps({key: SECRET})})})})
     assert SECRET not in redact_sensitive_text(text)
+
+
+@pytest.mark.parametrize("first", ["log", "token"])
+def test_a_field_cut_in_the_middle_leaves_the_next_key_to_be_found(first):
+    document = json.dumps({first: "line one\nline two", "DB_PASSWORD": SECRET})
+    for cut in range(document.index("two"), document.index('"DB_PASSWORD')):
+        text = json.dumps({"output": document[:cut] + "..." + document[document.index('"DB_PASSWORD'):]})
+        assert SECRET not in redact_sensitive_text(text), text
+
+
+def test_a_value_that_ends_in_a_raw_backslash_leaves_the_next_field_alone():
+    out = redact_sensitive_text(f'{{"password": "C:\\dir\\", "token": "{SECRET}", "n": 1}}')
+    assert SECRET not in out and '"token": "' in out and '"n": 1' in out

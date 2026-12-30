@@ -536,20 +536,20 @@ _JSON_KEY_NAMES = (
     r"|secret_value|raw_secret|secret_input|key[_.\-]?material|client[_.\-]?key[_.\-]?data"
     rf"|{_KEY_QUALIFIED_NAME})"
 )
-_JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"{JSON_VALUE}"', re.IGNORECASE)
+_JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"{JSON_VALUE}(?=")', re.IGNORECASE)
 # The same field inside a JSON-encoded string (``{"output": "{\\"api_key\\": \\"…\\"}"}``): every tool result
 # that wraps a config dump in JSON escapes the quotes, so the rule above never saw the value (#115104).
 # The backreference keeps the key's and value's escape depth equal.
-_JSON_FIELD_ESCAPED_RE = re.compile(rf'((\\+)"{_JSON_KEY_NAMES}\2")\s*:\s*\2"{escaped_json_value()}\2"', re.IGNORECASE)
+_JSON_FIELD_ESCAPED_RE = re.compile(rf'((\\+)"{_JSON_KEY_NAMES}\2")\s*:\s*\2"{escaped_json_value()}(?=\2")', re.IGNORECASE)
 # Any other identifier-shaped key (``"API_TOKEN"``, ``"DB_PASSWORD"``, ``"client_secret"``): the closed
 # list above misses affixed names that the ENV and YAML passes already accept (#147240). The callback
 # applies the YAML pass's word set at a word boundary, then the shared assignment gate.
 # The value may carry JSON escapes (``"s3cret\\value"``): ``\\.`` consumes each escape pair whole.
-_JSON_ANY_KEY_FIELD_RE = re.compile(r'("([A-Za-z0-9_.\-]{1,128}+)")\s*+:\s*+"((?:[^"\\\n]|\\.)++)"')
+_JSON_ANY_KEY_FIELD_RE = re.compile(r'("([A-Za-z0-9_.\-]{1,128}+)")\s*+:\s*+"((?:[^"\\\n]|\\.)++)(?=")')
 # The same field inside a JSON-encoded string (``{"output": "{\\"DB_PASSWORD\\": \\"…\\"}"}``),
 # like _JSON_FIELD_ESCAPED_RE does for the closed key list: group 2 is the escape run.
 _JSON_ANY_KEY_FIELD_ESCAPED_RE = re.compile(
-    rf'((\\++)"([A-Za-z0-9_.\-]{{1,128}}+)\2")\s*+:\s*+\2"{escaped_json_value(one_line=True)}\2"')
+    rf'((\\++)"([A-Za-z0-9_.\-]{{1,128}}+)\2")\s*+:\s*+\2"{escaped_json_value(one_line=True)}(?=\2")')
 _JSON_KEY_NAMES_FULL_RE = re.compile(_JSON_KEY_NAMES, re.IGNORECASE)
 
 # Python ``repr`` uses single-quoted mapping fields, so opaque credentials in
@@ -1286,7 +1286,7 @@ def _json_affixed_key_secret(key: str, value: str) -> bool:
 def _redact_json_affixed_key(m: "re.Match[str]", mask) -> str:
     if not _json_affixed_key_secret(m.group(2), m.group(3)):
         return m.group(0)
-    return f'{m.group(1)}: "{mask(without_escapes(m.group(3)))}"'
+    return f'{m.group(1)}: "{mask(without_escapes(m.group(3)))}'
 
 
 def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False) -> str:
@@ -1335,7 +1335,7 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
             text = pattern.sub(lambda m: _redact_json_string_value(m, mask=mask), text)
         for pattern in (_SECRET_HEADER_JSON_UNTERMINATED_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE):
             text = pattern.sub(lambda m: _redact_unterminated_json_string_value(m, mask=mask), text)
-        redact_json = _assignment_sub(lambda g: f'{g[0]}: "{mask(without_escapes(g[1]))}"', check_keyword=False)
+        redact_json = _assignment_sub(lambda g: f'{g[0]}: "{mask(without_escapes(g[1]))}', check_keyword=False)
         text = _JSON_FIELD_RE.sub(
             lambda m: m.group(0) if m.group(1)[1:-1].lower() == "apikey" else redact_json(m), text)
         if '\\"' in text:

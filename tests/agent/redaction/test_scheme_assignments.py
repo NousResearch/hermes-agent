@@ -20,12 +20,13 @@ def _enabled(monkeypatch):
     f'authorization="Bearer {SECRET}"',
     f"HTTP_AUTHORIZATION='Basic {SECRET}'",
     f"see authorization = Token {SECRET} in the log",
+    "authorization=Basic " + "dXNlcjpw" + "YXNz",
     f"API_TOKEN=Bearer {SECRET}",
     f'api_token="Bearer {SECRET}"',
 ])
 def test_the_credential_after_a_scheme_word_is_masked(text):
     out = redact_sensitive_text(text)
-    assert SECRET not in out
+    assert SECRET not in out and "dXNlcjpw" not in out
     assert out.count('"') == text.count('"') and out.count("'") == text.count("'")
     assert ("&foo=bar" in out) == ("&foo=bar" in text)
 
@@ -38,7 +39,16 @@ def test_an_authorization_assignment_keeps_its_scheme_word():
     "authorization=Bearer ${API_KEY}",
     "authorization=Bearer TOKEN",
     "authorization = `Bearer {token}`",
+    "authorization=Bearer YOUR_API_KEY_1",
+    "authorization=Bearer your-token-here",
+    'Authorization = "Bearer ..."',
     "the authorization = basic or digest",
+    "authorization = basic authentication",
+    "auth = OAuth 2.0 flow",
+    "token = token + char",
+    "const isAuth = token === expected;",
+    "agent._current_turn_token = token = mint_uid()",
+    "String auth = token instanceof BearerToken ? a : b;",
     "auth: retries=basic Zq7LmXw4Rt9Kd2Vb",
 ])
 def test_references_words_and_other_keys_are_kept(text):

@@ -114,16 +114,18 @@ def redact_authorization_headers(text: str, mask, is_opaque) -> str:
 
 
 # ``authorization=Bearer <key>`` / ``API_TOKEN="Bearer <key>"``: the assignment passes in agent/redact.py read an
-# unquoted value up to the first space, so they mask the scheme word and leave the credential. The credential starts
-# with a token character: ``Bearer ${KEY}``, ``Bearer {token}`` and ``Bearer <token>`` name one.
+# unquoted value up to the first space, so they mask the scheme word and leave the credential.
 _SCHEME_ASSIGN_RE = re.compile(
     r"(?<![\w.\-])(?P<key>[\w.\-]++)(?P<sep>\s*=\s*\\*[\"']?)"
     r"(?P<scheme>(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)[ \t]+)"
-    r"(?P<cred>[\w.~+/=\-][^\s\"'`&\\]*)",
+    r"(?P<cred>[A-Za-z0-9+/][\w.~+/=\-]*+)",
     re.IGNORECASE)
 _SCHEME_ASSIGN_GATE_RE = re.compile(r"=\s*\\*[\"']?(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)[ \t]", re.IGNORECASE)
-# ``authorization=Bearer TOKEN``, ``auth = token or default``: a metavar or a word of code or prose.
-_SCHEME_WORD_RE = re.compile(r"(?:[A-Z][A-Z_]*|[a-z]{1,8})[\]).,:;]*")
+# ``token``, ``basic`` and ``bot`` are variable names and words too (``token = token + char``, ``auth = basic
+# authentication``), so what follows counts as a credential only with a digit in it. ``YOUR_API_KEY_1`` is a metavar.
+_SCHEME_CREDENTIAL_RE = re.compile(r"(?![A-Z][A-Z0-9]*_[A-Z0-9_]*+(?![\w.~+/=\-]))(?=[^\d\s]*\d)\S{6}")
+# Behind an ``authorization`` key also in mixed case: ``Basic dXNlcjpwYXNz``.
+_MIXED_CASE_RE = re.compile(r"(?=\S*[a-z])(?=\S*[A-Z])[A-Za-z+/=]{8,}+(?![\w.~\-])")
 
 
 def redact_scheme_assignments(text: str, mask, key_is_secret) -> str:
@@ -133,9 +135,10 @@ def redact_scheme_assignments(text: str, mask, key_is_secret) -> str:
         return text
 
     def sub(m: re.Match) -> str:
-        if _SCHEME_WORD_RE.fullmatch(m.group("cred")):
+        authorization = m.group("key").lower().endswith("authorization")
+        if not _SCHEME_CREDENTIAL_RE.match(m.group("cred")) and not (authorization and _MIXED_CASE_RE.match(m.group("cred"))):
             return m.group(0)
-        if m.group("key").lower().endswith("authorization"):
+        if authorization:
             return m.group("key") + m.group("sep") + m.group("scheme") + mask(m.group("cred"))
         if not key_is_secret(m.group("key")):
             return m.group(0)

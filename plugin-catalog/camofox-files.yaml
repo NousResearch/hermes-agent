@@ -1,0 +1,37 @@
+name: camofox-files
+title: Camofox Files & Tabs
+repo: https://github.com/Adridot/hermes-camofox-files
+sha: 026c4f57ca4d35ec023b5baeebb5c8ce8b2379f8
+version: "0.5.0"
+description: "Adds file upload, downloads, popup and tab handling, and lighter page reads to the official Camofox
+  browser plugin, which must be installed. The agent can attach a file to a form, get back what a click
+  downloaded (or the PDF shown in the tab), follow and switch windows, click elements that have no ref, wait for
+  a selector, and read links, controls, tables or chosen fields without a full snapshot. Disclosure: talks only to
+  the Camofox server at CAMOFOX_URL, through the camofox plugin's client. Uploads come only from the Hermes cache
+  folders or browser.camofox.uploads_dir; each cache file is copied into that folder, and copies older than 24 h are removed at the next upload.
+  Downloads are written to cache/documents and never overwrite a file. While enabled, it wraps three functions of
+  the camofox plugin in memory, so the official browser_* results can also carry new_window and downloads, and
+  actions wait for a fresh snapshot after a window change. No credentials, shell commands, background processes
+  or telemetry."
+maintainer: Adridot
+tier: community
+category: web
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/Adridot/hermes-camofox-files/tree/catalog#readme
+known_issues:
+  - "Needs the official camofox plugin 1.2.4 or later, and camofox-browser 1.20.0 or later for selector waits and files built by the page (blob: links)."
+  - "browser_upload_file appears only once browser.camofox.uploads_dir is set to a folder shared with the Camofox server."
+capabilities:
+  provides_tools:
+  - browser_upload_file
+  - browser_get_downloads
+  - browser_tabs
+  - browser_links
+  - browser_actionables
+  - browser_click_css
+  - browser_table_rows
+  - browser_extract
+  - browser_wait
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

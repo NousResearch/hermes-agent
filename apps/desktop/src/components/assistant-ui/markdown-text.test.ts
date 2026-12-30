@@ -536,6 +536,8 @@ describe('preprocessMarkdown', () => {
     ['Saldo R$ 1.000 e diferença R$ 200.', []],
     ['R$800 mil, dos quais R$ 9.876,54 pagos.', []],
     ['US$ 1,200 vs AU$ 40', []],
+    ['$____/$____ and $x_1$ plus $5 + x$', ['x_1', '5 + x']],
+    ['__$x_{i}$__ and $_{j}y$', ['x_{i}', '_{j}y']],
     ['$HOME and $PATH', []],
     ['between 5$ and 10$ each', []],
     ['Price is $5 per seat, or $ 4 per seat billed yearly', []],

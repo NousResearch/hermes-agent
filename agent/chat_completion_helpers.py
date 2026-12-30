@@ -3,8 +3,7 @@ request drivers, request kwargs builder, assistant-message materializer,
 provider-fallback activator, max-iterations handler, per-turn resource cleanup.
 
 Each function takes the parent ``AIAgent`` as ``agent``; AIAgent keeps thin
-forwarders. Symbols tests patch on ``run_agent`` (``cleanup_vm`` /
-``cleanup_browser``) are resolved through :func:`_ra` at call time.
+forwarders.
 """
 
 from __future__ import annotations
@@ -65,7 +64,8 @@ from agent.codex_responses_adapter import classify_responses_route, downgrade_pe
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
 from agent.turn_surface_tools import request_tools
 from agent.turn_tool_validation import fallback_call_id
-from terminal_backends.lifecycle import is_persistent_env
+from browser.session_lifecycle import cleanup_browser
+from terminal_backends.lifecycle import cleanup_vm, is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 
 logger = logging.getLogger(__name__)
@@ -97,12 +97,6 @@ def _join_worker_for_relay_teardown(worker, *, label: str) -> None:
     if worker.is_alive():
         logger.warning("%s worker still alive after interrupt abort (2.0s join "
             "timeout); Relay teardown will best-effort drain orphaned scopes (#81521).", label)
-
-
-def _ra():
-    """Lazy ``run_agent`` reference so ``patch("run_agent.cleanup_vm")`` etc. intercept."""
-    import run_agent
-    return run_agent
 
 
 class ProviderStreamError(Exception):
@@ -2211,8 +2205,8 @@ def cleanup_task_resources(agent, task_id: str) -> None:
         return is_headed_mode()
 
     for label, skip, skip_what, cleanup in (
-        ("VM", is_persistent_env, "cleanup_vm for persistent env", lambda: _ra().cleanup_vm(task_id)),
-        ("browser", lambda _tid: _headed(), "cleanup_browser for headed session", lambda: _ra().cleanup_browser(task_id)),
+        ("VM", is_persistent_env, "cleanup_vm for persistent env", lambda: cleanup_vm(task_id)),
+        ("browser", lambda _tid: _headed(), "cleanup_browser for headed session", lambda: cleanup_browser(task_id)),
     ):
         try:
             if skip(task_id):

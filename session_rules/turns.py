@@ -1315,6 +1315,15 @@ def coalesce_tool_call_id(tc: Any) -> str:
     return ""
 
 
+def tool_call_name(tc: Any) -> str:
+    """Function name of a tool_call entry (dict or object); ``""`` when none. Gemini requires it on
+    every ``role: tool`` message."""
+    if isinstance(tc, dict):
+        fn = tc.get("function")
+        return (fn.get("name", "") or "") if isinstance(fn, dict) else ""
+    return getattr(getattr(tc, "function", None), "name", "") or ""
+
+
 # How many durable rows an alternation repair folded into one user dict. A reload without row ids
 # has no other way to tell that dict from a prompt that was never persisted.
 MERGED_DURABLE_ROWS = "_merged_durable_rows"

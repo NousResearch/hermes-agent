@@ -12,6 +12,7 @@ import types
 import pytest
 
 from run_agent import AIAgent
+from session_rules.turns import tool_call_name
 
 # Pin the concurrency limit instead of reading the runtime config.
 # _cap_delegate_task_calls() resolves _get_max_concurrent_children() at CALL
@@ -320,17 +321,17 @@ class TestUniquifyToolCallIds:
 
 
 # ---------------------------------------------------------------------------
-# _get_tool_call_id_static
+# tool_call_name: the one dict/object function-name reader
 # ---------------------------------------------------------------------------
 
-
-# ---------------------------------------------------------------------------
-# _get_tool_call_name_static
-# ---------------------------------------------------------------------------
-
-class TestGetToolCallNameStatic:
-
-
-    def test_object_without_function_attr(self):
-        tc = types.SimpleNamespace(id="call_1")
-        assert AIAgent._get_tool_call_name_static(tc) == ""
+@pytest.mark.parametrize("tc, expected", [
+    ({"id": "c1", "function": {"name": "web_search", "arguments": "{}"}}, "web_search"),
+    ({"id": "c1", "function": {"name": None}}, ""),
+    ({"id": "c1", "function": types.SimpleNamespace(name="web_search")}, ""),  # dict entry, non-dict function
+    ({"id": "c1"}, ""),
+    (types.SimpleNamespace(id="c1", function=types.SimpleNamespace(name="read_file")), "read_file"),
+    (types.SimpleNamespace(id="c1", function=types.SimpleNamespace(name=None)), ""),
+    (types.SimpleNamespace(id="call_1"), ""),
+])
+def test_tool_call_name(tc, expected):
+    assert tool_call_name(tc) == expected

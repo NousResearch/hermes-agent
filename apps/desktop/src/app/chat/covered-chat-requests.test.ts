@@ -6,6 +6,7 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { clearAllPrompts, replayPendingApproval } from '@/store/prompts'
 import { rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $activeSessionId } from '@/store/session'
 import { $userRequest } from '@/store/session-card-wait'
@@ -61,6 +62,7 @@ afterEach(() => {
   $sessionTiles.set([])
   $layoutTree.set(null)
   resetServerRequestsForTests()
+  clearAllPrompts()
 })
 
 it.each(['main', 'beside-run'])('gives the layout back when a covered chat (%s) starts to wait for the user', id => {
@@ -90,5 +92,26 @@ it('may be expanded over a waiting chat, until that chat asks for something new'
 
 it('gives the layout back for a card a plugin pane reports, a group chat', () => {
   $userRequest.set({ paneId: ROOM })
+  expect(grown()).toBe(false)
+})
+
+it('gives the layout back for an approval read back from the gateway, once', async () => {
+  const approvals = [{ command: 'rm -rf build', request_id: 'queued' }]
+  const gateway = { request: vi.fn(async () => ({ approvals })) } as never
+
+  await replayPendingApproval(gateway, 'main')
+  expect(grown()).toBe(false)
+
+  grow()
+  await replayPendingApproval(gateway, 'main')
+  expect(grown()).toBe(true)
+})
+
+it('gives the layout back once a chat that asked early gets its runtime id', () => {
+  $sessionTiles.set([{ storedSessionId: 'beside' }])
+  publish('late-run', true)
+  expect(grown()).toBe(true)
+
+  $sessionTiles.set([{ runtimeId: 'late-run', storedSessionId: 'beside' }])
   expect(grown()).toBe(false)
 })

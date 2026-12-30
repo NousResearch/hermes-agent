@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
+import { $narrowOverlayPaneIds } from '../narrow-overlay-state'
+
 import { $expandedPane, toggleExpandedPane, watchExpandedPane } from './expanded-pane'
 import { group, setActivePane, split } from './model'
 import { $dismissedPanes, $hiddenTreePanes, $layoutTree, $narrowViewport, setTreePaneHidden } from './store'
@@ -12,6 +14,7 @@ beforeEach(() => {
   $hiddenTreePanes.set(new Set())
   $dismissedPanes.set(new Set())
   $narrowViewport.set(false)
+  $narrowOverlayPaneIds.set(new Set())
   $layoutTree.set(
     split('row', [group(['workspace']), group(['page-1', 'page-2', 'files'], { active: 'page-1', id: 'side' })])
   )
@@ -54,6 +57,21 @@ it('restores when its pane leaves the screen or the window turns narrow', async 
   await front('page-1')
   toggleExpandedPane('page-1', isPage)
   $narrowViewport.set(true)
+  await landed()
+  expect($expandedPane.get()).toBeNull()
+})
+
+it('follows the tabs of a sheet in a narrow window, which the tree does not', async () => {
+  $expandedPane.set(null)
+  $narrowViewport.set(true)
+  $narrowOverlayPaneIds.set(new Set(['page-1']))
+  toggleExpandedPane('page-1', isPage)
+
+  $narrowOverlayPaneIds.set(new Set(['page-2']))
+  await landed()
+  expect($expandedPane.get()).toBe('page-2')
+
+  $narrowOverlayPaneIds.set(new Set())
   await landed()
   expect($expandedPane.get()).toBeNull()
 })

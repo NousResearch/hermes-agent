@@ -96,6 +96,19 @@ it('a minimized preview column stays minimized when the user returns', async () 
   expect(Boolean(zone().minimized)).toBe(false)
 })
 
+it('a minimized column with several tabs stays minimized when the user returns', async () => {
+  const { browser, leaveAndReturn, model, preview, tree } = await setup(false)
+  const zone = () => model.findGroupOfPane(tree.$layoutTree.get()!, browser())!
+
+  preview.openPreview(page('https://example.com/'))
+  preview.newBrowserTab()
+  expect(zone().panes).toHaveLength(2)
+
+  tree.setTreeGroupMinimized(zone().id, true)
+  leaveAndReturn()
+  expect([zone().panes.length, zone().minimized]).toEqual([2, true])
+})
+
 it('closing the Browser shuts the side panel it opened, and leaves one that was open', async () => {
   const { preview, tree } = await setup(true)
   const shown = () => tree.isPaneVisible('portal-overview')

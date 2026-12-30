@@ -42,6 +42,8 @@ interface Placement {
   overlay?: boolean
   /** Its zone fills the work area (expanded-zone.ts). */
   expanded?: boolean
+  /** Another zone fills the work area, over this one: on screen for its body, out of reach for the user. */
+  covered?: boolean
   onMouseLeave?: MouseEventHandler<HTMLDivElement>
   /** The slot fills a window-top zone at the window's inline start/end edge, so
    *  the host takes that panel's outer corner (redesigned shell). */
@@ -137,6 +139,7 @@ interface KeepAlivePaneHostProps {
 const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epoch }: KeepAlivePaneHostProps) {
   const ref = useRef<HTMLDivElement>(null)
   const visible = usePaneVisible() && placement.visible
+  const outOfReach = !placement.visible || Boolean(placement.covered)
 
   // Retain native guest coordinates while its placement is absent/minimized.
   // CSS follows the slot during resize; recording dimensions never re-renders
@@ -155,17 +158,17 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
 
   useResizeObserver(rememberSize, ref)
 
-  // A host going hidden gives up focus. `inert` alone leaves the focused
+  // A host going hidden or covered gives up focus. `inert` alone leaves the focused
   // element (a webview guest) as activeElement, so keystrokes would keep
   // landing in a page the user can no longer see — a hidden session's kept
   // Browser. Blurring hands focus back to the document.
   useLayoutEffect(() => {
     const active = document.activeElement
 
-    if (!placement.visible && active instanceof HTMLElement && ref.current?.contains(active)) {
+    if (outOfReach && active instanceof HTMLElement && ref.current?.contains(active)) {
       active.blur()
     }
-  }, [placement.visible])
+  }, [outOfReach])
 
   // Nor may it leave with the focus. A `<webview>` removed while it is focused leaves Chromium
   // believing a page still has it: a click in the next page then focuses nothing, and shortcuts
@@ -185,7 +188,7 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
   return (
     <div
       {...hiddenPaneProps(!placement.visible)}
-      aria-hidden={!placement.visible || undefined}
+      aria-hidden={outOfReach || undefined}
       // Local stacking contains guest chrome below tree sashes/edit/drop veils.
       className={cn(
         'overflow-auto',
@@ -200,7 +203,7 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
       data-window-end={placement.windowEnd || undefined}
       data-window-start={placement.windowStart || undefined}
       data-zone-header={placement.headerVisible || undefined}
-      inert={!placement.visible || undefined}
+      inert={outOfReach || undefined}
       onMouseLeave={placement.onMouseLeave}
       ref={ref}
       style={
@@ -237,7 +240,7 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
 
 export const useStablePaneHosts = () => useContext(PlacementContext) !== null
 
-interface KeepAlivePaneSlotProps extends Omit<Placement, 'anchor' | 'expanded'> {
+interface KeepAlivePaneSlotProps extends Omit<Placement, 'anchor' | 'covered' | 'expanded'> {
   paneId: string
 }
 
@@ -263,7 +266,9 @@ export function KeepAlivePaneSlot({
   const shown =
     visible && !routeCollapsed.has(paneId) && (overlay || editing || side === null || !sides.has(side))
 
-  const expanded = useStore($expandedPane) === paneId && !overlay
+  const grown = useStore($expandedPane)
+  const expanded = grown === paneId && !overlay
+  const covered = grown !== null && grown !== paneId && !overlay
   const id = useId()
   const anchor = `--pane-${id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
 
@@ -276,11 +281,25 @@ export function KeepAlivePaneSlot({
         visible: shown,
         overlay,
         expanded,
+        covered,
         onMouseLeave,
         windowStart,
         windowEnd
       }),
-    [place, paneId, anchor, groupId, headerVisible, shown, overlay, expanded, onMouseLeave, windowStart, windowEnd]
+    [
+      place,
+      paneId,
+      anchor,
+      groupId,
+      headerVisible,
+      shown,
+      overlay,
+      expanded,
+      covered,
+      onMouseLeave,
+      windowStart,
+      windowEnd
+    ]
   )
 
   return (

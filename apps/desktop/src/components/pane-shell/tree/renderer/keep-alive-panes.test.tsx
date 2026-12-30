@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { $shellChoice } from '@/store/shell-variant'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
@@ -499,15 +500,15 @@ it('grows a zone over the layout without moving its body, and Escape restores it
   render(<LayoutTreeRoot />)
   const page = guest()!
   const host = page.closest<HTMLElement>('[data-pane-host]')!
-  const chat = document.querySelector('[data-tree-group="chat"]')!
+  const chat = window.document.querySelector('[data-tree-group="chat"]')!
 
   act(() => toggleExpandedPane('live', () => false))
-  expect(document.querySelector('[data-pane-expanded]')?.getAttribute('data-tree-group')).toBe('side')
+  expect(window.document.querySelector('[data-pane-expanded]')?.getAttribute('data-tree-group')).toBe('side')
   expect(host.classList.contains('fixed')).toBe(true)
   expect(chat.hasAttribute('inert')).toBe(true)
 
   fireEvent.keyDown(window, { key: 'Escape' })
-  expect(document.querySelector('[data-pane-expanded]')).toBeNull()
+  expect(window.document.querySelector('[data-pane-expanded]')).toBeNull()
   expect(host.classList.contains('fixed')).toBe(false)
   expect(chat.hasAttribute('inert')).toBe(false)
   expect(guest()).toBe(page)
@@ -545,4 +546,32 @@ it('holds the shell still while a zone fills it, and returns the scroll offset',
   act(() => toggleExpandedPane('live', () => false))
   expect(container.scrollLeft).toBe(350)
   expect(container.style.overflow).toBe('hidden')
+})
+
+it('takes focus, keys and the screen reader from everything a grown zone covers, and keeps it running', () => {
+  $shellChoice.set(true)
+  registerPane('live')
+  registerPane('shell')
+  setTree(split('row', [group(['shell'], { id: 'band' }), group(['live'], { id: 'side' })]))
+  render(<LayoutTreeRoot />)
+  const covered = guest('shell')!
+  const host = covered.closest<HTMLElement>('[data-pane-host]')!
+  const input = covered.querySelector('input')!
+  const divider = window.document.querySelector('[role="separator"]')!
+  input.focus()
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(host.hasAttribute('inert') && host.getAttribute('aria-hidden')).toBe('true')
+  expect(window.document.activeElement).not.toBe(input)
+  expect(divider.hasAttribute('inert')).toBe(true)
+  expect(guest('live')!.closest('[data-pane-host]')!.hasAttribute('inert')).toBe(false)
+  // Still a visible pane for its own content: nothing pauses, unmounts or reloads.
+  expect([covered.dataset.visible, covered.dataset.lifecycle]).toEqual(['true', 'visible'])
+  expect(host.hasAttribute('data-pane-hidden')).toBe(false)
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(host.hasAttribute('inert')).toBe(false)
+  expect(divider.hasAttribute('inert')).toBe(false)
+  expect(guest('shell')).toBe(covered)
+  expect(disconnected).not.toContain(covered)
 })

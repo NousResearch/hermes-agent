@@ -49,13 +49,12 @@ function followTree(tree: LayoutNode | null, prev: LayoutNode | null): void {
   const before = previewPanes(prev)
   const now = previewPanes(tree)
 
-  for (const id of now) {
-    const zone = before.includes(id) ? null : zoneOf(tree, id)
+  // All tabs of a zone come back in one change, so they are read together before any is forgotten.
+  const back = now.filter(id => !before.includes(id))
+  const shut = new Set(back.map(id => zoneOf(tree, id)).filter(zone => zone?.panes.every(id => folded.has(id))))
 
-    if (zone && folded.delete(id) && zone.panes.length === 1) {
-      setTreeGroupMinimized(zone.id, true)
-    }
-  }
+  back.forEach(id => folded.delete(id))
+  shut.forEach(zone => zone && setTreeGroupMinimized(zone.id, true))
 
   const left = before.filter(id => !now.includes(id))
 

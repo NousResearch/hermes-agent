@@ -61,7 +61,10 @@ function settle(): void {
   }
 
   const tree = $layoutTree.get()
-  const front = tree ? findGroupOfPane(tree, paneId)?.active : undefined
+  const zone = tree ? findGroupOfPane(tree, paneId) : null
+  // A sheet switches its tabs by itself; the tree does not follow.
+  const [sheet] = $narrowOverlayPaneIds.get()
+  const front = expandedNarrow ? zone?.panes.find(id => id === sheet) : zone?.active
 
   $expandedPane.set(front && front !== paneId && isSameKind(front) && paneOnScreen(front) ? front : null)
 }

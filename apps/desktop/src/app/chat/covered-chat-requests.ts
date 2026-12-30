@@ -10,6 +10,7 @@
 
 import { $expandedPane, restoreExpandedPane } from '@/components/pane-shell/tree/expanded-pane'
 import { isPaneVisible } from '@/components/pane-shell/tree/store'
+import { $approvalRequests } from '@/store/prompts'
 import { $activeSessionId } from '@/store/session'
 import { $userRequest } from '@/store/session-card-wait'
 import { TILE_PANE_PREFIX } from '@/store/session-focus'
@@ -38,12 +39,41 @@ function uncover(paneId: null | string): void {
   )
 }
 
+/** Chats that asked before anything here showed them: a tile learns its runtime id late. */
+const unplaced = new Set<string>()
+
+/** An approval read back from the gateway is parked without the turn's own flag. */
+const waits = (runtimeId: string) =>
+  Boolean($runtimeStatus.get()[runtimeId]?.needsInput || $approvalRequests.get()[runtimeId])
+
+const isPlaced = (runtimeId: string) =>
+  runtimeId === $activeSessionId.get() || $sessionTiles.get().some(tile => tile.runtimeId === runtimeId)
+
+function noteRequest(runtimeId: string): void {
+  if (isPlaced(runtimeId)) {
+    uncover(shownPaneOf(runtimeId))
+  } else {
+    unplaced.add(runtimeId)
+  }
+}
+
+function placeRequests(): void {
+  for (const runtimeId of unplaced) {
+    if (!waits(runtimeId)) {
+      unplaced.delete(runtimeId)
+    } else if (isPlaced(runtimeId)) {
+      unplaced.delete(runtimeId)
+      uncover(shownPaneOf(runtimeId))
+    }
+  }
+}
+
 /** Call once from the preview tiles' root. */
 export function watchCoveredChatRequests(): void {
   $runtimeStatus.listen((now, before) => {
     for (const [runtimeId, status] of Object.entries(now)) {
       if (status.needsInput && !before[runtimeId]?.needsInput) {
-        uncover(shownPaneOf(runtimeId))
+        noteRequest(runtimeId)
       }
     }
   })
@@ -51,8 +81,11 @@ export function watchCoveredChatRequests(): void {
   $userRequest.listen(request => {
     if (request && 'paneId' in request) {
       uncover(request.paneId)
-    } else if (request && $runtimeStatus.get()[request.sessionId]?.needsInput) {
-      uncover(shownPaneOf(request.sessionId))
+    } else if (request && waits(request.sessionId)) {
+      noteRequest(request.sessionId)
     }
   })
+
+  $sessionTiles.listen(placeRequests)
+  $activeSessionId.listen(placeRequests)
 }

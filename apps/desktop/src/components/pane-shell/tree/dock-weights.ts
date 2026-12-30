@@ -3,19 +3,21 @@
  * Closing it hands the width back to every sibling in proportion, so with two
  * chats side by side the divider between them ended up somewhere else.
  *
- * Each such dock remembers its row's weights before and after. When the pane
- * leaves and the row still has the weights the dock gave it, the old ones come
- * back; a divider dragged meanwhile keeps the row as the user left it.
+ * Each such dock remembers its row's weights before and after, under the zone
+ * it made: tabs come and go in there in any order. When that zone leaves and
+ * the row has the weights the dock gave it, between the same neighbours in the
+ * same order, the old ones come back; a divider dragged meanwhile keeps the row
+ * as the user left it.
  */
 
-import { allPaneIds, findGroupOfPane, findParentSplit, type LayoutNode, setSplitWeights } from './model'
-import { findSplitWeights } from './store-view-splits'
+import { allPaneIds, collectGroups, findParentSplit, type LayoutNode, setSplitWeights, type SplitNode } from './model'
 import { followTabOpeners } from './tab-opener'
 
 interface Dock {
   after: number[]
   before: number[]
-  splitId: string
+  neighbours: string
+  rowId: string
 }
 
 const docks = new Map<string, Dock>()
@@ -23,45 +25,73 @@ const docks = new Map<string, Dock>()
 const sameWeights = (a: readonly number[], b: readonly number[]) =>
   a.length === b.length && a.every((weight, i) => Math.abs(weight - b[i]) < 1e-9)
 
-function noteDock(prev: LayoutNode, next: LayoutNode, paneId: string): void {
-  const zone = findGroupOfPane(next, paneId)
-  const row = zone && findParentSplit(next, zone.id)
-  const before = row && findSplitWeights(prev, row.id)
+/** The row's members in order, `without` one zone. */
+const neighboursIn = (row: SplitNode, without?: string) =>
+  row.children
+    .map(child => child.id)
+    .filter(id => id !== without)
+    .join('\n')
 
-  if (row && before && zone.panes.length === 1 && row.weights.length === before.length + 1) {
-    docks.set(paneId, { after: row.weights, before, splitId: row.id })
-  } else {
-    docks.delete(paneId)
+function findSplit(node: LayoutNode, id: string): null | SplitNode {
+  if (node.type !== 'split') {
+    return null
+  }
+
+  return node.id === id
+    ? node
+    : node.children.reduce<null | SplitNode>((hit, child) => hit ?? findSplit(child, id), null)
+}
+
+/** Remember each zone that new panes just made in a row that was there before. */
+function noteDocks(prev: LayoutNode, next: LayoutNode): void {
+  const zones = new Set(collectGroups(prev).map(zone => zone.id))
+  const panes = new Set(allPaneIds(prev))
+
+  for (const zone of collectGroups(next)) {
+    if (zones.has(zone.id) || zone.panes.some(id => panes.has(id))) {
+      continue
+    }
+
+    const row = findParentSplit(next, zone.id)
+    const was = row && findSplit(prev, row.id)
+
+    if (row && was && neighboursIn(was) === neighboursIn(row, zone.id)) {
+      docks.set(zone.id, {
+        after: row.weights,
+        before: was.weights,
+        neighbours: neighboursIn(was),
+        rowId: row.id
+      })
+    }
   }
 }
 
-/** `next` as it should be saved after `prev`: the one pane that left gives its row its old weights. */
+/** `next` as it should be saved after `prev`: a dock that left gives its row the old weights. */
 function keepDockWeights(prev: LayoutNode | null, next: LayoutNode): LayoutNode {
   if (!prev) {
     return next
   }
 
-  const had = allPaneIds(prev)
-  const has = allPaneIds(next)
-  const added = has.filter(id => !had.includes(id))
-  const [left, ...more] = had.filter(id => !has.includes(id))
+  const zones = new Set(collectGroups(next).map(zone => zone.id))
+  let out = next
 
-  if (added.length === 1 && !left) {
-    noteDock(prev, next, added[0])
+  for (const [zoneId, dock] of docks) {
+    if (zones.has(zoneId)) {
+      continue
+    }
+
+    docks.delete(zoneId)
+    const was = findSplit(prev, dock.rowId)
+    const row = findSplit(out, dock.rowId)
+
+    if (was && row && sameWeights(was.weights, dock.after) && neighboursIn(row) === dock.neighbours) {
+      out = setSplitWeights(out, dock.rowId, dock.before)
+    }
   }
 
-  const dock = left && !more.length && !added.length ? docks.get(left) : undefined
+  noteDocks(prev, out)
 
-  if (!dock) {
-    return next
-  }
-
-  docks.delete(left)
-
-  return sameWeights(findSplitWeights(prev, dock.splitId) ?? [], dock.after) &&
-    findSplitWeights(next, dock.splitId)?.length === dock.before.length
-    ? setSplitWeights(next, dock.splitId, dock.before)
-    : next
+  return out
 }
 
 /** Everything a pane's arrival or departure owes the rest of the tree, applied to each committed change. */

@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import sys
@@ -1173,7 +1174,10 @@ def _create_quick_snapshot_locked(
         return True
 
     ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    base_snap_id = f"{ts}-{label}" if label else ts
+    # The label becomes part of one folder name: percent-encode what would split it into a path (``..``
+    # segments then leave state-snapshots/ on Windows) or is not allowed in a Windows name.
+    slug = re.sub(r'[\x00-\x1f/\\:*?"<>|]', lambda m: f"%{ord(m[0]):02X}", label or "")
+    base_snap_id = f"{ts}-{slug}" if slug else ts
     snap_id = base_snap_id
     suffix = 2
     while (root / snap_id).exists():

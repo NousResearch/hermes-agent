@@ -126,14 +126,14 @@ hermes-agent/
 │                             #   msgraph_webhook
 │
 ├── plugins/platforms/        # Bundled platform plugins: telegram, discord, slack,
-│                             #   whatsapp, matrix, mattermost, email, sms,
+│                             #   whatsapp, matrix, mattermost, email,
 │                             #   irc, line, teams, google_chat, a2a,
-│                             #   buzz, ntfy, photon, raft, simplex, whatsapp_cloud,
+│                             #   buzz, ntfy, photon, whatsapp_cloud,
 │                             #   signal, bluebubbles
 │                             #   (Catalog plugins, installed separately:
 │                             #    official: feishu, weixin, homeassistant, and
 │                             #    qqbot (installed by default);
-│                             #    Hermes Labs: yuanbao, dingtalk, wecom)
+│                             #    Hermes Labs: sms, simplex, yuanbao, dingtalk, wecom, raft)
 │
 ├── acp_adapter/              # ACP server (VS Code / Zed / JetBrains)
 ├── cron/                     # Scheduler (jobs.py, scheduler.py)

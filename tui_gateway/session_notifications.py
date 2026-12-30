@@ -329,16 +329,16 @@ _KANBAN_POLL_SECONDS = _LOOP_POLL_SECONDS = 5.0
 def _notif_release_turn(session: dict) -> None:
     with session["history_lock"]:
         session["running"] = False
-        session.pop("_notif_turn_claim", None)
+        session.pop("_turn_claim", None)
 
 
 def _notif_release_claim(session: dict, claim) -> None:
     """Release ``running`` only while it is still ``claim``'s: admission that refused (or a turn that ended) already
     released it, and a user prompt may own ``running`` since — clearing it would run two turns on one agent."""
     with session["history_lock"]:
-        if claim is not None and session.get("_notif_turn_claim") is claim:
+        if claim is not None and session.get("_turn_claim") is claim:
             session["running"] = False
-            session.pop("_notif_turn_claim", None)
+            session.pop("_turn_claim", None)
 
 
 def _notif_claim_turn(session: dict) -> bool:
@@ -349,7 +349,8 @@ def _notif_claim_turn(session: dict) -> bool:
         if not admitted or session.get("running") or session.get("_turn_cancel_requested"):
             return False
         session["running"] = True
-        session["_notif_turn_claim"] = object()  # this claim's identity; every release of it pops the token
+        # This claim's identity (the Stop cancels it); every release pops it.
+        session["_turn_claim"] = InterruptScope()  # ty: ignore[unresolved-reference]  # server globals
         return True
 
 
@@ -403,7 +404,7 @@ def _notif_refusal_backoff(session: dict) -> None:
 def _notif_submit(rid: str, sid: str, session: dict, text: str, what: str, **kwargs) -> bool:
     """Only the execution gate can acknowledge a claimed notification turn. Every caller claimed ``running`` just
     before, so the token read here is its own; nothing else can claim while ``running`` stays True."""
-    claim = session.get("_notif_turn_claim")
+    claim = session.get("_turn_claim")
     try:
         accepted = _run_prompt_submit(rid, sid, session, text, **kwargs)
         if accepted:
@@ -493,7 +494,7 @@ def _maybe_fire_tui_heartbeat_tick(sid: str, session: dict) -> None:
         return  # not due, or the gateway poller owns the routed conversation — stays due there
     if not _notif_claim_turn(session):
         return  # busy — the tick coalesces to the next idle poll
-    claim = session.get("_notif_turn_claim")
+    claim = session.get("_turn_claim")
     if not (prompt := mgr.due_prompt()):
         _notif_release_turn(session)
         return
@@ -576,7 +577,7 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
         return  # not due, or the gateway's wakeup scanner owns the routed chat — stays due there
     if not _notif_claim_turn(session):
         return  # busy — stays due, next poll retries
-    claim = session.get("_notif_turn_claim")
+    claim = session.get("_turn_claim")
     if not (wakeup := mgr.fire_tick()):
         _notif_release_turn(session)
         return
@@ -989,7 +990,7 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
     from agent.subagents.background import claim_event_delivery, complete_event_delivery, release_event_delivery
     from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
     from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND, notice_presentation
-    turn_claim = session.get("_notif_turn_claim")
+    turn_claim = session.get("_turn_claim")
     try:
         claim = claim_event_delivery(evt, "tui-poller")
     except Exception as exc:  # shared ledger busy/unreadable: the durable row stays pending and replays

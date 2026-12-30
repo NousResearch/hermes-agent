@@ -639,10 +639,10 @@ class MCPServerTask:
                     self.name,
                 )
                 continue
-            if not await self._wait_out_rate_limit():
-                return True
             if outcome == "self-probe":
                 self._oauth_suppressed_for_revival = True
+            if not await self._wait_out_rate_limit():
+                return True
             if not (scheduled and outcome == "self-probe"):
                 self._parked_probe_failures += 1
             self._park_quiet = False
@@ -783,6 +783,8 @@ class MCPServerTask:
                 self._header_auth_park = None
                 run_transport = self._run_http if self._is_http() else self._run_stdio
                 self._resolved_identity = None
+                if self._reconnect_event.is_set() and not self._reconnect_unattended:
+                    self._oauth_suppressed_for_revival = False
                 self._drop_reconnect_signal()
                 self._woken_by_call = False
                 self._in_connect_attempt = True
@@ -875,7 +877,10 @@ class MCPServerTask:
                     "reconnecting", self.name, wait)
         deadline = time.monotonic() + wait
         while (left := deadline - time.monotonic()) > 0:
+            asked_for = not self._oauth_suppressed_for_revival  # a tool call meanwhile does not take that back
             outcome = await self._wait_for_reconnect_or_shutdown(timeout=left)
+            if asked_for:
+                self._oauth_suppressed_for_revival = False
             if outcome == "shutdown":
                 return False
             if outcome == "reconnect" and self._drop_rate_limit_if_endpoint_changed():
@@ -894,6 +899,8 @@ class MCPServerTask:
         (``budget.due``), so a model that keeps calling does not hurry a server that is restarting into parking."""
         delay = _jittered(budget.backoff) if budget.due is None else max(0.0, budget.due - time.monotonic())
         due, budget.due = time.monotonic() + delay, None
+        if self._ever_connected:
+            self._oauth_suppressed_for_revival = True  # unless a reconnect someone waits for ends the pause
         if (self._rate_limit_wait() or 0.0) > delay:
             await self._wait_out_rate_limit()
             budget.backoff = min(budget.backoff * 2, _models._MAX_BACKOFF_SECONDS)
@@ -1041,6 +1048,7 @@ class MCPServerTask:
                 root,
             )
             self._reconnect_retries, budget.backoff = 0, 1.0
+            self._oauth_suppressed_for_revival = True
             await asyncio.sleep(_jittered(1.0))
             return not self._shutdown_event.is_set()
         if isinstance(root, _errors.McpCredentialsRejectedError):

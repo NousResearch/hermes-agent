@@ -30,8 +30,8 @@ from tools.mcp import handlers, models
 from tools.mcp.auth import HermesTokenStorage, OAuthNonInteractiveError, flows
 from tools.mcp.auth.coordinator import get_manager
 from tools.mcp.manager import register_mcp_servers, try_revive_parked_tool
-from tools.mcp.runtime import reconnect_mcp_server
-from tools.mcp.unsent_calls import RPC_NOT_SENT, never_sent, request_reconnect
+from tools.mcp.runtime import _signal_reconnect, reconnect_mcp_server
+from tools.mcp.unsent_calls import RPC_NOT_SENT, never_sent, request_reconnect, wake_unattended
 from tools.schemas import get_tool_definitions
 
 WRITE, READ = "mcp__shop__write_item", "mcp__shop__read_item"
@@ -349,6 +349,36 @@ def test_a_reconnect_nobody_waits_for_never_opens_a_sign_in(hermes_home, monkeyp
         assert opened == [] and "hermes mcp login shop" in _call()["error"]
         assert reconnect_mcp_server("shop")  # the user asks for it
         wait_until(lambda: opened, timeout=30.0, what="the user's own reconnect to open the sign-in")
+
+
+def test_retries_after_the_read_has_failed_never_open_a_sign_in(hermes_home, monkeypatch) -> None:
+    first, opened = _signed_in_server(hermes_home, monkeypatch)
+    server = get_server_entry("shop")[1]
+    connect, attempts = server._run_http, []
+
+    async def restarting(config):
+        attempts.append(config)
+        if len(attempts) > 2:
+            return await connect(config)
+        raise ConnectionRefusedError("still restarting")
+
+    try:
+        with RunningFakeOAuthServer() as sign_in:
+            first.faults.fail_next_tool_call_with_404, server._run_http = True, restarting
+            assert "error" in call_mcp_tool(READ, {"item_id": "a"})
+            _revoke_sign_in(first, sign_in)
+            wait_until(lambda: opened or server._auth_park, timeout=30.0, what="the later retry to be turned away")
+            assert opened == []
+    finally:
+        first.stop()
+
+
+@pytest.mark.parametrize("wakes", [(wake_unattended, _signal_reconnect), (_signal_reconnect, wake_unattended)])
+def test_a_reconnect_the_user_asks_for_wins_over_one_nobody_waits_for(wakes) -> None:
+    server = SimpleNamespace(_reconnect_event=threading.Event(), _reconnect_unattended=False)
+    for wake in wakes:
+        wake(server)
+    assert server._reconnect_event.is_set() and not server._reconnect_unattended
 
 
 def test_the_check_of_an_idle_connection_never_opens_a_sign_in(hermes_home, monkeypatch) -> None:

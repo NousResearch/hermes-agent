@@ -155,11 +155,15 @@ def _signal_reconnect(server: Any) -> bool:
     event = getattr(server, "_reconnect_event", None)
     if event is None:
         return False
+    def _wake() -> None:
+        server._reconnect_unattended = False
+        event.set()
+
     loop = _store.loop
     if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
-        loop.call_soon_threadsafe(event.set)
+        loop.call_soon_threadsafe(_wake)
     else:
-        event.set()
+        _wake()
     return True
 
 
@@ -340,6 +344,7 @@ def _signal_reconnect_and_wait(
             ready.clear()
         reconnect_event = getattr(srv, "_reconnect_event", None)
         if hasattr(reconnect_event, "set"):
+            srv._reconnect_unattended = False
             reconnect_event.set()
 
     logger.info("MCP server '%s': %s requesting transport reconnect", server_name, op_description)

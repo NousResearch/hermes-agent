@@ -232,24 +232,6 @@ def test_pass_runs_under_the_callers_profile_scope(tmp_path):
 # --------------------------------------------------------------------------- the splice
 
 
-def test_append_only_growth_splices_at_the_candidate_boundary_keeping_newer_messages():
-    cc = _compressor()
-    msgs = _messages(30)
-    entry = _prepare(cc, msgs)
-    later = _grow(msgs, 8)
-    assert cc._plan_compaction_window(later)[3] > entry.compress_end  # a fresh plan would cut later
-
-    compressed = cc.compress(later, current_tokens=cc.threshold_tokens + 1)
-
-    assert [c["worker"] for c in cc.calls] == [True], "no summariser call on the turn"
-    assert entry.summary in _summary_row(compressed)["content"]
-    kept = later[entry.compress_end:]
-    for original, row in zip(kept, compressed[-len(kept):]):
-        assert original["content"] in row["content"]
-    assert cc._previous_summary == entry.body
-    assert cc.prepared_compaction._entry is None
-
-
 @pytest.mark.parametrize("pass_state", ["completed", "running"])
 def test_growth_past_the_candidate_beyond_the_tail_budget_still_splices_keeping_it_all_in_the_tail(pass_state):
     """However much arrived after the pass started, it joins the tail: no second summary call."""

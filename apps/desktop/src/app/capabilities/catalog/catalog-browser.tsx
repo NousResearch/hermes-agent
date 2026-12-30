@@ -260,10 +260,26 @@ const catalogResults = memoArgs(
   }
 )
 
-const memoBrowseRows = memoArgs((available: CatalogEntry[], hideFromBrowse: CatalogBrowserProps['hideFromBrowse']) =>
-  hideFromBrowse ? available.filter(entry => !hideFromBrowse(entry)) : available
+/** The listed rows, and how many of the browsable ones are installed. The Updates filter lists the
+ *  rows discovery hides too. */
+const catalogListing = memoArgs(
+  (
+    available: CatalogEntry[],
+    hideFromBrowse: CatalogBrowserProps['hideFromBrowse'],
+    updatesOnly: boolean,
+    isInstalled: CatalogBrowserProps['isInstalled']
+  ) => {
+    const browse = hideFromBrowse ? available.filter(entry => !hideFromBrowse(entry)) : available
+
+    const visible = updatesOnly ? available : browse
+
+    return {
+      installedCount: browse.filter(isInstalled).length,
+      visible,
+      visibleById: new Map(visible.map(entry => [entry.id, entry]))
+    }
+  }
 )
-const memoCatalogById = memoArgs((visible: CatalogEntry[]) => new Map(visible.map(entry => [entry.id, entry])))
 const memoCatalogCategories = memoArgs((visible: CatalogEntry[]) => catalogCategories(visible))
 const memoCatalogSources = memoArgs(
   (visible: CatalogEntry[], kind: CatalogKind, sources: Record<string, string> | undefined) =>
@@ -1507,11 +1523,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   useEffect(() => () => onDrilldownChange?.(false), [onDrilldownChange])
 
   const { entries, available, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
-  const browse = memoBrowseRows(available, hideFromBrowse)
-  const visible = facets.updatesOnly ? available : browse
-  const installedCount = useMemo(() => browse.filter(isInstalled).length, [browse, isInstalled])
+  const { installedCount, visible, visibleById } = catalogListing(available, hideFromBrowse, facets.updatesOnly, isInstalled)
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources)
-  const visibleById = memoCatalogById(visible)
   const categories = memoCatalogCategories(visible)
   const sourceFacets = memoCatalogSources(visible, kind, sources)
   const tags = memoCatalogTags(visible, facets.tags, TAG_LIMIT)

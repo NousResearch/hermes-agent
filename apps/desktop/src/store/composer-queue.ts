@@ -71,6 +71,8 @@ export interface QueuedPromptEntry {
    *  A user gesture — manual send, redirect, queueing a fresh prompt — clears
    *  it, exactly like the composer's in-process counter. */
   drainFailures?: number
+  /** Its last send may have arrived on a machine too old to recognise a repeat: only the user sends it again. */
+  deliveryUnknown?: boolean
   /** The submission id a local entry drains under once its words or attachments were edited (else
    *  `id`). The first drain may already be admitted with its ack lost: under that id the edit would
    *  read as the original's retry and settle as delivered without ever running. */
@@ -230,6 +232,10 @@ const drainsAlone = (entry: QueuedPromptEntry) =>
   Boolean(entry.interruptTurn || entry.displayKind || entry.goalResume || entry.replyTo) ||
   [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
 
+// Rows that end a run: an owner's, one that may already have run, and one that drains alone.
+const neverFollows = (entry: QueuedPromptEntry) =>
+  Boolean(entry.serverStatus || entry.deliveryUnknown) || drainsAlone(entry)
+
 // 53-bit string hash: names a batch by its members, so a retry of the same batch keeps its id.
 const hashIds = (ids: string[]) => {
   let h1 = 0xdeadbeef
@@ -250,7 +256,7 @@ const hashIds = (ids: string[]) => {
 /**
  * Compile one pop of a local queue: the head and every local entry waiting behind it, FIFO, joined
  * into one message (`\n\n`, the gateway's batch shape) with all their attachments. The run ends at
- * an owner's row (it runs in its own FIFO slot), at `stopAt` (the row being edited), at a command or
+ * an owner's row (it runs in its own FIFO slot), at a row that may already have run, at `stopAt` (the row being edited), at a command or
  * hidden note, and before a follower whose `@terminal` payload is gone (it fails on its own as a
  * head). A run of one is that entry's send, unchanged. A head whose earlier send of a batch may have
  * been admitted (`drainBatch`) resends exactly that batch while its members still lead the queue.
@@ -278,7 +284,7 @@ export function compileQueuedDrainBatch(
   const followPin = Boolean(pinnedRun && pinnedRun.length === pinned!.length && pinnedRun.every((id, i) => id === pinned![i]))
 
   for (const entry of drainsAlone(head) ? [] : queue.slice(start + 1, followPin ? start + pinned!.length : undefined)) {
-    if (entry.serverStatus || entry.id === stopAt || drainsAlone(entry)) {
+    if (neverFollows(entry) || entry.id === stopAt) {
       break
     }
 
@@ -747,12 +753,22 @@ export const clearQueuedPromptDrainFailures = (key: string | null | undefined, i
   }
 
   mutateSession(sid, queue => {
-    if (!queue.some(e => e.id === id && e.drainFailures)) {
+    if (!queue.some(e => e.id === id && (e.drainFailures || e.deliveryUnknown))) {
       return null
     }
 
-    return queue.map(e => (e.id === id ? { ...e, drainFailures: undefined } : e))
+    return queue.map(e => (e.id === id ? { ...e, deliveryUnknown: undefined, drainFailures: undefined } : e))
   })
+}
+
+/** Hold the entries of a send that may have arrived (`QueuedPromptEntry.deliveryUnknown`). */
+export const holdUnconfirmedQueuedPrompts = (key: string | null | undefined, entries: QueuedPromptEntry[]): void => {
+  const sid = sidOf(key)
+  const ids = new Set(entries.map(entry => entry.id))
+
+  if (sid) {
+    mutateSession(sid, queue => queue.map(e => (ids.has(e.id) ? { ...e, deliveryUnknown: true } : e)))
+  }
 }
 
 /** Record a batch on its head before its first send (`QueuedPromptEntry.drainBatch`). */

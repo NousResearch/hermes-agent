@@ -18,6 +18,7 @@ import {
   compileQueuedDrainBatch,
   enqueueQueuedPrompt,
   getQueuedPrompts,
+  holdUnconfirmedQueuedPrompts,
   isSteerableEntry,
   MAX_AUTO_DRAIN_ATTEMPTS,
   migrateQueuedPrompts,
@@ -36,6 +37,7 @@ import {
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
+import { useQueuedChatOffline } from '@/store/queued-chat-route'
 import { clearReplyTarget, type ReplyTarget, replyTargetFor } from '@/store/reply-target'
 import { $sessionsLoading } from '@/store/session'
 
@@ -223,6 +225,7 @@ export function useComposerQueue({
   const queueParked = Boolean(activeQueueSessionKey && parkedSessions[activeQueueSessionKey])
   const sessionsLoading = useStore($sessionsLoading)
   const replyPaused = useReplyPaused(activeQueueSessionKey, sessionId)
+  const offline = useQueuedChatOffline(activeQueueSessionKey)
 
   const [queueEdit, setQueueEdit] = useState<QueueEditState | null>(null)
   queueEditRef.current = queueEdit
@@ -612,7 +615,8 @@ export function useComposerQueue({
   const runDrain = useCallback(
     async (
       pickEntry: (entries: QueuedPromptEntry[]) => QueuedPromptEntry | undefined,
-      batch = false
+      batch = false,
+      automatic = false
     ): Promise<boolean | null> => {
       // Held while the profile's backend is away on purpose: sent now, it would land on a backend going away.
       if (sessionLoading || backendSwitching || drainingQueueRef.current || !activeQueueSessionKey) {
@@ -674,14 +678,23 @@ export function useComposerQueue({
               ...(sent.displayKind ? { displayKind: sent.displayKind } : {}),
               ...(sent.goalResume ? { goalResume: sent.goalResume } : {}),
               ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
+              ...(automatic && { automatic }),
               fromQueue: true,
+              onResendUnsafe: () => holdUnconfirmedQueuedPrompts(drainQueueSessionKey, sent.entries),
               submission_id: sent.submissionId,
               ...queueDrainTarget(drainQueueSessionKey, drainRuntimeSessionId)
             })
           )
 
           if (accepted !== true) {
-            return false
+            if (!getQueuedPrompts(drainQueueSessionKey).some(e => e.id === entry.id && e.deliveryUnknown)) {
+              return false
+            }
+
+            // Held for the user; whatever is queued behind it still goes.
+            setDrainRetryTick(tick => tick + 1)
+
+            return null
           }
 
           drainFailuresRef.current.delete(entry.id)
@@ -713,7 +726,7 @@ export function useComposerQueue({
     (entries: QueuedPromptEntry[]) => {
       const skip = queueEditRef.current?.entryId
 
-      return entries.find(e => !e.serverStatus && e.id !== skip)
+      return entries.find(e => !e.serverStatus && !e.deliveryUnknown && e.id !== skip)
     },
     [queueEditRef] // reads the edit id off a ref so the lock-holder always sees the latest
   )
@@ -752,6 +765,13 @@ export function useComposerQueue({
         )
       }
 
+      // A manual send clears the auto-drain backoff so a stuck entry the user
+      // taps gets a fresh attempt (and re-enables auto-retry on success).
+      drainFailuresRef.current.delete(id)
+      // Same for the persisted budget the background drain keeps on the
+      // entry (#98015) — a user gesture is fresh intent, not a replay.
+      clearQueuedPromptDrainFailures(activeQueueSessionKey, id)
+
       if (busy) {
         // Promote to the head, then interrupt. The gateway always emits a
         // settle (message.complete + session.info running:false) when the
@@ -766,13 +786,6 @@ export function useComposerQueue({
 
         return true
       }
-
-      // A manual send clears the auto-drain backoff so a stuck entry the user
-      // taps gets a fresh attempt (and re-enables auto-retry on success).
-      drainFailuresRef.current.delete(id)
-      // Same for the persisted budget the background drain keeps on the
-      // entry (#98015) — a user gesture is fresh intent, not a replay.
-      clearQueuedPromptDrainFailures(activeQueueSessionKey, id)
 
       return runDrain(entries => entries.find(e => e.id === id))
     },
@@ -918,7 +931,8 @@ export function useComposerQueue({
   const autoDrainNext = useCallback(() => {
     // A planned transition of the profile's backend holds the queue like a running turn; it drains once
     // the transition has completed.
-    if (backendSwitching || busy || queueParked || drainingQueueRef.current || !activeQueueSessionKey) {
+    // So does its machine being away or asleep: only the user's own Send dials or wakes it.
+    if (backendSwitching || busy || offline || queueParked || drainingQueueRef.current || !activeQueueSessionKey) {
       return
     }
 
@@ -953,7 +967,7 @@ export function useComposerQueue({
 
     // By id: inside the claim the head may already be gone — sent by another
     // window — which is not a failed send.
-    void runDrain(entries => entries.find(e => e.id === entry.id), sendNowIdRef.current !== entry.id)
+    void runDrain(entries => entries.find(e => e.id === entry.id), sendNowIdRef.current !== entry.id, true)
       .then(sent => {
         if (sent === false) {
           onFail()
@@ -967,7 +981,7 @@ export function useComposerQueue({
       cancelled = true
       clearTimeout(retryTimer)
     }
-  }, [activeQueueSessionKey, backendSwitching, busy, pickDrainHead, queueParked, queuedPrompts, runDrain, t])
+  }, [activeQueueSessionKey, backendSwitching, busy, offline, pickDrainHead, queueParked, queuedPrompts, runDrain, t])
 
   // Re-key on a runtime session-id change. A stable stored id (queueSessionKey)
   // never churns, so a change there is a real session switch and must NOT

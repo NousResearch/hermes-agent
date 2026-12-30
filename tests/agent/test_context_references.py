@@ -802,6 +802,36 @@ def test_line_range_ref_streams_only_the_window(tmp_path: Path, monkeypatch):
     assert "fourth" not in result.message
 
 
+def test_invalid_file_line_range_falls_back_to_full_file(tmp_path: Path):
+    # Regression for #179814: docs promise invalid ranges are ignored (full
+    # file returned), but :3-1 silently injected empty content.
+    from agent.context_references import parse_context_references, preprocess_context_references
+
+    payload = tmp_path / "range-notes.txt"
+    payload.write_text("First line\nSecond line\nThird line\nFourth line\n", encoding="utf-8")
+
+    for suffix in (":3-1", ":0"):
+        invalid_ref = parse_context_references(f"@file:{payload.name}{suffix}", plugins=False)[0]
+        assert invalid_ref.line_start is None
+        assert invalid_ref.line_end is None
+
+    for suffix in (":3-1", ":0", ""):
+        result = preprocess_context_references(
+            f"Inspect @file:{payload.name}{suffix}", cwd=tmp_path, context_length=100_000,
+        )
+        assert result.expanded
+        assert not result.warnings
+        for line in ("First line", "Second line", "Third line", "Fourth line"):
+            assert line in result.message
+
+    valid = preprocess_context_references(
+        f"Inspect @file:{payload.name}:2-3", cwd=tmp_path, context_length=100_000,
+    )
+    assert "Second line\nThird line" in valid.message
+    assert "First line" not in valid.message
+    assert "Fourth line" not in valid.message
+
+
 def test_binary_sniff_reads_prefix_only(tmp_path: Path):
     from agent.context_references import _is_binary_file
 

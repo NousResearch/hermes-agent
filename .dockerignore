@@ -89,6 +89,8 @@ apps/
 !apps/shared/**
 !apps/desktop/
 !apps/desktop/**
+!apps/docs/public/img/catalog/
+!apps/docs/public/img/catalog/**
 apps/desktop/dist/
 apps/desktop/dist-webapp/
 apps/desktop/build/

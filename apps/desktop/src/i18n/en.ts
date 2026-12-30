@@ -3783,7 +3783,7 @@ export const en: Translations = {
       '/hatch': 'Generate a new pet (opens the pet generator)',
       '/learn': 'Learn a reusable skill from anything you describe (dirs, URLs, this chat, notes)',
       '/init': 'Generate or update AGENTS.md project instructions from a repo scan',
-      '/suggestions': 'Review suggested automations (accept/dismiss)',
+      '/suggestions': 'Review suggested automations',
       '/blueprint': 'Set up an automation from a blueprint template',
       '/browser': 'Manage the agent browser [connect|disconnect|status]',
       '/palette': 'Open the fuzzy command palette (also Ctrl+P)',

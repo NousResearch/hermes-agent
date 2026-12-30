@@ -29,6 +29,8 @@ export interface ConfigFieldSchema {
 export interface ConfigSchemaResponse {
   category_order?: string[]
   fields: Record<string, ConfigFieldSchema>
+  /** Keys a save cannot change on that machine (pinned by an administrator); absent on older backends. */
+  locked_keys?: string[]
 }
 
 export interface AudioTranscriptionResponse {

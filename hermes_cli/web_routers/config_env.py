@@ -30,6 +30,7 @@ from hermes_cli.web_server_profiles import (
 )
 from fastapi import HTTPException, Request
 from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge, _normalize_root_model_keys
+from hermes_cli.config_store import locked_config_keys
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
@@ -133,8 +134,12 @@ async def get_schema(profile: Optional[str] = None):
     # thread: on the event loop it froze every other request — including
     # /api/ws — for as long as the scan took. asyncio.to_thread copies the
     # contextvar context, so the profile override stays scoped to the worker.
-    fields = await config_scoped_to_thread(profile, _schema_with_dynamic_provider_options)
-    return {"fields": fields, "category_order": _CATEGORY_ORDER}
+    def _read():
+        fields = _schema_with_dynamic_provider_options()
+        return fields, locked_config_keys(get_hermes_home(), fields)
+
+    fields, locked = await config_scoped_to_thread(profile, _read)
+    return {"fields": fields, "category_order": _CATEGORY_ORDER, "locked_keys": locked}
 
 
 @config_router.get("/api/egress/status")

@@ -434,14 +434,13 @@ def test_every_mounted_plugin_websocket_gets_the_gate(tmp_path, monkeypatch, pat
     dashboard._mount_plugin_api_routes()
     client = TestClient(fresh)
 
+    url = f"/api/plugins/wsprobe/{path}?token={ws._SESSION_TOKEN}"
     with client.websocket_connect(
-            f"/api/plugins/wsprobe/{path}",
-            headers={"Host": "127.0.0.1:9119", "Origin": "http://127.0.0.1:9119"}) as sock:
+            url, headers={"Host": "127.0.0.1:9119", "Origin": "http://127.0.0.1:9119"}) as sock:
         assert sock.receive_text() == "open"
     with pytest.raises(WebSocketDisconnect) as exc:
         with client.websocket_connect(
-                f"/api/plugins/wsprobe/{path}",
-                headers={"Host": "127.0.0.1:9119", "Origin": "http://localhost:3999"}):
+                url, headers={"Host": "127.0.0.1:9119", "Origin": "http://localhost:3999"}):
             pass
     assert exc.value.code == 4403
 

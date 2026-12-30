@@ -11,6 +11,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from hermes_constants import display_hermes_home
 from utils.files import read_regular_text
+from utils.path_safety import validate_within_dir
 from agent.prompt_cache_boundary import register_stable_prefix
 from agent.skill_preprocessing import load_skills_config as _load_skills_config, preprocess_skill_content
 from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX, can_read_skills
@@ -293,6 +294,8 @@ def _supporting_files(loaded_skill: dict[str, Any], skill_dir: Path | None) -> l
     supporting = [Path(entry).as_posix() for entries in linked if isinstance(entries, list) for entry in entries]
     if not supporting and skill_dir:
         for subdir in ("references", "templates", "scripts", "assets"):
+            if validate_within_dir(skill_dir / subdir, skill_dir):
+                continue  # linked out of the skill: its file names are not this skill's
             files = sorted((skill_dir / subdir).rglob("*"))
             # as_posix so listed paths match the footer's examples (scripts/foo.js)
             # on every OS — str(relative_to) emits backslashes on Windows.

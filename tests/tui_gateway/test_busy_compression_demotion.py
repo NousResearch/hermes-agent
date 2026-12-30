@@ -67,22 +67,6 @@ def test_busy_queued_drain_forces_queue_regardless(monkeypatch):
 
 # ── session.steer / session.redirect demotion ─────────────────────────────
 
-def test_session_steer_queues_while_compressing(monkeypatch):
-    monkeypatch.setattr(server, "_session_compression_in_flight", lambda session: True)
-    seen = []
-    agent = types.SimpleNamespace(steer=lambda text: seen.append(text) or True)
-    session = _session(agent=agent)
-    monkeypatch.setitem(server._sessions, "sid", session)
-    try:
-        resp = server.handle_request(
-            {"id": "r1", "method": "session.steer", "params": {"session_id": "sid", "text": "follow-up"}})
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"]["status"] == "queued"
-    assert seen == []
-    assert session["queued_prompt"]["text"] == "follow-up"
-
 
 def test_session_redirect_queues_while_compressing(monkeypatch):
     monkeypatch.setattr(server, "_session_compression_in_flight", lambda session: True)

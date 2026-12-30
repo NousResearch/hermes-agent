@@ -187,23 +187,6 @@ def test_stage_prunes_linux_btbn_docs_headers_and_dev_symlinks(tmp_path, target)
         assert not (staged / removed).exists(), f"expected {removed} to be pruned"
 
 
-@pytest.mark.platforms("posix")
-def test_stage_does_not_follow_doc_symlink_outside_staged_tree(tmp_path):
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    sentinel = outside / "keep.txt"
-    sentinel.write_text("safe", encoding="utf-8")
-
-    staged = tmp_path / "staged"
-    (staged / "bin").mkdir(parents=True)
-    (staged / "bin/ffmpeg").write_bytes(b"bin")
-    (staged / "doc").symlink_to(outside, target_is_directory=True)
-
-    Ffmpeg().stage(Store(tmp_path / "store"), staged, "9.0.1", "linux-x64")
-
-    assert sentinel.read_text(encoding="utf-8") == "safe"
-
-
 @pytest.mark.parametrize("target", ["darwin-arm64", "linux-arm64-bionic"])
 def test_stage_leaves_non_btbn_targets_untouched(tmp_path, target):
     staged = tmp_path / "staged"

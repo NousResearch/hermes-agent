@@ -5,14 +5,14 @@ from pathlib import Path
 
 from pm.filesystem import remove_tree, retry_held
 
-_BTBN_TARGETS = frozenset({"win32-x64", "win32-arm64", "linux-x64", "linux-arm64"})
+BTBN_TARGETS = frozenset({"win32-x64", "win32-arm64", "linux-x64", "linux-arm64"})
 _PRUNE_DIRS = ("doc", "man", "include", "lib/pkgconfig")
 _WIN_DEV_LIB_SUFFIXES = (".lib", ".def", ".dll.a")
 
 
 def prune_btbn_ffmpeg(staged: Path, target: str) -> None:
     """Drop docs, headers, and link-only artifacts while keeping binaries, shared libs, presets, and LICENSE.txt."""
-    if target not in _BTBN_TARGETS:
+    if target not in BTBN_TARGETS:
         return
     for rel in _PRUNE_DIRS:
         path = staged / rel

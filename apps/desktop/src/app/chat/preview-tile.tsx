@@ -63,6 +63,7 @@ import {
   type PreviewTarget,
   setPreviewTabPinned
 } from '@/store/preview'
+import { watchPreviewDraftScope } from '@/store/preview-draft-scope'
 import { $dirtyPreviewUrls, $pendingPreviewDiscards, dequeuePreviewDiscard } from '@/store/preview-edit'
 import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedTreePaneId } from '@/store/session-focus'
@@ -292,6 +293,7 @@ function existingPreviewAnchor(tabId: string): string | undefined {
  *  and the tree's active pane agreeing, and front a tile when its tab is
  *  selected. Call once from the root. */
 export function watchPreviewTiles(): void {
+  watchPreviewDraftScope()
   watchPreviewTileMirror()
 
   window.hermesDesktop?.onBrowserPopoutClosed?.(tabId => {

@@ -21,6 +21,7 @@ import {
   previewTabsFor,
   setPreviewScope
 } from '@/store/preview'
+import { watchPreviewDraftScope } from '@/store/preview-draft-scope'
 import { $activeGatewayProfile, $newChatRoute } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId, setSessionOwnerHint } from '@/store/session'
 
@@ -61,6 +62,7 @@ const showNewChat = (profile: string, connectionId = 'local') => {
 }
 
 beforeEach(() => {
+  watchPreviewDraftScope()
   $activeGatewayProfile.set('default')
   $newChatRoute.set(null)
 })

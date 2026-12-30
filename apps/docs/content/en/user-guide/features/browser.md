@@ -586,6 +586,73 @@ persistent browser profile per agent, so you can take over, sign in to a site, a
 the session back to the agent. See that page for the profile location and how
 `browser.executable_path` / `browser.user_data_dir` apply there.
 
+### Running `browser_exec` code inside the terminal sandbox
+
+When the Agent Screen is placed on a container terminal backend, the browser
+runs inside the sandbox, but by default the Python in each `browser_exec` call
+still runs on the Hermes host (`browser.harness_placement: host`). That code is
+full Python: it can read the host's files and credentials, whatever the
+terminal backend confines.
+
+To run that code inside the sandbox too, next to the sandbox's browser:
+
+```yaml
+# ~/.hermes/config.yaml
+browser:
+  harness_placement: sandbox
+```
+
+With `sandbox`:
+
+- The code sees the sandbox's filesystem and network, host paths only where
+  they are mounted into it (your `docker_volumes`, and what Hermes mounts
+  itself: the sandbox's persistent `/root` and `/workspace`, and read-only
+  skills, declared credential files, attachments and caches), and nothing else
+  of the host. Its `workspace` (with `agent_helpers.py` and `.env`) is a directory
+  inside the sandbox; the result gives its absolute path there. Profiles that
+  share a sandbox each get their own workspace, screenshots and harness
+  processes. A screenshot the code prints is copied to the host as
+  bytes, so `screenshot_path` and native vision keep working; Hermes keeps the
+  20 newest copies.
+- It never falls back to the host. A call is refused when the browser would
+  not be the one in the sandbox: the Agent Screen is not placed on the terminal
+  backend (a `local` backend, `bot_desktop.placement: gateway`, or a backend
+  that cannot host a screen), a cloud provider is configured, `/browser
+  connect`, `browser.cdp_url`, `BROWSER_CDP_URL` or a `BU_CDP_*` variable is
+  set, `browser.use_real_profile` is on (also through the `local` argument),
+  or `browser.engine` is `lightpanda`.
+- Approval follows [`execute_code`](../security.md#execute-code-scripts) on
+  that backend: on `docker` without host mounts the script is not shown for
+  approval; on `docker` with host mounts and on `ssh` it is, where the default
+  placement would show it. That prompt shows the script only. The
+  `agent_helpers.py` and `.env` in the sandbox workspace, which the harness
+  loads first, are not shown and not held to what was approved, as they are
+  for the host workspace with the default placement.
+- While you have taken over the Agent Screen, calls are refused, as with the
+  default placement.
+- The sandbox needs `browser-harness`, `python3`, `bash` and GNU coreutils.
+  `nousresearch/hermes-sandbox:desktop` images built from a release with this
+  option contain it: pull the image again and recreate the container. An
+  older image refuses each call with "browser-harness is not installed in the
+  terminal sandbox". In your own image, or on an `ssh` backend's host, install
+  the version Hermes pins (`pip install "browser-harness==<version>"`, the
+  version in Hermes's `pyproject.toml`).
+- `browser_vault` is not connected to the code's tab. `browser_exec` does not
+  tell the vault which tab the code drives, so a fill goes to the first open
+  tab on the saved site, which may not be the tab the code is on, or is
+  refused when the vault finds no session to use. Sign in by taking over the
+  Agent Screen instead.
+- New tabs are not brought to the front on the Agent Screen: the code cannot
+  see from inside the sandbox whether you have taken it over.
+- Nothing on the host stops the harness processes in the sandbox. An unused
+  one exits after 30 minutes; in a container all of them end with it.
+- While `config.yaml` cannot be parsed, Hermes runs on the last settings it
+  loaded, this one included. If the broken file sets `harness_placement`
+  (outside a comment line) or cannot be opened, and no earlier value is known
+  (after a restart, say), calls are refused until the file is fixed, on a
+  `local` terminal too: the backend would be read from the same file. A session
+  whose terminal settings were already loaded as `local` keeps running.
+
 ## Companion tools
 
 `browser_vault` operates on the same browser session `browser_exec` drives —

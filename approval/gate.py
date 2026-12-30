@@ -1884,6 +1884,11 @@ _CODE_GATES = {
         "terminal sandbox) and can spawn subprocesses or mutate files without passing through terminal "
         "command approval; approval is one-shot for this run.")),
 }
+# browser.harness_placement: sandbox: the harness runs in the terminal backend, like an execute_code script.
+_BROWSER_EXEC_SANDBOX_DESCRIPTION = (
+    "browser_exec script execution. The script runs as Python inside the terminal sandbox and can spawn "
+    "subprocesses or mutate files there without passing through terminal command approval; approval is "
+    "one-shot for this run.")
 
 
 def _is_local_viewer_turn() -> bool:
@@ -1903,8 +1908,9 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
                              tool: str = "execute_code") -> dict:
     """Approve an execute_code script before its child process is spawned.
 
-    ``tool="browser_exec"`` applies the same gate to browser_exec's harness script, which runs
-    on this host whatever the terminal backend (pass ``env_type="local"``), under its own key.
+    ``tool="browser_exec"`` applies the same gate to browser_exec's harness script, under its own key. It
+    runs on this host whatever the terminal backend (pass ``env_type="local"``), unless
+    ``browser.harness_placement: sandbox`` runs it in the terminal backend (pass that backend).
     ``code`` may be a callable that builds the text to assess and show (browser_exec's code plus the
     workspace files its harness loads); it is called only where someone is asked (a person or the
     smart approver), never under a configured decision or an earlier grant, and may raise to refuse the call
@@ -1922,6 +1928,8 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     """
     pattern_key = tool
     gate_spec, description = _CODE_GATES[tool]
+    if tool == "browser_exec" and env_type != "local":
+        description = _BROWSER_EXEC_SANDBOX_DESCRIPTION
 
     # Isolated backends already sandbox the child.
     if _should_skip_container_guards(env_type, has_host_access=has_host_access):

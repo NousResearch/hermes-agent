@@ -665,6 +665,13 @@ browser:
   # the terminal reaches); set false to refuse private URLs instead.
   # auto_local_for_private_urls: true
 
+  # Where browser_exec's Python runs. "host" (default) = this machine, even
+  # when the Agent Screen puts the browser in the terminal sandbox. "sandbox" =
+  # inside that sandbox, next to its browser; a call that cannot run there is
+  # refused, never run on the host. The sandbox image must contain
+  # browser-harness (docs: Browser Automation).
+  # harness_placement: host
+
 # =============================================================================
 # Tool Loop Guardrails
 # =============================================================================

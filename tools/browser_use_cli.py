@@ -39,11 +39,14 @@ from tools.browser_harness_dirs import (
     namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
-from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
+from browser import harness_sandbox
+from browser.session import (
+    REAL_PROFILE_SUFFIX, build_browser_env, keeps_sign_ins, register_real_profile_session)
 from browser.session_lifecycle import record_session_created_targets
 from browser.session_real_profile import superseded_copy_endpoints
 from terminal_backends.local import served_profile_child_env
-from tools.browser_use_shot import ACTIVATE_BOT_DESKTOP, ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
+from tools.browser_use_shot import (
+    ACTIVATE_BOT_DESKTOP, ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command, inline_launcher)
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
@@ -257,6 +260,71 @@ def _read_browser_cfg() -> dict:
     except Exception as e:
         logger.debug("Could not read browser config section: %s", e)
         return {}
+
+
+def _placement_cfg() -> dict:
+    """The ``browser:`` section ``harness_placement`` is read from. While config.yaml cannot be read or parsed,
+    Hermes runs on the last good settings, and so does this (:func:`_read_browser_cfg`), with one exception: a
+    file that may itself set ``harness_placement`` (it names the key, or cannot be read at all) with no last
+    good value for it leaves the operator's choice unknown. That call is refused rather than run on this host,
+    unless the terminal is known to be local (no sandbox to run in)."""
+    from hermes_cli.config_effective import load_user_config_effective  # health: allow PLC0415 -- as _read_browser_cfg: read per call
+    try:
+        section = load_user_config_effective(fail_closed=True, want_deepcopy=False).get("browser")
+        return section if isinstance(section, dict) else {}
+    except Exception as exc:  # health: allow BLE001 -- fail-closed boundary: decided below
+        last_good = _read_browser_cfg()
+        if "harness_placement" in last_good or not _config_may_set_placement() or _terminal_scope_is_local():
+            return last_good
+        logger.warning("browser_exec: config.yaml is unreadable and may set browser.harness_placement; refusing",
+                       exc_info=True)
+        raise harness_sandbox.SandboxHarnessError(
+            f"browser_exec was not run: config.yaml could not be read ({type(exc).__name__}), so whether its "
+            "Python must run inside the terminal sandbox (browser.harness_placement) is unknown. "
+            "Fix the file (`hermes config check`) and retry.") from exc
+
+
+def _config_may_set_placement() -> bool:
+    """Whether the config.yaml that failed to load names ``harness_placement`` outside a comment line (the
+    config template every install starts from names it in one); a file that cannot be read at all may."""
+    from hermes_cli.config import get_config_path  # health: allow PLC0415 -- needed only after a failed config read
+    try:
+        text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — the text of a file that did not parse: only whether it names the key
+    except FileNotFoundError:
+        return False  # no file sets nothing, as the loader reads it
+    except OSError:
+        return True
+    return any("harness_placement" in line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def _terminal_scope_is_local() -> bool:
+    """Whether a bound terminal policy says ``local``. Only a bound one counts while config.yaml is unreadable: it
+    was built from a file that did parse. ``TERMINAL_ENV`` proves nothing then: unset it defaults to ``local``,
+    and the broken file may name another backend that would have overridden it."""
+    from terminal_backends.terminal_scope import get_terminal_scope  # health: allow PLC0415 -- needed only after a failed config read
+    return (get_terminal_scope() or {}).get("TERMINAL_ENV") == "local"
+
+
+def _sandbox_exec_refusal(code: str) -> Optional[str]:
+    """execute_code's approval guard for a harness that runs in the terminal sandbox: the same decision
+    execute_code gets on that backend (isolated backends need none unless they mount host paths). The host
+    workspace is neither shown nor pinned: the sandboxed harness never reads it."""
+    try:
+        from tools.terminal_tool import _get_env_config, _docker_has_host_access  # health: allow PLC0415 -- heavy module, needed rarely
+        cfg = _get_env_config()
+        guard = check_execute_code_guard(code, str(cfg.get("env_type") or "unknown"),
+                                         has_host_access=_docker_has_host_access(cfg), tool="browser_exec")
+    except Exception as exc:  # health: allow BLE001 -- fail-closed boundary
+        logger.warning("browser_exec: sandbox approval check failed; refusing", exc_info=True)
+        return tool_error(f"browser_exec was not run: its approval check failed ({exc}).")
+    if not guard.get("approved", False):
+        return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
+                          user_summary=guard.get("user_summary"), **policy_stop_fields(guard))
+    if guard.get("user_approved"):  # as _exec_refusal: a stale interrupt from the approval wait
+        clear_current_thread_interrupt()
+    if hard_stop_pending():
+        return tool_error(_STOPPED_BEFORE_START)
+    return None
 
 
 def _use_gateway(browser_cfg: dict) -> bool:
@@ -1114,6 +1182,11 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
     return None, (shown.digests() if reviewed else None)
 
 
+def _invalid_session_name(session: str) -> str:
+    return (f"Invalid session name {session!r}: use 1-64 letters, digits, "
+            "dashes, or underscores (e.g. 'r7k2').")
+
+
 def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
     """Make ``conversation`` the tab owner of an unnamed call. Those calls share one daemon, where each owner keeps
     its own tab: on a shared browser no conversation reads or navigates another's page (#141692)."""
@@ -1136,6 +1209,13 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
     # evaluation could relax the floor and still pick the cloud for a rebinding host.
     verdict = _code_url_verdict(code)
+    try:
+        sandboxed = harness_sandbox.placement(_placement_cfg()) == harness_sandbox.SANDBOX
+    except harness_sandbox.SandboxHarnessError as exc:
+        return tool_error(str(exc))
+    if sandboxed:
+        return _browser_exec_in_sandbox(code, verdict, session, timeout_s, task_id, bool(local),
+                                        conversation or task_id)
     refusal, pins = _exec_refusal(code, verdict, task_id)
     if refusal:
         return refusal
@@ -1153,8 +1233,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     env = _base_subprocess_env()
     if session:
         if not _SESSION_RE.match(session):
-            return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
-                              "dashes, or underscores (e.g. 'r7k2').")
+            return tool_error(_invalid_session_name(session))
         env["BU_NAME"] = session
     else:
         _own_conversation_tab(env, conversation or task_id)
@@ -1224,14 +1303,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                 voided.update(cloud_fallback)  # from here on the script may act in that browser
                 return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
             except subprocess.TimeoutExpired:
-                return {"error_result": tool_error(
-                    f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
-                    "effect, and the daemon may still be working. Check the page for confirmation; an unchanged page "
-                    "does not prove failure. Do not repeat an action that could have a second effect while its outcome is unknown. For "
-                    f"longer work use a larger timeout_s (max {_MAX_TIMEOUT_S}), or split it into several calls that "
-                    "append to workspace files — anything already written to the workspace is preserved.",
-                    **cloud_fallback,  # the script may have acted in that browser
-                )}
+                # the script may have acted in the fallback's browser
+                return {"error_result": tool_error(_timeout_message(timeout), **cloud_fallback)}
             except OSError as e:
                 return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
             finally:
@@ -1259,32 +1332,105 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return dispatched["error_result"]
         return tool_result({**dispatched, **voided})
     proc = dispatched["proc"]
+    return _exec_result(proc.stdout, proc.stderr, proc.returncode, workspace=workspace, session=session,
+                        extra={**_take_real_profile_note(route_key), **cloud_fallback},
+                        screenshot=_find_screenshot(proc.stdout, started))
 
+
+def _exec_result(stdout: str, stderr: Optional[str], returncode: int, *, workspace: Optional[str],
+                 session: str, extra: Optional[dict] = None, screenshot: Optional[str] = None):
+    """The browser_exec tool result, wherever the harness ran."""
+    from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- same lazy import browser_exec had
+    from tools.registry import tool_result  # health: allow PLC0415 -- same lazy registry import as browser_exec
     # browser_vault fill registers injected values with this forced model-egress
-    # boundary. Preserve raw stdout only for screenshot-path detection below.
+    # boundary. Raw stdout is used only for screenshot-path detection by the caller.
     result = {
-        "success": proc.returncode == 0,
-        "exit_code": proc.returncode,
-        "output": redact_sensitive_text(proc.stdout, force=True),
+        "success": returncode == 0,
+        "exit_code": returncode,
+        "output": redact_sensitive_text(stdout, force=True),
     }
     if workspace:
         result["workspace"] = workspace
     if session:
         result["session"] = session
-    result.update(_take_real_profile_note(route_key))
-    result.update(cloud_fallback)
-    stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
+    result.update(extra or {})
+    stderr = redact_sensitive_text((stderr or "").strip(), force=True)
     if len(stderr) > _STDERR_CAP_CHARS:
         stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
     if stderr:
         result["stderr"] = stderr
-    screenshot = _find_screenshot(proc.stdout, started)
     if screenshot:
         result["screenshot_path"] = screenshot
         native = _native_screenshot_result(result, screenshot)
         if native is not None:
             return native
     return tool_result(result)
+
+
+def _timeout_message(timeout: int) -> str:
+    return (f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
+            "effect, and the daemon may still be working. Check the page for confirmation; an unchanged page "
+            "does not prove failure. Do not repeat an action that could have a second effect while its outcome is unknown. For "
+            f"longer work use a larger timeout_s (max {_MAX_TIMEOUT_S}), or split it into several calls that "
+            "append to workspace files — anything already written to the workspace is preserved.")
+
+
+def _browser_exec_in_sandbox(code: str, verdict: _CodeUrlVerdict, session: str, timeout_s: Any,
+                             task_id: Optional[str], local: bool, conversation: Optional[str]):
+    """browser_exec with ``browser.harness_placement: sandbox``: the harness runs inside the terminal sandbox,
+    next to the sandbox's browser (browser/harness_sandbox.py). Never falls back to the host harness."""
+    from browser.session import run_fenced  # health: allow PLC0415 -- looked up per call, as on the host path
+    from tools.registry import tool_result  # health: allow PLC0415 -- same lazy registry import as browser_exec
+    if session and not _SESSION_RE.match(session):
+        return tool_error(_invalid_session_name(session))
+    if verdict.blocked:
+        return tool_error(verdict.blocked)
+    try:
+        refusal = harness_sandbox.route_refusal(local, cdp_env_set=_has_cdp_env(build_browser_env()))
+    except Exception as exc:  # health: allow BLE001 -- fail-closed boundary: any lookup failure refuses
+        logger.warning("browser_exec: sandbox placement check failed; refusing", exc_info=True)
+        refusal = f"browser_exec could not confirm the browser runs in the terminal sandbox: {exc}"
+    if refusal:
+        return tool_error(refusal)
+    if refusal := _sandbox_exec_refusal(code):  # after the route: nobody is asked about a call that cannot run
+        return refusal
+    owner: dict = {}
+    if session:
+        code = _OWN_TAB_PREAMBLE + code  # the sandbox browser is shared by every session in the container
+    else:
+        _own_conversation_tab(owner, conversation)
+    cache_key = _backend_cache_key(task_id, session)
+    timeout = _clamp_timeout(timeout_s)
+    started = time.time()
+
+    def dispatch() -> dict[str, Any]:
+        if hard_stop_pending():  # the sandbox, its screen and its browser can take a while to start
+            return {"error_result": tool_error(_STOPPED_BEFORE_START)}
+        ran = harness_sandbox.run(code, info, session=session, task_id=task_id, timeout=timeout,
+                                  launcher_source=inline_launcher(ACTIVATE_NEVER), owner=owner.get("BH_OWNER", ""))
+        if ran["created_targets"]:  # a timed-out or fenced-off call's tabs still need teardown
+            record_session_created_targets(cache_key, ran["created_targets"], cdp_url=ran["cdp_url"])
+        return {"ran": ran}
+
+    try:
+        # The session first: it starts the screen, and the fence only sees a screen that is up. The sandbox's
+        # browser is the one on that screen, so a person who took it over fences every call.
+        info = harness_sandbox.browser_session(cache_key)
+        dispatched = run_fenced(info, dispatch)
+    except Exception as exc:  # health: allow BLE001 -- tool boundary: report, never crash the agent loop
+        if not isinstance(exc, harness_sandbox.SandboxHarnessError):
+            logger.warning("browser_exec: sandbox harness failed", exc_info=True)
+        return tool_error(str(exc))
+    if "ran" not in dispatched:
+        return dispatched.get("error_result") or tool_result(dispatched)
+    ran = dispatched["ran"]
+    if ran.get("timed_out"):
+        return tool_error(_timeout_message(timeout))
+    screenshot = harness_sandbox.copy_screenshot(
+        list(reversed(_IMAGE_PATH_RE.findall(ran["stdout"] or ""))), time.time() - started,
+        Path(get_hermes_home()) / "cache" / "browser-use" / "sandbox-shots")
+    return _exec_result(ran["stdout"], ran["stderr"], ran["returncode"], workspace=ran["workspace"],
+                        session=session, extra={"harness": "sandbox"}, screenshot=screenshot)
 
 
 _HEADER_BASE = (

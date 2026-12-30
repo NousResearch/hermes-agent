@@ -25,6 +25,7 @@ import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
 import { sensitiveFileBlockReason } from './hardening'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
+import { renameTargetTaken } from './plugin-files-ops'
 
 export interface FsIpcDeps {
   hermesHome: string
@@ -283,7 +284,7 @@ export function registerFsIpc({
       return { path: dst }
     }
 
-    if (fs.existsSync(dst)) {
+    if (await renameTargetTaken(src, dst)) {
       throw new Error(`"${name}" already exists`)
     }
 

@@ -166,7 +166,7 @@ export const zhHantChat = {
       '/hatch': '產生新的寵物（開啟寵物產生器）',
       '/learn': '從你描述的任何內容（目錄、URL、此聊天、筆記）學習可重用的技能',
       '/init': '掃描儲存庫並產生或更新 AGENTS.md 專案指引',
-      '/suggestions': '檢視建議的自動化項目（接受或略過）',
+      '/suggestions': '檢視建議的自動化項目',
       '/blueprint': '使用 blueprint 範本設定自動化',
       '/browser': '管理代理瀏覽器 [connect|disconnect|status]',
       '/palette': '開啟模糊搜尋指令面板（也可使用 Ctrl+P）',
@@ -265,6 +265,7 @@ export const zhHantChat = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `子代理更新延遲 · ${seconds} 秒`,
     hideStack: '隱藏狀態面板',
     showStack: '顯示狀態面板',
     agents: '代理',

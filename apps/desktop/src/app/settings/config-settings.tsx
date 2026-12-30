@@ -316,13 +316,13 @@ function ConfigSubpageTabs({
     return null
   }
 
-  const pages = settingsSubpages(`config:${activeSectionId}` as Parameters<typeof settingsSubpages>[0]).filter(
-    page => !emptyPages.has(page.id)
-  )
+  const subpages = settingsSubpages(`config:${activeSectionId}` as Parameters<typeof settingsSubpages>[0])
 
-  if (pages.length < 2) {
+  if (subpages.length < 2) {
     return null
   }
+
+  const pages = subpages.filter(page => !emptyPages.has(page.id))
 
   return (
     <SettingsSubviewTabs

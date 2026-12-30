@@ -34,7 +34,8 @@ import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
-import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
+import { frontNewTab, watchOpen } from '@/store/fronted-chat'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
@@ -139,7 +140,7 @@ import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion
 import { captureDisplayHydration } from './display-hydration'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn, shouldPaintSnapshot } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
-import { applyFreshDraftWorkspace } from './fresh-draft-workspace'
+import { applyFreshDraftWorkspace, settledFreshDraftCwd } from './fresh-draft-workspace'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
@@ -538,7 +539,11 @@ export function useSessionActions({
       try {
         // The draft's folder: a one-shot target wins, Home scope stays detached so a stale
         // live cwd from the last project cannot leak in (#84220), else live cwd, else default.
-        const cwd = resolveFreshDraftCwd()
+        const cwd = await settledFreshDraftCwd()
+
+        if (cwd === null) {
+          return null
+        }
 
         // The EXACT owner for this create: an explicit agent route, else the
         // (registry source, profile) pair the draft was made on. Read ONCE at
@@ -564,6 +569,7 @@ export function useSessionActions({
 
         let created: SessionCreateResponse
         let stored: null | string
+        let filing: Promise<unknown> | undefined
 
         try {
           created = await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
@@ -645,7 +651,7 @@ export function useSessionActions({
           // The row carries the create route's exact owner (backend profile + connection), never
           // the ambient profile — the first turn's routing reads it. See upsertOptimisticSession.
           upsertOptimisticSession(created, stored, null, preview?.trim() || null, null, undefined, capturedRoute)
-          settlePendingProjectAfterCreate(pendingProject, stored)
+          filing = settlePendingProjectAfterCreate(pendingProject, stored)
           // Hold creatingSessionRef until the route lands on `stored` (release
           // effect above). setTimeout(0) raced use-route-resume back onto the
           // previous session (#66057).
@@ -680,6 +686,7 @@ export function useSessionActions({
         }
 
         await applyNewSessionTitle(created.session_id, stored, capturedRoute, requestGateway, createOverrides?.voiceChat)
+        await filing
 
         return created.session_id
       } finally {
@@ -714,8 +721,13 @@ export function useSessionActions({
       // (same contract as createBackendSessionForSend's starting tokens).
       const startingRouteToken = getRouteToken()
       const startingSelectedStoredId = selectedStoredSessionIdRef.current
-      const params = await desktopSessionCreateParams(resolveNewSessionCwd())
-      const created = await createGatewaySession(null, params, requestGateway)
+      // Capture the draft's exact owner ONCE, before the seconds-long create:
+      // reading it again after the round trip could pick up the profile the
+      // create itself moved the window to, and the prompt would then be routed
+      // on a bare/ambient door (HADESK-1362).
+      const capturedRoute = resolveNewChatOwnerRoute()
+      const params = await desktopSessionCreateParams(resolveNewSessionCwd(), capturedRoute)
+      const created = await createGatewaySession(capturedRoute, params, requestGateway)
       const stored = created.stored_session_id
 
       if (!stored) {
@@ -746,7 +758,10 @@ export function useSessionActions({
         markSessionCreatedThisRun(stored)
         runtimeIdByStoredSessionIdRef.current.set(stored, created.session_id)
         ensureSessionState(created.session_id, stored)
-        upsertOptimisticSession(created, stored, null, text.trim())
+        if (capturedRoute) {
+          setSessionOwnerHint(stored, capturedRoute)
+        }
+        upsertOptimisticSession(created, stored, null, text.trim(), null, undefined, capturedRoute)
         // The route's warm resume paints this cached state as-is, so the first
         // user message has to be in it, as a composer send seeds it.
         const firstMessageId = `user-${created.session_id}`
@@ -850,6 +865,7 @@ export function useSessionActions({
       }
     ) => {
       const listed = options?.listed ?? true
+      const watch = watchOpen()
 
       try {
         // A tile anchored at a project path belongs to the profile the project
@@ -1011,14 +1027,9 @@ export function useSessionActions({
           upsertUnlistedSessionOwner(created, stored, capturedRoute)
         }
 
-        settlePendingProjectAfterCreate(pendingProject, stored)
+        void settlePendingProjectAfterCreate(pendingProject, stored)
 
-        // A tile lives in its OWN worktree, so it must not run the full
-        // foreground composer publish. A CENTER tile is the focused surface,
-        // though, and the Files pane still keys off the global `$currentCwd` —
-        // so the right rail kept showing the previous session's tree when a
-        // Project "+" created a session while the main chat was occupied
-        // (#76696). Split/side tiles deliberately stay isolated.
+        // A tile lives in its own worktree: no foreground composer publish.
         const tileOwner = runtimeOwner(capturedRoute, requestedProfile)
         const runtimeInfo = applyRuntimeInfo(created.info, backgroundRuntimeOptions(capturedRoute, requestedProfile))
         updateSessionState(
@@ -1030,12 +1041,15 @@ export function useSessionActions({
         openSessionTile(stored, dir, options?.anchor, options?.before, workspaceScope)
         patchSessionTile(stored, { runtimeId: created.session_id })
 
-        if (dir === 'center' && runtimeInfo?.cwd) {
-          setCurrentCwdTransient(runtimeInfo.cwd)
-          setWorkspaceCwdOwner(stored)
-        }
+        // A CENTER tile is the focused surface, and the Files pane keys off `$currentCwd` (#76696).
+        frontNewTab(watch, () => {
+          if (dir === 'center' && runtimeInfo?.cwd) {
+            setCurrentCwdTransient(runtimeInfo.cwd)
+            setWorkspaceCwdOwner(stored)
+          }
 
-        focusOpenSession(stored, workspaceScope)
+          focusOpenSession(stored, workspaceScope)
+        })
 
         if (listed) {
           broadcastSessionsChanged()

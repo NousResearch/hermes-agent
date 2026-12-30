@@ -10,12 +10,16 @@ contract: when ``body`` is empty, fall back to ``response.text`` (parsing a JSON
 provider error. This is a diagnostic improvement and is platform-agnostic.
 """
 
+import json
+import time
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import openai
 import pytest
 
+from agent.error_classifier import classify_api_error
 from run_agent import AIAgent
 
 
@@ -148,3 +152,65 @@ def test_unread_streaming_response_does_not_crash_and_falls_back_to_exception_me
     summary = AIAgent._summarize_api_error(err)
     assert "HTTP 429" in summary
     assert "Gemini HTTP 429: quota exceeded" in summary
+
+
+def test_google_list_wrapped_error_reads_like_a_plain_one():
+    """Google's OpenAI-compatible endpoint answers ``[{"error": {...}}]``: the user sees the sentence, not
+    the JSON, and a quota error keeps the wait stated past the first 500 characters."""
+    from agent.agent_runtime_helpers import extract_api_error_context
+
+    message = "You exceeded your current quota. " + "* Quota exceeded for metric: requests. " * 15 + "Please retry in 41.5s."
+    body = [{"error": {"code": 429, "message": message, "status": "RESOURCE_EXHAUSTED"}}]
+    request = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+    err = openai.RateLimitError(f"Error code: 429 - {body}", response=httpx.Response(429, json=body, request=request), body=body)
+
+    assert AIAgent._summarize_api_error(err).startswith("HTTP 429: You exceeded your current quota.")
+    err.body = None  # the SDK could not parse it: the response text carries the same list
+    assert AIAgent._summarize_api_error(err).startswith("HTTP 429: You exceeded your current quota.")
+    err.body = body
+    assert classify_api_error(err).message.startswith("You exceeded your current quota.")
+    assert extract_api_error_context(err)["reset_at"] > time.time() + 30
+
+
+@pytest.mark.parametrize("wrap", [lambda e: [{"error": e}], lambda e: {"error": e}], ids=["list", "dict"])
+def test_key_quoted_in_a_provider_error_is_masked_on_every_path(monkeypatch, wrap):
+    """Google names the refused key in its message, here across the 300-character cut."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    key = "AIza" + "Sy" + "Q7" * 16 + "x"
+    message = "p" * 270 + f" Consumer 'api_key:{key}' has been suspended."
+    body = wrap({"code": 403, "message": message, "status": "PERMISSION_DENIED"})
+    err = Exception(f"Error code: 403 - {message}")
+    err.status_code = 403
+    for err.body, text in ((body, ""), (None, json.dumps(body)), (None, "")):
+        err.response = SimpleNamespace(text=text)
+        summary = AIAgent._summarize_api_error(err)
+        assert summary.startswith("HTTP 403") and key[:16] not in summary
+
+
+@pytest.mark.parametrize("raw, reason", [
+    ("Access denied by security policy", "Access denied by security policy"),
+    ('{"type": "error", "error": {"type": "invalid", "message": "image exceeds 8000 pixels"}}', "image exceeds 8000 pixels"),
+    ('[{"error": {"message": "User location is not supported"}}]', "User location is not supported"),
+    # Another account's refusal: no advice about an xAI sign-in the user does not have.
+    ("Your team does not have permission to use model grok-4", "Your team does not have permission to use model grok-4"),
+])
+def test_openrouter_error_names_the_upstream_and_its_reason_on_every_path(monkeypatch, raw, reason):
+    """OpenRouter says "Provider returned error" and keeps who refused, and why, in ``error.metadata``. A key the
+    upstream quotes is masked before the text is cut, wherever the cut falls."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    key = "AIza" + "Sy" + "Q7" * 16 + "x"
+
+    def summaries(raw, name="Azure"):
+        inner = {"message": "Provider returned error", "code": 403, "metadata": {"raw": raw, "provider_name": name}}
+        err: Any = Exception("Error code: 403")
+        err.status_code = 403
+        for err.body, text in ((inner, ""), ({"error": inner}, ""), (None, json.dumps({"error": inner}))):
+            err.response = SimpleNamespace(text=text)
+            yield AIAgent._summarize_api_error(err)
+
+    assert set(summaries(raw)) == {f"HTTP 403: Provider returned error: Azure: {reason}"}
+    for summary in summaries("upstream config\npassword=mysecretvalue123\nend"):
+        assert "mysecretvalue123" not in summary and "\n" not in summary
+    for pad in range(200, 300, 7):
+        for summary in summaries("p" * pad + f" key {key} suspended", name="n" * 50 + f" {key} " + "n" * 500):
+            assert "AIzaSy" not in summary.replace(key[:6] + "...", "") and len(summary) < 400

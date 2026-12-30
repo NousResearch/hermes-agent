@@ -52,6 +52,9 @@ export interface RoutinesCopy {
     runNowHint: string
     viewError: string
     undo: string
+    /** Hides one failed run's alert; `dismissHint` is its tooltip. */
+    dismiss: string
+    dismissHint: string
   }
   sendResultsTo: string
   keptInRuns: string
@@ -207,7 +210,9 @@ const en: RoutinesCopy = {
     runRoutine: 'Run routine',
     runNowHint: 'Run once now. Your schedule stays the same.',
     viewError: 'View error',
-    undo: 'Undo'
+    undo: 'Undo',
+    dismiss: 'Dismiss',
+    dismissHint: 'Hide this failure. The routine and its schedule stay as they are, and a new failure shows here again.'
   },
   sendResultsTo: 'Send results to',
   keptInRuns: 'Kept in Runs only',
@@ -356,7 +361,9 @@ const fr: RoutinesCopy = {
     runRoutine: 'Exécuter la routine',
     runNowHint: 'Exécuter une fois maintenant. L’horaire ne change pas.',
     viewError: 'Voir l’erreur',
-    undo: 'Annuler'
+    undo: 'Annuler',
+    dismiss: 'Ignorer',
+    dismissHint: 'Masquer cet échec. La routine et son horaire ne changent pas, et un nouvel échec s’affichera ici.'
   },
   sendResultsTo: 'Envoyer les résultats à',
   keptInRuns: 'Conservés dans les exécutions uniquement',
@@ -505,7 +512,9 @@ const de: RoutinesCopy = {
     runRoutine: 'Routine ausführen',
     runNowHint: 'Jetzt einmal ausführen. Der Zeitplan bleibt gleich.',
     viewError: 'Fehler ansehen',
-    undo: 'Rückgängig'
+    undo: 'Rückgängig',
+    dismiss: 'Verwerfen',
+    dismissHint: 'Diesen Fehler ausblenden. Routine und Zeitplan bleiben gleich, ein neuer Fehler erscheint wieder hier.'
   },
   sendResultsTo: 'Ergebnisse senden an',
   keptInRuns: 'Nur in den Läufen gespeichert',
@@ -654,7 +663,9 @@ const es: RoutinesCopy = {
     runRoutine: 'Ejecutar rutina',
     runNowHint: 'Ejecutar una vez ahora. Tu horario no cambia.',
     viewError: 'Ver error',
-    undo: 'Deshacer'
+    undo: 'Deshacer',
+    dismiss: 'Descartar',
+    dismissHint: 'Ocultar este fallo. La rutina y su horario no cambian, y un nuevo fallo volverá a aparecer aquí.'
   },
   sendResultsTo: 'Enviar resultados a',
   keptInRuns: 'Solo se guardan en Ejecuciones',
@@ -803,7 +814,9 @@ const ja: RoutinesCopy = {
     runRoutine: 'ルーティンを実行',
     runNowHint: '今すぐ1回実行します。スケジュールは変わりません。',
     viewError: 'エラーを表示',
-    undo: '元に戻す'
+    undo: '元に戻す',
+    dismiss: '閉じる',
+    dismissHint: 'この失敗を非表示にします。ルーティンとスケジュールはそのままで、次に失敗すると再びここに表示されます。'
   },
   sendResultsTo: '結果の送信先',
   keptInRuns: '実行履歴にのみ保存',
@@ -952,7 +965,9 @@ const zh: RoutinesCopy = {
     runRoutine: '运行例行任务',
     runNowHint: '立即运行一次。时间安排保持不变。',
     viewError: '查看错误',
-    undo: '撤销'
+    undo: '撤销',
+    dismiss: '忽略',
+    dismissHint: '隐藏这次失败。例行任务及其时间安排保持不变，再次失败时会重新显示在这里。'
   },
   sendResultsTo: '结果发送至',
   keptInRuns: '仅保存在运行记录中',
@@ -1101,7 +1116,9 @@ const zhHant: RoutinesCopy = {
     runRoutine: '執行例行任務',
     runNowHint: '立即執行一次。時間安排維持不變。',
     viewError: '查看錯誤',
-    undo: '復原'
+    undo: '復原',
+    dismiss: '忽略',
+    dismissHint: '隱藏這次失敗。例行任務及其時間安排維持不變，再次失敗時會重新顯示在這裡。'
   },
   sendResultsTo: '結果傳送至',
   keptInRuns: '僅保存在執行紀錄中',
@@ -1267,7 +1284,9 @@ const ru: RoutinesCopy = {
     runRoutine: 'Запустить задачу',
     runNowHint: 'Запустить один раз сейчас. Расписание не изменится.',
     viewError: 'Открыть ошибку',
-    undo: 'Отменить'
+    undo: 'Отменить',
+    dismiss: 'Скрыть',
+    dismissHint: 'Скрыть эту ошибку. Задача и её расписание не изменятся, а новая ошибка снова появится здесь.'
   },
   sendResultsTo: 'Куда отправлять результаты',
   keptInRuns: 'Только в истории запусков',
@@ -1417,7 +1436,9 @@ const ar: RoutinesCopy = {
     runRoutine: 'تشغيل المهمة الروتينية',
     runNowHint: 'تشغيل مرة واحدة الآن. يبقى جدولك كما هو.',
     viewError: 'عرض الخطأ',
-    undo: 'تراجع'
+    undo: 'تراجع',
+    dismiss: 'تجاهل',
+    dismissHint: 'إخفاء هذا الفشل. تبقى المهمة الروتينية وجدولها كما هما، وسيظهر أي فشل جديد هنا مجددًا.'
   },
   sendResultsTo: 'إرسال النتائج إلى',
   keptInRuns: 'تُحفظ في سجل التشغيل فقط',

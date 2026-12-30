@@ -117,6 +117,10 @@ async def prepare_model(authority, live, payload, prepared):
         authority, live, payload, prepared['snapshot'], current, result)
     if refusal is not None:
         return refusal
+    from gateway.session_policy_refresh import leave_trial_policy
+    session_id = prepared['snapshot']['receipt']['session_id']
+    # A pick off the trial makes a trial chat an ordinary one, so it holds whatever the default becomes.
+    old = await asyncio.to_thread(leave_trial_policy, authority, session_id, old, result) or old
     frozen = old.config()
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
     provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(
@@ -190,7 +194,7 @@ async def prepare_model(authority, live, payload, prepared):
     if key is None or not bound_route_holds(config.get('model'), config, frozen['model'], config):
         policy = replace(policy, credential_ref=None)
         key = None
-    policy = bind_launch_key(authority, prepared['snapshot']['receipt']['session_id'], policy, key,
+    policy = bind_launch_key(authority, session_id, policy, key,
                              config_secrets=secrets)
     return dict(prepared, policy=asdict(policy))
 

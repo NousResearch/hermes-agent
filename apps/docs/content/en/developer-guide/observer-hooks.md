@@ -6,8 +6,8 @@ description: "Read-only telemetry contract for plugins: event families, correlat
 # Hermes Observer Hooks
 
 :::caution[Legacy native API]
-`ctx.register_hook` is deprecated for new Python plugins. Use `@plugin.on(...)` with the [hook targets](./plugins/sdk/hooks.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
-Existing plugins keep loading, and this page documents their API. `llm_http_response` has no SDK target; a plugin that needs it stays on this API.
+`ctx.register_hook` is deprecated for Python plugins. Use `@plugin.on(...)` with the [hook targets](./plugins/sdk/hooks.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin). `llm_http_response` has no SDK target yet; if your plugin needs it, [ask for a seam now](./plugins/sdk-guide.md#outside-the-current-sdk).
 :::
 
 Hermes observer hooks are the read-only telemetry contract for plugins that
@@ -154,7 +154,16 @@ These hooks frame the user turn, not individual provider API attempts:
 
 Common `pre_llm_call` fields include `session_id`, `turn_id`,
 `user_message`, `conversation_history`, `is_first_turn`, `model`, `platform`,
-and `sender_id`.
+and `sender_id`. In a delegated child (`platform="subagent"`), `sender_id` is the
+person who asked for it: the sender of the turn that spawned it, or whoever sent
+`/review`. A child routed to another profile, and every child it starts, reports
+`""`, so one profile's user ID never reaches another profile's plugins. In a chat
+several people share, an automatic turn nobody is known to have asked for (a
+`/goal` or `/loop` step, a Kanban wake, a `/review` result) also reports `""`.
+In a Telegram group that observes unmentioned messages, `sender_id` is the person
+who wrote the message. Once a second person steers or redirects a running turn, it
+belongs to neither: children it starts after that report `""`, while its own
+`pre_llm_call` names the person who opened it.
 
 Common `post_llm_call` fields include `session_id`, `turn_id`,
 `user_message`, `assistant_response`, `conversation_history`, `model`, and
@@ -315,7 +324,9 @@ Subagent hooks describe delegated child-agent work:
 
 `subagent_start` fields include `parent_session_id`, `parent_turn_id`,
 `parent_subagent_id`, `child_session_id`, `child_subagent_id`, `child_role`,
-and `child_goal`.
+`child_goal`, and `sender_id` (the messaging user who asked for the child, or
+`""`). The hook fires in the launching profile, so it keeps the real sender even
+when the child runs in another profile.
 
 `subagent_stop` fields include parent/child session IDs, role/status fields,
 `child_summary`, `duration_ms`, and a metadata-only `tool_call_history`. Each

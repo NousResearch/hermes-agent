@@ -29,7 +29,7 @@ from agent.compaction.assembly import (
     strip_interrupted_tool_tails,
     strip_stale_dangerous_confirmations,
 )
-from agent.context_compressor import ContextCompressor, split_user_originated_turn
+from agent.compaction.context_compressor import ContextCompressor, split_user_originated_turn
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,

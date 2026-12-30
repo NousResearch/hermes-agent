@@ -94,6 +94,7 @@ __all__ = [
     "SpeechAudio",
     "SpeechSettings",
     "StateService",
+    "TaskChoice",
     "ToolsService",
     "Transcript",
     "TranscriptView",
@@ -125,9 +126,11 @@ CURATED_MEMORY_DELIMITER = "\n§\n"
 
 def is_default_soul(text: str) -> bool:
     """Whether *text* is a `SOUL.md` Hermes wrote itself, current or older, that nobody edited."""
-    from hermes_cli.default_soul import DEFAULT_SOUL_MD, _normalize_soul, is_legacy_template_soul
+    from hermes_cli.default_soul import (
+        DEFAULT_SOUL_MD, _normalize_soul, is_legacy_template_soul, is_previous_default_soul)
 
-    return _normalize_soul(text) == _normalize_soul(DEFAULT_SOUL_MD) or is_legacy_template_soul(text)
+    return (_normalize_soul(text) == _normalize_soul(DEFAULT_SOUL_MD) or is_previous_default_soul(text)
+            or is_legacy_template_soul(text))
 
 
 def configure_sqlite(conn: "sqlite3.Connection", *, label: str = "plugin.db") -> str:
@@ -1156,6 +1159,19 @@ class BackendInfo:
     route_keys: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class TaskChoice:
+    """One `delegate_task` per-task field with a fixed set of values, as the model is offered it.
+
+    `parameter` is the field to set, such as `option`. `values` are what it accepts, in the
+    backend's order. `description` is the text the model reads for that field.
+    """
+
+    parameter: str
+    values: tuple[str, ...]
+    description: str = ""
+
+
 class Backends(Protocol):
     """The backend families' selection, and the settings of the plugin's own backends.
 
@@ -1167,7 +1183,7 @@ class Backends(Protocol):
     - `web`: `web.backend` and `web.<name>`
     - `browser`: `browser.cloud_provider` and `browser.<name>`
 
-    `list` and `section` answer for `delegation` only; an unsupported family raises `ValueError`.
+    `list`, `section` and `task_choices` answer for `delegation` only; an unsupported family raises `ValueError`.
     Every write goes to the active profile's config.yaml in one locked transaction and raises
     `PermissionError` on a package-manager-managed install. Outside `delegation`, changing a value
     the administrator pins raises it too. A key Remote Config locks refuses the whole write.
@@ -1202,6 +1218,19 @@ class Backends(Protocol):
 
     def section(self, family: str) -> Mapping[str, Json]:
         """Public routing defaults and only the settings of backends this plugin owns."""
+        ...
+
+    def task_choices(self, family: str = "delegation") -> tuple[TaskChoice, ...]:
+        """The per-task choices a new session's `delegate_task` offers the model, for a plugin's own form.
+
+        Read from the serving profile's current configuration, whichever plugin provides the backend, and
+        never its settings. A running chat keeps the choices its tools were built with. Empty when the
+        selected backend offers none (`default` never does), cannot run here or fails to answer.
+
+        This loads no plugin. A dashboard process may not have loaded the profile's plugins yet: then
+        the answer is empty, and `list` lacks the name `selected` returns. Hermes releases without
+        this call lack the method: check `hasattr(services.backends, "task_choices")`.
+        """
         ...
 
     def config(self, name: str, *, family: str = "delegation") -> Mapping[str, Json]:

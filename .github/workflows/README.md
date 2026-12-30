@@ -47,7 +47,8 @@ PR labeled run-e2e       → label-rerun.yml (reruns CI, Docker, Nix)
 PR comment /preview      → docker-preview.yml (a member's request: build and publish a preview image)
 
 schedule daily 06:41 UTC → canary-release.yml → (release.py dispatches) stable-release.yml
-                                                 └─ track-canary-red job → one `install-e2e-red` tracker issue
+                                                 ├─ track-canary-red job → one `install-e2e-red` tracker issue
+                                                 └─ notify-canary-discord job → one status line in Discord
 
 release.py release       → stable-release.yml ─┬─ ci.yaml (release: true, strict gate)
  (pushes rc.N-vX.Y.Z,                          ├─ docker.yml (release-phase test → publish)
@@ -133,6 +134,7 @@ did not select it. In release mode a skipped required job **fails** the gate
   `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
   stays green and does not go red. `purge-cdn` (CDN77, `CDN77_API_TOKEN` /
   `CDN77_CDN_ID`) warns and exits 0 when unprovisioned, and cannot redden a run.
+  `notify-canary-discord` (`DISCORD_WEBHOOK_URL`) does the same.
 - `ci-review-comment.yml` skips PRs from forks (it needs a write token).
 
 ### Events created by `GITHUB_TOKEN` do not start workflows
@@ -182,6 +184,10 @@ PR checks can use a key before the workflow that names it merges, so a key first
 while protection was off may hold a PR-written snapshot: give the disk a new key (bump
 the `image-vN` segment) rather than trusting it, unless protection was on from its
 first use.
+
+A cached apt layer keeps the Debian packages of the day it was built. `docker.yml` passes
+the ISO week as the `APT_REFRESH` build argument, so the first build of a week installs
+the current packages in the runtime image and later builds that week can reuse its layers.
 
 ---
 
@@ -257,9 +263,9 @@ of every suite that reads it.
 |---|---|---|---|
 | Detect affected areas | inline | always | never |
 | Python tests | `tests.yml` | `python` or `e2e` or `e2e_upgrade` | none of those lanes |
-| ↳ `Run tests (1/6 … 6/6)` | | always inside `tests.yml` | |
-| ↳ `e2e` | | `e2e` lane (release or dispatch) | every PR and every push to `main` |
-| ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch) | every PR and every push |
+| ↳ `Run tests (1/6 … 6/6)` | | always inside `tests.yml` (deselects quarantined `python` entries; slice 1 runs any quarantined tests non-blocking and uploads JUnit flake reports) | |
+| ↳ `e2e` | | `e2e` lane (release or dispatch; deselects quarantined `python` entries and runs any quarantined E2E tests non-blocking) | every PR and every push to `main` |
+| ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch; deselects quarantined `python` entries) | every PR and every push |
 | OS-specific tests | `tests-os.yml` | `python` or `desktop_updater` or `windows_arm64` or `e2e` or `e2e_upgrade` | none of those |
 | ↳ macOS, Windows x64 | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
 | ↳ Windows arm64 | | `windows_arm64` lane (path-gated on PRs; always on for push, dispatch, and release) | PRs outside ARM64 paths |
@@ -278,13 +284,13 @@ of every suite that reads it.
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
 | Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
 | Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) or `desktop_core_deflake` (PR touching 1–6 core specs) | PRs with no eligible specs, more than 6 specs or 300+ changed files; pushes to `main` |
-| ↳ `Desktop core E2E (Linux, 1/10 … 10/10)` | | `e2e_desktop_core` (release or dispatch; one shard for a direct dispatch with selected specs) | PRs and pushes |
+| ↳ `Desktop core E2E (Linux, 1/10 … 10/10)` | | `e2e_desktop_core` (release or dispatch; one shard for a direct dispatch with selected specs; excludes quarantined `desktop-core-e2e` entries from blocking shards, runs them non-blocking on shard 1, and uploads Playwright JSON flake reports) | PRs and pushes |
 | ↳ `Desktop core E2E deflake (Linux)` | | `desktop_core_deflake` (PRs adding, modifying or renaming 1–6 `apps/desktop/e2e/core/*.spec.ts` files; `--repeat-each=5 --retries=0`) | PRs with no eligible specs, more than 6 specs or 300+ changed files; pushes, dispatches and releases |
 | Desktop update E2E | `e2e-desktop-update.yml` | `e2e_desktop_update` (release or dispatch) | PRs and pushes |
 | Desktop perf (advisory) | `desktop-perf.yml` | `e2e_desktop_perf` (release or dispatch). Never required: not in `all-checks-pass`, and its job is `continue-on-error`, so a regression shows red without failing the release's `ci` result. Compares the commit under test with the previous canary/stable tag on the same VM; table in the step summary, JSON + Markdown in the `desktop-perf-<sha>` artifact | PRs and pushes |
 | Docs Site | `docs-site-checks.yml` | `site` | no site change |
 | Repository guards | `repo-guards.yml` (one job) | **always** | never |
-| ↳ No committed infographics / profile archives / case collisions / large blobs / lazy_deps imports / stale icons (steps) | | always | never |
+| ↳ No committed infographics / profile archives / case collisions / large blobs / lazy_deps imports / stale icons / test quarantine manifest & SLA (steps) | | always | never |
 | ↳ Deny unrelated histories (step) | | `pull_request` only | push, dispatch, release |
 | ↳ Check contributors (step) | | `python` or `catalog` | neither |
 | ↳ Check uv.lock (step) | | `uv_lock` | neither lockfile nor pyproject changed |
@@ -374,6 +380,50 @@ gh workflow run ci.yaml --ref my-branch -f strict_acceptance=upd-txn
 To get the Docker and Nix slow lanes on a PR without a dispatch, add the
 `run-e2e` label (see [`label-rerun.yml`](#pr-helpers)). The label does **not**
 turn on the E2E suites. Only a release or a dispatch runs them.
+
+### Test-level flake quarantine and SLA
+
+Known-flaky tests are tracked at the individual test level in
+`scripts/ci/quarantined_tests.json` (CODEOWNERS-reviewed, max TTL **14 days**)
+rather than waiving whole shards:
+
+- **Blocking vs non-blocking split:** `e2e-desktop-core.yml` excludes
+  quarantined `desktop-core-e2e` tests from the blocking shards via
+  `--grep-invert` (`scripts/ci/test_quarantine.py`) and runs them in a
+  `continue-on-error` observation pass on shard 1 so sibling tests stay
+  blocking. Use the full `describe › title` path after `file.spec.ts::` for
+  nested tests, not a title suffix. An explicit `specs` rerun or the PR `deflake`
+  job includes quarantined cases, without starting the observation pass. A blocking
+  `--last-failed` retry writes a separate JSON report so both attempts count.
+  `tests.yml` (unit slices, Linux `e2e`, and `e2e-upgrade`) and
+  `tests-os.yml` (`os-tests`, `os-tests-win-arm64`, `e2e-windows`) deselect
+  quarantined `python` tests from blocking runs via
+  `HERMES_TEST_QUARANTINE_MODE=exclude`, run matching quarantined tests in a
+  same-host `continue-on-error` pass via `--quarantine-mode only` (zero
+  overhead when no matching entries exist), and upload `flake-report-python-*`
+  JUnit XML telemetry artifacts. Each unit and Linux E2E slice uploads its
+  own report; only slice 1 runs the unsliced observation pass for its suite.
+  The pass runs only when the blocking step
+  (`id: blocking-tests`) ran, so a failed setup step skips it too.
+- **Schema & SLA guard:** `repo-guards.yml` runs
+  `scripts/ci/check_quarantine_manifest.py` on every PR/push/release to enforce
+  the schema, confirm every referenced test file exists, and fail expired
+  entries from `expires_at` on. From that UTC day the guard is red until the entry is
+  renewed or removed; the runner keeps excluding the test meanwhile.
+  An entry names one test: a whole file or class is refused.
+  Validate locally with `just check-quarantine`.
+- **Scope:** quarantine covers `e2e-desktop-core.yml`, `tests.yml` and `tests-os.yml`. `remote-backends.yml`, `bootstrap-installer.yml`,
+  `catalog-tests.yml`, `docker.yml` and the Windows live and install/update
+  workflows still run a quarantined test as blocking.
+- **Flake telemetry watchdog:** `flake-watchdog.yml` runs daily at 08:15 UTC
+  (and on manual dispatch, `dry_run=true` by default) via
+  `python3 -m scripts.ci.flake_watchdog` (`scripts/ci/flake_watchdog/`) to
+  aggregate paginated `flake-report-*` Playwright JSON and pytest JUnit XML
+  artifacts across recent `main`, canary, and release runs, flag newly flaky
+  tests (> 2% flake rate), expired SLAs, and healthy quarantined tests ready to
+  unquarantine, and maintain a single bot-owned rolling `[flake-watchdog]`
+  GitHub issue (verified by author and hidden body marker; auto-close is paused
+  when report collection yields no usable data or fails, or a report is missing).
 
 ---
 
@@ -479,9 +529,9 @@ Security notes:
 - The App key in `trusted-automation` (`APP_PRIVATE_KEY`) carries every permission the App has,
   whatever the token request asks for. `auth` runs no PR code and passes the key only to the
   pinned `actions/create-github-app-token`. Adding Members: Read-only to the App also gives that
-  read to every other workflow's token from that App (`catalog-core-imports.yml`,
-  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `skills-index.yml`,
-  `skills-index-freshness.yml`); the org owner should know this before accepting it.
+  read to every workflow whose token from that App has no `permission-*` limit (`catalog-core-imports.yml`,
+  `catalog-dead-repos.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `sign-pm-inputs.yml`); the org
+  owner should know this before accepting it.
 - Each `auth` and `publish` run records a deployment in `trusted-automation` and
   `container-publish` next to the release deployments; nothing reads them.
 - Required reviewers added later to `container-publish` or `trusted-automation` would hold every
@@ -497,8 +547,8 @@ Security notes:
    repository's GitHub App (the one whose client id is `APP_CLIENT_ID` in `trusted-automation`,
    key `APP_PRIVATE_KEY`) and accepts the updated permissions for the NousResearch installation.
    This is the step that switches `/preview` on: until then every request fails closed in `auth`
-   and nothing is built. Adding the permission also gives every other workflow's token from that
-   App members read.
+   and nothing is built. Adding the permission also gives members read to every other
+   workflow's token from that App that has no `permission-*` limit.
 
 2. **Fork previews**: a member's `/preview <sha>` on a fork PR publishes that fork's commit under
    the official name, `nousresearch/hermes-agent:v<base>-pr<N>-<sha7>`, and anyone can pull it.
@@ -641,6 +691,7 @@ are never proposed automatically; update `plugin-catalog/hermes-language-packs.y
 | Workflow | Schedule (UTC) | Other triggers | What it does |
 |---|---|---|---|
 | `canary-release.yml` | daily 06:41 | dispatch | See [Canary](#canary-releases) |
+| `flake-watchdog.yml` | daily 08:15 | dispatch (`dry_run`, `days`, `threshold`) | Aggregates `flake-report-*` Playwright JSON and pytest JUnit XML artifacts across recent `main`, canary, and release runs; updates one rolling `[flake-watchdog]` issue for newly flaky tests (> 2%), expired quarantine SLAs, and healthy quarantined tests ready to graduate. |
 | `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
 | `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `hermes-assets.nousresearch.com/api/skills-index.json` (the copy clients read first) is more than 26 h stale, missing, contains a retired source, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
 | `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site** and **Deploy Docs (Vercel)**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
@@ -685,6 +736,10 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
   `stable-release.yml`** (a separate run titled `Canary release <tag>`).
   `prune` deletes canaries older than 14 days (GitHub, plus R2 when secrets
   are present, keeping the live canary head and APT pool).
+- **Status:** when the build finishes, `stable-release.yml`'s `notify-canary-discord` job posts
+  one ✅ or ❌ line linking the run to the Discord channel behind the `DISCORD_WEBHOOK_URL` secret
+  (environment `trusted-automation`). A cancelled run posts nothing, and
+  neither does a re-run or retry of a canary already reported: one message per canary.
 - **Manual:** `gh workflow run canary-release.yml` (on `main`).
 
 ### Canary E2E
@@ -881,6 +936,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `docs-site-checks.yml` | Docs Site Checks | R | ci |
 | `e2e-desktop-core.yml` | E2E Desktop core | R | ci |
 | `e2e-desktop-update.yml` | E2E Desktop update | R | ci |
+| `flake-watchdog.yml` | CI Flake Watchdog | cron daily 08:15, dispatch | none |
 | `install-e2e-macos-run.yml` | install-e2e macos leg | R | install-e2e, stable |
 | `install-e2e-red.yml` | Canary E2E red tracker | dispatch | none |
 | `install-e2e-run.yml` | Install & Update E2E (reusable) | R | install-e2e, macos leg |

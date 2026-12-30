@@ -27,7 +27,7 @@ desktop app** (`hermes desktop`) SDK — the `@hermes/plugin-sdk` module and
 its own, unrelated plugin system on `window.__HERMES_PLUGIN_SDK__` with a
 `manifest.json` — documented at
 [Extending the Dashboard](../user-guide/features/extending-the-dashboard.md). Python
-CLI/gateway plugins are documented at [Build a Hermes Plugin](./plugins/index.md).
+CLI/gateway plugins are documented in the [Python SDK guide](./plugins/sdk-guide.md).
 The three do not share code, APIs, or delivery. Only the backend `plugin_api.py`
 namespace (`/api/plugins/<id>`) is shared between the desktop and dashboard SDKs.
 :::
@@ -1332,7 +1332,7 @@ Rules the host enforces so the surface stays safe:
 - First registration wins on a name collision; namespace adventurous names
   with your slug (`myplugin-board`, not `board`).
 
-Core ships one directive as the reference consumer: `::preview{file="…"}`
+Core ships `::preview` as the reference consumer: `::preview{file="…"}`
 renders the workspace HTML file **live inside the message** — a sandboxed
 `srcdoc` iframe with an opaque origin (scripts run and the widget is fully
 interactive; no reach into the app, its storage, or the bridge). The frame
@@ -1346,6 +1346,18 @@ directory fall back to the classic preview card, which
 opens the file only when the user clicks it. Tell the agent about your directive in a skill (that's
 how it learns to emit it).
 
+Core also ships `::setting{key="display.show_reasoning"}`: the Settings row for
+one `config.yaml` key, live in the reply. The directive carries only the key. The
+label, description, control and current value come from the app, read from the
+machine and profile that own that chat, and nothing changes until the user clicks.
+Only everyday switches, numbers and choices from a fixed list the app ships become a
+control. Approvals, security, credentials, URLs, paths, anything that gets run, any
+field that takes typed text, and any provider, engine, model or voice show as a link to
+their Settings page, a key Settings does not have shows as plain text, and an administrator-pinned
+key shows locked. Text your plugin draws with `MessageTextContent` belongs to no chat, so
+the row is a link there unless you pass `owner={{ connectionId, profile }}`, the agent
+that wrote the text.
+
 Previewed widgets can also **talk back**. Inside the frame,
 `window.hermes.send('get-price eth')` (or a declarative
 `<button data-hermes-send="get-price eth">` — no script needed) hands that
@@ -1358,8 +1370,12 @@ throttled to one per second per frame. Nothing is truncated or dropped
 silently: `send()` returns a Promise that resolves `{ ok: true }` once the
 prompt reaches the chat's composer, or `{ ok: false, error }` where `error` is
 `too_long` (with `maxLength`), `throttled` (with `retryAfterMs`), `invalid`,
-or `undelivered` (no visible composer took it). Check it before showing a
-widget as saved.
+`no_user_activity`, or `undelivered` (no visible composer took it). Check it
+before showing a widget as saved. A prompt is taken only within a few seconds
+of a click or key press by the person using the app, and resolves
+`no_user_activity` otherwise. Send from the handler of the click itself: a
+prompt sent on load, from a timer or from a scripted click is refused unless
+the person happens to have just used the app.
 
 ### Tool media renderers — draw the files your own tools produce [#tool-media-renderers]
 
@@ -1422,7 +1438,7 @@ function SoundCard({ file, args, result, sessionId, fallback }) {
 What the host guarantees:
 
 - **Ownership is provenance, never file type.** A claim counts only for tools
-  your package's own code registered: native tools from `ctx.register_tool` in
+  your package's own code registered: native tools from [`@plugin.tool`](./plugins/sdk/plugin.md#plugin-tool) (or the legacy `ctx.register_tool`) in
   the same package's `plugin.yaml` plugin, or the tools of the MCP servers your
   portable package declares (a trailing `*` matches by prefix, e.g.
   `mcp__meshy__*`). The backend reports the exact tool names per package
@@ -2593,8 +2609,8 @@ never auto-import Python. This is a security boundary, not an oversight
 
 A plugin TOOL sometimes needs its desktop half to act and report back (drive an
 embedded editor, read a pane the plugin draws). The Python half calls
-`ctx.request_client(session_id, name, payload, timeout=60)` (see "Asking your
-desktop half" in [Build a Hermes Plugin](./plugins/index.md)); the backend
+`ctx.request_client(session_id, name, payload, timeout=60)` (see [Asking your desktop half](./plugins/index.md#asking-your-desktop-half)), a legacy call the Python SDK
+[does not cover yet](./plugins/sdk-guide.md#outside-the-current-sdk); the backend
 asks the windows viewing that chat **one at a time** with a `plugin.request`
 for **your** plugin, and each routes it to the handler you registered:
 
@@ -2639,7 +2655,9 @@ register(ctx) {
 
 Your backend runs inside the gateway process, so it can push an update to your
 own desktop half over the app's global event stream — the same stream
-`host.onEvent` subscribes to:
+`host.onEvent` subscribes to. A Python SDK plugin calls
+[`services.events.emit("feed.updated", {"count": 3})`](./plugins/sdk/services.md#event-service-emit); start with
+the [Python SDK guide](./plugins/sdk-guide.md). Legacy plugins call:
 
 ```python
 from hermes_cli.plugin_events import broadcast_plugin_event

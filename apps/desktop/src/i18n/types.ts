@@ -55,13 +55,14 @@ import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
 import type { VersionHistoryTranslations } from './types_version_history'
 
-/** The locales compiled into the app (`TRANSLATIONS`). */
+/** The locales whose catalogs the app bundles: English in the boot graph, the
+ *  rest code-split behind `loadBundledCatalog` (`./catalog`). */
 export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
 
 /** Any language id the app can render: a bundled locale, or one a plugin /
  *  the backend registered at runtime (`registerAppLocale`). Lowercase
  *  BCP-47-ish (`pl`, `pt-br`). Resolve strings through the registry, never
- *  by indexing `TRANSLATIONS` directly. */
+ *  by indexing a bundled catalog directly. */
 export type Locale = string
 
 /** One error-card entry: a short title and one plain sentence. Either may
@@ -103,6 +104,8 @@ export type ToolTitleKey =
 
 interface ToolTitleCopy {
   done: string
+  /** The row's title when its own status is an error (never the completed wording). */
+  failed?: string
   pending: string
   pendingAction: string
 }
@@ -596,6 +599,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       scheduleTitleNamed: (session: string) => string
       scheduleEditTitle: string
       scheduleEditTitleNamed: (session: string) => string
+      spendTitle: string
+      spendTitleNamed: (session: string) => string
       allowAction: string
       denyAction: string
       inputTitle: string
@@ -2278,6 +2283,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     steerQueued: string
     stopRequested: string
     requestRejected: string
+    requestUnconfirmed: string
+    steerUnavailable: string
+    stopUnavailable: string
     delegation: (index: number) => string
     workers: (count: number) => string
     workersActive: (count: number) => string
@@ -2421,8 +2429,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     statSessions: string
     statApiCalls: string
     statTokens: string
-    statCost: string
-    actualCost: (cost: string) => string
     loadingUsage: string
     noUsage: (period: number) => string
     retry: string
@@ -3049,7 +3055,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updated: string
       created: string
       tokens: string
-      cost: string
       manual: string
       preview: string
       pr: string
@@ -3122,6 +3127,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     row: {
       pin: string
       unpin: string
+      /** Toast title when a pin the user made never reached the gateway. Classic says "session";
+       *  the redesign overlay replaces it with "chat". */
+      pinFailed: string
+      unpinFailed: string
       markUnread: string
       markRead: string
       unreadFailed: string
@@ -3395,6 +3404,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   } & PortalComposerCopy
 
   statusStack: {
+    rosterDelayed: (seconds: number) => string
     hideStack: string
     showStack: string
     agents: string
@@ -4185,6 +4195,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     saveScopeChanged: string
     diskChangedTitle: string
     diskChangedBody: string
+    diskChangedKeepBoth: string
+    keepBoth: string
     overwrite: string
     discardReload: string
     console: {
@@ -4211,6 +4223,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       embeddedPreviewHint: string
       appFailedToBoot: string
       serverNotFound: string
+      siteSignInTitle: string
+      siteSignInBody: string
+      siteSignInUser: string
+      siteSignInPassword: string
+      siteSignInRetry: string
+      siteSignInSubmit: string
+      certificateTitle: string
+      certificateBody: string
+      certificateLocalBody: string
+      certificateOpenAnyway: string
       remoteLoopback: string
       failedToLoad: string
       tryAgain: string
@@ -4225,11 +4247,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       showConsole: string
       hideDevTools: string
       openDevTools: string
+      zoom: string
+      zoomIn: string
+      zoomOut: string
+      resetZoom: (percent: number) => string
       goBack: string
       goForward: string
       reload: string
       address: string
       addressPlaceholder: string
+      stopLoading: string
+      searchWeb: (text: string) => string
+      recentPages: string
+      clearRecentPages: string
+      removeRecentPage: (page: string) => string
       blankPageBody: string
       finishedRestarting: (message?: string) => string
       failedRestarting: (message: string) => string
@@ -4402,12 +4433,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       processingPrompt: string
       waitingForModel: (model: string) => string
       waitingForResponse: string
-      waitingFirstToken: (model: string) => string
       waitingSlowModel: (model: string) => string
       waitingSlowResponse: string
       stillThinking: string
       reviewingToolOutput: string
       continuingWithModel: (model: string) => string
+      finishingUp: string
       resumeWhenBackgroundDone: (count: number) => string
       thinking: string
       thought: string
@@ -4638,6 +4669,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyPath: string
       failedCalls: (count: number) => string
       notRecordedCalls: (count: number) => string
+      drafting: {
+        browser: string
+        command: string
+        delegate: string
+        edit: string
+        lookup: string
+        other: string
+        page: string
+        search: string
+      }
       skillActivity: {
         loading: string
         loaded: string
@@ -4683,6 +4724,40 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       loadingFullOutput: string
       loadFullOutputFailed: string
       retryLoadFullOutput: string
+      inputLabel: string
+      outputLabel: string
+      noOutput: string
+      copyInput: string
+      inputTruncated: (shown: number, total: number) => string
+      usingIntegration: (service: string) => string
+      usedIntegration: (service: string) => string
+      usedIntegrationsTwo: (first: string, second: string) => string
+      usedIntegrationsMore: (first: string, second: string, extra: number) => string
+      nativeTitles: Record<
+        | 'delegate_task'
+        | 'desktop_project'
+        | 'kanban_attach'
+        | 'kanban_attach_url'
+        | 'kanban_attachments'
+        | 'kanban_block'
+        | 'kanban_comment'
+        | 'kanban_complete'
+        | 'kanban_create'
+        | 'kanban_heartbeat'
+        | 'kanban_link'
+        | 'kanban_list'
+        | 'kanban_request_changes'
+        | 'kanban_request_review'
+        | 'kanban_schedule'
+        | 'kanban_show'
+        | 'kanban_unblock'
+        | 'manage_connections'
+        | 'session_search'
+        | 'skill_manage'
+        | 'skill_view'
+        | 'skills_list',
+        { done: string; pending: string }
+      >
       actions: {
         read: string
         reading: string

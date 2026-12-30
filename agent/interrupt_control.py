@@ -125,6 +125,13 @@ def interrupted_during_api_call_reason(agent) -> str:
     return f"interrupted_during_api_call({issuer})" if issuer else "interrupted_during_api_call"
 
 
+def interrupted_by_system_reason(agent) -> Optional[str]:
+    """Turn exit reason naming the pending interrupt's system producer, or ``None`` for a human stop.
+    Read it before the turn-end settlement clears the interrupt."""
+    issuer = interrupt_issuer(agent)
+    return f"interrupted_by_system({issuer})" if issuer else None
+
+
 def _fence_cancel_before_commit(fence, *, when_in_flight: bool, failure_log: str) -> None:
     """Call ``type(fence).cancel_before_commit(fence)`` when ``commit_in_flight`` matches.
 
@@ -246,7 +253,7 @@ _STEER_STAGE_KEY = "_hermes_steer_stage_id"
 
 
 def _is_row_unpersisted(row: dict) -> bool:
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     return not row.get(_DB_PERSISTED_MARKER)
 
 
@@ -603,6 +610,13 @@ class InterruptControlMixin:
             )
             self._pending_redirect = None
             vars(self).pop("_pending_redirect_parts", None)
+
+        if hard_cancel or tool_interrupt_reason == _REASON_USER_INTERRUPT:  # a new message keeps the pass
+            from agent.compaction.modes.prepared import stop_checkpoint_for_agent
+            try:
+                stop_checkpoint_for_agent(self)
+            except Exception:
+                logger.debug("Failed to stop the background checkpoint request", exc_info=True)
 
         # Codex watches a private interrupt event rather than Hermes' per-thread flag.
         _request_interrupt = _ic_codex_method(self, "request_interrupt")

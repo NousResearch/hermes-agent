@@ -46,7 +46,7 @@ from agent.compaction.modes.prepared import (
 )
 from agent.compaction.session import CompactionOutcome, CompactionReport, CompactionSession, ContextEngineAdapter
 from agent.compaction.stubs import _skill_pruned_marker
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prompt_builder import steer_user_row
 from persistence_assembly import open_persistence, profile_scope

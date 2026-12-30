@@ -41,6 +41,21 @@ def mock_env(monkeypatch):
 class TestSSHBulkUpload:
     """Unit tests for _ssh_bulk_upload — tar pipe mechanics."""
 
+    @pytest.mark.parametrize("remote_path", [
+        "/home/testuser",  # exactly ``..``: no separator after it
+        # ``..\notes.txt`` where relpath uses backslashes
+        pytest.param("/home/testuser/notes.txt", marks=pytest.mark.platforms("windows")),
+    ])
+    def test_remote_path_escaping_base_is_rejected(self, mock_env, tmp_path, remote_path):
+        """A remote path outside the sync base is refused, not staged."""
+        host = tmp_path / "local.txt"
+        host.write_text("x")
+
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
+             patch.object(subprocess, "Popen", side_effect=lambda *a, **k: _mock_proc()), \
+             pytest.raises(RuntimeError, match="escapes sync base"):
+            mock_env._ssh_bulk_upload([(str(host), remote_path)])
+
     def test_mkdir_batched_into_single_call(self, mock_env, tmp_path):
         """All parent directories should be created in one SSH call."""
         # Create test files

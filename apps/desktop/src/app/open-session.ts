@@ -208,10 +208,15 @@ export function openSession(
 
   const popOut = intent === 'window' && canOpenSessionWindow()
 
-  // A separate window has its own caches: the redesign's cross-profile list must
-  // not touch a same-ID local row or tile while opening its other-owner twin
-  // there. Classic marks the row read here first, as main does.
-  if (popOut && $sessionListSpansProfiles.get()) {
+  // A separate window has its own caches, so an open same-ID twin here is no
+  // conflict. The redesign's cross-profile list must not touch that twin's row
+  // or tile either. Classic marks the row read here first, as main does.
+  if (popOut) {
+    if (!$sessionListSpansProfiles.get()) {
+      markSessionRead(storedSessionId)
+      setSessionTileWorkspaceScope(storedSessionId, workspaceScope)
+    }
+
     void openSessionInNewWindow(storedSessionId, { ownerRoute: workspaceScope.ownerRoute })
 
     return
@@ -227,12 +232,6 @@ export function openSession(
   // at focusOpenSession and never clear its unread dot.
   markSessionRead(storedSessionId)
   setSessionTileWorkspaceScope(storedSessionId, workspaceScope)
-
-  if (popOut) {
-    void openSessionInNewWindow(storedSessionId, { ownerRoute: workspaceScope.ownerRoute })
-
-    return
-  }
 
   const botWorkspaceScope = workspaceScope.workspaceMode === 'bots' ? workspaceScope : undefined
 

@@ -150,7 +150,7 @@ export const arChat = {
       '/hatch': 'إنشاء حيوان أليف جديد',
       '/learn': 'تعلم مهارة قابلة لإعادة الاستخدام من المجلدات أو الروابط أو المحادثة أو الملاحظات',
       '/init': 'فحص المستودع لإنشاء تعليمات AGENTS.md أو تحديثها',
-      '/suggestions': 'مراجعة عمليات الأتمتة المقترحة وقبولها أو رفضها',
+      '/suggestions': 'مراجعة عمليات الأتمتة المقترحة',
       '/blueprint': 'إعداد أتمتة من قالب مخطط',
       '/browser': 'إدارة متصفح الوكيل [connect|disconnect|status]',
       '/palette': 'فتح لوحة الأوامر',
@@ -249,6 +249,7 @@ export const arChat = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `تأخرت تحديثات الوكلاء الفرعيين · ${seconds} ث`,
     hideStack: 'إخفاء لوحة الحالة',
     showStack: 'إظهار لوحة الحالة',
     agents: 'الوكلاء',

@@ -81,6 +81,7 @@ tests/fixtures/prompt_surface/** text eol=lf
 /agent/compression_lock_attestation.py linguist-generated=true
 /agent/compression_marker.py linguist-generated=true
 /agent/context_breakdown.py linguist-generated=true
+/agent/context_compressor.py linguist-generated=true
 /agent/context_compressor_handoff_drive.py linguist-generated=true
 /agent/context_compressor_prune.py linguist-generated=true
 /agent/context_compressor_summary.py linguist-generated=true

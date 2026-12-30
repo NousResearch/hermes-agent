@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from agent.file_safety import HOME_CREDENTIAL_DIRS
 from hermes_cli.archive_safe import (
     archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz, write_staged_archive_file)
-from hermes_cli import config_backend as _config_backend, projects_db
+from hermes_cli import config_backend as _config_backend, profiles_run_elsewhere, projects_db
 from hermes_cli.plugin_identity import plugin_working_copies
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, is_proxy_token_path, provider_plugin_snapshot_dir
@@ -1134,6 +1134,7 @@ def _resolve_clone_source(clone_from: Optional[str]) -> Path:
         source_dir = get_profile_dir(clone_from)
     if not source_dir.is_dir():
         raise FileNotFoundError(f"Source profile '{clone_from or 'active'}' does not exist at {source_dir}")
+    profiles_run_elsewhere.require_home_may_move(source_dir, "clone this profile")
     return source_dir
 
 
@@ -2191,12 +2192,11 @@ def rename_profile(old_name: str, new_name: str) -> Path:
     if new_canon == "default":
         raise ValueError("Cannot rename to 'default' — it is reserved.")
     _refuse_rename_without_file_tooling(old_canon)
-    old_dir = get_profile_dir(old_canon)
+    old_canon, old_dir = _existing_profile_dir(old_canon)
     new_dir = get_profile_dir(new_canon)
-    if not old_dir.is_dir():
-        raise _unknown_profile_error(old_canon)
     if new_dir.exists():
         raise _profile_exists_error(new_canon, new_dir)
+    profiles_run_elsewhere.require_rename_allowed(old_dir, new_dir)
 
     # 1. Remove the old name's service even when its gateway is stopped (the unit runs ``--profile <old>``
     # and would crash-loop on the next login or boot), then stop the gateway and the screen holding old paths.

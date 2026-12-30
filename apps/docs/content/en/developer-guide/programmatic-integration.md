@@ -104,7 +104,7 @@ Build on the methods the gateway serves. The methods answered by an older handle
 
 <!-- gateway-methods:end -->
 
-Plugins add `plugin.<plugin_id>.<name>` methods (`ctx.register_rpc`) and session events of type `plugin.<plugin_id>.<event>` (`ctx.emit_to_session`); an owner serving them lists `plugin-rpc-v1` in `runtime.describe`'s `capabilities`. See [plugin RPC methods and session events](./plugins/index.md#talk-to-your-own-frontend-plugin-rpc-methods-and-session-events).
+Plugins add `plugin.<plugin_id>.<name>` methods with [`@plugin.rpc(name)`](./plugins/sdk/plugin.md#plugin-rpc) (start with the [Python SDK guide](./plugins/sdk-guide.md)) and session events of type `plugin.<plugin_id>.<event>` with the legacy `ctx.emit_to_session`, which the SDK [does not cover yet](./plugins/sdk-guide.md#outside-the-current-sdk); an owner serving them lists `plugin-rpc-v1` in `runtime.describe`'s `capabilities`. See [plugin RPC methods and session events (legacy)](./plugins/index.md#talk-to-your-own-frontend-plugin-rpc-methods-and-session-events).
 
 `session.active_list`, `session.activate`, and `session.close` are the live-session controls of a standalone `tui_gateway` process (stdio or its own WebSocket). On the shared gateway, `session.activate` and `session.close` are refused: use `session.resume` and `session.detach`. Use `session.list` for saved conversations.
 
@@ -117,6 +117,10 @@ Within one authenticated gateway, resuming or activating a live session attaches
 ### Model overrides on `session.create`
 
 `session.create` accepts per-session `model` / `provider` overrides. A pair the provider cannot serve (`model: gpt-5.5` with `provider: anthropic`, or with no `provider` when the agent's configured provider is Anthropic) is refused up front with JSON-RPC code `-32602` instead of minting a session whose first turn fails at the provider; `error.data` carries `model`, `provider` and up to five `suggestions` from that provider's catalog, and `error.message` repeats them. The check is offline and only refuses names Hermes knows belong elsewhere: custom endpoints (`custom`, `custom:<name>`), aggregators (OpenRouter, Nous, …), models in the provider's own family that the curated list has not caught up with, and names no catalog lists are all accepted as before.
+
+### Slash commands typed into `prompt.submit`
+
+A local session runs most slash commands a client submits as text (`/undo`, `/compress`, `/retry`, skills, plugin commands) as an ordinary turn. `/new` (`/reset`) and `/branch` (`/fork`), in any form that resolves to them (an alias, a `quick_commands` alias), move the conversation to another session, which cannot happen from inside one of its own turns: the turn answers with the `session.mutate` operation to call instead (`reset` or `branch`) and changes nothing. A destructive command that asks for confirmation (`/undo` under `approvals.destructive_slash_confirm`) is answered by the client's next submit, sent after the prompt appeared: `/approve`, `/always` or `/cancel`, or the same words without the slash. Any other turn in between, a background result included, drops the prompt, so a later "yes" goes to the agent.
 
 ### Rewinding history on `prompt.submit`
 

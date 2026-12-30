@@ -88,7 +88,7 @@ _PRUNE_STR_FILTERS = (
     "source", "title_like", "end_reason", "cwd_prefix", "model_like", "provider",
     "user_id", "chat_id", "chat_type", "branch_like")
 _PRUNE_NUM_FILTERS = (
-    "min_messages", "max_messages", "min_tokens", "max_tokens", "min_cost", "max_cost",
+    "min_messages", "max_messages", "min_tokens", "max_tokens",
     "min_tool_calls", "max_tool_calls")
 
 

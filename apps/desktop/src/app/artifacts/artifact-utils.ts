@@ -51,8 +51,12 @@ export const ARTIFACT_MESSAGE_PAGE_SIZE = 500
 const FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE = 100
 const MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS = 32_000_000
 
-const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
-const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(([^)\s]+)\)/g
+// CommonMark link destination: `<…>` (may contain spaces — how a path like
+// `~/My Pictures/x.png` has to be written) or a bare run with one level of
+// balanced parens, then an optional title. Group 2 = bracketed, 3 = bare.
+const MARKDOWN_DESTINATION = String.raw`\(\s*(?:<([^<>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)`
+const MARKDOWN_IMAGE_RE = new RegExp(String.raw`!\[([^\]]*)\]` + MARKDOWN_DESTINATION, 'g')
+const MARKDOWN_LINK_RE = new RegExp(String.raw`\[([^\]]+)\]` + MARKDOWN_DESTINATION, 'g')
 const URL_RE = /https?:\/\/[^\s<>"')`]+/g
 const PATH_RE = /(^|[\s("'`])((?:\/|~[\\/]|\.\.?[\\/]|\\\\)[^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
 const WINDOWS_PATH_RE = /(^|[\s("'`])([A-Za-z]:[\\/][^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
@@ -263,6 +267,12 @@ export async function artifactImageSrc(value: string, profile?: string, sessionI
 }
 
 function artifactLabel(value: string): string {
+  // `new URL('C:\\x\\y.png')` parses `c:` as a scheme and keeps the
+  // backslashes in pathname, so a Windows path would label as `\x\y.png`.
+  if (isWindowsPath(value)) {
+    return value.split(/[\\/]/).filter(Boolean).pop() || value
+  }
+
   try {
     const url = new URL(value)
     const item = url.pathname.split('/').filter(Boolean).pop()
@@ -336,6 +346,17 @@ function collectStringValues(
   }
 }
 
+/** The string values of parsed tool payloads, one per line: their text without JSON's escapes. */
+function decodedPayloadText(payloads: unknown[]): string {
+  const values: string[] = []
+
+  for (const payload of payloads) {
+    collectStringValues(payload, '', value => values.push(value))
+  }
+
+  return values.join('\n')
+}
+
 /** Whether the line holding `text[index]` announces a creation before that point. */
 function createdAt(text: string, index: number): boolean {
   return CREATION_CUE_RE.test(text.slice(text.lastIndexOf('\n', index - 1) + 1, index))
@@ -351,7 +372,7 @@ function collectMarkdownLinks(text: string, pushValue: PushValue, produced: bool
       continue
     }
 
-    const href = match[2] || ''
+    const href = match[2] || match[3] || ''
     const value = decodeMediaHrefValue(href)
     const delivered = value !== href || /^https?:\/\//i.test(value)
 
@@ -368,7 +389,7 @@ function collectArtifactsFromText(text: string, pushValue: PushValue, produced =
   collectMediaValues(text, pushValue)
 
   for (const match of text.matchAll(MARKDOWN_IMAGE_RE)) {
-    pushValue(match[2] || '')
+    pushValue(match[2] || match[3] || '')
   }
 
   collectMarkdownLinks(text, pushValue, produced)
@@ -456,9 +477,11 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
   const payloads = parseToolPayloads(text)
 
   // A terminal result that parses is read field by field below: its raw JSON would put key names
-  // (`"output": "/x/notes.md"`) in front of every path as if they were prose.
+  // (`"output": "/x/notes.md"`) in front of every path as if they were prose. A producer's report
+  // that parses is scanned as its decoded strings: raw JSON doubles every backslash, and that
+  // spelling of a Windows path would be the one the row keeps and copies (#175973).
   if (text && (producerTool || (terminalTool && payloads.length === 0))) {
-    collectArtifactsFromText(text, pushValue, producerTool)
+    collectArtifactsFromText(payloads.length ? decodedPayloadText(payloads) : text, pushValue, producerTool)
   }
 
   if (name === 'browser_vision' && text) {

@@ -1350,6 +1350,8 @@ class OpenAICompatRoutesMixin:
                     finish_chunk["error"] = error
                 finish_chunk["hermes"] = _hermes_extras(
                     outcome, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason)
+                # Distinguish a single streamed answer from the one-frame fallback above.
+                finish_chunk["hermes"]["content_streamed"] = content_sent
             await response.write(_sse_frame(finish_chunk))
             await response.write(b"data: [DONE]\n\n")
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):

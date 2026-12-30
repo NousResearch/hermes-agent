@@ -61,7 +61,8 @@ class ProxyStreamEnding:
         if finish in ("error", "cancelled"):
             message = error.get("message") if isinstance(error, dict) else error
             self.cause = str(message or f"no details sent (finish_reason={finish})")
-            self.from_hermes = "hermes" in frame
+            extra = frame.get("hermes")
+            self.from_hermes = "hermes" in frame and not (isinstance(extra, dict) and extra.get("content_streamed") is True)
 
     def settle(self, text: str, cut_off: str, proxy: str) -> dict[str, Any]:
         """Log the cause for the operator and return the turn result's ``proxy_error`` and, when the stream

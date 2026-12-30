@@ -474,7 +474,8 @@ class StreamDeliveryMixin:
             text = _feed_handoff_hold(self, scrubber.feed(text) if scrubber is not None else sanitize_context(text))
             # Only strip leading newlines on the first delta — mid-stream "\n" is legitimate markdown.
             # Check the parts list, not the joined property (joining per token copies the whole reply).
-            if not prepended_break and not getattr(self, "_streamed_assistant_text_parts", None):
+            if (not prepended_break and not getattr(self, "_streamed_assistant_text_parts", None)
+                    and not getattr(self, "_unshown_answer_parts", None)):
                 text = text.lstrip("\n")
         if not text:
             return

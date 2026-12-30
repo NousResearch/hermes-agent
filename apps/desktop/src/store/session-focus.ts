@@ -9,13 +9,12 @@ import {
   $layoutTree,
   $narrowViewport,
   displayedPaneInGroup,
-  isPaneVisible,
-  noteActiveTreeGroup,
-  revealTreePane
+  isPaneVisible
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 
+import { frontPane } from './fronted-chat'
 import { $selectedStoredSessionId, $sessions, lineageAliases } from './session'
 import { $portalShell } from './shell-variant'
 import { isRegisteredToolPanelPane } from './tool-panel-panes'
@@ -251,10 +250,7 @@ export function frontMainIfSelected(storedSessionId: string): boolean {
     return false
   }
 
-  revealTreePane('workspace')
-  noteActiveTreeGroup(null)
-
-  return true
+  return frontPane('workspace')
 }
 
 /** Portal shares ONE visible canvas between the workspace chat and its tiles: opening a Bot Chat

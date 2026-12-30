@@ -55,6 +55,12 @@ _PLAIN_UNBRACKETED_PREFIXES = (
     # The unbracketed runtime notices too (``Cronjob Response: ``): a bracketed one needs no entry,
     # since a row opening with ``[`` already fails the plain fast path.
 ) + tuple(prefix.lower().strip() for prefix in EXTRA_RUNTIME_USER_PREFIXES if not prefix.startswith("["))
+_PLAIN_UNBRACKETED_PREFIX_RE = re.compile(
+    r"^(?:"
+    + "|".join(r"\s+".join(re.escape(w) for w in p.split()) for p in _PLAIN_UNBRACKETED_PREFIXES)
+    + r")(?:\s|$)",
+    re.IGNORECASE,
+)
 _ASCII_WS_CHARS = " \t\n\r\x0b\x0c"
 _SQL_WS = "char(9,10,11,12,13,32)"
 _SQL_LEAD = f"LTRIM(m.content, {_SQL_WS})"
@@ -99,8 +105,7 @@ def _is_plain_eligible_user_row(row) -> bool:
     first = ord(lead[0])
     if first < 33 or first > 126 or lead[0] == "[":
         return False
-    folded = " ".join(lead.split(None, 5)[:5]).lower()
-    if any(folded == p or folded.startswith(p + " ") for p in _PLAIN_UNBRACKETED_PREFIXES):
+    if _PLAIN_UNBRACKETED_PREFIX_RE.match(lead):
         return False
     return _MERGED_SUMMARY_DELIMITER not in content
 
@@ -254,10 +259,13 @@ def _lineage_read(db, session_id, read):
     snapshot). With a pooled reader every statement shares ONE read snapshot. Without one (the web routes'
     read-only store) nothing can be pinned, since a nested read takes the store's lock again, so each read
     is its own: the display list is still one transaction, and the jump page checks its own rows."""
-    if len(_resume_lineage_ids(db, session_id, display=True)) < 2:
+    initial = _resume_lineage_ids(db, session_id, display=True)
+    if len(initial) < 2:
         return None
-    with db.transcript_read_snapshot():
-        lineage = _resume_lineage_ids(db, session_id, display=True)
+    with db.transcript_read_snapshot() as snap:
+        # Only re-walk inside a pinned snapshot so every statement shares that generation;
+        # an unpinned read-only holder already did its own single-hop walk.
+        lineage = _resume_lineage_ids(db, session_id, display=True) if snap.pinned else initial
         return (read(lineage),) if len(lineage) > 1 else None
 
 

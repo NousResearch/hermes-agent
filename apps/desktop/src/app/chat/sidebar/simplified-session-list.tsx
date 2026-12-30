@@ -472,8 +472,14 @@ function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
   )
 }
 
-function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
+/** A chat with no date (an older gateway's) has no age to show, and `toISOString` throws on it. */
+function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute?: string; age: string; iso?: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
+
+  if (Number.isNaN(timestamp.getTime())) {
+    return { age: '' }
+  }
+
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
   const age = unit === 'second' ? t.sidebar.row.ageNow : `${value}${units[unit]}`
@@ -569,7 +575,7 @@ function SessionRowTrailingMeta({
       {live ? (
         label
       ) : (
-        <time aria-label={`${age}, ${absolute}`} dateTime={iso} title={absolute}>
+        <time aria-label={absolute && `${age}, ${absolute}`} dateTime={iso} title={absolute}>
           {label}
         </time>
       )}

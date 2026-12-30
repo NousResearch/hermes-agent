@@ -3633,6 +3633,7 @@ export const deOverrides = {
     importProfile: 'Profil importieren…',
     exportProfile: 'Profil exportieren…',
     imported: 'Profil importiert',
+    importLeftOut: 'Nicht aus der geteilten config.yaml übernommen (bei Bedarf selbst setzen)',
     exported: 'Profil exportiert',
     failedImport: 'Profil konnte nicht importiert werden',
     failedExport: 'Profil konnte nicht exportiert werden',
@@ -6017,6 +6018,7 @@ export const deOverrides = {
         },
         image_generate: {
           done: 'Bild generiert',
+          failed: 'Bild konnte nicht erzeugt werden',
           pending: 'Generiert Bild',
           pendingAction: 'Generiert'
         },

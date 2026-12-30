@@ -205,6 +205,7 @@ const TOOL_META: Record<ToolTitleKey, ToolMetaSpec> = {
     tone: 'terminal'
   },
   image_generate: {
+    failedKey: 'assistant.tool.titles.image_generate.failed',
     icon: 'file-media',
     tone: 'image'
   },
@@ -278,6 +279,7 @@ function toolMeta(name: string): ToolMeta {
 
     return {
       done: translateNow(`assistant.tool.titles.${name}.done`),
+      failed: meta.failedKey ? translateNow(meta.failedKey) : undefined,
       pending: translateNow(`assistant.tool.titles.${name}.pending`),
       pendingAction: translateNow(`assistant.tool.titles.${name}.pendingAction`),
       icon: meta.icon,

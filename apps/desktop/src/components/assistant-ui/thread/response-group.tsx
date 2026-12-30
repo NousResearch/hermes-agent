@@ -581,7 +581,8 @@ function TurnWorkSection({
     const opened = new Set(lines.filter((_, index) => open[index] === '1').map(line => line.run))
 
     for (const run of folds.flatMap(fold => fold.runs)) {
-      for (const [id, at] of Object.entries(run.notes)) {
+      // A run without calls has no line, so what was written in it is not a line's note.
+      for (const [id, at] of Object.entries(run.calls ? run.notes : {})) {
         ;(notes[id] ??= []).push(...at)
       }
 

@@ -23,7 +23,7 @@ import {
   untombstoneSessions
 } from '@/store/session-removal'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
-import { closeSessionTile, dropSessionState } from '@/store/session-states'
+import { closeSessionTile, closeTileInOtherWindows, dropSessionState } from '@/store/session-states'
 import { forgetSessionUnread } from '@/store/session-unread'
 import { $archivedSessions, chatIsArchived, reloadOpenArchivedView } from '@/store/sidebar-archive'
 
@@ -283,6 +283,7 @@ export function useArchiveActions({
         forgetSessionUnread(archivedIds, profile)
         // An archived session is hidden from the sidebar; its tile must go too.
         closeArchivedTile(storedSessionId, kept, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current)
+        closeTileInOtherWindows(storedSessionId, archiveRoute ?? profile)
 
         // Keep the archived chat restoreable for a beat: the toast's Undo and
         // ⌘Z both pop this entry and run the ordinary unarchive path. The

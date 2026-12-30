@@ -806,6 +806,7 @@ gateway:
     stopped_before_finishing: "⚠️ Ek moes stop voordat ek klaar was{reason}. Gebruik /retry om weer te probeer, of /compress as hierdie gesprek baie lank geword het."
     no_response: "⚠️ Verwerking is voltooi, maar geen antwoord is gegenereer nie. Dit kan 'n tydelike fout wees — probeer jou boodskap weer stuur."
     previous_turn_cleanup: "⚠️ Jou boodskap is nie verwerk nie (die vorige beurt was nog besig om opgeruim te word). Stuur dit asseblief weer."
+    public_run_failed: "⚠️ Hierdie outomatiese lopie het misluk voordat dit kon klaarmaak. Wie ook al hierdie bot bedryf, kan die oorsaak in sy gateway-log vind."
     unexpected_silence: "⚠️ Die model het slegs 'n stilte-merker teruggestuur vir 'n boodskap wat 'n antwoord nodig gehad het. Probeer weer of herformuleer."
     empty_response_model_label: "Die model"
     empty_response_final: "{model} het hierdie keer geen finale antwoord gelewer nie, selfs na herpogings. Stuur `continue` om weer te probeer, of verander modelle met /model."
@@ -2195,8 +2196,9 @@ cli:
     approval_view: "Wys volledige opdrag"
     approval_title: "⚠️  Gevaarlike Opdrag"
     approval_choose_full: "… (kies {label})"
-    approval_command_truncated: "… (opdrag afgekap — gebruik /logs of /debug vir die volle teks)"
+    approval_command_truncated: "… (opdrag afgekap — volle teks hierbo gedruk)"
     approval_description_truncated: "… (beskrywing afgekap)"
+    approval_description_printed_above: "… (beskrywing afgekap — volle teks hierbo gedruk)"
     approval_schedule_truncated: "… (volledige taak hierbo gedruk)"
     approval_title_schedule: "⏰  Skeduleer hierdie taak?"
     approval_title_schedule_batch: "⏰  Skeduleer hierdie take?"
@@ -2991,6 +2993,7 @@ cli:
     import:
       usage: "Gebruik: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Profiel '{name}' ingevoer by {path}"
+      left_out: "Nie uit die gedeelde config.yaml oorgeneem nie (stel dit self in as jy dit nodig het): {settings}"
       wrapper_created: "Omhulsel geskep: {path}"
       use_it: "Gebruik dit: hermes -p {name}"
     stop:

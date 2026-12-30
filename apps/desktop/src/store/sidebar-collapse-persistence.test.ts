@@ -21,6 +21,7 @@ const reload = () => vi.resetModules() // fresh modules; localStorage is the car
 describe('sidebar collapse persistence', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     // Pins the classic shell, whose layout keeps the keys asserted here.
     window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
     vi.resetModules()
@@ -55,6 +56,7 @@ describe('sidebar collapse persistence', () => {
   it('explicit open restores hidden strip tabs and minimized groups only on that physical side', async () => {
     for (const flipped of [false, true]) {
       window.localStorage.clear()
+      window.sessionStorage.clear()
       // Pins the classic shell, whose layout keeps the keys asserted here.
       window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
       reload()
@@ -108,6 +110,7 @@ describe('sidebar collapse persistence', () => {
   it('recovers the minimized physical side after reload without changing its active tab', async () => {
     for (const flipped of [false, true]) {
       window.localStorage.clear()
+      window.sessionStorage.clear()
       // Pins the classic shell, whose layout keeps the keys asserted here.
       window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
       reload()

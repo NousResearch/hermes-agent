@@ -697,7 +697,7 @@ function ToolEntry({ part }: ToolEntryProps) {
     () => toolServiceSubject(toolName, innerToolName, mcpServerLogos),
     [innerToolName, mcpServerLogos, toolName]
   )
-  const inlineDiff = inlineDiffFromResult(toolResultRecord(stablePart))
+  const inlineDiff = useMemo(() => inlineDiffFromResult(toolResultRecord(stablePart)), [stablePart])
   const isFileEdit = useIsDrawnFileEdit(toolName)
   // A file edit showing its inline diff is the deliverable, not activity: it
   // keeps its own disclosure namespace so the next step never retracts it and a
@@ -804,10 +804,10 @@ function ToolEntry({ part }: ToolEntryProps) {
   // what's painted, so the row's Copy button still yields the full output.
   // When the row still holds a server-truncated preview, Copy fetches the full
   // row on demand so the user never copies a clipped snippet.
-  const copyAction = useMemo(() => toolCopyPayload(stablePart, view), [stablePart, view])
+  const copyAction = useMemo(() => (open ? toolCopyPayload(stablePart, view) : { label: '', text: '' }), [open, stablePart, view])
   const copyText = useMemo(
-    () => preview.resolveCopyText(stablePart, copyAction.text),
-    [copyAction.text, preview, stablePart]
+    () => (open ? preview.resolveCopyText(stablePart, copyAction.text) : () => Promise.resolve('')),
+    [copyAction.text, open, preview, stablePart]
   )
 
   const diffStats = useMemo(

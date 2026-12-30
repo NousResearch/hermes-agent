@@ -56,6 +56,7 @@ import {
 } from '@/components/pane-shell/tree/store'
 import type { EngineZone, ZoneRect } from '@/components/pane-shell/tree/zones-engine'
 import { translateNow } from '@/i18n'
+import { enterPane } from '@/store/fronted-chat'
 import { $pinnedSessionIds, pinSession } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { requestFreshSession } from '@/store/profile'
@@ -411,7 +412,7 @@ export function startSessionDrag(
         const dropped = tree && $portalShell.get() && findGroupOfPane(tree, pane)
 
         if (dropped) {
-          noteActiveTreeGroup(dropped.id)
+          enterPane(dropped.id, pane)
         }
 
         // Dragging MAIN's own tab out is a MOVE. A session lives in exactly one

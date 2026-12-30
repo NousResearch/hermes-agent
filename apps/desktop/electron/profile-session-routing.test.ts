@@ -41,6 +41,7 @@ test('remote session routing includes the mutation snapshot and session reads, n
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/messages'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/mutation-snapshot'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/timeline'), true)
+  assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/library-items'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/messages/around'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/messages/42'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/export'), false)

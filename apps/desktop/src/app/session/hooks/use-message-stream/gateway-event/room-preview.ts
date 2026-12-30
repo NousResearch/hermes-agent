@@ -1,6 +1,6 @@
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
-import { closeAgentPreview, closeRightRailTab, openPreview, previewTabsFor, renderedHtmlTarget } from '@/store/preview'
+import { closeAgentPreview, closeRightRailTab, openAgentPreview, previewTabsFor, renderedHtmlTarget } from '@/store/preview'
 import { roomMemberIsInFront } from '@/store/room-views'
 import { previewScopeForRuntime } from '@/store/session-states'
 
@@ -16,7 +16,7 @@ async function openTab(sessionId: string, target: string, cwd: string, label: st
   const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url) : resolved.url
   const named = label || (url === resolved.url ? '' : resolved.label || target)
 
-  openPreview(
+  openAgentPreview(
     renderedHtmlTarget({ ...resolved, ...(named && { label: named }), url }),
     sessionId,
     // With the group chat in front this is the open the user is watching for; behind another tab it only

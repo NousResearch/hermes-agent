@@ -180,11 +180,12 @@ export interface DesktopCommandSpec {
    *  outlives the space after the name (`options` commands always do). */
   picksArgument?: boolean
   /**
-   * Subcommands (first argument token) the desktop may forward when the
-   * command is exec-routed. Absent = the whole family is allowed. Registry
-   * commands declare this as `desktop_subcommands` so a desktop-relevant
-   * review slice can be exposed without widening CLI-hub mutations
-   * (e.g. `/skills install`).
+   * Argument forms the desktop may forward when the command is exec-routed:
+   * subcommands (first argument token), where `''` is the bare command itself.
+   * Absent = every form is allowed. Registry commands declare this as
+   * `desktop_subcommands` so a desktop-relevant review slice can be exposed
+   * without widening CLI-hub mutations (e.g. `/skills install`), and so a
+   * bare-only read (`/suggestions`) keeps the command and hides its verbs.
    */
   desktopSubcommands?: readonly string[]
 }
@@ -654,7 +655,8 @@ function asSubcommandList(value: unknown): readonly string[] | undefined {
     return undefined
   }
 
-  return value.filter((sub): sub is string => typeof sub === 'string' && sub.trim() !== '')
+  // Trimmed, but kept: `''` is the bare form's own first token, not noise.
+  return value.filter((sub): sub is string => typeof sub === 'string').map(sub => sub.trim())
 }
 
 function isAliasCommand(command: string): boolean {
@@ -697,18 +699,18 @@ export function resolveDesktopCommand(command: string): DesktopCommandSpec | nul
   return local ?? catalog
 }
 
-/** Subcommands the desktop may forward for *command*; null = unrestricted. */
+/** Argument forms the desktop may forward for *command*; null = unrestricted. */
 export function desktopSubcommandAllowlist(command: string): readonly string[] | null {
   return resolveDesktopCommand(command)?.desktopSubcommands ?? null
 }
 
 /**
- * Execution gate for exec-routed commands whose spec narrows the family to a
- * subcommand allowlist (see `desktop_subcommands` on the Python registry).
- * The first argument token must name an allowed subcommand — anything else
- * (including a bare command, which the CLI would answer with its interactive
- * hub) stays off the desktop exec path. Returns the message to render instead
- * of forwarding, or null when the command may run.
+ * Execution gate for exec-routed commands whose spec narrows the family to an
+ * argument allowlist (see `desktop_subcommands` on the Python registry). The
+ * first argument token must be an allowed form; `''` in the list allows the
+ * bare command itself. Anything else — including a bare command the CLI would
+ * answer with its interactive hub — stays off the desktop exec path. Returns
+ * the message to render instead of forwarding, or null when the command may run.
  */
 export function desktopSubcommandUnavailableMessage(command: string, arg: string): string | null {
   const allowed = desktopSubcommandAllowlist(command)
@@ -718,22 +720,28 @@ export function desktopSubcommandUnavailableMessage(command: string, arg: string
   }
 
   const display = command.trim().startsWith('/') ? command.trim() : `/${command.trim()}`
-
-  if (allowed.length === 0) {
-    return `${display} is not available in the desktop app — use the terminal for it.`
-  }
-
+  // `''` is the bare form itself: never a subcommand to name or list.
+  const subcommands = allowed.filter(sub => sub !== '')
   const first = arg.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
 
   if (!first) {
-    return `${display} needs a subcommand here: ${allowed.join(', ')}.`
+    if (allowed.includes('')) {
+      return null
+    }
+
+    return subcommands.length
+      ? `${display} needs a subcommand here: ${subcommands.join(', ')}.`
+      : `${display} is not available in the desktop app — use the terminal for it.`
   }
 
-  if (!allowed.some(sub => sub.toLowerCase() === first)) {
-    return `${display} ${first} is not available in the desktop app — use the terminal for it. Available here: ${allowed.join(', ')}.`
+  if (subcommands.some(sub => sub.toLowerCase() === first)) {
+    return null
   }
 
-  return null
+  return (
+    `${display} ${first} is not available in the desktop app — use the terminal for it.` +
+    (subcommands.length ? ` Available here: ${subcommands.join(', ')}.` : '')
+  )
 }
 
 /**

@@ -68,11 +68,12 @@ class CommandDef:
     argument_mode: str | None = None  # desktop composer: options|text|mixed; None inferred
     # Desktop availability: None = offered; "hidden" = runs but out of the popover; else a reason.
     desktop: str | None = None
-    # Desktop subcommand scope.  When set, the desktop surface only offers
+    # Desktop argument forms.  When set, the desktop surface only offers
     # (completion) and forwards (exec) these subcommands — the first argument
-    # token must be one of them.  Use when a command family mixes desktop-
-    # relevant review actions with CLI-hub mutations (e.g. /skills install),
-    # so offering the command doesn't widen the whole family.
+    # token must be one of them.  ``""`` is the bare command itself (no
+    # argument).  Use when a command family mixes desktop-relevant review
+    # actions with CLI-hub mutations (e.g. /skills install), so offering the
+    # command doesn't widen the whole family.
     desktop_subcommands: tuple[str, ...] | None = None
 
     def describe(self) -> str:
@@ -274,7 +275,10 @@ COMMAND_REGISTRY: list[CommandDef] = [
                desktop="terminal"),
     CommandDef("suggestions", "Review suggested automations (accept/dismiss)",
                "Tools & Skills", aliases=("suggest",), args_hint="[accept|dismiss N | catalog]",
-               subcommands=("accept", "dismiss", "catalog", "clear")),
+               subcommands=("accept", "dismiss", "catalog", "clear"),
+               # A local session runs only the bare read: accept/catalog schedule cron jobs
+               # that deliver to a messaging chat. Keep the bare form, hide the rest.
+               desktop_subcommands=("",)),
     CommandDef("blueprint", "Set up an automation from a blueprint template",
                "Tools & Skills", aliases=("bp",), args_hint="[name] [slot=value ...]"),
     CommandDef("curator", "Background skill maintenance (status, run, pin, archive, list-archived)",

@@ -64,6 +64,18 @@ class TestCommandRegistry:
         }
         assert set(skills.desktop_subcommands or ()) <= set(skills.subcommands)
 
+    def test_suggestions_desktop_meta_keeps_only_the_bare_form(self):
+        # A local session runs only the bare /suggestions read; its verbs schedule cron jobs
+        # that deliver to a messaging chat. The desktop keeps the bare form ("") and filters
+        # the refused verbs from its popover.
+        suggestions = resolve_command("suggestions")
+        assert suggestions is not None
+        assert command_desktop_meta(suggestions) == {
+            "argument_mode": "options",
+            "desktop": None,
+            "desktop_subcommands": [""],
+        }
+
     def test_empty_desktop_subcommand_scope_serializes_as_deny_all(self):
         assert command_desktop_meta(
             CommandDef("demo", "Demo", "Session", desktop_subcommands=())

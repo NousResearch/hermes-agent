@@ -139,6 +139,37 @@ describe('desktop slash command curation', () => {
     ])
   })
 
+  it('keeps only the bare /suggestions here while its write verbs stay off the wire', () => {
+    // A shared-gateway local session runs only the bare /suggestions read (its verbs schedule
+    // cron jobs that deliver to a messaging chat), so the registry declares
+    // `desktop_subcommands: [""]`: the bare command stays in the popover, the verbs do not.
+    rememberDesktopCommandsCatalog({
+      canon: { '/suggestions': '/suggestions' },
+      commands: { '/suggestions': { argument_mode: 'options', desktop: null, desktop_subcommands: [''] } }
+    })
+
+    expect(isDesktopSlashSuggestion('/suggestions')).toBe(true)
+    expect(isDesktopSlashCommand('/suggestions')).toBe(true)
+    expect(desktopSubcommandUnavailableMessage('/suggestions', '')).toBeNull()
+    expect(desktopSubcommandUnavailableMessage('/suggestions', '   ')).toBeNull()
+
+    for (const verb of ['accept 1', 'dismiss 1', 'catalog', 'clear']) {
+      expect(desktopSubcommandUnavailableMessage('/suggestions', verb)).toContain('not available in the desktop app')
+    }
+
+    // The argument stage drops every refused verb; the bare command still completes.
+    expect(
+      filterDesktopSubcommandCompletions(
+        '/suggestions ',
+        [{ text: 'accept 1' }, { text: 'dismiss 1' }, { text: 'catalog' }, { text: 'clear' }],
+        { isArgCompletion: true }
+      )
+    ).toEqual([])
+    expect(
+      filterDesktopSubcommandCompletions('/sugg', [{ text: '/suggestions' }], { isArgCompletion: false })
+    ).toEqual([{ text: '/suggestions' }])
+  })
+
   it('groups complete.slash rows by backend kind, not the desktop table', () => {
     // A registry command the table has never heard of is still a command.
     expect(slashCompletionGroup('/refine', 'command')).toBe('Commands')

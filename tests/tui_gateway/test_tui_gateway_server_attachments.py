@@ -122,20 +122,29 @@ def test_image_attach_bytes_rejects_non_image_bytes(monkeypatch, tmp_path, name)
     assert not (tmp_path / "images").exists()
 
 
-def test_image_attach_bytes_accepts_an_image_only_the_decoder_recognises(monkeypatch, tmp_path):
-    """BigTIFF has a signature the magic table does not list; it attached before the check and still does."""
-    import base64
+def _big_tiff():
     import io
     from PIL import Image
-    _attach_bytes_cli(monkeypatch)
-    monkeypatch.setattr(sys.modules["cli"], "_IMAGE_EXTENSIONS", {".tif"})
-    monkeypatch.setattr(server, "_hermes_home", tmp_path)
-    monkeypatch.setitem(server._sessions, "abx8", _session())
     raw = io.BytesIO()
     Image.new("RGB", (2, 2)).save(raw, format="TIFF", big_tiff=True)
+    return raw.getvalue()
+
+
+@pytest.mark.parametrize("name, data", [
+    ("scan.tif", _big_tiff),
+    ("art.svg", lambda: b"<!-- exported --><svg xmlns='http://www.w3.org/2000/svg'/>"),
+    ("art.svg", lambda: b"\xef\xbb\xbf<svg xmlns='http://www.w3.org/2000/svg'/>"),
+], ids=["bigtiff", "svg-comment", "svg-bom"])
+def test_image_attach_bytes_accepts_images_without_a_listed_signature(monkeypatch, tmp_path, name, data):
+    """The signature table does not know these; they attached before the byte check and still do."""
+    import base64
+    _attach_bytes_cli(monkeypatch)
+    monkeypatch.setattr(sys.modules["cli"], "_IMAGE_EXTENSIONS", {".tif", ".svg"})
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    monkeypatch.setitem(server._sessions, "abx8", _session())
 
     resp = server.handle_request({"id": "1", "method": "image.attach_bytes", "params": {
-        "session_id": "abx8", "content_base64": base64.b64encode(raw.getvalue()).decode(), "filename": "scan.tif"}})
+        "session_id": "abx8", "content_base64": base64.b64encode(data()).decode(), "filename": name}})
     assert resp["result"]["attached"] is True
 
 

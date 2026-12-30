@@ -14,7 +14,7 @@ import os
 import secrets
 import stat
 import subprocess
-from typing import Callable, Optional
+from typing import Mapping, Optional
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 # What both write lanes say after a directory target's path.
@@ -102,25 +102,24 @@ def write_refusal(path: str) -> Optional[str]:
     return None
 
 
-def moved_link_target(link: str, moved_to: str, overlay: Callable[[str], Optional[str]]) -> Optional[str]:
-    """The file the symlink ``link`` reaches once it sits at ``moved_to``, or None when ``link`` is no symlink or
-    still reaches the same file. ``overlay`` names a path an earlier operation of the patch changed or removed; it is
-    asked at every hop, before a link that is still on disk is followed."""
-    if not os.path.islink(link):
-        return None
-    seen = set()
-    target = os.path.join(os.path.dirname(moved_to), os.readlink(link))
-    while True:
-        folder, name = os.path.split(target)
-        target = os.path.join(os.path.realpath(folder), name)
-        if key := overlay(target):
-            return key
-        if target in seen or not os.path.islink(target):
+def entry_path(path: str) -> str:
+    """The directory entry ``path`` names: links in its folder are followed, a link at ``path`` itself is not."""
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+def uses_changed_link(path: str, links: Mapping[str, bool]) -> bool:
+    """Whether ``path`` is, lies below, or reaches its file through one of ``links``: the entries where a patch put a
+    link (True) or took one away (False; what the patch puts there next is no longer that link)."""
+    entry = entry_path(path)
+    if entry in links:
+        return links[entry]
+    for _ in range(40):  # Linux follows no more links than this
+        if entry in links or any(placed and entry.startswith(link + os.sep) for link, placed in links.items()):
+            return True
+        if not os.path.islink(entry):
             break
-        seen.add(target)
-        target = os.path.join(os.path.dirname(target), os.readlink(target))
-    target = os.path.realpath(target)
-    return None if target == os.path.realpath(link) else target
+        entry = entry_path(os.path.join(os.path.dirname(entry), os.readlink(entry)))
+    return False
 
 
 def atomic_write(path: str, data: bytes) -> Optional[str]:
@@ -185,4 +184,4 @@ def sha256_of(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
-__all__ = ["DIRECTORY_TARGET_ERROR", "READ_ONLY_TARGET_ERROR", "atomic_write", "moved_link_target", "probe", "read_capped", "sha256_of", "write_refusal"]
+__all__ = ["DIRECTORY_TARGET_ERROR", "READ_ONLY_TARGET_ERROR", "atomic_write", "entry_path", "probe", "read_capped", "sha256_of", "uses_changed_link", "write_refusal"]

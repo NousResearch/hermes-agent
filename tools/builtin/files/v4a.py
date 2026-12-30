@@ -260,7 +260,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     # keyed by _overlay_key so path aliases share one entry.
     pending_content: dict = {}
     removed_paths: set = set()
-    moved_from: dict = {}  # new key -> the path on disk: a moved file keeps its mode, a moved link its text
+    moved_from: dict = {}  # new key -> the path on disk: a moved file keeps its owner and mode
+    links: dict = {}  # native.uses_changed_link: what these reach is only known once the patch has run
 
     def _read_checked(path: str) -> tuple[Optional[str], Optional[str], bool]:
         """(content, error, too_large): too_large means the file exists on disk but is past
@@ -293,31 +294,11 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
             return "exists"
         return None if getattr(r, "not_found", False) else f"could not confirm the path is free — {r.error}"
 
-    def _edited_path(path: str) -> str:
-        """The path whose file an Update of ``path`` edits: a relative link this patch moved reaches another file
-        from its new folder. That file is named as the patch named it, if an earlier operation touched it."""
-        origin = moved_from.get(_overlay_key(path, file_ops))
-        link = _host_path(origin, file_ops) if origin else None
-        if not link:
-            return path
-
-        def overlay(target: str) -> Optional[str]:
-            for key in (*pending_content, *removed_paths):
-                if os.path.join(os.path.realpath(os.path.dirname(key)), os.path.basename(key)) == target:
-                    return key
-            return None
-
-        return native.moved_link_target(link, _host_path(path, file_ops) or path, overlay) or path
-
     def _validate_update(op: PatchOperation) -> None:
         nonlocal real_change_count
-        path = _edited_path(op.file_path)
-        if path != op.file_path and (denied := file_ops.entry_write_denied(path, verb="Write")):
-            errors.append(denied)
-            return
-        key = _overlay_key(path, file_ops)
-        on_disk = moved_from.get(key) or (None if key in pending_content else path)
-        simulated, read_err = _read(path)
+        key = _overlay_key(op.file_path, file_ops)
+        on_disk = moved_from.get(key) or (None if key in pending_content else op.file_path)
+        simulated, read_err = _read(op.file_path)
         if read_err or simulated is None:
             errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
             return
@@ -357,13 +338,23 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                     + _no_match_hint(match_error, search_pattern, simulated))
         pending_content[key] = simulated
 
-    def _remove(path: str) -> None:
+    def _remove(path: str, new_path: Optional[str] = None) -> None:
+        host = _host_path(path, file_ops)
+        if host and (entry := native.entry_path(host)) not in links and os.path.islink(entry):
+            links[entry] = False
+            if new_path:
+                links[native.entry_path(_host_path(new_path, file_ops) or new_path)] = True
         key = _overlay_key(path, file_ops)
         removed_paths.add(key)
         pending_content.pop(key, None)
         moved_from.pop(key, None)
 
     for op in operations:
+        if changed := next((p for p in (op.file_path, op.new_path) if p and links
+                            and native.uses_changed_link(_host_path(p, file_ops) or p, links)), None):
+            errors.append(f"{changed}: this patch moves or deletes a link that this path goes through. "
+                          "Send the move or delete first, then the rest as a second patch.")
+            continue
         if op.operation == OperationType.UPDATE:
             _validate_update(op)
             continue
@@ -395,7 +386,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 if src_key in moved_from or src_key not in pending_content:
                     moved_from[new_key] = moved_from.pop(src_key, op.file_path)
                 pending_content[new_key] = src_content if src_content is not None else ""
-                _remove(op.file_path)
+                _remove(op.file_path, op.new_path)
         elif op.operation == OperationType.ADD:
             # An Add must create a NEW file. If the target already exists, write_file
             # would clobber it with only the patch's '+' lines and report success,

@@ -2197,7 +2197,9 @@ def _require_dashboard_web_deps() -> None:
     A plain missing-package ImportError gets the standard repair guidance; the
     ``DLL load failed ... _ssl`` signature of Windows Smart App Control blocking the
     embedded runtime gets the policy guidance instead, so users stop looping on
-    repair for a block repair can never lift (#63796)."""
+    repair for a block repair can never lift (#63796). A transitive failure caused by
+    a stray module shadowing an installed distribution gets its own report — the
+    repair guidance would send the user after a repair that cannot help."""
     try:
         import fastapi
         import uvicorn
@@ -2205,10 +2207,13 @@ def _require_dashboard_web_deps() -> None:
         from hermes_cli.main_dep_hints import (
             missing_optional_deps_message,
             smart_app_control_block_message,
+            stray_module_collision_message,
         )
 
-        print(smart_app_control_block_message(e) or missing_optional_deps_message(
-            "dashboard", "its web-server packages (fastapi, uvicorn)", "all"))
+        print(smart_app_control_block_message(e)
+              or stray_module_collision_message(e)
+              or missing_optional_deps_message(
+                  "dashboard", "its web-server packages (fastapi, uvicorn)", "all"))
         print(f"Details: {e}")
         sys.exit(1)
 

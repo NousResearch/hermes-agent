@@ -620,20 +620,38 @@ def harden_import_path(src_root: str | None = None) -> None:
 
     Hermes ships top-level modules with common names (``utils``, ``proxy``, ``ui``); a
     project with its own ``utils/`` launched from its directory would win the import.
-    The cwd reaches ``sys.path`` as ``""``/``"."`` (script/``-m`` launches) AND as an
-    absolute path (venv activation, PYTHONPATH), so both are handled: relative forms are
-    dropped and the Hermes root is *relocated* to the front, not merely inserted when
-    absent. ``src_root`` defaults to this module's directory (the repo root for every
-    shipped entry point), never an inherited ``HERMES_PYTHON_SRC_ROOT``: a checkout's dev
-    shell exports that, and an install started from it would import the checkout's code.
+    The cwd reaches ``sys.path`` as ``""``/``"."`` (script/``-c`` launches) AND as an
+    absolute path — ``python -m`` puts the working directory itself at ``sys.path[0]``
+    (venv activation and PYTHONPATH add it too) — so every entry that *resolves* to the
+    working directory is dropped, not only the relative placeholders: a stray
+    ``~/email_validator.py`` under a Desktop launch (cwd = home) shadowed the installed
+    distribution and killed the dashboard backend before it could bind. The Hermes root
+    is then *relocated* to the front, which is also what keeps a launch from the checkout
+    itself working once its cwd entry is gone. ``src_root`` defaults to this module's
+    directory (the repo root for every shipped entry point), never an inherited
+    ``HERMES_PYTHON_SRC_ROOT``: a checkout's dev shell exports that, and an install
+    started from it would import the checkout's code.
     """
     _drop_zipapp_launcher_from_sys_path()
     root = src_root or os.path.dirname(os.path.abspath(__file__))
 
-    sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+    root_key = os.path.normcase(os.path.abspath(root))
+    try:
+        cwd_key: str | None = os.path.normcase(os.path.abspath(os.getcwd()))
+    except OSError:  # cwd deleted out from under us: nothing to compare against
+        cwd_key = None
 
-    root_abs = os.path.abspath(root)
-    sys.path[:] = [p for p in sys.path if os.path.abspath(p) != root_abs]
+    def _keep(entry: str) -> bool:
+        if entry in ("", "."):
+            return False
+        key = os.path.normcase(os.path.abspath(entry))
+        if key == root_key:
+            return False  # re-inserted at index 0 below
+        if cwd_key is not None and key == cwd_key:
+            return False
+        return True
+
+    sys.path[:] = [p for p in sys.path if _keep(p)]
     sys.path.insert(0, root)
 
 

@@ -484,7 +484,7 @@ def _reap_disconnected_agent_processes(
     from gateway.run import _reap_gateway_turn_processes
     threading.Thread(
         target=copy_context().run, args=(_reap_gateway_turn_processes, process_task_id, process_baseline),
-        kwargs={"source": source, "is_still_current": is_still_current},
+        kwargs={"source": source, "is_still_current": is_still_current, "home": getattr(agent, "_process_owner_home", "")},
         name=f"api-turn-reaper-{process_task_id[:12]}", daemon=True).start()
 
 

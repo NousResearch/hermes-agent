@@ -547,6 +547,7 @@ class GatewayAgentCacheMixin:
                 kwargs={
                     "source": "gateway_turn_interrupt",
                     "is_still_current": lambda: self._is_session_run_current(session_key, _generation_at_interrupt),
+                    "home": getattr(running_agent, "_process_owner_home", ""),
                 },
                 name=f"gateway-turn-reaper-{_process_task_id[:12]}",
                 daemon=True,

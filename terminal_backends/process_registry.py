@@ -38,7 +38,7 @@ from agent.completion_notices.rendering import (
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
-from terminal_backends.process_owner import conversation_home, started_in_this_profile
+from terminal_backends.process_owner import conversation_home, started_in_profile, started_in_this_profile
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import (
@@ -1171,7 +1171,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             "session_id": session.id,
             "session_key": session.session_key,
             "task_id": session.task_id,
-            "owner_task_id": session.owner_task_id,
+            "owner_task_id": session.owner_task_id, "owner_home": getattr(session, "owner_home", ""),
             **producer_fields(session.sandbox_key),
             "command": session.command,
             **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
@@ -1995,16 +1995,16 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     # string and still reaches them.
     _LIFECYCLE_KILL_SOURCES = frozenset({"kill_all", "gateway_turn_timeout", "agent_close"})
 
-    def kill_started_since(self, task_id: str, baseline_ids, *, source: str) -> int:
+    def kill_started_since(self, task_id: str, baseline_ids, *, source: str, home: str = "") -> int:
         """Kill ``task_id`` processes created after ``baseline_ids``. Output is
         consumed so an abandoned turn can't enqueue a follow-up reviving work the
         timeout deliberately stopped."""
-        return self.kill_all(task_id, exclude_ids=frozenset(baseline_ids or ()), source=source, consume_output=True)
+        return self.kill_all(task_id, exclude_ids=frozenset(baseline_ids or ()), source=source, consume_output=True, home=home)
 
     def kill_all(
         self, task_id: Optional[str] = None, *, exclude_ids: frozenset = frozenset(),
-        source: str = "kill_all", consume_output: bool = False) -> int:
-        """Kill all running processes, optionally only those ``task_id`` spawned (its ``owner_task_id``).
+        source: str = "kill_all", consume_output: bool = False, home: str = "") -> int:
+        """Kill all running processes, optionally only those ``task_id`` spawned (its ``owner_task_id``) in profile ``home``.
         Returns how many it stopped. A session whose systemd scope did not stop is not counted
         (its descendants may live on), and a later sweep retries it even after it finished.
 
@@ -2021,7 +2021,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         with self._lock:
             targets = [
                 s for s in (*self._running.values(), *self._finished.values())
-                if (task_id is None or s.owner_task_id == task_id) and sandbox_visible(s.sandbox_key)
+                if (task_id is None or (s.owner_task_id == task_id and started_in_profile(s, home))) and sandbox_visible(s.sandbox_key)
                 and s.id not in exclude_ids and (not s.exited or s._scope_stop_pending)
                 and not (lifecycle and s.persist_on_release)
             ]

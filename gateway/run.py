@@ -2372,8 +2372,8 @@ _INTERRUPT_REASON_GATEWAY_RESTART = "Gateway restarting"
 
 def _reap_gateway_turn_processes(
     task_id: str, process_baseline, *, source: str,
-    is_still_current: Optional[Callable[[], bool]] = None) -> int:
-    """Reap only background processes created by one abandoned turn.
+    is_still_current: Optional[Callable[[], bool]] = None, home: str = "") -> int:
+    """Reap only background processes created by one abandoned turn (``home``: its agent's ``_process_owner_home``).
     ``task_id`` is session-scoped, so a *replacement* turn can spawn its own process mid-reap;
     ``is_still_current`` lets the caller bail instead of killing it (that turn owns its own baseline)."""
     if not task_id:
@@ -2393,7 +2393,7 @@ def _reap_gateway_turn_processes(
 
     from terminal_backends.process_registry import process_registry
     try:
-        killed = process_registry.kill_started_since(task_id, process_baseline, source=source)
+        killed = process_registry.kill_started_since(task_id, process_baseline, source=source, home=home)
     except Exception:
         # Detached daemon thread: an uncaught exception would only reach threading.excepthook.
         logger.warning(
@@ -2467,7 +2467,7 @@ def _abandon_timed_out_gateway_turn(
     try:
         _reap_gateway_turn_processes(
             task_id, process_baseline, source="gateway_turn_timeout",
-            is_still_current=is_still_current)
+            is_still_current=is_still_current, home=getattr(agent, "_process_owner_home", ""))
     except Exception:
         logger.warning(
             "Failed to reap background processes for timed-out turn %s", task_id, exc_info=True)

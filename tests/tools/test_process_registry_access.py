@@ -578,3 +578,129 @@ def test_background_subagent_belongs_to_the_profile_that_dispatched_it(reg, monk
             assert _status(monkeypatch, seen["session"]) == ["running"]
     finally:
         reg.kill_process(seen["session"].id)
+
+
+@pytest.fixture()
+def both_named_main(reg, two_profiles):
+    """``{profile: process}``: a conversation called ``main`` in two profiles, each with a running process."""
+    started = {}
+    for name in ("alice", "bob"):
+        with two_profiles(name):
+            started[name] = reg.spawn_local(_WAITS, task_id="main", session_key="main")
+    yield started
+    for sess in started.values():
+        reg.kill_process(sess.id)
+
+
+def _close(agent):
+    from agent.client_lifecycle import ClientLifecycleMixin
+    ClientLifecycleMixin._close_task_resources(agent, "main")
+
+
+def _client_disconnects(agent):
+    from gateway.platforms.api_server import _reap_disconnected_agent_processes
+    _reap_disconnected_agent_processes(agent)
+
+
+def _chat_stops_the_turn(agent):
+    from types import SimpleNamespace
+
+    from gateway.run_agent_cache import GatewayAgentCacheMixin
+    runner = SimpleNamespace(
+        _peek_session_state=lambda key: SimpleNamespace(turn=SimpleNamespace(agent=agent)),
+        _invalidate_session_run_generation=lambda key, reason: 1, _is_session_run_current=lambda key, generation: True)
+    GatewayAgentCacheMixin._interrupt_running_turn(runner, "main", interrupt_reason="stop", invalidation_reason="stop")
+
+
+def _turn_times_out(agent):
+    import threading
+
+    from gateway.run import _abandon_timed_out_gateway_turn
+    _abandon_timed_out_gateway_turn(agent_holder=[agent], task_id="main", process_baseline=frozenset(),
+                                    worker_done=threading.Event(), timeout_fired=threading.Event(),
+                                    cleanup_lock=threading.Lock())
+
+
+def _close_after_a_rebuild(agent):
+    """Changing the session's tools replaces its agent; closing it then still ends the old one's jobs."""
+    import threading
+    from types import SimpleNamespace
+
+    from tui_gateway import server
+    session = {"session_key": "main", "agent": agent, "history": [], "history_lock": threading.Lock(),
+               "history_version": 0}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(server, "_make_agent", lambda *a, **kw: SimpleNamespace(session_id="main"))
+        patch.setattr(server, "_open_profile_session_db", lambda home: None)
+        server._rebuild_session_agent("sid", session)
+    assert session["agent"] is not agent
+    _close(session["agent"])
+
+
+@pytest.mark.parametrize("sweep", [_close, _close_after_a_rebuild, _client_disconnects, _chat_stops_the_turn, _turn_times_out])
+def test_ending_a_conversation_leaves_the_same_named_one_in_another_profile_running(
+        monkeypatch, two_profiles, both_named_main, sweep):
+    """The sweeps run on threads and handlers outside the turn's profile: they still stop the turn's own
+    process, and only that one."""
+    from types import SimpleNamespace
+
+    from agent.turn_context import _bind_turn_identity
+
+    for name in ("cleanup_vm", "cleanup_browser"):
+        monkeypatch.setattr(f"run_agent.{name}", lambda task_id: None)
+    agent = SimpleNamespace(session_id="main", _gateway_turn_process_task_id="main",
+                            _gateway_turn_process_baseline=frozenset(), interrupt=lambda *a, **kw: None)
+    with two_profiles("bob"):
+        _bind_turn_identity(agent, "main", None, None, None, None)
+    sweep(agent)
+    assert both_named_main["bob"]._completion_event.wait(30)
+    assert not both_named_main["alice"].exited
+
+
+def test_finite_turn_takes_only_its_own_profiles_completions(reg, two_profiles):
+    """A one-shot or API turn waits for and reads its own jobs, not those of ``main`` in another profile."""
+    from agent import turn_finite_completions as finite
+
+    held = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("gateway.session_finite.hold_for_finite_turn", lambda s: held.append(s.id))
+        with two_profiles("alice"):
+            sess = reg.spawn_local(_WAITS, task_id="main", session_key="main")
+            reg.arm_completion_notice(sess)
+        try:
+            with two_profiles("bob"):
+                finite._hold_owned_processes(reg, "main")
+                assert reg.wait_for_pending_completions("main", timeout=0.1)["waited"] == []
+            assert held == []
+            with two_profiles("alice"):
+                finite._hold_owned_processes(reg, "main")
+                assert reg.wait_for_pending_completions("main", timeout=0.1)["waited"] == [sess.id]
+            assert held == [sess.id]
+        finally:
+            reg.kill_process(sess.id)
+        with two_profiles("alice"):
+            done = reg.spawn_local("true", task_id="main", session_key="main")
+            assert done._completion_event.wait(30)
+            reg.arm_completion_notice(done)
+        del reg._finished[done.id]  # a long job's record can be dropped before its notice is read
+        with two_profiles("bob"):
+            assert finite._owned_completion_texts(reg, "main") == []
+        with two_profiles("alice"):
+            assert len(finite._owned_completion_texts(reg, "main")) == 1
+
+
+def test_process_viewer_shows_and_stops_only_its_profiles_processes(reg, monkeypatch, two_profiles, both_named_main):
+    from tui_gateway import server
+
+    with two_profiles("bob") as bob:
+        pass
+    session = {"session_key": "main", "profile_home": str(bob)}
+    monkeypatch.setattr(server, "_sess", lambda params, rid: (session, None))
+
+    def rpc(name, **params):
+        return server._methods[name]("1", {"session_id": "sid", **params})
+    alice, bobs = both_named_main["alice"], both_named_main["bob"]
+    assert [p["session_id"] for p in rpc("process.list")["result"]["processes"]] == [bobs.id]
+    assert rpc("process.kill", process_id=alice.id)["error"]["code"] == 4044
+    assert rpc("process.kill", process_id=bobs.id)["result"]["status"] == "killed"
+    assert not alice.exited

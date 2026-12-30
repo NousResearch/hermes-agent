@@ -86,7 +86,7 @@ def test_thread_watchdog_times_out_before_agent_exists(monkeypatch):
     monkeypatch.setattr(
         process_registry,
         "kill_started_since",
-        lambda task_id, baseline, *, source: calls.append((task_id, baseline, source)) or 0,
+        lambda task_id, baseline, *, source, home: calls.append((task_id, baseline, source)) or 0,
     )
 
     _run_watchdog(
@@ -107,7 +107,7 @@ def test_thread_watchdog_times_out_when_activity_snapshot_raises(monkeypatch):
     monkeypatch.setattr(
         process_registry,
         "kill_started_since",
-        lambda task_id, baseline, *, source: calls.append((task_id, baseline, source)) or 0,
+        lambda task_id, baseline, *, source, home: calls.append((task_id, baseline, source)) or 0,
     )
 
     _run_watchdog(
@@ -127,7 +127,7 @@ def test_thread_watchdog_reaps_only_processes_created_by_timed_out_turn(monkeypa
     monkeypatch.setattr(
         process_registry,
         "kill_started_since",
-        lambda task_id, baseline, *, source: calls.append(
+        lambda task_id, baseline, *, source, home: calls.append(
             (task_id, baseline, source)
         )
         or 1,

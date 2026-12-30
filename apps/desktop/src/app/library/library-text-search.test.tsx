@@ -227,6 +227,8 @@ it('searches a file an agent on another machine wrote here on this computer', as
   expect(readFileText).toHaveBeenCalledWith('/home/me/notes.md', { automatic: true })
   expect(api).not.toHaveBeenCalled()
   expect(progress.at(-1)?.hits[0]?.excerpt.match).toBe('Cobalt')
+  // The hit keeps its own machine, which a later refresh of the list cannot tell it otherwise.
+  expect(progress.at(-1)?.hits[0]?.machine).toBe('studio')
 })
 
 it('reads a container path again at the host path this computer has it under', async () => {

@@ -357,7 +357,21 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
     return machine
   }, [chats])
-  const itemKey = useCallback((item: ArtifactRecord) => `${machineOf.get(item) ?? ''}\n${item.id}`, [machineOf])
+  // A refresh replaces the records in `chats`, while a hit keeps the one it was found on; the hit's
+  // own machine keeps the two spelling the same file.
+  const hitMachine = useMemo(() => {
+    const machine = new Map<ArtifactRecord, string>()
+
+    for (const hit of inside.scan?.hits ?? []) {
+      machine.set(hit.item, hit.machine)
+    }
+
+    return machine
+  }, [inside.scan])
+  const itemKey = useCallback(
+    (item: ArtifactRecord) => `${machineOf.get(item) ?? hitMachine.get(item) ?? ''}\n${item.id}`,
+    [hitMachine, machineOf]
+  )
 
   const previewed = usePreviewedItem(preview, images, rows, foundFiles, itemKey)
   const beside = usePreviewBeside() && previewed !== null

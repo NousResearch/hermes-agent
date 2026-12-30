@@ -31,6 +31,8 @@ export interface TextExcerpt {
 export interface TextHit {
   item: ArtifactRecord
   excerpt: TextExcerpt
+  /** The machine the file was read from: a hit outlives the item record a refresh replaces. */
+  machine: string
 }
 
 /** Why a file's text was not (fully) searched. */
@@ -170,7 +172,7 @@ export async function scanTextFiles({ chats, files, onProgress, phrase, signal }
       const outcome = outcomes.get(index)
 
       if (outcome?.excerpt) {
-        progress.hits.push({ excerpt: outcome.excerpt, item })
+        progress.hits.push({ excerpt: outcome.excerpt, item, machine: chatOfItem(chats, item)?.connectionId ?? '' })
       }
 
       // Not a fallback for a miss: what a file found and what it could not read are both reported.

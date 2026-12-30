@@ -1,17 +1,17 @@
 name: tinyasr-stt
 title: TinyASR (local)
 repo: https://github.com/yarik1390/tinyasr-hermes-stt
-sha: 537b3bd6177d91b802c053e1cb7d1ce1a4954fa9
+sha: 1874f539bae65ec9a62ac8899aca89749c78d3de
 subdir: plugin
-docs_url: https://github.com/yarik1390/tinyasr-hermes-stt/tree/537b3bd6177d91b802c053e1cb7d1ce1a4954fa9#readme
-version: "0.2.0"
+docs_url: https://github.com/yarik1390/tinyasr-hermes-stt/tree/1874f539bae65ec9a62ac8899aca89749c78d3de#readme
+version: "0.3.0"
 requires_hermes: ">=1.1.2"
 maintainer: yarik1390
 tier: community
 category: voice
 description: >-
   Local speech-to-text for Ukrainian, English, Polish, Czech, Slovak, French,
-  German, Spanish, Italian, and Portuguese. On the serving Hermes host, the
+  German, Spanish, Italian, Portuguese, and Mandarin Chinese. On the serving Hermes host, the
   plugin runs a native TinyASR helper and FFmpeg against the audio file.
   The user supplies the helper explicitly during setup, which
   downloads pinned, checksum-verified model data from Hugging Face into the

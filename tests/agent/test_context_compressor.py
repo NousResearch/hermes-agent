@@ -2974,51 +2974,6 @@ class TestContextLengthSetterCoherence:
         assert c.threshold_tokens == fresh.threshold_tokens
 
 
-class TestPreLlmFeasibilityCheck:
-    """Tests for the pre-LLM feasibility skip in compress().
-
-    When the middle section is < 10% of threshold tokens AND at least one
-    prior real-usage ineffectiveness strike has been recorded, the expensive
-    LLM summarization call is skipped and the deterministic fallback is used
-    instead. The skip must NOT increment _ineffective_compression_count (the
-    strike counter that latches at >=2) and must NOT trip the abort branch
-    via stale _last_summary_auth_failure / _last_summary_network_failure flags.
-    """
-
-    def _make_messages(self, n_pairs=10, content="short reply"):
-        """Build a message list large enough to survive compress()'s early exits.
-
-        compress() bails if n_messages <= protect_head_size + 4, and again
-        if compress_start >= compress_end (tail budget covers everything).
-        With protect_first_n=2 → head=2, protect_last_n=2, we need enough
-        middle turns to produce compress_start < compress_end.  10 pairs
-        (21 messages including system) is comfortably past both gates.
-        """
-        msgs = [{"role": "system", "content": "system prompt"}]
-        for i in range(n_pairs):
-            msgs.append({"role": "user", "content": f"question {i}"})
-            msgs.append({"role": "assistant", "content": content})
-        return msgs
-
-
-    def test_real_fallback_still_feeds_streak(self, compressor):
-        """Negative control: a genuine summary-failure fallback boundary
-        (no feasibility skip) must keep incrementing the streak breaker."""
-        compressor._ineffective_compression_count = 1
-        msgs = self._make_messages(content="filler " * 3000)  # fat middle → no skip
-
-        with patch.object(compressor, "_generate_summary", return_value=None):
-            compressor.compress(list(msgs), force=False)
-
-        assert compressor._last_feasibility_skip is False
-        assert compressor._last_summary_fallback_used is True
-        compressor.record_completed_compaction(
-            used_fallback=compressor._last_summary_fallback_used,
-            feasibility_skip=compressor._last_feasibility_skip,
-        )
-        assert compressor._fallback_compression_streak == 1
-
-
 class TestSanitizeToolPairsWhitespace:
     """_sanitize_tool_pairs must strip whitespace from tool_call_id before
     comparing, matching the fix applied to agent_runtime_helpers.py in

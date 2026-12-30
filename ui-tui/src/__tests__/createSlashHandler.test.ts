@@ -146,13 +146,13 @@ describe('createSlashHandler', () => {
     expect(gatewayWork(ctx)).toEqual([])
   })
 
-  it('blocks immediate resume-by-id while a turn is busy', () => {
+  it('resumes by id while the current session is busy', () => {
     patchUiState({ busy: true, sid: 'sid-abc' })
-    const ctx = buildCtx({ session: { ...buildSession(), guardBusySessionSwitch: vi.fn(() => true) } })
+    const ctx = buildCtx()
 
     expect(createSlashHandler(ctx)('/resume sid-old')).toBe(true)
-    expect(ctx.session.guardBusySessionSwitch).toHaveBeenCalled()
-    expect(ctx.session.resumeById).not.toHaveBeenCalled()
+    expect(ctx.session.guardBusySessionSwitch).not.toHaveBeenCalled()
+    expect(ctx.session.resumeById).toHaveBeenCalledWith('sid-old')
   })
 
   it('opens the grid-test overlay locally', () => {

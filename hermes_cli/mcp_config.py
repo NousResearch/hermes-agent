@@ -512,6 +512,7 @@ def _probe_single_server(
         raise rejected
 
     from tools.mcp.runtime import _run_on_mcp_loop, borrowed_mcp_loop
+    from tools.mcp.connection import _paginate_full_list
     from tools.mcp.manager import _connect_server
     from tools.mcp.models import _parse_boolish
 
@@ -579,14 +580,19 @@ def _probe_single_server(
                         return False
                     return advertised_caps is None or getattr(advertised_caps, cap, None) is not None
 
+                # Follow nextCursor like discovery does: the tool count above is already complete.
                 if _wanted("prompts"):
                     try:
-                        details["prompts"] = len((await server.session.list_prompts()).prompts)
+                        async with server._rpc_lock:
+                            details["prompts"] = len(await _paginate_full_list(
+                                server.session.list_prompts, "prompts", name))
                     except Exception:
                         pass
                 if _wanted("resources"):
                     try:
-                        details["resources"] = len((await server.session.list_resources()).resources)
+                        async with server._rpc_lock:
+                            details["resources"] = len(await _paginate_full_list(
+                                server.session.list_resources, "resources", name))
                     except Exception:
                         pass
         finally:

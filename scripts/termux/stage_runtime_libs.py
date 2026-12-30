@@ -219,8 +219,8 @@ def main() -> int:
         print("usage: stage_runtime_libs.py <payload-dir>", file=sys.stderr)
         return 2
     payload = Path(sys.argv[1]).resolve()
-    table = load_table()
     try:
+        table = load_table()
         stage(payload, table["libs"], table.get("licenses"))
     except Exception as exc:
         print(f"runtime-lib staging failed: {exc}", file=sys.stderr)

@@ -14,6 +14,7 @@ older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topi
 - ``gates``: the exact pre-gates that skip a pattern which cannot match a text.
 - ``tool_results``: masks known key formats in the result of an MCP, web, browser or plugin tool,
   string by string when the result is JSON.
+- ``search_output``: masks the lines ``grep -r`` / ``rg`` print out of a ``.env`` and the like.
 - ``url``: decides whether a URL a tool is about to open (web_extract, browser_exec) carries a key.
 - ``review_copy``: the flagged command as the smart-approval reviewer reads it.
 

@@ -36,6 +36,7 @@ from agent.redaction.gates import (
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
+from agent.redaction.search_output import mask_search_output
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -1771,6 +1772,9 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     if not output:
         return output
     secret_file = _command_reads_secret_file(command)
+    if not secret_file:
+        output = mask_search_output(output, command, _is_secret_file_arg,
+                                    lambda text: redact_sensitive_text(text, force=force, secret_file=True))
     code_file = not (secret_file or is_env_dump_command(command))
     file_text = code_file and prints_a_file(command)
     # ``/proc/<pid>/environ`` and ``printenv -0`` end each record with NUL, not a newline: a masked value ends there

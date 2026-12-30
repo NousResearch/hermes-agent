@@ -22,8 +22,10 @@ from agent.models_dev import (
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import (
-    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
-    list_authenticated_providers, named_alias_needs_custom_route, user_alias_table)
+    AmbiguousAliasError, _ambiguous_alias_message, _extra_headers_from_config, _model_sort_key,
+    _provider_identity, _provider_serves_model, _saved_entry_on_other_origin, _split_version_suffix,
+    alias_credential_on_disk, alias_route_provider, list_authenticated_providers,
+    named_alias_needs_custom_route, user_alias_table)
 from hermes_cli.route_identity import normalize_route_base_url
 
 
@@ -346,7 +348,7 @@ class StartupModelRoute(NamedTuple):
 
 
 def resolve_startup_model_route(
-    raw_model: str, *, explicit_provider: str = "", current_provider: str = "",
+    raw_model: str, *, explicit_provider: str = "", current_provider: str = "", pinned_provider: str = "",
     user_providers: Optional[dict] = None,
     custom_providers: Optional[list] = None, alias_config: Optional[dict] = None) -> Optional[StartupModelRoute]:
     """Resolve aliases, ``provider:model`` and configured ``provider/model`` input at startup.
@@ -357,7 +359,9 @@ def resolve_startup_model_route(
     ``current_provider`` is a routing aggregator and the raw string is an aggregator-native slug
     (``anthropic/claude-opus-4.6`` on OpenRouter) the input stays on the aggregator — a
     ``providers:`` block for the same vendor must not steal the route. ``alias_config`` is a
-    caller's config snapshot to read aliases from instead of the process-global cache."""
+    caller's config snapshot to read aliases from instead of the process-global cache. ``pinned_provider``
+    is a config-sourced model's provider: a prefix naming another provider (not ``custom:``/``moa:``) stays
+    in the model id, as ``hf:`` must on some endpoints, and the runtime refuses an unknown pin (#125578)."""
     raw = _clean(raw_model)
     if not raw:
         return None
@@ -378,11 +382,6 @@ def resolve_startup_model_route(
                                                allow_network=False)):
                 return None
             return StartupModelRoute(model=direct.model, provider=explicit_provider, base_url=direct.base_url)
-        # Same owner as the interactive /model and oneshot paths: credential for the alias HOST.
-        # Resolve through the SAME owner the interactive /model and oneshot paths use: a URL-bearing alias
-        # must resolve its credential for the alias HOST, never for its provider label — a label like
-        # ``anthropic`` on a foreign URL would otherwise reach that provider's explicit-runtime branch and
-        # put the live vendor token on the foreign wire (#28660).
         # A direct alias whose key is another provider's model id must not hijack a configured
         # default whose provider itself serves that exact id (e.g. model.default=deepseek-v4.1-flash
         # with model.provider=opencode-go must stay on opencode-go, not jump to the Fireworks alias).
@@ -403,12 +402,18 @@ def resolve_startup_model_route(
     # the model name and the whole prompt goes to its endpoint before it 404s (#73943). The
     # configured ids come from the caller's config, the same source the ``/`` branch below uses.
     from hermes_cli.models import parse_model_input
-    from hermes_cli.providers import custom_provider_slug
+    from hermes_cli.providers import custom_provider_slug, provider_identity, resolve_user_provider
     custom_ids = {custom_provider_slug(str(entry.get("name") or key), str(key))
                   for key, entry in (user_providers or {}).items() if isinstance(entry, dict)}
     custom_ids.update(custom_provider_slug(str(entry.get("name") or ""))
                       for entry in (custom_providers or []) if isinstance(entry, dict) and _clean(entry.get("name")))
     qualified_provider, qualified_model = parse_model_input(raw, "", custom_ids=custom_ids)
+    pin = provider_identity(pinned_provider) if _clean(pinned_provider) else "auto"
+    if _clean(pinned_provider).lower() == "custom" and not (_custom_endpoint_source() or resolve_user_provider("custom", user_providers or {})):
+        pin = "auto"  # bare custom without an endpoint is the OpenRouter rung, not a pinned endpoint
+    if (qualified_provider and pin != "auto" and raw.split(":", 1)[0].strip().lower() not in ("custom", "moa")
+            and provider_identity(qualified_provider) != pin):
+        return StartupModelRoute(model=raw)
     if qualified_provider:
         return StartupModelRoute(model=qualified_model, provider=qualified_provider)
     if "/" not in raw:
@@ -676,135 +681,6 @@ def resolve_effective_model(
 
 
 # --- Alias resolution
-
-def _model_sort_key(model_id: str, prefix: str) -> tuple:
-    """Sort key preferring higher versions after the family prefix, then ranked suffix tokens.
-
-    With prefix ``"mimo"``: ``mimo-v2.5-pro`` -> (-2.5, 0, 'pro'), ``mimo-v2.5`` -> (-2.5, 1, ''),
-    ``mimo-v2-omni`` -> (-2.0, 1, 'omni')."""
-    # Strip the prefix (and optional "/" separator for aggregator slugs)
-    rest = model_id[len(prefix):].removeprefix("/").lstrip("-").strip()
-    nums, suffix_buf = _split_version_suffix(rest)
-    suffix = suffix_buf.lower().strip("-_.").strip()
-
-    # YYYYMMDD date stamps (claude-opus-4-20250514) are snapshot markers, not version components,
-    # and would dwarf real point versions; keep them as a trailing tiebreaker so bare IDs sort
-    # before their dated snapshots and newer snapshots before older. The 19_000_101 threshold
-    # reclassifies only 8-digit stamps (mistral-large-2411, gpt-4-0613 keep sorting as versions).
-    version_key = tuple(-n for n in nums if n < 19_000_101)  # negate: higher sorts first
-    date_stamp = max((n for n in nums if n >= 19_000_101), default=0.0)
-    date_key = (0.0, 0.0) if date_stamp == 0.0 else (1.0, -date_stamp)
-
-    # Suffix quality: pro/max/plus/turbo (0) > no suffix / omni / flash / mini (1). "sol" is the
-    # flagship tier of the GPT-5.6 series (sol > terra > luna); without it `/model gpt` would
-    # tiebreak alphabetically onto luna, the cheapest. GPT-6 put "astra" above "sol": both rank 0 and
-    # the alphabetical tiebreak lands on astra, so `/model gpt` still resolves to the flagship.
-    suffix_rank = 0 if suffix in ("pro", "max", "plus", "turbo", "sol", "astra") else 1
-    return version_key + (suffix_rank, suffix) + date_key
-
-
-def _split_version_suffix(rest: str) -> tuple[list[float], str]:
-    """``"v2.5-pro"`` -> ``([2.5], "pro")``; ``"-omni"`` -> ``([], "omni")``.
-
-    Version tokens are ``v``-optional digit/dot runs separated by ``-``/``_``; a second dot inside
-    a run starts a new component; the first character that is neither starts the suffix."""
-    nums: list[float] = []
-    run, pos = "", 0
-
-    def _flush() -> None:
-        nonlocal run
-        try:
-            nums.append(float(run.rstrip(".")))
-        except ValueError:
-            pass
-        run = ""
-
-    while pos < len(rest):
-        ch = rest[pos]
-        if ch in "-_.":
-            pos += 1
-            continue
-        if not (ch in "vV" or ch.isdigit()):
-            break
-        if ch in "vV":
-            pos += 1
-        while pos < len(rest) and (rest[pos].isdigit() or rest[pos] == "."):
-            if rest[pos] == "." and "." in run:
-                _flush()
-            else:
-                run += rest[pos]
-            pos += 1
-        _flush()
-        if pos < len(rest) and rest[pos] not in "-_":
-            break
-    return nums, rest[pos:]
-
-
-class AmbiguousAliasError(Exception):
-    """Alias family-matches multiple catalog models; caller must disambiguate.
-
-    Raised by :func:`resolve_alias` instead of silently picking one via version-sort heuristics.
-    ``candidates`` is sorted best-guess-first (see :func:`_model_sort_key`) for display only."""
-    def __init__(self, alias: str, provider: str, candidates: list[str]):
-        self.alias = alias
-        self.provider = provider
-        self.candidates = candidates
-        super().__init__(f"alias {alias!r} matches {len(candidates)} models on {provider}")
-
-
-def _ambiguous_alias_message(err: AmbiguousAliasError) -> str:
-    """User-facing disambiguation list for an ambiguous alias."""
-    shown = err.candidates[:10]
-    lines = "\n".join(f"  {i}. {m}" for i, m in enumerate(shown, 1))
-    hidden = len(err.candidates) - len(shown)
-    more = f"\n  … and {hidden} more" if hidden > 0 else ""
-    return (
-        f"'{err.alias}' matches {len(err.candidates)} models on "
-        f"{err.provider} — not switching automatically:\n{lines}{more}\n"
-        f"Pick one with /model <exact-model-name>.")
-
-
-def _provider_identity(name: str, user_providers: Optional[dict] = None,
-                       custom_providers: Optional[list] = None) -> str:
-    """Id a provider name routes to, e.g. ``custom:<name>`` for a legacy ``custom_providers``
-    entry, so an alias naming it by its bare name compares equal to the resolved provider."""
-    pdef = resolve_provider_full(name, user_providers, custom_providers) if name else None
-    return pdef.id if pdef is not None else normalize_provider(name or "")
-
-
-def _provider_serves_model(provider: str, model: str, user_providers: Optional[dict] = None,
-                           custom_providers: Optional[list] = None, *, allow_network: bool = True) -> bool:
-    """True when ``provider``'s catalog (live/cached + curated + declared) lists ``model`` exactly.
-
-    Used to keep a direct alias named after another provider's model id from hijacking a
-    selection that the target provider itself serves."""
-    key = (model or "").strip().lower()
-    if not provider or not key:
-        return False
-    try:
-        provider = normalize_provider(provider) or provider
-    except Exception:
-        pass
-    catalog: list[str] = []
-    try:
-        catalog.extend(list_provider_models(provider, allow_network=allow_network) or [])
-    except Exception:
-        pass
-    try:
-        from hermes_cli.models import static_catalog
-        catalog.extend(static_catalog(provider) or [])
-    except Exception:
-        pass
-    for entry in ((user_providers or {}).get(provider),):
-        if isinstance(entry, dict):
-            catalog.extend(_declared_model_ids(entry.get("models", {})))
-    for entry in _custom_entries(custom_providers):
-        if provider.lower() in _entry_aliases(entry):
-            catalog.extend(_declared_model_ids(entry.get("models", {})))
-            if isinstance(entry.get("model"), str):
-                catalog.append(entry["model"])
-    return any(str(mid).strip().lower() == key for mid in catalog)
-
 
 def resolve_alias(raw_input: str, current_provider: str, user_providers: Optional[dict] = None,
                   custom_providers: Optional[list] = None) -> Optional[tuple[str, str, str]]:
@@ -1185,7 +1061,7 @@ def _config_declares_model(
     if user_providers:
         from hermes_cli.config import is_provider_enabled
         cfg = user_providers.get(target_provider)
-        if cfg is not None and is_provider_enabled(cfg) and new_model in _declared_model_ids(cfg.get("models", {})):
+        if isinstance(cfg, dict) and is_provider_enabled(cfg) and new_model in _declared_model_ids(cfg.get("models", {})):
             return True
     for entry in _custom_entries(custom_providers):
         if (target_provider.lower() in _entry_aliases(entry) or entry.get("base_url", "") == base_url) and (
@@ -1279,6 +1155,7 @@ class _Switch:
     api_mode: str = ""
     validation_headers: dict = field(default_factory=dict)
     suppress_ollama_headers: bool = False
+    trust_config: bool = True
     validation: dict = field(default_factory=dict)
 
     def fail(self, message: str, **fields) -> ModelSwitchResult:
@@ -1742,20 +1619,19 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
         # validation branch (#120020; mirrors ``_lap_lmstudio_row``'s endpoint test).
         if pdef is not None and pdef.source == "user-config" and (pdef.base_url or ""):
             validate_as = f"custom:{validate_as}"
+    declared = _config_declares_model(st.new_model, st.target_provider, st.base_url, st.user_providers, st.custom_providers)
     try:
         validation = validate_requested_model(
-            st.new_model, validate_as, api_key=st.api_key, base_url=st.base_url,
-            api_mode=st.api_mode or None, headers=headers)
+            st.new_model, validate_as, api_key=st.api_key, base_url=st.base_url, api_mode=st.api_mode or None,
+            headers=headers, declared=declared and st.trust_config)
     except Exception as e:
-        validation = {"accepted": False, "persist": False, "recognized": False,
-                      "message": f"Could not validate `{st.new_model}`: {e}"}
+        validation = {"accepted": False, "persist": False, "recognized": False, "message": f"Could not validate `{st.new_model}`: {e}"}
 
     if not validation.get("accepted"):
-        if not _config_declares_model(
-                st.new_model, st.target_provider, st.base_url, st.user_providers, st.custom_providers):
+        if not declared:
             return st.fail(
-                validation.get("message", "Invalid model"),
-                new_model=st.new_model, target_provider=st.target_provider, provider_label=st.provider_label)
+                validation.get("message", "Invalid model"), new_model=st.new_model,
+                target_provider=st.target_provider, provider_label=st.provider_label)
         validation = {"accepted": True, "persist": True, "recognized": False, "message": validation.get("message", "")}
     st.validation = validation
     return None
@@ -1825,7 +1701,7 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
 
     capabilities = get_model_capabilities(st.target_provider, st.new_model, allow_network=True)
-    from agent.compaction.native_compaction import resolve_native_compaction_capabilities
+    from agent.compaction.modes.native import resolve_native_compaction_capabilities
     runtime_capabilities = resolve_native_compaction_capabilities(
         model=st.new_model, base_url=st.base_url, provider=st.target_provider,
         is_codex_backend=st.target_provider.strip().lower() == "openai-codex")
@@ -1855,18 +1731,18 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
 def switch_model(
     raw_input: str, current_provider: str, current_model: str, current_base_url: str = "",
     current_api_key: str = "", is_global: bool = False, explicit_provider: str = "",
-    user_providers: dict | None = None, custom_providers: list | None = None) -> ModelSwitchResult:
+    user_providers: dict | None = None, custom_providers: list | None = None, trust_config: bool = True) -> ModelSwitchResult:
     """Core model-switching pipeline shared between CLI and gateway.
 
     Route (PATH A with ``--provider``, else PATH B) -> credentials -> validation -> result; each
     step returns a failure :class:`ModelSwitchResult` to stop the chain, or ``None`` to continue.
-    ``user_providers`` / ``custom_providers`` are the config.yaml ``providers:`` dict and
-    ``custom_providers:`` list."""
+    ``user_providers`` / ``custom_providers`` are config.yaml's ``providers:`` dict and list. A model
+    they name needs no check with its endpoint, unless not ``trust_config`` (that endpoint is being saved)."""
     st = _Switch(
         raw_input=raw_input, current_provider=current_provider, current_model=current_model,
         current_base_url=current_base_url, current_api_key=current_api_key, is_global=is_global,
         explicit_provider=explicit_provider, user_providers=user_providers, custom_providers=custom_providers,
-        new_model=raw_input.strip(), target_provider=current_provider)
+        new_model=raw_input.strip(), target_provider=current_provider, trust_config=trust_config)
     route = _route_explicit_provider if explicit_provider else _route_from_model_input
     for step in (route, _resolve_switch_credentials, _validate_switch):
         fail = step(st)

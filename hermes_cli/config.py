@@ -43,14 +43,16 @@ from hermes_constants import (
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
-from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _legacy_boolean_word, _quoted_bool
+from utils.files import read_regular_text
+from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
-    _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_snapshot_current, one_override_scope_per_read,
-    process_env_key,
+    _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_snapshot_current, expand_config_refs,
+    one_override_scope_per_read, process_env_key, typed_ref_unchanged,
 )
 from hermes_cli.config_credential_values import (
-    _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
+    _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials,
+    takes_literal_env_quotes)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, file_mode_manager,
     get_config_backend, path_write_lock as _path_write_lock, probe_config_readable, read_config_doc, refuse_ignored_write,
@@ -199,7 +201,7 @@ _EXTRA_ENV_KEYS = frozenset({
     "TELEGRAM_HOME_CHANNEL", "TELEGRAM_HOME_CHANNEL_NAME",
     "SLACK_HOME_CHANNEL", "SLACK_HOME_CHANNEL_NAME",
     "SIGNAL_ACCOUNT", "SIGNAL_HTTP_URL", "SIGNAL_ALLOWED_USERS", "SIGNAL_GROUP_ALLOWED_USERS",
-    "SIGNAL_HOME_CHANNEL", "SIGNAL_HOME_CHANNEL_NAME", "SMS_HOME_CHANNEL", "SMS_HOME_CHANNEL_NAME",
+    "SIGNAL_HOME_CHANNEL", "SIGNAL_HOME_CHANNEL_NAME",
     "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET",
     "BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD", "BLUEBUBBLES_HOME_CHANNEL", "BLUEBUBBLES_HOME_CHANNEL_NAME",
     "IRC_SERVER", "IRC_PORT", "IRC_NICKNAME", "IRC_CHANNEL", "IRC_USE_TLS", "IRC_SERVER_PASSWORD",
@@ -929,7 +931,6 @@ _EXTRA_KNOWN_ROOT_KEYS = {
     "image_gen",         # agent/image_gen_registry.py
     "video_gen",         # agent/video_gen_registry.py
     "plugins",           # plugin enable/disable lists (hermes_cli/plugins_cmd.py)
-    "smart_model_routing",   # written by the setup wizard
     "platform_toolsets",     # written by the setup wizard
     "known_plugin_toolsets", # hermes_cli/tools_config.py toolset-save flow
     "known_builtin_toolsets",  # ditto — builtin toolsets a platform's checklist has offered
@@ -1375,6 +1376,8 @@ def _items_by_unique_name(items):
 def _preserve_env_ref_templates(current, raw, loaded_expanded=None):
     """Restore raw ``${VAR}`` templates where the value is otherwise unchanged, so persisting a
     loaded (expanded) config never writes the plaintext secret back to ``config.yaml``."""
+    if typed_ref_unchanged(current, raw, loaded_expanded):  # ``enabled: ${X}`` loaded as a bool/int/list
+        return raw
     if isinstance(current, str) and isinstance(raw, str) and _ENV_REF_RE.search(raw):
         if current in (raw, loaded_expanded) or _expand_env_vars(raw) == current:
             return raw
@@ -1837,7 +1840,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
             merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
             apply_user_moa_presets(merged_good, raw_good)
             normalized = _canonicalize_config(merged_good)
-            expanded_good: dict[str, Any] = _expand_env_vars(normalized)  # type: ignore[assignment]
+            expanded_good: dict[str, Any] = expand_config_refs(normalized)
             lkg, _ = _merge_managed_overlay(expanded_good)
             fallback = "last-known-good-backup"
     _warn_config_parse_failure(
@@ -1846,7 +1849,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         return None
     # save_config() stores the pre-expansion dict (templates preserved); the load path stores the
     # expanded one. Expand defensively — idempotent when already expanded.
-    lkg_copy = FailedConfigRead(_expand_env_vars(copy.deepcopy(lkg)), error=exc)
+    lkg_copy = FailedConfigRead(expand_config_refs(copy.deepcopy(lkg)), error=exc)
     if cache_sig is not None:
         # Cache under the failed file's signature (empty env snapshot: always valid) so repeated
         # loads don't re-parse the fallback; fixing the file changes the signature and reloads
@@ -1867,7 +1870,7 @@ def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], An
     # The same bare-model rule as managed_scope.apply_managed_overlay.
     expanded, managed_normalized = managed_scope.promote_bare_models(
         expanded, _normalize_root_model_keys(managed_config))
-    return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
+    return _deep_merge(expanded, expand_config_refs(managed_normalized)), managed_config
 
 
 def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:
@@ -1938,12 +1941,12 @@ def _load_config_impl(
                 if lkg is not None:
                     return copy.deepcopy(lkg) if want_deepcopy else lkg
                 fb = FailedConfigRead(
-                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e, fallback="defaults")
+                    _merge_managed_overlay(expand_config_refs(_canonicalize_config(config)))[0], error=e, fallback="defaults")
                 if cache_sig is not None and backup:
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fb, {})
                 return copy.deepcopy(fb) if want_deepcopy else fb
         normalized = _canonicalize_config(config)
-        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
+        expanded, managed_config = _merge_managed_overlay(expand_config_refs(normalized))
         has_user = bool(user_sig is not None and user_config)
         if backup:
             _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
@@ -2137,7 +2140,7 @@ def sanitize_env_file() -> int:
             return 0
         fixes = abs(len(sanitized) - len(original_lines)) or sum(
             1 for a, b in zip(original_lines, sanitized) if a != b)
-        _write_env_lines(env_path, sanitized, preserve_mode=False)
+        _write_env_lines(env_path, sanitized, preserve_mode=_container_or_chmod_skipped())
     invalidate_env_cache()
     return fixes
 
@@ -2206,14 +2209,13 @@ def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool, newlin
 
 
 def _quote_env_value(value: str) -> str:
-    """Quote .env values containing characters with special dotenv meaning. Any whitespace
-    (including internal runs) is quoted so ``set -a; . file`` word-splitting keeps paths intact."""
-    if value == "":
-        return value
+    """Quote .env values carrying characters special to dotenv or to a shell that sources the file
+    (``set -a; . file``): whitespace, quotes, and whatever ``takes_literal_env_quotes`` covers."""
+    if takes_literal_env_quotes(value):
+        return f"'{value}'"
     if not ("#" in value or '"' in value or "'" in value or any(c.isspace() for c in value)):
         return value
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _env_line_defines_key(line: str, key: str, *, is_windows: Optional[bool] = None) -> bool:
@@ -2400,11 +2402,11 @@ def save_env_value_secure(key: str, value: str) -> dict[str, Any]:
 def reload_env() -> int:
     """Re-read .env into os.environ (returns the change count); drop a removed var Hermes knows, unless unreadable."""
     from hermes_cli.config_env_routing import loaded_plugin_env
-    from hermes_cli.env_loader import _reapply_terminal_config_bridge, disown_launch_value, dotenv_unreadable, launch_supplied, publish_env_changes
-    env_vars, before = {process_env_key(key): value for key, value in load_env().items()}, dict(os.environ)
-    known = set() if dotenv_unreadable(get_env_path()) else (
-        set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS | _LEGACY_HOME_ENV_KEYS | loaded_plugin_env())
-    dropped = {key for key in set(map(process_env_key, known)) - env_vars.keys()  # keep launch-only / launch-supplied keys
+    from hermes_cli.env_loader import _reapply_terminal_config_bridge, disown_launch_value, dotenv_unreadable, launch_supplied, pinned_env_keys, publish_env_changes
+    pinned, before = pinned_env_keys(), dict(os.environ)  # managed .env names keep their startup value
+    env_vars = {key: value for name, value in load_env().items() if (key := process_env_key(name)) not in pinned}
+    known = set() if dotenv_unreadable(get_env_path()) else set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS | _LEGACY_HOME_ENV_KEYS | loaded_plugin_env()
+    dropped = {key for key in set(map(process_env_key, known)) - env_vars.keys() - pinned  # keep launch-only / launch-supplied keys
                if key in before and not is_launch_only_env_key(key) and not launch_supplied(key)}
     staged = {key: value for key, value in before.items() if key not in dropped}
     for key in (k for k in env_vars if not is_launch_only_env_key(k)):  # launch-only: never from .env (#135200)
@@ -2533,7 +2535,7 @@ _SCHEMA_DEFINED_DICT_KEYS = frozenset({
     # Platform configs — PlatformConfig dataclass + dynamic extras
     "discord", "telegram", "slack", "whatsapp", "signal", "mattermost",
     "matrix", "bluebubbles",
-    "email", "sms",
+    "email",
     # MCP server template / dynamic auth dicts
     "sessions", "checkpoints",
     # Plugin enable/disable lists + per-plugin entries; absent from DEFAULT_CONFIG.
@@ -2557,7 +2559,7 @@ def _known_top_level_keys() -> set[str]:
     """Return the union of known top-level config keys for validation.
 
     ``_EXTRA_KNOWN_ROOT_KEYS`` are roots the runtime reads but DEFAULT_CONFIG deliberately
-    omits (``platform_toolsets``, ``smart_model_routing``, ...); without them every path under
+    omits (``platform_toolsets``, ``plugins``, ...); without them every path under
     such a root was flagged "not a recognized config key" with a difflib near-miss suggestion.
     """
     return set(DEFAULT_CONFIG) | _EXTRA_KNOWN_ROOT_KEYS | _OPEN_SUBKEY_TOP_LEVEL_KEYS
@@ -2655,27 +2657,6 @@ def _is_wrong_prefix_suggestion(key: str, suggestion: Optional[str]) -> bool:
     )
 
 
-def _looks_structured_value(value: str) -> bool:
-    """True when *value* plausibly encodes a YAML/JSON list or mapping. Deliberately conservative:
-    a bare leading ``-`` is not a trigger (``-5``, ``--flag`` must stay strings)."""
-    stripped = value.lstrip()
-    if stripped[:1] in ('[', '{'):
-        return True
-    if '\n' not in value:
-        return False
-    for line in value.splitlines():
-        item = line.strip()
-        if item == '-' or item.startswith('- '):
-            return True
-        # ``key: value`` / ``key:`` mapping-entry shape (no whitespace in the key).
-        head, sep, _rest = item.partition(': ')
-        if sep and head and ' ' not in head and not head.startswith('#'):
-            return True
-        if item.endswith(':') and ' ' not in item[:-1] and item[:-1]:
-            return True
-    return False
-
-
 def _coerce_config_set_value(key: str, value: str) -> Any:
     """Auto-coerce a ``hermes config set`` string to bool/None/int/float/list/dict.
     String-typed settings (per ``DEFAULT_CONFIG``) are preserved verbatim so enum members such as
@@ -2683,25 +2664,13 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
     isinstance-gated readers see real structures; the trigger is conservative.
     Bare ``model`` is the exception: its string default is the model-id shorthand, so a structured
     literal there is parsed for the section guard to gate instead of riding into model.default
-    as a bogus id (#131435)."""
-    if isinstance(_default_value_for_key(key), str) and _legacy_boolean_word(key, value) is None and not (
+    as a bogus id (#131435). ``${VAR}`` references share the parsing (:func:`parse_setting_text`)."""
+    default = _default_value_for_key(key)
+    if isinstance(default, str) and _legacy_boolean_word(key, value) is None and not (
             key == "model" and _looks_structured_value(value)):
         return value
-    stripped = value.strip()
-    lower = stripped.lower()
-    if lower in _SCALAR_WORDS:
-        return _SCALAR_WORDS[lower]
-    quoted = _quoted_bool(stripped) if isinstance(_default_value_for_key(key), bool) else None
-    if quoted is not None:
-        return quoted
-    for coerce in (_coerce_int, _coerce_float):
-        coerced = coerce(stripped)
-        if coerced is not None:
-            return coerced
-    if not _looks_structured_value(value):
-        return value
     try:
-        parsed = yaml.safe_load(value)
+        return parse_setting_text(value, default)
     except yaml.YAMLError as exc:
         # Storing the text as a string here used to be a warning; every isinstance-gated reader
         # then ignored the value while `config get` echoed it back (#114471). Refuse instead.
@@ -2710,10 +2679,6 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
             f"✗ Value for '{key}' looks like a list/mapping but is not valid YAML/JSON "
             f"({detail}) — nothing was written.\n"
             "  Fix the literal, or quote it (e.g. \"'[text'\") to store a plain string.")
-    if isinstance(parsed, (list, dict)):
-        return parsed
-    # A quoted literal ("'[text'") parses to a scalar: that is the deliberate way to store one.
-    return value
 
 
 # Container roots absent from DEFAULT_CONFIG whose shape is nonetheless fixed by their readers,
@@ -3402,8 +3367,7 @@ def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformMani
                 skipped.append(dir_name)
             continue
         try:
-            with open(manifest_path, "r", encoding="utf-8-sig") as f:
-                manifest = parsed_manifest(f.read()) or {}
+            manifest = parsed_manifest(read_regular_text(manifest_path)) or {}
         except OSError as exc:
             if strict and not require_kind:
                 raise

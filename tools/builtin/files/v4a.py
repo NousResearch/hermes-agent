@@ -7,6 +7,7 @@ import contextlib
 import difflib
 import inspect
 import ntpath
+import os
 import posixpath
 import re
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.builtin.files.models import PatchResult
 
+from tools.builtin.files import native
 from tools.builtin.files.models import PatchResult, _ending_of_line_at
 
 
@@ -242,6 +244,12 @@ def _entry_refusal(op: PatchOperation, file_ops: Any) -> Optional[str]:
     return None
 
 
+def _host_path(path: str, file_ops: Any) -> Optional[str]:
+    """``path`` as this machine's writer opens it, or None when another writer (a remote shell) will."""
+    enabled = getattr(file_ops, "_native_read_enabled", None)
+    return file_ops._native_path(file_ops._expand_path(path)) if enabled and enabled() else None
+
+
 def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> list[str]:
     """Dry-run every operation -> error strings (empty = safe). UPDATE hunks are simulated in
     order so later hunks see post-earlier-hunk content, exactly as apply will."""
@@ -252,6 +260,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     # keyed by _overlay_key so path aliases share one entry.
     pending_content: dict = {}
     removed_paths: set = set()
+    moved_from: dict = {}  # new key -> the host paths it had, oldest first: a moved file keeps its owner and mode
+    links: dict = {}  # native.uses_changed_link: what these reach is only known once the patch has run
 
     def _read_checked(path: str) -> tuple[Optional[str], Optional[str], bool]:
         """(content, error, too_large): too_large means the file exists on disk but is past
@@ -286,9 +296,15 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
 
     def _validate_update(op: PatchOperation) -> None:
         nonlocal real_change_count
+        key = _overlay_key(op.file_path, file_ops)
+        moved = moved_from.get(key, [])
+        host_path = _host_path(op.file_path, file_ops) if moved or key not in pending_content else None
         simulated, read_err = _read(op.file_path)
         if read_err or simulated is None:
             errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
+            return
+        if host_path and (refusal := native.write_refusal(host_path, moved)):
+            errors.append(f"{op.file_path}: {refusal}")
             return
         for hunk_index, hunk in enumerate(op.hunks, start=1):
             search_lines, replace_lines = _split_hunk(hunk)
@@ -320,14 +336,25 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                     f"{op.file_path}: hunk {hunk_index} {label} not found"
                     + (f" — {match_error}" if match_error else "")
                     + _no_match_hint(match_error, search_pattern, simulated))
-        pending_content[_overlay_key(op.file_path, file_ops)] = simulated
+        pending_content[key] = simulated
 
-    def _remove(path: str) -> None:
+    def _remove(path: str, new_path: Optional[str] = None) -> None:
+        host = _host_path(path, file_ops)
+        if host and (entry := native.entry_path(host)) not in links and os.path.islink(entry):
+            links[entry] = False
+            if new_path:
+                links[native.entry_path(_host_path(new_path, file_ops) or new_path)] = True
         key = _overlay_key(path, file_ops)
         removed_paths.add(key)
         pending_content.pop(key, None)
+        moved_from.pop(key, None)
 
     for op in operations:
+        if changed := next((p for p in (op.file_path, op.new_path) if p and links
+                            and native.uses_changed_link(_host_path(p, file_ops) or p, links)), None):
+            errors.append(f"{changed}: this patch moves or deletes a link that this path goes through. "
+                          "Send the move or delete first, then the rest as a second patch.")
+            continue
         if op.operation == OperationType.UPDATE:
             _validate_update(op)
             continue
@@ -355,8 +382,15 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
             elif dst_taken:
                 errors.append(f"{op.new_path}: {dst_taken}")
             elif not src_err:  # only a cleanly-validated move updates the overlay
-                pending_content[_overlay_key(op.new_path, file_ops)] = src_content if src_content is not None else ""
-                _remove(op.file_path)
+                src_key, new_key = _overlay_key(op.file_path, file_ops), _overlay_key(op.new_path, file_ops)
+                source = _host_path(op.file_path, file_ops)
+                if source and src_key not in pending_content and (reason := native.move_source_refusal(source)):
+                    errors.append(reason)
+                    continue
+                if src_key in moved_from or src_key not in pending_content:
+                    moved_from[new_key] = [*moved_from.pop(src_key, []), source]
+                pending_content[new_key] = src_content if src_content is not None else ""
+                _remove(op.file_path, op.new_path)
         elif op.operation == OperationType.ADD:
             # An Add must create a NEW file. If the target already exists, write_file
             # would clobber it with only the patch's '+' lines and report success,

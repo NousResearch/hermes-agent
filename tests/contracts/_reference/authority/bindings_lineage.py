@@ -110,6 +110,63 @@ def local_lineage_owner(meta: dict[str, Any], sessions: dict[str, Any], session_
     return str(owner) if isinstance(lineage, list) and session_id in lineage else session_id
 
 
+def recovered_local_lineage(handle: Any, scope: ProfileScope, sessions: dict[str, Any], owner: str) -> Optional[list[str]]:
+    """A local chat's segments rebuilt from its rows when its receipt is gone: from the root (its own ``chat_id``, a local route), each ``/new`` child naming its parent in ``_reset_from`` and each compression chain step, carrying the root's ``chat_id``, route and user. None for any other row; ``storage_unavailable`` when two children claim one step or the chain passes the cap."""
+    from ..conversation.lineage import _CHAIN_CAP
+    root = sessions.get(owner)
+    route = root.get("session_key") if root else None
+    if root is None or root.get("chat_id") != owner or not (isinstance(route, str) and route.startswith("agent:") and ":local:" in route):
+        return None
+    identity = (owner, route, root.get("user_id"))
+
+    def same(row: Any) -> bool:
+        return row is not None and (row.get("chat_id"), row.get("session_key"), row.get("user_id")) == identity
+
+    lineage = [owner]
+    for _ in range(_CHAIN_CAP):
+        tip = lineage[-1]
+        ended = sessions[tip].get("end_reason")
+        steps: list[str] = []
+        if ended == "session_reset":
+            steps = [sid for sid, row in sessions.items() if row.get("parent_session_id") == tip and same(row)
+                     and isinstance(row.get("model_config"), dict) and row["model_config"].get("_reset_from") == tip]
+        elif ended == "compression":
+            step = _chain_step(handle, scope, sessions, tip)
+            steps = [step] if step is not None and same(sessions.get(step)) else []
+        if len(steps) > 1:
+            raise _unavailable()
+        if not steps or steps[0] in lineage:
+            return lineage
+        lineage.append(steps[0])
+    raise _unavailable()
+
+
+def delete_lineage_owner(handle: Any, scope: ProfileScope, meta: dict[str, Any], sessions: dict[str, Any], session_id: str) -> str:
+    """The creation id a delete answers for: ``local_lineage_owner``, except that a segment whose ``chat_id`` names a local root that cannot vouch for it answers for that root: its receipt gone and the recovered lineage holding the segment, or its receipt not readable as one. A readable receipt whose lineage leaves the segment out keeps it its own."""
+    owner = local_lineage_owner(meta, sessions, session_id)
+    row = sessions.get(session_id)
+    root = row.get("chat_id") if row else None
+    if owner != session_id or not root or root == session_id:
+        return owner
+    if (sessions.get(root) or {}).get("chat_id") != root:
+        return session_id
+    saved = meta.get(RECEIPT_PREFIX + root)
+    if saved is None:
+        try:
+            recovered = recovered_local_lineage(handle, scope, sessions, root)
+        except AuthorityRefusal:
+            return str(root)
+        return str(root) if recovered and session_id in recovered else session_id
+    try:
+        receipt = decode(saved)
+        if not isinstance(receipt, dict):
+            return str(root)
+        validate_local_lineage(handle, scope, meta, sessions, receipt)
+    except (AuthorityRefusal, KeyError, TypeError, ValueError):
+        return str(root)
+    return session_id
+
+
 def local_conversation_ids(meta: dict[str, Any], sessions: dict[str, Any], session_id: str) -> list[str]:
     """The local owner and its receipt lineage, in order without repeats; ``[session_id]`` when no lineage list decodes."""
     owner = local_lineage_owner(meta, sessions, session_id)

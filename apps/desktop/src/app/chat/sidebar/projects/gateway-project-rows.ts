@@ -1,5 +1,6 @@
 import type { NewSessionSplitHandler } from '@/app/chat/new-session-drag'
-import type { AgentProfileRoute } from '@/store/profile'
+import { type AgentProfileRoute, resolveActiveSourceOwnerRoute } from '@/store/profile'
+import { projectProfile } from '@/store/projects'
 import type { SessionInfo } from '@/types/hermes'
 
 import {
@@ -185,22 +186,63 @@ export function projectOwnerRoute(
     : undefined
 }
 
-/** A project's "new session" handlers, carrying its owner route when another gateway owns it. */
-export function ownedNewSessionHandlers(
-  project: SidebarProjectTree,
-  onNewSession?: (path: null | string, owner?: AgentProfileRoute) => void,
-  onNewSessionSplit?: NewSessionSplitHandler
-): { onNewSession?: (path: null | string) => void; onNewSessionSplit?: NewSessionSplitHandler } {
-  const route = projectOwnerRoute(project)
+/** Who a project's new chat belongs to: an exact agent, or a profile of the window's own gateway
+ *  that only the legacy profile door reaches (`connectionId: null`). */
+export type NewSessionOwner = Omit<AgentProfileRoute, 'connectionId'> & { connectionId: null | string }
 
-  if (!route) {
-    return { onNewSession, onNewSessionSplit }
+export const newSessionOwnerRoute = (owner: NewSessionOwner): AgentProfileRoute | null =>
+  owner.connectionId ? { ...owner, connectionId: owner.connectionId } : null
+
+/** All profiles folds every profile's chats in one folder into one project, so no profile owns the
+ *  row and the live gateway's would be a guess (#168349). Its new chats start on the profile last
+ *  used in that folder, the rule another gateway's projects already follow. Home is no folder. */
+function lastUsedProfileOwner(project: SidebarProjectTree): NewSessionOwner | undefined {
+  if (project.isNoProject || projectProfile()) {
+    return undefined
   }
 
+  const rows = [
+    ...(project.previewSessions ?? []),
+    ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
+  ].filter(session => session.profile?.trim())
+
+  if (!rows.length) {
+    return undefined
+  }
+
+  const latest = rows.reduce((a, b) => (sessionRecency(b) > sessionRecency(a) ? b : a))
+  const profile = profileOf(latest)
+
+  return resolveActiveSourceOwnerRoute(profile) ?? { connectionId: null, profile }
+}
+
+/** A project's "new session" handlers, carrying its owner when the window's live profile is not it. */
+export function ownedNewSessionHandlers(
+  project: SidebarProjectTree,
+  onNewSession?: (path: null | string, owner?: NewSessionOwner) => void,
+  onNewSessionSplit?: NewSessionSplitHandler
+): { onNewSession?: (path: null | string) => void; onNewSessionSplit?: NewSessionSplitHandler } {
+  // Resolved per click: the live profile can change without this row rendering again.
+  const ownerOf = () => projectOwnerRoute(project) ?? lastUsedProfileOwner(project)
+
   return {
-    onNewSession: onNewSession && (path => onNewSession(path, route)),
+    onNewSession:
+      onNewSession &&
+      (path => {
+        const owner = ownerOf()
+
+        return owner ? onNewSession(path, owner) : onNewSession(path)
+      }),
     onNewSessionSplit:
-      onNewSessionSplit && ((dir, opts) => onNewSessionSplit(dir, { ...opts, profile: route.profile, route }))
+      onNewSessionSplit &&
+      ((dir, opts) => {
+        const owner = ownerOf()
+
+        return onNewSessionSplit(
+          dir,
+          owner ? { ...opts, profile: owner.profile, route: newSessionOwnerRoute(owner) } : opts
+        )
+      })
   }
 }
 

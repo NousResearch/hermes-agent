@@ -116,6 +116,7 @@ export const ChangedFilesCard: FC<{ parts: readonly unknown[] }> = ({ parts }) =
   const viewCwd = useStore(view.$cwd)
   const scopeCwd = view.kind === 'primary' ? null : viewCwd || null
   const composerScope = useComposerScope()
+  const turnOptions = { baseCwd: viewCwd || null, turnFiles: files }
 
   if (busy || paused || files.length === 0) {
     return null
@@ -130,7 +131,7 @@ export const ChangedFilesCard: FC<{ parts: readonly unknown[] }> = ({ parts }) =
         <span className="min-w-0 flex-1 truncate text-(--ui-text-primary)">{copy.filesChanged(files.length)}</span>
         <button
           className="shrink-0 cursor-pointer text-(--ui-text-tertiary) transition-colors hover:text-(--ui-text-primary)"
-          onClick={() => revealReview(scopeCwd, composerScope.target)}
+          onClick={() => revealReview(scopeCwd, composerScope.target, turnOptions)}
           type="button"
         >
           {copy.reviewChanges}
@@ -142,7 +143,7 @@ export const ChangedFilesCard: FC<{ parts: readonly unknown[] }> = ({ parts }) =
             <Tip label={displayPath(file.path)}>
               <button
                 className="flex min-w-0 flex-1 items-center gap-2 px-1.5 py-1 text-left"
-                onClick={() => void openReviewForPath(file.path, scopeCwd, composerScope.target)}
+                onClick={() => void openReviewForPath(file.diskPath, scopeCwd, composerScope.target, turnOptions)}
                 type="button"
               >
                 <FileTypeIcon className="shrink-0 text-(--ui-text-tertiary)" path={file.path} size="0.875rem" />

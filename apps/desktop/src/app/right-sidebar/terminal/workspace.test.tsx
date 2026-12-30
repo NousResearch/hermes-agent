@@ -1,10 +1,17 @@
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
+import { $backgroundStatusBySession } from '@/store/composer-status'
+import { $shellChoice } from '@/store/shell-variant'
 import { reactRoot } from '@/test/react-root'
 
+import { $terminalTakeover } from '../store'
+
+import { seedAgentTerminalCommand, syncAgentTerminalSnapshot } from './agent-terminal-stream'
 import { installManualFrames } from './manual-frames.test-helper'
-import { $activeTerminalId, $terminals } from './terminals'
+import { $activeTerminalId, $terminals, ensureAgentTerminal } from './terminals'
 import { TerminalWorkspace } from './workspace'
 
 vi.mock('@/store/composer-status', async () => ({
@@ -34,8 +41,16 @@ function ids() {
   return Array.from(mount.container!.querySelectorAll('[data-terminal]'), node => node.getAttribute('data-terminal'))
 }
 
+const terminalZone = (options?: Parameters<typeof group>[1]) =>
+  group(['terminal'], { active: 'terminal', id: 'terminal-zone', ...options })
+
 describe('TerminalWorkspace deferred siblings', () => {
   beforeEach(() => {
+    vi.clearAllMocks()
+    $terminalTakeover.set(false)
+    $shellChoice.set(true)
+    $layoutTree.set(terminalZone())
+    $backgroundStatusBySession.set({})
     ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     frames = installManualFrames()
     $terminals.set([
@@ -47,6 +62,10 @@ describe('TerminalWorkspace deferred siblings', () => {
 
   afterEach(() => {
     mount.unmount()
+    $terminalTakeover.set(false)
+    $shellChoice.set(null)
+    $layoutTree.set(null)
+    $backgroundStatusBySession.set({})
     vi.unstubAllGlobals()
   })
 
@@ -72,6 +91,67 @@ describe('TerminalWorkspace deferred siblings', () => {
     act(() => $activeTerminalId.set('shell'))
     expect(mount.container!.querySelector('[data-terminal="shell"]')).toBe(shell)
     expect(mount.container!.querySelector('[data-terminal="agent"]')).toBe(agent)
+  })
+
+  it('surfaces agent background processes only while the terminal pane is on screen', () => {
+    act(() => $layoutTree.set(terminalZone({ active: 'terminal', id: 'terminal-zone', minimized: true })))
+    mount.render(<TerminalWorkspace onAddSelectionToChat={() => undefined} />)
+    act(() => {
+      $backgroundStatusBySession.set({
+        session: [{ id: 'proc-1', title: 'serve --port 3000' }]
+      } as never)
+    })
+    expect(ensureAgentTerminal).not.toHaveBeenCalled()
+
+    act(() => $layoutTree.set(terminalZone()))
+    expect(ensureAgentTerminal).toHaveBeenCalledWith('proc-1', 'serve --port 3000')
+  })
+
+  it('ignores the takeover flag while a sibling tab owns the stack', () => {
+    act(() => {
+      $terminalTakeover.set(true)
+      $layoutTree.set(group(['workspace', 'terminal'], { active: 'workspace', id: 'shared-zone' }))
+    })
+    mount.render(<TerminalWorkspace onAddSelectionToChat={() => undefined} />)
+    act(() => {
+      $backgroundStatusBySession.set({
+        session: [{ id: 'proc-1', title: 'serve --port 3000' }]
+      } as never)
+    })
+    expect(ensureAgentTerminal).not.toHaveBeenCalled()
+
+    act(() => $layoutTree.set(group(['workspace', 'terminal'], { active: 'terminal', id: 'shared-zone' })))
+    expect(ensureAgentTerminal).toHaveBeenCalledWith('proc-1', 'serve --port 3000')
+  })
+
+  it('ignores the takeover flag while the terminal zone is minimized', () => {
+    act(() => {
+      $terminalTakeover.set(true)
+      $layoutTree.set(terminalZone({ active: 'terminal', id: 'terminal-zone', minimized: true }))
+    })
+    mount.render(<TerminalWorkspace onAddSelectionToChat={() => undefined} />)
+    act(() => {
+      $backgroundStatusBySession.set({
+        session: [{ id: 'proc-1', title: 'serve --port 3000' }]
+      } as never)
+    })
+    expect(ensureAgentTerminal).not.toHaveBeenCalled()
+
+    act(() => $layoutTree.set(terminalZone()))
+    expect(ensureAgentTerminal).toHaveBeenCalledWith('proc-1', 'serve --port 3000')
+  })
+
+  it('keeps seeding and snapshot sync for every listed process while hidden', () => {
+    act(() => $layoutTree.set(terminalZone({ active: 'terminal', id: 'terminal-zone', minimized: true })))
+    mount.render(<TerminalWorkspace onAddSelectionToChat={() => undefined} />)
+    act(() => {
+      $backgroundStatusBySession.set({
+        session: [{ id: 'proc-1', output: 'done', title: 'serve --port 3000' }]
+      } as never)
+    })
+    expect(ensureAgentTerminal).not.toHaveBeenCalled()
+    expect(seedAgentTerminalCommand).toHaveBeenCalledWith('proc-1', 'serve --port 3000')
+    expect(syncAgentTerminalSnapshot).toHaveBeenCalledWith('proc-1', 'done')
   })
 
   it('cancels the pending frame on unmount', () => {

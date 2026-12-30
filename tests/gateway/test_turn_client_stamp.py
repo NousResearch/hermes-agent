@@ -101,6 +101,26 @@ async def test_an_announced_connection_stamps_its_turn_and_an_unannounced_one_co
 
 
 @pytest.mark.asyncio
+async def test_a_prompt_the_client_sent_by_itself_names_nobody_and_is_no_input(tmp_path, monkeypatch):
+    seen = []
+    authority = await _authority(tmp_path / 'home', monkeypatch, _recorder(seen))
+    client = _Client(authority)
+    cli = {'name': 'hermes-cli', 'kind': 'cli'}
+    try:
+        await client.call('client.capabilities', client=cli)
+        await client.call('session.resume', session_id='s')
+        for request_id, fields in (('loop', {'automatic': True}), ('typed', {})):
+            reply = await client.call('prompt.submit', session_id='s', submission_id=request_id, text=request_id, **fields)
+            assert reply['result']['status'] == 'queued', reply
+            await authority.sessions['s'].task
+            seen[-1] += (client.transport.client_presence.read_client(0.0) is not None,)
+    finally:
+        await client.connection.close()
+    assert [(text, label, present) for text, label, _note, present in seen] == [('loop', None, False), ('typed', cli, True)]
+    assert 'automatic' not in _rows(authority)['loop']
+
+
+@pytest.mark.asyncio
 async def test_a_client_sent_on_prompt_submit_is_refused(tmp_path, monkeypatch):
     authority = await _authority(tmp_path / 'home', monkeypatch, _recorder([]))
     client = _Client(authority)

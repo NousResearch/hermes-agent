@@ -13,6 +13,8 @@ Sonnet 4.5 per the contributor's measurement).
 
 from unittest.mock import patch
 
+from agent.child_identity import bind_child_identity
+
 
 def _make_agent_stub(agent_cls):
     """Create a minimal AIAgent-like object with just enough state for _spawn_background_review."""
@@ -106,6 +108,7 @@ def _make_recorder_class(captured=None, record_on_run=()):
             self.valid_tool_names = set()
             self._tool_snapshot_generation = 0
             self.ephemeral_system_prompt = kwargs.get("ephemeral_system_prompt")
+            bind_child_identity(self, kwargs.get("child_identity"))  # as AIAgent's construction binds it
 
         def run_conversation(self, *args, **kwargs):
             if captured is not None:

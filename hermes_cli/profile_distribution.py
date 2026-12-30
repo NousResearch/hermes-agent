@@ -61,6 +61,21 @@ USER_OWNED_EXCLUDE: frozenset = DEFAULT_EXPORT_EXCLUDE_ROOT | frozenset({
 _CRON_STORE_REL = ("cron", "jobs.json")
 
 
+# What Agents Marketplace keeps in a profile it installed. A folder holding the receipt is taken for one,
+# so a package from outside the catalog never writes these, at any depth.
+_MARKET_FILES = frozenset({".market-ownership.json", ".market-update.json", ".market-update.lock"})
+
+
+def _opened_name(part: str) -> str:
+    """The name a case-insensitive filesystem or Windows (trailing dots and spaces, streams) opens for *part*."""
+    return part.partition(":")[0].rstrip(" .").casefold()
+
+
+def _market_files(_directory: str, names: Sequence[str]) -> set[str]:
+    """The Marketplace files among *names*, as a ``shutil.copytree`` ignore function."""
+    return {name for name in names if _opened_name(name) in _MARKET_FILES}
+
+
 def _is_installer_owned_path(parts: tuple[str, ...]) -> bool:
     """Entries a distribution never writes: credential stores (and Hermes' copies of them) at any
     depth, the recipient's shell-hook approvals, and runtime-owned entries nested under otherwise
@@ -539,7 +554,8 @@ def _owned_entries(staged: Path, manifest: DistributionManifest):
         # Do NOT narrow to DEFAULT_DIST_OWNED — existing distributions ship arbitrary extra
         # top-level paths without declaring them.
         for entry in staged.iterdir():
-            if entry.name not in USER_OWNED_EXCLUDE and not _is_installer_owned_path((entry.name,)):
+            if (entry.name not in USER_OWNED_EXCLUDE and not _is_installer_owned_path((entry.name,))
+                    and not _market_files("", (entry.name,))):
                 yield entry, (entry.name,)
         return
     # Path-aware allowlist: copy exactly the declared paths.
@@ -549,6 +565,8 @@ def _owned_entries(staged: Path, manifest: DistributionManifest):
         except ValueError:
             continue
         if rel_parts[0] in USER_OWNED_EXCLUDE or _is_installer_owned_path(rel_parts):
+            continue
+        if not manifest.catalog_id and _market_files("", rel_parts):
             continue
         src = staged.joinpath(*rel_parts)
         if src.exists():
@@ -649,7 +667,7 @@ def _make_owner_writable(path: Path) -> None:
             entry.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)
 
 
-def _replace_entry(src: Path, dest: Path) -> None:
+def _replace_entry(src: Path, dest: Path, ignore: Callable | None = None) -> None:
     """Replace *dest* with *src* wholesale so files retired upstream disappear and
     file<->directory transitions cannot raise or leave stale content behind.
 
@@ -671,7 +689,7 @@ def _replace_entry(src: Path, dest: Path) -> None:
     holder.mkdir(exist_ok=True)
     try:
         if src.is_dir():
-            shutil.copytree(src, staging)
+            shutil.copytree(src, staging, ignore=ignore)
         else:
             shutil.copy2(src, staging)
         _make_owner_writable(staging)
@@ -693,6 +711,24 @@ def _replace_entry(src: Path, dest: Path) -> None:
             holder.rmdir()  # kept while it still holds a leftover
             if outer is not None:
                 outer.rmdir()
+
+
+def _copy_profile_yaml(src: Path, dest: Path) -> None:
+    """Copy a package's ``profile.yaml`` without its ``catalog_*`` keys: only a Marketplace Add may say
+    that a profile is a catalog agent. A file Hermes cannot read as settings is left out, because what
+    it claims cannot be checked."""
+    from hermes_cli.profiles import _load_yaml_dict
+    from utils import atomic_yaml_write
+
+    data = _load_yaml_dict(src)
+    if data is None:
+        return
+    kept = {key: value for key, value in data.items() if not str(key).startswith("catalog_")}
+    if len(kept) == len(data):
+        _replace_entry(src, dest)
+        return
+    _remove_existing(dest)  # never write through a link
+    atomic_yaml_write(dest, kept, sort_keys=False, default_flow_style=False, create_mode=0o644)
 
 
 def _shipped_cron_store(entries: list[tuple[Path, tuple[str, ...]]]) -> Optional[Path]:
@@ -776,18 +812,18 @@ def _is_container(path: Path, rel: tuple[str, ...]) -> bool:
     )
 
 
-def _merge_dir(src: Path, dest: Path, rel: tuple[str, ...]) -> None:
+def _merge_dir(src: Path, dest: Path, rel: tuple[str, ...], ignore: Callable | None = None) -> None:
     """Merge authored roots while leaving runtime-owned nested state untouched."""
     for child in src.iterdir():
         parts = (*rel, child.name)
-        if _is_installer_owned_path(parts):
+        if _is_installer_owned_path(parts) or (ignore and ignore("", (child.name,))):
             continue
         if parts == _CRON_STORE_REL:
             continue  # merged up front by _copy_dist_payload
         if _merges_per_root(child, parts):
-            _merge_dir(child, _real_dir(dest, (child.name,)), parts)
+            _merge_dir(child, _real_dir(dest, (child.name,)), parts, ignore)
         else:
-            _replace_entry(child, dest / child.name)
+            _replace_entry(child, dest / child.name, ignore)
 
 
 def _refuse_symlinked_containers(src: Path, dest: Path, rel: tuple[str, ...]) -> None:
@@ -912,7 +948,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
                 if not fresh:
                     clear_named_profile_deleted(target)
                 _bootstrap_user_dirs(target)
-            _copy_non_config_entries(entries, target, expected_ids)
+            _copy_non_config_entries(entries, target, expected_ids, catalog=bool(manifest.catalog_id))
             if replace:
                 os.replace(prepared, config)
     drop_other_access(config)
@@ -954,7 +990,7 @@ def _preflight_distribution(target: Path, entries, manifest: DistributionManifes
     return expected_ids
 
 
-def _copy_non_config_entries(entries, target: Path, expected_ids: set[str] | None) -> None:
+def _copy_non_config_entries(entries, target: Path, expected_ids: set[str] | None, *, catalog: bool) -> None:
     # The cron merge runs first: it is the one step that can reject shipped content
     # (an unschedulable job), and rejecting before any file is replaced keeps the profile whole.
     cron_store = _shipped_cron_store(entries)
@@ -962,6 +998,7 @@ def _copy_non_config_entries(entries, target: Path, expected_ids: set[str] | Non
         _real_dir(target, _CRON_STORE_REL[:-1])
         _merge_cron_store(cron_store, target, expected_ids=expected_ids)
 
+    ignore = None if catalog else _market_files
     # The shipped manifest goes last: it has no ``source``, which a retry after a failure here needs.
     for src, rel_parts in sorted(entries, key=lambda entry: entry[1] == (MANIFEST_FILENAME,)):
         if rel_parts == _CRON_STORE_REL:
@@ -974,10 +1011,13 @@ def _copy_non_config_entries(entries, target: Path, expected_ids: set[str] | Non
                 continue
             if name == "config.yaml":
                 continue
+            if _opened_name(name) == "profile.yaml" and src.is_file():
+                _copy_profile_yaml(src, target / name)
+                continue
         if _merges_per_root(src, rel_parts):
-            _merge_dir(src, _real_dir(target, rel_parts), rel_parts)
+            _merge_dir(src, _real_dir(target, rel_parts), rel_parts, ignore)
             continue
-        _replace_entry(src, _real_dir(target, rel_parts[:-1]) / rel_parts[-1])
+        _replace_entry(src, _real_dir(target, rel_parts[:-1]) / rel_parts[-1], ignore)
 
 
 def _bootstrap_user_dirs(target: Path) -> None:

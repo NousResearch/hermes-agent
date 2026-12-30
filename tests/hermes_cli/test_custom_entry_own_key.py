@@ -310,6 +310,21 @@ def test_a_delegated_child_keeps_the_pool_when_the_model_blocks_key_is_not_the_e
     assert _keys(_later_pools("relay", url)[0]) == {KEY_A, KEY_B}
 
 
+@pytest.mark.parametrize("block, expected", [({"api_key": MODEL_KEY}, {MODEL_KEY}), ({"key_env": "RELAY_TEST_M"}, {KEY_A})],
+                         ids=["inline", "env"])
+def test_a_keyless_entry_with_its_own_model_delegates_from_the_pool_its_requests_use(block, expected, monkeypatch):
+    """The entry's own pool (``relay``) is empty and its requests draw from ``custom:relay``: a delegated child and a
+    reloaded or restored session draw from there too."""
+    monkeypatch.setenv("RELAY_TEST_M", MODEL_KEY)
+    url = f"{HOST_A}/v1"
+    _legacy_config([{"name": "relay", "base_url": url, "api_key": KEY_A}],
+                   providers={"relay": {"api": url, "default_model": "m2"}},
+                   model={"provider": "custom", "base_url": url, "default": "m", **block})
+
+    assert _keys(_runtime("relay")["credential_pool"]) == expected
+    assert [_keys(pool) for pool in _later_pools("relay", url)] == [expected] * 3
+
+
 def test_the_model_blocks_key_stays_off_another_path_of_its_host():
     url, other = f"{HOST_A}/v1", f"{HOST_A}/other/v1"
     _write([("one", {"name": "Shared", "api": url}), ("two", {"name": "Shared", "api": other})],

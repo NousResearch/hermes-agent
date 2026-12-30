@@ -1153,10 +1153,9 @@ class TestChildCredentialPoolResolution(unittest.TestCase):
         parent.provider, parent.base_url, parent.requested_provider = "custom", url, "custom:open-ai"
         parent._credential_pool = None
 
-        with patch("agent.subagents.config._loaded_pool", return_value=None) as loaded:
+        with patch("agent.credential_pool.load_pool", return_value=None) as loaded:
             _resolve_child_credential_pool("custom", parent, url, effective_requested_provider="custom:open-ai")
-        (key,) = loaded.assert_called_once() or loaded.call_args.args
-        self.assertTrue("open-ai" in key and "claude" not in key)
+        self.assertEqual([call.args[0] for call in loaded.call_args_list], ["open-ai", "custom:open-ai"])
 
 
     @patch(

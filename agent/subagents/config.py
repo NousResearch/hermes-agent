@@ -328,11 +328,8 @@ def _resolve_child_credential_pool(
             )
             if parent_pool is not None and parent_provider == "custom" and parent_key is not None and parent_key == child_key:
                 return parent_pool
-            # The entry's slug may also be a same-named built-in's pool: lease only the rows the entry
-            # owns, or a fixed entry credential becomes the built-in's account on a shared endpoint.
-            from agent.custom_entry_pool import custom_entry_for_endpoint, entry_scoped_pool
-            owner = custom_entry_for_endpoint(effective_base_url, effective_requested_provider)
-            return entry_scoped_pool(_loaded_pool(child_key), child_key, owner[1] if owner else None, effective_base_url)
+            # The entry's slug may also be a same-named built-in's pool: the scoped view below leases only the rows
+            # the entry owns, or a fixed entry credential becomes the built-in's account on a shared endpoint.
         from agent.custom_entry_pool import is_custom_runtime, load_runtime_pool
         if is_custom_runtime(effective_provider, effective_requested_provider, effective_base_url):
             # A bare slug naming a custom entry (``delegation.provider: deepseek`` with a

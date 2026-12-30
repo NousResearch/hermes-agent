@@ -524,8 +524,23 @@ def load_runtime_pool(
     match = (owner["name"], owner) if owner else custom_entry_for_endpoint(base_url, name)
     if name and match is None:
         return None  # a named identity off its entry's address has no pool to borrow (fail closed)
-    key = (_pool_keys_for_custom_entry(*match) or [""])[0] if match and (name or owner) else resolve_runtime_pool_key(provider, base_url)
+    if match and (name or owner):
+        return first_usable_view(_pool_keys_for_custom_entry(*match), match[1], base_url)
+    key = resolve_runtime_pool_key(provider, base_url)
     return entry_scoped_pool(load_pool(key), key, match[1] if match else None, base_url) if key else None
+
+
+def first_usable_view(keys: list[str], entry: dict[str, Any], base_url: Optional[str]) -> Any:
+    """The entry's view of the first of its pools (``keys``, in the order resolution tries them) that holds a
+    credential for it, so what a session leases later is what its requests use; its first pool's view when none does."""
+    from agent.credential_pool import load_pool
+    first = None
+    for key in keys:
+        view = entry_scoped_pool(load_pool(key), key, entry, base_url)
+        if view is not None and view.has_credentials():
+            return view
+        first = view if key == keys[0] else first
+    return first
 
 
 def load_route_pool(provider: Optional[str], base_url: Optional[str], requested_provider: Optional[str] = None) -> Any:

@@ -36,6 +36,9 @@ _CAT_WORDS = (rf"(?:{_CAT_BLANK}|<<-?{_CAT_BLANK}*{_CAT_WORD}|2>(?:&1|>?{_CAT_BL
 _CAT_TO_FILE_RE = re.compile(
     rf"\s*(?:(?:then|do|else)\s+|[({{]\s*)*cat(?=\s){_CAT_WORDS}1?>>?{_CAT_BLANK}*+(?![\"']?/+(?:dev|proc)/){_CAT_WORD}"
     rf"{_CAT_WORDS}[\s)]*(?:\||(?<=[\s)])#|\Z)")
+# What `printf` and `echo -e` make of an escape. A tab or `\r` only has to end the word in front of it.
+_PRINTED_ESCAPE_RE = re.compile(r"\\(?:(?P<newline>n|0?12|x0[aA])|(?P<blank>[rt])|\\)")
+_ECHO_ESCAPES_RE = re.compile(r"(?:-[neE]+\s+)*-[nE]*e")
 _SUBSTITUTED_HEREDOC_RE = re.compile(r"\$\(\s*cat\s*<<[^\n]*\n")
 # PowerShell tokens. An unclosed comment or here-string runs to the end, as in PowerShell. The shell may have left the
 # backslash of `\$` and "\`" in place.
@@ -135,7 +138,7 @@ def _powershell_scripts(command: str):
     def is_powershell(word: str) -> bool:
         return any(map(_POWERSHELL_WORD_RE.search, (word.strip("\"'"), _deobfuscate_shell_word_for_detection(word))))
 
-    def arguments(command: str, start: int) -> str:
+    def arguments(command: str, start: int, separator: str = " ") -> str:
         segment = _shell_command_segment(command, start)
         # shlex takes the quotes in the body of a `"$(cat <<'EOF'` argument for the shell's: the body is read as is.
         substituted, body = _SUBSTITUTED_HEREDOC_RE.search(segment), ""
@@ -146,8 +149,8 @@ def _powershell_scripts(command: str):
         if not tokens:
             return re.split("[\"']", segment, maxsplit=1)[-1] + body
         # An option's value stays one word (`-wd "C:\\my dir"`).
-        return " ".join(re.sub(r"\s", "_", word) if _VALUE_OPTION_RE.fullmatch(before) else word
-                        for before, word in pairwise(tokens)) + body
+        return separator.join(re.sub(r"\s", "_", word) if _VALUE_OPTION_RE.fullmatch(before) else word
+                              for before, word in pairwise(tokens)) + body
 
     def reads_script_from_stdin(script: str) -> bool:
         return not _FILE_OPTION_RE.match(script) and bool(_STDIN_SCRIPT_RE.match(script))
@@ -169,7 +172,12 @@ def _powershell_scripts(command: str):
                 yield script
             if (previous_word in ("echo", "printf") and re.search(r"(?<!\|)\|&?\s*$", command[previous:start])
                     and reads_script_from_stdin(script)):
-                yield arguments(command, previous)
+                yield (text := arguments(command, previous))
+                # Also as printed: `'%s\n'` puts each operand on its own line. `printf` keeps the escapes in a `%s` operand
+                # and this reading does not, so it only adds to the first one.
+                if previous_word == "printf" or _ECHO_ESCAPES_RE.match(text):
+                    text = arguments(command, previous, "\n") if previous_word == "printf" else text
+                    yield _PRINTED_ESCAPE_RE.sub(lambda m: "\n" if m["newline"] else " " if m["blank"] else "\\", text)
         previous, previous_word = start, word
 
 

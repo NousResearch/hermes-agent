@@ -117,6 +117,11 @@ def _delete_over(items):
     r"""echo "Remove-Item -Recurse @('C:\a', \$env:LOCALAPPDATA + '\b')" | pwsh -NoProfile -Command -""",
     r"""echo "Remove-Item -Recurse @('C:\a', \$env:LOCALAPPDATA + '\b')" |& pwsh -NoProfile -Command -""",
     r"""echo "Remove-Item -Recurse @('C:\a', \$env:LOCALAPPDATA + '\b')" | powershell -NoProfile 2>&1""",
+    # `printf` and `echo -e` print the line breaks that the text only names.
+    r"""printf "\$p = 'C:\a', \$env:LOCALAPPDATA + '\b'\nRemove-Item \$p -Recurse\n" | pwsh -NoProfile -Command -""",
+    r"""printf "# caches\r\012\$p = 'C:\a', \$env:LOCALAPPDATA + '\b'\x0aRemove-Item \$p -Recurse" | pwsh -Command -""",
+    r"""printf '%s\n' '# caches' "\$p = 'C:\a', \$env:LOCALAPPDATA + '\b'" 'Remove-Item $p -Recurse' | pwsh -Command -""",
+    r"""echo -n -e "\$p = 'C:\a', \$env:LOCALAPPDATA + '\b'\n\tRemove-Item \$p -Recurse" | pwsh -Command -""",
     # PowerShell runs the `$(...)` in an expandable string, also with more strings in it.
     r"""pwsh -c "Write-Output \"\$('C:\a', \$env:LOCALAPPDATA + '\b' | Remove-Item -Recurse -Force)\"" """,
     r"""pwsh -c 'Write-Output "$("C:\a", $env:LOCALAPPDATA + "\b" | Remove-Item -Recurse -Force)"'""",
@@ -240,6 +245,9 @@ def test_other_deletes_stay_with_the_reviewer(smart_cli, command):
     "pwsh -File ./note.ps1 -Body \"$(cat <<'EOF'\nRemove-Item 'C:\\a', $env:X + '\\b'\nEOF\n)\"",
     r"""pwsh ./lint.ps1 "Remove-Item 'C:\a', $env:X + '\b'" """,
     r"""echo "Remove-Item 'C:\a', \$env:X + '\b'" | pwsh -File ./lint.ps1""",
+    # No line break is printed: plain `echo`, and an escaped backslash.
+    r"""echo "\$p = 'C:\a', \$env:X + '\b'; Get-ChildItem 'C:\nrm'" | pwsh -Command -""",
+    r"""printf '%s' '$p = "C:\a", $env:X + "\b"; Get-ChildItem "C:\\nrm"' | pwsh -Command -""",
     r"""echo "Remove-Item 'C:\a', \$env:X + '\b'" | pwsh ./lint.ps1 -Strict""",
     r"""echo "Remove-Item 'C:\a', \$env:X + '\b'" | pwsh -NoProfile -Command '$input | Set-Content sample.ps1'""",
     # Text in a string, also behind an escaped `$(`.

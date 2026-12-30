@@ -29,7 +29,7 @@ class FakeDocker:
         self.calls = []
         self.containers: list[tuple] = []
         self.same_fingerprint = False
-        self.created_with = "null"  # ``.Config.Env`` of each of them
+        self.created_with: str | None = "null"  # ``.Config.Env`` of each of them; ``None`` makes that inspect fail
 
     def _mounts(self, cmd):
         binds = {cid: b for cid, _, b in self.containers}.get(cmd[-1])
@@ -56,6 +56,8 @@ class FakeDocker:
         elif sub == "inspect" and "{{.Config.Image}}" in cmd:
             out = "python:3.11\n"
         elif sub == "inspect" and "{{json .Config.Env}}" in cmd:
+            if self.created_with is None:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Error: No such object")
             out = self.created_with
         return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
 
@@ -404,6 +406,7 @@ def test_container_homes_are_those_it_was_started_with(docker, make_env, monkeyp
 @PATHS
 @pytest.mark.parametrize("created_with, homes", [
     ('["PATH=/bin", "HOME=/workspace", "HOMEPAGE=/d"]', ["/workspace"]), ("null", []), ("[1]", []), ("7", []), ("", []),
+    (None, []),
 ])
 def test_container_homes_of_an_attached_container_are_its_own(docker, make_env, layout, path, created_with, homes):
     """``docker_env`` was edited and Hermes restarted: the container taken over keeps the home it was created with."""

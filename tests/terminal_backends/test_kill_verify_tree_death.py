@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+from tests.waiting import wait_until
 
 
 def _live_session(sid="proc_killverify1", pid=424242, start=777001):
@@ -130,9 +131,9 @@ def test_escalated_kill_of_sigterm_ignoring_child_reports_killed(tmp_path, monke
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal escalation; Windows uses taskkill")
 @pytest.mark.live_system_guard_bypass  # the late children are SIGKILLed after their shell dies
 def test_kill_reaps_children_spawned_during_the_grace_window(tmp_path, monkeypatch):
-    """The interactive ``bash -lic`` wrapper ignores SIGTERM and keeps running its script
-    through the grace window. Children it starts after the kill began must die with it,
-    not be reparented to init when the shell is finally SIGKILLed."""
+    """A shell that catches SIGTERM without exiting keeps running its script through the
+    grace window. Children it starts after the kill began must die with it, not be
+    reparented to init when the shell is finally SIGKILLed."""
     import psutil
 
     def _alive(pid):
@@ -147,7 +148,7 @@ def test_kill_reaps_children_spawned_during_the_grace_window(tmp_path, monkeypat
     started, pid_file = tmp_path / "started", tmp_path / "late_pids"
     reg = ProcessRegistry()
     s = reg.spawn_local(
-        f"touch {started}; sleep 0.5; for i in 1 2 3; do sleep 30 & echo $! >> {pid_file}; done; wait",
+        f"trap : TERM; touch {started}; sleep 0.5; for i in 1 2 3; do sleep 30 & echo $! >> {pid_file}; done; wait",
         cwd=str(tmp_path),
     )
     late = []
@@ -168,3 +169,28 @@ def test_kill_reaps_children_spawned_during_the_grace_window(tmp_path, monkeypat
     assert len(late) == 3, "the shell never spawned its late children"
     assert survivors == [], f"late children orphaned by the kill: {survivors}"
     assert result["status"] == "killed", result
+
+
+@pytest.mark.platforms("linux")  # the ignored-signal mask is read from /proc
+@pytest.mark.parametrize("command", [
+    "touch started; sleep 30; touch late",
+    "touch started; for i in $(seq 200); do sleep 0.1; [ -e killing ] && touch late; done",
+    "bash -c 'trap \"sleep 0.3; touch cleaned; exit\" TERM; touch started; while :; do sleep 0.05; done'; touch late",
+], ids=["next-command", "loop-during-grace", "child-cleans-up"])
+def test_kill_never_runs_the_next_command(tmp_path, monkeypatch, command):
+    """Killing ``a; b`` must not start ``b``. The ``bash -lic`` wrapper ignores SIGTERM, so
+    signalling ``a`` alone woke it to run ``b`` under a ``killed`` receipt. ``a`` itself
+    still gets SIGTERM and the grace window to clean up."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(ProcessRegistry, "_daemon_term_grace_seconds", staticmethod(lambda: 2.0))
+    monkeypatch.setattr(ProcessRegistry, "_write_checkpoint", lambda self: None)
+    reg = ProcessRegistry()
+    s = reg.spawn_local(command, cwd=str(tmp_path))
+    wait_until((tmp_path / "started").exists, timeout=15)
+    (tmp_path / "killing").touch()
+    result = reg.kill_process(s.id)
+    # The shell is dead once the kill returns, so nothing can write ``late`` afterwards.
+    assert result["status"] == "killed", result
+    assert s.process.wait(timeout=5) is not None
+    assert not (tmp_path / "late").exists(), "the kill let the next command run"
+    assert (tmp_path / "cleaned").exists() == ("cleaned" in command)

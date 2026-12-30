@@ -205,7 +205,9 @@ export function PreviewAddressField({
         onOpenAutoFocus={event => event.preventDefault()}
         variant="menu"
       >
-        {target && <SuggestionList active={active} id={listId} onPick={go} pages={suggestions} target={target} text={shown} />}
+        {target && (
+          <SuggestionList active={active} id={listId} onPick={go} pages={suggestions} target={target} text={shown} />
+        )}
       </PopoverContent>
     </Popover>
   )

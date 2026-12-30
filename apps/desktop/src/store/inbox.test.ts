@@ -674,7 +674,11 @@ describe('inbox store', () => {
       // 30 2s ticks for known non-cron chat-1 -> 0 inbox.list calls (was 30).
       for (let i = 1; i <= 30; i++) {
         notifySessionsChanged(
-          { broadcast_id: `nc-${i}`, changes: [{ profile: 'default', seq: i, session_ids: ['chat-1'], tree_changed: false }], profiles: ['default'] },
+          {
+            broadcast_id: `nc-${i}`,
+            changes: [{ profile: 'default', seq: i, session_ids: ['chat-1'], tree_changed: false }],
+            profiles: ['default']
+          },
           { connectionId: 'local', replayEpoch: 'ep-1' }
         )
         await vi.advanceTimersByTimeAsync(2_000)
@@ -684,7 +688,11 @@ describe('inbox store', () => {
       // Known cron session -> refreshes after 1.5s coalesce.
       serveList([item('inbox-1')])
       notifySessionsChanged(
-        { broadcast_id: 'cr-1', changes: [{ profile: 'default', seq: 31, session_ids: ['cron-1'], tree_changed: false }], profiles: ['default'] },
+        {
+          broadcast_id: 'cr-1',
+          changes: [{ profile: 'default', seq: 31, session_ids: ['cron-1'], tree_changed: false }],
+          profiles: ['default']
+        },
         { connectionId: 'local', replayEpoch: 'ep-1' }
       )
       await vi.advanceTimersByTimeAsync(1_600)
@@ -695,7 +703,11 @@ describe('inbox store', () => {
       sessionsAtom.set([...sessionsAtom.get(), { id: 'inbox-1', source: 'cli' }])
       serveList([item('inbox-1', { unread: false })])
       notifySessionsChanged(
-        { broadcast_id: 'ib-1', changes: [{ profile: 'default', seq: 32, session_ids: ['inbox-1'], tree_changed: false }], profiles: ['default'] },
+        {
+          broadcast_id: 'ib-1',
+          changes: [{ profile: 'default', seq: 32, session_ids: ['inbox-1'], tree_changed: false }],
+          profiles: ['default']
+        },
         { connectionId: 'local', replayEpoch: 'ep-1' }
       )
       await vi.advanceTimersByTimeAsync(5_100)
@@ -705,7 +717,11 @@ describe('inbox store', () => {
       requestGatewayForAgent.mockClear()
       serveList([item('inbox-1'), item('new-cron')])
       notifySessionsChanged(
-        { broadcast_id: 'uk-1', changes: [{ profile: 'default', seq: 33, session_ids: ['new-cron'], tree_changed: false }], profiles: ['default'] },
+        {
+          broadcast_id: 'uk-1',
+          changes: [{ profile: 'default', seq: 33, session_ids: ['new-cron'], tree_changed: false }],
+          profiles: ['default']
+        },
         { connectionId: 'local', replayEpoch: 'ep-1' }
       )
       await vi.advanceTimersByTimeAsync(5_100)

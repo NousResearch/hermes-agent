@@ -82,7 +82,13 @@ describe('a tab adopted behind the active one and fronted by a later reveal', ()
     // The same two commits a session tab goes through: registry adoption appends it, then
     // focusOpenSession -> revealTreePane fronts it.
     disposers.push(
-      registry.register({ area: 'panes', data: { dock: { pane: 'a', pos: 'center' } }, id: 'p', render: () => null, title: 'p' })
+      registry.register({
+        area: 'panes',
+        data: { dock: { pane: 'a', pos: 'center' } },
+        id: 'p',
+        render: () => null,
+        title: 'p'
+      })
     )
     adoptContributedPanes()
     expect(strip()).toMatchObject({ active: 'a', panes: ['a', 'b', 'c', 'p'] })
@@ -101,7 +107,10 @@ it('a reveal that fronts another tab on the way keeps the opener when held as on
   resetTabOpenersForTests()
   const disposers = registerPanes(['a', 'b', 'c', 'ov', 'p', 'q'])
   $layoutTree.set(
-    split('row', [group(['ov', 'a', 'b', 'c'], { active: 'a', id: 'g' }), group(['p', 'q'], { active: 'p', id: 'side' })])
+    split('row', [
+      group(['ov', 'a', 'b', 'c'], { active: 'a', id: 'g' }),
+      group(['p', 'q'], { active: 'p', id: 'side' })
+    ])
   )
 
   try {

@@ -129,11 +129,7 @@ const clamp = (value: number | undefined, min: number, max: number) =>
 
 /** The child window for a sign-in popup. The page picks its size and nothing else: Electron also
  *  parses `frame=no` and friends out of the page's feature string, which would hide the origin. */
-function openPopup(
-  options: BrowserWindowConstructorOptions,
-  opener: WebContents,
-  embedder: WebContents
-): WebContents {
+function openPopup(options: BrowserWindowConstructorOptions, opener: WebContents, embedder: WebContents): WebContents {
   const parent = BrowserWindow.fromWebContents(embedder) ?? undefined
   const around = parent?.getBounds() ?? screen.getPrimaryDisplay().workArea
   const area = screen.getDisplayMatching(around).workArea

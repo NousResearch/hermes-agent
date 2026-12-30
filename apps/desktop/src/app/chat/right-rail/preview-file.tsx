@@ -77,7 +77,13 @@ import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-
 import { useLeaveEdit } from './preview-leave-edit'
 import { MarkdownSpan } from './preview-math'
 import { type SaveRequest, useQueuedSave } from './preview-queued-save'
-import { EditorPlaceBox, editorStart, readingPlace, type ReadingPlace, RestoreReadingPlace } from './preview-reading-place'
+import {
+  EditorPlaceBox,
+  editorStart,
+  readingPlace,
+  type ReadingPlace,
+  RestoreReadingPlace
+} from './preview-reading-place'
 import { usePreviewSelectAll } from './preview-select-all'
 import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
@@ -102,8 +108,7 @@ const TONE_STYLES: Record<EmptyStateTone, { cube: string; primary: string }> = {
   },
   warning: {
     cube: 'text-ds-warning/70',
-    primary:
-      'border-ds-warning/40 bg-ds-warning/10 text-ds-warning hover:bg-ds-warning/15'
+    primary: 'border-ds-warning/40 bg-ds-warning/10 text-ds-warning hover:bg-ds-warning/15'
   }
 }
 
@@ -426,7 +431,11 @@ const PreviewNoteContext = createContext<{ filePath?: string; sessionId?: string
 const MARKDOWN_LINK_CLASS = 'text-foreground underline underline-offset-2 hover:text-primary'
 
 async function openLinkedNote(target: string, filePath?: string, sessionId?: string) {
-  const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath), sessionId ? { sessionId } : undefined)
+  const preview = await normalizeOrLocalPreviewTarget(
+    target,
+    noteDirectory(filePath),
+    sessionId ? { sessionId } : undefined
+  )
 
   if (!preview) {
     return
@@ -516,7 +525,15 @@ const PREVIEW_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkPr
 const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePreviewHeadingIds]
 const PREVIEW_REHYPE_PLUGINS_WITH_LINES = [...PREVIEW_REHYPE_PLUGINS, rehypePreviewSourceLines]
 
-export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: string; sessionId?: string; text: string }) {
+export function MarkdownPreview({
+  filePath,
+  sessionId,
+  text
+}: {
+  filePath?: string
+  sessionId?: string
+  text: string
+}) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
   // Math put on lines of its own moves everything below it, so then no block claims a line of the file.
   const sameLines = useMemo(() => mathText.split('\n').length === text.split('\n').length, [mathText, text])
@@ -663,7 +680,9 @@ function EditControls({
 
 /** The read view's header row with the edit controls in it. */
 function EditHeader(controls: ComponentProps<typeof EditControls>) {
-  return <PreviewModeSwitcher active="source" modes={[]} onSelect={() => {}} trailing={<EditControls {...controls} />} />
+  return (
+    <PreviewModeSwitcher active="source" modes={[]} onSelect={() => {}} trailing={<EditControls {...controls} />} />
+  )
 }
 
 function SaveError({ reason }: { reason: null | string }) {
@@ -870,8 +889,18 @@ async function runCoordinatedFileSave(options: {
   sessionId?: string
   source?: TextFileSource
 }): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
-  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId, source } =
-    options
+  const {
+    baseline,
+    draftRef,
+    filePath,
+    filePathRef,
+    force,
+    saveScope,
+    saveScopeChangedMessage,
+    saveTarget,
+    sessionId,
+    source
+  } = options
   const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
   const startFileRenameSeq = getFileRenameSeq()
 
@@ -991,10 +1020,21 @@ export function PreviewFileActions(file: PreviewFileRef) {
 
 /** A PDF's own toolbar owns its corners, so the file's buttons sit in a header. */
 function PdfHeader(file: PreviewFileRef) {
-  return <PreviewModeSwitcher active="rendered" modes={[]} onSelect={() => {}} trailing={<PreviewFileActions {...file} />} />
+  return (
+    <PreviewModeSwitcher active="rendered" modes={[]} onSelect={() => {}} trailing={<PreviewFileActions {...file} />} />
+  )
 }
 
-function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, sessionId, text, truncated }: {
+function PreviewTrailingActions({
+  canEdit,
+  filePath,
+  isMarkdown,
+  mode,
+  onEdit,
+  sessionId,
+  text,
+  truncated
+}: {
   canEdit: boolean
   filePath: string
   isMarkdown: boolean
@@ -1028,7 +1068,13 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
   )
 }
 
-function FilePreviewWarning({ target, state, onSelectRendered, showHistory, showSource }: {
+function FilePreviewWarning({
+  target,
+  state,
+  onSelectRendered,
+  showHistory,
+  showSource
+}: {
   target: PreviewTarget
   state: LocalPreviewState
   onSelectRendered?: () => void
@@ -1084,7 +1130,13 @@ function PreviewNotice({ lossy, truncated }: Pick<LocalPreviewState, 'lossy' | '
 
 // Editing is only offered for whole, readable text within the save cap (8 MB) —
 // never images, binaries, files whose tail was truncated, or files that are not UTF-8.
-function canEditTextPreview(isText: boolean, isImage: boolean, blockedByTarget: boolean | undefined, state: LocalPreviewState, writing: boolean) {
+function canEditTextPreview(
+  isText: boolean,
+  isImage: boolean,
+  blockedByTarget: boolean | undefined,
+  state: LocalPreviewState,
+  writing: boolean
+) {
   return (
     !writing &&
     isText &&
@@ -1132,7 +1184,16 @@ async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promi
   }
 }
 
-export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, tabId = '', target }: {
+export function LocalFilePreview({
+  autoReloadKey = 0,
+  initialSource = false,
+  onClose,
+  onSelectRendered,
+  reloadKey,
+  sessionId,
+  tabId = '',
+  target
+}: {
   autoReloadKey?: number
   initialSource?: boolean
   onClose?: () => void
@@ -1188,7 +1249,17 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, savingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+  useLocalFileAutoRefresh(
+    autoReloadKey,
+    filePath,
+    sessionId,
+    editingRef,
+    savingRef,
+    baselineRef,
+    setConflict,
+    setSelfReload,
+    readTextPreview
+  )
 
   useInPlaceRenameReset(
     filePath,
@@ -1361,7 +1432,10 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const parkDraft = useCallback(() => {
     const { current: draft } = draftRef
     const { current: baseline } = baselineRef
-    setPreviewDraft(tabId, draft === baseline && !savingRef.current ? null : { baseline, draft, scope: editorScopeRef.current })
+    setPreviewDraft(
+      tabId,
+      draft === baseline && !savingRef.current ? null : { baseline, draft, scope: editorScopeRef.current }
+    )
   }, [tabId])
 
   const handleEditorChange = useCallback(
@@ -1519,7 +1593,11 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
   }
 
-  const { queueSave, saveSettled } = useQueuedSave(filePath, { conflict, editing, saveError, savingRef }, request => void saveEdit(request))
+  const { queueSave, saveSettled } = useQueuedSave(
+    filePath,
+    { conflict, editing, saveError, savingRef },
+    request => void saveEdit(request)
+  )
 
   // Rendered before the loading/error branches so a background re-read (file
   // watcher, workspace tick) can't unmount the editor and drop the draft. Uses
@@ -1536,7 +1614,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           saved={savedEdit === editorKey}
           saving={saving}
         />
-        {conflict && <DiskChangedNotice onDiscard={discardAndReload} onOverwrite={() => void saveEdit({ force: true, stayOpen: stayOpenRef.current })} />}
+        {conflict && (
+          <DiskChangedNotice
+            onDiscard={discardAndReload}
+            onOverwrite={() => void saveEdit({ force: true, stayOpen: stayOpenRef.current })}
+          />
+        )}
         <SaveError reason={saveError} />
         <EditorPlaceBox place={placeRef}>
           <CodeEditor
@@ -1661,11 +1744,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
 
     return (
-      <div
-        className="flex h-full flex-col overflow-hidden bg-transparent"
-        ref={readViewRef}
-        {...hoverProps}
-      >
+      <div className="flex h-full flex-col overflow-hidden bg-transparent" ref={readViewRef} {...hoverProps}>
         <PreviewNotice lossy={state.lossy} truncated={state.truncated} />
         <PreviewModeSwitcher
           active={mode}
@@ -1703,11 +1782,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
                 showLineNumbers
               />
             ) : (
-              <SourceView
-                filePath={filePath}
-                language={sourceLanguage}
-                text={state.text}
-              />
+              <SourceView filePath={filePath} language={sourceLanguage} text={state.text} />
             )}
           </div>
         )}

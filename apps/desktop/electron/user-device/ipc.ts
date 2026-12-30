@@ -145,7 +145,11 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   const authority = new UserDeviceAuthority({
     deviceId: settings.deviceId,
     execHost: () => ({
-      env: deviceExecEnv(mountFreeEnv(process.env, currentFacts().shellExecutable ?? ''), isWindows, currentFacts().cuaDriver),
+      env: deviceExecEnv(
+        mountFreeEnv(process.env, currentFacts().shellExecutable ?? ''),
+        isWindows,
+        currentFacts().cuaDriver
+      ),
       isWindows,
       spawnCwd: currentFacts().descriptor.home
     }),

@@ -16,9 +16,8 @@ RPC_NOT_SENT = 0
 
 # How long a call may wait for a parked server: enough for one that is back up.
 KNOWN_DOWN_WAIT_SEC = 1.0
-# How long an unsent call may wait for a server that is restarting.
-RESTART_WAIT_SEC = 5.0
-_RESTART_WAKE_INTERVAL_SEC = 0.5
+# How long a call may wait for a server that is down: enough for a local one that restarts quickly.
+RESTART_WAIT_SEC = 1.0
 _REFUSED_WAKE_INTERVAL_SEC = 5.0
 
 # How long a call may take to open its connection; the answer keeps the tool's own limit. Two lost packets still fit
@@ -73,37 +72,21 @@ def is_parked(server: Any) -> bool:
     return bool(getattr(server, "_parked_tool_names", None))
 
 
-def outage_wait_left(server: Any) -> float:
-    """Seconds the calls to a remote *server* may still wait in this outage. The first one that waits starts the
-    clock, calls made beside it share it, and later ones find it run out; a new session resets it."""
-    now = time.monotonic()
-    until = getattr(server, "_outage_wait_until", None)
-    if until is None:
-        until = server._outage_wait_until = now + RESTART_WAIT_SEC
-    return max(0.0, until - now)
-
-
-def wait_until_back(server: Any, seconds: float, *, failed_session: Any = None, failures: Optional[int] = None) -> bool:
-    """Whether *server* has a session other than *failed_session* within *seconds*. With *failures* (its count of failed
-    attempts so far) the first new failure ends the wait; without, the server is tried again every half second, as one
-    that is restarting refuses until it is up. Raises ``InterruptedError`` on Stop."""
+def wait_until_back(server: Any, seconds: float, *, failures: int, failed_session: Any = None) -> bool:
+    """Whether *server* has a session other than *failed_session* within *seconds*. The first failed attempt after the
+    *failures* so far ends the wait. Raises ``InterruptedError`` on Stop."""
     from tools.mcp import runtime as _loop  # health: allow PLC0415 -- runtime imports errors, which imports this
 
-    now = time.monotonic()
-    deadline, next_wake, was_parked = now + seconds, now + _RESTART_WAKE_INTERVAL_SEC, is_parked(server)
+    deadline, was_parked = time.monotonic() + seconds, is_parked(server)
     while True:
         session = server.session
         if session is not None and session is not failed_session and _loop._server_is_ready(server):
             return True
         if is_interrupted():
             raise InterruptedError("User sent a new message")
-        now = time.monotonic()
-        if (now >= deadline or server._shutdown_event.is_set() or (is_parked(server) and not was_parked)
-                or (failures is not None and _loop._failure_seq(server) > failures)):
+        if (time.monotonic() >= deadline or server._shutdown_event.is_set() or _loop._failure_seq(server) > failures
+                or (is_parked(server) and not was_parked)):
             return False
-        if failures is None and now >= next_wake:
-            _loop._wake_if_disconnected(server)
-            next_wake = now + _RESTART_WAKE_INTERVAL_SEC
         time.sleep(0.05)
 
 

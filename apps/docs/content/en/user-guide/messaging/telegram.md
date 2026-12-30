@@ -1267,6 +1267,16 @@ gateway:
 
 When enabled, Hermes attaches Telegram's `LinkPreviewOptions(is_disabled=True)` to every outgoing message, including the streaming preview edits and the final edit of a streamed reply (edits that resolve a button prompt, such as an approval card, don't carry it yet), and falls back to the legacy `disable_web_page_preview` parameter on older `python-telegram-bot` versions.
 
+For messages sent with `hermes send`, the `send_message` tool or the standalone cron sender, `link_preview_skip_hosts` hides the preview of links to the listed hosts only, for example a dashboard behind a sign-in page. A message that also links to another host previews that link instead. Agent replies from the running gateway don't use this list.
+
+```yaml
+gateway:
+  platforms:
+    telegram:
+      extra:
+        link_preview_skip_hosts: ["dashboard.example.com"]
+```
+
 **Reply anchor on split replies.** With the default `reply_to_mode: first`, the first part of a reply quotes the message it answers. Some Telegram Desktop/TDLib clients render that first part as an unsupported message when the reply is split into several parts. To send split replies without the quote (single-message replies keep it, and DM topics always keep it because the topic is routed by it):
 
 ```yaml

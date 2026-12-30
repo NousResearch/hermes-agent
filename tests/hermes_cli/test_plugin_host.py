@@ -1,13 +1,20 @@
 """plugins.isolation: host — third-party plugins run in a per-profile host process, reached only via ctx."""
 
 import json
+import logging
 import os
+import subprocess
 import sys
+import threading
 import time
+from collections import deque
+from pathlib import Path
+from types import SimpleNamespace
 
 import hermes_yaml as yaml
 import pytest
 
+from hermes_cli import plugin_host
 from hermes_cli import plugins as plugins_mod
 from hermes_cli.plugins import PluginManager
 from tests.hermes_cli.plugin_host_support import (
@@ -15,6 +22,38 @@ from tests.hermes_cli.plugin_host_support import (
     _home_with_plugins,
     _hosted_model_provider,
 )
+
+
+def test_exit_warning_carries_recent_child_stderr(caplog):
+    """A dying host's last stderr lines reach the exit warning that errors.log records."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import sys; print('Traceback: plugin crashed', file=sys.stderr); sys.exit(1)"],
+        stderr=subprocess.PIPE,
+    )
+    tail = deque(maxlen=plugin_host._STDERR_TAIL_LINES)
+    thread = threading.Thread(target=plugin_host._pump_stderr, args=(proc, "profile", tail), daemon=True)
+    thread.start()
+    assert proc.wait(timeout=15) == 1
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    host = object.__new__(plugin_host.PluginHost)
+    host._wake = None
+    host._stopping = False
+    host._generation = 1
+    host._loading = None
+    host._contexts = {}
+    host._manager = SimpleNamespace(_plugins={})
+    host._home = Path("profile")
+    host._deaths = []
+    host._proc = proc
+    host._stderr_tail = tail
+    host._stderr_thread = thread
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+        host._on_channel_close(1, "eof")
+    message = next(record.getMessage() for record in caplog.records
+                   if record.name == "hermes_cli.plugins" and record.levelno == logging.WARNING)
+    assert "Plugin host for profile exited (the plugin host for this profile exited (code 1)" in message
+    assert "Recent plugin host stderr:\nTraceback: plugin crashed" in message
 
 
 def test_post_api_hook_survives_non_record_model_dumps(tmp_path, monkeypatch):

@@ -34,6 +34,7 @@ def request_reconnect(server: Any, failed_session: Any) -> None:
         rebuilt = server.session is not None and server.session is not failed_session and _loop._server_is_ready(server)
         if not rebuilt and server._in_connect_attempt is not True:
             server._ready.clear()
+            server._woken_by_call = True
             server._reconnect_event.set()
 
     loop = _loop._store.loop

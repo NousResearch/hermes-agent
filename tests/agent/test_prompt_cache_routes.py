@@ -147,3 +147,29 @@ def test_the_clock_feeds_the_store_from_real_responses(home, monkeypatch):
                                   provider="nous", base_url=_NOUS, api_mode="chat_completions")
     monkeypatch.setattr(routes.time, "time", lambda: _T0 + 20)
     assert routes.rule_for("nous", _NOUS, "openai/gpt-5.6-luna", True) == "no-cache"
+
+
+def test_a_hit_at_or_past_the_tier_does_not_kill_lifetime_learning(home, monkeypatch):
+    """A cache read recorded after hours of idle (a stale touch, or a different entry) is not a genuine
+    in-lifetime hit. Recording it as the 'longest hit' makes ``longest_hit < g < tier_s`` unsatisfiable
+    forever and silently disables the route's learned lifetime."""
+    monkeypatch.setattr(routes.time, "time", lambda: _T0)
+    _obs("deepseek/deepseek-v4.1-flash-1017", explicit=False, read=5, gap=52_298, tier=1800)  # ~14.5 h idle
+    _obs("deepseek/deepseek-v4.1-flash-1017", explicit=False, write=0, gap=1200, tier=1800)
+    _obs("deepseek/deepseek-v4.1-flash-1017", explicit=False, write=0, gap=1300, tier=1800)
+    assert routes.rule_for("nous", _NOUS, "deepseek/deepseek-v4.1-flash-1017", False, tier_s=1800) == "lifetime:1200"
+
+
+def test_an_already_poisoned_store_heals_at_read(home, monkeypatch):
+    """A store written before the write-side guard (or by an older build) carries a ``longest_hit`` past
+    the tier; learning must ignore it rather than stay dead for that route forever."""
+    monkeypatch.setattr(routes.time, "time", lambda: _T0)
+    key = routes.route_key("nous", _NOUS, "deepseek/deepseek-v4.1-flash-1017", False)
+    poisoned = {
+        "reads": 19, "attempts": 2, "write_on_hit": 0, "samples": 21, "longest_hit": 52_298.2,
+        "hit_gaps": [5.0, 52_298.2], "miss_gaps": [1200.0, 1300.0],
+        "miss_gaps_sessions": ["s1", "s2"], "write_on_hit_gaps": [], "write_on_hit_gaps_sessions": [],
+        "updated": _T0,
+    }
+    routes._save(routes._path(), {key: poisoned})
+    assert routes.rule_for("nous", _NOUS, "deepseek/deepseek-v4.1-flash-1017", False, tier_s=1800) == "lifetime:1200"

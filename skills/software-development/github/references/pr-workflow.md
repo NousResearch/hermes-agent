@@ -249,6 +249,43 @@ command that remains; do not push a rewritten branch and report it
 afterwards. Use `--force-with-lease` so a concurrent push to the same
 branch is not silently overwritten.
 
+### Rebasing an Open PR Onto a Moved Base
+
+A PR left open long enough for the base to move carries a diff the
+reviewer can no longer read, and its merge state is measured against a
+base that no longer exists. Rebase the branch, then re-push it:
+
+```bash
+git fetch origin
+git rebase origin/main          # or the PR's real base branch
+```
+
+**A rebase is a BRANCH REWRITE, so it needs the user's explicit consent
+before the push.** Prepare the whole thing locally — the rebase, the
+conflict resolution, the gates, the push command ready to run — then ask.
+When the approval does not arrive, hand back the rebased branch and name
+the one command that remains. Push with `--force-with-lease` rather than a
+bare `--force`: the lease refuses to overwrite a branch someone else pushed
+in the meantime, so a concurrent update is reported instead of discarded.
+
+**Re-run every gate AFTER the rebase, not before it.** The base moved, so
+the branch now sits on different code: each gate layer measures against
+the new base, and a rebase can invalidate files the repo DERIVES from its
+sources — generated docs pages, indexes, lockfiles. Regenerate them and
+confirm the regeneration produced no diff beyond your own change; a rebase
+that silently drops a regenerated file leaves the branch failing a check
+it passed before.
+
+**Prove the rebase changed the BASE, not the CONTRIBUTION.** Compare the
+branch's diff against the base before and after: the file set and the
+inserted line count must be unchanged. A rebase that silently drops a
+commit — a skipped cherry-pick, a conflict resolved by taking the base
+side — shows up as a smaller diff, and the PR then reads as ready while
+carrying less than it did.
+
+**Refresh the PR body after the rebase**, in the same pass, from the
+branch rather than the worktree.
+
 ### Create the PR
 
 **With gh:**

@@ -1079,7 +1079,10 @@ class PreparedCompaction:
             return None
         with self._lock:
             session_key = _key(self._row._persistence, window.session_id)
-            if self._ended or self._pending is not None or self._entry is not None or session_key in _sessions:
+            other = _sessions.get(session_key)
+            # A cancelled pass that is not saving can no longer write (decided under this lock): do not wait for it.
+            busy = other is not None and (other.writing or not other.cancelled.is_set())
+            if self._ended or self._pending is not None or self._entry is not None or busy:
                 _slots.release()
                 return None
             token = self._pending = _PendingPass(window)

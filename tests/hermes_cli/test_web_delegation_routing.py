@@ -729,3 +729,121 @@ def test_env_referenced_effort_and_tier_display_effectively_allow_unrelated_edit
     })
     assert direct_raw.status_code == 200, direct_raw.text
     assert _delegation(work)["backends"]["model_map"]["options"][0]["reasoning_effort"] == "${TEST_EFFORT}"
+
+
+def test_managed_default_override_is_displayed_and_not_persisted_to_user_config(
+    client, homes, tmp_path, monkeypatch,
+):
+    """A managed ``delegation.backends.model_map.default`` override is shown on GET/PUT responses
+    while saving user route edits never persists the managed default into user config.yaml."""
+    from hermes_cli import managed_scope
+
+    _root, work = homes
+    managed_dir = tmp_path / "managed"
+    managed_dir.mkdir()
+    (managed_dir / "config.yaml").write_text(yaml.safe_dump({
+        "delegation": {"backends": {"model_map": {"default": "fast"}}},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed_dir))
+    managed_scope.invalidate_managed_cache()
+    try:
+        shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]
+        assert shown["default"] == "fast"
+        assert [o["name"] for o in shown["options"]] == ["fast", "deep"]
+
+        resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+            "options": [
+                {**shown["options"][0], "original_name": "fast"},
+                {**shown["options"][1], "original_name": "deep", "description": "Careful v2"},
+            ],
+            "default": shown["default"],
+        })
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["model_map"]["default"] == "fast"
+
+        stored_block = _delegation(work)["backends"]["model_map"]
+        assert stored_block["options"][1]["description"] == "Careful v2"
+        assert "default" not in stored_block
+    finally:
+        managed_scope.invalidate_managed_cache()
+
+
+def test_managed_full_model_map_override_is_masked_from_raw_templates_and_never_persisted(
+    client, homes, tmp_path, monkeypatch,
+):
+    """A full managed ``delegation.backends.model_map`` override displays effective routes, masks keys
+    from raw managed templates (never touching expanded secrets), and never persists managed values or
+    empty backend stubs into user config.yaml."""
+    from hermes_cli import managed_scope
+    from hermes_cli.web_routers._common import redacted_credential_preview
+
+    _root, work = homes
+    route_secret = "synthetic-corp-route-secret-7777"
+    fb_secret = "synthetic-corp-fb-secret-8888"
+    monkeypatch.setenv("CORP_ROUTE_KEY", route_secret)
+    monkeypatch.setenv("CORP_FB_KEY", fb_secret)
+    monkeypatch.setenv("CORP_FB_URL", "https://corp.example/v1")
+
+    managed_dir = tmp_path / "managed-full"
+    managed_dir.mkdir()
+    (managed_dir / ".env").write_text(
+        f"CORP_ROUTE_KEY={route_secret}\nCORP_FB_KEY={fb_secret}\nCORP_FB_URL=https://corp.example/v1\n",
+        encoding="utf-8",
+    )
+    (managed_dir / "config.yaml").write_text(yaml.safe_dump({
+        "delegation": {"backends": {"model_map": {
+            "options": [{
+                "name": "corp", "description": "Managed corp route",
+                "provider": "openrouter", "model": "m-corp",
+                "api_key": "${CORP_ROUTE_KEY}",
+                "fallback_providers": [{
+                    "provider": "custom", "model": "m-corp-fb",
+                    "base_url": "${CORP_FB_URL}", "api_key": "${CORP_FB_KEY}",
+                }],
+            }],
+            "default": "corp",
+        }}},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed_dir))
+    managed_scope.invalidate_managed_cache()
+    try:
+        # 1) User config has no delegation.backends at all.
+        (work / "config.yaml").write_text(yaml.safe_dump({
+            "plugins": {"enabled": ["routes"]},
+            "delegation": {"backend": "model_map"},
+        }), encoding="utf-8")
+
+        shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]
+        assert shown["default"] == "corp"
+        assert [o["name"] for o in shown["options"]] == ["corp"]
+        corp = shown["options"][0]
+        fb = corp["fallback_providers"][0]
+        assert fb["base_url"] == "https://corp.example/v1"
+        assert corp["api_key"] == redacted_credential_preview("${CORP_ROUTE_KEY}")
+        assert fb["api_key"] == redacted_credential_preview("${CORP_FB_KEY}")
+        for forbidden in (route_secret, fb_secret, "${CORP_ROUTE_KEY}", "${CORP_FB_KEY}"):
+            assert forbidden not in str(shown)
+
+        resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+            "options": [{**corp, "original_name": "corp"}],
+            "default": shown["default"],
+        })
+        assert resp.status_code == 200, resp.text
+        for forbidden in (route_secret, fb_secret, "${CORP_ROUTE_KEY}", "${CORP_FB_KEY}"):
+            assert forbidden not in resp.text
+        assert resp.json()["model_map"]["default"] == "corp"
+        assert resp.json()["model_map"]["options"][0]["api_key"] == redacted_credential_preview("${CORP_ROUTE_KEY}")
+        assert "backends" not in _delegation(work)
+
+        # 2) User config has a shadowed model_map; full managed override still wins and leaves no empty stub.
+        _write_work_routes(work, [
+            {"name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast"},
+        ], default="fast")
+        resp2 = client.put("/api/delegation/backends/model_map?profile=work", json={
+            "options": [{**resp.json()["model_map"]["options"][0], "original_name": "corp"}],
+            "default": "corp",
+        })
+        assert resp2.status_code == 200, resp2.text
+        assert "backends" not in _delegation(work)
+    finally:
+        managed_scope.invalidate_managed_cache()

@@ -78,8 +78,30 @@ const UNCANCELLED: MediaTrackConstraints = {
   noiseSuppression: true
 }
 
+function isSingleMicCaptureBrowser(): boolean {
+  if (typeof navigator === 'undefined') {
+    return false
+  }
+
+  const ua = navigator.userAgent || ''
+
+  // Every iOS/iPadOS browser runs on WebKit (iPadOS desktop mode reports Macintosh + touch points).
+  if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints ?? 0) > 1)) {
+    return true
+  }
+
+  // Desktop Safari (WebKit): a second getUserMedia({ audio }) can mute the active microphone track.
+  return /Safari\//i.test(ua) && /AppleWebKit/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS|Electron|jsdom/i.test(ua)
+}
+
 /** A second capture with cancellation off, or null when the browser cannot give one. */
 export async function openUncancelled(): Promise<MediaStream | null> {
+  // Opening a second audio capture on iOS/iPadOS/Safari WebKit mutes the primary capture track
+  // (delivering silence to both the VAD level meter and MediaRecorder).
+  if (isSingleMicCaptureBrowser()) {
+    return null
+  }
+
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: UNCANCELLED

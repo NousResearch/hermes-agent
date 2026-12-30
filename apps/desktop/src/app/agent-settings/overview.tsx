@@ -53,6 +53,7 @@ import { selectRoutine } from '../routines/routines-store'
 import { getNested, toolsetDisplayLabel } from '../settings/helpers'
 import { settingsScopeLabel } from '../settings/profile-scope'
 
+import { useAgentChatOpening, useMachineOffline } from './agent-chat'
 import { type AgentChoiceSheet, agentPageHref } from './agent-page-route'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
@@ -90,7 +91,8 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const switchProfiles = useMachineSwitchProfiles(owner)
   const connected = useStore($gatewayState) === 'open'
   const gateway = useAgentMachineLabel(owner)
-  const offline = useAgentMachineOffline(owner)
+  const offline = useMachineOffline()(owner.connectionId)
+  const opening = useAgentChatOpening(owner)
 
   const config = useHermesConfigRecord(owner)
   const skills = useSkillsQuery(owner)
@@ -230,7 +232,13 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
         actions={
           <>
             {!machineOffline && (
-              <button className="agent-open-chat" onClick={onOpenChat} type="button">
+              <button
+                aria-busy={opening || undefined}
+                className="agent-open-chat"
+                disabled={opening}
+                onClick={onOpenChat}
+                type="button"
+              >
                 {c.openChat}
               </button>
             )}
@@ -759,26 +767,6 @@ function needsSetupReason(tools: ToolsetInfo[] | undefined, copy: AgentOverviewC
   )
 
   return waiting.length ? copy.needsSetupSummary(toolsetDisplayLabel(waiting[0]), waiting.length - 1) : undefined
-}
-
-/** Whether the agent's machine is offline: this window's own machine by its gateway, another by
- *  the roster's last reach. A machine the roster only wakes on demand, or one waiting on sign-in,
- *  is not offline. `'selected'` names this window's machine so Retry also re-dials it. */
-function useAgentMachineOffline(owner: AgentRouteOwner): 'other' | 'selected' | false {
-  const roster = useStore($fleetRoster)
-  const active = useStore($activeConnectionId)
-  const gatewayState = useStore($gatewayState)
-  const key = machineOrderKey(owner.connectionId)
-
-  if (key === machineOrderKey(active)) {
-    return gatewayState === 'closed' || gatewayState === 'error' ? 'selected' : false
-  }
-
-  const source = roster?.sources.find(candidate => machineOrderKey(candidate.connectionId) === key)
-
-  return source && !source.reachable && source.error !== 'connect-on-demand' && !source.needsSignIn
-    ? 'other'
-    : false
 }
 
 /** Profiles available to switch between on the viewed agent's own machine: this window's live

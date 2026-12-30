@@ -9,7 +9,6 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, List, Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
-from hermes_platform.resolver.windows_system import system_tool
 
 if TYPE_CHECKING:
     from terminal_backends.process_registry import ProcessSession
@@ -54,8 +53,13 @@ class ProcessTerminationMixin:
                 os.kill(pid, signal.SIGTERM)
         if _IS_WINDOWS:
             try:
+                try:
+                    from hermes_platform.resolver.windows_system import system_tool  # health: allow PLC0415 -- a partly updated install may lack it
+                    taskkill = system_tool("taskkill")
+                except ImportError:  # partly updated install without the resolver: run it by name
+                    taskkill = None
                 subprocess.run(
-                    ["taskkill", "/PID", str(pid), "/T", "/F"], executable=system_tool("taskkill"), capture_output=True, text=True,
+                    ["taskkill", "/PID", str(pid), "/T", "/F"], executable=taskkill, capture_output=True, text=True,
                     encoding='utf-8', errors='replace', timeout=10, creationflags=windows_hide_flags(),
                     stdin=subprocess.DEVNULL, check=False)
             except (FileNotFoundError, subprocess.TimeoutExpired, OSError):

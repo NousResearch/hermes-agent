@@ -4753,12 +4753,13 @@ export interface SkillsManageParams {
   page_size?: number | null
 }
 export type SkillsAction = 'list' | 'search' | 'install' | 'browse' | 'inspect'
-/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name``; ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
+/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name`` + ``log`` (the scan report and source, as text); ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
 export interface SkillsManageResult {
   skills?: Record<string, string[]> | null
   results?: SkillHubHit[] | null
   installed?: boolean | null
   name?: string | null
+  log?: string | null
   items?: SkillBrowseItem[] | null
   page?: number | null
   total_pages?: number | null

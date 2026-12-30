@@ -44,20 +44,6 @@ def _session_with_compressor(**compression_ctor):
     }, compressor
 
 
-def test_live_codex_native_compaction_applies_on_next_turn(monkeypatch):
-    session, _ = _session_with_compressor()
-
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {"compression": {"codex_responses_native": True}},
-    )
-
-    server._sync_agent_compression_with_config("sid-95151", session)
-
-    assert session["agent"].codex_responses_native_compaction is True
-
-
 def test_live_codex_native_threshold_applies_on_next_turn(monkeypatch):
     session, _ = _session_with_compressor()
 

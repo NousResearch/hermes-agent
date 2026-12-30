@@ -29,6 +29,7 @@ from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.builtin.files.result_paths import ResultPaths
+from tools.builtin.files.key_rows import mask_rows, private_key_rows
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.search import PreviewMatch
@@ -1410,6 +1411,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
         paths = ResultPaths(task_id)
         omitted = _filter_read_blocked_search_results(result, paths)
+        key_rows = private_key_rows(result, _get_file_ops(task_id))
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
                 hide = partial(redact_sensitive_text, file_read=True,
@@ -1417,6 +1419,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
                 if isinstance(m, PreviewMatch):
                     m.seal(hide)
                 m.content = hide(m.content)
+        mask_rows(key_rows)
         # The path-grouped text block saves the model tokens; a cell also gets the match dicts, always
         # present for a content search (an empty list when nothing matched) so code can iterate them,
         # beside the grouped keys existing cells already read.

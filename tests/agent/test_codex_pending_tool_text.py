@@ -122,7 +122,7 @@ def test_only_an_announced_answer_that_never_finished_counts_as_cut_off(events, 
 
 @pytest.mark.parametrize(("events", "received"), [
     (_answer("Hel", "lo") + [TEXT_DONE, PART_TWO], "Hello Bye no"),
-    (_answer("Hel", "lo") + [TEXT_DONE, DONE] + _answer("Bye no")[1:], "Hello\nBye no"),
+    (_answer("Hel", "lo") + [TEXT_DONE, DONE] + _answer("Bye no")[1:], "Hello\n\nBye no"),
     (COMMENTARY + _answer("Hel"), "Hel"),
     (SEARCH + _answer("Hel"), "Hel"),
 ], ids=["second-part", "second-message", "after-commentary", "after-web-search"])

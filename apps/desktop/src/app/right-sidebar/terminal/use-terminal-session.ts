@@ -6,6 +6,7 @@ import { Terminal } from '@xterm/xterm'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 
+import { fileSelectionOwnsChord } from '@/app/chat/composer/selection-chord'
 import { triggerHaptic } from '@/lib/haptics'
 import { isComposerChord } from '@/lib/keybinds/chords'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -229,7 +230,8 @@ export function useTerminalSession({
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isComposerChord(event)) {
+      // A file on screen sends its own selection, as lines.
+      if (!isComposerChord(event) || event.defaultPrevented || fileSelectionOwnsChord()) {
         return
       }
 

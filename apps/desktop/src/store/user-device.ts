@@ -14,6 +14,7 @@
 
 import {
   agentUserDeviceMode,
+  DEVICE_REFUSED,
   type DeviceAuthorizeResult,
   savesUserDeviceAnswer,
   type UserDeviceAgent,
@@ -30,7 +31,7 @@ import type { UserDeviceBridge } from '../../electron/user-device/bridge-types'
 import { DEVICE_PORTAL_AGENT_CHANGED, DEVICE_TARGET_CHANGED, userDeviceTargetKey } from '../../electron/user-device/target'
 
 import { $deviceConsents, type DeviceConsentRequest } from './device-consents'
-import { respondToServerRequest } from './server-requests'
+import { failServerRequest, respondToServerRequest } from './server-requests'
 
 export const $userDevice = atom<UserDeviceState | null>(null)
 
@@ -197,7 +198,7 @@ async function answer(card: DeviceConsentRequest, allowed: boolean): Promise<voi
   if (allowed && bridge) {
     const granted = await bridge
       .authorize(card.params, card.agent, true)
-      .catch((error: unknown) => ({ code: 0, message: String(error), ok: false }) as const)
+      .catch((error: unknown) => ({ code: DEVICE_REFUSED, message: String(error), ok: false }) as const)
 
     if (card.gone()) {
       if (granted.ok && granted.result.grant) {
@@ -210,7 +211,14 @@ async function answer(card: DeviceConsentRequest, allowed: boolean): Promise<voi
       return
     }
 
-    result = granted.ok ? granted.result : { denied: true, reason: granted.message }
+    if (!granted.ok) {
+      // Nobody said no: the agent hears what went wrong here, as when main refuses it without a card.
+      failServerRequest(card.requestId, granted.code, granted.message)
+
+      return
+    }
+
+    result = granted.result
   }
 
   respondToServerRequest(card.requestId, { ...result }) // forgets the request once sent
@@ -254,7 +262,7 @@ export async function answerDeviceConsent(card: DeviceConsentRequest, allowed: b
       const reason = [DEVICE_TARGET_CHANGED, DEVICE_PORTAL_AGENT_CHANGED].find(text => String(error).endsWith(text))
 
       if (reason && clearDeviceConsent(card.requestId)) {
-        respondToServerRequest(card.requestId, { denied: true, reason })
+        failServerRequest(card.requestId, DEVICE_REFUSED, reason)
       }
 
       throw error

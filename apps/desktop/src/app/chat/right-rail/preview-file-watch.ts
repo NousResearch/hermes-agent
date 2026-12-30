@@ -16,6 +16,16 @@ import type { DiskText } from './preview-disk-conflict'
 
 const FILE_RELOAD_DEBOUNCE_MS = 200
 
+/** Whether `usePreviewFileWatch` can report edits to this chat's files. Not for the Desktop app on a
+ *  remote gateway, where a file can change unseen. */
+export function previewFileIsWatched(sessionId: string | undefined): boolean {
+  return Boolean(
+    (hostHas('serverBackedPreviewWatch') || !isDesktopFsRemoteMode({ sessionId })) &&
+      typeof window.hermesDesktop?.watchPreviewFile === 'function' &&
+      typeof window.hermesDesktop.onPreviewFileChanged === 'function'
+  )
+}
+
 /** Watch a file preview for on-disk edits (Electron native fs.watch on local gateways,
  *  or server-backed `/api/fs/stat` polling in the browser Webapp) and coalesce bursts. */
 export function usePreviewFileWatch(
@@ -30,12 +40,7 @@ export function usePreviewFileWatch(
   useEffect(() => {
     const serverBacked = hostHas('serverBackedPreviewWatch')
 
-    if (
-      target.kind !== 'file' ||
-      (!serverBacked && isDesktopFsRemoteMode({ sessionId })) ||
-      !window.hermesDesktop?.watchPreviewFile ||
-      !window.hermesDesktop?.onPreviewFileChanged
-    ) {
+    if (target.kind !== 'file' || !previewFileIsWatched(sessionId) || !window.hermesDesktop) {
       return
     }
 

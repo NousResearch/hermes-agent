@@ -30,7 +30,7 @@ from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
     _extract_status_code, is_cert_verify_failure, server_forbids_retry)
-from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
+from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform, bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
@@ -38,7 +38,7 @@ from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, St
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.iteration_summary import managed_summary_call
-from agent.reasoning_effort import clamp_config_to_levels
+from agent.reasoning_effort import clamp_config_to_levels, is_gpt6_family
 from agent.turn_request_assembly import project_wire_messages
 from agent.conversation_loop import _apply_context_engine_selection
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
@@ -1790,8 +1790,8 @@ def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_
     """Re-detect api_mode from provider / resolved base URL / model when the hint pass
     landed on the chat_completions default (never called for an explicit api_mode)."""
     from hermes_cli.runtime_provider_custom import _opencode_family_for_custom, is_builtin_xai_route
-    if fb_provider == "openai-codex" or is_builtin_xai_route(fb_provider):  # agent_init pins these to Responses (#54671)
-        return "codex_responses"
+    if fb_provider == "openai-codex" or is_builtin_xai_route(fb_provider) or (fb_provider == "azure-foundry" and is_gpt6_family(fb_model)):
+        return "codex_responses"  # agent_init pins these to Responses (#54671)
     from hermes_cli.models import opencode_model_api_mode
     opencode_family = _opencode_family_for_custom(fb_provider, fb_base_url)
     if opencode_family is not None:
@@ -3279,7 +3279,7 @@ class _StreamingCall(StreamingWaitMonitor):
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
             final_kwargs = {**stream_timeout_kwargs(self.agent, self._stream_stale_timeout), **next_api_kwargs}
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
-            manager = _stream_context["manager"] = request_client.messages.stream(**final_kwargs)
+            manager = _stream_context["manager"] = request_client.messages.stream(**bypass_anthropic_sdk_request_transform(final_kwargs, request_client))
             return normalize_stream_usage(api_timed_open(self.agent, manager.__enter__))  # sends on __enter__
 
         def _anthropic_stream_created(raw_stream: Any) -> None:

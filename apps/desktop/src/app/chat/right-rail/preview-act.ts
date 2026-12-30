@@ -192,9 +192,12 @@ ${preamble()}
   // click that never reached the page is indistinguishable from one the page
   // ignored, and the agent would report success either way.
   w.__hermesHit = null;
-  document.addEventListener('pointerdown', function (e) {
-    w.__hermesHit = { tag: e.target ? e.target.tagName : '?', trusted: e.isTrusted === true };
-  }, { capture: true, once: true });
+  // A press inside a frame is only seen by that frame's own document.
+  [document].concat(holder.aimed.ownerDocument === document ? [] : holder.aimed.ownerDocument).forEach(function (seenBy) {
+    seenBy.addEventListener('pointerdown', function (e) {
+      w.__hermesHit = { tag: e.target ? e.target.tagName : '?', trusted: e.isTrusted === true };
+    }, { capture: true, once: true });
+  });
   // Measure again once the scroll has stopped: real input is aimed at a fixed
   // viewport coordinate, so it has to be where the target ENDS UP.
   return restAfterScroll().then(function () {
@@ -205,9 +208,11 @@ ${preamble()}
     // that is still outside the viewport after we scrolled to it is hidden, not
     // placed, and aiming at it would drive the cursor off into a corner and
     // click whatever happens to be under that coordinate.
+    // Says which of the two is at fault: a bare "still off-screen" was read as
+    // the pane being parked, and the agent gave up on a page that had answered.
     if (at && (at.x < 0 || at.y < 0 || at.x > window.innerWidth || at.y > window.innerHeight)) {
       return JSON.stringify({
-        error: 'That element is still off-screen after scrolling to it, so it is hidden rather than clickable. Call elements again for what is really on the page.',
+        error: 'That target is hidden: after scrolling to it, it is still outside the page view. The page itself is live and answering, so the target is the problem, not the browser pane. Call elements again and act by one of those refs.',
         success: false
       });
     }
@@ -215,6 +220,18 @@ ${preamble()}
   });
 })()`
 }
+
+/** The element that really holds focus, as source for the page scripts:
+ *  `document.activeElement` stops at the host of a shadow root and at a frame. */
+const FOCUSED_ELEMENT = `(function () {
+  var at = document.activeElement;
+  for (var inner = at; inner; ) {
+    at = inner;
+    var tree = at.shadowRoot || (/^I?FRAME$/.test(at.tagName) && at.contentDocument);
+    inner = tree ? tree.activeElement : null;
+  }
+  return at;
+})()`
 
 /** After the locate click: the located editable must itself be
  *  document.activeElement. A click that only mounts the editor leaves focus
@@ -224,15 +241,21 @@ function buildFocusProbeScript(): string {
 ${preamble()}
   // hermes-focus-probe
   var aimed = holder.aimed;
-  var active = document.activeElement;
   var tag = aimed && aimed.tagName ? aimed.tagName : '';
   var editable = !!(aimed && (aimed.isContentEditable === true || tag === 'INPUT' || tag === 'TEXTAREA'));
-  var focused = editable && active === aimed;
-  return Promise.resolve(JSON.stringify({
-    focused: focused,
-    success: true,
-    tag: active && active.tagName ? active.tagName : ''
-  }));
+  // The click travels apart from this script and can land after it, most of
+  // all the first one into a frame. Give it a moment before saying it missed.
+  var look = function (left) {
+    var active = ${FOCUSED_ELEMENT};
+    var focused = editable && active === aimed;
+    if (editable && !focused && left > 0) { return wait(30).then(function () { return look(left - 1); }); }
+    return Promise.resolve(JSON.stringify({
+      focused: focused,
+      success: true,
+      tag: active && active.tagName ? active.tagName : ''
+    }));
+  };
+  return look(15);
 })()`
 }
 
@@ -366,7 +389,7 @@ ${preamble()}
 function buildFieldStateScript(): string {
   return `(function () {
     try {
-      var el = document.activeElement;
+      var el = ${FOCUSED_ELEMENT};
       if (!el) { return JSON.stringify({ success: true, field: false, len: -1 }); }
       var value = '';
       var hasStart = false;
@@ -456,7 +479,7 @@ async function replaceExisting(
 function buildDirectSetScript(text: string): string {
   return `(function () {
     try {
-      var el = document.activeElement;
+      var el = ${FOCUSED_ELEMENT};
       if (!el) { return JSON.stringify({ success: false, error: 'no focused field' }); }
       var setVal = null;
       if (el.tagName === 'TEXTAREA') { setVal = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; }
@@ -465,7 +488,7 @@ function buildDirectSetScript(text: string): string {
       else if ('value' in el) { el.value = ${JSON.stringify(text)}; }
       else if (el.isContentEditable) { el.textContent = ${JSON.stringify(text)}; }
       else { return JSON.stringify({ success: false, error: 'not a text field' }); }
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return JSON.stringify({ success: true });
     } catch (err) {

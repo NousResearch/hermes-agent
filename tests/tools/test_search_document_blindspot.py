@@ -71,3 +71,5 @@ def test_document_search_keeps_the_text_searchs_ignore_rules_and_makes_no_false_
         assert "KEPT.DOCX" in out["document_matches"] and "ignored.docx" not in out["document_matches"]
         # An unread PDF in scope means the answer may be missing something.
         assert ("complete" in out) is (glob is not None)
+        # "0 rows in 0 files" beside a document hit must not read as "nothing found".
+        assert glob is None or "documents that match are listed separately" in out["complete"]

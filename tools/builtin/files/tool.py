@@ -1511,6 +1511,8 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
                  + ("none match among the additional files checked." if not skipped else
                     f"{len(skipped)} more file(s) match there, not shown: "
                     + ", ".join(skipped[:5]) + (" (+more)" if len(skipped) > 5 else "")))
+    if "document_matches_note" in result_dict:
+        note += " PDF/Office documents that match are listed separately in this result."
     result_dict["complete"] = note
 
 

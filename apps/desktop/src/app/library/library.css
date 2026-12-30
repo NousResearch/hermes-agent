@@ -808,3 +808,119 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ── File previews: source, table, page and media stages ── */
+
+.library-source-stage,
+.library-data-stage,
+.library-media-stage,
+.library-file-frame {
+  width: 100%;
+  height: 60vh;
+  min-height: 18rem;
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.library-source-stage {
+  overflow: hidden;
+  padding-block: 0.75rem;
+}
+
+.library-data-stage {
+  overflow: auto;
+  outline: none;
+}
+
+/* A PDF or web page brings its own paper. */
+.library-file-frame {
+  background: var(--portal-raw-pure-white);
+}
+
+.library-data-table {
+  min-width: 100%;
+  border-collapse: collapse;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-data-table :is(th, td) {
+  max-width: 20rem;
+  overflow: hidden;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--portal-stroke-divider);
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-data-table th {
+  position: sticky;
+  inset-block-start: 0;
+  background: var(--portal-surface-card);
+  color: var(--portal-text-tertiary);
+  font-weight: var(--portal-weight-medium);
+}
+
+.library-file-note {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+.library-media-stage {
+  display: grid;
+  padding: 0.75rem;
+  place-items: center;
+}
+
+.library-media-stage :is(audio, video) {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.library-media-stage audio {
+  width: min(100%, 32rem);
+}
+
+/* ── The preview beside the list (wide windows only: breakpoints.ts) ── */
+
+.library-page[data-preview-beside] {
+  flex-direction: row;
+}
+
+.library-page[data-preview-beside] > .library-stage {
+  width: auto;
+  flex: 1 1 0;
+}
+
+.library-pane {
+  display: flex;
+  width: 46%;
+  min-width: 24rem;
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: var(--portal-page-top) 1rem 1rem;
+  border-inline-start: 1px solid var(--portal-stroke-divider);
+}
+
+.library-pane > .library-preview {
+  width: 100%;
+  min-width: 0;
+}
+
+.library-pane .library-preview-head {
+  flex-wrap: wrap;
+}
+
+.library-pane .library-preview-title {
+  flex-basis: 100%;
+  order: 1;
+}
+
+.library-pane .library-preview-steps {
+  margin-inline-start: auto;
+}

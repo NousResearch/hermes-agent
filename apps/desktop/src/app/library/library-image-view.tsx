@@ -1,12 +1,8 @@
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { CopyButton } from '@/components/ui/copy-button'
-import { PathText } from '@/components/ui/path-text'
 import { PixelIcon } from '@/components/ui/pixel-icon'
-import { Tip } from '@/components/ui/tooltip'
-import { fmtDateTime } from '@/lib/time'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
@@ -14,66 +10,17 @@ import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { chatOfItem } from './library-actions'
 import { formatItemTime, ItemThumb, itemTypeTag, useItemImageSrc } from './library-collections'
 import { useLibraryCopy } from './library-copy'
-import { ShowItemInFolder } from './show-item-in-folder'
+import { BesideToggle, PreviewMeta, type PreviewSteps, StepButtons, stepKeys } from './library-preview-parts'
 
 /** Neighbours either side of the open image in the filmstrip. */
 const FILMSTRIP_REACH = 5
 
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3]
 
-export interface ImageViewProps {
-  items: readonly ArtifactRecord[]
-  index: number
+export interface ImageViewProps extends PreviewSteps {
   chats: Record<string, IndexedChat>
-  onIndex: (index: number) => void
   onOpenChat: (item: ArtifactRecord) => void
   onDownload: (item: ArtifactRecord) => void
-}
-
-/** Left/right step through the images; the caller owns what Escape does. */
-function stepKeys(event: KeyboardEvent, { index, items, onIndex }: ImageViewProps) {
-  const rtl = getComputedStyle(event.currentTarget).direction === 'rtl'
-  const step = { ArrowLeft: rtl ? 1 : -1, ArrowRight: rtl ? -1 : 1 }[event.key]
-
-  if (!step || (event.target as HTMLElement).closest('input, textarea')) {
-    return
-  }
-
-  const next = index + step
-
-  if (next >= 0 && next < items.length) {
-    event.preventDefault()
-    onIndex(next)
-  }
-}
-
-function StepButtons({ copy, props }: { copy: ReturnType<typeof useLibraryCopy>; props: ImageViewProps }) {
-  return (
-    <>
-      <Tip label={copy.previousImage}>
-        <Button
-          aria-label={copy.previousImage}
-          disabled={props.index <= 0}
-          onClick={() => props.onIndex(props.index - 1)}
-          size="icon"
-          variant="secondary"
-        >
-          <PixelIcon name="chevron-left" />
-        </Button>
-      </Tip>
-      <Tip label={copy.nextImage}>
-        <Button
-          aria-label={copy.nextImage}
-          disabled={props.index >= props.items.length - 1}
-          onClick={() => props.onIndex(props.index + 1)}
-          size="icon"
-          variant="secondary"
-        >
-          <PixelIcon name="chevron-right" />
-        </Button>
-      </Tip>
-    </>
-  )
 }
 
 interface ImagePreviewProps extends ImageViewProps {
@@ -133,7 +80,14 @@ export function ImagePreview(props: ImagePreviewProps) {
           <p>{copy.position(index + 1, items.length)}</p>
         </div>
         <div className="library-preview-steps">
-          <StepButtons copy={copy} props={props} />
+          <BesideToggle />
+          <StepButtons
+            index={index}
+            items={items}
+            next={copy.nextImage}
+            onIndex={onIndex}
+            previous={copy.previousImage}
+          />
         </div>
       </div>
 
@@ -170,38 +124,7 @@ export function ImagePreview(props: ImagePreviewProps) {
         </div>
       </div>
 
-      <div className="library-preview-meta">
-        <dl>
-          <div>
-            <dt>{copy.meta.chat}</dt>
-            <dd>{chat?.title ?? item.sessionTitle}</dd>
-          </div>
-          <div>
-            <dt>{copy.meta.created}</dt>
-            <dd>{fmtDateTime.format(new Date(item.timestamp))}</dd>
-          </div>
-          <div className="library-preview-path">
-            <dt>{copy.meta.path}</dt>
-            <dd>{item.value.startsWith('data:') ? itemTypeTag(item) : <PathText path={item.value} />}</dd>
-          </div>
-        </dl>
-        <div className="library-preview-actions">
-          <CopyButton
-            appearance="icon"
-            buttonSize="icon"
-            label={copy.copyPath}
-            text={item.value}
-            title={copy.copyPath}
-          />
-          <ShowItemInFolder chat={chat} className="size-8" item={item} />
-          <Tip label={copy.download}>
-            <Button aria-label={copy.download} onClick={() => onDownload(item)} size="icon" variant="ghost">
-              <PixelIcon name="download" />
-            </Button>
-          </Tip>
-          <Button onClick={() => onOpenChat(item)}>{copy.openChat}</Button>
-        </div>
-      </div>
+      <PreviewMeta chat={chat} item={item} onDownload={onDownload} onOpenChat={onOpenChat} />
 
       <div aria-label={copy.thumbnails} className="library-filmstrip" role="group">
         {strip.map((entry, offset) => (

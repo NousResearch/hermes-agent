@@ -19,7 +19,6 @@ from typing import Any, Callable
 
 from agent.deadline import poll_until
 from hermes_cli.update_cmd_common import _best_effort
-from hermes_platform.resolver.windows_system import system_tool
 
 logger = logging.getLogger("hermes_cli.update_cmd")  # log-record parity with the origin module
 
@@ -604,6 +603,16 @@ def _handoff_reapable_backend_pids(matches: list[tuple[int, str, str]]) -> list[
     return roots or None
 
 
+def _system_tool(name: str) -> str | None:
+    """``executable=`` for *name*: its System32 copy, or None (run it by name) on a partly updated
+    install without the resolver."""
+    try:
+        from hermes_platform.resolver.windows_system import system_tool
+    except ImportError:
+        return None
+    return system_tool(name)
+
+
 def _stop_process_trees(pids: list[int] | list[tuple[int, int]]) -> None:
     """Force-stop each PID with its full child tree (Windows); best effort, never raises.
 
@@ -623,7 +632,7 @@ def _stop_process_trees(pids: list[int] | list[tuple[int, int]]) -> None:
                 logger.debug("Skipping taskkill of non-Hermes or changed PID %s", pid)
                 continue
             subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"], executable=system_tool("taskkill"), check=False,
+                ["taskkill", "/PID", str(pid), "/T", "/F"], executable=_system_tool("taskkill"), check=False,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                 creationflags=windows_hide_flags(),
             )
@@ -680,7 +689,7 @@ def _win_service(name: str):
 def _sc_exe(verb: str, name: str, service, settled_status: str) -> None:
     """``sc.exe <verb> <name>``; a non-zero exit is only an error when SCM doesn't already report *settled_status*."""
     result = subprocess.run(
-        ["sc.exe", verb, name], executable=system_tool("sc"), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        ["sc.exe", verb, name], executable=_system_tool("sc"), capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=10, check=False,
     )
     if result.returncode != 0 and service.status() != settled_status:

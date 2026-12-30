@@ -12,7 +12,6 @@ from typing import Optional
 
 from hermes_cli.cli_output import (
     print_info as _print_info, print_success as _print_success, print_warning as _print_warning)
-from hermes_platform.resolver.windows_system import system_tool
 
 
 def _run_text(cmd: list, *, timeout, capture_output: bool = True,
@@ -180,8 +179,13 @@ def _cua_driver_autostart_registered_windows(binary: Optional[str] = None) -> bo
     if not binary:
         return False
     try:
+        try:
+            from hermes_platform.resolver.windows_system import system_tool
+            schtasks = system_tool("schtasks")
+        except ImportError:  # partly updated install without the resolver: run it by name
+            schtasks = None
         result = subprocess.run(
-            ["schtasks.exe", "/Query", "/TN", "cua-driver-serve", "/XML"], executable=system_tool("schtasks"),
+            ["schtasks.exe", "/Query", "/TN", "cua-driver-serve", "/XML"], executable=schtasks,
             capture_output=True, timeout=10, creationflags=_post_setup_no_window_flags(), check=False)
         if result.returncode:
             return False

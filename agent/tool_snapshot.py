@@ -4,6 +4,7 @@ and re-injecting post-build tools."""
 
 import logging
 import json
+import sys
 import threading
 from collections import OrderedDict
 from typing import Optional
@@ -58,6 +59,14 @@ def _def_name(tool_def: dict) -> str:
 
 def _agent_tool_defs(agent) -> list:
     return list(getattr(agent, "tools", None) or [])
+
+
+def _down_mcp_tools(names) -> dict[str, str]:
+    """``{tool: server}`` for those of *names* whose MCP server is down for now. An open chat keeps these tools: a call
+    answers that the server is unreachable and wakes it, and tools[] does not move twice for one outage."""
+    # Not imported: no MCP in this process, or a manager from before an update that cannot tell.
+    lookup = getattr(sys.modules.get("tools.mcp.manager"), "lookup_parked_mcp_tool", None)
+    return {name: server for name in names if (server := lookup(name))} if lookup else {}
 
 
 def agent_tool_names(agent) -> list:
@@ -251,10 +260,11 @@ def refresh_agent_mcp_tools(
     request prefix and any moved byte re-prefills the whole history — existing tools keep their
     slot and the schema bytes already sent (a refreshed description is rendered ahead of the
     conversation), a still-registered tool whose ``check_fn`` merely flapped is carried forward
-    (``check_fn`` gates exposure, never invocation), a deregistered tool is dropped, new tools
-    append at the tail, unless neither the registry generation nor the toolset selection moved since
-    the last snapshot: then only a ``check_fn`` flip can bring a name in, and tools[] stays frozen for
-    it (bridge tools included). The caller owns the prompt-cache contract.
+    (``check_fn`` gates exposure, never invocation), and so is a tool of an MCP server that is down for
+    now; any other deregistered tool is dropped, new tools append at the tail, unless neither the
+    registry generation nor the toolset selection moved since the last snapshot: then only a
+    ``check_fn`` flip can bring a name in, and tools[] stays frozen for it (bridge tools included).
+    The caller owns the prompt-cache contract.
 
     With ``preserve_prefix`` off (explicit ``/reload mcp``, and a rebuild before the
     first turn) a same-name schema change is published. The caller has already
@@ -281,6 +291,7 @@ def refresh_agent_mcp_tools(
     if preserve_prefix:
         try:
             prefix_registered = {entry.name for entry in registry.get_all_entries()}
+            prefix_registered |= _down_mcp_tools(set(agent_tool_names(agent)) - prefix_registered).keys()
         except Exception:
             pass  # fail open to the plain rebuild
     else:
@@ -610,7 +621,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     catalog, per-surface dynamic parameters, the ``-q`` footprint): tools[] heads every request.
     Pinned by other code (``hermes update``, a legacy name list) a tool's contract may have moved,
     so each takes its current definition. A pinned tool this process did not build is carried
-    only while its toolset config allows it here; deregistered tools drop, new tools append. In the
+    only while its toolset config allows it here; deregistered tools drop (not those of an MCP server
+    that is down for now), new tools append. In the
     process that wrote the pin a pinned Tool Search bridge tool keeps its slot (it is synthesized, never
     registered, exactly as the between-turns refresh keeps it) and a tool new only because its ``check_fn``
     flipped stays out (``_pin_restore_held``), and in any process so does one the Desktop adds by joining
@@ -622,11 +634,18 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     fresh_defs = _agent_tool_defs(agent)
     fresh = {_def_name(t): t for t in fresh_defs}
     registered_names = {entry.name for entry in registry.get_all_entries()}
+    down = _down_mcp_tools({_def_name(d) for d in pinned_defs} - registered_names)
+    registered_names |= down.keys()
     # Desktop can attach or detach without changing the registry or toolset selection.
     # Follow the fresh surface for device-backed computer_use in both directions.
     carried = {_def_name(d) for d in pinned_defs if _def_name(d) not in fresh
                and _def_name(d) in registered_names and not is_device_computer_use(d)}
+    parked = carried & down.keys()
     carried &= _config_permitted_names(agent) if carried else set()
+    if parked:
+        from tools.toolsets import is_parked_mcp_tool_selected  # health: allow PLC0415 -- new in an update: old workers
+        carried |= {name for name in parked if is_parked_mcp_tool_selected(
+            name, down[name], getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None))}
     pinned_here, held = _pin_restore_held(agent, registered_names)
     if same_code:
         held |= joined_surface_names(agent)

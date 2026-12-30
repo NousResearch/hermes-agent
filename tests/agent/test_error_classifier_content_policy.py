@@ -1,5 +1,7 @@
 """Provider safety-filter refusals classify as content_policy_blocked, never as a retryable outage."""
 
+import httpx
+import openai
 import pytest
 
 from agent.error_classifier import FailoverReason, classify_api_error
@@ -17,6 +19,17 @@ def _err(message, **fields):
     return {"error": {"message": message, **fields}}
 
 
+def _xai(text):
+    """xAI's flat 403 body. It sends the same ``code`` for refusals and for account-level denials."""
+    return {"code": "permission-denied", "error": text}
+
+
+_XAI_REFUSALS = (
+    "I'm sorry, I can't help with that request.",
+    "I can't help with that request.",
+    "Content violates usage guidelines. Failed check: SAFETY_CHECK_TYPE_CYBER",
+)
+_XAI_NO_SUBSCRIPTION = "You do not have an active Grok subscription"
 _ALIBABA_OUT = "Upstream error from Alibaba: Output data may contain inappropriate content."
 _CYBER = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request."
 _TOU = "Request rejected in accordance with our terms of use and policies."
@@ -63,6 +76,7 @@ _NEWAPI = "Internal server error. Please try again later. (request id: 202612011
     (400, _GOOGLE, _err(_GOOGLE, code="safety")),
     # NewAPI relays report their word filter as a 500 whose message reads like an outage (opencode#67585).
     (500, _NEWAPI, _err(_NEWAPI, type="api_error", param="", code="sensitive_words_detected")),
+    *[(403, f"Error code: 403 - {_xai(text)}", _xai(text)) for text in _XAI_REFUSALS],  # were auth
 ])
 def test_provider_refusal_is_a_content_policy_block_not_an_outage(status, message, body):
     """A safety refusal repeats for the unchanged request, so it must not ride the retry ladder,
@@ -82,9 +96,23 @@ def test_provider_refusal_is_a_content_policy_block_not_an_outage(status, messag
     (403, "Error code: 403 - Key limit exceeded", None, FailoverReason.billing),
     (400, "Invalid 'messages[1].content': string too long",
      _err("Invalid 'messages[1].content': string too long", code="invalid_request_error"), FailoverReason.format_error),
+    # The refusals' code on an account-level denial: only the sentence tells them apart.
+    (403, f"Error code: 403 - {_xai(_XAI_NO_SUBSCRIPTION)}", _xai(_XAI_NO_SUBSCRIPTION), FailoverReason.auth),
 ])
 def test_non_refusals_keep_their_class(status, message, body, expected):
     result = classify_api_error(_APIError(message, status, body), provider="openrouter", model="m")
     assert result.reason == expected
     if status == 503:
         assert result.retryable
+
+
+@pytest.mark.parametrize("provider", ["xai", "xai-oauth"])
+@pytest.mark.parametrize("text", _XAI_REFUSALS)
+def test_xai_refusal_raised_by_the_sdk_keeps_the_credential(provider, text):
+    """The SDK reduces the flat body to its ``error`` string, so ``str(exc)`` has to carry the verdict."""
+    response = httpx.Response(403, json=_xai(text), request=httpx.Request("POST", "https://api.x.ai/v1/responses"))
+    error = openai.OpenAI(api_key="x", base_url="https://api.x.ai/v1")._make_status_error_from_response(response)
+    assert error.body == text
+    result = classify_api_error(error, provider=provider, model="grok-4.7")
+    assert result.reason == FailoverReason.content_policy_blocked
+    assert (result.retryable, result.should_rotate_credential, result.should_fallback) == (False, False, True)

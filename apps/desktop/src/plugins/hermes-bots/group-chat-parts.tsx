@@ -16,7 +16,7 @@ import { $imagenAvailable, normalizeAvatarImage, pickImageFromDevice, probeImage
 import { $botMeta, botHandle, botMentionTag } from './data'
 import { appendGroupChatEntry } from './group-chat'
 import { groupMemberKey } from './group-membership'
-import { answerGroupClarify } from './group-turns'
+import { answerGroupClarify, touchGroupClarify } from './group-turns'
 import { useBots } from './i18n'
 import { displayName } from './labels'
 import { botRosterMeta } from './routing'
@@ -536,6 +536,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
                         return
                       }
 
+                      touchGroupClarify(entry, member)
                       setDrafts(prev => ({
                         ...prev,
                         [q.qid]: ''
@@ -574,6 +575,7 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
               key={`input:${q.qid}`}
               onChange={event => {
                 const value = event.target.value
+                touchGroupClarify(entry, member)
                 setPicked(prev => ({
                   ...prev,
                   [q.qid]: []

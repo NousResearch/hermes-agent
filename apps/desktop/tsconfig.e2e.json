@@ -17,6 +17,7 @@
     "src/lib/preview-act/naming.ts",
     "src/lib/preview-act/page-text.ts",
     "src/lib/preview-act/sight.ts",
+    "src/lib/preview-act/spots.ts",
     "src/lib/preview-act/targets.ts",
     "src/lib/preview-act/types.ts",
     "src/lib/preview-act/visibility.ts"

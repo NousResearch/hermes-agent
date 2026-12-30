@@ -44,6 +44,7 @@ import { composerPlainText } from '../rich-editor'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
+import { refuseLibraryChipsInQueue } from './library-chip-queue'
 import { returnSlashFiles } from './return-slash-files'
 import { freezeQueuedDraftText } from './use-composer-queue'
 
@@ -522,6 +523,11 @@ export function useComposerSubmit({
   }
 
   const holdForRestart = (text: string, sent: ComposerAttachment[], id?: string, replyTo?: ReplyTarget) => {
+    // A Library chip is not held either (its send must recheck the file): the words come back.
+    if (refuseLibraryChipsInQueue(sent)) {
+      return false
+    }
+
     const frozen = freezeQueuedDraftText(text, t.composer)
     const held = Boolean(
       frozen &&

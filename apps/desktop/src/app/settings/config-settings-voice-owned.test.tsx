@@ -485,6 +485,17 @@ describe('the STT provider is written only by the backend', () => {
     expect(sentProvider()).toBe(false)
   })
 
+  it('an import writes its provider when the file changed behind a page that already shows it', async () => {
+    const { container } = renderVoiceSettings()
+    await expectPageShowsDisk()
+    disk.stt.provider = 'groq'
+    await importFile(container, { stt: { provider: 'local' } })
+    await quiesce()
+
+    expect(disk.stt.provider).toBe('local')
+    await expectPageShowsDisk()
+  })
+
   it('an import that sets the provider to null unsets it', async () => {
     const { container } = renderVoiceSettings()
     await expectPageShowsDisk()

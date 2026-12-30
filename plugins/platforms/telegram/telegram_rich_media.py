@@ -97,7 +97,7 @@ async def attach_rich_media(adapter: Any, msg: Any, event: Any) -> None:
     cannot be fetched leaves a note, so the agent never answers from the caption alone."""
     from plugins.platforms.telegram.telegram_batching import pad_inline_flags
     from plugins.platforms.telegram.telegram_media_fetch import (
-        cache_fetched, check_declared_size, fetch_telegram_attachment, local_root, size_refusal)
+        MediaOverCapError, cache_fetched, check_declared_size, fetch_telegram_attachment, local_root, size_refusal)
 
     max_bytes = getattr(adapter, "_max_doc_bytes", 20 * 1024 * 1024)
     bot = getattr(adapter, "_bot", None)
@@ -118,6 +118,9 @@ async def attach_rich_media(adapter: Any, msg: Any, event: Any) -> None:
             cached = await cache_fetched(
                 data, filename=filename or (getattr(file_obj, "file_path", "") or "").rsplit("/", 1)[-1],
                 mime_type=mime, default_kind=kind)
+        except MediaOverCapError as exc:
+            event.text = adapter._append_observed_note(event.text, exc.note("attachment"))
+            continue
         except Exception as exc:  # health: allow BLE001 -- any fetch failure becomes the agent-visible note below
             logger.warning("[Telegram] Failed to cache rich message attachment: %s", exc.__class__.__name__)
             cached, exc_name = None, exc.__class__.__name__

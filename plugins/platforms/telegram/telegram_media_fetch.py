@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import unquote, urlsplit
 
+from gateway.platforms import base as media_cache
+
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
 # Bytes of a host file that classify it and pass the image check before the whole file is copied.
@@ -37,6 +39,18 @@ FETCH_RETRY_DELAYS = (2.0, 5.0)
 # turn types a reply to a person's voice note; that typed text, not the speech, answers a clarify.
 TYPED_ATTR = "_telegram_typed_text"
 VOICE_TYPED_ATTR = "_telegram_replied_voice_typed_text"
+
+
+class MediaOverCapError(ValueError):
+    """An image, video or audio over ``gateway.max_inbound_media_bytes``: sending it again cannot help."""
+
+    def __init__(self, reason: str, size: int, max_bytes: int) -> None:
+        super().__init__(reason)
+        self.size, self.max_bytes = size, max_bytes
+
+    def note(self, label: str) -> str:
+        """What the agent is told instead of the file."""
+        return size_refusal(label, self.size, self.max_bytes) or str(self)
 
 
 def replied_voice_typed_text(event: Any) -> str | None:
@@ -95,21 +109,28 @@ def local_host_file(file_path: Any, root: str | None) -> Path | None:
     return path if path.is_absolute() and path.is_file() else None
 
 
+def _check_cap(size: int, kind: str) -> None:
+    max_bytes = media_cache.get_inbound_media_max_bytes()
+    try:
+        media_cache.validate_inbound_media_size(size, media_type=kind, max_bytes=max_bytes)
+    except ValueError as exc:
+        raise MediaOverCapError(str(exc), size, max_bytes) from exc
+
+
 def check_declared_size(file_size: Any, *, filename: str = "", mime_type: str = "", default_kind: str | None = None) -> None:
-    """Raise the ``ValueError`` the cache helpers raise for an image, video or audio over
-    ``gateway.max_inbound_media_bytes``, from the size Telegram declares, so such a file is not fetched
-    first. A document has no cap there. The helpers still check the real size."""
-    from gateway.platforms.base import (
-        SUPPORTED_IMAGE_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, validate_inbound_media_size)
+    """Raise ``MediaOverCapError`` for an image, video or audio over ``gateway.max_inbound_media_bytes``,
+    from the size Telegram declares, so such a file is not fetched first. A document has no cap there.
+    The cache helpers still check the real size."""
     ext = Path(filename).suffix.lower()
-    for kind, exts in (("image", SUPPORTED_IMAGE_DOCUMENT_TYPES), ("video", SUPPORTED_VIDEO_TYPES), ("audio", AUDIO_EXTS)):
+    for kind, exts in (("image", media_cache.SUPPORTED_IMAGE_DOCUMENT_TYPES), ("video", media_cache.SUPPORTED_VIDEO_TYPES),
+                       ("audio", AUDIO_EXTS)):
         if default_kind == kind or mime_type.lower().startswith(f"{kind}/") or ext in exts:
-            validate_inbound_media_size(file_size if isinstance(file_size, int) else 0, media_type=kind)
+            _check_cap(file_size if isinstance(file_size, int) else 0, kind)
             return
 
 
 def size_refusal(label: str, size: int, max_bytes: int) -> str | None:
-    """The agent's note for a voice, audio or video that must not be fetched, or ``None``. Telegram's own
+    """The agent's note for an attachment that must not be fetched, or ``None``. Telegram's own
     server hands out at most 20 MB, so an undeclared size is only refused when a custom server raised
     ``max_bytes`` above that, as documents are."""
     limit_mb = max(1, max_bytes // (1024 * 1024))
@@ -170,16 +191,15 @@ def cache_host_file(path: Path, *, filename: str = "", mime_type: str = "", defa
     image check come from its first bytes; then the whole file is copied over that entry, never read
     into memory. ``gateway.max_inbound_media_bytes`` applies to image, video and audio by the file's
     size, before the copy; documents have no cap, as on the bytes path. Blocking: call it via ``to_thread``."""
-    from gateway.platforms.base import cache_media_bytes, validate_inbound_media_size
     size = path.stat().st_size
     with path.open("rb") as handle:
         head = handle.read(HOST_FILE_HEAD_BYTES)
-    cached = cache_media_bytes(head, filename=filename, mime_type=mime_type, default_kind=default_kind)
+    cached = media_cache.cache_media_bytes(head, filename=filename, mime_type=mime_type, default_kind=default_kind)
     if cached is None:
         return None
     try:
         if cached.kind != "document":
-            validate_inbound_media_size(size, media_type=cached.kind)
+            _check_cap(size, cached.kind)
         shutil.copyfile(path, cached.path)  # keeps the 0600 mode the cached entry was created with
     except BaseException as exc:
         Path(cached.path).unlink(missing_ok=True)
@@ -192,7 +212,6 @@ def cache_host_file(path: Path, *, filename: str = "", mime_type: str = "", defa
 
 async def cache_fetched(data: bytes | Path, *, filename: str = "", mime_type: str = "", default_kind: str | None = None):
     """``cache_media_bytes_async`` for what ``fetch_telegram_attachment`` gave: a host file is copied."""
-    from gateway.platforms.base import cache_media_bytes_async
     delays = list(FETCH_RETRY_DELAYS)
     while isinstance(data, Path):
         try:
@@ -205,7 +224,7 @@ async def cache_fetched(data: bytes | Path, *, filename: str = "", mime_type: st
             # The type only: the message can hold the full path, with the bot-token directory.
             logger.warning("[Telegram] copy from the local Bot API disk failed (%s), retrying in %ss", type(exc).__name__, delay)
             await asyncio.sleep(delay)
-    return await cache_media_bytes_async(data, filename=filename, mime_type=mime_type, default_kind=default_kind)
+    return await media_cache.cache_media_bytes_async(data, filename=filename, mime_type=mime_type, default_kind=default_kind)
 
 
 async def cache_fetched_av(data: bytes | Path, kind: str, ext: str, mime: str, cache_bytes) -> tuple[str, str]:

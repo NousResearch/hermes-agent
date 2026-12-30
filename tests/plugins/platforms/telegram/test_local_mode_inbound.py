@@ -155,7 +155,8 @@ async def test_local_mode_video_over_the_cap_is_refused_and_leaves_no_file(local
     _stored, file_obj, event = await _receive(local_adapter, tmp_path, "native-video", PAYLOAD, "file_2.mp4", declared=1024)
 
     assert not event.media_urls
-    assert "could not be downloaded" in (event.text or "")
+    assert "Ask the user to send a smaller file" in event.text
+    event.raw_message.reply_text.assert_not_awaited()
     assert os.listdir(tmp_path / "video_cache") == []
     file_obj.download_as_bytearray.assert_not_awaited()
 
@@ -246,7 +247,9 @@ async def test_media_declared_over_the_cap_is_not_fetched(local_adapter, media_c
 
     source.get_file.assert_not_awaited()
     assert not event.media_urls
-    assert "could not be downloaded" in event.text
+    # The same file would be refused again: the user is not asked to retry, the agent asks for a smaller one.
+    assert "Ask the user to send a smaller file" in event.text
+    event.raw_message.reply_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -286,7 +289,7 @@ async def test_observed_media_declared_over_the_cap_leaves_a_note(local_adapter,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("size, note", [(OVER_CAP, "could not be downloaded"), (None, "could not be verified")])
+@pytest.mark.parametrize("size, note", [(OVER_CAP, "Ask the user to send a smaller file"), (None, "could not be verified")])
 async def test_rich_block_media_with_a_refused_size_is_not_fetched(local_adapter, media_cap, size, note):
     msg, event = _rich_video(size), MessageEvent(text="look")
     local_adapter._bot = MagicMock(get_file=AsyncMock())

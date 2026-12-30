@@ -210,7 +210,7 @@ from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMi
 from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result as _unconfirmed
 from plugins.platforms.telegram import telegram_flood_window as _flood_window, telegram_rich_media as _rich_media
 from plugins.platforms.telegram.telegram_media_fetch import (
-    cache_fetched, cache_fetched_av, cache_replied_media, check_declared_size, fetch_telegram_attachment, fetch_telegram_file,
+    MediaOverCapError, cache_fetched, cache_fetched_av, cache_replied_media, check_declared_size, fetch_telegram_attachment, fetch_telegram_file,
     local_root, merged_typed_text, read_small_file, record_typed_text, size_refusal)
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
 from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
@@ -5727,6 +5727,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # Inbound media fails before handle_message binds the routed profile.
         with self._media_delivery_scope(event.source):
             named = t("platform.telegram.media.named_suffix", name=display_name) if display_name else ""
+            if isinstance(exc, MediaOverCapError):  # the same file would be refused again: no retry prompt
+                return add_item_note(event, exc.note(f"{kind}{named}"))
             # ``kind`` is the English label the agent-visible note below keeps; the chat reply is localized.
             notice = self.warning_text(t(
                 "platform.telegram.media.download_failed",
@@ -6164,8 +6166,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 _, video = await fetch_telegram_attachment(doc, "video document", local_root(self))
                 cached_path, _ = await cache_fetched_av(video, "video", ext, SUPPORTED_VIDEO_TYPES[ext], cache_video_from_bytes_async)
                 self._set_cached_media(
-                    event, cached_path, SUPPORTED_VIDEO_TYPES[ext], MessageType.VIDEO,
-                    "[Telegram] Cached user video document at %s")
+                    event, cached_path, SUPPORTED_VIDEO_TYPES[ext], MessageType.VIDEO, "[Telegram] Cached user video document at %s")
                 return False  # the caller's tail dispatches (album queue for an album item)
             # Any file type is accepted (authorization is the gate, not the extension); unknown types get
             # application/octet-stream. Image documents already returned above.

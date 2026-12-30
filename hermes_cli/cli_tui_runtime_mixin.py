@@ -360,6 +360,12 @@ class CLITuiRuntimeMixin:
             from hermes_cli.cli_chat_error_copy import refusal_text
             print(f"Error: {refusal_text(exc)}", file=sys.stderr)
             raise SystemExit(2) from None
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            from hermes_cli.terminal_notify import write_tty
+
+            # Some terminals hold typeahead until they see a synchronized update start.
+            # Pair it immediately so an interrupted banner cannot leave rendering suspended.
+            write_tty("\x1b[?2026h\x1b[?2026l")
         self.show_banner()
         self._show_security_advisories()
 

@@ -23,11 +23,14 @@ import logging
 import threading
 import time
 from collections import OrderedDict, deque
-from typing import Any, Deque, Dict, Optional
+from typing import Any, Callable, Coroutine, Deque, Dict, Optional
 from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunparse
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -54,7 +57,33 @@ from hermes_cli.webapp_page_policy import FRAME_POLICY
 
 _log = logging.getLogger(__name__)
 
-router = APIRouter()
+
+class _NoEchoAPIRoute(APIRoute):
+    """An ``APIRoute`` whose 422 responses never echo the submitted request body.
+
+    FastAPI's default handler returns each error's ``input`` (the offending value, for a missing field the
+    whole body) and ``ctx``. On these routes that is a password or a token, so both keys are dropped here;
+    the status and the other keys stay for clients that need to know what was wrong.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def no_echo_route(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                # Same envelope as FastAPI's handler, minus the request-body echo.
+                errors = [
+                    {key: value for key, value in err.items() if key not in ("input", "ctx")}
+                    for err in exc.errors()
+                ]
+                return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
+        return no_echo_route
+
+
+router = APIRouter(route_class=_NoEchoAPIRoute)
 
 _PAGE_HEADERS = {"Cache-Control": "no-store, no-cache, must-revalidate", **FRAME_POLICY}
 _NATIVE_EXPIRED_DETAIL = "Native login expired or unknown; restart sign-in."

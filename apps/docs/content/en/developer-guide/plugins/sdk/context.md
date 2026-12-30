@@ -166,6 +166,26 @@ TurnSnapshot(
 
 See [`MessageView`](./context.md#message-view).
 
+## current_image_token_cost [#current_image_token_cost]
+
+Return the estimated tokens per image bound in this execution context, or the default.
+
+`from hermes_sdk.context import current_image_token_cost`
+
+```python
+current_image_token_cost() -> int
+```
+
+## estimate_messages_tokens_rough [#estimate_messages_tokens_rough]
+
+Estimate the total tokens for a list of message dicts. An image counts at the current per-image cost, not at the length of its base64. `charge_stale_thinking=False` leaves out the `reasoning` and `reasoning_content` text of every assistant message but the newest.
+
+`from hermes_sdk.context import estimate_messages_tokens_rough`
+
+```python
+estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_stale_thinking: bool = True) -> int
+```
+
 ## sanitize_memory_context [#sanitize_memory_context]
 
 Prepare provider context for a context-engine/LLM egress boundary.
@@ -174,4 +194,14 @@ Prepare provider context for a context-engine/LLM egress boundary.
 
 ```python
 sanitize_memory_context(memory_context: str) -> str
+```
+
+## split_user_originated_turn [#split_user_originated_turn]
+
+Split a user message into `(handoff_only, live_view)`: the compaction summary and the turn the person wrote. Each is a new dict, or `None` if absent; nested content may still be the message's own. Any other role gives `(None, None)`.
+
+`from hermes_sdk.context import split_user_originated_turn`
+
+```python
+split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]
 ```

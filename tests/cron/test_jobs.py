@@ -1295,6 +1295,41 @@ class TestCronOutputRetention:
         assert _prune_job_output(d, keep=3) == 7
         assert sorted(p.name for p in d.glob("*.md")) == names[-3:]
 
+    @staticmethod
+    def _aged(path, days):
+        import os
+        import time
+        path.write_text("x", encoding="utf-8")
+        stamp = time.time() - days * 24 * 3600
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def test_abandoned_tmp_and_root_strays_are_collected(self, tmp_path):
+        """#179581: the residue `glob("*.md")` cannot see is swept once past its age gate."""
+        from cron.jobs import _prune_cron_output_residue
+        output = tmp_path / "output"
+        job_dir = output / "job1"
+        self._seed(job_dir, 1)
+        old_tmp = self._aged(job_dir / ".output_leftover", days=2)
+        fresh_tmp = self._aged(job_dir / ".output_live", days=0)
+        old_stray = self._aged(output / "job1_20261110_120000.txt", days=8)
+        fresh_stray = self._aged(output / "job1_20261230_120000.txt", days=0)
+        run_md = self._aged(job_dir / "2026-06-25_10-00-00.md", days=30)
+
+        assert _prune_cron_output_residue(job_dir) == 2
+
+        assert not old_tmp.exists() and not old_stray.exists()
+        assert fresh_tmp.exists() and fresh_stray.exists() and run_md.exists()
+
+    def test_save_job_output_sweeps_old_residue(self, hermes_home):
+        """The sweep runs on every save, so residue is collected without a manual cleanup."""
+        from cron.jobs import _job_output_dir
+        job_dir = _job_output_dir("residue-job")
+        job_dir.mkdir(parents=True, exist_ok=True)
+        stale_tmp = self._aged(job_dir / ".output_old", days=2)
+        save_job_output("residue-job", "# Results")
+        assert not stale_tmp.exists()
+
 
 # =========================================================================
 # claim_dispatch — pre-run one-shot crash safety (issue #38758)

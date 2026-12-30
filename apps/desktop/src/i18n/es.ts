@@ -6000,6 +6000,7 @@ export const esOverrides = {
         },
         image_generate: {
           done: 'Imagen generada',
+          failed: 'No se pudo generar la imagen',
           pending: 'Generar imagen',
           pendingAction: 'Generando'
         },

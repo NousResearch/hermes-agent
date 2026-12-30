@@ -23,7 +23,8 @@ from agent import anthropic_adapter, anthropic_credentials
 from agent.credential_pool import STATUS_DEAD, CredentialPool, PooledCredential, load_pool
 from agent.credential_pool_bound_refresh import refresh_bound_entry
 from agent.runtime_scope import bind_profile_scope
-from hermes_cli.auth import _auth_store_lock, read_credential_pool, write_credential_pool
+from hermes_cli.auth import (
+    _auth_store_lock, read_credential_pool, unsuppress_credential_source, write_credential_pool)
 from run_agent import AIAgent
 
 
@@ -197,6 +198,7 @@ def test_unrefreshable_bound_entry_is_not_benched(pool, auth_type, token):
 
 def test_borrowed_claude_code_entry_follows_its_own_file(pool, no_refresh_post, tmp_path):
     """A bound ``claude_code`` row adopts the CLI's out-of-band rotation of that same login."""
+    unsuppress_credential_source("anthropic", "claude_code")  # the fixture removed it; here it is in use
     borrowed = _entry("cli", OTHER, 0, source="claude_code", refresh_token="fake-refresh-cli")
     single = CredentialPool("anthropic", [borrowed])
     agent = _agent(single, "cli")

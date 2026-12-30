@@ -669,8 +669,10 @@ function connectedRowModel(
   // which is never deleted from here whatever the backend says: that would sign out every profile.
   const canDisconnect = (provider.disconnectable ?? provider.flow !== 'external') && !provider.status?.inherited
   // External (CLI-managed) provider Hermes can't clear via the API, but ships a
-  // command we can run in the embedded terminal (Electron shell only).
-  const terminalDisconnect = !canDisconnect && Boolean(provider.disconnect_command) && canRunInTerminal
+  // command we can run in the embedded terminal (Electron shell only). Never Claude Code: an older
+  // gateway's command for it deletes that program's own login.
+  const terminalDisconnect =
+    !canDisconnect && provider.id !== 'claude-code' && Boolean(provider.disconnect_command) && canRunInTerminal
   // An API-key-configured account is managed on the Keys page.
   const keyConfigured = provider.status?.source === 'env_var'
   // A login the default profile owns is named by the backend as English prose; the row says it in

@@ -748,7 +748,7 @@ def _set_claude_code_login_used(provider: dict[str, Any], used: bool) -> dict[st
     from hermes_cli.auth import suppress_credential_source, unsuppress_credential_source
     try:
         (unsuppress_credential_source if used else suppress_credential_source)("anthropic", "claude_code")
-    except Exception:
+    except OSError:
         _log.exception("oauth: could not save whether to use %s", provider["id"])
         raise HTTPException(500, f"Could not save this change for {provider['name']}.")
     _log.info("oauth/%s: %s (its own login file is untouched)", "re-enable" if used else "disconnect", provider["id"])

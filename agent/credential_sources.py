@@ -68,13 +68,16 @@ def cli_login_served_by(source: str) -> str:
 
 def adopt_claude_code_login_enabled() -> bool:
     """Borrow Claude Code's login for the built-in Anthropic provider: ``auth.adopt_external_logins``
-    is on and no provider plugin (e.g. a Claude Code subscription provider) serves that login."""
-    return adopt_external_logins_enabled() and not cli_login_served_by("claude_code")
+    is on, no provider plugin (e.g. a Claude Code subscription provider) serves that login, and the
+    user has not disconnected it here (``hermes auth remove``, the Accounts page)."""
+    from hermes_cli.auth import is_source_suppressed
+    return (adopt_external_logins_enabled() and not cli_login_served_by("claude_code")
+            and not is_source_suppressed("anthropic", "claude_code"))
 
 
 def claude_code_row_off(provider: str, entry) -> bool:
     """A pooled anthropic ``claude_code`` row whose login is no longer borrowed. A pool loaded before the
-    opt-out (or the serving plugin) keeps the row in memory, so leasing and refreshing ask again."""
+    opt-out (or the serving plugin, or the disconnect) keeps the row in memory, so leasing and refreshing ask again."""
     return provider == "anthropic" and getattr(entry, "source", "") == "claude_code" and (
         not adopt_claude_code_login_enabled())
 

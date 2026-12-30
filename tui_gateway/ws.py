@@ -730,6 +730,9 @@ class _WSDispatchLanes:
         self.last: dict[Any, asyncio.Task] = {}
         self.compressing: dict[Any, tuple[asyncio.Task, set[asyncio.Task], set[asyncio.Task]]] = {}
         self.desktop_compressions: dict[tuple[int, str], _DesktopCompression] = {}
+        # Own compression before and after the dispatch frame hands back a pending receipt.
+        self._desktop_compression_tasks: set[asyncio.Task] = set()
+        self._connection_task = asyncio.current_task()
         # Server monotonic receipt stamps ``(received_at, seq)`` for queued cross-lane-ordered frames,
         # keyed by id(req) so the wire dict is never mutated and bare object() transports stay untouched.
         self._received_at: dict[int, tuple[float, int] | float] = {}
@@ -773,11 +776,17 @@ class _WSDispatchLanes:
             from gateway.session_authorities import async_owner_scope
             async with async_owner_scope(owner.authority):
                 wait_seconds = await asyncio.to_thread(_desktop_compression_wait_seconds)
+            if self._stopping_desktop_compressions():
+                raise asyncio.CancelledError
             task = asyncio.create_task(_dispatch_request(self.authority_connection, req, "session.mutate", self.transport))
+            self._desktop_compression_tasks.add(task)
+            task.add_done_callback(self._desktop_compression_tasks.discard)
             try:
                 await asyncio.wait({task}, timeout=wait_seconds)
+                if self._stopping_desktop_compressions():
+                    raise asyncio.CancelledError
             except asyncio.CancelledError:
-                await _settle({task}, cancel=True, bounded=True)
+                await _settle({task}, cancel=not task.cancelling(), bounded=True)
                 raise
             if task.done():
                 return task.result()
@@ -792,6 +801,8 @@ class _WSDispatchLanes:
         if not task.done() or task.cancelled():
             return
         error = task.exception()
+        if self._stopping_desktop_compressions():
+            return
         assert self.transport is not None
         disconnected = pending.disconnected or self.client_gone.is_set() or self.transport.closed
         if (not pending.resumed and not disconnected) or self.desktop_compressions.get(key) is not pending:
@@ -1190,6 +1201,7 @@ class _WSDispatchLanes:
     async def _trip_watchdog(self, stage: str, elapsed: float) -> None:
         # Latched before the first await: a reply failing while the socket closes must not undo it.
         self.lane_stalled = True
+        self._cancel_desktop_compressions()
         self.disconnect_reason = "dispatch_lane_stalled"
         is_control = stage == "control_pending.put"
         oldest = next(iter(self.frames.values()), None)  # running: it waits for nothing older
@@ -1228,6 +1240,22 @@ class _WSDispatchLanes:
         self.client_gone.set()
         self.held_dropped.update(key for key, started in self.held_waiting.items() if not started.is_set())
 
+    def _stopping_desktop_compressions(self) -> bool:
+        # A child or done callback cannot use _cancelling(): only the connection
+        # task observes server cancellation, even before its next await unwinds.
+        task = self._connection_task
+        return self.lane_stalled or (task is not None and task.cancelling() > 0)
+
+    def _cancel_desktop_compressions(self) -> None:
+        self.desktop_compressions.clear()
+        for task in self._desktop_compression_tasks:
+            if not task.cancelling():
+                task.cancel()
+
+    async def _settle_desktop_compressions(self) -> None:
+        self._cancel_desktop_compressions()
+        await _settle(self._desktop_compression_tasks, cancel=False, bounded=self.lane_stalled)
+
     async def shutdown(self) -> None:
         """End every lane. A normal disconnect lets in-flight work and queued frames finish (a control
         verb the client already sent still gets its answer); server shutdown cancels at once; a stalled
@@ -1235,22 +1263,34 @@ class _WSDispatchLanes:
         self._client_left()
         stalled = self.lane_stalled
         shutting_down = stalled or _cancelling()
-        await self._end_dispatcher(stalled)
-        await self._end_control(stalled)
-        for read in self.concurrent_reads:
-            if shutting_down or read not in self.started_reads:
-                read.cancel()  # reads that never started are dropped: their client is gone
-        await _settle(self.concurrent_reads, cancel=False, bounded=stalled)
-        while self.held_lanes:  # again: a frame may have handed its request to a profile's held lane
-            await _settle(self.held_lanes, cancel=shutting_down or _cancelling(), bounded=stalled)
-            await asyncio.sleep(0)  # a finished lane leaves the set in its callback: without a yield this never ends
-            if stalled:
-                break
-        # The Desktop may reconnect with its pending notice still armed. Let the authoritatively
-        # completed mutation publish to the session stream even after this viewer has detached.
-        for key, pending in tuple(self.desktop_compressions.items()):
-            pending.disconnected = True
-            self._finish_desktop_compression(key, pending)
+        if shutting_down:
+            self._cancel_desktop_compressions()
+        try:
+            await self._end_dispatcher(stalled)
+            stalled = self.lane_stalled  # the dispatcher can trip the watchdog while draining
+            if stalled and not shutting_down:
+                self._cancel_desktop_compressions()
+                shutting_down = True
+            await self._end_control(stalled)
+            for read in self.concurrent_reads:
+                if shutting_down or read not in self.started_reads:
+                    read.cancel()  # reads that never started are dropped: their client is gone
+            await _settle(self.concurrent_reads, cancel=False, bounded=stalled)
+            while self.held_lanes:  # again: a frame may have handed its request to a profile's held lane
+                await _settle(self.held_lanes, cancel=shutting_down or _cancelling(), bounded=stalled)
+                await asyncio.sleep(0)  # a finished lane leaves the set in its callback: without a yield this never ends
+                if stalled:
+                    break
+        finally:
+            if self._stopping_desktop_compressions():
+                # Cancellation can first arrive while draining an ordinary disconnect.
+                await self._settle_desktop_compressions()
+            else:
+                # The Desktop may reconnect with its pending notice still armed. Let the authoritatively
+                # completed mutation publish to the session stream even after this viewer has detached.
+                for key, pending in tuple(self.desktop_compressions.items()):
+                    pending.disconnected = True
+                    self._finish_desktop_compression(key, pending)
         getattr(self, "_received_at", {}).clear()
 
     async def _end_dispatcher(self, stalled: bool) -> None:
@@ -1401,36 +1441,41 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     except (_SendFailed, _LaneStalled):
         pass
     finally:
-        await lanes.shutdown()
-        if lanes.authority_connection is not None:
-            # After the dispatcher drained: an in-flight authority call must not see its connection closed.
-            await lanes.authority_connection.close()
-        reaped_sessions = detached_sessions = 0
-        if transport is not None:
-            server.unregister_live_transport(transport)
-            transport.close()
-            try:
-                await asyncio.to_thread(server._release_wake_for_transport, transport)
-            except Exception:
-                _log.exception("ws wake-word teardown failed peer=%s", peer)
-            # The single WS-disconnect teardown path: reap sessions this transport owned (close_on_disconnect
-            # sidecars) or detach the rest to the drop sentinel so later emits don't hit a closed socket; detached
-            # ones go to the grace-windowed orphan reaper (a quick resume cancels it). Offloaded: worker.close()
-            # blocks (terminate + waits) plus a sync DB write, which inline would freeze the loop for every peer.
-            try:
-                reaped_sessions, detached_sessions = await asyncio.to_thread(
-                    server._close_sessions_for_transport, transport, end_reason="ws_disconnect"
-                )
-            except Exception:
-                _log.exception("ws transport teardown failed peer=%s", peer)
-        if transport is None or not transport._close_scheduled:
-            try:
-                await ws.close()
-            except Exception as exc:
-                _log.debug("ws close failed peer=%s error=%s", peer, exc)
-        _log.info(
-            "ws closed peer=%s reason=%s messages=%d parse_errors=%d "
-            "dispatch_crashes=%d send_failures=%d reaped_sessions=%d detached_sessions=%d",
-            peer, lanes.disconnect_reason, messages, parse_errors, lanes.dispatch_crashes, lanes.send_failures,
-            reaped_sessions, detached_sessions,
-        )
+        try:
+            await lanes.shutdown()
+            if lanes.authority_connection is not None:
+                # After the dispatcher drained: an in-flight authority call must not see its connection closed.
+                await lanes.authority_connection.close()
+            reaped_sessions = detached_sessions = 0
+            if transport is not None:
+                server.unregister_live_transport(transport)
+                transport.close()
+                try:
+                    await asyncio.to_thread(server._release_wake_for_transport, transport)
+                except Exception:
+                    _log.exception("ws wake-word teardown failed peer=%s", peer)
+                # The single WS-disconnect teardown path: reap sessions this transport owned (close_on_disconnect
+                # sidecars) or detach the rest to the drop sentinel so later emits don't hit a closed socket; detached
+                # ones go to the grace-windowed orphan reaper (a quick resume cancels it). Offloaded: worker.close()
+                # blocks (terminate + waits) plus a sync DB write, which inline would freeze the loop for every peer.
+                try:
+                    reaped_sessions, detached_sessions = await asyncio.to_thread(
+                        server._close_sessions_for_transport, transport, end_reason="ws_disconnect"
+                    )
+                except Exception:
+                    _log.exception("ws transport teardown failed peer=%s", peer)
+            if transport is None or not transport._close_scheduled:
+                try:
+                    await ws.close()
+                except Exception as exc:
+                    _log.debug("ws close failed peer=%s error=%s", peer, exc)
+            _log.info(
+                "ws closed peer=%s reason=%s messages=%d parse_errors=%d "
+                "dispatch_crashes=%d send_failures=%d reaped_sessions=%d detached_sessions=%d",
+                peer, lanes.disconnect_reason, messages, parse_errors, lanes.dispatch_crashes, lanes.send_failures,
+                reaped_sessions, detached_sessions,
+            )
+        except asyncio.CancelledError:
+            # The viewer may have left before server shutdown reached this connection.
+            await lanes._settle_desktop_compressions()
+            raise

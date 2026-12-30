@@ -743,6 +743,116 @@ async def test_desktop_compress_publishes_on_the_owning_stream_after_disconnect(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("teardown", [
+    "server-cancel", "stalled-lane", "cancel-during-disconnect", "cancel-during-authority-close",
+])
+async def test_desktop_compress_shares_the_dispatch_shutdown_policy(
+    rig, owner, monkeypatch, desktop_compression_config, teardown,
+):
+    from types import SimpleNamespace
+
+    sock, _, _ = rig
+    cancelled, release_cleanup = asyncio.Event(), asyncio.Event()
+    events = []
+    stream = SimpleNamespace(publish=lambda *args, **kwargs: events.append((args, kwargs)))
+    monkeypatch.setitem(owner.authority.sessions, "live", SimpleNamespace(event_stream=stream))
+    monkeypatch.setattr(ws_mod, "_WS_STALLED_DRAIN_WAIT_S", 0.05)
+    worker = None
+    draining, release_drain = asyncio.Event(), asyncio.Event()
+    if teardown == "cancel-during-disconnect":
+        # Keep this mutation in its initial wait, before the pending receipt.
+        monkeypatch.setattr(ws_mod, "_desktop_compression_wait_seconds", lambda: 60)
+        end_control = ws_mod._WSDispatchLanes._end_control
+
+        async def pause_after_dispatcher(lanes, stalled):
+            await end_control(lanes, stalled)
+            draining.set()
+            await release_drain.wait()
+
+        monkeypatch.setattr(ws_mod._WSDispatchLanes, "_end_control", pause_after_dispatcher)
+    elif teardown == "cancel-during-authority-close":
+        async def pause_authority_close(self):
+            draining.set()
+            await release_drain.wait()
+
+        monkeypatch.setattr(owner, "close", pause_authority_close)
+    elif teardown == "stalled-lane":
+        async def stall_socket_close(*, code):
+            draining.set()
+            await release_drain.wait()
+
+        monkeypatch.setattr(sock, "close", stall_socket_close)
+        queue_request = ws_mod._WSDispatchLanes.queue_request
+
+        async def trip_reader_watchdog(lanes, req, **kwargs):
+            if req["id"] == 3:
+                await lanes._trip_watchdog("pending.put", 0)
+                raise ws_mod._LaneStalled
+            await queue_request(lanes, req, **kwargs)
+
+        monkeypatch.setattr(ws_mod._WSDispatchLanes, "queue_request", trip_reader_watchdog)
+
+    async def dispatch(authority, req, method, transport):
+        nonlocal worker
+        if method == "client.capabilities":
+            transport.client_identity = {"kind": "desktop"}
+        if method == "session.mutate":
+            worker = asyncio.current_task()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release_cleanup.wait()
+            # An owner finishing protected work can still return a receipt after cancellation.
+            return {"id": req["id"], "result": {"session_id": "live", "operation": "compress", "message_count": 12}}
+        return {"id": req["id"], "result": {}}
+
+    monkeypatch.setattr(ws_mod, "_dispatch_request", dispatch)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        await sock.inbound.put(rpc(1, "client.capabilities"))
+        assert await settle(lambda: any(frame.get("id") == 1 for frame in sock.sent))
+        await sock.inbound.put(rpc(2, "session.mutate", session_id="live", operation="compress",
+                                   request_id="first", expected_revision=1, expected_generation=1, payload={}))
+        if teardown == "cancel-during-disconnect":
+            assert await settle(lambda: worker is not None)
+            await sock.inbound.put(None)
+            await asyncio.wait_for(draining.wait(), timeout=5)
+            assert not any(frame.get("id") == 2 for frame in sock.sent)
+        else:
+            assert await settle(lambda: any(frame.get("id") == 2 for frame in sock.sent))
+            assert next(frame["result"]["status"] for frame in sock.sent if frame.get("id") == 2) == "pending"
+            if teardown == "cancel-during-authority-close":
+                await sock.inbound.put(None)
+                await asyncio.wait_for(draining.wait(), timeout=5)
+
+        if teardown == "stalled-lane":
+            await sock.inbound.put(rpc(3, "test.stall"))
+            await asyncio.wait_for(draining.wait(), timeout=5)
+            await asyncio.wait_for(cancelled.wait(), timeout=5)
+            release_drain.set()
+        else:
+            task.cancel()
+        assert await settle(lambda: cancelled.is_set() or task.done())
+        assert cancelled.is_set(), "teardown returned without cancelling the deferred compression"
+        if teardown == "stalled-lane":
+            assert await settle(task.done), "stalled teardown must bound its join"
+            assert not worker.done()
+        else:
+            assert not task.done(), "server shutdown must join the cancelled compression"
+        release_cleanup.set()
+        assert await settle(lambda: worker.done() and task.done())
+        assert not events, "a completion escaped from a shutting-down connection"
+    finally:
+        release_drain.set()
+        release_cleanup.set()
+        if worker is not None and not worker.done() and not worker.cancelling():
+            worker.cancel()
+        await sock.inbound.put(None)
+        await asyncio.gather(task, *([worker] if worker is not None else []), return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_desktop_compress_reports_the_late_error_after_resume(rig, owner, monkeypatch, desktop_compression_config):
     sock, gates, _ = rig
     gates["session.mutate"] = release = asyncio.Event()

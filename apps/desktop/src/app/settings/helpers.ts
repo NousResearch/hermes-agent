@@ -441,6 +441,8 @@ export function commandProviderNames(config: HermesConfigRecord, section: 'tts' 
 // verse, marin, and cedar (13 total). Unknown/future models get the full
 // union (the field is free-input anyway — this only narrows suggestions).
 const OPENAI_TTS1_VOICES = new Set(['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'])
+// The Speech API voices the Realtime API refuses.
+const OPENAI_SPEECH_ONLY_VOICES = new Set(['fable', 'nova', 'onyx'])
 
 // Plugin-registered providers reach Desktop only through the backend schema's
 // options; append them after the built-ins, unique case-insensitively as the
@@ -491,6 +493,8 @@ export function enumOptionsFor(
 
     if (model === 'tts-1' || model === 'tts-1-hd') {
       opts = opts.filter(voice => OPENAI_TTS1_VOICES.has(voice))
+    } else if (model.startsWith('gpt-realtime')) {
+      opts = opts.filter(voice => !OPENAI_SPEECH_ONLY_VOICES.has(voice))
     }
   }
 

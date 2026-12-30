@@ -3,9 +3,9 @@
 categories, the conversation slice and native-compaction retention agree on non-Latin text.
 """
 
-from agent.context_breakdown import _bytes_to_tokens, _chars_to_tokens
+from agent.compaction.ui.display import _bytes_to_tokens, _chars_to_tokens
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
-from agent.native_compaction import _approx_tokens
+from agent.compaction.modes.native import _approx_tokens
 
 
 CYRILLIC = "Привет мир, это проверка оценки токенов. " * 40
@@ -23,7 +23,7 @@ def test_breakdown_and_retention_use_the_canonical_estimator():
 
 
 def test_byte_and_ratio_consumers_share_one_constant():
-    from agent.context_compressor import _CHARS_PER_TOKEN as compressor_ratio
+    from agent.compaction.context_compressor import _CHARS_PER_TOKEN as compressor_ratio
     from tools.results import _CHARS_PER_TOKEN as budget_ratio
     from speech.transcription.command import _PROMPT_CHARS_PER_TOKEN as whisper_ratio
 

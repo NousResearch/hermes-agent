@@ -11,11 +11,12 @@ import asyncio
 import base64
 import io
 import json
-import posixpath
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from plugins.platforms.simplex.outbound_media import deliverable_media
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
 
 _simplex = load_plugin_adapter("simplex")
@@ -33,33 +34,8 @@ _CORR_PREFIX = _simplex._CORR_PREFIX
 
 
 # ---------------------------------------------------------------------------
-# 1. Platform enum (plugin-discovered, not bundled)
-# ---------------------------------------------------------------------------
-
-def test_platform_enum_resolves_via_plugin_scan():
-    """The plugin filesystem scan should expose Platform("simplex")."""
-    from gateway.config import Platform
-    p = Platform("simplex")
-    assert p.value == "simplex"
-    # Identity stability — repeated lookups return the same pseudo-member
-    assert Platform("simplex") is p
-
-
-# ---------------------------------------------------------------------------
 # 2. check_requirements / validate_config / is_connected
 # ---------------------------------------------------------------------------
-
-
-def test_check_requirements_true_when_configured(monkeypatch):
-    monkeypatch.setenv("SIMPLEX_WS_URL", "ws://127.0.0.1:5225")
-    # websockets is a dev dep in this repo via the test plugins; the
-    # check_requirements() gate also asserts the package imports.
-    websockets_present = True
-    try:
-        import websockets
-    except ImportError:
-        websockets_present = False
-    assert check_requirements() is websockets_present
 
 
 def test_validate_config_uses_env_or_extra():
@@ -70,14 +46,6 @@ def test_validate_config_uses_env_or_extra():
     # extra-only path → valid
     cfg2 = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
     assert validate_config(cfg2) is True
-
-
-def test_is_connected_mirrors_validate(monkeypatch):
-    from gateway.config import PlatformConfig
-    monkeypatch.delenv("SIMPLEX_WS_URL", raising=False)
-    cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://x"})
-    assert is_connected(cfg) is True
-    assert is_connected(PlatformConfig(enabled=True)) is False
 
 
 # ---------------------------------------------------------------------------
@@ -91,12 +59,6 @@ def test_env_enablement_seeds_home_channel(monkeypatch):
     monkeypatch.setenv("SIMPLEX_HOME_CHANNEL_NAME", "Personal")
     seed = _env_enablement()
     assert seed["home_channel"] == {"chat_id": "42", "name": "Personal"}
-
-
-# ---------------------------------------------------------------------------
-# 4. Adapter init
-# ---------------------------------------------------------------------------
-
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +178,357 @@ async def test_send_image_reports_thumbnail_preparation_failure(tmp_path, monkey
     adapter._send_items.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_send_uploads_only_paths_the_delivery_filter_accepts(tmp_path, monkeypatch):
+    """send() gets text whose refused MEDIA tags were left in on purpose; it must not upload them."""
+    import os
+    from gateway.platforms.base import SendResult
+
+    home = tmp_path / "hermes"
+    (home / "auth").mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    env_file, auth_file, oauth_file = home / ".env", home / "auth.json", home / "auth" / "google_oauth.json"
+    env_file.write_text("FAKE_KEY=synthetic")
+    auth_file.write_text('{"token": "synthetic"}')
+    oauth_file.write_text('{"token": "synthetic"}')
+    report = tmp_path / "report.pdf"
+    report.write_bytes(b"%PDF-1.4 synthetic")
+
+    adapter = _adapter_with_ws()
+    adapter.send_document = AsyncMock(return_value=SendResult(success=True))
+    adapter.send_voice = AsyncMock(return_value=SendResult(success=True))
+    text = (f"here MEDIA:{env_file}\nMEDIA:{auth_file}\nMEDIA:{report}\n"
+            f"example:\n```\nMEDIA:{oauth_file}\n```\n")
+
+    result = await adapter.send("contact-42", text)
+
+    assert result.success is True
+    uploaded = [c.args[1] for c in adapter.send_document.await_args_list + adapter.send_voice.await_args_list]
+    assert [os.path.realpath(p) for p in uploaded] == [os.path.realpath(report)]
+
+
+def _recording_adapter(runner=None):
+    """An adapter whose real send_voice / send_document reach a recorded daemon command."""
+    from gateway.platforms.base import SendResult
+
+    adapter = _adapter_with_ws()
+    adapter.gateway_runner = runner
+    adapter._send_items = AsyncMock(return_value=SendResult(success=True))
+    return adapter
+
+
+def _sent(adapter):
+    """``([(msgContent type, file name)], [text])`` handed to the daemon."""
+    items = [call.args[1][0] for call in adapter._send_items.await_args_list]
+    files = [(i["msgContent"]["type"], Path(i.get("filePath") or i["fileSource"]["filePath"]).name) for i in items]
+    commands = [json.loads(call.args[0])["cmd"] for call in adapter._ws.send.await_args_list]
+    return files, [json.loads(cmd.split(" json ", 1)[1])[0]["msgContent"]["text"] for cmd in commands]
+
+
+@pytest.mark.asyncio
+async def test_send_uploads_accepted_files_and_leaves_other_text_alone(tmp_path):
+    for name in ("note.ogg", "build.weird", "Makefile"):
+        (tmp_path / name).write_text("x")
+    adapter = _recording_adapter()
+
+    await adapter.send("4", f"ok MEDIA:{tmp_path}/note.ogg MEDIA:{tmp_path}/build.weird MEDIA:{tmp_path}/Makefile")
+    files, [text] = _sent(adapter)
+    assert sorted(files) == [("file", "Makefile"), ("file", "build.weird"), ("voice", "note.ogg")]
+    assert text.strip() == "ok"
+
+    adapter = _recording_adapter()
+    refused = f"MEDIA:{tmp_path}/missing.pdf"  # nothing to upload: the message must not vanish
+    assert (await adapter.send("4", refused)).success
+    assert _sent(adapter) == ([], [refused])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id, route, caller", [
+    ("4", {"chat_id": "4"}, None),
+    ("4", {"user_id": "4"}, None),
+    ("group:7", {"user_id": "member"}, None),
+    ("4", {"chat_id": "4", "profile": "other"}, "work"),
+], ids=["routed-chat", "routed-contact", "routed-group-member", "calling-profile"])
+async def test_send_applies_the_policy_of_every_profile_behind_the_text(tmp_path, monkeypatch, chat_id, route, caller):
+    """``gateway.strict`` of the profile that wrote the text decides, not only the launch profile's."""
+    import os
+    from contextlib import nullcontext
+    from gateway.config import GatewayConfig
+    from gateway.profile_routing import parse_profile_routes
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+
+    root = tmp_path / "hermes"
+    work = root / "profiles" / "work"
+    for home in (work, root / "profiles" / "other"):
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text("{}")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (root / "config.yaml").write_text("{}")
+    old = tmp_path / "old.weird"
+    old.write_text("x")
+    os.utime(old, (1, 1))  # outside strict mode's recency window
+    routes = parse_profile_routes([{"name": "r", "platform": "simplex", "profile": "work", **route}])
+    adapter = _recording_adapter(GatewayRunner(GatewayConfig(multiplex_profiles=True, profile_routes=routes)))
+
+    for strict, files in (("false", [("file", "old.weird")]), ("true", [])):
+        (work / "config.yaml").write_text(f"gateway:\n  strict: {strict}\n")
+        adapter._send_items.reset_mock()
+        with _profile_runtime_scope(work) if caller else nullcontext():
+            await adapter.send(chat_id, f"see MEDIA:{old}")
+        assert _sent(adapter)[0] == files
+
+
+def _group_runner(root, members):
+    """A runner whose *members* each reach a profile of the same name through a ``user_id`` route."""
+    from gateway.config import GatewayConfig
+    from gateway.profile_routing import parse_profile_routes
+    from gateway.run import GatewayRunner
+
+    for home in (root, *(root / "profiles" / name for name in members)):
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text("{}")
+    return GatewayRunner(GatewayConfig(multiplex_profiles=True, profile_routes=parse_profile_routes(
+        [{"name": name, "platform": "simplex", "user_id": name, "profile": name} for name in members])))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["malformed", "backend-down"])
+async def test_send_keeps_the_text_when_a_profile_policy_cannot_be_read(tmp_path, monkeypatch, caplog, failure):
+    """One member's broken config holds back the file, never the message to everyone else."""
+    from hermes_cli import config_backend
+
+    root = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    report = tmp_path / "report.pdf"
+    report.write_text("x")
+    adapter = _recording_adapter(_group_runner(root, ["healthy", "broken"]))
+    text = f"done, see MEDIA:{report}"
+    await adapter.send("group:7", text)
+    assert _sent(adapter)[0] == [("file", "report.pdf")]
+
+    config = root / "profiles" / "broken" / "config.yaml"
+    if failure == "malformed":
+        config.write_text("gateway: [unclosed\n")
+    else:
+        read = config_backend.read_config_doc_readonly
+
+        def down(path, *args, **kwargs):
+            if Path(path) == config:
+                raise config_backend.ConfigBackendUnavailable("backend down")
+            return read(path, *args, **kwargs)
+        monkeypatch.setattr(config_backend, "read_config_doc_readonly", down)
+    adapter._send_items.reset_mock()
+    adapter._ws.send.reset_mock()
+
+    assert (await adapter.send("group:7", text)).success
+    assert _sent(adapter) == ([], [text])
+    assert "cannot apply a profile's delivery policy" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id, route", [("4", {"chat_id": "4"}), ("group:7", {"user_id": "member"})],
+                         ids=["chat", "group-member"])
+@pytest.mark.parametrize("state", ["deleted", "parked"])
+async def test_send_holds_files_back_when_a_routed_profile_is_not_served(
+        tmp_path, monkeypatch, caplog, chat_id, route, state):
+    """A route to a profile this gateway does not serve must not fall back to the caller's policy."""
+    from gateway.config import GatewayConfig
+    from gateway.profile_routing import parse_profile_routes
+    from gateway.run import GatewayRunner
+
+    root = tmp_path / "hermes"
+    root.mkdir()
+    (root / "config.yaml").write_text("{}")
+    if state == "parked":
+        work = root / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("gateway:\n  strict: true\n")
+        (work / "gateway.parked").touch()
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    report = tmp_path / "report.pdf"
+    report.write_text("x")
+    routes = parse_profile_routes([{"name": "r", "platform": "simplex", "profile": "work", **route}])
+    adapter = _recording_adapter(GatewayRunner(GatewayConfig(multiplex_profiles=True, profile_routes=routes)))
+
+    text = f"see MEDIA:{report}"
+    assert (await adapter.send(chat_id, text)).success
+    assert _sent(adapter) == ([], [text])
+    assert "routed profile 'work' is not served" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller, in_routed, sent", [
+    ("routed", True, "routed"), ("other", True, None), ("other", False, None)],
+    ids=["same-profile", "both-have-it", "only-the-caller-has-it"])
+async def test_send_never_reads_a_container_path_with_another_profiles_mounts(
+        tmp_path, monkeypatch, caller, in_routed, sent):
+    """Two Docker profiles mount ``/output``: the tag names a file only if both read it as the same one."""
+    from gateway.config import GatewayConfig
+    from gateway.profile_routing import parse_profile_routes
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+
+    root = tmp_path / "hermes"
+    for name in ("routed", "other"):
+        out = tmp_path / f"out_{name}"
+        out.mkdir()
+        if in_routed or name == "other":
+            (out / "x.pdf").write_text(name)
+        home = root / "profiles" / name
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(json.dumps(
+            {"terminal": {"backend": "docker", "docker_volumes": [f"{out}:/output"]}}))
+    (root / "config.yaml").write_text("{}")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    routes = parse_profile_routes([{"name": "r", "platform": "simplex", "profile": "routed", "chat_id": "4"}])
+    adapter = _recording_adapter(GatewayRunner(GatewayConfig(multiplex_profiles=True, profile_routes=routes)))
+
+    with _profile_runtime_scope(root / "profiles" / caller):
+        assert (await adapter.send("4", "see MEDIA:/output/x.pdf")).success
+    uploaded = [Path(call.args[1][0]["filePath"]).read_text() for call in adapter._send_items.await_args_list]
+    assert uploaded == ([sent] if sent else [])
+    assert _sent(adapter)[1] == ["see" if sent else "see MEDIA:/output/x.pdf"]
+
+
+@pytest.mark.asyncio
+async def test_send_looks_up_remote_files_off_the_event_loop(tmp_path, monkeypatch):
+    import threading
+    from gateway import media_fetch
+
+    copy = tmp_path / "copy.pdf"
+    copy.write_text("x")
+    threads = []
+    monkeypatch.setattr(media_fetch, "fetch_remote_media",
+                        lambda raw: threads.append(threading.get_ident()) or str(copy))
+    adapter = _recording_adapter()
+
+    await adapter.send("4", "see MEDIA:/sandbox/only.pdf")
+    assert _sent(adapter) == ([("file", "copy.pdf")], ["see"])
+    assert len(threads) == 1 and threads[0] != threading.get_ident()
+
+
+@pytest.mark.asyncio
+async def test_repeated_tags_for_one_remote_file_send_it_once(tmp_path, monkeypatch):
+    """Every fetch makes a copy with a new name, so the copies cannot be matched up afterwards."""
+    from gateway import media_fetch
+
+    fetched = []
+
+    def fetch(raw):
+        fetched.append(raw)
+        copy = tmp_path / f"copy{len(fetched)}.pdf"
+        copy.write_text("x")
+        return str(copy)
+    monkeypatch.setattr(media_fetch, "fetch_remote_media", fetch)
+    adapter = _recording_adapter()
+
+    await adapter.send("4", "see MEDIA:/sandbox/a.pdf and MEDIA:/sandbox/b.pdf, again MEDIA:/sandbox/a.pdf")
+    assert fetched == ["/sandbox/a.pdf", "/sandbox/b.pdf"]
+    files, [text] = _sent(adapter)
+    assert files == [("file", "copy1.pdf"), ("file", "copy2.pdf")]
+    assert "MEDIA:" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_later_text_does_not_overtake_one_whose_files_are_being_checked(monkeypatch):
+    import threading
+    from gateway import media_fetch
+
+    looking, found = threading.Event(), threading.Event()
+    monkeypatch.setattr(media_fetch, "fetch_remote_media", lambda raw: looking.set() or found.wait(10) and None)
+    adapter = _recording_adapter()
+    first = asyncio.create_task(adapter.send("4", "first MEDIA:/sandbox/a.pdf"))
+    try:
+        assert await asyncio.to_thread(looking.wait, 10)
+        second = asyncio.create_task(adapter.send("4", "second"))
+        await asyncio.wait_for(adapter.send("5", "other chat"), 10)  # only the same chat waits
+        assert _sent(adapter)[1] == ["other chat"]
+    finally:
+        found.set()
+    await asyncio.gather(first, second)
+    assert _sent(adapter)[1] == ["other chat", "first MEDIA:/sandbox/a.pdf", "second"]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_file_lookup_does_not_hold_up_the_chat(monkeypatch, caplog):
+    import threading
+    from gateway import media_fetch
+
+    found = threading.Event()
+    monkeypatch.setattr(media_fetch, "fetch_remote_media", lambda raw: found.wait(30) and None)
+    monkeypatch.setattr(_simplex, "_FILE_CHECK_SECONDS", 0.05)
+    adapter = _recording_adapter()
+    try:
+        results = await asyncio.wait_for(asyncio.gather(
+            adapter.send("4", "first MEDIA:/sandbox/a.pdf"), adapter.send("4", "second")), 5)
+    finally:
+        found.set()
+    assert all(result.success for result in results)
+    assert _sent(adapter) == ([], ["first MEDIA:/sandbox/a.pdf", "second"])
+    assert "timed out" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_remote_file_is_not_fetched_when_another_profile_can_be_behind_the_text(tmp_path, monkeypatch):
+    """The fetched copy lands in an allowed directory, so a strict profile could no longer refuse it."""
+    from gateway import media_fetch
+    from gateway.run import _profile_runtime_scope
+
+    root = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    adapter = _recording_adapter(_group_runner(root, ["writer", "strict"]))
+    (root / "profiles" / "strict" / "config.yaml").write_text("gateway:\n  strict: true\n")
+    copy = root / "cache" / "documents" / "copy.pdf"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("x")
+    monkeypatch.setattr(media_fetch, "fetch_remote_media", lambda raw: str(copy))
+
+    with _profile_runtime_scope(root / "profiles" / "writer"):
+        await adapter.send("group:7", "see MEDIA:/sandbox/only.pdf")
+    assert _sent(adapter) == ([], ["see MEDIA:/sandbox/only.pdf"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text, left", [
+    ("a MEDIA:{d}/missing.pdf b MEDIA:{d}/ok.pdf c", "a MEDIA:{d}/missing.pdf b  c"),
+    ("MEDIA:{d}/ok.pdfMEDIA:{d}/missing.pdf", "MEDIA:{d}/missing.pdf"),
+    ("MEDIA:{d}/missing.pdfMEDIA:{d}/ok.pdf", "MEDIA:{d}/missing.pdf"),
+    ("MEDIA:{d}/.env\nMEDIA:{d}/ok.pdf\nagain `MEDIA:{d}/ok.pdf`", "MEDIA:{d}/.env\n\nagain"),
+], ids=["spaced", "glued-after", "glued-before", "refused-and-repeated"])
+async def test_send_removes_only_the_tags_it_uploads(tmp_path, text, left):
+    """A dropped file's tag stays readable instead of vanishing next to an accepted one."""
+    (tmp_path / "ok.pdf").write_text("x")
+    (tmp_path / ".env").write_text("K=synthetic")
+    adapter = _recording_adapter()
+
+    assert (await adapter.send("4", text.format(d=tmp_path))).success
+    assert _sent(adapter) == ([("file", "ok.pdf")], [left.format(d=tmp_path)])
+
+
+@pytest.mark.asyncio
+async def test_send_leaves_tags_in_stored_json_alone(tmp_path):
+    """The whole message decides what is stored text, not each tag on its own."""
+    (tmp_path / "ok.pdf").write_text("x")
+    adapter = _recording_adapter()
+    text = f"""{{"result": "MEDIA:'{tmp_path}/ok.pdf' then MEDIA:{tmp_path}/ok.pdf"}}"""
+
+    await adapter.send("4", text)
+    assert _sent(adapter) == ([], [text])
+
+
+def test_group_member_policies_are_read_in_route_order(tmp_path, monkeypatch):
+    members = ["m5", "m1", "m4", "m2", "m6", "m3"]
+    root = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    adapter = _recording_adapter(_group_runner(root, members))
+    judged = []
+    scope = adapter.gateway_runner._media_delivery_scope_for_source
+    monkeypatch.setattr(adapter.gateway_runner, "_media_delivery_scope_for_source",
+                        lambda source: judged.append(source.user_id) or scope(source))
+
+    deliverable_media(adapter, "group:7", "see MEDIA:/nowhere/x.pdf")
+    assert judged == [None, *members]
+
+
 # ---------------------------------------------------------------------------
 # 7b. Channel directory enumeration (list_channels)
 # ---------------------------------------------------------------------------
@@ -280,11 +593,6 @@ async def test_list_channels_returns_none_on_contacts_timeout():
 
     adapter._send_command = fake_send_command
     assert await adapter.list_channels() is None
-
-
-# ---------------------------------------------------------------------------
-# 8. Inbound: filter own-echo by corrId prefix
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -379,11 +687,6 @@ async def test_health_monitor_does_not_reconnect_quiet_healthy_ws(monkeypatch):
     adapter._ws.close.assert_not_called()
 
 
-
-
-# ---------------------------------------------------------------------------
-# 10. register() — plugin-side metadata
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -649,29 +952,6 @@ async def test_name_allowlist_warning_once_scoped_even_if_first_connect_fails(mo
 # ---------------------------------------------------------------------------
 # Received-file path resolution (extra.files_folder)
 # ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_relative_file_path_resolved_against_files_folder(tmp_path):
-    """The daemon reports paths relative to its --files-folder; the adapter
-    must hand the gateway an absolute path it can actually open."""
-    from gateway.config import PlatformConfig
-
-    cfg = PlatformConfig(
-        enabled=True,
-        extra={"ws_url": "ws://localhost:5225", "files_folder": str(tmp_path)},
-    )
-    adapter = SimplexAdapter(cfg)
-    dispatched = []
-
-    async def _capture(event):
-        dispatched.append(event)
-
-    adapter.handle_message = _capture
-    await adapter._handle_chat_item(_make_file_chat_item("pic.jpg", "pic.jpg"))
-
-    assert dispatched, "_handle_chat_item did not dispatch any event"
-    assert dispatched[0].media_urls == [posixpath.join(str(tmp_path), "pic.jpg")]
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(

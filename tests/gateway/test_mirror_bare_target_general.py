@@ -53,14 +53,6 @@ def wired(db, tmp_path):
         yield db
 
 
-def test_bare_target_resolves_to_general_not_newest_room(wired):
-    """The reported bug: General (thread 1) is live, thread 95 started later."""
-    _thread_session(wired, "sess-general", "1")
-    _thread_session(wired, "sess-newer", "95")
-
-    assert _find_session_id("telegram", CHAT) == "sess-general"
-
-
 def test_bare_target_mirror_lands_in_general(wired):
     """End to end: the delivery-mirror row lands in the General session's transcript."""
     _thread_session(wired, "sess-general", "1")

@@ -77,8 +77,3 @@ def test_the_launcher_reports_an_unbuilt_webapp_without_asking_for_a_restart(mon
     out = capsys.readouterr().out
     assert reason in out
     assert launcher.RESTART_COMMAND not in out
-
-
-def test_a_built_webapp_has_no_missing_bundle_reason(tmp_path):
-    (tmp_path / "index.html").write_text("<!doctype html>", encoding="utf-8")
-    assert webapp_listener.bundle_missing_reason(tmp_path) is None

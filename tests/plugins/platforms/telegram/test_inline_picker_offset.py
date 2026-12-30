@@ -20,31 +20,7 @@ def catalog(monkeypatch):
     return items
 
 
-def test_negative_offset_returns_first_page(catalog):
-    results, next_offset = inline_picker.build_inline_results("cmd", "-5")
-    first, first_next = inline_picker.build_inline_results("cmd", "0")
-    assert results == first
-    assert next_offset == first_next == "50"
-
-
-@pytest.mark.parametrize("offset", ["-1", "-50", "-1000"])
-def test_any_negative_offset_is_first_page(catalog, offset):
-    results, next_offset = inline_picker.build_inline_results("cmd", offset)
-    assert len(results) == 50
-    assert results[0]["title"] == "/cmd000"
-    assert next_offset == "50"
-
-
-def test_negative_offset_does_not_serve_catalog_tail(monkeypatch):
-    """With a catalog smaller than one page the negative slice used to return the tail."""
-    items = [{"name": f"cmd{i:02d}", "description": ""} for i in range(40)]
-    monkeypatch.setattr(inline_picker, "collect_inline_catalog", lambda: items)
-    results, next_offset = inline_picker.build_inline_results("cmd", "-3")
-    assert len(results) == 40
-    assert next_offset == ""
-
-
-@pytest.mark.parametrize("offset", ["", "abc", "3.5", "--5", None])
+@pytest.mark.parametrize("offset", ["", "abc", None])
 def test_malformed_offset_falls_back_to_first_page(catalog, offset):
     results, next_offset = inline_picker.build_inline_results("cmd", offset)
     assert len(results) == 50

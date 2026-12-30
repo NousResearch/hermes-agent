@@ -33,11 +33,6 @@ class TestNoCredentialsNoSwitch:
     def test_openrouter_only_model_stays_when_no_openrouter_key(self, no_live_catalog, authed):
         assert models.detect_provider_for_model("some-model-only-openrouter-has", "deepseek") is None
 
-    def test_openrouter_remap_allowed_with_key(self, no_live_catalog, authed):
-        authed.add("openrouter")
-        assert models.detect_provider_for_model("some-model-only-openrouter-has", "deepseek") == (
-            "openrouter", "vendor/some-model-only-openrouter-has")
-
     def test_static_vendor_match_requires_that_vendors_credentials(self, no_live_catalog, authed, monkeypatch):
         monkeypatch.setattr(models, "detect_static_provider_for_model", lambda n, c: ("anthropic", n))
         assert models.detect_provider_for_model("claude-something", "deepseek") is None

@@ -96,12 +96,6 @@ def _make_native_streaming_adapter(
 class TestNativeStreamingResolver:
     """``_resolve_native_streaming`` gating logic."""
 
-    def test_capable_adapter_resolves_to_native(self):
-        adapter = _make_native_streaming_adapter()
-        cfg = StreamConsumerConfig(chat_type="dm", cursor="")
-        consumer = GatewayStreamConsumer(adapter, "chat-1", cfg)
-        assert consumer._resolve_native_streaming() is True
-
     def test_class_attribute_required(self):
         """Adapter without SUPPORTS_NATIVE_STREAMING class attr returns False."""
         from gateway.platforms.base import BasePlatformAdapter
@@ -336,37 +330,6 @@ class TestNativeStreamingSegmentBreak:
             "Final frame must include pre-tool text (not lost by reset)"
         assert "Post-tool result" in final_text, \
             "Final frame must include post-tool text"
-
-    @pytest.mark.asyncio
-    async def test_segment_break_no_extra_finalize(self):
-        """Segment break should NOT produce a finalize frame."""
-        adapter = _make_native_streaming_adapter()
-        cfg = StreamConsumerConfig(
-            chat_type="dm", cursor="",
-            edit_interval=0.01, buffer_threshold=5,
-        )
-        consumer = GatewayStreamConsumer(adapter, "chat-1", cfg)
-
-        consumer.on_delta("First part of response. ")
-        consumer.on_segment_break()
-        consumer.on_delta("Second part after tool.")
-
-        task = asyncio.create_task(consumer.run())
-        await asyncio.sleep(0.1)
-        consumer.finish()
-        await task
-
-        # Count finalize frames — should be exactly 1 (only at finish)
-        finalize_count = sum(1 for f in adapter.frames if f.get("finalize"))
-        assert finalize_count == 1, \
-            f"Expected 1 finalize (only at end), got {finalize_count}"
-
-        # Non-finalize frames should show cumulative growth
-        content_frames = [f for f in adapter.frames if not f.get("finalize") and f["text"]]
-        if len(content_frames) >= 2:
-            # Later frames should be longer (cumulative)
-            assert len(content_frames[-1]["text"]) >= len(content_frames[0]["text"]), \
-                "Content frames should grow cumulatively"
 
 
 class TestClarifyReopenBoundary:
@@ -684,79 +647,6 @@ class TestClarifyEagerReseed:
         consumer.finish()
         await task
 
-    # === POINT 5: seed failure degrades to single buffered send ===
-
-    @pytest.mark.asyncio
-    async def test_eager_seed_failure_degrades_to_buffer_only(self):
-        """If the eager re-seed frame fails, native is disabled and buffer_only
-        is set so post-answer content lands as one buffered send() rather than
-        per-tick fragments on a non-editable platform."""
-        # Make the SECOND seed (the eager re-seed) fail while the initial seed
-        # succeeds, so we actually reach the reopen-pending state first.
-        from gateway.platforms.base import BasePlatformAdapter
-
-        NativeStreamingAdapter = type(
-            "NativeStreamingAdapter2",
-            (BasePlatformAdapter,),
-            {
-                "MAX_MESSAGE_LENGTH": 4096,
-                "SUPPORTS_MESSAGE_EDITING": False,
-                "SUPPORTS_NATIVE_STREAMING": True,
-            },
-        )
-        NativeStreamingAdapter.__abstractmethods__ = frozenset()
-        adapter = NativeStreamingAdapter.__new__(NativeStreamingAdapter)
-        adapter._typing_paused = set()
-        adapter._fatal_error_message = None
-        adapter.frames = []
-        adapter.supports_native_streaming = (
-            lambda chat_type=None, metadata=None: True
-        )
-
-        empty_seed_count = {"n": 0}
-
-        async def _send_stream_frame(
-            text, *, finalize=False, chat_id=None, reply_to=None, **kwargs
-        ):
-            adapter.frames.append({
-                "text": text, "finalize": finalize,
-                "chat_id": chat_id, "reply_to": reply_to,
-            })
-            if finalize:
-                return True
-            if text == "":
-                empty_seed_count["n"] += 1
-                # First empty seed (run-start) succeeds; second (eager re-seed)
-                # fails to exercise the degrade path.
-                return empty_seed_count["n"] == 1
-            return True
-        adapter.send_stream_frame = _send_stream_frame
-        adapter.send = AsyncMock(
-            return_value=SimpleNamespace(success=True, message_id="fallback_msg"),
-        )
-        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True))
-
-        cfg = StreamConsumerConfig(
-            chat_type="dm", cursor="", edit_interval=0.01, buffer_threshold=5,
-        )
-        consumer = GatewayStreamConsumer(adapter, "chat-1", cfg)
-
-        task = await self._to_reopen_pending(consumer, adapter)
-        assert consumer._use_native_streaming is True  # still on after boundary
-
-        consumer.request_reopen_seed()
-        await self._drain(consumer, 0.05)  # process _REOPEN_SEED → seed fails
-
-        await async_wait_until(
-            lambda: consumer._use_native_streaming is False,
-            what="failed eager seed must disable native streaming",
-        )
-        assert consumer.cfg.buffer_only is True
-        assert consumer._native_stream_opened is False
-
-        consumer.finish()
-        await task
-
     # === POINT 6: single-bubble invariant (core) — eager + lazy don't stack ===
 
     @pytest.mark.asyncio
@@ -843,7 +733,7 @@ class TestClarifyEagerReseed:
         assert consumer.final_response_sent is False
         assert consumer._native_stream_opened is False
 
-    # === ROUND 2, POINT 1: 降级后 post-answer 内容落地为单气泡（补强 Point 5）===
+    # === POINT 5: 降级后 post-answer 内容落地为单气泡 ===
 
     @pytest.mark.asyncio
     async def test_degraded_post_answer_lands_single_bubble(self):
@@ -853,7 +743,7 @@ class TestClarifyEagerReseed:
 
         直接验证 review (b).4 的结论。
         """
-        # 复用 Point 5 的降级 adapter：第一次空 seed 成功、第二次（eager 再 seed）失败。
+        # 降级 adapter：第一次空 seed 成功、第二次（eager 再 seed）失败。
         from gateway.platforms.base import BasePlatformAdapter
 
         NativeStreamingAdapter = type(

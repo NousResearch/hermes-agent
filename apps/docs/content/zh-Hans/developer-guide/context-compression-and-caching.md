@@ -7,7 +7,7 @@ description: Hermes Agent 如何通过双重压缩系统和 Anthropic prompt 缓
 
 Hermes Agent 使用双重压缩系统和 Anthropic prompt（提示词）缓存，在长对话中高效管理上下文窗口用量。
 
-源文件：`agent/context_engine.py`（ABC）、`agent/context_compressor.py`（默认引擎）、
+源文件：`agent/context_engine.py`（ABC）、`agent/compaction/context_compressor.py`（默认引擎）、
 `agent/prompt_caching.py`、`gateway/run.py`（会话清理）、`run_agent.py`（搜索 `_compress_context`）
 
 
@@ -68,7 +68,7 @@ Gateway 清理阈值有意高于 agent 压缩器的阈值。将其设置为 50%�
 
 ### 2. Agent ContextCompressor（50% 阈值，可配置）
 
-位于 `agent/context_compressor.py`。这是**主要压缩系统**，在 agent 的工具循环内运行，可访问准确的 API 报告 token 数。
+位于 `agent/compaction/context_compressor.py`。这是**主要压缩系统**，在 agent 的工具循环内运行，可访问准确的 API 报告 token 数。
 
 
 ## 配置

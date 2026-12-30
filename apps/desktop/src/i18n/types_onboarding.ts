@@ -47,6 +47,7 @@ export interface OnboardingTranslations {
   pasteAuthCode: string
   reopenAuthPage: string
   waitingAuthorize: string
+  runOnMachine: (machine: string) => string
   externalPending: (provider: string) => string
   qwenOAuthDiscontinued: string
   signedIn: string
@@ -54,6 +55,8 @@ export interface OnboardingTranslations {
   reopenVerification: string
   copy: string
   defaultModel: string
+  defaultReadyDesc: string
+  defaultUnchangedDesc: string
   freeTier: string
   pro: string
   free: string

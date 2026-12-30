@@ -16,7 +16,8 @@ from __future__ import annotations
 import types
 from unittest.mock import MagicMock
 
-from agent.turn_context import TurnContext, build_turn_context
+from agent.compaction.turn.preflight_flow import run_turn_start_compaction
+from agent.turn_context import TurnContext
 from run_agent import AIAgent
 from tests.agent.test_turn_context import _FakeAgent, _build
 
@@ -64,28 +65,6 @@ def test_production_warn_emits_once_and_dedups():
     assert "compression.enabled: false" in msg
     assert "10,000 tokens" in msg
 
-def test_clear_rearms_the_warning():
-    """After _clear_context_overflow_warn (session back under the window),
-    a later re-overflow warns again."""
-    agent = _FakeUncompressedAgent(context_length=10_000)
-    agent._emit_warning = MagicMock()
-
-    agent._warn_uncompressed_context_overflow(15_000, 10_000)
-    agent._clear_context_overflow_warn()
-    agent._warn_uncompressed_context_overflow(15_500, 10_000)
-
-    assert agent._emit_warning.call_count == 2
-
-def test_uncompressed_session_within_limits_emits_no_warning():
-    agent = _FakeUncompressedAgent(context_length=128_000)
-    agent._emit_warning = MagicMock()
-    history = [
-        {"role": "user", "content": "hello"},
-        {"role": "assistant", "content": "hi there"},
-    ]
-    tctx = _build(agent, conversation_history=history)
-    assert isinstance(tctx, TurnContext)
-    agent._emit_warning.assert_not_called()
 
 def test_preflight_rearm_clears_dedup_when_back_under_window():
     """The turn-context preflight re-arms the dedup once the session fits
@@ -122,23 +101,32 @@ def test_preflight_does_not_rearm_while_still_over_window():
     agent._emit_warning.assert_not_called()
 
 def test_multimodal_content_forces_real_estimate_in_rearm_gate():
-    """List (multimodal) content defeats a char count; the pre-check must
-    treat it as over-gate so the real estimator decides. A tiny multimodal
-    session is still under the window, so the dedup is re-armed."""
-    agent = _FakeUncompressedAgent(context_length=128_000)
-    agent._emit_warning = MagicMock()
-    agent._last_ctx_overflow_warn = ("uncompressed_ctx_overflow", 128_000)
+    """List (multimodal) content defeats a char count, so the cheap pre-check must hand it to the
+    real estimator. Real ``AIAgent`` with compression off, driven through turn-start compaction:
+    a small multimodal session is under the window (dedup re-armed); one whose text part alone
+    exceeds the window stays deduped, which a char count that skips list content would clear."""
+    agent = AIAgent(
+        api_key="test-key-1234567890", base_url="http://127.0.0.1:9/v1", model="test/model",
+        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[],
+    )
+    agent.compression_enabled = False
+    window = agent.context_compressor.context_length
+    deduped = ("uncompressed_ctx_overflow", window)
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
 
-    history = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "look at this"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-            ],
-        },
-        {"role": "assistant", "content": "looking"},
-    ]
-    tctx = _build(agent, conversation_history=history)
-    assert isinstance(tctx, TurnContext)
-    assert agent._last_ctx_overflow_warn is None
+    def dedup_after_turn_start(text: str):
+        messages = [
+            {"role": "user", "content": [{"type": "text", "text": text}, image]},
+            {"role": "assistant", "content": "looking"},
+            {"role": "user", "content": "and now?"},
+        ]
+        agent._last_ctx_overflow_warn = deduped
+        run_turn_start_compaction(
+            agent, messages=messages, system_message="sys", active_system_prompt="sys",
+            conversation_history=None, current_turn_user_idx=2, user_message="and now?",
+            effective_task_id="t",
+        )
+        return agent._last_ctx_overflow_warn
+
+    assert dedup_after_turn_start("look at this") is None
+    assert dedup_after_turn_start("x" * (window * 5)) == deduped

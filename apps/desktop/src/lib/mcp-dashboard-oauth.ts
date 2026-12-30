@@ -83,6 +83,17 @@ export function isLoopbackCallbackUri(redirectUri: string | null): boolean {
   }
 }
 
+/** openExternal also takes file: and mailto: links; a sign-in page is always a web address. */
+function parseAuthorizationUrl(authUrl: string): URL {
+  const parsed = new URL(authUrl)
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('OAuth server returned an invalid authorization URL')
+  }
+
+  return parsed
+}
+
 function missingMcpBridgeMessage(): string {
   return hostHas('webappCopy')
     ? 'MCP sign-in from a browser on another device is not supported yet. Open Hermes on the computer that runs it, or use the desktop app.'
@@ -152,7 +163,7 @@ export async function completeMcpDesktopOAuth({
 
     // Pre-relay backends silently ignore unknown start params. Do not open an
     // authorization URL whose DCR/PKCE flow points at a different machine.
-    const redirectUri = new URL(authUrl).searchParams.get('redirect_uri')
+    const redirectUri = parseAuthorizationUrl(authUrl).searchParams.get('redirect_uri')
 
     const relayToDesktop = Boolean(listener && redirectUri === listener.redirectUri)
 

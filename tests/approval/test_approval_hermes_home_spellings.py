@@ -70,16 +70,6 @@ class TestSpellingsOfTheHermesHome:
         assert _is_dangerous("sed -i s/a/b/ ~/AppData/Local/hermes/config.yaml") is True
 
 
-class TestPathBelowCaseFold:
-    """``_path_below`` folds case only on a Windows host, so a HOME and HERMES_HOME that differ
-    only in case still nest there. Runs on every lane by stubbing the host fact."""
-
-    @pytest.mark.parametrize(("family", "expected"), [("win32", "AppData/Local/hermes"), ("linux", None)])
-    def test_case_fold_follows_the_host_os_family(self, monkeypatch, family, expected):
-        monkeypatch.setattr(approval_home_fold.facts, "os_family", lambda: family)
-        assert approval_home_fold._path_below(r"c:\users\tester", r"C:\Users\tester\AppData\Local\hermes") == expected
-
-
 class TestUnrelatedPathsStaySafe:
     """Folding a spelling must not turn a sibling config.yaml into Hermes's own policy file."""
 

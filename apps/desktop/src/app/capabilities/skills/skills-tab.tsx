@@ -112,9 +112,11 @@ function ScopedSkillsTab({
         }
 
         const previous =
-          queryClient.getQueryData<SkillInfo[]>(skillsQueryKey(profile))?.find(skill => skill.name === row.name) ?? row
+          queryClient.getQueryData<SkillInfo[]>(skillsQueryKey(profile))?.find(skill => skill.name === row.name && !skill.revoked) ?? row
 
-        setSkills(current => current?.map(skill => (skill.name === row.name ? { ...skill, enabled } : skill)))
+        setSkills(current =>
+          current?.map(skill => (skill.name === row.name && !skill.revoked ? { ...skill, enabled } : skill))
+        )
 
         try {
           await setSkillEnabled(row.name, enabled, profile)
@@ -123,7 +125,9 @@ function ScopedSkillsTab({
           if (mounted.current) {
             setSkills(current =>
               current?.map(skill =>
-                skill.name === row.name && skill.enabled === enabled ? { ...skill, enabled: previous.enabled } : skill
+                skill.name === row.name && !skill.revoked && skill.enabled === enabled
+                  ? { ...skill, enabled: previous.enabled }
+                  : skill
               )
             )
           }
@@ -151,6 +155,16 @@ function ScopedSkillsTab({
   }
 
   const controlsDisabled = busy || installedPending || Boolean(installedError)
+
+  const enabledSwitch = (skill: SkillInfo) => (
+    <CatalogSwitch
+      aria-label={skill.name}
+      checked={skill.enabled}
+      disabled={controlsDisabled}
+      onCheckedChange={enabled => void applyEnabled([skill], enabled)}
+      size="xs"
+    />
+  )
 
   // Bulk always means the whole profile, never just a search/filter result.
   const bulkSwitch: ListStripMenuToggle = {
@@ -378,15 +392,7 @@ function ScopedSkillsTab({
                   <Lock className="size-3.5" />
                 </span>
               )}
-              {agentControls && (
-                <CatalogSwitch
-                  aria-label={skill.name}
-                  checked={skill.enabled}
-                  disabled={controlsDisabled}
-                  onCheckedChange={enabled => void applyEnabled([skill], enabled)}
-                  size="xs"
-                />
-              )}
+              {agentControls && enabledSwitch(skill)}
             </span>
           )
         }}
@@ -430,6 +436,7 @@ function ScopedSkillsTab({
             </>
           )
         }}
+        renderManagedToggle={agentControls ? enabledSwitch : undefined}
         skills={skills}
       />
       {archiveTarget && (

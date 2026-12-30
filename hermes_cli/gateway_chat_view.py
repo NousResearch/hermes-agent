@@ -11,6 +11,15 @@ from hermes_cli.gateway_client import GatewayClientError, cli_reply_surface
 logger = logging.getLogger(__name__)
 
 
+def client_error_text(exc):
+    """Show an ``unsupported_command`` detail; every other client error keeps its own text."""
+    data = getattr(exc, "data", None)
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if str(exc) == "unsupported_command" and isinstance(detail, str) and detail.strip():
+        return detail
+    return exc
+
+
 _PREVIEW_CHARS = 80
 
 
@@ -89,6 +98,25 @@ def lost_admission(snapshot, admission_id):
     return lost
 
 
+
+def approval_answer(prompt, answer):
+    """`/approve <id> <choice> [1,3]`. A batched schedule card (one that lists ``jobs``) is answered
+    with the jobs kept: the listed subset, else every job it showed. The gateway refuses an allow of
+    a job list that names none."""
+    choice, _, picked = answer.strip().partition(" ")
+    jobs = [job["index"] for job in prompt.get("jobs") or ()]
+    if not jobs or choice == "deny":
+        return {"choice": choice}
+    if not picked.strip():
+        return {"choice": choice, "include": jobs}
+    try:
+        include = [int(part) for part in picked.replace(" ", "").split(",") if part]
+    except ValueError:
+        raise GatewayClientError(f"Pick jobs by number, e.g. /approve {prompt['prompt_id']} {choice} 1,3") from None
+    if not include or set(include) - set(jobs):
+        raise GatewayClientError(f"This card lists jobs {', '.join(map(str, jobs))}")
+    return {"choice": choice, "include": include}
+
 class GatewayChatView:
     def __init__(self, client, snapshot, *, quiet=False, emitter=None, usage_file=None, resumed=False,
                  program_resume=False, resume_flags=()):
@@ -144,10 +172,16 @@ class GatewayChatView:
 
     def show_prompt(self, prompt):
         print(f"\n{prompt.get('description') or prompt.get('question') or 'Approval required'}", file=sys.stderr)
-        if prompt.get("command"):
+        # A schedule card's ``command`` is the gate's synthetic ``<cronjob_manage> (...)`` label: the
+        # description above already is the job.
+        if prompt.get("command") and prompt.get("approval_kind") not in ("schedule", "schedule_edit", "spend"):
             print(prompt["command"], file=sys.stderr)
+        for job in prompt.get("jobs") or ():
+            print(f"  {job['index']}. {job.get('summary') or job.get('name')}", file=sys.stderr)
         command = "/approve" if prompt["kind"] == "approval" else "/answer"
-        print(f"{command} {prompt['prompt_id']} <{'|'.join(prompt.get('choices', [])) or 'answer'}>", file=sys.stderr)
+        subset = " [1,3 to keep only those jobs]" if prompt.get("jobs") else ""
+        print(f"{command} {prompt['prompt_id']} <{'|'.join(prompt.get('choices', [])) or 'answer'}>{subset}",
+              file=sys.stderr)
 
     async def render(self):
         while True:
@@ -405,7 +439,7 @@ class GatewayChatView:
                 raise GatewayClientError("No matching pending control; resume to refresh")
             await self.client.rpc(expected + ".respond", session_id=self.session_id,
                 execution_generation=prompt["execution_generation"], prompt_id=prompt_id,
-                **({"choice": answer} if expected == "approval" else {"answer": answer}))
+                **(approval_answer(prompt, answer) if expected == "approval" else {"answer": answer}))
             return True
         if command == "/discard":
             snapshot = await self.client.rpc("session.resume", session_id=self.session_id)
@@ -708,7 +742,8 @@ class GatewayChatView:
                     except GatewayClientError as exc:
                         from storage_user_copy import disk_full_notice, says_disk_full
                         lost = "Your message was not sent."
-                        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else exc}", file=sys.stderr)
+                        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else client_error_text(exc)}",
+                              file=sys.stderr)
                 raise self.failure
         finally:
             renderer.cancel()

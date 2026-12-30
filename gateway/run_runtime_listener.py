@@ -210,6 +210,8 @@ async def start_gateway_runtime_api(runner, *, address_wait: float = WEBAPP_ADDR
             runner.webapp_status = {"state": "serving", "url": dial_origin(host, port), "reason": None}
             if own := bind_origin(host, port):  # a specific address: the one a browser opens
                 runner.webapp_status["address"] = own
+            from hermes_cli.webapp_access import warn_lost_lan_address
+            warn_lost_lan_address(home, host, webapp.public_url or "")
     runner.session_runtime_descriptor['api_origin'] = runner.session_api.api_origin
     for authority in run_runtime._authorities(runner):
         await run_runtime._recover_profile_bot_mailbox(runner, authority)

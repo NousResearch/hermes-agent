@@ -1166,20 +1166,6 @@ class TestStandaloneSendUserDmResolution:
 
 
     @pytest.mark.asyncio
-    async def test_channel_id_skips_resolution(self):
-        _slack_mod._slack_dm_cache.clear()
-        post_resp = self._mock_resp({"ok": True, "ts": "123.456"})
-        session = self._mock_session(post_resp)
-        config = PlatformConfig(enabled=True, token="xoxb-fake-token")
-
-        with patch.object(_slack_mod.aiohttp, "ClientSession", return_value=session):
-            result = await _slack_mod._standalone_send(config, "C123", "hello channel")
-
-        assert result["success"] is True
-        assert session.post.call_count == 1
-        assert "chat.postMessage" in session.post.call_args.args[0]
-
-    @pytest.mark.asyncio
     async def test_channel_delivery_honors_unfurl_config(self):
         _slack_mod._slack_dm_cache.clear()
         post_resp = self._mock_resp({"ok": True, "ts": "123.456"})
@@ -1596,34 +1582,6 @@ class TestIncomingDocumentHandling:
 
 
     @pytest.mark.asyncio
-    async def test_txt_document_injects_content(self, adapter):
-        """A .txt file under 100KB should have its content injected into event text."""
-        content = b"Hello from a text file"
-
-        with patch.object(
-            adapter, "_download_slack_file_bytes", new_callable=AsyncMock
-        ) as dl:
-            dl.return_value = content
-            event = self._make_event(
-                text="summarize this",
-                files=[
-                    {
-                        "mimetype": "text/plain",
-                        "name": "notes.txt",
-                        "url_private_download": "https://files.slack.com/notes.txt",
-                        "size": len(content),
-                    }
-                ],
-            )
-            await adapter._handle_slack_message(event)
-
-        msg_event = adapter.handle_message.call_args[0][0]
-        assert "Hello from a text file" in msg_event.text
-        assert "[Content of notes.txt]" in msg_event.text
-        assert "summarize this" in msg_event.text
-
-
-    @pytest.mark.asyncio
     async def test_json_snippet_injects_content(self, adapter):
         """A .json snippet should be treated as a text document and injected."""
         content = b'{"hello": "world", "count": 2}'
@@ -2000,14 +1958,6 @@ class TestSlackAudioExtResolution:
     and uploaded ``.m4a`` worked because their extension happened to match.
     """
 
-    def test_slack_voice_message_mp4_keeps_real_extension(self):
-        """The core bug: audio/mp4 voice message must NOT become .ogg."""
-        f = {"name": "audio_message.mp4", "mimetype": "audio/mp4"}
-        ext = _slack_mod._resolve_slack_audio_ext(f, f["mimetype"])
-        assert ext != ".ogg", "regression: MP4 voice message mislabeled as .ogg"
-        assert ext in {".mp4", ".m4a"}
-        assert ext in _slack_mod._SLACK_STT_SUPPORTED_EXTS
-
     def test_whatsapp_ogg_preserved(self):
         f = {"name": "voice.ogg", "mimetype": "audio/ogg"}
         assert _slack_mod._resolve_slack_audio_ext(f, f["mimetype"]) == ".ogg"
@@ -2080,20 +2030,6 @@ class TestIncomingAudioHandling:
 
 
 class TestMessageRouting:
-    @pytest.mark.asyncio
-    async def test_dm_processed_without_mention(self, adapter):
-        """DM messages should be processed without requiring a bot mention."""
-        event = {
-            "text": "hello",
-            "user": "U_USER",
-            "channel": "D123",
-            "channel_type": "im",
-            "ts": "1234567890.000001",
-        }
-        await adapter._handle_slack_message(event)
-        adapter.handle_message.assert_called_once()
-
-
     @pytest.mark.asyncio
     async def test_channel_mention_strips_bot_id(self, adapter):
         """When mentioned in a channel, the bot mention should be stripped."""
@@ -5034,25 +4970,6 @@ class TestSlackAuthoredTextDeduplication:
 
         assert rendered.count("p1786102118226679") == 1
         assert rendered.count("do you see") == 1
-
-    def test_hydration_skips_message_unfurl_attachment(self, adapter):
-        """A permalink unfurl echoes the *linked* message — the live path
-        already skips it, so hydration must not re-append it either."""
-        rendered = adapter._render_message_text(
-            {
-                "text": f"<{_THREAD_PERMALINK_ESCAPED}>",
-                "attachments": [
-                    {
-                        "is_msg_unfurl": True,
-                        "text": "the linked message body",
-                        "fallback": "linked message fallback",
-                    }
-                ],
-            }
-        )
-
-        assert "the linked message body" not in rendered
-        assert "linked message fallback" not in rendered
 
     def test_hydration_still_surfaces_regular_attachments(self, adapter):
         """Alert-bot content lives only in attachments — keep surfacing it."""

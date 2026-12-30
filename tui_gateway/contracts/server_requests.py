@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 from tools.tour_presets import TourPreset
 
 from .base import JsonValue, Params, Payload, Result, WireEnum
-from .common import ApprovalBoundary, RuleProposal
+from .common import ApprovalBoundary, ApprovalFileDiff, ApprovalJob, RuleProposal
 from .registry import event, server_request
 
 
@@ -178,6 +178,9 @@ class ApprovalKind(WireEnum):
     command = "command"
     access = "access"
     network = "network"
+    schedule = "schedule"
+    schedule_edit = "schedule_edit"
+    spend = "spend"
 
 
 class ApprovalAccessLevel(WireEnum):
@@ -210,7 +213,13 @@ class ApprovalRequestParams(ServerRequestParams):
     ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``
     (``host``, and an optional display ``label``). ``risk`` is one short line shown under the
     folder or site. On those two kinds ``once`` allows until the sandbox is switched off and
-    ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``.
+    ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is
+    the agent creating a scheduled job: ``description`` is the job as the user will see it,
+    ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit``
+    is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``.
+    ``spend`` is the agent starting one paid job: ``description`` is what it costs, only ``once`` / ``deny``.
+    A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry
+    ``include`` (the 1-based indices to keep, absent = all).
 
     An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are
     refused: the desktop answers with an error and shows no card. A card that outlives its turn
@@ -232,6 +241,7 @@ class ApprovalRequestParams(ServerRequestParams):
     host: str | None = None
     label: str | None = None
     risk: str | None = None
+    jobs: list[ApprovalJob] | None = None
     # The terminal backend a command or script will run under (``local``, ``ssh``, ``docker``, a plugin
     # backend's name...); ``device`` is the user's own computer, reached through the Desktop app, outside
     # wherever the agent itself runs. Absent on folder/site cards and from older backends.
@@ -244,6 +254,8 @@ class ApprovalRequestParams(ServerRequestParams):
     # Command approvals: the rule an expired card may still save for next time (approval.save_rule).
     rule_proposal: RuleProposal | None = None
     effect: ApprovalEffect | None = None
+    # A file write: the change itself. ``command`` still carries it as text for a client that draws no diffs.
+    file_diff: ApprovalFileDiff | None = None
     # The approval queue entry carries tool-specific context the card may render; the closed set
     # of keys is owned by approval/gate.py, so it stays open here.
     model_config = Params.model_config | {"extra": "allow"}
@@ -263,6 +275,7 @@ class ApprovalResult(Result):
     choice: ApprovalChoice
     all: bool | None = None
     reason: str | None = None
+    include: list[int] | None = None  # the batched schedule jobs to keep (1-based); absent = all
 
 
 server_request("approval", params=ApprovalRequestParams, result=ApprovalResult,
@@ -329,12 +342,32 @@ server_request("vault.code", params=VaultCodeRequestParams, result=ValueResult,
 class ReadRangeRequestParams(ServerRequestParams):
     start: int | None = None
     count: int | None = None
+    #: A group-chat member's read: only a window showing this group chat answers (``gateway/room_windows.py``).
+    room_id: str | None = None
+    profile: str | None = None
 
 
 server_request("terminal.read", params=ReadRangeRequestParams, result=ValueResult,
                doc="Read the visible in-app terminal buffer (JSON text answer).")
 server_request("preview.read", params=ReadRangeRequestParams, result=ValueResult,
                doc="Read the in-app browser preview's text (JSON text answer).")
+
+
+class PreviewTabRequestParams(ServerRequestParams):
+    """``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and
+    ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim``
+    changes nothing: of the windows showing the group chat, the first to answer it gets the real request."""
+
+    action: Literal["open", "close", "claim"]
+    room_id: str
+    profile: str
+    cwd: str = ""
+    url: str = ""
+    label: str = ""
+
+
+server_request("preview.tab", params=PreviewTabRequestParams, result=ValueResult,
+               doc="Open or close a preview tab in the window showing the member's group chat (JSON text answer).")
 server_request("window.read", params=EmptyRequestParams, result=ValueResult,
                doc="Enumerate the native window below the app (JSON text answer).")
 
@@ -361,6 +394,9 @@ class PreviewActRequestParams(ServerRequestParams):
     amount: int | None = None
     max: int | None = None
     allow_shortcut: bool | None = None
+    #: A group-chat member's action, as in ``ReadRangeRequestParams``.
+    room_id: str | None = None
+    profile: str | None = None
     vault: PreviewVaultOperation | None = None
 
 

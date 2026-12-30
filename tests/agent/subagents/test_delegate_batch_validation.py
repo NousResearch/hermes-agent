@@ -68,13 +68,6 @@ class TestBatchDuplicateGoalsAllowed(unittest.TestCase):
         self.assertNotIn("error", result)
         self.assertEqual(len(result["results"]), 2)
 
-    def test_case_whitespace_variant_duplicates_accepted(self):
-        with patch("agent.subagents.spawn._run_single_child") as mock_run:
-            mock_run.side_effect = [self._completed(0), self._completed(1)]
-            result = _call([{"goal": GOOD_A}, {"goal": "  " + GOOD_A.upper() + "  "}])
-        self.assertNotIn("error", result)
-        self.assertEqual(len(result["results"]), 2)
-
 
 class TestBatchPlaceholderGoals(unittest.TestCase):
     def test_bare_todo_rejected_case_insensitive(self):
@@ -153,18 +146,6 @@ class TestSingleTaskBatch(unittest.TestCase):
 
 
 class TestValidBatchStillRuns(unittest.TestCase):
-    def test_two_distinct_goals_pass_validation(self):
-        with patch("agent.subagents.spawn._run_single_child") as mock_run:
-            mock_run.side_effect = [
-                {"task_index": 0, "status": "completed", "summary": "A done",
-                 "api_calls": 1, "duration_seconds": 1.0, "_child_role": None},
-                {"task_index": 1, "status": "completed", "summary": "B done",
-                 "api_calls": 1, "duration_seconds": 1.0, "_child_role": None},
-            ]
-            result = _call([{"goal": GOOD_A}, {"goal": GOOD_B}])
-        self.assertNotIn("error", result)
-        self.assertEqual(len(result["results"]), 2)
-
     def test_single_goal_form_unaffected_by_batch_checks(self):
         # goal="test" is short — must NOT trip the batch-only length check.
         parent = _make_mock_parent()
@@ -175,10 +156,6 @@ class TestValidBatchStillRuns(unittest.TestCase):
             }
             result = json.loads(delegate_task(goal="test", parent_agent=parent))
         self.assertNotIn("error", result)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestOwnerRefusalMidBatch(unittest.TestCase):

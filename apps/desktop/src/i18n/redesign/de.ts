@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const deRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'Dieser Posteingang zeigt Ergebnisse, die die Routinen dieses Agenten hierher senden. Die Zustellungseinstellungen und letzten Läufe einer Routine finden Sie unter Routinen.',
+      'Dieser Posteingang zeigt Ergebnisse, die die Routinen hierher senden. Die Zustellungseinstellungen und letzten Läufe einer Routine finden Sie unter Routinen.',
     newResultsTitle: (count: number) => `${count} neue Routine-Ergebnisse`
   },
   sharedMetrics: {
@@ -414,12 +414,12 @@ export const deRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         description:
-          'Kopiert die Anmeldungen und Cookies Ihres Standardbrowsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Chats.',
-        enabledMessage: 'Neue Chats browsen mit einem Schnappschuss Ihres Standard-Browserprofils.',
+          'Kopiert die Anmeldungen und Cookies Ihres Browsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Chats.',
+        enabledMessage: 'Neue Chats browsen mit einem Schnappschuss Ihres Browserprofils.',
         disabledMessage:
           'Der Profil-Schnappschuss wird gelöscht und der In-App-Browser davon abgemeldet; neue Chats verwenden einen sauberen Browser.',
         prompt: {
-          body: 'Lassen Sie den Agenten mit einem Schnappschuss Ihres Standard-Browserprofils browsen, damit Websites bereits angemeldet öffnen, für den Agenten und im In-App-Browser.'
+          body: 'Lassen Sie den Agenten mit einem Schnappschuss Ihres Browserprofils browsen, damit Websites bereits angemeldet öffnen, für den Agenten und im In-App-Browser.'
         }
       }
     }
@@ -694,6 +694,8 @@ export const deRedesign: RedesignOverlay = {
       showAllCount: (count: number) => `Alle ${count} Chats anzeigen`
     },
     row: {
+      pinFailed: 'Chat konnte nicht angepinnt werden',
+      unpinFailed: 'Chat konnte nicht gelöst werden',
       ownedByProfile: profile => `Agent: ${profile}`,
       copyIdFailed: 'Chat-ID konnte nicht kopiert werden',
       sessionActions: 'Chat-Aktionen',
@@ -721,7 +723,7 @@ export const deRedesign: RedesignOverlay = {
       '/export': 'Einen Agenten (Einstellungen, Skills, Theme) als teilbares Archiv exportieren',
       '/import': 'Ein geteiltes Agentenarchiv als neuen Agenten importieren',
       '/profile': 'Aktiven Agenten wechseln',
-      '/suggestions': 'Vorgeschlagene Routinen prüfen (annehmen/verwerfen)',
+      '/suggestions': 'Vorgeschlagene Routinen prüfen',
       '/blueprint': 'Eine Routine aus einer Blueprint-Vorlage einrichten',
       '/platform': 'Eine fehlerhafte Messaging-Plattform pausieren, fortsetzen oder auflisten',
       '/clear': 'neuen Chat starten',
@@ -892,6 +894,21 @@ export const deRedesign: RedesignOverlay = {
       reloadFailed: 'Server gespeichert, aber das Neuladen der MCP-Tools schlug fehl — sie laden im nächsten Chat'
     },
     tool: {
+      cronRow: {
+        running: 'Richtet eine Routine ein',
+        leftOutUnnamed: 'Routine ausgelassen',
+        done: {
+          create: name => `„${name}“ eingerichtet`,
+          remove: name => `„${name}“ gelöscht`
+        },
+        unnamed: {
+          create: 'Routine eingerichtet',
+          update: 'Routine aktualisiert',
+          remove: 'Routine gelöscht',
+          pause: 'Routine pausiert',
+          resume: 'Routine fortgesetzt'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',

@@ -8,6 +8,8 @@
  * - A kept item outlives the index's recent-chat window: its small record (name, path or address,
  *   chat) is stored beside the lists. The file itself is never copied, changed or removed; hiding
  *   only leaves it out of the lists.
+ * - Deleting a chat takes its records with it (`forgetDeletedChat`), once the delete succeeded. An
+ *   archived chat, or one that merely left the recent window, keeps them.
  * - Windows: every change is applied to what storage holds now, then written at once, so two windows
  *   never overwrite each other's changes; a `storage` event adopts the other window's write.
  */
@@ -21,6 +23,8 @@ import {
 } from '@/app/artifacts/artifact-utils'
 import { chatKey, type IndexedChat, MAX_STORED_VALUE_CHARS } from '@/app/artifacts/item-index-snapshot'
 import { readKey, writeKey } from '@/lib/storage'
+
+import { peekOwnerIndex } from './item-index'
 
 const KEY_PREFIX = 'hermes:library-keep:v1:'
 
@@ -236,12 +240,84 @@ function pruneRecords(keep: LibraryKeep): LibraryKeep {
   return { ...keep, records: Object.fromEntries(named) }
 }
 
+/** The chats deleted in this window, so an Undo holding older lists cannot bring their records back. */
+const deletedChats: Array<(record: KeptRecord) => boolean> = []
+
+const isDeleted = (record: KeptRecord) => deletedChats.some(matches => matches(record))
+
+/** Take deleted chats out of the lists. A file or link that a chat still in the index also names
+ *  stays listed, with that chat's record. */
+function dropDeletedChats(owner: string, keep: LibraryKeep): LibraryKeep {
+  const doomed = new Set(Object.keys(keep.records).filter(key => isDeleted(keep.records[key])))
+
+  if (!doomed.size) {
+    return keep
+  }
+
+  const records = Object.fromEntries(Object.entries(keep.records).filter(([key]) => !doomed.has(key)))
+
+  for (const { connectionId, items } of Object.values(peekOwnerIndex(owner).snapshot.chats)) {
+    for (const item of items) {
+      const key = keepKey(connectionId, item)
+
+      if (doomed.has(key) && !isDeleted({ connectionId, item })) {
+        records[key] = { connectionId, item }
+        doomed.delete(key)
+      }
+    }
+  }
+
+  const left = (list: KeepList): KeepList =>
+    Object.fromEntries(Object.entries(list).filter(([key]) => !doomed.has(key)))
+
+  return {
+    ...keep,
+    collections: keep.collections.map(entry => ({ ...entry, items: left(entry.items) })),
+    favorites: left(keep.favorites),
+    hidden: left(keep.hidden),
+    recent: left(keep.recent),
+    records
+  }
+}
+
+/** Every connection with stored lists, opened in this window or not. */
+function storedOwners(): string[] {
+  try {
+    const { localStorage } = window
+
+    return Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index) ?? '')
+      .filter(key => key.startsWith(KEY_PREFIX))
+      .map(key => key.slice(KEY_PREFIX.length))
+  } catch {
+    return []
+  }
+}
+
+/** The user deleted a chat and its machine confirmed it: drop what the lists kept about it. `ids`
+ *  are every id the chat has had; `owns` tells its connection and profile from a same-id chat's. */
+export function forgetDeletedChat(
+  ids: Iterable<null | string | undefined>,
+  owns: (connectionId: string, profile: string) => boolean
+): void {
+  const gone = new Set(ids)
+
+  deletedChats.push(
+    ({ connectionId, item }) => gone.has(item.sessionId) && owns(connectionId, item.profile || 'default')
+  )
+
+  for (const owner of storedOwners()) {
+    if (Object.values(decodeLibraryKeep(readKey(storageKey(owner))).records).some(isDeleted)) {
+      updateLibraryKeep(owner, keep => keep)
+    }
+  }
+}
+
 /** Apply a change to what is stored now and write it. False when this browser could not store it;
  *  the lists then stay as they were instead of showing something the next start would lose. */
 export function updateLibraryKeep(owner: string, change: (keep: LibraryKeep) => LibraryKeep): boolean {
   listen()
 
-  const next = pruneRecords(change(decodeLibraryKeep(readKey(storageKey(owner)))))
+  const next = pruneRecords(dropDeletedChats(owner, change(decodeLibraryKeep(readKey(storageKey(owner))))))
 
   if (!writeKey(storageKey(owner), JSON.stringify(next))) {
     return false
@@ -444,5 +520,6 @@ export function itemsInView(
 }
 
 export function _resetLibraryKeepForTests(): void {
+  deletedChats.length = 0
   $libraryKeep.set({})
 }

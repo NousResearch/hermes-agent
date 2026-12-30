@@ -2,9 +2,10 @@
 
 `curl -o F URL`, `wget -O F URL`, `sort -o F x`, `tar -x -C D` and `unzip -d D z.zip`
 replace or populate their target exactly like `cmd > F` does (so do git's read
-commands: `git log --output=F`, `git archive -o F`, and sed's `w F` script command), so the approval
-detector gates them on the same sensitive targets as the redirect rule (arXiv:2611.29546,
-"ParseGap": every studied coding-agent checker missed these utility-mediated writes).
+commands: `git log --output=F`, `git archive -o F`, sed's `w F` script command, and
+`find -fprint F`), so the approval detector gates them on the same sensitive targets as the
+redirect rule (arXiv:2611.29546, "ParseGap": every studied coding-agent checker missed these
+utility-mediated writes).
 
 This module only reads argv: :func:`output_operands` walks one command's already-tokenized
 arguments with each tool's option arity (`sort -to F` is `-t o` plus an INPUT file, `curl -sSLo F`
@@ -104,7 +105,10 @@ _GIT_GRAMMARS = {
 }
 
 _SED_NAMES = frozenset({"sed", "gsed"})
-OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"} | _SED_NAMES
+_FIND_NAMES = frozenset({"find", "gfind"})
+# find's actions that write their report to the file named by the next word.
+_FIND_FILE_ACTIONS = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
+OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"} | _SED_NAMES | _FIND_NAMES
 
 # sed's `w F` / `W F` command (`w F`, `1,2w F`, `/x/w F`) and the `w F` flag of `s` (`s/x/y/gw F`, `s/x/y/wF`). Read by
 # shape, not by parsing the script: the detector sees it with its backslashes stripped, so `s/\\//x/` has no
@@ -217,6 +221,8 @@ def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
     if tool in _SED_NAMES:
         scripts = dict.fromkeys(script for reading in _SED_SHORT_OPTIONS_RES for script in _sed_scripts(args, reading))
         return [(path, False) for script in scripts for path in _sed_write_targets(script)]
+    if tool in _FIND_NAMES:
+        return [(path, False) for action, path in zip(args, args[1:]) if action in _FIND_FILE_ACTIONS]
     grammar, args = _git_subcommand(args) if tool == "git" else (_GRAMMARS.get(tool), args)
     if grammar is None:
         return []

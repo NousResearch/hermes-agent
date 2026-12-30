@@ -122,8 +122,9 @@ def test_unversioned_config_gets_the_step_and_the_current_stamp(tmp_path):
     home = tmp_path / "home"
     _write(home, {"browser": {"allow_private_urls": True}})
     with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
-        migrate_config(interactive=False, quiet=True)
+        results = migrate_config(interactive=False, quiet=True)
 
+    assert any("carried over from browser.allow_private_urls" in line for line in results["config_added"])
     raw = _read(home)
     assert raw["security"]["allow_private_urls"] is True
     assert raw["_config_version"] == DEFAULT_CONFIG["_config_version"]
@@ -206,3 +207,43 @@ def test_the_save_that_first_stamps_a_config_carries_the_opt_in_over(tmp_path, m
     raw = _read(tmp_path / "home")
     assert raw["_config_version"] >= 67
     assert ((raw.get("security") or {}).get("allow_private_urls") is True) is carried
+
+
+@pytest.mark.parametrize("before, carried", [
+    (None, False),  # no config.yaml yet
+    ({"terminal": {"timeout": 90}}, False),
+    ({"_config_version": 66}, False),
+    ({"browser": {"allow_private_urls": True}}, True),  # on before the update: set again, it changes nothing
+    ({"security": {"allow_private_urls": True}}, True),
+], ids=["no-file", "unversioned", "older-version", "already-on", "security-on"])
+def test_config_set_of_the_browser_key_is_not_taken_for_an_old_opt_in(tmp_path, monkeypatch, before, carried):
+    """``hermes config set`` keeps the file's stamp, so the step still runs on it at the next start."""
+    from hermes_cli.config import set_config_value
+    from hermes_cli.post_update import step_migrate_config
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
+    if before is None:
+        home.mkdir()
+    else:
+        _write(home, before)
+
+    set_config_value("browser.allow_private_urls", "true")
+    assert step_migrate_config()["ok"] is True
+
+    assert _read(home)["browser"]["allow_private_urls"] is True
+    assert _global_allow_private(home) is carried
+
+
+@pytest.mark.parametrize("version, value", [(67, "true"), (66, "false")], ids=["current-file", "turned-off"])
+def test_config_set_of_the_browser_key_writes_nothing_else_when_no_step_is_owed(tmp_path, monkeypatch, version, value):
+    from hermes_cli.config import set_config_value
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _write(home, {"_config_version": version})
+
+    set_config_value("browser.allow_private_urls", value)
+
+    assert "security" not in _read(home)

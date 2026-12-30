@@ -236,7 +236,8 @@ def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal):
                 patch("agent.model_metadata.fetch_model_metadata", return_value={}), \
                 patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value={}), \
                 patch("agent.title_generator.maybe_auto_title", return_value=None), \
-                patch.object(agent, "_cleanup_task_resources"), patch("time.sleep"):
+                patch.object(agent, "_cleanup_task_resources"), \
+                patch("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0):
             result = agent.run_conversation("the new question", conversation_history=before)
         rows = [str(row["content"]) for row in transcript_rows(store, sid)]
     finally:

@@ -294,8 +294,9 @@ def test_the_prune_never_rewrites_history_under_another_compression_lock(tmp_pat
     held: dict[str, Any] = {}
 
     def other_writer_finishes(_kind: str, message: str) -> None:
-        """The turn shows it is waiting: record what the store holds under the other lock, then let it go."""
-        if message != COMPACTION_STATUS or held or 400 not in provider.statuses:
+        """The turn that lost the lock shows it is waiting (each compaction attempt also announces this status,
+        before it tries the lock): record what the store holds under the other lock, then let it go."""
+        if message != COMPACTION_STATUS or held or not agent._compression_skipped_due_to_lock:
             return
         held["holder"] = db.coordination.get_compression_lock_holder(session_id="l")
         held["stored"] = {m["tool_call_id"]: m["content"] for m in _stored(db, "l") if m.get("role") == "tool"}

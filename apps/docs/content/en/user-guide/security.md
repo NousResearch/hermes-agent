@@ -284,7 +284,7 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 | `find -exec rm` / `find -delete` | Find with destructive actions |
 | `cp`/`mv`/`install` to `/etc/` | Copy/move file into system config |
 | `sed -i` / `sed --in-place` on `/etc/` | In-place edit of system config |
-| `>` / `>>`, `tee`, `sed -i`, `cp`/`mv` naming `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)` or `C:\ProgramData` (also as `C:/…`, `/c/…`, `/mnt/c/…`) | Write into a Windows system folder |
+| `>` / `>>`, `tee`, `sed -i` or `cp` into, or `mv` into or out of, `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)` or `C:\ProgramData` (also as `C:/…`, `/c/…`, `/mnt/c/…`) | Write into a Windows system folder |
 | `pkill`/`killall` hermes/gateway | Self-termination prevention |
 | `gateway run` with `&`/`disown`/`nohup`/`setsid` | Prevents starting gateway outside service manager |
 | `docker stop/kill/restart`, `docker compose down/stop/kill/restart` | Container lifecycle (also catches global flags and `docker-compose`) |

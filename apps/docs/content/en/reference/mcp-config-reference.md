@@ -382,6 +382,12 @@ the only accepted difference is the path-scoped shape described under "OAuth-aut
 in the MCP feature guide (a server advertised as `https://host/path` whose document at
 `/.well-known/oauth-authorization-server/path` names `https://host`).
 
+Without protected-resource metadata, device login reads the authorization-server metadata from the
+MCP host. When that document names an issuer on another host and lists endpoints somewhere else,
+Hermes reads the issuer's own metadata and uses the endpoints listed there. If the issuer publishes
+none, login stops with `Authorization server metadata issuer mismatch`. An MCP server on `https`
+must name an `https` issuer.
+
 Set `oauth.flow: device` on the server to make `hermes mcp login` and `hermes mcp reauth`
 (including `reauth --all`) use device authorization. `login --flow browser` overrides that
 setting for one login; browser PKCE remains the default. Unsupported metadata produces

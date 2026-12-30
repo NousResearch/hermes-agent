@@ -3,6 +3,7 @@ question is settled. Packages an update leaves are offered by ``hermes plugins e
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 
@@ -89,6 +90,11 @@ def _answers(monkeypatch, *, node: str = "n", other: str = "n") -> list[str]:
     return prompts
 
 
+def _printed(capsys) -> str:
+    """What the console showed, without styling or line wrapping."""
+    return " ".join(re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out).split())
+
+
 def _with_node(plugin, *, enabled: bool, libraries=()) -> None:
     """The installed plugin has a package.json and the node_modules the user once accepted."""
     from hermes_cli import plugins_cmd
@@ -104,6 +110,24 @@ def _left_for_enable(plugin) -> None:
     _with_node(plugin, enabled=False)
     plugin.publish("2.0.0", libraries=(), files=_package(2))
     _dashboard()
+
+
+def _enable() -> None:
+    from hermes_cli import plugins_cmd
+
+    plugins_cmd.cmd_enable(NAME)
+
+
+def _enabled() -> bool:
+    from hermes_cli import plugins_cmd
+
+    return NAME in plugins_cmd._get_enabled_set()
+
+
+def _enable_answering(monkeypatch, node: str) -> list[str]:
+    prompts = _answers(monkeypatch, node=node)
+    _enable()
+    return prompts
 
 
 @ALL_LAYOUTS
@@ -258,3 +282,115 @@ def test_updates_keep_the_offer_for_enable(plugin, npm, monkeypatch, update):
     plugin.publish("4.0.0", libraries=())
     assert update() is True
     assert npm == [] and PENDING not in _record()
+
+
+@pytest.mark.parametrize("plugin", ["pull"], indirect=True)
+@pytest.mark.parametrize("answer, reason", [("y", None), ("n", None), ("y", "npm ci exited 1: [/broken]")],
+                         ids=["yes", "no", "npm-fails"])
+def test_enable_in_a_terminal_offers_what_an_update_left(plugin, npm, monkeypatch, capsys, answer, reason):
+    _left_for_enable(plugin)
+    prompts = _answers(monkeypatch, node=answer)
+    npm.reason = reason
+    installed = answer == "y" and reason is None
+
+    _enable()
+
+    output = _printed(capsys)
+    assert _enabled() and len(prompts) == 1
+    assert npm == ([plugin.target] if answer == "y" else [])
+    assert _record().get(PENDING) is (None if installed else True)
+    assert (f"hermes plugins enable {NAME}" in output) is not installed
+    assert reason is None or reason in output
+
+    # Running it again on the enabled plugin asks again, until the packages are there.
+    npm.reason = None
+    _answers(monkeypatch, node="y")
+    _enable()
+    assert PENDING not in _record() and (plugin.target / "node_modules" / "fresh").is_file()
+    prompts = _answers(monkeypatch, node="y")
+    _enable()
+    assert prompts == []
+
+
+@pytest.mark.parametrize("plugin", ["pull"], indirect=True)
+def test_enable_does_not_ask_about_packages_no_update_left(plugin, npm, monkeypatch):
+    _with_node(plugin, enabled=False)
+    prompts = _answers(monkeypatch, node="y")
+
+    _enable()
+
+    assert _enabled() and prompts == [] and npm == []
+
+
+@pytest.mark.parametrize("plugin", ["pull"], indirect=True)
+def test_enable_without_a_terminal_names_the_command(plugin, npm, monkeypatch, capsys):
+    from tui_gateway import server
+
+    _left_for_enable(plugin)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail(f"asked without a terminal: {prompt}"))
+
+    toggled = server.handle_request({"id": "1", "method": "plugins.manage",
+                                     "params": {"action": "toggle", "key": NAME, "enable": True}})["result"]
+
+    assert toggled["ok"] is True and _enabled()
+    assert len(toggled["warnings"]) == 1 and f"`hermes plugins enable {NAME}` in a terminal" in toggled["warnings"][0]
+    capsys.readouterr()
+    _enable()
+    assert f"hermes plugins enable {NAME}" in _printed(capsys)
+    assert npm == [] and _record()[PENDING] is True
+
+
+@pytest.mark.parametrize("plugin", ["pull"], indirect=True)
+def test_enable_goes_on_while_another_updater_owns_the_plugin(plugin, npm, monkeypatch, capsys):
+    from contextlib import contextmanager
+
+    from hermes_cli import plugins_auto_update, plugins_cmd
+
+    @contextmanager
+    def busy(target):
+        raise plugins_cmd.PluginOperationError(f"Plugin '{target.name}' is already being updated")
+        yield
+
+    _left_for_enable(plugin)
+    _answers(monkeypatch, node="y")
+    monkeypatch.setattr(plugins_auto_update, "plugin_update_lock", busy)
+
+    _enable()
+
+    assert _enabled() and npm == [] and _record()[PENDING] is True
+    assert "already being updated" in _printed(capsys)
+
+
+@ALL_LAYOUTS
+@pytest.mark.parametrize("terminal", [True, False], ids=["answered-no", "nobody-asked"])
+def test_an_unattended_update_keeps_the_offer_until_a_yes(plugin, npm, monkeypatch, terminal):
+    _left_for_enable(plugin)
+    if terminal:
+        assert len(_enable_answering(monkeypatch, "n")) == 1
+    else:
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+        _enable()
+    assert _enabled() and npm == []
+    released = plugin.publish("3.0.0", libraries=(), files=_package(3))
+
+    assert _unattended() is True
+
+    assert npm == [] and _record()[PENDING] is True
+    assert plugin.state()[0] == released
+    assert (plugin.target / "package.json").read_text(encoding="utf-8") == _package(3)["package.json"]
+
+
+@ALL_LAYOUTS
+@ROUTES
+def test_updates_rebuild_as_usual_after_a_yes_at_enable(plugin, npm, monkeypatch, update):
+    _left_for_enable(plugin)
+    _enable_answering(monkeypatch, "y")
+    assert npm == [plugin.target] and PENDING not in _record()
+    npm.clear()
+    plugin.publish("3.0.0", libraries=(), files=_package(3))
+
+    assert update() is True
+
+    assert len(npm) == 1 and npm[0] != plugin.target
+    assert (plugin.target / "node_modules" / "fresh").is_file() and PENDING not in _record()

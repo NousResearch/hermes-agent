@@ -15,7 +15,7 @@ import {
   settleAgentPluginToggleRestart
 } from '@/store/agent-plugin-restart'
 import { checkDesktopHalves, followDesktopHalves, followerFor } from '@/store/follow-desktop-halves'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 
 /**
  * Feature store for backend (agent) plugins — the native Hermes plugins plus
@@ -262,6 +262,13 @@ interface ToggleReply {
     missing_in?: ('gateway' | 'backend')[] | null
   } | null
   plugin?: AgentPluginRow | null
+  warnings?: string[] | null
+}
+
+function notifyWarnings(warnings: string[] | null | undefined): void {
+  for (const message of warnings ?? []) {
+    notify({ kind: 'warning', message })
+  }
 }
 
 /** Flip a backend plugin on/off and patch the row from the RPC's refreshed
@@ -299,6 +306,8 @@ export async function toggleAgentPlugin(
     if (!result?.ok) {
       throw new Error(failMessage)
     }
+
+    notifyWarnings(result.warnings)
 
     const restartRequired = Boolean(result.restart_required)
     const missingDependencies = result.activation?.missing_dependencies?.filter(Boolean) ?? []

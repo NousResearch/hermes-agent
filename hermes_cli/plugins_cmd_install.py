@@ -206,6 +206,47 @@ def _offer_node_deps(plugin_name: str, target: Path, console, *, retry: str) -> 
     return True
 
 
+def _enable_command(key: str) -> str:
+    from hermes_cli.memory_provider_migration import _profile_command
+    from hermes_constants import get_hermes_home
+    return _profile_command(f"plugins enable {key}", get_hermes_home())
+
+
+def pending_node_deps_warning(key: str, plugin_dir: Path) -> Optional[str]:
+    """One line for an enable with nobody to ask, when an update left the plugin's Node packages; else None."""
+    from hermes_cli.plugins_transaction import node_deps_pending
+    if not node_deps_pending(plugin_dir):
+        return None
+    return f"The Node packages of '{key}' are not installed. Run `{_enable_command(key)}` in a terminal to install them."
+
+
+def offer_pending_node_deps(key: str, plugin_dir: Path, console) -> bool:
+    """``hermes plugins enable``: offer the Node packages an update left; True once installed. Whatever the
+    outcome, the enable goes on."""
+    from hermes_cli.plugins_auto_update import plugin_update_lock
+    from hermes_cli.plugins_transaction import node_deps_pending, record_node_deps
+    from rich.markup import escape
+
+    warning = pending_node_deps_warning(key, plugin_dir)
+    if warning is None:
+        return False
+    if not _pc()._is_tty():
+        console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
+        return False
+    try:
+        with plugin_update_lock(plugin_dir):  # an update must not replace the tree while npm writes into it
+            if not node_deps_pending(plugin_dir):
+                return False
+            if not _offer_node_deps(key, plugin_dir, console, retry=f"run `{_enable_command(key)}` again to retry"):
+                return False
+            _pc()._update_install_record(
+                plugin_dir.name, lambda record: None if record is None else record_node_deps(record, pending=False))
+    except (_pc().PluginOperationError, OSError) as exc:  # another updater owns the plugin, or its record is locked
+        console.print(f"[yellow]⚠ {escape(f'{exc} {warning}')}[/yellow]")
+        return False
+    return True
+
+
 def _consent_python_deps(
     plugin_name: str, deps: tuple[str, ...], console, *, assume_yes: bool = False
 ) -> tuple[bool, Optional[str]]:

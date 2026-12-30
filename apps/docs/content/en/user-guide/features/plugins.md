@@ -572,6 +572,8 @@ Python dependency installation has a separate consent/admission step.
 `plugins install --enable` does not bypass that step. A declined or
 non-interactive dependency install can leave the plugin installed but disabled.
 Node sidecar dependencies have a separate prompt and remain plugin-local.
+Updates refresh the Node packages of active plugins. For other plugins,
+`hermes plugins enable NAME` in a terminal offers them.
 
 PM prepares Python dependencies with core and the enabled plugin set before
 publishing the new environment and configuration. A resolution failure preserves

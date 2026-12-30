@@ -1127,12 +1127,10 @@ function PluginRowCard(props: PluginRowCardProps) {
                 onClick={() => {
                   void setRuntimeLoading(row.name, async () => {
                     const res = await api.enableAgentPlugin(row.name);
-                    showToast(
-                      res.restart_required
-                        ? t.pluginsPage.toggleTakesEffectAfterRestart
-                        : t.pluginsPage.enableRuntime,
-                      "success",
-                    );
+                    const outcome = res.restart_required
+                      ? t.pluginsPage.toggleTakesEffectAfterRestart
+                      : t.pluginsPage.enableRuntime;
+                    showToast([outcome, ...(res.warnings ?? [])].join(" "), res.warnings?.length ? "error" : "success");
                   });
                 }}
               >

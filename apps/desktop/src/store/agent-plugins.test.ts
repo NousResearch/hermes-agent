@@ -28,6 +28,7 @@ import {
   saveAgentPluginSettings,
   toggleAgentPlugin
 } from './agent-plugins'
+import { $notifications } from './notifications'
 import { $gatewayState } from './session'
 
 const row = (partial: Partial<AgentPluginRow>): AgentPluginRow =>
@@ -39,6 +40,7 @@ afterEach(() => {
   $agentPluginsOwnerKey.set(undefined)
   clearAgentPluginRestartRequired()
   $gatewayState.set('idle')
+  $notifications.set([])
 })
 
 describe('installAgentPlugin', () => {
@@ -414,6 +416,21 @@ describe('toggleAgentPlugin restart-required outcome (HADESK-215)', () => {
       missingDependencies: ['httpx'],
       missingIn: ['gateway']
     })
+  })
+
+  it('shows what the backend warns about after enabling', async () => {
+    const request = vi.fn(async (_method: string, params?: Record<string, unknown>) =>
+      params?.action === 'toggle'
+        ? { ok: true, plugin: row({ key: 'demo' }), warnings: ['Run `hermes plugins enable demo` in a terminal.'] }
+        : { plugins: [row({ key: 'demo', status: 'disabled' })] }
+    )
+
+    await loadAgentPlugins(request as GatewayRequest, null)
+    await toggleAgentPlugin(request as GatewayRequest, 'demo', true, 'Failed', null)
+
+    expect($notifications.get()).toMatchObject([
+      { kind: 'warning', message: 'Run `hermes plugins enable demo` in a terminal.' }
+    ])
   })
 
   it('reports restartRequired: false when restart_required is false or omitted by an older backend', async () => {

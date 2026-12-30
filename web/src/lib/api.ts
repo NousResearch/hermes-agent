@@ -1063,6 +1063,7 @@ export const api = {
       name: string;
       unchanged?: boolean;
       restart_required?: boolean;
+      warnings?: string[];
     }>(`/api/dashboard/agent-plugins/${pluginPath(name)}/enable`, {
       method: "POST",
     }),

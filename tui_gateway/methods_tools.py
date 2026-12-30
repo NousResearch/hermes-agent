@@ -1762,7 +1762,7 @@ def _plugins_toggle(rid, params):
         "ok": True, "unchanged": bool(result.get("unchanged")),
         "restart_required": bool(result.get("restart_required")),
         "gateway_reloaded": bool(result.get("gateway_reloaded")), "activation": result.get("activation"),
-        "name": key, "plugin": row}, key))
+        "warnings": result.get("warnings"), "name": key, "plugin": row}, key))
 
 
 def _refusal_data(result: dict) -> dict | None:

@@ -233,13 +233,14 @@ class BlueBubblesAdapter(BasePlatformAdapter):
 
     def _send_failure(self, exc: Exception) -> SendResult:
         error = _safe_error(exc, self.server_url)
-        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError)):
             return SendResult(success=False, error=error, retryable=True)
-        if isinstance(exc, httpx.TransportError) or (
+        if isinstance(exc, (httpx.TransportError, httpx.DecodingError, ValueError)) or (
             isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
         ):
-            # The server may have the message. Even a "plain text" fallback is another POST.
-            return SendResult(success=False, error=error, raw_response={"no_resend": True})
+            # Even a 2xx can lose the acknowledgement during decoding. Stop both the inline
+            # fallback and the ledger's later redelivery: the server may have the message.
+            return SendResult(success=False, error=error, raw_response={"no_resend": True, "permanent": True})
         return SendResult(success=False, error=error)
 
     async def _post_message(self, path: str, payload: dict[str, Any]) -> SendResult:

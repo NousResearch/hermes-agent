@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from gateway.config import Platform, PlatformConfig
+from gateway.dead_targets import refused_for_good
 from gateway.platforms.base import BasePlatformAdapter
 
 
@@ -410,6 +411,42 @@ class TestBlueBubblesWebhookRegistration:
 
 class TestBlueBubblesSendRetry:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [b"<html>proxy response</html>", b"", b'{"data":'])
+    async def test_unreadable_ack_never_posts_a_fallback(self, monkeypatch, body):
+        adapter = _make_adapter(monkeypatch)
+        posted = []
+
+        def server(request):
+            posted.append(json.loads(request.content)["message"])
+            if len(posted) == 1:
+                return httpx.Response(200, content=body)
+            return httpx.Response(200, json={"data": {"guid": "duplicate"}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+            adapter.client = client
+            result = await adapter._send_with_retry("iMessage;-;chat", "hello")
+        assert posted == ["hello"]
+        assert not result.success and result.error
+        assert refused_for_good(result)  # the ledger must not post another copy later
+
+    @pytest.mark.asyncio
+    async def test_proxy_setup_failure_retries_the_original_text(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        attempts = []
+
+        def proxy(request):
+            attempts.append(json.loads(request.content)["message"])
+            if len(attempts) == 1:
+                raise httpx.ProxyError("502 Bad Gateway", request=request)
+            return httpx.Response(200, json={"data": {"guid": "sent"}})
+
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+        async with httpx.AsyncClient(transport=httpx.MockTransport(proxy)) as client:
+            adapter.client = client
+            result = await adapter._send_with_retry("iMessage;-;chat", "hello", base_delay=0)
+        assert result.success and attempts == ["hello", "hello"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("errors", [
         [httpx.ReadTimeout("response stalled")],
         [httpx.WriteError("broken pipe")],
@@ -427,6 +464,7 @@ class TestBlueBubblesSendRetry:
 
         assert not result.success and result.error
         assert post.await_count == len(errors)
+        assert refused_for_good(result)
 
     @pytest.mark.asyncio
     async def test_connect_failure_retries_original_without_formatting_banner(self, monkeypatch):

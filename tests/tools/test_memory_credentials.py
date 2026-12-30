@@ -8,7 +8,7 @@ import pytest
 from agent import redact
 from agent.memory_delta import stage_memory_note
 from tools.memory_tool import memory_tool
-from tools.memory_tool_store import MemoryStore, mask_memory_reply
+from tools.memory_tool_store import MemoryStore, mask_credentials, mask_memory_reply
 
 SECRET = "Zq9Xw7Lk2Vb8Nm4Rt6Yp"
 FACTS = ("Build host: ssh://deployuser@build.example.com", "Call Ann on +14155551234",
@@ -71,3 +71,18 @@ def test_a_chat_that_saves_and_rotates_a_credential_gets_no_change_note(store):
     assert not call(action="patch", target="memory", old_text="deploy key", content=f"{keys[1]} rotated")
     assert not call(action="add", target="memory", content=keys[2])
     assert not call(action="remove", target="memory", old_text=keys[2])
+
+
+@pytest.mark.parametrize("setting", [
+    "AUTH_PROVIDER=google-oauth2-corp-2025", "SECRET_BACKEND=vault", "PASSWORD_MIN_LENGTH=12",
+    "CACHE_KEY=build-cache-v2-linux-x64", "AUTH_MODE=oauth2-device-Code", "PASSWORD_POLICY=strict",
+    "TOKEN_URL=https://auth.example.com/oauth2/token"])
+def test_a_setting_named_after_a_credential_stays_readable(setting):
+    assert mask_credentials(f"Staging has {setting}, port 5432") == f"Staging has {setting}, port 5432"
+
+
+@pytest.mark.parametrize("pair", [
+    f"AUTH_PROVIDER=ghp_{SECRET}", f"API_KEY_PROD={SECRET}", f"DEPLOY_KEY={SECRET}", f"GITHUB_TOKEN_2={SECRET}",
+    f"VAULT_SECRET_ID={SECRET}", f"DB_PASSWORD_PROD={SECRET}", f"COSMOS_PRIMARY_KEY={SECRET}", f"AUTH_HEADER={SECRET}"])
+def test_a_credential_in_an_assignment_is_still_masked(pair):
+    assert SECRET not in mask_credentials(pair)

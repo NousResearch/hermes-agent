@@ -133,6 +133,15 @@ def maybe_grow_window(model_id: str, *, base_url: str, session_tokens: int,
         logger.debug("growth %s: the next rung does not fit beside other programs' GPU memory",
                      model_id)
         return None
+    if plan.spilled and not budget.uma:
+        # A rung that only fits by spilling weights is the silent CPU offload (measured
+        # 31 -> 7 tok/s; the deepest rungs fall to single-digit tokens/s). Granting it
+        # re-grants the slow path on every later boot of the model, and a session that
+        # needs more than the card holds is better served by compression. An explicit
+        # window override still grants any window; unified memory has no spill cliff.
+        logger.debug("growth %s: the next rung would spill to CPU; refusing the silent slowdown",
+                     model_id)
+        return None
 
     logger.info("context growth %s: %s", model_id, decision.reason)
     save_window_override(model_id, decision.next_window)

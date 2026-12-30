@@ -86,7 +86,12 @@ _MCP_LOG_LEVEL_MAP = {
 }
 _DEFAULT_CONNECT_TIMEOUT = 60
 _MAX_RECONNECT_RETRIES = 5
-_MAX_INITIAL_CONNECT_RETRIES = 3
+# Six retries, capped at 8s, wait about 31s (1+2+4+8+8+8). That covers a
+# ~30s warmup and still fits the default 60s discovery deadline. Uncapped
+# doubling would wait 63s and get cancelled. A server that is still down
+# parks for a later probe; it is not a permanent failure.
+_MAX_INITIAL_CONNECT_RETRIES = 6
+_INITIAL_CONNECT_BACKOFF_CAP = 8.0
 _MAX_BACKOFF_SECONDS = 60
 _RECYCLED_RECONNECT_TIMEOUT = 15.0
 _PARKED_RETRY_INTERVAL = 300

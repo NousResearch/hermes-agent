@@ -522,6 +522,52 @@ def test_rate_limited_park_wakes_at_its_retry_after_without_counting_a_probe(mon
         assert timeouts[0] == mcp_models._PARKED_RETRY_INTERVAL and failures == 1
 
 
+def test_slow_warmup_retries_inside_discovery_deadline_then_parks(monkeypatch) -> None:
+    """A server that answers after about 30s is still retried. One that never
+    answers parks for a later probe instead of waiting past the discovery deadline."""
+    import asyncio
+
+    from tools.mcp import connection as mcp_connection
+    from tools.mcp import models as mcp_models
+    from tools.mcp.connection import MCPServerTask, _RetryBudget
+
+    monkeypatch.setattr(mcp_connection, "_jittered", lambda seconds: seconds)
+
+    async def run():
+        server = MCPServerTask("slow")
+        server._config = {"url": "https://slow.example/mcp", "connect_timeout": 60}
+        waits = []
+
+        async def wait(timeout=None):
+            if not server._was_parked:
+                waits.append(timeout)
+            return "self-probe"
+
+        async def wait(timeout=None):
+            if not server._was_parked:
+                waits.append(timeout)
+                return "self-probe"
+            return "shutdown"
+
+        server._wait_for_reconnect_or_shutdown = wait
+        budget = _RetryBudget()
+        exc = ConnectionError("warmup")
+        kept_trying = []
+        while len(kept_trying) <= mcp_models._MAX_INITIAL_CONNECT_RETRIES:
+            kept_trying.append(
+                await server._on_initial_connect_error(exc, exc, "transient", budget)
+            )
+            if server._was_parked:
+                break
+        return waits, kept_trying, server._park_reason
+
+    waits, kept_trying, reason = asyncio.run(run())
+    assert kept_trying[:-1] and all(kept_trying[:-1])
+    assert kept_trying[-1] is False
+    assert 30 <= sum(waits) < mcp_models._DEFAULT_CONNECT_TIMEOUT
+    assert reason == "after initial connection failures"
+
+
 def test_retry_after_cooldown_does_not_hold_a_changed_endpoint() -> None:
     """The extended connect cooldown a 429 set belongs to the endpoint that sent it: once config.yaml
     names another endpoint, discovery and the startup wait pick the server up again. The same endpoint

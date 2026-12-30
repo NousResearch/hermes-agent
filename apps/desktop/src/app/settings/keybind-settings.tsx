@@ -159,13 +159,6 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
 
         {searchState.classicScreenshotMatches && <ScreenshotSettings />}
 
-        {/* A system-wide hotkey with its own settings, not a keybind action: draw its rows on a hit. */}
-        {searchState.quickEntryMatches && (
-          <SettingsCard>
-            <QuickEntrySettings />
-          </SettingsCard>
-        )}
-
         {(!isSearching || searchState.shortcutMatches) && (
           <ShortcutBindings
             collapsed={collapsed}
@@ -173,6 +166,13 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
             onToggle={toggleCategory}
             visible={searchState.visible}
           />
+        )}
+
+        {/* A system-wide hotkey, not a keybind action: listed here with the rows that already set it. */}
+        {searchState.showQuickEntry && (
+          <SettingsCard>
+            <QuickEntrySettings />
+          </SettingsCard>
         )}
 
         {isSearching && !searchState.pageHasMatches && <SettingsPageSearchEmpty query={query} />}
@@ -231,7 +231,7 @@ function matchShortcuts(
   return { actions, primary, readonly }
 }
 
-/** The desktop gestures live in the redesign's folded Advanced card, not in
+/** The desktop gestures and the Quick Entry hotkey live in their own cards, not in
  *  the shortcut lists: match their manifest copy and keywords ("HUD",
  *  "screenshot", "modifier", "tap", …) so a hit there is not dropped. */
 function gestureSearchMatches(
@@ -251,22 +251,13 @@ function gestureSearchMatches(
     )
   }
 
-  return { hud: matches(SETTING_IDS.keybinds.hudModifier), screenshot: matches(SETTING_IDS.keybinds.screenshot) }
-}
-
-/** Quick Entry is a system-wide hotkey with its own settings, outside the shortcut lists. */
-function quickEntrySearchMatches(
-  copy: Translations['settings']['quickEntry'],
-  needle: string,
-  isSearching: boolean
-) {
-  return (
-    isSearching &&
-    canUseQuickEntry() &&
-    [copy.enabledTitle, copy.shortcutTitle, 'quick entry', 'global shortcut'].some(text =>
-      text.toLowerCase().includes(needle)
-    )
-  )
+  return {
+    hud: matches(SETTING_IDS.keybinds.hudModifier),
+    quickEntry:
+      canUseQuickEntry() &&
+      (matches(SETTING_IDS.advanced.quickEntry) || matches(SETTING_IDS.advanced.quickEntryShortcut)),
+    screenshot: matches(SETTING_IDS.keybinds.screenshot)
+  }
 }
 
 /** Everything the Keyboard Shortcuts page derives from its live query. */
@@ -290,10 +281,7 @@ function useShortcutSearch({
   t: Translations
 }) {
   const matched = matchShortcuts(actionList, primaryActions, t.keybinds.actions, needle)
-  const gestureTargets = useMemo(
-    () => settingSearchTargets(t, redesign, locale).filter(target => target.view === 'keybinds'),
-    [locale, redesign, t]
-  )
+  const gestureTargets = useMemo(() => settingSearchTargets(t, redesign, locale), [locale, redesign, t])
   const gesture = gestureSearchMatches(gestureTargets, needle, isSearching)
   // Both gestures need the desktop bridge; a browser tab has neither, so no empty controls.
   const showScreenshot = redesign && Boolean(window.hermesDesktop?.screenshot)
@@ -301,11 +289,10 @@ function useShortcutSearch({
   const showHud = redesign && Boolean(window.hermesDesktop?.hudModifier)
   const redesignScreenshot = showScreenshot && (!isSearching || gesture.screenshot)
   const classicScreenshotMatches = classicScreenshot && (!isSearching || gesture.screenshot)
-  const quickEntryMatches = quickEntrySearchMatches(t.settings.quickEntry, needle, isSearching)
   const shortcutMatches = matched.primary.length > 0 || matched.actions.length > 0 || matched.readonly.length > 0
   const pageHasMatches =
     shortcutMatches ||
-    quickEntryMatches ||
+    gesture.quickEntry ||
     redesignScreenshot ||
     classicScreenshotMatches ||
     (showHud && (!isSearching || gesture.hud))
@@ -313,10 +300,10 @@ function useShortcutSearch({
   return {
     classicScreenshotMatches,
     pageHasMatches,
-    quickEntryMatches,
     redesignScreenshot,
     shortcutMatches,
     showHud: showHud && (!isSearching || gesture.hud),
+    showQuickEntry: gesture.quickEntry,
     visible: isSearching
       ? matched
       : { actions: actionList, primary: primaryActions, readonly: KEYBIND_READONLY }

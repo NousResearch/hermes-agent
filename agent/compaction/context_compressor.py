@@ -92,8 +92,10 @@ from agent.compaction.guard import (
 from agent.compaction.session import CompactionSession
 from agent.compaction.policy import (
     DEFAULT_IMAGE_COST as _POLICY_DEFAULT_IMAGE_COST,
+    MAX_TAIL_MESSAGE_FLOOR as _MAX_TAIL_MESSAGE_FLOOR,
     CompactionPolicy,
     compute_threshold as _policy_compute_threshold,
+    tail_soft_ceiling as _policy_tail_soft_ceiling,
 )
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, stamp_data_use
@@ -238,10 +240,6 @@ _AUTO_FOCUS_MAX_TURNS = 3
 _AUTO_FOCUS_TURN_MAX_CHARS = 260
 _AUTO_FOCUS_MAX_CHARS = 700
 _ACTIVE_TASK_MAX_CHARS = 1400
-# Hard floor of verbatim recent messages when the budget is exhausted; using the
-# full protect_last_n would recreate the nothing-compactable large-tool-output case.
-_MAX_TAIL_MESSAGE_FLOOR = 8
-
 # Under pressure, demote large tool outputs even inside the protected region but
 # keep this many trailing messages verbatim.
 _PRESSURE_KEEP_RECENT_MESSAGES = 3
@@ -1396,11 +1394,7 @@ class ContextCompressor(
         """Optional tail rows may overrun the budget by 1.5x so whole rows are kept, but never past
         ``TAIL_MAX_CONTEXT_FRACTION`` of the window — on a small window the overrun alone was a third
         of the request. Required anchors and atomic tool groups may still exceed it."""
-        ceiling = int(token_budget * 1.5)
-        ctx = self._known_context_length() or 0
-        if ctx > 0:
-            ceiling = min(ceiling, int(ctx * TAIL_MAX_CONTEXT_FRACTION))
-        return max(ceiling, token_budget)
+        return _policy_tail_soft_ceiling(token_budget, self._known_context_length() or 0)
 
     def _prune_old_tool_results(
         self, messages: list[dict[str, Any]], protect_tail_count: int,

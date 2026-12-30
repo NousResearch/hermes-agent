@@ -32,7 +32,6 @@ from agent.compaction.attempt import (
     MARGINAL_HEADROOM_FRACTION,
     RAPID_REFILL_CALLS,
     RAPID_REFILL_STRIKES,
-    TAIL_MAX_THRESHOLD_FRACTION,
     _CHARS_PER_TOKEN,
     _COMPRESSOR_ATTEMPT_STATE_FIELDS,
     RefillWatch,
@@ -49,6 +48,7 @@ from agent.compaction.attempt import (
     tail_cut_progress_floor,
 )
 from agent.compaction.context_compressor import _MIN_SUMMARY_TOKENS, ContextCompressor
+from agent.compaction.policy import TAIL_MAX_THRESHOLD_FRACTION
 from agent.compaction.skills import LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
 from agent.model_metadata import CHARS_PER_TOKEN, MINIMUM_CONTEXT_LENGTH
 from persistence_assembly import open_persistence, profile_scope

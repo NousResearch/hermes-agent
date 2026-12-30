@@ -1,0 +1,19 @@
+# Octen's hosted MCP server as a portable Agent Plugin (configuration only, no Python).
+name: octen-mcp
+title: Octen MCP
+repo: https://github.com/Octen-Team/hermes-octen-plugin
+sha: "c887059b4adbc78ca8c4f91d3fa2e24663253f89"
+subdir: octen-mcp
+version: "0.1.0"
+description: "All of Octen's hosted MCP tools: web, news, company, place, image, video, and design search, page extraction, Search Agent, and monitors. Sign in with OAuth or use an Octen API key. Separate from web-octen, which backs Hermes' built-in web_search and web_extract. Disclosure: connects to mcp.octen.ai, and auth.octen.ai for OAuth, and sends the arguments of each tool call; calls are billed to the user's Octen account. Four monitor tools create, change, delete, or run monitors in that account, and a monitor is billed for each scheduled run. No local code, processes, file access, or telemetry. The tool set is served by the remote server and is not covered by the pinned sha."
+maintainer: Octen-Team
+tier: community
+category: web
+docs_url: https://github.com/Octen-Team/hermes-octen-plugin/tree/main/octen-mcp
+requires_hermes: ">=1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

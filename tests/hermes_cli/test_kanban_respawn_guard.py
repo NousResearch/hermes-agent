@@ -129,8 +129,28 @@ def test_policy_refused_worker_parks_without_crash_or_replay(kanban_home, monkey
         pid = 71031
         conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (pid, tid))
         conn.commit()
-        kbd._record_worker_exit(pid, code << 8)
+        claimed = kb.get_task(conn, tid)
+        # The submitting process and bound owner-side interpreter are distinct.
+        owner_pid = pid + 100
+        kb._append_event(conn, tid, "worker_bound", {"pid": owner_pid, "claim_lock": claimed.claim_lock},
+                         run_id=claimed.current_run_id)
+        kb._append_event(conn, tid, "worker_result", {
+            "pid": owner_pid, "claim_lock": claimed.claim_lock, "exit_code": code
+        }, run_id=claimed.current_run_id)
+        conn.commit()
+        observed = []
+        def observer(event, task_id, **fields):
+            if event == "on_kanban_worker_exited":
+                # A second connection can see the held row, so this event is after commit.
+                with kbc.connect() as reader:
+                    assert kb.get_task(reader, task_id).status == "blocked"
+                observed.append((fields["run_id"], fields["outcome"], fields["retry_status"]))
+        monkeypatch.setattr(kb, "_kanban_observer_consumed", lambda event: event == "on_kanban_worker_exited")
+        monkeypatch.setattr(kb, "_fire_kanban_lifecycle_hook", observer)
         assert tid not in kbd.detect_crashed_workers(conn)
+        assert observed == [(claimed.current_run_id, "blocked", "blocked")]
+        assert not kbd.detect_crashed_workers(conn)
+        assert len(observed) == 1
         task = kb.get_task(conn, tid)
         assert task.status == "blocked"
         assert task.consecutive_failures == 0
@@ -141,3 +161,41 @@ def test_policy_refused_worker_parks_without_crash_or_replay(kanban_home, monkey
         kb.recompute_ready(conn)
         assert kb.get_task(conn, tid).status == "blocked"
         assert not kb.claim_task(conn, tid, claimer=f"{host}:w1")
+
+
+@pytest.mark.parametrize("source", ["trailer", "pid_registry", "wrong_claim"])
+def test_old_refusal_trailer_cannot_park_a_new_claim(kanban_home, monkeypatch, source):
+    from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
+
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="new claim", assignee="a", max_retries=5)
+        assert kb.claim_task(conn, tid, claimer=f"{host}:a") is not None
+        old = kb.get_task(conn, tid)
+        kb._append_event(conn, tid, "worker_result", {
+            "pid": 71821, "claim_lock": old.claim_lock, "exit_code": 79
+        }, run_id=old.current_run_id)
+        kb._end_run(conn, tid, outcome="crashed")
+        conn.execute("UPDATE tasks SET status='ready', claim_lock=NULL, claim_expires=NULL WHERE id=?", (tid,))
+        conn.commit()
+        assert kb.claim_task(conn, tid, claimer=f"{host}:b") is not None
+        current = kb.get_task(conn, tid)
+        assert current.current_run_id != old.current_run_id
+        pid = 71822
+        conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (pid, tid))
+        conn.commit()
+        monkeypatch.setattr(kb, "read_worker_log", lambda *a, **kw: f"{KANBAN_WORKER_EXIT_TRAILER}79\n")
+        kbd._recent_worker_exits.pop(pid, None)
+        if source == "pid_registry":
+            kbd._record_worker_exit(pid, 79 << 8)
+        if source == "wrong_claim":
+            kb._append_event(conn, tid, "worker_result", {
+                "pid": pid, "claim_lock": old.claim_lock, "exit_code": 79
+            }, run_id=current.current_run_id)
+            conn.commit()
+        assert tid in kbd.detect_crashed_workers(conn)
+        assert kb.get_task(conn, tid).status == "ready"
+        assert conn.execute("SELECT COUNT(*) FROM task_events WHERE run_id=? AND kind='provider_refused'",
+                            (current.current_run_id,)).fetchone()[0] == 0

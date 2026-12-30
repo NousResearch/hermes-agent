@@ -1035,6 +1035,12 @@ def _classify_dead_worker_exit(
         logged = _worker_log_exit_code(task_id, board=board)
         if logged is not None:
             kind, code = worker_exit_kind(logged)
+    # Only the authority's current-run, claim-and-PID-bound worker_result
+    # can start the new sticky refusal disposition. Stored log trailers and
+    # cached PID status are legacy, potentially stale observations; keep
+    # their previous ordinary nonzero-exit treatment for code 79.
+    if kind == "provider_refused" and exit_code is None:
+        kind = "nonzero_exit"
     if kind == "clean_exit":
         # rc=0 while still ``running``: usually the work succeeded and only the
         # paperwork was skipped; the corrective sentence reaches the retry

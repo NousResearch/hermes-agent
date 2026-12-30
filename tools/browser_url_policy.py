@@ -15,6 +15,7 @@ import socket
 import urllib.parse
 from typing import Callable, Optional
 
+from utils.ipv4_spellings import whatwg_ipv4
 from utils.url_safety import (
     _BLOCKED_HOSTNAMES,
     _authority_ambiguity,
@@ -25,7 +26,6 @@ from utils.url_safety import (
     is_always_blocked_url,
     is_safe_url,
     normalize_url_for_request,
-    whatwg_ipv4,
 )
 from tools.website_policy import check_website_access
 from agent.redaction.url import url_carries_secret

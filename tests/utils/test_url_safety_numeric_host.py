@@ -4,14 +4,18 @@ macOS reads ``0177.0.0.1`` as 177.0.0.1, a browser dials 127.0.0.1. The resolver
 every non-canonical spelling with a public address, so only reading the host the way the client
 does can block it."""
 
+import importlib.util
 import ipaddress
 import socket
 from unittest.mock import patch
 
 import pytest
 
+from tools import browser_url_policy
 from tools.browser_url_policy import url_is_private
-from utils.url_safety import is_always_blocked_url, is_safe_url, whatwg_ipv4
+from utils import url_safety
+from utils.ipv4_spellings import whatwg_ipv4
+from utils.url_safety import is_always_blocked_url, is_safe_url
 
 
 def _resolve(host, *_args, **_kwargs):
@@ -39,11 +43,14 @@ PRIVATE = [
     "0xc0.0250.1.1",         # 192.168.1.1, mixed
     "0144.0100.0.1",         # 100.64.0.1, CGNAT
     "0177.0.0.1.",           # trailing dot
+    "0x7f.0x.0x.1",          # a bare 0x is 0
 ]
 METADATA = ["0251.0376.0251.0376", "0xa9fea9fe", "0xa9.0xfe.43518", "2852039166"]
 # Spellings the resolver may read as an internal address while a browser reads a public one or none:
 # macOS takes every leading-zero octet as decimal, and other clients dial what it answers.
-RESOLVER_INTERNAL = [("010.0.0.1", "10.0.0.1"), ("010.08.0.1", "10.8.0.1"), ("0169.0254.0169.0254", "169.254.169.254")]
+RESOLVER_INTERNAL = [("010.0.0.1", "10.0.0.1"), ("010.08.0.1", "10.8.0.1"),
+                     ("0169.0254.0169.0254", "169.254.169.254"),
+                     ("169.0254.169.254", "169.254.169.254")]
 PUBLIC = ["010.010.010.010", "0x8.0x8.0x8.0x8", "134744072", "8.8.8.8"]
 NOT_AN_ADDRESS = ["08.example.com", "1.2.3.example", "0x7f.example.org", "v1.2.3.4.cdn.example"]
 
@@ -84,6 +91,15 @@ def test_a_private_numeric_host_the_resolver_cannot_read_is_not_left_to_a_proxy(
         assert is_always_blocked_url("http://0xa9fea9fe/") is True
 
 
-@pytest.mark.parametrize("host", ["08.0.0.1", "0.0.0.09", "0xg.1", "1.2.3.4.5", "256.1.1.1", "4294967296", "1..2"])
+@pytest.mark.parametrize("host", ["08.0.0.1", "0.0.0.09", "0xg.1", "1.2.3.4.0", "256.1.1.1", "4294967296", "1..2"])
 def test_a_host_no_browser_reads_as_an_address_has_no_reading(host):
     assert whatwg_ipv4(host) is None
+
+
+def test_the_browser_policy_loads_next_to_a_url_safety_from_before_this_reading(monkeypatch):
+    """A gateway updated in place holds the old ``url_safety`` and imports the policy on its first browser call."""
+    monkeypatch.delattr(url_safety, "whatwg_ipv4")
+    spec = importlib.util.spec_from_file_location("browser_url_policy_after_update", browser_url_policy.__file__)
+    policy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(policy)
+    assert policy.url_is_private("http://0177.0.0.1/") is True

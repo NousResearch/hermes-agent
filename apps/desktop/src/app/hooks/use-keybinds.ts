@@ -38,7 +38,15 @@ import {
   TAB_SLOT_COUNT
 } from '@/lib/keybinds/actions'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
-import { actionAllowedInInput, comboFromEvent, IS_MAC, isEditableTarget, isFocusWithin } from '@/lib/keybinds/combo'
+import {
+  actionAllowedInInput,
+  codeEditorClaimsCombo,
+  comboFromEvent,
+  IS_MAC,
+  isEditableTarget,
+  isFocusWithin,
+  typedCombo
+} from '@/lib/keybinds/combo'
 import {
   composerFocusKeysAllowed,
   composerFocusSoftTypeChar,
@@ -122,6 +130,8 @@ import {
 } from '../chat/composer/focus'
 import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
+import { editVisiblePreview } from '../chat/right-rail/preview-edit-shortcut'
+import { handlePreviewScrollKey } from '../chat/right-rail/preview-scroll-keys'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
 import { openSession, promoteSessionToMain } from '../open-session'
 import {
@@ -146,6 +156,12 @@ function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolea
     return true
   }
 
+  // CodeMirror's built-in Mod-/ command comments the selected file lines: yield before the
+  // global `keybinds.openPanel` binding resolves.
+  if (codeEditorClaimsCombo(event.target, typedCombo(event, combo))) {
+    return true
+  }
+
   // An in-flight drag owns Escape (HADESK-169): yield so dnd-kit / drag-session cancels the drag
   // without also aborting a running turn (`composer.cancel`). The open subagent popover owns it the
   // same way, so its dismissal never also answers a pending approval.
@@ -165,7 +181,7 @@ function handlePreComboKey(event: KeyboardEvent): boolean {
     return false
   }
 
-  return handleSubagentPopoverScrollKey(event)
+  return handleSubagentPopoverScrollKey(event) || handlePreviewScrollKey(event)
 }
 
 export interface KeybindRuntimeDeps {
@@ -202,9 +218,13 @@ function hasWordEraseModifier(event: KeyboardEvent): boolean {
 
 /** The actions bound to `combo` that this window offers, or undefined when none. An action it does
  *  not offer (e.g. the statusbar toggle in the redesign) never claims its chord, so the key reaches
- *  the next action or the page untouched instead of being swallowed as a silent no-op. */
-function offeredActionsFor(combo: string): string[] | undefined {
-  const offered = $comboIndex.get().get(combo)?.filter(keybindActionAvailable)
+ *  the next action or the page untouched instead of being swallowed as a silent no-op. Nor does Edit
+ *  in a text field, where it never runs. */
+function offeredActionsFor(combo: string, target: EventTarget | null): string[] | undefined {
+  const offered = $comboIndex
+    .get()
+    .get(combo)
+    ?.filter(id => keybindActionAvailable(id) && !(id === 'view.editPreview' && isEditableTarget(target)))
 
   return offered?.length ? offered : undefined
 }
@@ -493,6 +513,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // invisibly.
     'view.findNext': findNextMatch,
     'view.findPrevious': findPreviousMatch,
+    'view.editPreview': editVisiblePreview,
 
     'appearance.toggleMode': () => setMode(resolvedMode === 'dark' ? 'light' : 'dark'),
 
@@ -782,7 +803,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      const actionIds = offeredActionsFor(combo)
+      const actionIds = offeredActionsFor(combo, event.target)
 
       // Unbound printable → type-to-focus. Bound chords (shift+n, …) win above.
       if (!actionIds) {

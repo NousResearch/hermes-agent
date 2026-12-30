@@ -1915,6 +1915,8 @@ export interface MemoryStatusResponse {
     available: boolean
     configured: boolean
     status: MemoryProviderStatus
+    /** Listed without loading it, so its readiness is not known yet; absent on older backends. */
+    not_loaded?: boolean
   }[]
   builtin_files: { memory: number; user: number }
   /** Write-approval records waiting for review; absent on older backends. */

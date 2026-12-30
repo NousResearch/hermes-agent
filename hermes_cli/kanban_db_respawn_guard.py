@@ -180,7 +180,7 @@ def _attempt_log_text(
         return ""
     try:
         log_mtime = _kb.worker_log_path(task_id, board=board).stat().st_mtime
-    except OSError:
+    except (OSError, ValueError):  # ValueError: the id names no log file
         return ""
     if log_mtime < run_started_at:
         return ""

@@ -329,16 +329,16 @@ _KANBAN_POLL_SECONDS = _LOOP_POLL_SECONDS = 5.0
 def _notif_release_turn(session: dict) -> None:
     with session["history_lock"]:
         session["running"] = False
-        session.pop("_notif_turn_claim", None)
+        session.pop("_turn_claim", None)
 
 
 def _notif_release_claim(session: dict, claim) -> None:
     """Release ``running`` only while it is still ``claim``'s: admission that refused (or a turn that ended) already
     released it, and a user prompt may own ``running`` since — clearing it would run two turns on one agent."""
     with session["history_lock"]:
-        if claim is not None and session.get("_notif_turn_claim") is claim:
+        if claim is not None and session.get("_turn_claim") is claim:
             session["running"] = False
-            session.pop("_notif_turn_claim", None)
+            session.pop("_turn_claim", None)
 
 
 def _notif_claim_turn(session: dict) -> bool:
@@ -349,7 +349,9 @@ def _notif_claim_turn(session: dict) -> bool:
         if not admitted or session.get("running") or session.get("_turn_cancel_requested"):
             return False
         session["running"] = True
-        session["_notif_turn_claim"] = object()  # this claim's identity; every release of it pops the token
+        # This claim's identity (the Stop cancels it); every release pops it. A synthesized turn: it owns none of
+        # the one-shots the user armed for their own next prompt.
+        session["_turn_claim"] = TurnClaim()  # ty: ignore[unresolved-reference]  # server globals
         return True
 
 
@@ -403,7 +405,7 @@ def _notif_refusal_backoff(session: dict) -> None:
 def _notif_submit(rid: str, sid: str, session: dict, text: str, what: str, **kwargs) -> bool:
     """Only the execution gate can acknowledge a claimed notification turn. Every caller claimed ``running`` just
     before, so the token read here is its own; nothing else can claim while ``running`` stays True."""
-    claim = session.get("_notif_turn_claim")
+    claim = session.get("_turn_claim")
     try:
         accepted = _run_prompt_submit(rid, sid, session, text, **kwargs)
         if accepted:
@@ -428,6 +430,8 @@ def _notif_slash_loop_tick(rid: str, sid: str, session: dict, mgr, wakeup: str) 
     tick completes immediately — unless the command resolves to a prompt (skill command etc.), which runs as a normal
     turn whose post-turn hook completes the tick."""
     _notif_release_turn(session)
+    with session["history_lock"]:
+        user_one_shots = TurnClaim.one_shot_marks(session)  # ty: ignore[unresolved-reference]  # server globals
     try:
         parts = wakeup.lstrip()[1:].split(None, 1)
         resp = _methods["command.dispatch"](
@@ -440,8 +444,13 @@ def _notif_slash_loop_tick(rid: str, sid: str, session: dict, mgr, wakeup: str) 
                 mgr.abandon_tick()
                 _publish_session_control_snapshot(sid, session)  # back to the countdown, not "running now"
                 return
+            with session["history_lock"]:
+                claim = session["_turn_claim"]
+                claim.loop_tick = mgr  # settled with the turn if it never starts
+                claim.own_one_shots(session, armed_before=user_one_shots)  # the command's own override, if any
             # Releases the claim on failure: the swallow below would otherwise leave the session busy for good.
-            _notif_submit(rid, sid, session, payload["message"], "loop wakeup send failed")
+            if not _notif_submit(rid, sid, session, payload["message"], "loop wakeup send failed"):
+                _notif_abandon_loop_tick(sid, session, mgr)  # refused or stopped: no reply answers the tick
             return
     except Exception:
         pass
@@ -493,7 +502,7 @@ def _maybe_fire_tui_heartbeat_tick(sid: str, session: dict) -> None:
         return  # not due, or the gateway poller owns the routed conversation — stays due there
     if not _notif_claim_turn(session):
         return  # busy — the tick coalesces to the next idle poll
-    claim = session.get("_notif_turn_claim")
+    claim = session.get("_turn_claim")
     if not (prompt := mgr.due_prompt()):
         _notif_release_turn(session)
         return
@@ -576,7 +585,7 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
         return  # not due, or the gateway's wakeup scanner owns the routed chat — stays due there
     if not _notif_claim_turn(session):
         return  # busy — stays due, next poll retries
-    claim = session.get("_notif_turn_claim")
+    claim = session.get("_turn_claim")
     if not (wakeup := mgr.fire_tick()):
         _notif_release_turn(session)
         return
@@ -587,6 +596,7 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
         if wakeup.lstrip().startswith("/"):
             _notif_slash_loop_tick(rid, sid, session, mgr, wakeup)
         else:
+            session["_turn_claim"].loop_tick = mgr  # a turn stopped before its body runs abandons the tick (_settle_unstarted_turn)
             _emit("message.start", sid)
             if not _run_prompt_submit(rid, sid, session, wakeup):
                 # Refused at admission (another surface owns the chat): no turn will settle this tick. Admission
@@ -989,7 +999,7 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
     from agent.subagents.background import claim_event_delivery, complete_event_delivery, release_event_delivery
     from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
     from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND, notice_presentation
-    turn_claim = session.get("_notif_turn_claim")
+    turn_claim = session.get("_turn_claim")
     try:
         claim = claim_event_delivery(evt, "tui-poller")
     except Exception as exc:  # shared ledger busy/unreadable: the durable row stays pending and replays

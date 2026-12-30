@@ -10,6 +10,8 @@ import time
 from contextlib import suppress
 from typing import Any, Optional
 
+from browser.session_lifecycle import cleanup_browser
+from terminal_backends.lifecycle import cleanup_vm
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.route_identity import normalize_route_base_url
@@ -179,7 +181,7 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
 class ClientLifecycleMixin:
     def _close_task_resources(self, task_id: str) -> None:
         """Release task resources without treating a shared environment as process ownership."""
-        from run_agent import _quietly, cleanup_browser, cleanup_vm
+        from run_agent import _quietly
 
         def kill_processes() -> None:
             from terminal_backends.process_registry import process_registry
@@ -1216,9 +1218,9 @@ class ClientLifecycleMixin:
         if self.api_mode in ("anthropic_messages", "bedrock_converse"):
             return
         from agent.auxiliary_client import _apply_user_default_headers as _merge_user_headers
-        merged = _merge_user_headers(self._client_kwargs.get("default_headers"))
-        if merged:
-            self._client_kwargs["default_headers"] = merged
+        kwargs = self._client_kwargs
+        if merged := _merge_user_headers(kwargs.get("default_headers"), kwargs.get("base_url")):
+            kwargs["default_headers"] = merged
 
     def _swap_credential(self, entry) -> bool:
         """Adopt *entry* as the live credential. Returns False, changing nothing, when the entry's

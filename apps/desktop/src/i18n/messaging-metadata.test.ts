@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 
-import { BUNDLED_LOCALES, TRANSLATIONS } from './catalog'
+import { BUNDLED_LOCALES } from './catalog'
+import { TEST_CATALOGS } from './catalogs.test-util'
 import { messagingMetadata } from './messaging-metadata'
 import reference from './messaging/ru.json'
 
@@ -18,7 +19,7 @@ it.each(BUNDLED_LOCALES.filter(locale => locale !== 'en'))('covers messaging met
         expect(target.trim(), key).toBeTruthy()
       } else {
         expect(target.help.trim(), key).toBeTruthy()
-        expect((target.label ?? TRANSLATIONS[locale].messaging.fieldCopy[key]?.label)?.trim(), key).toBeTruthy()
+        expect((target.label ?? TEST_CATALOGS[locale].messaging.fieldCopy[key]?.label)?.trim(), key).toBeTruthy()
       }
       for (const value of JSON.stringify(source).match(literals) ?? []) {
         expect(text, key).toContain(value)

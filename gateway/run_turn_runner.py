@@ -25,6 +25,7 @@ from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
 from agent.turn_facade_lease import STOPPED_BEFORE_START, STOPPED_BEFORE_START_EXIT
+from agent.turn_failure_copy import classify_turn_outcome
 from gateway.bot_peer_notices import reply_for_author
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -773,20 +774,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # A finite (`chat -q`) viewer answers clarify headless and prints only the final reply.
         agent.clarify_context_callback = (
             None if want_interim_messages or _finite_viewer_turn() else clarify_context_sink(self))
-        # Thinking between tool calls is independent of tool_progress mode (Mattermost opts in
-        # per platform so global scratch-text doesn't leak into threads).
-        agent.thinking_progress = ctx._thinking_enabled
-        if ctx.mute_notification_reply:
-            # Controls and operational event/step callbacks remain wired. These
-            # presentation callbacks are rebound on every next turn.
-            agent.tool_progress_callback = None
-            agent.tool_start_callback = None
-            agent.tool_complete_callback = None
-            # Keep diagnostic observers installed; concrete sinks veto display.
-            agent.stream_delta_callback = None
-            agent.interim_assistant_callback = None
-            agent.clarify_context_callback = None
-            agent.thinking_progress = False
+        # A muted (notification-only) turn's presentation is ``notification_turn``'s alone: it clears
+        # every presentation callback around ``run_conversation`` (``_run_conversation_with_approval``).
+        # Thinking between tool calls rides ``tool_progress_callback`` gated by ``ctx._thinking_enabled``.
         ctx.agent_holder[0] = agent  # interrupt support
         if self._approval_owner is not None:
             authority, owner_id, generation = self._approval_owner
@@ -1436,10 +1426,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # DIAGNOSTIC final_response — adopting it would seal the partial answer over with the
         # diagnostic AND suppress the gateway's own error delivery.
         _final_for_stream = None
-        if (
-            isinstance(result, dict) and not result.get("failed") and not result.get("interrupted")
-            and result.get("completed") is not False
-        ):
+        if classify_turn_outcome(result) == "complete":
             fr = result.get("final_response")
             # The stream shows what final shaping would: the author-aware presented text, never
             # runtime copy to a bot peer (#137027). ``result`` keeps the agent's own text.

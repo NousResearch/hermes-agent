@@ -335,7 +335,9 @@ async function checkComposerPickProvider(profile: string, current: () => boolean
   const scope = getComposerSelectionScope()
   // What the draft here will send: another window may have saved a different pick since.
   const pick = getNewChatModelSelection()
-  const removed = await pickedProviderRemoved({ connectionId: activeGatewayConnectionId() || 'local', profile }, pick)
+  // Without a connection id the machine is not known, and another one's answer must not drop this one's pick.
+  const connectionId = activeGatewayConnectionId()
+  const removed = connectionId !== null && (await pickedProviderRemoved({ connectionId, profile }, pick))
 
   const unchanged =
     current() &&

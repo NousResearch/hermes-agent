@@ -160,6 +160,18 @@ describe('a saved pick that can no longer run is let go (#171299)', () => {
     expect(getComposerModelSelection()).toEqual({ model: 'configured', provider: 'kept', source: 'default' })
   })
 
+  it('never asks this device about a pick made on a machine without a connection id', async () => {
+    const unnamed = { baseUrl: 'http://box:9119', mode: 'remote', profile: 'default' } as never
+    setPrimaryGatewayConnection(unnamed, 'default')
+    setConnection(unnamed)
+    saveComposerSelection(pick('mine', 'only-there'), null)
+
+    const { refreshCurrentModel } = controls(vi.fn())
+    await act(() => refreshCurrentModel())
+
+    expect(getNewChatModelSelection()).toEqual(pick('mine', 'only-there'))
+  })
+
   it('leaves an open new chat its own pick when another window saved the one that is gone', async () => {
     saveComposerSelection(pick('shown'), null)
 

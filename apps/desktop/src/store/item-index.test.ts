@@ -354,7 +354,7 @@ describe('item index', () => {
     getSessionMessages.mockImplementation(async (id: string) => ({
       session_id: id,
       messages: [
-        { role: 'assistant', content: '[PRIOR CONTEXT — for reference only] MEDIA:/work/stale.md', timestamp: 1 },
+        { _compressed_summary: true, role: 'assistant', content: 'MEDIA:/work/stale.md', timestamp: 1 },
         { role: 'assistant', content: 'MEDIA:/work/live.md', timestamp: 2 }
       ]
     }))
@@ -363,6 +363,9 @@ describe('item index', () => {
     expect(values()).toEqual([])
     await refreshItemIndex()
 
+    await refreshItemIndex()
+
+    // Rebuilt once: the second check trusts the rebuilt copy.
     expect(getSessionMessages.mock.calls.map(call => call[0])).toEqual(['a'])
     expect(values()).toEqual(['/work/live.md'])
   })

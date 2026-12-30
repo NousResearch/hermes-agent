@@ -1580,15 +1580,26 @@ telegram:
     "-1001234567890": |
       You are a research assistant. Focus on academic sources,
       citations, and concise synthesis.
-    "42":  |
+    "-1001234567890:42": |
       This topic is for creative writing feedback. Be warm and
       constructive.
+    "-1009876543210:42": |
+      This topic is for code review. Be direct and specific.
 ```
 
-Keys are chat IDs (groups/supergroups) or forum topic IDs. For forum groups, topic-level prompts override the group-level prompt:
+Keys are chat IDs (groups/supergroups), forum topics written as `"chat_id:topic_id"`, or bare topic IDs. Telegram topic IDs are unique only within one group, so use `"chat_id:topic_id"` when the bot is in several forum groups. Quote these keys. The General topic has ID `1`.
 
-- Message in topic `42` inside group `-1001234567890` → uses topic `42`'s prompt
-- Message in topic `99` (no explicit entry) → falls back to group `-1001234567890`'s prompt
+For a message in a topic, the first non-blank prompt wins:
+
+1. `"chat_id:topic_id"`: that topic in that group only
+2. `"topic_id"`: a topic with that ID in any group
+3. `"chat_id"`: the group's prompt
+
+With the example above:
+
+- Message in topic `42` inside group `-1001234567890` → uses the creative writing prompt
+- Message in topic `42` inside group `-1009876543210` → uses the code review prompt
+- Message in topic `99` inside group `-1001234567890` (no topic entry) → falls back to that group's prompt
 - Message in a group with no entry → no channel prompt applied
 
 Numeric YAML keys are automatically normalized to strings.

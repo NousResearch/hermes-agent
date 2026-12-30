@@ -33,7 +33,6 @@ function mount(initial: string) {
 
 const go = (to: string) => act(() => navigateTo(to))
 const close = () => act(() => void routing.closeOverlayToPreviousRoute())
-const closeBoard = () => act(() => void routing.closeContributedRoute())
 
 afterEach(cleanup)
 
@@ -90,10 +89,10 @@ describe('closing contributed routes', () => {
     go('/settings')
     close()
     expect(path).toBe('/kanban')
-    closeBoard()
+    close()
     expect(path).toBe('/conversation?panel=tools#item')
     go('/kanban')
-    closeBoard()
+    close()
     expect(path).toBe('/conversation?panel=tools#item')
   })
 
@@ -109,13 +108,13 @@ describe('closing contributed routes', () => {
     go('/previous-plugin')
     go('/kanban')
     unregisterPrevious()
-    closeBoard()
+    close()
     expect(path).toBe('/conversation')
   })
 
   it('returns home when launched directly', () => {
     mount('/kanban')
-    closeBoard()
+    close()
     expect(path).toBe('/')
   })
 
@@ -138,7 +137,7 @@ describe('closing contributed routes', () => {
         })
       }
     })
-    closeBoard()
+    close()
     expect(path).toBe('/')
   })
 })

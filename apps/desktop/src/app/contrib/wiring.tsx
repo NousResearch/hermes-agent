@@ -228,9 +228,8 @@ import { resolveTogglePinRow } from './wiring-routing'
 // the controller that assembles them.
 export { WiredPane } from './context'
 
-// Generic in-app route intents raised by toast recovery buttons (Open Keys,
-// Open Gateways, Maintenance …) fired from stores with no router context.
-function useRouteRequestNavigation(navigate: ReturnType<typeof useNavigate>): void {
+// Route intents from stores with no router context, and the resulting workspace page state.
+function useWorkspaceNavigation(navigate: ReturnType<typeof useNavigate>, pathname: string): void {
   const routeRequest = useStore($routeRequest)
   const routeRequestSeenRef = useRef(0)
 
@@ -243,6 +242,9 @@ function useRouteRequestNavigation(navigate: ReturnType<typeof useNavigate>): vo
     routeRequestSeenRef.current = routeRequest.seq
     navigate(routeRequest.path)
   }, [navigate, routeRequest])
+
+  // A page fronts the workspace pane even when a session tile was focused.
+  useEffect(() => syncWorkspaceRoute(pathname), [pathname])
 }
 
 /** The redesign's status bar: its toggle always, and the statusbar's data only while it is open (the
@@ -504,7 +506,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const gatewayState = useStore($gatewayState)
   const activeSessionId = useStore($activeSessionId)
   const currentCwd = useStore($currentCwd)
-  useRouteRequestNavigation(navigate)
+  useWorkspaceNavigation(navigate, location.pathname)
   useRecoveryRequestToasts()
   useEffect(() => preloadRailPagesInRedesign(), [])
 
@@ -536,19 +538,11 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     routedSessionIdRef.current = null
   }, [])
 
-  // Point the workspace at the route: the pane contribution re-registers
-  // headerVeto from $workspaceIsPage (so the main zone's tab bar stands down
-  // on pages), and a page route fronts the pane so it can't stay stuck behind
-  // a focused session tile.
-  useEffect(() => {
-    syncWorkspaceRoute(location.pathname)
-  }, [location.pathname])
   useSessionHistoryReplay(navigate)
 
   const {
     agentsOpen,
     chatOpen,
-    closeContributedRoute,
     closeOverlayToPreviousRoute,
     commandCenterInitialSection,
     commandCenterOpen,
@@ -1147,7 +1141,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // identity for the app's life (memoized surfaces don't re-render on churn)
   // while every handler still closes over the latest values.
   const nextActions: WiringActions = {
-    closeContributedRoute,
+    closeContributedRoute: closeOverlayToPreviousRoute,
     onAddContextRef: composer.addContextRefAttachment,
     onAddUrl: url => composer.addContextRefAttachment(`@url:${formatRefValue(url)}`, url),
     // The row menu reuses this verb on archived rows, so it restores there

@@ -143,7 +143,6 @@ export function useOverlayRouting() {
   return {
     agentsOpen,
     chatOpen,
-    closeContributedRoute: closeOverlayToPreviousRoute,
     closeOverlayToPreviousRoute,
     commandCenterInitialSection,
     commandCenterOpen,

@@ -2,6 +2,7 @@ import { CRON_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import type { AgentRouteOwner } from './data'
 import {
+  agentCapabilityHref,
   agentConnectionsHref,
   agentSettingsSearch,
   type AgentSettingsSection,
@@ -164,6 +165,14 @@ export function agentPageHref(owner: AgentRouteOwner, route: AgentPageRoute): st
   }
 
   return `${SETTINGS_ROUTE}?${query}`
+}
+
+/** Where this agent's plugins are updated. Classic has no agent page: its Settings link would open the plugins'
+ *  own settings, so it goes to Capabilities, scoped to the agent. */
+export function agentPluginUpdatesHref(owner: AgentRouteOwner, portal: boolean): string {
+  return portal
+    ? agentPageHref(owner, { collection: 'plugins', kind: 'collection' })
+    : agentCapabilityHref('plugins', owner)
 }
 
 function agentSettingsLegacyHref(owner: AgentRouteOwner, section: AgentSettingsSection): string {

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -15,6 +15,7 @@ import {
   loadAgentPlugins
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { $pluginUpdateReviews, reviewsFromRows, setPluginReviews } from '@/store/plugin-update-reviews'
 import type { SkillInfo } from '@/types/hermes'
 
 import { skillsQueryKey } from '../capabilities/skills/skills-data'
@@ -81,8 +82,10 @@ beforeEach(() => {
   $agentPluginsStatus.set('ready')
   $pluginRecords.set({})
   $pluginDecisions.set({})
+  $pluginUpdateReviews.set({})
   request.mockReset()
-  request.mockImplementation(async () => ({ plugins: [] }))
+  // The page reads its list on every visit: answer with whatever the test put in it.
+  request.mockImplementation(async () => ({ plugins: $agentPlugins.get() }))
   setToolsetEnabled.mockClear()
   uninstallDiskPlugin.mockClear()
   discoverRuntimePlugins.mockClear()
@@ -252,6 +255,64 @@ describe('PluginsCollection', () => {
 
     return screen.findByRole('menuitem', { name: 'Uninstall' })
   }
+
+  it('puts updates that wait for the person in their own first section, with the reason', () => {
+    const plugin = (name: string, more: Partial<AgentPluginRow> = {}): AgentPluginRow => ({
+      description: '',
+      key: name,
+      name,
+      source: 'git',
+      status: 'enabled',
+      version: '1',
+      ...more
+    })
+
+    const waiting = { update_available: true, update_target: '2.0.0' }
+    $agentPlugins.set([
+      plugin('settled'),
+      plugin('ordinary', { ...waiting, update_review_status: 'available' }),
+      plugin('widened', { ...waiting, update_review_detail: 'Adds hooks: on_tool_start.', update_review_status: 'needs_review' }),
+      plugin('too-new', { ...waiting, status: 'disabled', update_review_status: 'needs_hermes' })
+    ])
+    renderPlugins()
+
+    const section = (title: string) => screen.getByRole('heading', { name: title }).closest('section')!
+    const first = section('Updates waiting for you')
+
+    expect(screen.getAllByRole('heading')[0].textContent).toBe('Updates waiting for you')
+    expect(within(first).getAllByRole('switch')).toHaveLength(2)
+    expect(within(first).getByText('This update needs your review. Adds hooks: on_tool_start.')).toBeTruthy()
+    // Its Update button is the review; the one this Hermes is too old for offers none.
+    expect(within(first).getAllByRole('button', { name: 'Update to 2.0.0' })).toHaveLength(1)
+    expect(within(section('On')).getAllByRole('switch')).toHaveLength(2)
+    expect(screen.queryByRole('heading', { name: 'Off' })).toBeNull()
+  })
+
+  it('reads its list again on a later visit, and when a review turns up while it is open', async () => {
+    const notes: AgentPluginRow = { description: '', key: 'notes', name: 'notes', source: 'git', status: 'enabled', version: '1' }
+    const waiting = (target: string): AgentPluginRow => ({
+      ...notes,
+      update_available: true,
+      update_review_detail: `Adds tools in ${target}.`,
+      update_review_status: 'needs_review',
+      update_target: target
+    })
+
+    renderPlugins()
+    request.mockImplementation(async () => ({ plugins: [notes] }))
+    act(() => $agentPlugins.set([notes]))
+    await screen.findByText('notes')
+    cleanup()
+
+    // The shared list is still this agent's and still 'ready', but the update was refused since.
+    request.mockImplementation(async () => ({ plugins: [waiting('2.0.0')] }))
+    renderPlugins()
+    expect(await screen.findByText(/Adds tools in 2\.0\.0\./)).toBeTruthy()
+
+    request.mockImplementation(async () => ({ plugins: [waiting('3.0.0')] }))
+    act(() => setPluginReviews(owner, reviewsFromRows([waiting('3.0.0')])))
+    expect(await screen.findByRole('button', { name: 'Update to 3.0.0' })).toBeTruthy()
+  })
 
   it('says when the agent has another version of a package than the app runs, and switches only on request', async () => {
     const adoptDesktopHalf = vi.fn(async () => ({ published: ['/home/u/desktop-plugins/xpanel'], refused: [] }))
@@ -423,6 +484,7 @@ describe('PluginsCollection', () => {
   async function uninstall(name: string) {
     fireEvent.click(await openRowMenu(name))
     await waitFor(() => expect($confirmRequest.get()?.title).toContain(name))
+    request.mockClear() // the page's own read on arrival is not what an uninstall sends
     settleConfirm(true)
   }
 
@@ -500,7 +562,7 @@ describe('PluginsCollection', () => {
     await loadWorkbot([user('langfuse', 'Langfuse')])
     let finishRemove: (value: unknown) => void = () => undefined
     request.mockImplementation(async (_method, params) =>
-      params?.action === 'remove' ? new Promise(resolve => (finishRemove = resolve)) : { plugins: [] }
+      params?.action === 'remove' ? new Promise(resolve => (finishRemove = resolve)) : { plugins: $agentPlugins.get() }
     )
     const page = render(
       <MemoryRouter>

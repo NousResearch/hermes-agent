@@ -95,6 +95,13 @@ export const ruPluginsTab = {
   capabilitiesTitle: 'Возможности хоста',
   pinInspectionFailed: (pin, reason) => `Не удалось проверить коммит ${pin}: ${reason}`,
   pinInspectionMismatch: pin => `Коммит ${pin} не проверен. Повторите проверку перед установкой.`,
+  reviewTitle: (count: number) => `Обновления плагинов ждут вашей проверки: ${count}`,
+  reviewUpdates: 'Проверить обновления',
+  reviewLater: 'Позже',
+  reviewSection: 'Обновления, которые ждут вас',
+  reviewNeeded: 'Это обновление нужно проверить.',
+  reviewFailed: 'Не удалось применить это обновление автоматически.',
+  reviewNeedsHermes: 'Для этого обновления нужна более новая версия Hermes.',
   pageBlurb:
     'Плагин может расширять приложение, агента или оба сразу — у каждой части свой переключатель.',
   restartRequired: 'Нужен перезапуск',

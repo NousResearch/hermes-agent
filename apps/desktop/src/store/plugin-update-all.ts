@@ -2,6 +2,7 @@ import type { PluginsManageResult, PluginUpdateAllRow } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { type GatewayRequest, isCurrentAgentPluginRequest, loadAgentPlugins } from '@/store/agent-plugins'
+import { markPluginReviewsStale } from '@/store/plugin-update-reviews'
 
 /**
  * "Update all" and the auto-update switch of the Plugins tab, over `plugins.manage update_all` /
@@ -117,6 +118,9 @@ export async function setPluginAutoUpdate(
     'plugins.manage',
     scoped({ action: 'auto_update', enable }, profile)
   )
+
+  // What automatic updating refused is no longer waiting once it is off.
+  markPluginReviewsStale()
 
   if (generation === autoUpdateGeneration) {
     $pluginAutoUpdate.set({ ...toState(result, profile), ...(request.ownerKey ? { ownerKey: request.ownerKey } : {}) })

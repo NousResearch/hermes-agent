@@ -5155,6 +5155,8 @@ export interface AgentPluginRow {
   catalog_version?: string | null
   update_available?: boolean | null
   update_target?: string | null
+  update_review_status?: 'available' | 'needs_review' | 'needs_hermes' | 'held' | 'failed' | null
+  update_review_detail?: string | null
   pinned_sha?: string | null
   settings_schema?: PluginSettingField[] | null
   tools?: string[]

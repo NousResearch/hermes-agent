@@ -5,6 +5,13 @@ export const esPluginUpdate: PluginUpdateTranslations = {
   capabilitiesTitle: 'Capacidades del host',
   pinInspectionFailed: (pin, reason) => `No se pudo inspeccionar el commit ${pin}: ${reason}`,
   pinInspectionMismatch: pin => `El commit ${pin} no se ha inspeccionado. Reintenta la revisión antes de instalar.`,
+  reviewTitle: (count: number) => count === 1 ? 'Una actualización de plugin necesita tu revisión' : `${count} actualizaciones de plugins necesitan tu revisión`,
+  reviewUpdates: 'Revisar actualizaciones',
+  reviewLater: 'Más tarde',
+  reviewSection: 'Actualizaciones que te esperan',
+  reviewNeeded: 'Esta actualización necesita tu revisión.',
+  reviewFailed: 'Esta actualización no se pudo aplicar automáticamente.',
+  reviewNeedsHermes: 'Esta actualización necesita una versión más reciente de Hermes.',
   folderAccess: {
     title: 'Acceso a carpetas',
     hint: (name: string) =>

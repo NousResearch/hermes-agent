@@ -1704,7 +1704,7 @@ def _plugin_rows_in_snapshot() -> list[dict]:
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),
             **({"pinned_sha": sha} if (sha := pc.pinned_revision(name, ref_pins)) else {})})
-    return out
+    return _tools_mod("hermes_cli.plugins_cadence").with_update_review(out, ref_pins)
 
 
 # Latest ``on_plugin_loaded`` summaries by plugin name — the TUI server's own subscription, so an

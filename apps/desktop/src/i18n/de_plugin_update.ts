@@ -5,6 +5,13 @@ export const dePluginUpdate: PluginUpdateTranslations = {
   capabilitiesTitle: 'Host-Berechtigungen',
   pinInspectionFailed: (pin, reason) => `Commit ${pin} konnte nicht geprüft werden: ${reason}`,
   pinInspectionMismatch: pin => `Commit ${pin} wurde nicht geprüft. Wiederhole die Prüfung vor der Installation.`,
+  reviewTitle: (count: number) => count === 1 ? 'Ein Plugin-Update wartet auf deine Prüfung' : `${count} Plugin-Updates warten auf deine Prüfung`,
+  reviewUpdates: 'Updates prüfen',
+  reviewLater: 'Später',
+  reviewSection: 'Updates, die auf dich warten',
+  reviewNeeded: 'Dieses Update muss von dir geprüft werden.',
+  reviewFailed: 'Dieses Update konnte nicht automatisch angewendet werden.',
+  reviewNeedsHermes: 'Dieses Update braucht eine neuere Hermes-Version.',
   folderAccess: {
     title: 'Ordnerzugriff',
     hint: (name: string) => `${name} darf Dateien in diesen Ordnern lesen und ändern. Ein Widerruf gilt sofort.`,

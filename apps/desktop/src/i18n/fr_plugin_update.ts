@@ -5,6 +5,13 @@ export const frPluginUpdate: PluginUpdateTranslations = {
   capabilitiesTitle: 'Capacités de l’hôte',
   pinInspectionFailed: (pin, reason) => `Impossible d’inspecter le commit ${pin} : ${reason}`,
   pinInspectionMismatch: pin => `Le commit ${pin} n’a pas été inspecté. Relancez la vérification avant l’installation.`,
+  reviewTitle: (count: number) => count === 1 ? 'Une mise à jour de plugin attend votre validation' : `${count} mises à jour de plugins attendent votre validation`,
+  reviewUpdates: 'Examiner les mises à jour',
+  reviewLater: 'Plus tard',
+  reviewSection: 'Mises à jour en attente de votre validation',
+  reviewNeeded: 'Cette mise à jour attend votre validation.',
+  reviewFailed: 'Cette mise à jour n’a pas pu être appliquée automatiquement.',
+  reviewNeedsHermes: 'Cette mise à jour nécessite une version plus récente de Hermes.',
   folderAccess: {
     title: 'Accès aux dossiers',
     hint: (name: string) =>

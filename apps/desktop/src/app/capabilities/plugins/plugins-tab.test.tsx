@@ -24,6 +24,7 @@ import {
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { $notifications } from '@/store/notifications'
 import { $pluginInstallRequest, closePluginInstallRequest } from '@/store/plugin-install-request'
+import { $pluginReviewOwner, $pluginUpdateReviews, setPluginReviews } from '@/store/plugin-update-reviews'
 import { $connection, $gatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -198,6 +199,63 @@ describe('PluginsTab', () => {
     expect(screen.getByRole('switch', { name: 'Agent: omega' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'alpha', pressed: false }))
     expect(screen.getByRole('switch', { name: 'Agent: alpha' })).toBeTruthy()
+  })
+
+  it.each([false, true])('names the updates that wait for the person, with the reason (redesign: %s)', redesigned => {
+    const row = { description: '', source: 'git', status: 'enabled' as const, update_available: true, version: '1.0.0' }
+    $shellChoice.set(redesigned)
+    $agentPlugins.set([
+      { ...row, key: 'alpha', name: 'alpha', update_review_status: 'available', update_target: '1.1.0' },
+      {
+        ...row,
+        key: 'notes',
+        name: 'notes',
+        update_review_detail: 'Adds tools: search.',
+        update_review_status: 'needs_review',
+        update_target: '2.0.0'
+      }
+    ])
+    renderPlugins({ profile: 'workbot' })
+
+    const notice = within(screen.getByText('Updates waiting for you').closest<HTMLElement>('[role=status]')!)
+    expect(notice.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'notes This update needs your review. Adds tools: search.'
+    ])
+  })
+
+  it('says a plugin needs a newer Hermes in place of its Update button', () => {
+    $shellChoice.set(false)
+    $agentPlugins.set([
+      {
+        description: '',
+        key: 'demo-weather',
+        name: 'demo-weather',
+        source: 'git',
+        status: 'enabled',
+        update_available: true,
+        update_review_detail: 'needs Hermes >=2.0.0; this is 1.0.0',
+        update_review_status: 'needs_hermes',
+        update_target: '1.2.0',
+        version: '1.0.0'
+      }
+    ])
+    renderPlugins({ profile: 'workbot' })
+
+    expect(screen.queryByRole('button', { name: /^Update( to|$)/ })).toBeNull()
+    // Once above the list, once in the plugin's own details.
+    expect(screen.getAllByText(/needs Hermes >=2\.0\.0/)).toHaveLength(2)
+  })
+
+  it('reads the list again when a review turns up while the page is open', async () => {
+    const owner = { connectionId: 'local', profile: 'workbot' }
+    const lists = () => requestGateway.mock.calls.filter(([, params]) => params?.action === 'list').length
+    $pluginReviewOwner.set(owner)
+    renderPlugins({ profile: 'workbot' })
+    await waitFor(() => expect(lists()).toBe(1))
+    await act(async () => setPluginReviews(owner, [{ aliases: ['notes'], name: 'notes', revision: 'notes@b' }]))
+    expect(lists()).toBe(2)
+    $pluginReviewOwner.set(null)
+    $pluginUpdateReviews.set({})
   })
 
   it('renders declared server pills and the unavailable sentence under the description', () => {

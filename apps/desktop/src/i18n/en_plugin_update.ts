@@ -5,6 +5,13 @@ export const enPluginUpdate: PluginUpdateTranslations = {
   capabilitiesTitle: 'Host capabilities',
   pinInspectionFailed: (pin, reason) => `Could not inspect commit ${pin}: ${reason}`,
   pinInspectionMismatch: pin => `Commit ${pin} has not been inspected. Retry the review before installing.`,
+  reviewTitle: (count: number) => count === 1 ? 'A plugin update needs your review' : `${count} plugin updates need your review`,
+  reviewUpdates: 'Review updates',
+  reviewLater: 'Later',
+  reviewSection: 'Updates waiting for you',
+  reviewNeeded: 'This update needs your review.',
+  reviewFailed: 'This update could not be applied automatically.',
+  reviewNeedsHermes: 'This update needs a newer Hermes.',
   folderAccess: {
     title: 'Folder access',
     hint: (name: string) => `${name} can read and change files in these folders. Revoking takes effect at once.`,

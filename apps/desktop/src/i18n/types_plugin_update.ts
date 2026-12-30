@@ -30,6 +30,14 @@ export interface PluginUpdateTranslations {
   capabilitiesTitle: string
   pinInspectionFailed: (pin: string, reason: string) => string
   pinInspectionMismatch: (pin: string) => string
+  /** Updates automatic updating left to the person: the notifications tray, its reminder toast, the Plugins page. */
+  reviewTitle: (count: number) => string
+  reviewUpdates: string
+  reviewLater: string
+  reviewSection: string
+  reviewNeeded: string
+  reviewFailed: string
+  reviewNeedsHermes: string
   folderAccess: PluginFolderAccessTranslations
   leftoverAccess: PluginLeftoverAccessTranslations
   updateToPin: (sha: string) => string

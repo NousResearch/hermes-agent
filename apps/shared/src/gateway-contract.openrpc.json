@@ -5566,6 +5566,37 @@
             "default": null,
             "title": "Update Target"
           },
+          "update_review_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "available",
+                  "needs_review",
+                  "needs_hermes",
+                  "held",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Update Review Status"
+          },
+          "update_review_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Update Review Detail"
+          },
           "pinned_sha": {
             "anyOf": [
               {

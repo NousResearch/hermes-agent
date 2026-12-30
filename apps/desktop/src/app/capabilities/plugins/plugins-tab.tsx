@@ -81,6 +81,7 @@ import {
 } from './plugin-uninstall'
 import { runPluginUpdate, updateTargetLabel } from './plugin-update'
 import { checkPluginUpdates, PluginUpdateAllActions, updateAllPlugins } from './plugin-update-all'
+import { offersUpdate, PluginReviewNotice, PluginReviewReason, usePluginReviewToken } from './plugin-update-review'
 
 /** Deep-link anchor for a package row (`/capabilities?tab=plugins&plugin=<key>`).
  *  Accepts the agent key, the agent name, or the desktop record id. */
@@ -525,6 +526,7 @@ function PackageRow({
           <PackageSettingsButton pkg={pkg} scope={scope} />
         </div>
 
+        <PluginReviewReason row={agent} />
         <PluginFolderAccess name={pkg.name} plugin={desktop} />
 
         {/* The two halves. Desktop is app-level and reads the same whichever
@@ -561,7 +563,7 @@ function PackageRow({
         <HalfCell label={p.halfAgentIn(scopeLabel)} labelContent={scopeSelector}>
           {agent ? (
             <>
-              {agent.update_available && (
+              {offersUpdate(agent) && (
                 <Button
                   className="h-5 px-1.5 text-[0.65rem]"
                   disabled={busy}
@@ -940,11 +942,13 @@ export const PluginsTab = memo(function PluginsTab({
     [p, requestGateway.ownerKey, scope, t.commandCenter.restartGateway, triggerRestart]
   )
 
+  const reviews = usePluginReviewToken(owner, scope)
+
   useEffect(() => {
     if (gatewayState === 'open') {
       void loadAgentPlugins(requestGateway, scope)
     }
-  }, [requestGateway, scope, gatewayState])
+  }, [requestGateway, scope, gatewayState, reviews])
 
   // An agent's Plugins page splits the app's desktop plugins into their own
   // "Runs in the app" section (agent-catalog-sections.ts): they are app-wide,
@@ -1181,7 +1185,7 @@ export const PluginsTab = memo(function PluginsTab({
         : Boolean(desktop && desktopBusyId === desktop.id)
       const updateLabel = agent ? p.updateToPin(updateTargetLabel(agent)) : ''
 
-      return agent && agent.update_available ? (
+      return agent && offersUpdate(agent) ? (
         <Button
           aria-label={updateLabel}
           className={installedOnly ? undefined : 'whitespace-nowrap'}
@@ -1399,17 +1403,14 @@ export const PluginsTab = memo(function PluginsTab({
         />
       ) : null
 
-    if (!loadAlert && !restartAlert) {
-      return null
-    }
-
     return (
       <>
         {loadAlert}
         {restartAlert}
+        <PluginReviewNotice rows={agentRows} />
       </>
     )
-  }, [agentLayout, error, p.loadFailed, pendingRestartNames, requestGateway, restarting, scope, status, t.catalog.retry, triggerRestart])
+  }, [agentLayout, agentRows, error, p.loadFailed, pendingRestartNames, requestGateway, restarting, scope, status, t.catalog.retry, triggerRestart])
 
   return (
     <CatalogBrowser

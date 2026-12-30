@@ -67,6 +67,11 @@ export interface AgentPluginRow {
   update_available?: boolean
   /** Git installs: what the last update check found to move to (a commit or a feed version). */
   update_target?: string
+  /** Why the available update has not landed. `needs_review` / `failed`: automatic updating refused this very
+   *  update of this very install. Absent without an update and from an older backend. */
+  update_review_status?: 'available' | 'failed' | 'held' | 'needs_hermes' | 'needs_review' | null
+  /** The backend's own reason for that status. */
+  update_review_detail?: null | string
   /** Full commit SHA a `--ref` install is pinned to (custom sources; refuses `update`). */
   pinned_sha?: string
   /** The package folder also ships `desktop/plugin.js` (unified agent+desktop package). */

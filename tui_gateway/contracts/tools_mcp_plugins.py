@@ -8,6 +8,8 @@ Every ``mcp.servers.*``, ``mcp.catalog``, ``skills.manage`` and ``plugins.manage
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
@@ -772,6 +774,10 @@ class AgentPluginRow(Result):
     # git installs: what the last update check found to move to, a commit or a feed version
     # (``update_available`` is then True).
     update_target: str | None = None
+    # Why that update has not landed, only while ``update_available`` (``plugins_cadence.with_update_review``):
+    # ``needs_review`` / ``failed`` = the last auto-apply pass refused this very update of this very install.
+    update_review_status: Literal["available", "needs_review", "needs_hermes", "held", "failed"] | None = None
+    update_review_detail: str | None = None
     pinned_sha: str | None = None
     settings_schema: list[PluginSettingField] | None = None
     # Exact tool names this package's own code registered (native + its MCP servers' tools):

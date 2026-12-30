@@ -194,7 +194,7 @@ def _plain_registration_error(message: str) -> str:
     whole response body, so a server that answers with a web page put its markup in the terminal. The
     status keeps its standard phrase: ``humanize_oauth_registration_error`` reads 403 and 404 by it."""
     from agent.api_error_summary import html_page_title  # health: allow PLC0415 -- only a failed registration needs it
-    title = html_page_title(message)
+    title = html_page_title(mask_known.get()(message))
     if title is None:
         return message
     lead = message.split("<", 1)[0].strip()  # "Registration failed: <status>"

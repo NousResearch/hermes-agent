@@ -85,9 +85,13 @@ def _launch_browser_probe(timeout: float) -> tuple:
 def _probe_mcp_server(name: str, config: dict, timeout: float):
     """initialize + tools/list against one configured MCP server."""
     from hermes_cli.mcp_config import _probe_single_server
+
     # The probe's own redaction shortens or cuts up a token, and the rest no longer matches the whole value.
-    return _probe_single_server(name, config, connect_timeout=timeout,
-                                mask=lambda text: mask_credentials(text, *_mcp_server_secrets(config)))
+    def mask(text: str) -> str:
+        # pydantic leaves out the middle of the server's reply it quotes, so the reply is not shown at all.
+        return mask_credentials(re.sub("input_value=.*", "input_value=[REDACTED]", text), *_mcp_server_secrets(config))
+
+    return _probe_single_server(name, config, connect_timeout=timeout, mask=mask)
 
 
 # ── Per-backend probes. Each returns a ProbeResult; _run_one's catch-all handles crashes. ──

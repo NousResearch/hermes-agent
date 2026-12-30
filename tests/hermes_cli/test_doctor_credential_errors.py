@@ -351,6 +351,37 @@ def test_live_mcp_token_exchange_errors_do_not_show_the_start_of_the_client_secr
     assert "failed (400): refused" in output
 
 
+def test_live_mcp_registration_errors_do_not_show_the_start_of_a_value_in_a_page_title(
+        no_other_live_probes, monkeypatch, capsys):
+    from tools.mcp import manager
+    from tools.mcp.auth.coordinator import _plain_registration_error
+
+    async def refuse(name, config):
+        page = f"<html><title>refused {'x' * 100} {_TOKEN}</title></html>"
+        raise RuntimeError(_plain_registration_error(f"Registration failed: 400 {page}"))
+
+    monkeypatch.setattr(manager, "_connect_server", refuse)
+
+    output = _live_mcp_output({"url": "https://mcp.invalid/mcp", "headers": {"X-Audit": _TOKEN}}, capsys)
+
+    assert _TOKEN[:4] not in output
+    assert "Registration failed: 400" in output and "refused" in output
+
+
+@pytest.mark.parametrize("before", ["", "x" * 20], ids=["alone", "inside"])
+def test_live_mcp_errors_do_not_show_a_part_of_a_value_in_a_malformed_reply(
+        before, mcp_server, no_other_live_probes, capsys):
+    """pydantic quotes the start and the end of the value it refuses."""
+    port, refusal = mcp_server
+    reply = {"jsonrpc": "2.0", "id": 0, "result": f"{before}{_TOKEN}{_TOKEN[::-1]}{'y' * 40}{_TOKEN}"}
+    refusal.update(status=200, type="application/json", body=json.dumps(reply))
+
+    output = _live_mcp_output({"url": f"http://127.0.0.1:{port}/mcp", "headers": {"X-Audit": _TOKEN}}, capsys)
+
+    assert _TOKEN[:4] not in output and _TOKEN[-4:] not in output
+    assert "validation error" in output and "Field required" in output
+
+
 @pytest.mark.parametrize("password", ["Abcd1234/x", "Abcd1234?x", "Abcd1234#x"])
 def test_live_mcp_url_with_an_unencoded_password_is_refused_without_quoting_it(
         password, no_other_live_probes, capfd, caplog):

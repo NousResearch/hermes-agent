@@ -382,6 +382,22 @@ def test_live_mcp_errors_do_not_show_the_other_values_of_the_entry(
     assert "connection closed" in output
 
 
+def test_live_mcp_errors_do_not_show_the_end_of_a_value_a_local_server_prints(
+        no_other_live_probes, monkeypatch, tmp_path, capsys):
+    """The probe quotes the last 2000 characters of a local server's own output."""
+    monkeypatch.setattr("tools.mcp.models._MAX_INITIAL_CONNECT_RETRIES", 0)
+    server = tmp_path / "server.py"
+    server.write_text("import os, sys\n"
+                      "print(os.environ['AUDIT'] + 'x' * 1960, file=sys.stderr)\n"
+                      "print('giving up: no time zone', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
+
+    output = _live_mcp_output({"command": sys.executable, "args": [str(server)], "env": {"AUDIT": _TOKEN}}, capsys)
+
+    assert _TOKEN[-4:] not in output
+    assert "The server wrote:" in output and "giving up: no time zone" in output
+    assert "timed out" not in output  # the server's own words are not the reason
+
+
 @pytest.mark.parametrize("entry", [
     {"url": "https://mcp.invalid/mcp", "headers": {"Authorization": "Bearer ${AUDIT_UNSET_KEY}"}},
     {"url": "https://mcp.invalid/${AUDIT_UNSET_KEY}/mcp"},

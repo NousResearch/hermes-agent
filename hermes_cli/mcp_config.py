@@ -190,8 +190,9 @@ def _configured_secrets(config: Mapping[str, Any]) -> tuple[str, ...]:
     return _exact_forms(_Applied(named, MIN_KNOWN_SECRET_CHARS))
 
 
-def _server_output(server: Any, config: Mapping[str, Any]) -> str:
-    """The last lines a stdio server's own process printed, masked like every probe string; ``""`` for none."""
+def _server_output(server: Any, config: Mapping[str, Any], caller_mask: Callable[[str], str] = str) -> str:
+    """The last lines a stdio server's own process printed, masked like every probe string; ``""`` for none.
+    *caller_mask* sees the whole output first, before a line or length limit cuts it."""
     secrets = _configured_secrets(config)
 
     def mask(text: str) -> str:
@@ -199,7 +200,7 @@ def _server_output(server: Any, config: Mapping[str, Any]) -> str:
             text = text.replace(secret, "***")
         return redact_mcp_probe_text(text)
 
-    text = strip_ansi(server.stderr_tail()).strip()
+    text = caller_mask(strip_ansi(server.stderr_tail())).strip()
     lines = [line for line in hidden_tail(text, 2000, mask).splitlines() if line.strip()]
     return "\n".join(f"  {line}" for line in lines[-8:])
 
@@ -605,7 +606,7 @@ def _probe_single_server(
     if failure is None:
         return tools_found
     # Raised outside the handler: as its ``__context__`` the original would be quoted a second time.
-    redacted = _redact_probe_exception(failure, _server_output(claimed[0], config) if claimed else "", mask)
+    redacted = _redact_probe_exception(failure, _server_output(claimed[0], config, mask) if claimed else "", mask)
     with contextlib.suppress(Exception):
         redacted.interrupted = isinstance(failure, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
         redacted.failure_class = probe_failure_class(failure)

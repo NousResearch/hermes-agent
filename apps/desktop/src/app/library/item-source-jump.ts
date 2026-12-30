@@ -8,6 +8,7 @@ const GIVE_UP_MS = 20_000
 const RETRY_MS = 250
 /** A chat that just opened restores its own scroll position; the jump has held once it outlasts that. */
 const SETTLE_MS = 700
+const EDGE_PX = 32
 
 const pause = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms))
 
@@ -49,6 +50,20 @@ function inView(viewport: HTMLElement, element: Element | null): boolean {
   return box.bottom > frame.top && box.top < frame.bottom
 }
 
+/** Center the reply and highlight it. One too tall for that starts right under its request, which
+ *  stays pinned over the top of the transcript. */
+function showReply(viewport: HTMLElement, target: HTMLElement, request: HTMLElement | null): void {
+  const covered = (request && request !== target ? request.offsetHeight : 0) + EDGE_PX
+  const tall = target.offsetHeight > viewport.clientHeight - 2 * covered
+
+  target.style.scrollMarginTop = tall ? `${covered}px` : ''
+  jumpToReplyTarget(
+    { messageId: target.dataset.messageId ?? '', rowId: undefined },
+    target.closest('[data-slot="aui_thread-content"]'),
+    tall ? 'start' : 'center'
+  )
+}
+
 /** After the item's chat was opened: bring the reply that delivered it into view and highlight it,
  *  or the request when that reply is folded elsewhere. False when the chat never showed either. The
  *  user scrolling, clicking or typing meanwhile keeps the screen where they put it. */
@@ -69,17 +84,16 @@ export async function jumpToItemSource(sessionId: string, source: ItemSource): P
       const revealed = viewport && requestRow !== undefined ? await reveal(viewport, requestRow, signal) : false
 
       if (viewport && !signal.aborted) {
+        const request = revealed
+          ? viewport.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(revealed)}"]`)
+          : null
         const find = () =>
-          (replyRow !== undefined && viewport.querySelector(`[data-reply-row-id="${replyRow}"]`)) ||
-          (revealed ? viewport.querySelector(`[data-message-id="${CSS.escape(revealed)}"]`) : null)
-
+          (replyRow !== undefined && viewport.querySelector<HTMLElement>(`[data-reply-row-id="${replyRow}"]`)) ||
+          request
         const target = find()
 
         if (target) {
-          jumpToReplyTarget(
-            { messageId: target.getAttribute('data-message-id') ?? '', rowId: undefined },
-            target.closest('[data-slot="aui_thread-content"]')
-          )
+          showReply(viewport, target, request)
           await pause(SETTLE_MS)
 
           if (signal.aborted || inView(viewport, find())) {

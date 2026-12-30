@@ -46,7 +46,11 @@ function requestOf(message: SessionMessage): ChatMessage | undefined {
   )
 }
 
-const replyText = (message: ChatMessage) => chatMessageText(message).replace(MEDIA_LINK_RE, '').trim()
+const replyText = (message: ChatMessage) =>
+  chatMessageText(message)
+    .replace(MEDIA_LINK_RE, '')
+    .replace(/\n\s*\n/g, '\n\n')
+    .trim()
 
 /** The bubble that carries row `producer` of `turn`: its own, else the first one after it (a tool's
  *  result shows inside the reply that follows), else the turn's last. */

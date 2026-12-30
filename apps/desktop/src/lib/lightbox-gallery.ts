@@ -1,5 +1,6 @@
-/** Attribute every `ZoomableImage` stamps with the source its lightbox opens. */
+/** Every `ZoomableImage` stamps the source it opens and the instance that owns it. */
 export const LIGHTBOX_SRC_ATTR = 'data-lightbox-src'
+export const LIGHTBOX_OWNER_ATTR = 'data-lightbox-owner'
 
 /** Marks a container whose images form one lightbox gallery (a plugin's screenshots). */
 export const LIGHTBOX_GALLERY_ATTR = 'data-lightbox-gallery'
@@ -10,6 +11,25 @@ export interface LightboxNeighbors {
 }
 
 export const NO_LIGHTBOX_NEIGHBORS: LightboxNeighbors = { next: null, previous: null }
+
+/**
+ * A stable name for one thumbnail, so its own instance can be recognised
+ * after a transcript remount. The source alone cannot do that: the same
+ * picture can legitimately be shown in two panes, or twice in one pane, and a
+ * store keyed by source opened a viewer at every copy (#175935). The pane and
+ * the copy's position among that source survive React replacing the DOM nodes
+ * while a turn streams; a newly mounted copy refreshes the position if it
+ * shifted the still-mounted owner.
+ */
+export function lightboxOccurrence(anchor: HTMLElement, src: string): string | null {
+  const surface = anchor.closest<HTMLElement>('[data-chat-surface]')?.dataset.composerSurfaceId ?? ''
+  const copies = [...anchor.ownerDocument.querySelectorAll(`[${LIGHTBOX_SRC_ATTR}]`)].filter(
+    thumb => thumb.getAttribute(LIGHTBOX_SRC_ATTR) === src
+  )
+  const position = copies.indexOf(anchor)
+
+  return position < 0 ? null : JSON.stringify([surface, position])
+}
 
 function galleryThumbnails(anchor: Element | null): HTMLElement[] {
   const scope = anchor?.closest(`[${LIGHTBOX_GALLERY_ATTR}]`)
@@ -39,10 +59,12 @@ export function lightboxNeighbors(anchor: Element | null, currentSrc: string): L
 }
 
 /** Scroll the thumbnail for `src` into view, so closing the lightbox lands where the user stepped to. */
-export function revealLightboxThumbnail(anchor: Element | null, src: string): void {
+export function revealLightboxThumbnail(anchor: Element | null, src: string): HTMLElement | undefined {
   const thumb = galleryThumbnails(anchor).find(el => el.getAttribute(LIGHTBOX_SRC_ATTR) === src)
 
   if (typeof thumb?.scrollIntoView === 'function') {
     thumb.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
+
+  return thumb
 }

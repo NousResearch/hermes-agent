@@ -20,6 +20,7 @@ _POWERSHELL_WORD_RE = re.compile(r"(?i)(?:^[@$]?|[\\/\n])(?:powershell|pwsh)(?:\
 _FILE_OPTION_RE = re.compile(
     rf"(?i)(?:\s*[-/]{{1,2}}(?:(?:{_PS_NO_VALUE_SWITCH})(?=\s)|(?:{_PS_VALUE_OPTION})\s+\S+))*+"
     rf"\s*(?:[-/]{{1,2}}(?:{_ps_prefixes(('file', 1))})\s|[^\s-]\S*\.ps1\s[^;|&\n]*\Z)")
+_SUBSTITUTED_HEREDOC_RE = re.compile(r"\$\(\s*cat\s*<<[^\n]*\n")
 # PowerShell tokens. An unclosed comment or here-string runs to the end, as in PowerShell. The shell may have left the
 # backslash of `\$` and "\`" in place.
 _TOKEN_RE = re.compile(r"""
@@ -27,7 +28,7 @@ _TOKEN_RE = re.compile(r"""
         | '[^']*+(?:''[^']*+)*' | "(?:[^"`]++|`(?s:.)|"")*")
     | (?P<blank>[^\S\n]+ | \\?`\r?\n | <\#(?s:.*?)(?:\#>|\Z) | (?<![^\s(){},;|&])\#[^\n]*)
     | (?P<variable>\\?\$(?:\{[^}\n]{1,100}\}|[\w:?^$]+))
-    | (?P<open>(?P<call>(?:\??\.|::)\w+|(?i:new-object\s+(?:-typename\s+)?[\w.]+\s*(?:-argumentlist\s+)?))?(?:\\?\$|@)?[(\[{])
+    | (?P<open>(?P<call>(?:\??\.|::)\w+|(?i:new-object[^\S\n]+(?:-typename[^\S\n]+)?[\w.]+[^\S\n]*(?:-argumentlist[^\S\n]+)?))?(?:\\?\$|@)?[(\[{])
     | (?P<close>[)\]}])
     | (?P<member>(?:\??\.|::)\w*)
     | (?P<comma>,)
@@ -99,10 +100,13 @@ def _powershell_scripts(command: str):
 
     def arguments(start: int) -> str:
         segment = _shell_command_segment(command, start)
-        # The backslash of a continued line may end the segment. shlex cannot read the quotes of a `"$(cat <<'EOF'`
-        # argument when its body has an apostrophe: the script then starts inside the substitution.
+        # shlex takes the quotes in the body of a `"$(cat <<'EOF'` argument for the shell's: that script is read as is.
+        substituted = _SUBSTITUTED_HEREDOC_RE.search(segment)
+        if substituted:
+            return segment[substituted.end():]
+        # The backslash of a continued line may end the segment. Without tokens the script starts at the first quote.
         tokens = _shell_segment_tokens(segment, 0) or _shell_segment_tokens(segment.rstrip("\\"), 0)
-        return " ".join(tokens[1:]) if tokens else segment.partition("$(")[2] or segment
+        return " ".join(tokens[1:]) if tokens else re.split("[\"']", segment, maxsplit=1)[-1]
 
     # Text that `cat` only writes out is no command.
     command = mask_heredoc_bodies_for_shell_scan(command, code_consumers=False)

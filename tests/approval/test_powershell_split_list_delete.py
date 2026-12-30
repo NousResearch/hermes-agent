@@ -99,12 +99,15 @@ def _delete_over(items):
     r"""pwsh -c "Remove-Item -Recurse -f @('C:\a', $env:LOCALAPPDATA + '\b')" """,
     _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'").replace("$p =", "dir C:\\x[1\n$p =", 1),
     r"""pwsh -c '$dirs.ForEach{ Remove-Item "C:\a", $_ + "\b" }'""",
+    "pwsh -c '$o = New-Object Foo\n@(\"C:\\a\", $env:LOCALAPPDATA + \"\\b\") | Remove-Item -Recurse'",
     # The command starts or ends on a continued line.
     "cd /tmp && \\\n" + _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'"),
     _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'") + " \\\n && echo ok",
     _delete_over(r"'C:\a', $env:LOCALAPPDATA + '\b'").replace("pwsh", '"$PWSH"', 1),
     # The script is a substituted heredoc whose body has an apostrophe, or comes in on stdin.
     "pwsh -c \"$(cat <<'EOF'\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nrm $p\nWrite-Host \"Couldn't\"\nEOF\n)\"",
+    "pwsh -c \"$(cat <<'EOF'\nWrite-Host \"Can't\"\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nrm $p\nWrite-Host \"Don't\"\nEOF\n)\"",
+    r'''pwsh -c "\$p = 'C:\a', \$env:LOCALAPPDATA + '\b'; rm \$p; echo $(basename "it's")" ''',
     "pwsh -NoProfile -Command - <<'EOF'\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nRemove-Item $p -Recurse\nEOF",
     "pwsh -NoProfile -Command - <<EOF\n\\$p = 'C:\\a', \\$env:LOCALAPPDATA + '\\b'\nRemove-Item \\$p -Recurse\nEOF",
     "cat <<'EOF' | pwsh -NoProfile -Command -\n$p = 'C:\\a', $env:LOCALAPPDATA + '\\b'\nRemove-Item $p -Recurse\nEOF",

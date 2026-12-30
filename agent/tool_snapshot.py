@@ -18,7 +18,7 @@ from agent.memory_manager_tools import (
     registry_reservation_sets,
 )
 from hermes_cli import left_core_migration, mcp_startup, plugins
-from tools.toolsets import CLIENT_SURFACE_TOOLSETS, is_parked_mcp_tool_selected
+from tools.toolsets import CLIENT_SURFACE_TOOLSETS
 from tools.user_device.schema import apply_device_parameter, is_device_computer_use
 
 logger = logging.getLogger("tools.mcp.client")
@@ -61,13 +61,12 @@ def _agent_tool_defs(agent) -> list:
     return list(getattr(agent, "tools", None) or [])
 
 
-def _down_mcp_tools() -> dict[str, str]:
-    """``{tool: server}`` of MCP servers that are down for now. An open chat keeps these tools: a call answers that the
-    server is unreachable and wakes it, and tools[] does not move twice for one outage."""
-    if "tools.mcp.manager" not in sys.modules:
-        return {}
-    from tools.mcp.manager import parked_mcp_tools  # health: allow PLC0415 -- startup cost: only once MCP is in use
-    return parked_mcp_tools()
+def _down_mcp_tools(names) -> dict[str, str]:
+    """``{tool: server}`` for those of *names* whose MCP server is down for now. An open chat keeps these tools: a call
+    answers that the server is unreachable and wakes it, and tools[] does not move twice for one outage."""
+    # Not imported: no MCP in this process, or a manager from before an update that cannot tell.
+    lookup = getattr(sys.modules.get("tools.mcp.manager"), "lookup_parked_mcp_tool", None)
+    return {name: server for name in names if (server := lookup(name))} if lookup else {}
 
 
 def agent_tool_names(agent) -> list:
@@ -292,7 +291,7 @@ def refresh_agent_mcp_tools(
     if preserve_prefix:
         try:
             prefix_registered = {entry.name for entry in registry.get_all_entries()}
-            prefix_registered |= _down_mcp_tools().keys()
+            prefix_registered |= _down_mcp_tools(set(agent_tool_names(agent)) - prefix_registered).keys()
         except Exception:
             pass  # fail open to the plain rebuild
     else:
@@ -634,16 +633,19 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     from tools.registry import registry
     fresh_defs = _agent_tool_defs(agent)
     fresh = {_def_name(t): t for t in fresh_defs}
-    down = _down_mcp_tools()
-    registered_names = {entry.name for entry in registry.get_all_entries()} | down.keys()
+    registered_names = {entry.name for entry in registry.get_all_entries()}
+    down = _down_mcp_tools({_def_name(d) for d in pinned_defs} - registered_names)
+    registered_names |= down.keys()
     # Desktop can attach or detach without changing the registry or toolset selection.
     # Follow the fresh surface for device-backed computer_use in both directions.
     carried = {_def_name(d) for d in pinned_defs if _def_name(d) not in fresh
                and _def_name(d) in registered_names and not is_device_computer_use(d)}
-    if carried:
-        carried &= _config_permitted_names(agent) | {
-            name for name in carried & down.keys() if is_parked_mcp_tool_selected(
-                name, down[name], getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None))}
+    parked = carried & down.keys()
+    carried &= _config_permitted_names(agent) if carried else set()
+    if parked:
+        from tools.toolsets import is_parked_mcp_tool_selected  # health: allow PLC0415 -- new in an update: old workers
+        carried |= {name for name in parked if is_parked_mcp_tool_selected(
+            name, down[name], getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None))}
     pinned_here, held = _pin_restore_held(agent, registered_names)
     if same_code:
         held |= joined_surface_names(agent)

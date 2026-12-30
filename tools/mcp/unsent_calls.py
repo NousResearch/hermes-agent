@@ -5,10 +5,15 @@ Separate from ``errors`` and ``runtime``: a process that outlives ``hermes updat
 loads ``handlers`` from the new files, so a name added to them would fail its next MCP call.
 """
 
+import time
 from typing import Any
 
 # Value recorded among a call's HTTP statuses (``errors._TOOL_CALL_STATUSES``): no server can have acted on it.
 RPC_NOT_SENT = 0
+
+# How long a call may wait for a server the last call already found down: enough for one that is back up.
+KNOWN_DOWN_WAIT_SEC = 1.0
+_REFUSED_WAKE_INTERVAL_SEC = 5.0
 
 UNREACHABLE_MSG = (
     "Failed: MCP server '{s}' is unreachable. The call was not sent and nothing ran there. Hermes is reconnecting "
@@ -34,3 +39,15 @@ def request_reconnect(server: Any, failed_session: Any) -> None:
     loop = _loop._store.loop
     if loop is not None and loop.is_running():
         loop.call_soon_threadsafe(reconnect)
+
+
+def wake_while_refused(server: Any) -> None:
+    """While the breaker refuses calls, let one look whether *server* is back: a reconnect that succeeds closes the
+    breaker. Spaced out, so a model that keeps calling does not start a crashing local server over and over."""
+    from tools.mcp import runtime as _loop  # health: allow PLC0415 -- runtime imports errors, which imports this
+
+    now = time.monotonic()
+    if server.session is None and now - getattr(server, "_refused_wake_at", -_REFUSED_WAKE_INTERVAL_SEC) \
+            >= _REFUSED_WAKE_INTERVAL_SEC:
+        server._refused_wake_at = now
+        _loop._wake_if_disconnected(server)

@@ -241,8 +241,9 @@ _AGENT_JOB_NICE = 10
 def agent_job_prefix(command: str = "", *, program: str = "") -> list[str]:
     """argv prefix running an agent's own command (terminal, execute_code, cron script) at a lower
     CPU priority than the Hermes process that started it, so a busy build cannot keep that process
-    from answering chats. It is a share, not a cap: an idle core is still used in full. On Linux the
-    command is also the first to be killed when memory runs out (``unscoped_oom_prefix``).
+    from answering chats. It is a share, not a cap: an idle core is still used in full. Where no systemd
+    runs the machine (a container) the command is also the first to be killed when memory runs out
+    (``unscoped_oom_prefix``).
 
     ``nice`` and ``choom`` exec in place (same pid, exit code, stdio) and the whole process tree inherits it.
     Not ``preexec_fn``, unsafe in a threaded process. Not ``SCHED_IDLE``: a job holding the

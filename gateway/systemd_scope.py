@@ -59,6 +59,10 @@ _SERVER_OOM_SCORE_ADJ = 200
 _OOM_PREFERENCE_PREFIX: list[str] = []
 # The same prefix for a command that gets no scope; None until ``unscoped_oom_prefix`` has an answer.
 _unscoped_oom_prefix: Optional[list[str]] = None
+# It exists where systemd runs the machine (``sd_booted``). Every process is then in a unit, and a unit
+# other than a container's (``Delegate=yes``) or a login session's stops as a whole after one OOM kill
+# (``OOMPolicy=stop``): a command marked to die first would take the gateway or a terminal tab with it.
+_SYSTEMD_RUNTIME_DIR = "/run/systemd/system"
 _UNSCOPED_OOM_LOCK = threading.Lock()
 _UNSCOPED_OOM_CHECK_SECONDS = 3
 _UNSCOPED_OOM_RETRY_SECONDS = 60
@@ -83,12 +87,13 @@ def drop_inherited_oom_preference() -> None:
 
 
 def unscoped_oom_prefix() -> list[str]:
-    """argv prefix that raises a command's OOM score where it gets no scope of its own (container,
-    s6, CLI): the kernel then kills the command, not the larger gateway. Set before the command
-    starts, so it cannot allocate first. Empty off Linux and where ``choom`` is missing or refused:
-    it would exit without running the command."""
+    """argv prefix that raises a command's OOM score where no systemd runs the machine (a container):
+    the kernel then kills the command, not the larger gateway. Set before the command starts, so it
+    cannot allocate first. Empty off Linux, on a systemd machine (there only a command in its own
+    scope is marked, ``_OOM_PREFERENCE_PREFIX``) and where ``choom`` is missing or refused: it would
+    exit without running the command."""
     global _unscoped_oom_prefix
-    if not _IS_LINUX:
+    if not _IS_LINUX or os.path.isdir(_SYSTEMD_RUNTIME_DIR):
         return []
     with _UNSCOPED_OOM_LOCK:
         if _unscoped_oom_prefix is None and time.monotonic() >= _unscoped_oom_retry_at:

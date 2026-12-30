@@ -1,6 +1,7 @@
 """When memory runs out, the kernel kills a command an agent runs before the Hermes process that
-started it, without a systemd scope (container, s6, CLI) too. At an equal score it picks the largest
-process, which is often the gateway with every chat in it."""
+started it, also where no systemd runs the machine (a container). At an equal score it picks the
+largest process, which is often the gateway with every chat in it. On a systemd machine only a
+command in its own scope gets the mark: a unit's default is to stop as a whole after one such kill."""
 
 import os
 import re
@@ -27,10 +28,12 @@ needs_choom = pytest.mark.skipif(shutil.which("choom") is None, reason="choom (u
 
 
 @pytest.fixture
-def real_check(monkeypatch):
-    """Let ``unscoped_oom_prefix`` look for ``choom`` itself, with nothing remembered."""
+def real_check(tmp_path, monkeypatch):
+    """Let ``unscoped_oom_prefix`` look for ``choom`` itself, with nothing remembered, as on a
+    machine that systemd does not run (the test host usually is one that it does run)."""
     from gateway import systemd_scope
 
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_RUNTIME_DIR", str(tmp_path / "no-systemd"), raising=False)
     monkeypatch.setattr(systemd_scope, "_unscoped_oom_prefix", None, raising=False)
     monkeypatch.setattr(systemd_scope, "_unscoped_oom_retry_at", 0.0, raising=False)
     monkeypatch.setattr(systemd_scope, "_scope_degraded_warned", set())
@@ -75,6 +78,29 @@ def test_agent_command_is_killed_before_hermes(run, own_score, tmp_path, monkeyp
     found = re.search(r"OOM=(-?\d+)", run(SHOW, tmp_path, monkeypatch))
     assert found and int(found[1]) == 1000
     assert int(SCORE.read_text(encoding="utf-8")) == own_score
+
+
+@pytest.mark.parametrize(
+    "run", [_foreground, _background, _background_pty, _cron_script, _code_kernel, _file_search])
+@needs_choom
+def test_agent_command_in_a_systemd_unit_is_not_marked(run, own_score, tmp_path, monkeypatch):
+    """The kernel would pick the marked command first, also when another program used the memory,
+    and systemd would then stop the unit that holds it: the gateway, or a terminal tab."""
+    from gateway import systemd_scope
+
+    (tmp_path / "systemd").mkdir()
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_RUNTIME_DIR", str(tmp_path / "systemd"), raising=False)
+    found = re.search(r"OOM=(-?\d+)", run(SHOW, tmp_path, monkeypatch))
+    assert found and int(found[1]) == own_score
+
+
+@needs_choom
+@pytest.mark.skipif(not os.path.isdir("/run/systemd/system"), reason="systemd does not run this machine")
+def test_the_machine_that_systemd_runs_is_recognised(monkeypatch):
+    from gateway import systemd_scope
+
+    monkeypatch.setattr(systemd_scope, "_unscoped_oom_prefix", None, raising=False)
+    assert systemd_scope.unscoped_oom_prefix() == []
 
 
 @pytest.mark.spawns_gateway_lookalike  # a stub named hermes that prints its score and exits

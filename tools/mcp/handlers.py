@@ -200,6 +200,8 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
             if write_reply_lost(failed.exc) or (
                     reconnected and not _is_auth_error(failed.exc) and not swallowed_401()):
                 raise
+    if outage := get_manager().metadata_outage(server_name):  # the sign-in is fine: a new one would not help
+        raise _RetryFailed(outage) from exc
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
     return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
                    needs_reauth=True, server=server_name)

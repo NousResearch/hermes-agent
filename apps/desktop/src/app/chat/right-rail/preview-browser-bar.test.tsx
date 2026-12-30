@@ -319,3 +319,34 @@ describe('browser bar close control', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('page zoom', () => {
+  const change = vi.fn()
+
+  it('shows the percent as a reset button only when the page is not at 100%', () => {
+    $shellChoice.set(true)
+    const view = render(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 100 }} />)
+
+    expect(screen.queryByRole('button', { name: /Reset zoom/ })).toBeNull()
+
+    view.rerender(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 125 }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom (125%)' }))
+
+    expect(change).toHaveBeenCalledWith('zoom-reset')
+  })
+
+  it('steps from the more-actions menu, which has no zoom row without a page zoom', async () => {
+    $shellChoice.set(true)
+    const view = render(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 100 }} />)
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Zoom in' }))
+
+    expect(change).toHaveBeenCalledWith('zoom-in')
+    // Stays open for the next step.
+    expect(screen.getByRole('menuitem', { name: 'Zoom out' })).toBeTruthy()
+
+    view.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(screen.queryByRole('menuitem', { name: 'Zoom in' })).toBeNull()
+  })
+})

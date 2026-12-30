@@ -7,7 +7,7 @@ active set, so the reply vanished from the surface on next render while its
 content stayed on disk.
 
 The built-in compressor keeps the latest visible reply in the tail
-(``_ensure_last_assistant_message_in_tail``), but plugin engines (e.g. LCM)
+(``plan_compaction_cut``'s assistant anchor), but plugin engines (e.g. LCM)
 implement their own ``compress()`` without that guard — and nothing enforces
 the invariant at the durable commit layer. ``compress_context`` is the one
 choke point every engine and every path (threshold preflight, engine

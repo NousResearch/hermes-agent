@@ -204,10 +204,11 @@ export function PromptZone({
     )
   }
 
+  // Credential cards are keyed by request: text typed for one must not be left in the card that replaces it.
   if (overlay.sudo) {
     return (
       <PromptCell cols={cols} id="sudo">
-        <SudoPrompt cols={cols} onSubmit={onSudoSubmit} t={theme} />
+        <SudoPrompt cols={cols} key={overlay.sudo.requestId} onSubmit={onSudoSubmit} t={theme} />
       </PromptCell>
     )
   }
@@ -218,6 +219,7 @@ export function PromptZone({
         <SecretPrompt
           cols={cols}
           envVar={overlay.secret.envVar}
+          key={overlay.secret.requestId}
           onSubmit={onSecretSubmit}
           prompt={overlay.secret.prompt}
           t={theme}
@@ -232,6 +234,7 @@ export function PromptZone({
         <VaultUnlockPrompt
           cols={cols}
           displayName={overlay.vaultUnlock.displayName}
+          key={overlay.vaultUnlock.requestId}
           onSubmit={onVaultUnlockSubmit}
           t={theme}
         />
@@ -244,6 +247,7 @@ export function PromptZone({
       <PromptCell cols={cols} id="vault-save-login">
         <VaultSaveLoginPrompt
           cols={cols}
+          key={overlay.vaultSaveLogin.requestId}
           onReady={onVaultSaveLoginSubmit}
           site={overlay.vaultSaveLogin.site}
           t={theme}
@@ -258,6 +262,7 @@ export function PromptZone({
         <VaultCodePrompt
           cols={cols}
           hint={overlay.vaultCode.hint}
+          key={overlay.vaultCode.requestId}
           onSubmit={onVaultCodeSubmit}
           site={overlay.vaultCode.site}
           t={theme}

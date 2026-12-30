@@ -163,6 +163,21 @@ def _extract_reasoning_stats(messages: list[dict[str, Any]]) -> dict[str, int]:
     }
 
 
+def _reasoning_config_is_disabled(reasoning_config: Any) -> bool:
+    """True when *reasoning_config* explicitly turns reasoning off.
+
+    Both spellings the CLI produces count: ``{"enabled": False}`` (the canonical
+    parsed form) and ``effort="none"`` (``--reasoning_disabled`` /
+    ``--reasoning_effort=none``). Anything else — unset, malformed, or an
+    enabled level — leaves reasoning expected.
+    """
+    if not isinstance(reasoning_config, dict):
+        return False
+    if reasoning_config.get("enabled") is False:
+        return True
+    return str(reasoning_config.get("effort") or "").strip().lower() == "none"
+
+
 def _failure_result(prompt_index: int, batch_num: int, error: str) -> dict[str, Any]:
     """Result dict for a prompt that produced no trajectory."""
     return {
@@ -333,13 +348,18 @@ def _process_batch_worker(args: tuple) -> dict[str, Any]:
     batch_reasoning_stats = dict.fromkeys(_REASONING_KEYS, 0)
     completed_in_batch = []
     discarded_no_reasoning = 0
+    # The no-reasoning filter drops samples from runs that were supposed to
+    # reason. When the user explicitly disabled reasoning, zero reasoning is
+    # the requested outcome — filtering would pay for every call and then
+    # discard every sample (#179572).
+    reasoning_filter_applies = not _reasoning_config_is_disabled(config.get("reasoning_config"))
 
     for prompt_index, prompt_data in prompts_to_process:
         result = _process_single_prompt(prompt_index, prompt_data, batch_num, config)
 
         if result["success"] and result["trajectory"]:
             reasoning = result.get("reasoning_stats", {})
-            if not reasoning.get("has_any_reasoning", True):
+            if reasoning_filter_applies and not reasoning.get("has_any_reasoning", True):
                 print(f"   🚫 Prompt {prompt_index} discarded (no reasoning in any turn)")
                 discarded_no_reasoning += 1
                 completed_in_batch.append(prompt_index)
@@ -801,6 +821,13 @@ class BatchRunner:
             print("   No assistant turns recorded.")
         if total_discarded > 0:
             print(f"   🚫 Samples discarded (zero reasoning): {total_discarded:,}")
+        if total_discarded > 0 and kept == 0:
+            print(
+                "   ⚠️  No trajectories were kept, but samples were discarded for having no reasoning. "
+                "If the model does not return reasoning, re-run with --reasoning_disabled or "
+                "--reasoning_effort=none to keep its samples, or use a reasoning model. Discarded "
+                "prompts are marked completed for --resume, so use a new --run_name to re-run them."
+            )
         print(f"\n💾 Results saved to: {self.output_dir}")
         print("   - Trajectories: trajectories.jsonl (combined)")
         print("   - Individual batches: batch_*.jsonl (for debugging)")

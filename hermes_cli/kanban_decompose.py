@@ -189,7 +189,7 @@ def _normalize_assignee_choice(assignee: object, *, default_assignee: str, valid
     left unassigned."""
     if not isinstance(assignee, str) or not assignee.strip():
         return default_assignee
-    chosen = assignee.strip()
+    chosen = profiles_mod.normalize_profile_name(assignee)
     return chosen if chosen in valid_names else default_assignee
 
 
@@ -258,7 +258,8 @@ def _clean_children(task_id: str, raw_tasks: list, routing: _Routing) -> tuple[l
         chosen = _normalize_assignee_choice(
             assignee, default_assignee=routing.default_assignee, valid_names=routing.valid_names,
         )
-        if isinstance(assignee, str) and assignee.strip() and assignee.strip() not in routing.valid_names:
+        if (isinstance(assignee, str) and assignee.strip()
+                and profiles_mod.normalize_profile_name(assignee) not in routing.valid_names):
             logger.info(
                 "decompose: task %s child %d picked unknown assignee %r — "
                 "routing to default_assignee %r",

@@ -1,0 +1,50 @@
+name: meze
+title: MEZE
+repo: https://github.com/benfirad/meze
+sha: 5295a5e76e00fbd253f126365f2ca0df7c44c98b
+version: "1.0.0"
+description: >-
+  Sub-second 3-Tailed Kitsune 3D voice and desktop operator for macOS, Hermes Desktop, and Home Assistant
+  voice satellites, with a hot-swappable Multi-AI Control Panel (Gemini 3.8 Live native duplex audio plus
+  Claude, OpenAI, Mistral, OpenRouter, and local Ollama), AXUIElement + Apple Vision Neural Engine OCR,
+  double-locked PrivacyShield, E.D.I.T.H. safety confirmations, zero-token deterministic macros, and a
+  Self-Healing incident ledger. Disclosure: when `hermes meze start` is run by the user, it binds an
+  aiohttp HTTP/WebSocket hub on 127.0.0.1:8792 by default (non-loopback `--lan` automatically requires a
+  generated bearer token); optional macOS native 3D HUD (`hermes meze build`) compiles local Swift source
+  and runs a loopback-only Skydive helper on 127.0.0.1:8795. Live voice, optional ROI screen frames
+  (filtered through PrivacyShield), and chat turns are sent to Google's Gemini API
+  (generativelanguage.googleapis.com) using GEMINI_API_KEY, or to whichever provider the user selects in
+  the Multi-AI Control Panel (api.anthropic.com, api.openai.com, api.mistral.ai, openrouter.ai,
+  127.0.0.1:11434 for Ollama, or a user-configured Home Assistant URL). All API keys are read exclusively
+  via Hermes's scoped `agent.secret_scope.get_secret` and never written to disk; UI click/keyboard
+  automation is disabled by default (`enable_ui_automation: false`). Stores macros, non-secret AI
+  preferences, and redacted incident logs under `~/.hermes/plugin-data/meze/`. No telemetry or
+  self-updater.
+maintainer: benfirad
+tier: community
+category: voice
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/benfirad/meze/blob/5295a5e76e00fbd253f126365f2ca0df7c44c98b/docs/BENCHMARKS.md
+image: https://raw.githubusercontent.com/benfirad/meze/5295a5e76e00fbd253f126365f2ca0df7c44c98b/docs/assets/meze-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/benfirad/meze/5295a5e76e00fbd253f126365f2ca0df7c44c98b/docs/assets/meze-control-panel.png
+  - https://raw.githubusercontent.com/benfirad/meze/5295a5e76e00fbd253f126365f2ca0df7c44c98b/docs/assets/meze-kitsune-3d.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - meze_speak
+    - meze_hud_notify
+    - meze_hud_highlight
+    - meze_screen_context
+    - meze_macro
+    - meze_ai_switch
+  provides_hooks:
+    - on_tool_start
+    - on_session_prompt
+    - on_session_prompt_settled
+    - subagent_start
+    - subagent_stop
+  provides_middleware: []
+  requires_env:
+    - GEMINI_API_KEY

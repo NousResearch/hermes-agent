@@ -4,9 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $clarifyRequests, $settledClarifyResults, setClarifyRequest } from './clarify'
 import { $gateway } from './gateway'
 import { clearAllPrompts, setApprovalRequest } from './prompts'
-import { answerVoicePrompt, pendingVoicePrompt, spokenApproval, spokenChoice } from './voice-prompts'
-
-const choices = ['Book the 7 pm table', 'Book the 8 pm table', 'Keep looking']
+import { answerVoicePrompt, pendingVoicePrompt, spokenApproval, voicePromptSpeech } from './voice-prompts'
 
 describe('voice answers to a card', () => {
   const request = vi.fn(async () => ({}))
@@ -45,10 +43,18 @@ describe('voice answers to a card', () => {
       const prompt = parkClarify(['Cancel', 'Send'])
       request.mockClear()
 
-      await expect.soft(answerVoicePrompt(prompt, said), said).resolves.toBe(false)
+      await expect.soft(answerVoicePrompt(prompt, said), said).resolves.toBe('again')
       expect.soft(request, said).not.toHaveBeenCalled()
       expect.soft(pendingVoicePrompt(prompt.sessionId), said).toEqual(prompt)
     }
+  })
+
+  it('says that nothing was chosen when it reads the card again', () => {
+    const copy = { approval: String, choices: (list: string) => `Options: ${list}.`, notChosen: 'Nothing chosen.' }
+    const prompt = parkClarify(['Cancel', 'Send'])
+
+    expect(voicePromptSpeech(prompt, copy)).toBe('What next? Options: 1, Cancel; 2, Send.')
+    expect(voicePromptSpeech(prompt, copy, true)).toBe('Nothing chosen. What next? Options: 1, Cancel; 2, Send.')
   })
 
   it('keeps exact labels, affirmative picks and free text, but never answers a settled card twice', async () => {
@@ -83,14 +89,6 @@ describe('voice answers to a card', () => {
     }
   })
 
-  it('names a clarify choice by ordinal, number or label', () => {
-    expect(spokenChoice('The second one.', choices)).toBe('Book the 8 pm table')
-    expect(spokenChoice('option 3', choices)).toBe('Keep looking')
-    expect(spokenChoice('Number one please', choices)).toBe('Book the 7 pm table')
-    expect(spokenChoice('the last', choices)).toBe('Keep looking')
-    expect(spokenChoice('keep looking I guess', choices)).toBe('Keep looking')
-    expect(spokenChoice('somewhere quieter', choices)).toBeNull()
-  })
 
   it('hears yes and no for an approval, and nothing else', async () => {
     expect(spokenApproval('Yes, go ahead.')).toBe('once')
@@ -170,13 +168,5 @@ describe('voice answers to a card', () => {
         expect(spokenApproval(`${extra} ${yes}`)).not.toBe('once')
       }
     }
-  })
-
-  it('prefers the whole label over a shorter one it contains', () => {
-    const cities = ['Paris', 'Paris, Texas']
-
-    expect(spokenChoice('Paris, Texas.', cities)).toBe('Paris, Texas')
-    expect(spokenChoice('Paris', cities)).toBe('Paris')
-    expect(spokenChoice('the one in Paris Texas please', cities)).toBe('Paris, Texas')
   })
 })

@@ -343,6 +343,7 @@ export const zhOverrides = {
       ackWeb: '我这就查一下。',
       promptApproval: what => `Hermes 想要${what}。要继续吗？请说是或否。`,
       promptChoices: list => `选项：${list}。`,
+      promptNotChosen: '我还没有选择任何选项。',
       fullAnswerInChat: '完整回答在聊天里。',
       progressCode: '还在处理，正在看细节。',
       progressCodeLater: '还在处理，正在整理到一起。',

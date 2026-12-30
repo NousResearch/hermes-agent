@@ -554,6 +554,7 @@ export const esOverrides = {
       ackWeb: 'Lo compruebo ahora.',
       promptApproval: what => `Hermes quiere ${what}. ¿Sigue adelante? Di sí o no.`,
       promptChoices: list => `Tus opciones: ${list}.`,
+      promptNotChosen: 'No he elegido nada.',
       fullAnswerInChat: 'La respuesta completa está en el chat.',
       progressCode: 'Sigo en ello, revisando los detalles.',
       progressCodeLater: 'Sigo trabajando, juntándolo todo.',

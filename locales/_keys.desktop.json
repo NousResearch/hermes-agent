@@ -2901,6 +2901,7 @@
     "notifications.voice.progressSearchLater",
     "notifications.voice.promptApproval",
     "notifications.voice.promptChoices",
+    "notifications.voice.promptNotChosen",
     "notifications.voice.recordingFailed",
     "notifications.voice.sayStopToEnd",
     "notifications.voice.speechFailed",

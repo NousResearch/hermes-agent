@@ -440,6 +440,34 @@ it.each([
   expect(call.onSubmit).not.toHaveBeenCalled()
 })
 
+const SEND = [
+  { choices: ['Cancel', 'Send'], kind: 'clarify', question: 'Send the invoice to Dana?' },
+  'Send the invoice to Dana? Your options: 1, Cancel; 2, Send.'
+] as const
+
+it('"Cancel." over a card that offers it answers the card; "Goodbye." ends the call', async () => {
+  const picked = await askedAloud({ ...SEND[0], choices: [...SEND[0].choices] }, SEND[1])
+  await picked.answer()
+  await picked.transcribed('Cancel.')
+  await waitFor(() => expect(picked.card.mock.calls.map(([, said]) => said)).toEqual(['Cancel.']))
+  await picked.pause(150)
+  expect(picked.onStopWord).not.toHaveBeenCalled()
+  expect(picked.hook.result.current.status).not.toBe('idle')
+  cleanup()
+  playback.finish?.()
+
+  const ended = await askedAloud({ ...SEND[0], choices: [...SEND[0].choices] }, SEND[1])
+  const starts = recorder.start.mock.calls.length
+  await ended.answer()
+  await ended.transcribed('Goodbye.')
+  // Nothing follows it. The turn it stops ends too.
+  ended.hook.rerender({ busy: false })
+  await waitFor(() => expect(recorder.start.mock.calls.length).toBeGreaterThan(starts))
+  await act(async () => recorder.start.mock.lastCall?.[0]?.onSilence?.())
+  await waitFor(() => expect(ended.onStopWord).toHaveBeenCalledTimes(1))
+  expect(ended.card).not.toHaveBeenCalled()
+})
+
 it.each([
   ['Should it go ahead? Say yes or no.', APPROVAL],
   ['it go ahead say yes', APPROVAL],

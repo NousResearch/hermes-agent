@@ -105,6 +105,7 @@ export const arDiagnostics = {
       ackWeb: 'سأتحقق من ذلك الآن.',
       promptApproval: what => `يريد Hermes ${what}. هل يتابع؟ قل نعم أو لا.`,
       promptChoices: list => `خياراتك: ${list}.`,
+      promptNotChosen: 'لم أختر أي شيء.',
       fullAnswerInChat: 'الإجابة الكاملة في المحادثة.',
       progressCode: 'ما زلت أعمل، أراجع التفاصيل الآن.',
       progressCodeLater: 'ما زلت أعمل، أجمع كل شيء معًا.',

@@ -132,9 +132,22 @@ def common_repo_root(cwd: str) -> str:
     return _cache.resolve(f"common:{cwd}", _probe)
 
 
+def is_unc_path(path: str) -> bool:
+    """Recognize network shares without opening them. POSIX //paths have no drive."""
+    drive = os.path.splitdrive(path)[0].replace("/", "\\")
+    if drive.startswith(("\\\\?\\", "\\\\.\\")):
+        # Extended UNC paths name shares, but \\?\C: is still a local drive.
+        return drive[4:].partition("\\")[0].lower() == "unc"
+    return drive.startswith("\\\\")
+
+
 def resolve(cwd: str) -> dict | None:
     """Inject-able resolver for ``project_tree.build_tree``: ``{repo_root: <common root>,
     worktree_root: <this checkout>}`` or None outside a repo (equal roots = main checkout)."""
+    # History reads can fall back to the saved root. Even the isdir before
+    # Git's timeout can block on an offline share or wake a WSL distribution.
+    if is_unc_path(cwd):
+        return None
     worktree_root = repo_root(cwd)
     if not worktree_root:
         return None
@@ -171,7 +184,7 @@ def warm_roots(cwds: Iterable[str]) -> None:
     doesn't serialize one git spawn per session cwd; results land in the cache.
     Already-settled cwds are dropped first, so a warm sidebar refresh submits no work."""
     paths = sorted({(cwd or "").strip() for cwd in cwds} - {""})
-    pending = _cache.unsettled(paths)
+    pending = _cache.unsettled([path for path in paths if not is_unc_path(path)])
     if not pending and len(paths) > 1:
         # A cached batch no longer waits on probe workers. Give the gateway loop
         # a chance to acquire the GIL between CPU-bound phases of the tree build.

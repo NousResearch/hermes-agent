@@ -9,6 +9,7 @@ import json
 import os
 import threading
 
+from . import git_probe
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -161,13 +162,22 @@ def _(rid, params, pdb, conn) -> dict:
         "branch": git_probe.branch(cwd)})
 
 
+def _history_realpath(path: str) -> str:
+    return os.path.normpath(path) if git_probe.is_unc_path(path) else os.path.realpath(path)
+
+
+def _history_dir_exists(path: str) -> bool:
+    # An offline workspace is not a deleted workspace. Keep its chats grouped.
+    return git_probe.is_unc_path(path) or os.path.isdir(path)
+
+
 def _non_workspace_dirs() -> set[str]:
     """Never-a-workspace dirs: ``/``, the user's home, the dir homes live in, plus both POSIX
     spellings on every host (remote shells hand back Linux paths; promoting one mints a
     catch-all project)."""
-    home = os.path.realpath(os.path.expanduser("~"))
+    home = _history_realpath(os.path.expanduser("~"))
     candidates = (os.sep, home, os.path.dirname(home), "/home", "/Users")
-    return {os.path.normcase(os.path.realpath(path)) for path in candidates if path}
+    return {os.path.normcase(_history_realpath(path)) for path in candidates if path}
 
 
 def _is_repo_junk(root: str) -> bool:
@@ -176,8 +186,8 @@ def _is_repo_junk(root: str) -> bool:
     if not root:
         return True
     from hermes_constants import get_hermes_home
-    real = os.path.realpath(root)
-    hermes_home = os.path.realpath(str(get_hermes_home()))
+    real = _history_realpath(root)
+    hermes_home = _history_realpath(str(get_hermes_home()))
     return (
         os.path.normcase(real) in _non_workspace_dirs()
         or real == hermes_home
@@ -190,8 +200,8 @@ def _is_session_cwd_junk(cwd: str) -> bool:
     if not cwd:
         return True
     from hermes_constants import get_hermes_home
-    real = os.path.normcase(os.path.realpath(cwd))
-    hermes_home = os.path.normcase(os.path.realpath(str(get_hermes_home())))
+    real = os.path.normcase(_history_realpath(cwd))
+    hermes_home = os.path.normcase(_history_realpath(str(get_hermes_home())))
     return real in _non_workspace_dirs() or real == hermes_home
 
 
@@ -343,6 +353,8 @@ def _discover_repos_payload(
         cwd_to_root: dict[str, str] = {}
         for row in cwd_rows:
             cwd = str(row.cwd or "")
+            if git_probe.is_unc_path(cwd):
+                continue
             root = git_probe.common_repo_root(cwd)
             if not root:
                 continue
@@ -540,7 +552,7 @@ def _build_project_tree(
     tree = project_tree.build_tree(
         projects, sessions, discovered, git_probe.resolve, preview_limit=preview_limit,
         hydrate=hydrate, is_junk_root=_per_build_memo(_is_repo_junk),
-        is_junk_cwd=_per_build_memo(_is_session_cwd_junk), exists=_per_build_memo(os.path.isdir),
+        is_junk_cwd=_per_build_memo(_is_session_cwd_junk), exists=_per_build_memo(_history_dir_exists),
         only_project_id=only_project_id, include_lane_counts=include_lane_counts,
         collect_sessions=collect_sessions)
     return tree, active_id

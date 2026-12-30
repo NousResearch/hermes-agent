@@ -13,7 +13,7 @@ from hermes_constants import reset_hermes_home_override, set_hermes_home_overrid
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tui_gateway import server
+from tui_gateway import git_probe, server
 from tui_gateway.project_tree_paging import encode_cursor
 
 
@@ -31,8 +31,6 @@ def _ok_rpc(method: str, params: dict | None = None) -> dict:
 
 @pytest.fixture(autouse=True)
 def _fast_git_probe(monkeypatch):
-    from tui_gateway import git_probe
-
     git_probe.invalidate()
 
     def _fake_run_git(cwd, *_a):
@@ -132,6 +130,44 @@ def _serve_home(home: Path):
 def test_client_capabilities_advertises_project_sessions_paging():
     result = _ok_rpc("client.capabilities", {"server_requests": True})
     assert result.get("project_sessions_paging") is True
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize(("overview", "detail"), [({}, {}), ({"per_project_limit": 25}, {"limit": 25})])
+def test_history_groups_offline_shares_without_contacting_them(monkeypatch, tmp_path, overview, detail):
+    """A filesystem call can block before Git's timeout starts (#135644)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    root = r"\\wsl.localhost\Fixture\work\repo"
+    folder = "//files.example.invalid/team/notes"
+    probes = []
+
+    def guard(fn):
+        def checked(path, *args, **kwargs):
+            if str(path).replace("/", "\\").startswith("\\\\"):
+                probes.append((fn.__name__, path))
+                raise AssertionError("unexpected share lookup")
+            return fn(path, *args, **kwargs)
+
+        return checked
+
+    for module, name in ((os.path, "realpath"), (os.path, "isdir"), (os, "stat"), (git_probe, "run_git")):
+        monkeypatch.setattr(module, name, guard(getattr(module, name)))
+
+    saved, = _seed_chats(home, 1, cwd=root + r"\src", prefix="saved", git_repo_root=root)
+    notes, = _seed_chats(home, 1, cwd=folder, prefix="notes")
+    missing, = _seed_chats(home, 1, cwd=str(tmp_path / "deleted"), prefix="missing")
+    with _serve_home(home):
+        tree = _ok_rpc("projects.tree", overview)
+        for sid, expected in ((saved, root), (notes, folder)):
+            node, = [p for p in tree["projects"] if sid in p["sessionIds"]]
+            assert node["path"] == expected
+            page = _ok_rpc("projects.project_sessions", {"project_id": node["id"], **detail})
+            assert sid in page["project"]["sessionIds"]
+        assert any(p["isNoProject"] and missing in p["sessionIds"] for p in tree["projects"])
+        _ok_rpc("projects.discover_repos")
+    assert not probes
 
 
 def test_projects_tree_paged_returns_25_chats_exact_total_cursor_and_shrinks_payload(monkeypatch, tmp_path):
@@ -315,8 +351,6 @@ def test_paged_project_preserves_repo_and_worktree_lanes_across_pages(monkeypatc
     (repo_dir / ".git").mkdir(parents=True)
     wt_dir.mkdir(parents=True)
     _bind_profiles(monkeypatch, tmp_path, {"default": home})
-
-    from tui_gateway import git_probe
 
     def _resolve(cwd: str):
         norm = str(cwd)

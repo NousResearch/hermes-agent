@@ -69,6 +69,19 @@ def test_cold_calls_reuse_one_executor_and_probe_only_misses(counted):
     assert _CountingPool.submitted == 6
 
 
+@pytest.mark.platforms("windows")
+def test_history_skips_unc_shares_but_explicit_git_and_local_drives_still_probe(counted):
+    shares = [r"\\wsl$\Fixture\work", "//host/share/src", r"\\?\UNC\host\share\src"]
+    local = [r"C:\notes", r"\\?\C:\notes", r"\\.\D:\repo"]
+    git_probe.warm_roots(shares + local)
+    for cwd in shares:
+        assert git_probe.resolve(cwd) is None
+    assert {cwd for cwd, *_ in counted} == set(local)
+
+    git_probe.branch(shares[0])
+    assert counted[-1][0] == shares[0]
+
+
 @pytest.mark.platforms("linux")
 def test_forked_child_can_warm_new_roots(counted):
     import signal

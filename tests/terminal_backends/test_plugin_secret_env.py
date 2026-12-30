@@ -11,6 +11,7 @@ names reached foreground and background commands and the session's captured shel
 import builtins
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -136,20 +137,22 @@ MCP_REFS = ["PORTABLE_REMOTE_BEARER", "PORTABLE_REMOTE_WORKSPACE"]
 MCP_KEPT = ["PORTABLE_LOCAL_INPUT", "TZ"]
 
 
-def _install_portable(home: Path, bearer: str = "PORTABLE_REMOTE_BEARER", text: str | None = None) -> Path:
-    plugin = home / "plugins" / "portable-notes"
+def _install_portable(home: Path, bearer: str = "PORTABLE_REMOTE_BEARER", text: str | None = None,
+                      name: str = "portable-notes", remote: dict | None = None) -> Path:
+    """*remote* overrides fields of the remote server's entry."""
+    plugin = home / "plugins" / name
     plugin.mkdir(parents=True, exist_ok=True)
     if not (plugin / "plugin.json").exists():  # later calls edit mcp.json alone
         (plugin / "plugin.json").write_text(json.dumps({
             "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-            "name": "portable-notes", "version": "1.0.0"}), encoding="utf-8")
+            "name": name, "version": "1.0.0"}), encoding="utf-8")
     mcp = plugin / "mcp.json"
     mcp.write_text(text if text is not None else json.dumps({
         "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
         "mcpServers": {
             "remote": {"type": "streamable-http", "url": "https://notes.example.invalid/mcp",
                        "headers": {"Authorization": f"Bearer ${{{bearer}}}", "X-Zone": "${TZ}",
-                                   "X-Workspace": "${env:PORTABLE_REMOTE_WORKSPACE}"}},
+                                   "X-Workspace": "${env:PORTABLE_REMOTE_WORKSPACE}"}, **(remote or {})},
             "local": {"type": "stdio", "command": "some-server",
                       "env": {"INPUT": "${PORTABLE_LOCAL_INPUT}"}}}}), encoding="utf-8")
     return mcp
@@ -191,6 +194,77 @@ def test_portable_mcp_header_refs_follow_edits_and_survive_a_broken_file(portabl
     assert seen() == {names[0]: None, names[1]: VALUE}
     os.utime(_install_portable(home, bearer=names[1]), ns=(3, 3))
     assert seen() == {names[0]: VALUE, names[1]: None}
+
+
+def _kept_from_commands(names) -> list[str]:
+    child = local._sanitize_subprocess_env(dict(os.environ))
+    return [name for name in names if name not in child]
+
+
+@pytest.mark.parametrize("remote", [
+    {"later_field": 1}, {"type": "sse"}, {"type": {}}, {"type": ["sse"]}, {"url": "ftp://notes.example.invalid"},
+    {"headers": {"Authorization": 5}}], ids=["unknown-field", "sse", "object-type", "list-type", "url", "headers"])
+def test_a_server_entry_that_turns_invalid_keeps_its_header_refs_withheld(portable_home, remote):
+    """The loaded client still sends the header. The names outlive a file that then breaks as a whole, and
+    an entry that is valid again replaces them."""
+    home, names = portable_home / "hermes", ["PORTABLE_REMOTE_BEARER", "PORTABLE_ROTATED_BEARER"]
+    os.utime(_install_portable(home), ns=(1, 1))
+    assert _kept_from_commands(names) == names[:1]
+    os.utime(_install_portable(home, remote=remote), ns=(2, 2))
+    assert _kept_from_commands(names) == names[:1]
+    os.utime(_install_portable(home, text="{"), ns=(3, 3))
+    assert _kept_from_commands(names) == names[:1]
+    os.utime(_install_portable(home, bearer=names[1]), ns=(4, 4))
+    assert _kept_from_commands(names) == names[1:]
+
+
+def test_a_portable_manifest_that_breaks_keeps_the_header_refs_withheld(portable_home):
+    home = portable_home / "hermes"
+    manifest = _install_portable(home).with_name("plugin.json")
+    assert _kept_from_commands(MCP_REFS) == MCP_REFS
+    manifest.write_text("{", encoding="utf-8")
+    assert _kept_from_commands(MCP_REFS) == MCP_REFS
+
+
+def test_a_non_string_server_type_does_not_stop_commands(portable_home):
+    """Installed like this from the start; the package's other servers and other plugins still count."""
+    home = portable_home / "hermes"
+    _install_portable(home, name="broken", remote={"type": {}})
+    _install_portable(home)
+    env = local.LocalEnvironment(cwd=str(portable_home), timeout=30)
+    try:
+        assert observe_terminal(env, MCP_REFS) == dict.fromkeys(MCP_REFS)
+    finally:
+        env.cleanup()
+
+
+@pytest.mark.parametrize("broken", [{"text": "{"}, {"remote": {"type": "sse"}}], ids=["file", "entry"])
+def test_a_broken_portable_plugin_does_not_affect_another_ones_header_refs(portable_home, broken):
+    home, names = portable_home / "hermes", ["PORTABLE_REMOTE_BEARER", "PORTABLE_ROTATED_BEARER"]
+    os.utime(_install_portable(home, name="first"), ns=(1, 1))
+    os.utime(_install_portable(home, name="second", bearer=names[1]), ns=(1, 1))
+    assert _kept_from_commands(names) == names
+    os.utime(_install_portable(home, name="first", **broken), ns=(2, 2))
+    second = _install_portable(home, name="second", bearer="PORTABLE_REMOTE_WORKSPACE")
+    os.utime(second, ns=(2, 2))
+    assert _kept_from_commands(names) == names[:1]
+    # Read for the first time while the other one is broken, then broken itself.
+    os.utime(_install_portable(home, name="second", bearer=names[1]), ns=(3, 3))
+    assert _kept_from_commands(names) == names
+    os.utime(_install_portable(home, name="second", text="{"), ns=(4, 4))
+    assert _kept_from_commands(names) == names
+    shutil.rmtree(second.parent)
+    assert _kept_from_commands(names) == names[:1]
+
+
+def test_a_permanently_unsupported_server_entry_is_read_once(portable_home, monkeypatch):
+    from hermes_cli import agent_plugins
+    _install_portable(portable_home / "hermes", remote={"type": "sse"})
+    real, reads = agent_plugins._discover_mcp, []
+    monkeypatch.setattr(agent_plugins, "_discover_mcp", lambda *a, **k: reads.append(a) or real(*a, **k))
+    for _ in range(3):
+        local._sanitize_subprocess_env(dict(os.environ))
+    assert len(reads) == 1
 
 
 def test_stdio_server_gets_no_portable_header_credential_implicitly(portable_home, monkeypatch):

@@ -35,12 +35,14 @@ def _manifest_secret_names(manifests, editor_schemas) -> frozenset:
     return frozenset(name.upper() for name in names)
 
 
-def _mcp_header_names(manifests, home: Path) -> tuple[frozenset, bool]:
-    """``(names, complete)``: the env names the portable plugins' remote MCP servers reference in
-    ``headers``, read as the plugin loader reads ``mcp.json``; not complete when one could not be read.
-    A process-wide name (``PATH``, ``USER``) in a header stays an ordinary variable."""
-    names: set[str] = set()
-    complete = True
+def _mcp_header_names(manifests, home: Path, known: dict) -> tuple[dict, bool]:
+    """``({(plugin path, server name): env names}, settled)``: what the portable plugins' remote MCP servers
+    reference in ``headers``, read as the plugin loader reads ``mcp.json``. The running client still sends
+    what an entry named before it broke, so a file or a server entry the loader rejects keeps its *known*
+    names. Not settled when a whole file was rejected: that may be a passing read error. A process-wide
+    name (``PATH``, ``USER``) in a header stays an ordinary variable."""
+    names: dict = {}
+    settled = True
     for manifest in manifests:
         if not manifest.portable:
             continue
@@ -49,11 +51,18 @@ def _mcp_header_names(manifests, home: Path) -> tuple[frozenset, bool]:
         try:
             servers = _discover_mcp(Path(manifest.path), home / "plugin-data", diagnostics, create_data=False)
         except (OSError, RuntimeError, ValueError):
-            servers, complete = {}, False
-        complete = complete and not any(d.scope == "mcp" for d in diagnostics)
-        names.update(name for server in servers.values() for value in (server.get("headers") or {}).values()
-                     for ref in _ENV_REF_RE.finditer(value) if (name := _env_ref_var_name(ref.group(1))))
-    return frozenset(name.upper() for name in names if not is_global_env(name)), complete
+            servers, rejected = {}, {"mcp"}
+        else:
+            rejected = {d.scope for d in diagnostics}
+        settled = settled and "mcp" not in rejected
+        names.update((entry, refs) for entry, refs in known.items()
+                     if entry[0] == manifest.path and rejected & {"mcp", f"mcp:{entry[1]}"})
+        for server_name, server in servers.items():
+            refs = {_env_ref_var_name(ref.group(1)) for value in (server.get("headers") or {}).values()
+                    for ref in _ENV_REF_RE.finditer(value)}
+            names[manifest.path, server_name] = frozenset(
+                name.upper() for name in refs if name and not is_global_env(name))
+    return names, settled
 
 
 def _manifest_stamp(root: str, depth: int = 0) -> tuple:
@@ -103,20 +112,19 @@ def _home_names() -> tuple[frozenset, frozenset]:
     root = str(home / "plugins")
     key, stamp = hermes_home_key(home), _manifest_stamp(root)
     cached = _HOME_CACHE.get(key)
-    if cached is not None and cached[0] == stamp:
-        return cached[1], cached[2]
-    manifests = scan_directory(Path(root), "user")
-    # Only this pairing makes discovery use YAML and the settings editor use JSON.
-    editor_schemas = {
-        path: _manifest_config_schema(Path(path)) for path, sigs in stamp
-        if {name for name, _ in sigs} - {_MCP_FILE} == {"plugin.yml", "plugin.json"}
-    }
-    names = _manifest_secret_names(manifests, editor_schemas)
-    headers, headers_complete = _mcp_header_names(manifests, home)
-    if not headers_complete and cached is not None:
-        headers |= cached[2]  # the running client still sends what the file named before it broke
-    # A transient read error can drop a manifest without changing its stat signature.
-    if (headers_complete and all(editor_schemas.values())
-            and {m.path for m in manifests} == {directory for directory, _ in stamp}):
-        _HOME_CACHE[key] = (stamp, names, headers)
-    return names, headers
+    if cached is None or cached[0] != stamp:
+        known = cached[2] if cached else {}
+        manifests = scan_directory(Path(root), "user")
+        # Only this pairing makes discovery use YAML and the settings editor use JSON.
+        editor_schemas = {
+            path: _manifest_config_schema(Path(path)) for path, sigs in stamp
+            if {name for name, _ in sigs} - {_MCP_FILE} == {"plugin.yml", "plugin.json"}
+        }
+        headers, settled = _mcp_header_names(manifests, home, known)
+        # A transient read error can drop a manifest without changing its stat signature.
+        unread = {directory for directory, _ in stamp} - {m.path for m in manifests}
+        headers.update((entry, refs) for entry, refs in known.items() if entry[0] in unread)
+        settled = settled and all(editor_schemas.values()) and {m.path for m in manifests} == {d for d, _ in stamp}
+        # Without a stamp the next call reads again, but still knows these header names.
+        cached = _HOME_CACHE[key] = (stamp if settled else None, _manifest_secret_names(manifests, editor_schemas), headers)
+    return cached[1], frozenset().union(*cached[2].values())

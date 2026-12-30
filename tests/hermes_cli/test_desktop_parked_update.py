@@ -130,6 +130,23 @@ def test_failed_forced_rebuild_keeps_the_waiting_build(desktop_dir, builder, par
     assert _installed(desktop_dir) == "NEW"
 
 
+def test_rebuild_supersedes_the_waiting_build_and_says_when_it_installs(
+        desktop_dir, builder, parked_under_running_desktop, capsys):
+    capsys.readouterr()
+    _force_build()
+    out = capsys.readouterr().out
+    assert "installs after the app quits" in out
+    assert "packaged app ready" not in out
+    assert parked_under_running_desktop.poll() is None
+
+    _quit(parked_under_running_desktop)
+    builder.tag = "NEWEST"
+    _force_build()  # nothing is open: installed at once, and the older waiting build goes
+    assert "packaged app ready" in capsys.readouterr().out
+    assert _installed(desktop_dir) == "NEWEST"
+    assert not desktop_parked_update.parked_dir(desktop_dir).exists()
+
+
 def test_failed_install_is_reported_and_the_build_kept_for_the_next_try(
         desktop_dir, parked_under_running_desktop, monkeypatch, capsys):
     _quit(parked_under_running_desktop)

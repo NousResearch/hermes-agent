@@ -1806,7 +1806,8 @@ def cmd_gui(args: argparse.Namespace):
                 packaged_executable = built or packaged_executable
         else:
             build_label = "source build" if source_mode else "packaged app"
-            desktop_launch_notice(f"✓ Desktop {build_label} is up to date (content stamp matches)", source_mode=source_mode)
+            notice = f"✓ Desktop {build_label} is up to date (content stamp matches)"
+            desktop_launch_notice(parked_update.ready_line(desktop_dir, notice, source_mode), source_mode=source_mode)
     except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
         print(f"✗ Desktop GUI build failed: {exc}")
         if build_lock is not None:
@@ -1837,7 +1838,8 @@ def cmd_gui(args: argparse.Namespace):
             print("  Expected an unpacked Electron app for the current OS.")
             sys.exit(1)
         else:
-            print(f"✓ Desktop packaged app ready: {packaged_executable} (not launching; --build-only)")
+            print(parked_update.ready_line(
+                desktop_dir, f"✓ Desktop packaged app ready: {packaged_executable} (not launching; --build-only)"))
         if build_lock is not None:
             build_lock.release()
         return

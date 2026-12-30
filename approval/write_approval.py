@@ -178,34 +178,41 @@ class GateDecision:
     message: str = ""
 
 
+def _session_env(name: str) -> str:
+    try:
+        from gateway.session_context import get_session_env
+        return get_session_env(name, "") or ""
+    except Exception:  # standalone/tests: process env is the fallback
+        return os.environ.get(name, "") or ""
+
+
+def _session_platform() -> str:
+    return (_session_env("HERMES_SESSION_PLATFORM") or os.environ.get("HERMES_PLATFORM", "")).strip().lower()
+
+
 def _slash_review_surface() -> bool:
     """Whether the ACTIVE turn has a human who can type ``/<subsystem> pending``: the interactive
     CLI, TUI/desktop (exec route), and chat-gateway sessions all answer it now. Headless worker
     contexts — cron (``HERMES_CRON_SESSION``), kanban (``HERMES_KANBAN_TASK``) and the unattended
     programmatic platforms (api_server, webhook delivery) — have nobody at a prompt, so the staged
     hint must not name a command nobody can deliver (#98330); it names the pending dir instead."""
-    def _env(name: str) -> str:
-        try:
-            from gateway.session_context import get_session_env
-            return get_session_env(name, "") or ""
-        except Exception:  # standalone/tests: process env is the fallback
-            return os.environ.get(name, "") or ""
-    if _env("HERMES_KANBAN_TASK").strip():
+    if _session_env("HERMES_KANBAN_TASK").strip():
         return False
     try:
         from utils import is_truthy_value
-        if is_truthy_value(_env("HERMES_CRON_SESSION")):
+        if is_truthy_value(_session_env("HERMES_CRON_SESSION")):
             return False
     except Exception:
         pass
-    platform = (_env("HERMES_SESSION_PLATFORM") or os.environ.get("HERMES_PLATFORM", "")).strip().lower()
-    return platform not in {"webhook", "msgraph_webhook", "api_server"}
+    return _session_platform() not in {"webhook", "msgraph_webhook", "api_server"}
 
 
 def _staged(subsystem: str, why: str = "") -> GateDecision:
     command = f"/{subsystem} pending"
     if _slash_review_surface():
-        where = f"review with {command}"
+        # Slack has no native /skills and Matrix clients keep typed "/" to themselves: "!" works in both.
+        bang = subsystem == SKILLS and _session_platform() in {"slack", "matrix"}
+        where = f"review with {'!' + command[1:] if bang else command}"
     else:
         where = (f"pending records live in {_pending_dir(subsystem)} "
                  f"(review from an interactive CLI session with {command})")

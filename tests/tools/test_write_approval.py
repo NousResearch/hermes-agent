@@ -562,6 +562,16 @@ def test_staged_hint_keeps_command_for_chat_gateway_platform(hermes_home, monkey
     assert "/memory pending" in r["message"], r["message"]
 
 
+@pytest.mark.parametrize("platform, command", [
+    ("telegram", "/skills pending"), ("slack", "!skills pending"), ("matrix", "!skills pending")])
+def test_staged_skill_hint_uses_the_spelling_the_chat_accepts(hermes_home, monkeypatch, platform, command):
+    from tools.skill_manager_tool import skill_manage
+    _set_approval("skills", True)
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", platform)
+    r = json.loads(skill_manage(action="delete", name="demo"))
+    assert f"review with {command}." in r["message"], r["message"]
+
+
 @pytest.mark.parametrize("kind", ["skills", "memory"])
 @pytest.mark.parametrize("verb", ["approve", "reject"])
 def test_pending_command_requires_exact_staged_id(hermes_home, monkeypatch, kind, verb):

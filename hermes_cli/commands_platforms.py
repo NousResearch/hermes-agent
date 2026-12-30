@@ -421,7 +421,7 @@ _SLACK_VIA_HERMES_ONLY = frozenset({
     "refine", "review", "pause", "whoami", "platforms", "insights", "login",
     "title", "compress", "rollback", "profile", "sethome", "personality", "footer", "yolo",
     "reasoning", "fast", "voice", "busy", "bundles", "learn", "suggestions", "blueprint",
-    "curator", "reload", "help", "restart", "usage",
+    "curator", "skills", "reload", "help", "restart", "usage",
     # Recovery-only, after a restart lost a turn: `/hermes discard` reaches it.
     "discard",
     # One-time answer to the low-disk prompt; `/hermes autoprune on` reaches it.

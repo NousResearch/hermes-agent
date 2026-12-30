@@ -3254,8 +3254,8 @@ def test_command_dispatch_reviews_staged_skill_writes(tmp_path, monkeypatch):
 
 
 def test_command_dispatch_skills_gate_off_answers_instead_of_refusing(tmp_path, monkeypatch):
-    # Gateway parity: the gate being off must not strand writes that are already staged,
-    # and with an empty pile it points at the toggle instead of the routing refusal.
+    # Gateway parity: with the gate off a subagent's write still waits here, so an empty pile is
+    # answered as one, never with the routing refusal or advice to turn the gate on.
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.yaml").write_text("skills:\n  write_approval: false\n", encoding="utf-8")
@@ -3265,7 +3265,7 @@ def test_command_dispatch_skills_gate_off_answers_instead_of_refusing(tmp_path, 
         res = server._methods["command.dispatch"](
             "d", {"name": "skills", "arg": "pending", "session_id": "sid-wa"})
         assert res["result"]["type"] == "exec", res
-        assert "write_approval" in res["result"]["output"], res
+        assert res["result"]["output"] == "No pending skills writes.", res
     finally:
         server._sessions.pop("sid-wa", None)
 

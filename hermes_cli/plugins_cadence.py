@@ -7,7 +7,8 @@ and logs ONE actionable line when updates exist. ``plugins.auto_apply``
 (default on; ``hermes plugins auto-update off`` opts out) then applies
 catalog and tracked git updates through cmd_update's scan/consent
 pipeline; anything that needs a decision is skipped and surfaced, and
-the user is told once what was updated or needs review.
+the user is told once what was updated or needs review, as far as
+``plugins.auto_update_notifications`` lets those notices through.
 
 Pure, injectable clock/check/update seams for hermetic tests.
 """
@@ -15,6 +16,7 @@ Pure, injectable clock/check/update seams for hermetic tests.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -147,6 +149,27 @@ def _default_config_get(section: str, key: str):
         return None
 
 
+NOTICE_MODES = ("all", "actionable", "off")
+
+
+def notice_mode(config_get: Callable | None = None) -> str:
+    """``plugins.auto_update_notifications``: which auto-update notices the user sees. Unset, unreadable or
+    unknown means ``all``, so a typo never hides a failure."""
+    try:
+        value = (config_get or _default_config_get)("plugins", "auto_update_notifications")
+    except (Exception, SystemExit):  # SystemExit: ConfigBackendUnavailable
+        logging.getLogger(__name__).debug("plugins.auto_update_notifications unreadable; showing all", exc_info=True)
+        value = None
+    if value is False:  # YAML reads an unquoted `off` as a boolean
+        return "off"
+    mode = str("" if value is None else value).strip().lower() or "all"
+    if mode in NOTICE_MODES:
+        return mode
+    logging.getLogger(__name__).warning("plugins.auto_update_notifications: unknown value %r, showing every notice "
+                                        "(valid values: %s)", value, ", ".join(NOTICE_MODES))
+    return "all"
+
+
 def check_due(now: Optional[float] = None, interval_hours: Optional[float] = None,
               config_get: Callable | None = None) -> bool:
     """The clock gate: last-run marker vs the interval."""
@@ -276,12 +299,15 @@ def _notice_lines(outcomes: list[dict], already_told: dict) -> list[tuple[Option
     if updated:
         names = ", ".join(f"{o['name']} ({_short(o['current'])} → {_short(o['latest'])})"
                           if o["current"] and o["latest"] else o["name"] for o in updated)
-        lines.append((None, f"✓ Plugins updated automatically: {names}. "
-                            "Turn this off with `hermes plugins auto-update off`."))
+        lines.append((None, f"{_UPDATED}{names}. To hide these messages but keep updating, run "
+                            "`hermes config set plugins.auto_update_notifications actionable`. "
+                            "To stop updating, run `hermes plugins auto-update off`."))
     for o in pending:
         lines.append((o, _TOLD_ONCE[o["status"]].format(name=o["name"], detail=_clip(o["detail"]))))
     return lines
 
+
+_UPDATED = "✓ Plugins updated automatically: "
 
 # Outcomes told once per target revision. "nothing was changed" only where the refusal comes before the
 # new tree is published (consent, scan, requires_hermes); a failure may have stopped after it.
@@ -295,11 +321,31 @@ _TOLD_ONCE = {
 }
 
 
+_TOLD_ONCE_LINE = re.compile("|".join(
+    ".*".join(map(re.escape, re.split(r"\{\w+\}", text))) for text in _TOLD_ONCE.values()), re.DOTALL)
+
+
+def notice_hidden(message: str, mode: str) -> bool:
+    """Whether *mode* hides *message*. The notice queue holds plain text from many features, so only the
+    lines built here may match."""
+    if mode == "all":
+        return False
+    return message.startswith(_UPDATED) or (mode == "off" and _TOLD_ONCE_LINE.fullmatch(message) is not None)
+
+
+def forget_told() -> None:
+    """Forget which reviews and failures were reported, so the next check reports those that remain. Never raises."""
+    try:
+        (_marker_path().parent / "auto-apply.json").unlink(missing_ok=True)
+    except OSError:
+        logging.getLogger(__name__).warning("plugin auto-update record not cleared", exc_info=True)
+
+
 def _clip(detail: str, limit: int = 200) -> str:
     return detail if len(detail) <= limit else detail[: limit - 1] + "…"
 
 
-def _report_auto_apply(outcomes: list[dict], log) -> None:
+def _report_auto_apply(outcomes: list[dict], log, config_get: Callable | None = None) -> None:
     """Tell the user, once, on the next turn someone sees (CLI, TUI, Desktop or chat): the gateway's log
     is the only other trace of an unattended update. Never raises."""
     import json
@@ -315,11 +361,11 @@ def _report_auto_apply(outcomes: list[dict], log) -> None:
         told = told if isinstance(told, dict) else {}
         from hermes_cli.left_core_migration import keep_startup_notice
 
-        kept = set()
+        kept, mode = set(), notice_mode(config_get)
         for outcome, line in _notice_lines(outcomes, told):
-            if keep_startup_notice(line) and outcome is not None:
+            if not notice_hidden(line, mode) and keep_startup_notice(line) and outcome is not None:
                 kept.add(outcome["name"])
-        for o in outcomes:  # a review whose notice could not be queued is not marked told: next pass retries
+        for o in outcomes:  # a review whose notice was hidden or not queued is not marked told: next pass retries
             if o["name"] in kept:
                 told[o["name"]] = [o["status"], o["latest"]]
             elif o["status"] not in _TOLD_ONCE:
@@ -387,7 +433,7 @@ def _run_check_locked(
     # widened plugin, new dependencies or a too-new requires_hermes without a terminal. Pinned/manual/
     # drift/pip are never auto-applied (their update_available is False/None or their class excludes it).
     if apply_updates_fn and updates and auto_apply_enabled(config_get):
-        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir), log)
+        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir), log, config_get)
 
     # stamp the marker AFTER a completed run (even a failed one — a
     # failing check retrying every tick would hammer the network)

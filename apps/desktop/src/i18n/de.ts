@@ -1487,7 +1487,8 @@ export const deOverrides = {
       },
       updates: {
         nonInteractiveLocalChanges: 'Lokale Änderungen bei In-App-Update'
-      }
+      },
+      plugins: { autoUpdateNotifications: 'Hinweise zu Plugin-Updates' }
     }),
     fieldDescriptions: defineFieldCopy({
       'voice.clientDirect':
@@ -1614,6 +1615,10 @@ export const deOverrides = {
       updates: {
         nonInteractiveLocalChanges:
           'Wenn Hermes sich aus der App selbst aktualisiert (ohne Terminal-Aufforderung), lokale Quellcode-Änderungen behalten (stash) oder verwerfen (discard). Terminal-Updates fragen immer nach.'
+      },
+      plugins: {
+        autoUpdateNotifications:
+          'Welche Hinweise automatische Plugin-Updates im Chat anzeigen. Plugins werden in jedem Fall weiter aktualisiert.'
       }
     }),
     uninstallSection: {

@@ -15,6 +15,7 @@ from hermes_cli.config import (
 )
 from hermes_cli.config_backend import refusing_locked_omissions
 from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
+from hermes_cli.plugins_cadence import NOTICE_MODES
 from hermes_cli.plugins_cmd_toggle import _discover_context_engines
 from plugins.context_engine import configured_engine, is_turned_off
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
@@ -257,6 +258,11 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
             "subagent_stop are never moved onto a timeout worker."
         ),
     },
+    "plugins.auto_update_notifications": _select(
+        "Which notices automatic plugin updates show in chat. 'all' shows every update; 'actionable' only "
+        "failures, reviews and updates that need a newer Hermes; 'off' none. Updates still run.",
+        *NOTICE_MODES,
+    ),
     "plugins.load_timeout_seconds": {
         "type": "number",
         "description": (

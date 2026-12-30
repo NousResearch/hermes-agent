@@ -529,6 +529,15 @@ never delays starting a session, and an offline check costs one warning.
 Code the scheduled check updates loads in new sessions; a running session keeps
 the code it already imported. The setting is per agent.
 
+`plugins.auto_update_notifications` decides which auto-update notices appear, in every app
+that uses the profile; updates run the same way whichever you pick. `all` (default) shows
+every update. `actionable` hides the success notice and keeps failures, review requests
+and updates that need a newer Hermes. `off` hides them all, for example when you run
+Hermes for someone else; reviews and failures are still in the gateway log. Set it with
+`hermes config set plugins.auto_update_notifications actionable`, or in Desktop under
+**Settings → Chat → Plugin update notices**. Notices already waiting for the next chat
+follow the new setting too.
+
 **Desktop connected to Hermes on another computer.** A plugin's page runs in the app, so Desktop keeps
 its own copy. When the plugin is updated on the other computer, from its terminal, by auto-update or from
 Desktop, the app fetches the same commit from the plugin's repository the next time it connects, within an

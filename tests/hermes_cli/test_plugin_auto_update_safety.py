@@ -121,6 +121,7 @@ def test_the_user_is_told_once_what_was_updated_and_what_needs_review(tmp_path, 
 
     first = tick([_Row("fresh", "1" * 40, "2" * 40), _Row("needs-deps", "3" * 40, "4" * 40)])
     assert first[0].startswith("✓ Plugins updated automatically: fresh (11111111 → 22222222)")
+    assert "hermes config set plugins.auto_update_notifications actionable" in first[0]
     assert "hermes plugins auto-update off" in first[0]
     assert "needs-deps needs your review" in first[1] and "hermes plugins update needs-deps" in first[1]
     assert len(first) == 2
@@ -165,3 +166,109 @@ def test_a_gateway_whose_checkout_moved_waits_for_its_restart(tmp_path, monkeypa
     monkeypatch.setattr(skew, "_fingerprint", lambda: "git:main:" + "1" * 40)  # restarted onto it
     gateway._housekeeping_plugin_update_check()
     assert len(checks) == 1
+
+
+_KINDS = {"fresh": "updated automatically", "review": "needs your review",
+          "broken": "could not be applied", "future": "needs a newer Hermes"}
+_PROBLEMS = {"review", "broken", "future"}
+_UNRELATED = "Plugin update for x was requested by hand"
+
+
+@pytest.fixture
+def notices_in(monkeypatch):
+    """``run(home, before, after, check)``: with *before* under ``plugins:`` in *home*'s config.yaml, run one
+    scheduled check that produces all four outcomes, switch to *after*, and return which of them the next
+    turn is told about."""
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+    from hermes_cli.plugins_cmd import PluginOperationError
+
+    monkeypatch.setattr("hermes_cli.plugins_manifest.running_hermes_version", lambda: "1.0.0")
+
+    def apply(name):
+        if name != "fresh":
+            raise PluginOperationError("why\nin detail", failure_class="deps_declined" if name == "review" else "")
+        return True
+
+    def run(home, before, after=None, check=True):
+        home.mkdir(exist_ok=True)
+        config = home / "config.yaml"
+        config.write_text(f"plugins:\n  {before}\n", encoding="utf-8")
+        with bind_profile_scope(home, hydrate_secrets=False):
+            if check:
+                rows = [_Row(name, "v1", "v2") for name in _KINDS]
+                rows[-1].min_hermes = ">=2.0.0"
+                (home / "plugin-update-checks" / "last-run").unlink(missing_ok=True)
+                assert cad.run_scheduled_check(run_checks_fn=lambda _d: rows, plugins_dir=home / "plugins",
+                                               apply_updates_fn=apply) == rows
+            assert keep_startup_notice(_UNRELATED)
+            if after is not None:
+                config.write_text(f"plugins:\n  {after}\n", encoding="utf-8")
+            *lines, unrelated = claim_kept_notices()
+        assert unrelated == _UNRELATED
+        told = {name for name, kind in _KINDS.items() if any(name in line and kind in line for line in lines)}
+        assert len(told) == len(lines)
+        return told
+
+    return run
+
+
+@pytest.mark.parametrize("setting,told,warns", [
+    ("# unset", set(_KINDS), False),
+    ("auto_update_notifications:", set(_KINDS), False),
+    ('auto_update_notifications: ""', set(_KINDS), False),
+    ("auto_update_notifications: ' Actionable '", _PROBLEMS, False),
+    ('auto_update_notifications: "off"', set(), False),
+    ("auto_update_notifications: off", set(), False),  # YAML reads it as False
+    ("auto_update_notifications: actionible", set(_KINDS), True),
+])
+def test_the_notice_setting_decides_which_update_notices_are_shown(tmp_path, notices_in, caplog, setting, told, warns):
+    assert notices_in(tmp_path, setting) == told
+    warned = [r.getMessage() for r in caplog.records if "plugins.auto_update_notifications" in r.getMessage()]
+    assert bool(warned) is warns and all("all, actionable, off" in message for message in warned)
+
+
+@pytest.mark.parametrize("mode,told", [("actionable", _PROBLEMS), ('"off"', set())])
+def test_a_notice_queued_before_the_setting_changed_follows_the_new_setting(tmp_path, notices_in, mode, told):
+    assert notices_in(tmp_path, "# unset", after=f"auto_update_notifications: {mode}") == told
+
+
+def test_a_review_hidden_by_off_is_reported_once_after_switching_back(tmp_path, notices_in):
+    assert notices_in(tmp_path, 'auto_update_notifications: "off"') == set()
+    assert notices_in(tmp_path, "auto_update_notifications: actionable") == _PROBLEMS
+    assert notices_in(tmp_path, "auto_update_notifications: actionable") == set()
+
+
+def test_a_queued_review_dropped_by_off_is_reported_once_after_switching_back(tmp_path, notices_in):
+    assert notices_in(tmp_path, "auto_update_notifications: all", after='auto_update_notifications: "off"') == set()
+    assert notices_in(tmp_path, "auto_update_notifications: actionable") == _PROBLEMS
+    assert notices_in(tmp_path, "auto_update_notifications: actionable") == set()
+
+
+def test_dropping_only_a_success_line_does_not_repeat_a_review_already_seen(tmp_path, notices_in):
+    actionable = "auto_update_notifications: actionable"
+    assert notices_in(tmp_path, "auto_update_notifications: all") == set(_KINDS)
+    assert notices_in(tmp_path, "auto_update_notifications: all", after=actionable) == set()
+    assert notices_in(tmp_path, actionable) == set()
+
+
+def test_each_profile_follows_its_own_notice_setting(tmp_path, notices_in):
+    assert notices_in(tmp_path / "a", "auto_update_notifications: all") == set(_KINDS)
+    assert notices_in(tmp_path / "b", "auto_update_notifications: actionable") == _PROBLEMS
+
+
+def test_a_filter_failure_never_loses_a_kept_notice(tmp_path, monkeypatch):
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(cad, "notice_mode", lambda: (_ for _ in ()).throw(SystemExit("config backend down")))
+    assert keep_startup_notice(_UNRELATED)
+    assert claim_kept_notices() == [_UNRELATED]
+
+
+def test_settings_offer_exactly_the_notice_values_the_reader_accepts():
+    from hermes_cli.web_server_config import CONFIG_SCHEMA
+
+    options = CONFIG_SCHEMA["plugins.auto_update_notifications"]["options"]
+    assert set(options) == set(cad.NOTICE_MODES)
+    assert [cad.notice_mode(lambda _s, _k, value=value: value) for value in options] == options

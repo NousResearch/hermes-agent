@@ -974,6 +974,46 @@ it('shows the whole agent Runtime & Limits page and leaves desktop and tool-key 
   expect(document.getElementById('setting-field-updates.non_interactive_local_changes')).toBeNull()
 })
 
+it.each([
+  ['classic Settings', false, undefined, 'actionable', 'Only problems and reviews'],
+  ['redesigned Settings', true, undefined, 'all', 'Every update'],
+  // An unquoted `off` in config.yaml is a boolean.
+  ['the agent settings page', true, { connectionId: 'local', profile: 'research' }, false, 'Never']
+])('chooses plugin update notices by name on %s', async (_page, redesign, owner, stored, shown) => {
+  $shellChoice.set(redesign)
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'plugins.auto_update_notifications': { options: ['all', 'actionable', 'off'], type: 'select' } }
+  })
+  getHermesConfigRecord.mockResolvedValue({ plugins: { auto_update_notifications: stored } })
+
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <SettingsOwnerContext.Provider value={owner}>
+          <ConfigSettings
+            activeSectionId="chat"
+            agentLayout={Boolean(owner)}
+            importInputRef={createRef()}
+            subpage={owner ? undefined : 'behavior'}
+          />
+        </SettingsOwnerContext.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  await screen.findByText('Plugin update notices')
+  const row = globalThis.document.getElementById('setting-field-plugins.auto_update_notifications')!
+  const select = within(row).getByRole('combobox', { hidden: true })
+  expect(select.textContent).toBe(shown)
+
+  const [label, value] = shown === 'Never' ? ['Every update', 'all'] : ['Never', 'off']
+  fireEvent.click(select)
+  fireEvent.click(await screen.findByRole('option', { hidden: true, name: label }))
+  await waitFor(() =>
+    expect(saveHermesConfig.mock.calls.at(-1)?.[0]).toEqual({ plugins: { auto_update_notifications: value } })
+  )
+})
+
 describe('Desktop & startup rows that only act in the native app', () => {
   const DEVICE_ROWS = ['Keep computer awake', 'Disable F12 DevTools', 'Always open links in external browser']
   const shownRows = () => DEVICE_ROWS.filter(title => screen.queryByText(title))

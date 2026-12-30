@@ -517,8 +517,13 @@ function contextEngineValue(value: unknown): string {
   return BUILTIN_ENGINE_ALIASES.has(name.toLowerCase()) ? 'compressor' : name
 }
 
-/** The value a config field shows: a built-in alias of `context.engine` reads as the compressor. */
+/** The value a config field shows: a built-in alias of `context.engine` reads as the compressor, and an
+ *  unquoted `off` (a YAML boolean) as the notice mode it means. */
 export function fieldDisplayValue(key: string, value: unknown): unknown {
+  if (key === 'plugins.auto_update_notifications' && value === false) {
+    return 'off'
+  }
+
   return key === 'context.engine' ? contextEngineValue(value) : value
 }
 

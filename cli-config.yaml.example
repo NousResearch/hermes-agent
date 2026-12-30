@@ -80,6 +80,9 @@ plugins:
   # unattended through the same scan and consent checks as `hermes plugins update`; updates that
   # need your consent are skipped and reported. To turn this off (`hermes plugins auto-update off`):
   # auto_apply: false
+  # Notices about those updates: all (default), actionable (only failures, reviews and updates that
+  # need a newer Hermes) or off (none). Updates run either way.
+  # auto_update_notifications: actionable
   # Characters all plugin system-prompt sections share in one prompt. 0 = the limit a context
   # file such as AGENTS.md gets for the session's model. A section that does not fit is replaced
   # by a short note naming the file with its full text.

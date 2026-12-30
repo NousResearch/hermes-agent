@@ -463,6 +463,12 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "exists, return that task's id instead of creating "
                 "a duplicate. Useful for retry-safe automation."
         )),
+        "disposable": _prop("boolean", (
+                "Create-time opt-in. After this card is done and has "
+                "no dependency edges, the worker that created it may "
+                "archive it with kanban_retire. Omit for real work. "
+                "The flag cannot be changed later."
+        )),
         "max_runtime_seconds": _prop("integer", (
                 "Per-task runtime cap. When exceeded, the "
                 "dispatcher SIGTERMs the worker and re-queues the "
@@ -560,3 +566,24 @@ KANBAN_LINK_SCHEMA = _schema(
     },
     ["parent_id", "child_id"],
 )
+
+KANBAN_RETIRE_SCHEMA = _schema(
+    "kanban_retire",
+    (
+        "Archive one disposable card this worker created. Succeeds only when "
+        "all of these hold: this dispatcher task created it, it is marked "
+        "disposable, its status is done, and it has no parent or child "
+        "links. Already archived under those same checks returns success. "
+        "Refuses the worker's own card, any other card, and any other board. "
+        "Not a general archive."
+    ),
+    {
+        "task_id": _prop("string", "Id of the disposable done card to archive."),
+        "board": _prop("string", (
+            "Ignored when it differs from this worker's pinned board. "
+            "Retirement cannot leave the board the dispatcher pinned."
+        )),
+    },
+    ["task_id"],
+)
+

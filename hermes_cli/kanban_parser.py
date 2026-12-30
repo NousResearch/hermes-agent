@@ -179,6 +179,11 @@ _SPECS = [
         _arg("--idempotency-key",
              help="Dedup key. If a non-archived task with this key exists, "
                   "its id is returned instead of creating a duplicate."),
+        _arg("--disposable", action="store_true",
+             help="Mark the card disposable at creation. The worker that "
+                  "created it may later archive it, once it is done and has "
+                  "no dependency edges, with kanban_retire or kanban archive. "
+                  "Not editable later."),
         _arg("--max-runtime",
              help="Per-task runtime cap. Accepts seconds (300) or durations (90s, "
                   "30m, 2h, 1d). When exceeded, the dispatcher SIGTERMs (then "

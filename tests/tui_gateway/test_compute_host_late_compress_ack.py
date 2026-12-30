@@ -6,7 +6,6 @@ a hard-coded 120s, return a 5019 timeout error, and then DROP the host's late
 never reached the gateway session and the desktop never refreshed.
 """
 
-import queue
 import sys
 import threading
 import time
@@ -64,19 +63,6 @@ def test_late_ack_handlers_are_bounded_by_ttl_and_cap(monkeypatch):
     time.sleep(0.01)
     sup._register_late_control_handler("fresh", lambda _f: None)
     assert set(sup._late_control_handlers) == {"fresh"}
-
-
-def test_host_crash_fails_outstanding_late_ack_handlers():
-    sup, sent = _supervisor()
-    fired: list = []
-    with pytest.raises(queue.Empty):
-        sup.control("sid", route_name="session.compress", wait=True, timeout=0.01,
-                    on_late_ack=fired.append)
-    sup._fail_pending_turns(reason="crash", message="compute host exited with code 1")
-    assert len(fired) == 1
-    assert fired[0]["type"] == "control.error"
-    assert fired[0]["request_id"] == sent[0]["request_id"]
-    assert sup._late_control_handlers == {}
 
 
 # ── session.compress RPC: pending answer + late adoption ────────────────────

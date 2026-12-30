@@ -609,7 +609,9 @@ With `sandbox`:
   itself: the sandbox's persistent `/root` and `/workspace`, and read-only
   skills, declared credential files, attachments and caches), and nothing else
   of the host. Its `workspace` (with `agent_helpers.py` and `.env`) is a directory
-  inside the sandbox. A screenshot the code prints is copied to the host as
+  inside the sandbox; the result gives its absolute path there. Profiles that
+  share a sandbox each get their own workspace, screenshots and harness
+  processes. A screenshot the code prints is copied to the host as
   bytes, so `screenshot_path` and native vision keep working; Hermes keeps the
   20 newest copies.
 - It never falls back to the host. A call is refused when the browser would
@@ -640,12 +642,16 @@ With `sandbox`:
   tab on the saved site, which may not be the tab the code is on, or is
   refused when the vault finds no session to use. Sign in by taking over the
   Agent Screen instead.
+- New tabs are not brought to the front on the Agent Screen: the code cannot
+  see from inside the sandbox whether you have taken it over.
 - Nothing on the host stops the harness processes in the sandbox. An unused
   one exits after 30 minutes; in a container all of them end with it.
 - While `config.yaml` cannot be parsed, Hermes runs on the last settings it
   loaded, this one included. If the broken file sets `harness_placement`
-  (outside a comment line) or cannot be opened, and no earlier value is known,
-  calls are refused on a sandboxed terminal until the file is fixed.
+  (outside a comment line) or cannot be opened, and no earlier value is known
+  (after a restart, say), calls are refused until the file is fixed, on a
+  `local` terminal too: the backend would be read from the same file. A session
+  whose terminal settings were already loaded as `local` keeps running.
 
 ## Companion tools
 

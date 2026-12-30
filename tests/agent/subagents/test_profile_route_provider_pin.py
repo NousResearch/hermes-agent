@@ -35,3 +35,8 @@ def test_unpinned_profile_default_keeps_the_prefix_route(provider):
     request = routes._profile_model_request({"model": {
         "default": "hf:zai-org/GLM-5.3-Flash", "provider": provider}})
     assert (request["target_model"], request["requested"]) == ("zai-org/GLM-5.3-Flash", "huggingface")
+
+
+def test_profile_moa_default_keeps_moa_under_a_provider_pin():
+    request = routes._profile_model_request({"model": {"default": "moa:default", "provider": "openrouter"}})
+    assert (request["target_model"], request["requested"]) == ("default", "moa")

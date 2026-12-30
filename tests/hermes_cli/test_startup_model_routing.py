@@ -271,3 +271,23 @@ def test_startup_route_pin_keeps_prefix_for_every_pin_shape(monkeypatch, pin):
     assert route == model_switch.StartupModelRoute("hf:zai-org/GLM-5.3-Flash", "")
     assert model_switch.resolve_startup_model_route(
         "openai-api:gpt-4o", pinned_provider=pin) == model_switch.StartupModelRoute("openai-api:gpt-4o", "")
+
+
+@pytest.mark.parametrize(("raw", "pin", "expected"), [
+    # ``moa:<preset>`` is routing syntax, never a vendor prefix: MoA keeps it under any pin.
+    ("moa:default", "openrouter", ("default", "moa")),
+    # A runtime alias of the prefix's own provider (``or`` is OpenRouter's plugin alias) is no conflict.
+    ("openrouter:openai/gpt-4o", "or", ("openai/gpt-4o", "openrouter")),
+    # ``ollama``/``vllm``/``local`` normalize to ``custom`` but are vendor prefixes, not ``custom:`` syntax.
+    ("ollama:qwen2.5:7b", "custom:synthetic", ("ollama:qwen2.5:7b", "")),
+    ("vllm:qwen", "custom:synthetic", ("vllm:qwen", "")),
+    ("local:qwen", "custom:synthetic", ("local:qwen", "")),
+    ("custom:qwen", "custom:synthetic", ("qwen", "custom")),
+])
+def test_startup_route_pin_exemptions_follow_runtime_identity(monkeypatch, raw, pin, expected):
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        raw, pinned_provider=pin,
+        user_providers={"synthetic": {"base_url": "https://api.synthetic.new/openai/v1"}})
+    assert (route.model, route.provider) == expected
+

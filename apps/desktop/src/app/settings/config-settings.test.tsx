@@ -9,7 +9,7 @@ import type * as ConfigApi from '@/api/config'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import { confirm } from '@/store/confirm'
 import type * as Notifications from '@/store/notifications'
-import { notifyError } from '@/store/notifications'
+import { $notifications, clearNotifications, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { scanAndRecordRepos } from '@/store/projects'
 import { $settingsRequestProfile } from '@/store/settings-scope'
@@ -414,11 +414,12 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
         type: 'application/json'
       })
       fireEvent.change(importInputRef.current!, { target: { files: [file] } })
-      await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull())
+      await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
       await vi.advanceTimersByTimeAsync(700)
 
-      await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
-      expect(saveHermesConfig.mock.calls[0]).toEqual([{ checkpoints: { enabled: true } }, 'research'])
+      expect(saveHermesConfig.mock.calls).toEqual([[{ checkpoints: { enabled: true } }, 'research']])
+      // …and the page keeps showing it, as it is still saved.
+      expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy()
     } finally {
       vi.useRealTimers()
     }
@@ -952,6 +953,60 @@ it('saves an export imported again after a reset, without leaving Settings', asy
 
   await waitFor(() => expect(disk.agent.max_turns).toBe(7), { timeout: 3_000 })
   expect(saveHermesConfig).toHaveBeenLastCalledWith(exported, 'research')
+})
+
+describe('a settings import', () => {
+  const chooseFile = (input: HTMLInputElement, imported: unknown) =>
+    fireEvent.change(input, {
+      target: { files: [new File([JSON.stringify(imported)], 'config.json', { type: 'application/json' })] }
+    })
+
+  const successes = () => $notifications.get().filter(entry => entry.kind === 'success')
+
+  beforeEach(() => {
+    clearNotifications()
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'agent.max_turns': { type: 'number' } } })
+  })
+
+  it('is saved when the file changed behind the open page, and keeps what changed there', async () => {
+    let disk: Record<string, Record<string, unknown>> = { agent: { max_turns: 7 }, terminal: { timeout: 17 } }
+    getHermesConfigRecord.mockImplementation(async () => disk)
+    saveHermesConfig.mockImplementation(async patch => {
+      disk = { ...disk, agent: { ...disk.agent, ...patch.agent } }
+
+      return { ok: true }
+    })
+    const { importInputRef } = renderConfigSettings('advanced')
+    await screen.findByDisplayValue('7')
+
+    // Another window resets one value and changes another; this page still shows the old ones.
+    disk = { agent: { max_turns: 90 }, terminal: { timeout: 60 } }
+    chooseFile(importInputRef.current!, { agent: { max_turns: 7 } })
+
+    await waitFor(() => expect(successes()).toHaveLength(1))
+    expect(disk).toEqual({ agent: { max_turns: 7 }, terminal: { timeout: 60 } })
+    expect(saveHermesConfig.mock.calls[0][0]).toEqual({ agent: { max_turns: 7 } })
+  })
+
+  it('reports success only once it is saved: not when it is refused or cancelled', async () => {
+    getHermesConfigRecord.mockResolvedValue({ agent: { max_turns: 7 }, toolsets: ['web'] })
+    saveHermesConfig.mockRejectedValueOnce(new Error('disk full'))
+    const { importInputRef } = renderConfigSettings('advanced')
+    await screen.findByDisplayValue('7')
+
+    chooseFile(importInputRef.current!, { agent: { max_turns: 9 } })
+    await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+    expect(successes()).toEqual([])
+
+    vi.mocked(confirm).mockResolvedValueOnce(false)
+    saveHermesConfig.mockClear()
+    chooseFile(importInputRef.current!, { agent: { max_turns: 11 }, toolsets: [] })
+    await waitFor(() => expect(confirm).toHaveBeenCalled())
+    await act(() => new Promise(resolve => setTimeout(resolve, 700)))
+
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+    expect(successes()).toEqual([])
+  })
 })
 
 it('opens an Advanced subpage from its tab in the redesigned global page', async () => {

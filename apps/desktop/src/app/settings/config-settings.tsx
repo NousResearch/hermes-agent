@@ -49,6 +49,7 @@ import {
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
   newConfigDraft,
+  rebaseOnFile,
   saveDraftSnapshot,
   withOwnedFrom
 } from './config-draft'
@@ -686,8 +687,8 @@ function ConfigSettingsInner({
       return
     }
 
-    const v = pending.version
-    const snapshot = pending.config
+    let v = pending.version
+    let snapshot = pending.config
 
     // Chained onto the queue (not fired directly) so an older save that's
     // still awaiting its response can't land after this one and undo its
@@ -701,6 +702,16 @@ function ConfigSettingsInner({
       }
 
       try {
+        if (pending.imported) {
+          await rebaseOnFile(pending)
+          v = pending.version
+          snapshot = pending.config
+
+          if (draft.current === pending) {
+            setConfig(snapshot)
+          }
+        }
+
         const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
 
         // A background GET that started before this PUT can resolve afterwards
@@ -746,6 +757,8 @@ function ConfigSettingsInner({
         }
       }
     })
+
+    return pending.queue
   }
 
   // Leaving before the debounce below fires still saves the edit.
@@ -793,7 +806,7 @@ function ConfigSettingsInner({
 
           // Answered after the page closed: no autosave effect is left to pick this up.
           if (!mounted.current) {
-            saveDraft()
+            void saveDraft()
           }
         }
 
@@ -806,10 +819,15 @@ function ConfigSettingsInner({
 
   const { afterPlainSave, importFile, registerOwnedKeys, runBackendWrite, runOwnedSave } = ownedConfigWrites({
     applyConfig,
-    config,
     draft,
     failedMessage: c.autosaveFailed,
     queryClient,
+    // The debounced autosave would only repeat this save.
+    saveDraft: () => {
+      setSaveVersion(0)
+
+      return saveDraft()
+    },
     setConfig,
     wipeConfirmTitle: c.toolsetsWipeConfirm
   })
@@ -886,7 +904,7 @@ function ConfigSettingsInner({
   )
 
   const handleImport = (e: ChangeEvent<HTMLInputElement>) =>
-    importFile(e, { imported: c.imported, invalidJson: c.invalidJson, saving: t.common.saving })
+    importFile(e, { imported: c.imported, invalidJson: c.invalidJson })
 
   const unifiedGlobalModel = isUnifiedGlobalModel(redesign, activeSectionId, agentModel, subpage)
   const { modelBadgeForProfile, openModelSubpage } = useModelSectionCallbacks({

@@ -165,7 +165,7 @@ def test_a_card_that_did_not_approve_forbids_only_the_unprompted_retry(cron_stor
     out = json.loads(registry.dispatch("cronjob_manage", dict(_CREATE)))
     assert out["declined"] is True and said in out["error"], out
     assert "Do not retry it on your own" in out["error"]
-    assert "if the user asks for it, that is a new request, so call this again" in out["error"]
+    assert "if the user asks for it, that is a new request, so call cronjob_manage again" in out["error"]
     assert cron_store.load_jobs() == []
 
 

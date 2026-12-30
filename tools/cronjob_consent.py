@@ -416,10 +416,9 @@ def proactive_enabled() -> bool:
 
 # Model-facing rule after a card that did not approve (declined, timed out, dismissed, nobody could
 # answer): the model must not re-ask on its own, but a later explicit request from the user is a new
-# request, so it calls the tool again and a fresh card is shown (#178680). Shared with the turn-end
-# notes in ``cronjob_turn_proposals`` so every path says the same thing.
+# request (#178680). It names the tool because ``cronjob_turn_proposals`` also puts it in turn-end notes.
 CARD_RETRY_RULE = ("Do not retry it on your own; if the user asks for it, that is a new request, "
-                   "so call this again and show a new card.")
+                   "so call cronjob_manage again.")
 
 
 def _skip_reason(pattern_key: str) -> Optional[str]:

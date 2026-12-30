@@ -1132,6 +1132,8 @@ def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
             return refusal
         breaker = _check_circuit_breaker(server_name)
         if breaker is not None:
+            if _loop._failure_seq(server):  # it could not be reached: a reconnect that succeeds closes the breaker
+                _loop._wake_if_disconnected(server)
             return _unwrap_tool_error_message(breaker)
         reconnected = _loop._wake_if_disconnected_and_wait(
             server_name,
@@ -1146,8 +1148,9 @@ def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
                 return refusal
             _models._bump_server_error(server_name)
             return (
-                f"MCP server '{server_name}' is temporarily disconnected (parked) and did not reconnect. "
-                f"Do NOT retry this tool immediately — wait a few seconds or ask the user to check the server."
+                f"Failed: MCP server '{server_name}' is unreachable: it stays disconnected after several attempts. The "
+                f"call was not sent and nothing ran there. Hermes tries again with the next call. Do NOT retry "
+                f"immediately: go on without this server, or ask the user to check it."
             )
         _models._reset_server_error(server_name)
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle

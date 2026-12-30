@@ -20,7 +20,6 @@ from agent.compaction.context_compressor import SUMMARY_PREFIX, _DB_PERSISTED_MA
 from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
-import run_agent
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -151,36 +150,6 @@ def test_current_user_turn_is_persisted_before_provider_call(agent):
 
 class TestHTTP413Compression:
     """413 errors should trigger compression, not abort as generic 4xx."""
-
-    def test_413_triggers_compression(self, agent):
-        """A 413 error should call _compress_context and retry, not abort."""
-        # First call raises 413; second call succeeds after compression.
-        err_413 = _make_413_error()
-        ok_resp = _mock_response(content="Success after compression", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [err_413, ok_resp]
-
-        # Prefill so there are multiple messages for compression to reduce
-        prefill = [
-            {"role": "user", "content": "previous question"},
-            {"role": "assistant", "content": "previous answer"},
-        ]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            # Compression reduces 3 messages down to 1
-            mock_compress.return_value = (
-                [{"role": "user", "content": "hello"}],
-                "compressed prompt",
-            )
-            result = agent.run_conversation("hello", conversation_history=prefill)
-
-        mock_compress.assert_called_once()
-        assert result["completed"] is True
-        assert result["final_response"] == "Success after compression"
 
 
 

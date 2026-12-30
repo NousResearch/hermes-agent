@@ -181,13 +181,15 @@ class TestSubfolderCwdReadsTheProject:
         assert result["success"], result
         assert (literal.read_text(encoding="utf-8"), memo.read_text(encoding="utf-8")) == ("saved", "keep")
 
-    @pytest.mark.parametrize("selection", ["page.txt", "[1-2]/page.txt", ".", None])
-    def test_glob_chars_in_subfolder_name_do_not_restore_sibling(self, mgr, project, selection):
+    @pytest.mark.parametrize("prefix", ["", "app/"])
+    @pytest.mark.parametrize("selection", ["page.txt", "*.txt", "./*.txt", "[1-2]/page.txt", ".", None])
+    def test_glob_chars_in_subfolder_name_do_not_restore_sibling(self, mgr, project, prefix, selection):
         root, _, _ = project
-        bracketed = root / "[1-2]"
-        sibling = root / "1"
-        bracketed.mkdir()
-        sibling.mkdir()
+        bracketed = root / f"{prefix}[1-2]"
+        sibling = root / f"{prefix}1"
+        bracketed.mkdir(parents=True)
+        sibling.mkdir(parents=True)
+        sel = f"{prefix}{selection}" if selection == "[1-2]/page.txt" else selection
         (bracketed / "page.txt").write_text("bracket orig\n", encoding="utf-8")
         (sibling / "page.txt").write_text("sibling orig\n", encoding="utf-8")
         _take_before_write(mgr, bracketed / "page.txt")
@@ -195,7 +197,7 @@ class TestSubfolderCwdReadsTheProject:
         (sibling / "page.txt").write_text("sibling hand edit\n", encoding="utf-8")
 
         ref = mgr.list_checkpoints(str(bracketed))[0]["hash"]
-        result = mgr.restore(str(bracketed), ref, file_path=selection, safe=selection is None)
+        result = mgr.restore(str(bracketed), ref, file_path=sel, safe=sel is None)
         assert result["success"], result
         assert (bracketed / "page.txt").read_text(encoding="utf-8") == "bracket orig\n"
         assert (sibling / "page.txt").read_text(encoding="utf-8") == "sibling hand edit\n"

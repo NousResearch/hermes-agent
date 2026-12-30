@@ -221,7 +221,7 @@ def _selection_from_cwd(file_path: str, cwd_dir: str, abs_dir: str, ls_tree_out:
         return file_path, file_path
     raw = file_path.replace("\\", "/")
     rel = Path(os.path.relpath(cwd_dir, abs_dir)).as_posix()
-    esc_rel = re.sub(r"([\\*?\[\]])", r"\\\1", rel)
+    esc_rel = re.sub(r"([*?\[])", r"[\1]", rel.replace("\\", "\\\\"))
     tree_paths = {record.split("\t", 1)[1] for record in ls_tree_out.split("\x00") if "\t" in record}
     if raw == "." or raw.startswith("./") or ".." in PurePosixPath(raw).parts:
         local = posixpath.normpath(raw)

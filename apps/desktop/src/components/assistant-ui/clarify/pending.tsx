@@ -1,76 +1,39 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type FormEvent, useCallback, useMemo, useRef, useState } from 'react'
 
 import { Loader } from '@/components/ui/loader'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { MessageQuestion } from '@/lib/icons'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import {
-  bareChoice,
   type ClarifyQuestion,
   type ClarifyRequest,
   clearClarifyRequest,
   finalizeClarify,
-  registerClarifyStage,
+  releaseClarifyEdits,
   skipClarify
 } from '@/store/clarify'
+import { $clarifyEdits, answerFromStage, type ClarifyStage, editClarifyStage, emptyStage } from '@/store/clarify-edits'
 import { $gateway } from '@/store/gateway'
 import { reconnectAction } from '@/store/gateway-reconnect'
 import { notifyError } from '@/store/notifications'
 
 import { ClarifyConfirmBar } from './core/confirm-bar'
-import { type ClarifyStage, emptyStage, QuestionBlock } from './core/question-block'
+import { QuestionBlock } from './core/question-block'
 import { CLARIFY_ICON_CLASS, ClarifyShell } from './core/shell'
 import { useClarifyKeys } from './core/use-clarify-keys'
 import type { ClarifyArgs } from './parse'
 import { handleClarifySubmitShortcut } from './submit-shortcut'
 import { UndeliveredNotice } from './undelivered-notice'
 
-type Stage = Record<string, ClarifyStage>
-
-/** The answer a question's staged picks and typed text make, or null when nothing is staged. */
-function answerFromStage(question: ClarifyQuestion, stage: Stage[string] = emptyStage): null | string {
-  const draft = stage.draft.trim()
-
-  if (question.multiSelect) {
-    // The typed text is an additional answer, not a replacement for the staged choices.
-    const combined = [...stage.choices.map(bareChoice), ...(draft ? [draft] : [])]
-
-    return combined.length > 0 ? JSON.stringify(combined) : null
-  }
-
-  if (stage.choices.length > 0) {
-    return bareChoice(stage.choices[0])
-  }
-
-  return stage.other && draft ? draft : null
-}
-
-/** The composer's answer that leaves nothing open completes the request with what this card staged. */
-function useClarifyStage(requestId: string | undefined, questions: ClarifyQuestion[], staged: Stage) {
-  const stagedRef = useRef(staged)
-  stagedRef.current = staged
-
-  useEffect(() => {
-    if (!requestId) {
-      return
-    }
-
-    return registerClarifyStage(requestId, () =>
-      Object.fromEntries(
-        questions
-          .filter(question => question.qid in stagedRef.current)
-          .map(question => [question.qid, answerFromStage(question, stagedRef.current[question.qid])])
-      )
-    )
-  }, [questions, requestId])
-}
+const noStages: Record<string, ClarifyStage> = {}
 
 /** Live batch card: all questions at once, staged locally, ONE confirm.
- * Picks and drafts stay in component state — nothing reaches the server
- * until the user presses the single
+ * Picks and drafts stay in this window (`$clarifyEdits`, so they outlive the
+ * component) — nothing reaches the server until the user presses the single
  * "Confirm and continue" button, which sends the per-question locks
  * back-to-back and completes the batch. Staged answers stay editable up to
  * that moment. The per-question wire protocol is unchanged (the TUI/CLI
@@ -114,75 +77,26 @@ export function ClarifyToolPending({
 
   const questions = ready ? liveQuestions : previewQuestions
 
-  const [staged, setStaged] = useState<Stage>({})
-  const [submitting, setSubmitting] = useState(false)
-
-  // Locked answers (a reconnect replay, or text typed in the composer) stage
-  // their questions. A newly locked answer replaces what the card staged, so
-  // Confirm never re-sends an older pick; an answer seen before is left alone,
-  // so a later edit on the card stands.
-  const [seenLocks, setSeenLocks] = useState<Record<string, null | string>>({})
+  const requestId = request?.requestId ?? ''
+  const edits = useStoreSelector($clarifyEdits, all => all[requestId])
+  const staged = edits?.staged ?? noStages
+  const [confirming, setConfirming] = useState(false)
+  // The store's flag covers a card remounted while its answers are still on their way.
+  const submitting = confirming || Boolean(edits?.submitting)
 
   // A canonical gateway answers a batch one card at a time through the SAME
   // mounted tool row: a new live request is a new card, so the previous card's
-  // submit latch, staged picks and seen locks must not carry over (that left
-  // question 2 disabled behind question 1's spinner).
+  // submit latch must not carry over (that left question 2 disabled behind
+  // question 1's spinner). Its edits are keyed by request, so they cannot.
   const [cardRequestId, setCardRequestId] = useState(request?.requestId)
 
   if (request?.requestId !== cardRequestId) {
     setCardRequestId(request?.requestId)
 
     if (request?.requestId) {
-      setSubmitting(false)
-      setStaged({})
-      setSeenLocks({})
+      setConfirming(false)
     }
   }
-
-  useEffect(() => {
-    const lockedAnswers = request?.lockedAnswers
-
-    if (!lockedAnswers) {
-      return
-    }
-
-    setSeenLocks(lockedAnswers)
-
-    setStaged(current => {
-      const next = { ...current }
-
-      for (const question of questions) {
-        const answer = lockedAnswers[question.qid]
-
-        if (answer === undefined || answer === null || seenLocks[question.qid] === answer) {
-          continue
-        }
-
-        const options = question.choices ?? []
-        let replayedAnswers = [answer]
-
-        if (question.multiSelect) {
-          try {
-            const parsed = JSON.parse(answer)
-
-            if (Array.isArray(parsed) && parsed.every(value => typeof value === 'string')) {
-              replayedAnswers = parsed
-            }
-          } catch {
-            // Older/non-JSON replies remain a one-value replay below.
-          }
-        }
-
-        const matchedChoices = options.filter(choice => replayedAnswers.includes(bareChoice(choice)))
-        // Words that name no choice (typed in the composer) go to the free-text field as words, not JSON.
-        const draft = replayedAnswers.filter(value => !options.some(choice => bareChoice(choice) === value)).join(', ')
-        next[question.qid] = { choices: matchedChoices, draft, other: Boolean(draft) }
-      }
-
-      return next
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the replay map only
-  }, [request?.lockedAnswers])
 
   const stageFor = (qid: string) => staged[qid] ?? emptyStage
 
@@ -205,7 +119,7 @@ export function ClarifyToolPending({
       return
     }
 
-    setSubmitting(true)
+    setConfirming(true)
 
     try {
       await finalizeClarify(
@@ -220,38 +134,43 @@ export function ClarifyToolPending({
       clearClarifyRequest(request.requestId, request.sessionId)
     } catch (error) {
       notifyError(error, copy.sendFailed)
-      setSubmitting(false)
+      setConfirming(false)
+      releaseClarifyEdits(request)
     }
   }, [copy, gateway, onAnswered, questions, request, stagedAnswer])
 
-  const toggleChoice = useCallback((question: ClarifyQuestion, choice: string) => {
-    setStaged(current => {
-      const stage = current[question.qid] ?? emptyStage
-
-      const next = question.multiSelect
-        ? stage.choices.includes(choice)
-          ? stage.choices.filter(value => value !== choice)
-          : [...stage.choices, choice]
-        : [choice]
-
-      // Multi-select keeps the typed text alongside the toggled choices; a
-      // single-select pick replaces Other as the answer but keeps its text.
-      return { ...current, [question.qid]: { ...stage, choices: next, other: Boolean(question.multiSelect) } }
-    })
-  }, [])
-
-  const draftFor = useCallback((question: ClarifyQuestion, value: string) => {
-    setStaged(current => {
-      const stage = current[question.qid] ?? emptyStage
-
-      // Multi-select keeps the staged choices while the free-text field is
-      // edited; single-select stays mutually exclusive.
-      return {
-        ...current,
-        [question.qid]: { choices: question.multiSelect ? stage.choices : [], draft: value, other: true }
+  const edit = useCallback(
+    (question: ClarifyQuestion, change: (stage: ClarifyStage) => ClarifyStage) => {
+      if (request) {
+        editClarifyStage(request, question.qid, change)
       }
-    })
-  }, [])
+    },
+    [request]
+  )
+
+  const toggleChoice = useCallback(
+    (question: ClarifyQuestion, choice: string) =>
+      edit(question, stage => {
+        const choices = question.multiSelect
+          ? stage.choices.includes(choice)
+            ? stage.choices.filter(value => value !== choice)
+            : [...stage.choices, choice]
+          : [choice]
+
+        // Multi-select keeps the typed text alongside the toggled choices; a
+        // single-select pick replaces Other as the answer but keeps its text.
+        return { ...stage, choices, other: question.multiSelect }
+      }),
+    [edit]
+  )
+
+  // Multi-select keeps the staged choices while the free-text field is
+  // edited; single-select stays mutually exclusive.
+  const draftFor = useCallback(
+    (question: ClarifyQuestion, value: string) =>
+      edit(question, stage => ({ choices: question.multiSelect ? stage.choices : [], draft: value, other: true })),
+    [edit]
+  )
 
   const cancelAll = useCallback(async () => {
     if (!request) {
@@ -275,31 +194,25 @@ export function ClarifyToolPending({
   )
 
   // Moving the cursor un-picks a single-select; the typed Other text is kept, never wiped.
-  const clearStage = useCallback((question: ClarifyQuestion) => {
-    setStaged(current => ({
-      ...current,
-      [question.qid]: { ...(current[question.qid] ?? emptyStage), choices: [], other: false }
-    }))
-  }, [])
+  const clearStage = useCallback(
+    (question: ClarifyQuestion) => edit(question, stage => ({ ...stage, choices: [], other: false })),
+    [edit]
+  )
 
   // Choosing a single-select's Other field (focus, its letter, Enter on its row) makes the
   // typed text the answer again and drops the earlier pick, as on a choice row.
-  const chooseOther = useCallback((question: ClarifyQuestion) => {
-    if (question.multiSelect) {
-      return
-    }
-
-    setStaged(current => ({
-      ...current,
-      [question.qid]: { ...(current[question.qid] ?? emptyStage), choices: [], other: true }
-    }))
-  }, [])
+  const chooseOther = useCallback(
+    (question: ClarifyQuestion) => {
+      if (!question.multiSelect) {
+        edit(question, stage => ({ ...stage, choices: [], other: true }))
+      }
+    },
+    [edit]
+  )
 
   const isStaged = useCallback((question: ClarifyQuestion) => stagedAnswer(question) !== null, [stagedAnswer])
 
   const formRef = useRef<HTMLFormElement | null>(null)
-
-  useClarifyStage(ready ? request?.requestId : undefined, questions, staged)
 
   const keys = useClarifyKeys({
     enabled: ready && !submitting,

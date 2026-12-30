@@ -1,7 +1,16 @@
 import { atom, computed } from 'nanostores'
 
 import { translateNow } from '@/i18n'
+import { bareChoice } from '@/lib/clarify-choice'
 
+import {
+  $clarifyEdits,
+  discardClarifyEdits,
+  recoverClarifyEdits,
+  setClarifyEditsSubmitting,
+  stagedClarifyAnswers,
+  stageLockedAnswers
+} from './clarify-edits'
 import { $gateway } from './gateway'
 import { notifyError } from './notifications'
 import { registerParkedCardAnswer } from './parked-card-answers'
@@ -26,16 +35,7 @@ export interface ClarifyRequest {
   lockedAnswers?: Record<string, null | string>
 }
 
-/**
- * The backend labels the agent's recommended option by appending this to the
- * first choice (`tools/clarify_tool.py::mark_recommended`). The renderer never
- * writes it — it only styles it, and discounts it when measuring a choice so a
- * long option isn't dropped for length the label added.
- */
-export const RECOMMENDED_LABEL = '(Recommended)'
-
-export const bareChoice = (choice: string): string =>
-  choice.endsWith(RECOMMENDED_LABEL) ? choice.slice(0, -RECOMMENDED_LABEL.length).trim() : choice
+export { bareChoice, RECOMMENDED_LABEL } from '@/lib/clarify-choice'
 
 /**
  * Per-choice display cap. The clarify tool enforces the same limit at the
@@ -130,8 +130,30 @@ export const sessionClarifyRequest = (sessionId: string | null) =>
   computed($clarifyRequests, requests => requests[keyFor(sessionId)] ?? null)
 
 export function setClarifyRequest(request: ClarifyRequest): void {
-  $clarifyRequests.set({ ...$clarifyRequests.get(), [keyFor(request.sessionId)]: request })
+  const requests = $clarifyRequests.get()
+  const replaced = requests[keyFor(request.sessionId)]
+
+  // Before the card reads the request, so it never paints a locked answer as open.
+  stageLockedAnswers(request)
+  $clarifyRequests.set({ ...requests, [keyFor(request.sessionId)]: request })
   forgetSettledClarify(request.requestId)
+
+  if (replaced) {
+    recoverRemovedClarify(replaced)
+  }
+}
+
+/** Whether a card for this request is parked on any session. A resume can re-deliver one request under
+ *  a new runtime id before the old runtime's entry is cleared. */
+const isClarifyParked = (requestId: string): boolean =>
+  Object.values($clarifyRequests.get()).some(request => request.requestId === requestId)
+
+/** `request` left the store. Every removal ends here, so whichever path runs first (settlement, cancel,
+ *  Stop, turn end, reclaim, a newer card) recovers the edits. A submit or Skip discards them first. */
+function recoverRemovedClarify(request: ClarifyRequest): void {
+  if (!isClarifyParked(request.requestId)) {
+    recoverClarifyEdits(request)
+  }
 }
 
 /**
@@ -156,6 +178,7 @@ function settleClarify(request: ClarifyRequest, result: Record<string, unknown>)
   $settledClarifyResults.set({ ...$settledClarifyResults.get(), [request.requestId]: result })
 }
 
+/** Remove a parked card. Its unsent edits go to the chat's composer draft, except on a global reset. */
 export function clearClarifyRequest(requestId?: string, sessionId?: string | null): void {
   const requests = $clarifyRequests.get()
 
@@ -172,25 +195,26 @@ export function clearClarifyRequest(requestId?: string, sessionId?: string | nul
     const next = { ...requests }
     delete next[key]
     $clarifyRequests.set(next)
+    recoverRemovedClarify(current)
 
     return
   }
 
-  // Fallback with no session hint: drop every entry matching the request id
-  // (or clear all when none is given).
-  const next: Record<string, ClarifyRequest> = {}
-  let changed = false
+  if (!requestId) {
+    $clarifyRequests.set({})
+    $clarifyEdits.set({})
 
-  for (const [key, value] of Object.entries(requests)) {
-    if (requestId && value.requestId !== requestId) {
-      next[key] = value
-    } else {
-      changed = true
-    }
+    return
   }
 
-  if (changed) {
-    $clarifyRequests.set(next)
+  // Fallback with no session hint: drop every entry matching the request id.
+  const removed = Object.values(requests).find(value => value.requestId === requestId)
+
+  if (removed) {
+    $clarifyRequests.set(
+      Object.fromEntries(Object.entries(requests).filter(([, value]) => value.requestId !== requestId))
+    )
+    recoverRemovedClarify(removed)
   }
 }
 
@@ -231,6 +255,7 @@ function lockedAnswer(question: ClarifyQuestion, raw: string): string | string[]
 export function skipClarify(request: ClarifyRequest): void {
   // Clear first: the answer is already decided, and an in-flight RPC must not
   // leave a live card the user can answer a second time.
+  discardClarifyEdits(request.requestId)
   clearClarifyRequest(request.requestId, request.sessionId)
 
   respondToServerRequest(request.requestId, {})
@@ -287,25 +312,15 @@ function typedAnswer(question: ClarifyQuestion, text: string): string {
 
 type Gateway = NonNullable<ReturnType<typeof $gateway.get>>
 
-/** The answers a mounted card stages for a request: card edits the server may not hold yet. */
-const cardStages = new Map<string, () => Record<string, null | string>>()
-
-/** A live card publishes its staged answers (qid → answer, null = cleared) for the composer's last answer. */
-export function registerClarifyStage(requestId: string, read: () => Record<string, null | string>): () => void {
-  cardStages.set(requestId, read)
-
-  return () => {
-    if (cardStages.get(requestId) === read) {
-      cardStages.delete(requestId)
-    }
-  }
-}
-
 /**
  * Complete a clarify request: lock every question's answer (null = skipped) in one ordered run. Questions
  * the server already holds an answer for go first, so a card edit to one lands before the last open
  * question's lock closes the request. The card's Confirm and a composer answer that leaves nothing open
  * both end here, so neither drops an answer the other staged. Rejects when a lock fails.
+ *
+ * The card's edits are in flight meanwhile: the server's settlement can remove the card before the last
+ * lock's reply lands, and that is not an abandoned edit. A reply that says the request had already ended
+ * leaves them unsent. After a failure the caller decides, once it knows whether the card is back.
  */
 export async function finalizeClarify(
   gateway: Gateway,
@@ -316,6 +331,8 @@ export async function finalizeClarify(
   const held = request.questions.filter(question => locked[question.qid] !== undefined)
   const open = request.questions.filter(question => locked[question.qid] === undefined)
   let reply: { status?: string } = {}
+
+  setClarifyEditsSubmitting(request.requestId, true)
 
   // Sequential, not Promise.all: a reordered burst could close the batch with a missing answer. Each lock
   // rides the session's OWNER socket (a profile / Bot Chat switch re-points ambient elsewhere).
@@ -331,7 +348,20 @@ export async function finalizeClarify(
   // The last lock resolved the batch server-side (or its wait already ended), so no response frame is owed.
   forgetServerRequest(request.requestId)
 
+  // The two receipts for an answer the gateway did not use (`reportAnswerReceipt`).
+  if (reply.status === 'expired' || reply.status === 'already_resolved') {
+    releaseClarifyEdits(request)
+  } else {
+    discardClarifyEdits(request.requestId)
+  }
+
   return reply
+}
+
+/** A send did not land: the edits are unsent again, on the card if it is still parked, else recovered. */
+export function releaseClarifyEdits(request: ClarifyRequest): void {
+  setClarifyEditsSubmitting(request.requestId, false)
+  recoverRemovedClarify(request)
 }
 
 /**
@@ -353,11 +383,12 @@ function lockTypedAnswer(request: ClarifyRequest, text: string): null | Promise<
   const last = request.questions.every(entry => lockedAnswers[entry.qid] !== undefined)
   // The answer that leaves nothing open completes the request with the card's edits to earlier answers.
   const finalAnswers = last
-    ? { ...request.lockedAnswers, ...cardStages.get(request.requestId)?.(), [question.qid]: answer }
+    ? { ...request.lockedAnswers, ...stagedClarifyAnswers(request), [question.qid]: answer }
     : {}
 
   // The store changes before the RPC returns, so a second Enter locks the next question, not this one again.
   if (last) {
+    setClarifyEditsSubmitting(request.requestId, true)
     clearClarifyRequest(request.requestId, request.sessionId)
     settleClarify(request, {
       outcome: 'submitted',
@@ -399,46 +430,47 @@ function lockTypedAnswer(request: ClarifyRequest, text: string): null | Promise<
     }
 
     forgetSettledClarify(request.requestId)
-    // A failed final run brings the card back with the edits it carried (the card that staged them is
-    // gone), so a retry sends them again rather than the older locks.
-    rollBackTypedAnswer(request, last ? finalAnswers : lockedAnswers, question.qid, answer)
+    rollBackTypedAnswer(request, question.qid, answer)
 
     return false
   })
 
   lockChains.set(request.requestId, sent)
 
-  void sent.then(() => {
-    if (lockChains.get(request.requestId) === sent) {
-      lockChains.delete(request.requestId)
-    }
-  })
+  void sent
+    .then(() => {
+      if (lockChains.get(request.requestId) === sent) {
+        lockChains.delete(request.requestId)
+      }
+    })
+    .then(() => {
+      // A step after the composer took its failed words back: that replaces the whole draft.
+      if (last && $clarifyEdits.get()[request.requestId]?.submitting) {
+        releaseClarifyEdits(request)
+      }
+    })
 
   return sent
 }
 
 /** Undo one failed lock without touching answers locked after it. */
-function rollBackTypedAnswer(
-  request: ClarifyRequest,
-  lockedAnswers: Record<string, null | string>,
-  qid: string,
-  answer: string
-): void {
+function rollBackTypedAnswer(request: ClarifyRequest, qid: string, answer: string): void {
   const current = $clarifyRequests.get()[keyFor(request.sessionId)]
 
-  // The last answer cleared the card: bring it back while the server still waits.
-  const live =
-    current?.requestId === request.requestId
-      ? current
-      : !current && hasOpenServerRequest(request.requestId)
-        ? { ...request, lockedAnswers }
-        : null
+  // The last answer cleared the card: bring it back while the server still waits. Its edits never left
+  // the store, so a retry sends them again rather than the older locks. An explicit empty set tells the
+  // store the failed lock is gone, so the same words typed again count as a new answer.
+  if (!current && hasOpenServerRequest(request.requestId)) {
+    setClarifyRequest({ ...request, lockedAnswers: request.lockedAnswers ?? {} })
 
-  if (live?.lockedAnswers?.[qid] !== answer) {
     return
   }
 
-  const kept = { ...live.lockedAnswers }
+  if (current?.requestId !== request.requestId || current.lockedAnswers?.[qid] !== answer) {
+    return
+  }
+
+  const kept = { ...current.lockedAnswers }
   delete kept[qid]
-  setClarifyRequest({ ...live, lockedAnswers: kept })
+  setClarifyRequest({ ...current, lockedAnswers: kept })
 }

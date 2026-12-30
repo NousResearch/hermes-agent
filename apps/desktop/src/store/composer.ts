@@ -547,6 +547,62 @@ export function onComposerDraftSyncRequest(handler: (detail: ComposerDraftSyncDe
   return () => window.removeEventListener(DRAFT_SYNC_EVENT, listener)
 }
 
+/** `block` after `draft`, one blank line apart. */
+export function appendDraftBlock(draft: string, block: string): string {
+  if (!draft.trim()) {
+    return block
+  }
+
+  return `${draft}${draft.endsWith('\n\n') ? '' : draft.endsWith('\n') ? '\n' : '\n\n'}${block}`
+}
+
+const DRAFT_APPEND_EVENT = 'hermes:composer-draft-append'
+
+interface DraftAppendDetail {
+  handled: boolean
+  scopes: readonly string[]
+  text: string
+}
+
+/**
+ * Add `text` to the end of one chat's unsent draft. `scopes` are that chat's draft keys, preferred first.
+ *
+ * The composer that has the draft loaded takes it, since its own next save would overwrite the stash.
+ * Otherwise it goes to the stash, under the key that already holds the draft if one does. Synchronous,
+ * so a session switch cannot land between choosing the chat and writing to it.
+ */
+export function appendSessionDraft(scopes: readonly [string, ...string[]], text: string): void {
+  const detail: DraftAppendDetail = { handled: false, scopes, text }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<DraftAppendDetail>(DRAFT_APPEND_EVENT, { detail }))
+  }
+
+  if (!detail.handled) {
+    const scope = scopes.find(key => draftsBySession.has(draftKey(key))) ?? scopes[0]
+    const draft = takeSessionDraft(scope)
+
+    stashSessionDraft(scope, appendDraftBlock(draft.text, text), draft.attachments)
+  }
+}
+
+/** Subscribe a mounted composer. `append` returns whether the draft it has loaded is one of `scopes`. */
+export function onSessionDraftAppend(append: (scopes: readonly string[], text: string) => boolean): () => void {
+  if (typeof window === 'undefined') {
+    return () => undefined
+  }
+
+  const listener = (event: Event) => {
+    const { detail } = event as CustomEvent<DraftAppendDetail>
+
+    detail.handled ||= append(detail.scopes, detail.text)
+  }
+
+  window.addEventListener(DRAFT_APPEND_EVENT, listener)
+
+  return () => window.removeEventListener(DRAFT_APPEND_EVENT, listener)
+}
+
 export function stashSessionDraft(scope: string | null | undefined, text: string, attachments: ComposerAttachment[]) {
   const key = draftKey(scope)
 

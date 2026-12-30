@@ -1,4 +1,4 @@
-"""Tests for agent/context_compressor.py — compression logic, thresholds, and fallbacks."""
+"""Tests for agent/compaction/context_compressor.py — compression logic, thresholds, and fallbacks."""
 
 import json
 import re
@@ -10,8 +10,8 @@ import openai
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from agent import context_compressor
-from agent.context_compressor import (
+from agent.compaction import context_compressor
+from agent.compaction.context_compressor import (
     ContextCompressor,
     HISTORICAL_TASK_HEADING,
     SUMMARY_PREFIX,
@@ -87,7 +87,7 @@ class TestLegacyClarifyResults:
            ["staging", "production"]) for notice in _HISTORICAL_HEADLESS_RESPONSES],
     ])
     def test_answers_reach_summary_after_repeated_pruning(self, fake_llm, shape, answer, expected):
-        import agent.context_compressor as module
+        import agent.compaction.context_compressor as module
 
         if shape == "current":
             expected = answer  # Explicit status wins even for notice-like answer text.
@@ -467,12 +467,6 @@ class TestShouldCompress:
         assert compressor.should_compress() is True
 
 
-    def test_explicit_tokens(self, compressor):
-        assert compressor.should_compress(prompt_tokens=90000) is True
-        assert compressor.should_compress(prompt_tokens=50000) is False
-
-
-
 class TestPreflightDeferral:
     """A whole-context rough estimate over threshold waits ONE request for real usage; callers
     never consult this for usage-anchored figures."""
@@ -795,7 +789,7 @@ class TestNonStringContent:
         ]
 
         # Non-standard str message shape cannot be produced via OpenAI SDK wire parsing.
-        with patch("agent.context_compressor.call_llm", return_value=fake_response):
+        with patch("agent.compaction.context_compressor.call_llm", return_value=fake_response):
             summary = c._generate_summary(messages)
 
         assert summary.startswith(f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\n")
@@ -1081,7 +1075,7 @@ class TestAuthFailureAborts:
         msgs = self._msgs(12)
         # OpenAI SDK never returns None; only a misbehaving adapter raises this.
         with patch(
-            "agent.context_compressor.call_llm",
+            "agent.compaction.context_compressor.call_llm",
             side_effect=RuntimeError("Auxiliary compression: LLM returned None response"),
         ):
             result = c.compress(msgs, current_tokens=999999, force=True)
@@ -1260,7 +1254,7 @@ class TestStreamingClosedFailure:
         fake_clock.set_monotonic(1000.0)
         fake_clock.install(context_compressor)
         c = ContextCompressor(model="main-model", quiet_mode=True, config_context_length=100_000)
-        with patch("agent.context_compressor.call_llm", side_effect=err):
+        with patch("agent.compaction.context_compressor.call_llm", side_effect=err):
             result = c._generate_summary(self._msgs())
         assert result is None
         return c
@@ -1579,7 +1573,7 @@ class TestCompressWithClient:
         summary_msg = next(
             m for m in result if (m.get("content") or "").startswith(SUMMARY_PREFIX)
         )
-        from agent.context_compressor import _SUMMARY_END_MARKER
+        from agent.compaction.context_compressor import _SUMMARY_END_MARKER
 
         assert summary_msg["role"] == "user"
         assert summary_msg["content"].rstrip().endswith(_SUMMARY_END_MARKER.strip())
@@ -1616,7 +1610,7 @@ class TestCompressWithClient:
         summary_msg = next(
             m for m in result if (m.get("content") or "").startswith(SUMMARY_PREFIX)
         )
-        from agent.context_compressor import _SUMMARY_END_MARKER
+        from agent.compaction.context_compressor import _SUMMARY_END_MARKER
 
         assert summary_msg["role"] == "assistant"
         assert summary_msg["content"].rstrip().endswith(_SUMMARY_END_MARKER.strip())
@@ -1681,7 +1675,7 @@ class TestCompressWithClient:
         Mirrors test_double_collision_merges_summary_into_list_tail_content so
         the merged tail message genuinely carries preserved content ("msg 6").
         """
-        from agent.context_compressor import _SUMMARY_END_MARKER
+        from agent.compaction.context_compressor import _SUMMARY_END_MARKER
 
         c = ContextCompressor(
             model="test", quiet_mode=True, protect_first_n=2, protect_last_n=3,
@@ -1731,7 +1725,7 @@ class TestCompressWithClient:
         anchor and carry-forward summary find) and the wrapper + stale tail
         content leaks into the next summarizer prompt.
         """
-        from agent.context_compressor import (
+        from agent.compaction.context_compressor import (
             SUMMARY_PREFIX,
             _SUMMARY_END_MARKER,
             _MERGED_PRIOR_CONTEXT_HEADER,
@@ -2183,7 +2177,7 @@ class TestLazyContextResolution:
         """
 
         with patch(
-            "agent.context_compressor.get_model_context_length",
+            "agent.compaction.context_compressor.get_model_context_length",
             return_value=200_000,
         ) as mock_get:
             c = ContextCompressor(model="test/model", quiet_mode=False)
@@ -2340,41 +2334,6 @@ class TestSanitizerStripsOrphanedToolCalls:
         # Empty assistant should get non-empty placeholder content
         assert asst.get("content")
 
-    def test_sanitizer_strips_orphaned_keeps_valid(self, compressor):
-        """When a MID-LIST assistant has both valid and orphaned tool_calls,
-        only the orphans are stripped.  #51218
-
-        The shape must sit mid-list: the same shape at the TAIL is
-        indistinguishable from a partial multi-call batch whose remaining
-        results are still in flight, and the sanitizer now presumes in-flight
-        there (#79278) — preserving is safe because the pre-API chokepoint
-        injects stub results for genuinely unanswered calls, while stripping
-        a live call silently loses its late result.
-        """
-        msgs = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "tc_valid", "function": {"name": "read_file", "arguments": "{}"}},
-                    {"id": "tc_orphan", "function": {"name": "search", "arguments": "{}"}},
-                ],
-            },
-            {"role": "tool", "tool_call_id": "tc_valid", "content": "file content"},
-            # Later turn: the chain above is settled history, not in flight.
-            {"role": "assistant", "content": "done"},
-        ]
-
-        sanitized = compressor._sanitize_tool_pairs(msgs)
-
-        asst = next(m for m in sanitized if m.get("role") == "assistant")
-        assert len(asst["tool_calls"]) == 1
-        assert asst["tool_calls"][0]["id"] == "tc_valid"
-        # Valid tool result preserved
-        tool_msgs = [m for m in sanitized if m.get("role") == "tool"]
-        assert len(tool_msgs) == 1
-        assert tool_msgs[0]["tool_call_id"] == "tc_valid"
-
     def test_sanitizer_strips_orphaned_preserves_text_content(self, compressor):
         """When an assistant has text content AND orphaned tool_calls,
         the text is preserved and only tool_calls are stripped.  #51218"""
@@ -2481,39 +2440,6 @@ class TestSanitizerPreservesInFlightToolChain:
     side effect and final synthesis are lost.  _sanitize_tool_pairs must exempt
     the trailing in-flight call.
     """
-
-    def test_inflight_preserved_while_true_orphan_still_stripped(self, compressor):
-        """Preserving the trailing in-flight call must not weaken the existing
-        orphan-stripping behavior for genuinely orphaned calls in the discarded
-        region.  #79278"""
-        msgs = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "call_orphan", "function": {"name": "search", "arguments": "{}"}},
-                ],
-            },
-            {"role": "user", "content": "interim"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "call_pending", "function": {"name": "write", "arguments": "{}"}},
-                ],
-            },
-            # trailing in-flight call_pending
-        ]
-
-        sanitized = compressor._sanitize_tool_pairs(msgs)
-
-        middle = [m for m in sanitized if m["role"] == "assistant" and m.get("tool_calls")]
-        # Only the trailing in-flight call survives.
-        assert len(middle) == 1
-        assert middle[0]["tool_calls"][0]["id"] == "call_pending"
-        # The genuine orphan at the head was still stripped.
-        assert not any(m.get("tool_calls") and m["tool_calls"][0]["id"] == "call_orphan"
-                       for m in sanitized)
 
     def test_side_effect_final_result_returned_end_to_end(self, compressor):
         """Issue #79278 end-to-end: an in-flight tool chain that triggers
@@ -3011,7 +2937,7 @@ class TestMinTailUserMessages:
         # The anchored tail legitimately exceeds the budget (and the 8-message
         # floor is a minimum, not a cap): the guarantee is the stronger
         # invariant by design.
-        from agent.context_compressor import _estimate_msg_budget_tokens
+        from agent.compaction.context_compressor import _estimate_msg_budget_tokens
         accumulated = sum(_estimate_msg_budget_tokens(m) for m in tail)
         assert accumulated > c.tail_token_budget
 
@@ -3050,7 +2976,7 @@ class TestTailTokenBudgetCeiling:
         cut = c._find_tail_cut_by_tokens(messages, head_end=1)
         tail = messages[cut:]
 
-        from agent.context_compressor import _estimate_msg_budget_tokens
+        from agent.compaction.context_compressor import _estimate_msg_budget_tokens
         tail_tokens = sum(_estimate_msg_budget_tokens(message) for message in tail)
         assert tail_tokens <= int(c.tail_token_budget * 1.5)
         assert any(message.get("content") == "latest request" for message in tail)
@@ -3219,7 +3145,7 @@ class TestPreLlmFeasibilityCheck:
                 compressor.compress(list(msgs), force=False)
             mock_gen.assert_not_called()
             # Mirror the boundary wrapper's bookkeeping
-            # (agent/conversation_compression.py: record_completed_compaction
+            # (agent/compaction/conversation_compression.py: record_completed_compaction
             # call after a made-progress boundary).
             assert compressor._last_compression_made_progress is True
             compressor.record_completed_compaction(

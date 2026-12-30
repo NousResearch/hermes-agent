@@ -221,6 +221,21 @@ class TestOwnershipIsolation(RemoteKernelBase):
         self.assertEqual(len(_REMOTE_KERNELS), 2)
         self.assertEqual(sum(1 for c in env.commands if "nohup" in c), 2)
 
+    def test_one_session_id_in_two_profiles_is_two_remote_kernels(self):
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        env = ScriptedEnv(_spawn_ok_handlers([_cell(), _cell(), _cell()]))
+        reused = []
+        for home in ("/profiles/a", "/profiles/b", "/profiles/a"):
+            token = set_hermes_home_override(home)
+            try:
+                reused.append(_run(env, task="same-id")["kernel"]["reused"])
+            finally:
+                reset_hermes_home_override(token)
+        self.assertEqual(reused, [False, False, True])
+        shutdown_remote_kernels_for_owner("same-id")
+        self.assertEqual(len(_REMOTE_KERNELS), 0)
+
     def test_owner_disposal_reaps_only_that_owner(self):
         env = ScriptedEnv(_spawn_ok_handlers([_cell(), _cell()]))
         _run(env, task="owner-a")

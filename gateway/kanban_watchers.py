@@ -309,8 +309,8 @@ class GatewayKanbanWatchersMixin:
                     # See #49638.
                     if _ad_enabled:
                         await _to_thread_process_service(dispatcher.auto_decompose_tick, _ad_per_tick)
-                        # A model call can outlast the rest of the tick by minutes.
-                        dispatch_allowed = _kanban_dispatch_allowed()
+                    # The operator may have paused while we waited for the model.
+                    dispatch_allowed = _kanban_dispatch_allowed()
                 if not dispatch_allowed:
                     bad_ticks = 0
                 else:

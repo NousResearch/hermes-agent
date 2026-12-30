@@ -121,6 +121,7 @@ def test_nested_webapp_entry_loads_the_bundle_from_the_listener_mount(page, tmp_
     assert f'window.__HERMES_BASE_PATH__="{prefix}"' in response.text
 
 
-def test_dashboard_keeps_its_existing_document_headers(page):
+def test_dashboard_page_gets_the_framing_rule_and_no_source_limits(page):
+    """Its plugins and themes load scripts, styles and images from where they like."""
     page.state.ui_surface = "dashboard"
-    assert "content-security-policy" not in TestClient(page).get("/").headers
+    assert TestClient(page).get("/").headers["content-security-policy"] == "frame-ancestors 'self'"

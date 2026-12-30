@@ -7,7 +7,6 @@
     "../whatsapp",
     "../whatsapp-cloud",
     "../signal",
-    "../email",
-    "../sms"
+    "../email"
   ]
 }

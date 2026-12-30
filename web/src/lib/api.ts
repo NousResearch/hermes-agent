@@ -3,6 +3,7 @@ import {
   type ModelOptionProvider,
   type ModelOptionsResult,
 } from "@hermes/shared";
+import type { MemoryProviderInfo } from "./memory-provider-setup";
 import { createDashboardSessionMutations } from "./session-mutations";
 import { createConditionalGet, HTTP_NOT_MODIFIED } from "./api-conditional";
 import {
@@ -1639,15 +1640,6 @@ export interface CredentialPoolEntry {
 export interface CredentialPoolProvider {
   provider: string;
   entries: CredentialPoolEntry[];
-}
-
-export interface MemoryProviderInfo {
-  name: string;
-  description: string;
-  available: boolean;
-  configured: boolean;
-  status: "ready" | "needs_config" | "unavailable" | "missing";
-  setup?: MemoryProviderSetupInfo;
 }
 
 export interface MemoryStatus {

@@ -23,6 +23,7 @@ import urllib.error
 from typing import Iterable
 
 from agent.redact import redact_sensitive_text
+from agent.redaction.cut import hidden_head
 
 # Response headers that name the hop that answered.
 _ORIGIN_HEADERS = ("Server", "Via", "Proxy-Status", "X-Squid-Error")
@@ -82,7 +83,7 @@ def describe_http_error(exc: urllib.error.HTTPError, body: bytes, *, secrets: It
 
     Header values are redacted whole, then cut. The body is reduced to one line, stripped of the exact credentials the caller sent
     (``secrets``) before it is cut, so a token straddling the cut cannot leave a prefix,
-    then its first ``BODY_EXCERPT_CHARS`` characters are redacted.
+    then its first ``BODY_EXCERPT_CHARS`` characters are redacted, without the part of another secret at the cut.
     """
     parts = []
     secrets = tuple(secrets)
@@ -94,8 +95,8 @@ def describe_http_error(exc: urllib.error.HTTPError, body: bytes, *, secrets: It
             parts.append(f"{name.lower()}={redact_excerpt(' '.join(str(value).split()), secrets)[:120]}")
     text = _scrub(" ".join(body.decode("utf-8", "replace").split()), secrets)
     if text:
-        excerpt = text[:BODY_EXCERPT_CHARS] + ("…" if len(text) > BODY_EXCERPT_CHARS else "")
-        parts.append(f"body={redact_excerpt(excerpt, secrets)!r}")
+        excerpt = hidden_head(text, BODY_EXCERPT_CHARS, lambda part: redact_excerpt(part, secrets))
+        parts.append(f"body={excerpt + ('…' if len(text) > BODY_EXCERPT_CHARS else '')!r}")
     return f"HTTP {exc.code}" + (f" ({' '.join(parts)})" if parts else "")
 
 

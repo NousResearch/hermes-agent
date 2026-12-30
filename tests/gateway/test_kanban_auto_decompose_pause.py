@@ -12,12 +12,14 @@ from gateway.kanban_watchers_dispatcher import _KanbanDispatcher
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_decompose
+from hermes_cli.kanban_triage.retry import without_deferred
 
 
-@pytest.mark.parametrize("fanout", [True, False], ids=["children", "single"])
-def test_pause_during_auto_decompose_discards_reply_and_holds_dispatch(tmp_path, monkeypatch, fanout):
+@pytest.mark.parametrize("reply_kind", ["children", "single", "error"])
+def test_pause_during_auto_decompose_discards_reply_and_holds_dispatch(tmp_path, monkeypatch, reply_kind):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    monkeypatch.setattr(estop, "_canonical_root", lambda: tmp_path)
     kb.init_db()
     with kbc.connect_closing() as conn:
         roots = {kb.create_task(conn, title=title, triage=True): title for title in ("first", "second")}
@@ -29,10 +31,12 @@ def test_pause_during_auto_decompose_discards_reply_and_holds_dispatch(tmp_path,
         requests.append(task_id)
         if len(requests) == 1:
             estop.engage()
+            if reply_kind == "error":
+                return None, "model timed out"
         title = "discarded" if len(requests) == 1 else "fresh"
         graph = {"fanout": True, "tasks": [{"title": title}]}
         single = {"fanout": False, "title": title}
-        return json.dumps(graph if fanout else single), ""
+        return json.dumps(graph if reply_kind == "children" else single), ""
 
     monkeypatch.setattr(kanban_decompose, "_call_aux", reply)
     monkeypatch.setattr(_KanbanDispatcher, "tick_once", lambda self: dispatches.append(True) or [])
@@ -59,10 +63,11 @@ def test_pause_during_auto_decompose_discards_reply_and_holds_dispatch(tmp_path,
     assert len(requests) == 1
     assert not dispatches
 
-    estop.sentinel_path().unlink()
+    assert set(without_deferred(list(roots))) == set(roots)
+    assert estop.disengage()
     resumed = tick()
     assert len(requests) == 3 and set(requests[1:]) == set(roots)
-    assert len(resumed) == (4 if fanout else 2)
+    assert len(resumed) == (4 if reply_kind == "children" else 2)
     assert sum(task.title == "fresh" for task in resumed) == 2
     assert all(task.status != "triage" for task in resumed)
     assert dispatches == [True]
